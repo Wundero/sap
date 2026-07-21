@@ -1,4 +1,4 @@
-# Async multilingual transcription pipeline — build spec for Claude Code
+# Async multilingual transcription pipeline — build spec
 
 You are implementing a self-hosted, async (non-realtime) audio transcription pipeline. This
 document is both the PRD and your working brief — treat every "Requirement" as something to

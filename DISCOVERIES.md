@@ -117,7 +117,19 @@ Implementation notes, API quirks, deviations from plans, and lessons from each p
 
 ## Phase 02+ (TBD)
 
-_Add discoveries here as subsequent phases are implemented._
+### asr-live-fast-en
+
+**Sherpa-onnx `OnlineRecognizer` is not `Send`/`Sync`**: The Rust wrapper holds raw pointers, so it does not implement `Send` or `Sync`. `SherpaLiveEngine` and `SherpaLiveStream` use `unsafe impl Send` (and `Sync` for the engine) because the underlying C object is thread-safe for the operations used and all access is serialized through a mutex. The workspace `unsafe_code = "deny"` lint is overridden at the implementation site with `#[allow(unsafe_code)]` because FFI boundary safety cannot be expressed without it.
+
+**Transducer config for Zipformer streaming**: `OnlineRecognizerConfig.model_config.transducer` must be populated with `encoder`, `decoder`, and `joiner` ONNX paths. `decoding_method` is set to `"greedy_search"` and `enable_endpoint` is `true` for turn-boundary detection. `OfflineRecognizer` and `Paraformer` config are not used.
+
+**ChunkFrame wire protocol**: Each WebSocket binary message may contain one or more `ChunkFrame`s. Audio payload is little-endian 16-bit mono PCM and is converted to normalized `f32` samples before being fed to the recognizer. `FLAG_END_OF_STREAM` triggers final decoding and a WebSocket close.
+
+**Native libraries still required**: Same as diarization — `sherpa-onnx-sys` links dynamically against `libsherpa-onnx-c-api.so` and `libonnxruntime.so`. The Dockerfile downloads `sherpa-onnx-v1.13.4-linux-x64-shared-lib.tar.bz2` and copies the libraries into the runtime image.
+
+---
+
+_Add more discoveries here as subsequent phases are implemented._
 
 ---
 

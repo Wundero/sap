@@ -34,6 +34,134 @@ services:
       retries: 5
     restart: unless-stopped
 
+  asr-primary:
+    build:
+      context: ..
+      dockerfile: services/asr-primary/Dockerfile
+    container_name: sap-asr-primary
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./models:/models:ro
+    environment:
+      MODEL_PATH: /models/qwen3-asr-1.7b
+      PORT: "8000"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    restart: unless-stopped
+
+  asr-secondary:
+    build:
+      context: ..
+      dockerfile: services/asr-secondary/Dockerfile
+    container_name: sap-asr-secondary
+    ports:
+      - "8001:8080"
+    volumes:
+      - ./models:/models:ro
+    environment:
+      WHISPER_MODEL_PATH: /models/whisper-large-v3
+      PORT: "8080"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  asr-tertiary:
+    build:
+      context: ..
+      dockerfile: services/asr-tertiary/Dockerfile
+    container_name: sap-asr-tertiary
+    ports:
+      - "8002:8080"
+    volumes:
+      - ./models:/models:ro
+    environment:
+      PARAKEET_MODEL_PATH: /models/parakeet-tdt
+      PORT: "8080"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  diarization:
+    build:
+      context: ..
+      dockerfile: services/diarization/Dockerfile
+    container_name: sap-diarization
+    ports:
+      - "8003:8080"
+    volumes:
+      - ./models:/models:ro
+    environment:
+      SEGMENTATION_MODEL_PATH: /models/pyannote-segmentation
+      EMBEDDING_MODEL_PATH: /models/3dspeaker-embedding
+      PORT: "8080"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  asr-live-fallback:
+    build:
+      context: ..
+      dockerfile: services/asr-live-fallback/Dockerfile
+    container_name: sap-asr-live-fallback
+    ports:
+      - "8004:8080"
+    volumes:
+      - ./models:/models:ro
+    environment:
+      LIVE_FALLBACK_MODEL_PATH: /models/funasr-mlt-nano
+      PORT: "8080"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  asr-live-fast-en:
+    build:
+      context: ..
+      dockerfile: services/asr-live-fast-en/Dockerfile
+    container_name: sap-asr-live-fast-en
+    ports:
+      - "8005:8080"
+    volumes:
+      - ./models:/models:ro
+    environment:
+      ZIPFORMER_EN_MODEL_PATH: /models/zipformer-en
+      PORT: "8080"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
 volumes:
   redis_data:
   pg_data:

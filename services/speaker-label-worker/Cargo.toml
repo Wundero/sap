@@ -1,0 +1,23 @@
+[package]
+name = "speaker-label-worker"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "speaker-label-worker"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+anyhow = { workspace = true }
+redis = { workspace = true }
+uuid = { workspace = true }
+sap-core = { path = "../../crates/sap-core" }
+sap-queue = { path = "../../crates/sap-queue" }
+sap-redis = { path = "../../crates/sap-redis" }
+sap-model = { path = "../../crates/sap-model" }
+

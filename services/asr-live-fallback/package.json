@@ -1,0 +1,10 @@
+{
+  "name": "@sap/asr-live-fallback",
+  "private": true,
+  "scripts": {
+    "build": "cargo build -p asr-live-fallback",
+    "test": "cargo test -p asr-live-fallback",
+    "typecheck": "cargo check -p asr-live-fallback",
+    "lint": "cargo clippy -p asr-live-fallback"
+  }
+}

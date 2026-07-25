@@ -1,0 +1,10 @@
+{
+  "name": "@sap/finalize-worker",
+  "private": true,
+  "scripts": {
+    "build": "cargo build -p finalize-worker",
+    "test": "cargo test -p finalize-worker",
+    "typecheck": "cargo check -p finalize-worker",
+    "lint": "cargo clippy -p finalize-worker"
+  }
+}

@@ -1,0 +1,14 @@
+[package]
+name = "sap-queue"
+version = "0.1.0"
+edition = "2024"
+description = "Redis stream definitions and message schemas for SAP audio pipeline"
+
+[dependencies]
+sap-core = { path = "../sap-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

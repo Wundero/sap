@@ -1,0 +1,9 @@
+{
+  "$schema": "https://raw.githubusercontent.com/nicholasgriffintn/oxc/main/npm/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "react", "import", "unicorn"],
+  "rules": {
+    "typescript/no-explicit-any": "warn",
+    "typescript/consistent-type-imports": "error",
+    "react/jsx-no-leaked-render": "warn"
+  }
+}

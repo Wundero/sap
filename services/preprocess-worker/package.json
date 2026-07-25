@@ -1,0 +1,10 @@
+{
+  "name": "@sap/preprocess-worker",
+  "private": true,
+  "scripts": {
+    "build": "cargo build -p preprocess-worker",
+    "test": "cargo test -p preprocess-worker",
+    "typecheck": "cargo check -p preprocess-worker",
+    "lint": "cargo clippy -p preprocess-worker"
+  }
+}

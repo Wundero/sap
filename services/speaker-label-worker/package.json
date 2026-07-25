@@ -1,0 +1,10 @@
+{
+  "name": "@sap/speaker-label-worker",
+  "private": true,
+  "scripts": {
+    "build": "cargo build -p speaker-label-worker",
+    "test": "cargo test -p speaker-label-worker",
+    "typecheck": "cargo check -p speaker-label-worker",
+    "lint": "cargo clippy -p speaker-label-worker"
+  }
+}

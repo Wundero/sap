@@ -1,0 +1,10 @@
+{
+  "name": "@sap/asr-secondary",
+  "private": true,
+  "scripts": {
+    "build": "cargo build -p asr-secondary",
+    "test": "cargo test -p asr-secondary",
+    "typecheck": "cargo check -p asr-secondary",
+    "lint": "cargo clippy -p asr-secondary"
+  }
+}

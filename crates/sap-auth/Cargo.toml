@@ -1,0 +1,17 @@
+[package]
+name = "sap-auth"
+version = "0.1.0"
+edition = "2024"
+description = "HMAC token minting, validation, refresh, and axum auth middleware for SAP"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+axum.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+async-trait.workspace = true
+sap-live-core = { path = "../sap-live-core" }
+
+[dev-dependencies]
+serde_json.workspace = true

@@ -1,0 +1,23 @@
+[package]
+name = "fallback-ingest"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "fallback-ingest"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+anyhow = { workspace = true }
+axum = { workspace = true }
+redis = { workspace = true }
+uuid = { workspace = true }
+sap-live-core = { path = "../../crates/sap-live-core" }
+sap-auth = { path = "../../crates/sap-auth" }
+sap-redis = { path = "../../crates/sap-redis" }
+

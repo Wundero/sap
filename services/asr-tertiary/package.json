@@ -1,0 +1,10 @@
+{
+  "name": "@sap/asr-tertiary",
+  "private": true,
+  "scripts": {
+    "build": "cargo build -p asr-tertiary",
+    "test": "cargo test -p asr-tertiary",
+    "typecheck": "cargo check -p asr-tertiary",
+    "lint": "cargo clippy -p asr-tertiary"
+  }
+}

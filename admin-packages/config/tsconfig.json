@@ -1,0 +1,5 @@
+{
+  "extends": "../../admin/tsconfig.json",
+  "compilerOptions": { "composite": false },
+  "include": ["src/**/*.ts"]
+}

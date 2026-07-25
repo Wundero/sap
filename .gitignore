@@ -1,1 +1,5 @@
 .omo
+.turbo
+node_modules/
+target
+admin-tmp/

@@ -1,0 +1,10 @@
+{
+  "name": "@sap/live-gateway",
+  "private": true,
+  "scripts": {
+    "build": "cargo build -p live-gateway",
+    "test": "cargo test -p live-gateway",
+    "typecheck": "cargo check -p live-gateway",
+    "lint": "cargo clippy -p live-gateway"
+  }
+}

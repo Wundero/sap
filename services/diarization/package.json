@@ -1,0 +1,10 @@
+{
+  "name": "@sap/diarization",
+  "private": true,
+  "scripts": {
+    "build": "cargo build -p diarization",
+    "test": "cargo test -p diarization",
+    "typecheck": "cargo check -p diarization",
+    "lint": "cargo clippy -p diarization"
+  }
+}

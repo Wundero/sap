@@ -1,0 +1,14 @@
+[package]
+name = "sap-testutil"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Shared test utilities: synthetic WAV generators and fake Redis for SAP"
+
+[dependencies]
+hound.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sap-core = { path = "../sap-core" }
+
+[dev-dependencies]

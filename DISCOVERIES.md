@@ -1,0 +1,109 @@
+# DISCOVERIES — SAP Monorepo
+
+Implementation notes, API quirks, deviations from plans, and lessons from each phase.
+
+---
+
+## Phase 01 — Monorepo Infrastructure
+
+### W0: Root Config Alignment
+
+**redis features**: Workspace `redis = { features = ["tokio-comp", "streams"] }` was insufficient. Needed `aio` and `connection-manager` added for `redis::aio::ConnectionManager` and pubsub.
+
+**Cargo.toml `[build]` key**: The `[build] rustc-wrapper` key is valid only in `.cargo/config.toml`, not in `Cargo.toml`. Produces `unused manifest key: build` warning. Should be moved.
+
+**Migration gaps** (fixed):
+- `speaker_samples.speaker_id` FK missing `ON DELETE CASCADE`
+- `speaker_enrollments.user_id` index was plain INDEX, should be UNIQUE
+- Missing `ivfflat` index on `speaker_samples.embedding`
+- Schema not wrapped in `BEGIN/COMMIT` transaction
+
+### T2: sap-core
+
+**`result_large_err` clippy nursery lint**: `figment::Error` is 208 bytes (>128 bytes threshold). `SapConfig::load()` returns `Result<Self, Box<figment::Error>>` instead of `Result<Self, figment::Error>`. Deviation from plan spec; required by clippy `nursery = "warn"` in workspace lints.
+
+**`#[from]` on Redis/Serde errors removed**: Plan spec used `#[from] redis::RedisError` and `#[from] serde_json::Error`, but those require the crates as direct dependencies. sap-core should not depend on `redis`. Switched to plain String-based variants. Callers do manual `.map_err()`.
+
+**`tracing` usage**: Added `#[tracing::instrument]` on `SapConfig::load()` to satisfy `unused_crate_dependencies` lint. Otherwise the dep would be flagged as unused.
+
+### T3: sap-queue
+
+**Parallel build race**: sap-queue depends on `sap_core::types::JobId`. Wave 1 ran T2 and T3 in parallel — T3 couldn't compile its tests until T2 finished. Code written against JobId spec contract, verified at Wave 1 gate. No semantic issues — JobId is a simple Uuid newtype.
+
+### T4: sap-redis
+
+**redis 0.25 API notes**:
+- Uses `redis::AsyncCommands` trait (NOT `StreamCommands` from older docs)
+- `query_async::<_, T>(&mut conn)` — needs explicit type annotation for T
+- `XACK` expects `&[id]` (slice), not a single `&str`
+- `on_message()` returns `impl Stream<Item = Msg>` — needs `StreamExt::next()` from `futures-util`
+- Added `futures-util = "0.3"` to dependencies
+
+**JobId parsing**: JobId has no `FromStr` impl. Fan-in gate parses via `uuid::Uuid::parse_str().map(JobId::from)`.
+
+**Test isolation**: Redis tests use unique stream keys per test. `--test-threads=1` required to avoid inter-test key collisions. Clean up with `DEL` after each test.
+
+### T5: sap-audio
+
+**No `earshot` usage**: VAD is energy-based (RMS per 20ms frame) rather than using the `earshot` crate. Plan listed earshot in workspace deps but Task 5 spec uses energy-based VAD.
+
+**WAV quantization**: f32 → i16 → f32 round-trip has ~0.00003 max error per sample. Test tolerance set at 0.01.
+
+### T6: sap-model
+
+**reqwest multipart feature**: Workspace `reqwest` features were `["json", "stream"]` — missing `multipart`. Added `features = ["multipart"]` in sap-model's Cargo.toml to enable `reqwest::multipart::Form` and `reqwest::multipart::Part`.
+
+**No sap-core dep**: Model clients use their own result types (`PrimaryTranscriptResult`, `SecondaryTranscriptResult`, `DiarizationTurn`) — no dependency on sap-core needed.
+
+### T7: sap-testutil
+
+**Dependency trimming**: Removed `uuid` and `tokio` from deps. `uuid` is not directly referenced (JobId comes through `sap_core`). `tokio` is not needed (FakeRedisClient uses `std::sync::Mutex`).
+
+**`publish = false`**: Crate is internal-only, not published to crates.io.
+
+### T12: sap-live-core
+
+**No deviations from plan**. Chunk frame parser uses big-endian u32, flag bits for audio_chunk/end_of_stream. Reorder/dedup works correctly.
+
+### T13: sap-auth
+
+**No direct `uuid` dep**: Plan says "uuid is NOT a direct dependency — use through sap_live_core::types::SessionId". Parsed SessionId strings via `serde_json::from_str::<SessionId>(&format!("\"{s}\""))` — works because SessionId derives Deserialize through uuid's serde support.
+
+**axum 0.7 `async_trait` requirement**: `FromRequestParts` in axum 0.7 uses `#[async_trait]`. Implementing extractors requires `async-trait` in Cargo.toml and `#[async_trait]` on the impl block. Without it, lifetime parameter mismatch errors occur.
+
+**Dependency trimming**: Task spec Cargo.toml listed `thiserror`, `tokio`, `tower`, `rand`, `chrono` — none used in token or middleware code. Removed to keep manifest honest.
+
+**Timing-safe comparison**: Hex-encoded signatures compared with XOR-accumulate (`diff |= a ^ b`), checked at end (`diff != 0`). Not using `constant_time_eq` crate — standard pattern sufficient for HMAC.
+
+**Token redaction**: Manual `Debug` impls for `AccessToken` and `RefreshToken` output `<redacted>` to prevent token leakage in logs.
+
+### General
+
+**Edition 2024**: All crates use Rust edition 2024. No issues encountered.
+
+**Workspace lints**: `missing_docs = "warn"` and `unused_crate_dependencies = "warn"` apply to all crates. Required doc comments on public items and careful dependency management.
+
+**Parallel agent contention**: 5 `cargo test` invocations in Wave 1 shared `target/` and serialized on Cargo's build lock. Code authoring parallelized; builds queued. ~55% speedup vs sequential.
+
+**Service stubs**: All 16 service crates have `main.rs` that prints service name + "stub — not yet implemented". They compile but have zero tests and zero business logic.
+
+---
+
+## Phase 02+ (TBD)
+
+_Add discoveries here as subsequent phases are implemented._
+
+---
+
+## Dependency Version Notes
+
+| Dep | Version | Notes |
+|-----|---------|-------|
+| redis | 0.25 | `AsyncCommands` trait, `query_async::<_, T>` pattern |
+| axum | 0.7 | `async_trait` required for `FromRequestParts` impls |
+| hound | 3 | WAV read/write, Cursor<Vec<u8>> for in-memory WAVs |
+| wiremock | 0.6 | `MockServer::start()` auto-binds random port |
+| figment | 0.10 | Features `env`, `toml`. Error type is 208 bytes |
+| async-trait | 0.1 | Required for axum extractors and sap-model client traits |
+| serde | 1 | Internally tagged enums: `#[serde(tag = "type")]` |
+| hmac + sha2 | 0.12 / 0.10 | HMAC-SHA256 for token signing |

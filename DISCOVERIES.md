@@ -91,6 +91,16 @@ Implementation notes, API quirks, deviations from plans, and lessons from each p
 
 ## Phase 02 — Model-Serving Services
 
+### T2: asr-secondary
+
+**Sherpa-onnx native libraries required for linking**: Same situation as T4 diarization. `sherpa-onnx-sys` v0.1.13 only emits link directives; the build environment must provide `libsherpa-onnx-c-api.so` and `libonnxruntime.so` and set `SHERPA_ONNX_LIB_DIR`.
+
+**`OfflineRecognizer` is not `Send`/`Sync`**: The high-level Rust wrapper holds a raw C pointer, so it cannot be moved into an `Arc<dyn AsrEngine>` shared across Axum's multi-threaded runtime without `unsafe impl`. The workspace denies `unsafe_code`, so `SherpaAsrEngine` spawns a dedicated worker thread that owns the recognizer and exposes it via a `tokio::sync::mpsc` channel. This satisfies the `Send + Sync` requirement on the `AsrEngine` trait while keeping the recognizer on a single thread.
+
+**tower `util` feature needed for tests**: `tower::ServiceExt::oneshot` is gated behind the `util` feature. Added `features = ["util"]` to the crate's `tower` dependency so handler unit tests can drive the Axum router directly.
+
+**Response types derive `Deserialize`**: `TranscribeResponse` and `TokenInfo` derive `Serialize` for the HTTP response and `Deserialize` so unit tests can deserialize the JSON body back into typed values for assertions.
+
 ### T4: diarization
 
 **Sherpa-onnx native libraries required for linking**: The `sherpa-onnx-sys` v0.1.13 build script only emits `cargo:rustc-link-lib=dylib=sherpa-onnx-c-api` and `onnxruntime`. It does not build from source or auto-download. Local builds and the Dockerfile must provide pre-built shared libraries and set `SHERPA_ONNX_LIB_DIR` to the `lib` directory containing `libsherpa-onnx-c-api.so` and `libonnxruntime.so`. The Dockerfile downloads `sherpa-onnx-v1.13.4-linux-x64-shared-lib.tar.bz2` and copies the libraries into the runtime image so the rpath recorded at link time resolves.

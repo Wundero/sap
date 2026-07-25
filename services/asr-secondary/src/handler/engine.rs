@@ -1,0 +1,182 @@
+//! ASR engine trait and implementations.
+
+use async_trait::async_trait;
+use sherpa_onnx::{OfflineRecognizer, OfflineRecognizerConfig, OfflineRecognizerResult};
+use tokio::sync::{mpsc, oneshot};
+
+use super::types::{AsrResult, TokenInfo};
+
+/// Abstraction over an offline ASR engine.
+#[async_trait]
+pub trait AsrEngine: Send + Sync {
+    /// Recognize speech in `samples` at `sample_rate` Hz, using `language` as a hint.
+    async fn recognize(
+        &self,
+        samples: &[f32],
+        sample_rate: i32,
+        language: &str,
+    ) -> Result<AsrResult, String>;
+}
+
+/// Internal request sent to the recognizer worker thread.
+struct RecognitionRequest {
+    samples: Vec<f32>,
+    sample_rate: i32,
+    language: String,
+    response_tx: oneshot::Sender<Result<AsrResult, String>>,
+}
+
+/// ASR engine backed by sherpa-onnx.
+///
+/// The `OfflineRecognizer` type is not `Send`/`Sync` because it wraps a raw C
+/// pointer. To share the engine across Axum's multi-threaded runtime while
+/// keeping the recognizer on a single thread, this struct owns only an async
+/// channel to a dedicated worker thread that actually holds the recognizer.
+#[derive(Clone)]
+pub struct SherpaAsrEngine {
+    sender: mpsc::Sender<RecognitionRequest>,
+}
+
+impl SherpaAsrEngine {
+    /// Create a new engine from a sherpa-onnx recognizer config.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the recognizer cannot be initialized.
+    pub fn create(config: OfflineRecognizerConfig) -> Result<Self, String> {
+        let (sender, mut receiver) = mpsc::channel::<RecognitionRequest>(32);
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
+
+        std::thread::spawn(move || {
+            let Some(recognizer) = OfflineRecognizer::create(&config) else {
+                let _ = ready_tx.send(Err(
+                    "failed to create sherpa-onnx offline recognizer".to_string(),
+                ));
+                return;
+            };
+
+            let _ = ready_tx.send(Ok(()));
+
+            while let Some(request) = receiver.blocking_recv() {
+                let result = Self::run_recognition(&recognizer, &request);
+                let _ = request.response_tx.send(result);
+            }
+        });
+
+        ready_rx
+            .recv()
+            .map_err(|_| "recognizer worker thread panicked during startup".to_string())??;
+
+        Ok(Self { sender })
+    }
+
+    fn run_recognition(
+        recognizer: &OfflineRecognizer,
+        request: &RecognitionRequest,
+    ) -> Result<AsrResult, String> {
+        let stream = recognizer.create_stream();
+        stream.accept_waveform(request.sample_rate, &request.samples);
+        recognizer.decode(&stream);
+        let result = stream
+            .get_result()
+            .ok_or_else(|| "failed to get recognition result".to_string())?;
+        Ok(map_result(result, &request.language))
+    }
+}
+
+#[async_trait]
+impl AsrEngine for SherpaAsrEngine {
+    async fn recognize(
+        &self,
+        samples: &[f32],
+        sample_rate: i32,
+        language: &str,
+    ) -> Result<AsrResult, String> {
+        let (response_tx, response_rx) = oneshot::channel();
+        let request = RecognitionRequest {
+            samples: samples.to_vec(),
+            sample_rate,
+            language: language.to_string(),
+            response_tx,
+        };
+
+        self.sender
+            .send(request)
+            .await
+            .map_err(|_| "recognizer worker is no longer running".to_string())?;
+
+        response_rx
+            .await
+            .map_err(|_| "recognizer result channel closed".to_string())?
+    }
+}
+
+/// Map a sherpa-onnx result into the service-level `AsrResult`.
+fn map_result(result: OfflineRecognizerResult, language: &str) -> AsrResult {
+    let tokens = match (&result.tokens, &result.timestamps, &result.durations) {
+        (tokens, Some(timestamps), Some(durations)) => tokens
+            .iter()
+            .enumerate()
+            .map(|(index, text)| {
+                let start = f64::from(*timestamps.get(index).unwrap_or(&0.0));
+                let duration = f64::from(*durations.get(index).unwrap_or(&0.0));
+                TokenInfo {
+                    text: text.clone(),
+                    confidence: 1.0,
+                    start,
+                    end: start + duration,
+                }
+            })
+            .collect(),
+        (tokens, _, _) => tokens
+            .iter()
+            .map(|text| TokenInfo {
+                text: text.clone(),
+                confidence: 1.0,
+                start: 0.0,
+                end: 0.0,
+            })
+            .collect(),
+    };
+
+    AsrResult {
+        text: result.text,
+        tokens,
+        language: language.to_string(),
+    }
+}
+
+/// Mock ASR engine for unit tests.
+#[cfg(test)]
+pub struct MockAsrEngine {
+    result: Result<AsrResult, String>,
+}
+
+#[cfg(test)]
+impl MockAsrEngine {
+    /// Create a mock that always returns `result`.
+    #[must_use]
+    pub fn new(result: Result<AsrResult, String>) -> Self {
+        Self { result }
+    }
+}
+
+#[cfg(test)]
+#[async_trait]
+impl AsrEngine for MockAsrEngine {
+    async fn recognize(
+        &self,
+        _samples: &[f32],
+        _sample_rate: i32,
+        language: &str,
+    ) -> Result<AsrResult, String> {
+        match &self.result {
+            Ok(result) => Ok(AsrResult {
+                text: result.text.clone(),
+                tokens: result.tokens.clone(),
+                language: language.to_string(),
+            }),
+            Err(err) => Err(err.clone()),
+        }
+    }
+}

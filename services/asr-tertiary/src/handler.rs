@@ -1,0 +1,402 @@
+//! HTTP handlers and ASR engine abstraction for the tertiary ASR service.
+//!
+//! The service exposes:
+//! - `GET /health` — liveness probe.
+//! - `POST /asr` — offline speech recognition on raw WAV bytes.
+
+use async_trait::async_trait;
+use axum::{
+    body::Bytes,
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    response::Json,
+};
+use serde::{Deserialize, Serialize};
+use sherpa_onnx::{OfflineRecognizer, OfflineRecognizerConfig, OfflineRecognizerResult};
+use std::{io::Cursor, sync::Arc};
+use tokio::sync::{mpsc, oneshot};
+
+/// A single recognized token with time boundaries.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TokenInfo {
+    /// Token text.
+    pub text: String,
+    /// Confidence score (1.0 for greedy search; sherpa-onnx does not expose per-token scores).
+    pub confidence: f64,
+    /// Start time in seconds.
+    pub start: f64,
+    /// End time in seconds.
+    pub end: f64,
+}
+
+/// Result of running the ASR engine on an audio segment.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AsrResult {
+    /// Full transcript text.
+    pub text: String,
+    /// Per-token details.
+    pub tokens: Vec<TokenInfo>,
+    /// Detected or requested language code.
+    pub language: String,
+}
+
+/// Response body returned by `POST /asr`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TranscribeResponse {
+    /// Full transcript text.
+    pub text: String,
+    /// Per-token details.
+    pub tokens: Vec<TokenInfo>,
+    /// Detected or requested language code.
+    pub language: String,
+}
+
+/// Shared application state.
+#[derive(Clone)]
+pub struct AppState {
+    /// ASR engine used to process audio.
+    pub engine: Arc<dyn AsrEngine>,
+}
+
+/// Abstraction over an offline ASR engine.
+#[async_trait]
+pub trait AsrEngine: Send + Sync {
+    /// Recognize speech in `samples` at `sample_rate` Hz, using `language` as a hint.
+    async fn recognize(
+        &self,
+        samples: &[f32],
+        sample_rate: i32,
+        language: &str,
+    ) -> Result<AsrResult, String>;
+}
+
+/// Internal request sent to the recognizer worker thread.
+struct RecognitionRequest {
+    samples: Vec<f32>,
+    sample_rate: i32,
+    language: String,
+    response_tx: oneshot::Sender<Result<AsrResult, String>>,
+}
+
+/// ASR engine backed by sherpa-onnx.
+///
+/// The `OfflineRecognizer` type is not `Send`/`Sync` because it wraps a raw C
+/// pointer. To share the engine across Axum's multi-threaded runtime while
+/// keeping the recognizer on a single thread, this struct owns only an async
+/// channel to a dedicated worker thread that actually holds the recognizer.
+#[derive(Clone)]
+pub struct SherpaAsrEngine {
+    sender: mpsc::Sender<RecognitionRequest>,
+}
+
+impl SherpaAsrEngine {
+    /// Create a new engine from a sherpa-onnx recognizer config.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the recognizer cannot be initialized.
+    pub fn create(config: OfflineRecognizerConfig) -> Result<Self, String> {
+        let (sender, mut receiver) = mpsc::channel::<RecognitionRequest>(32);
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
+
+        std::thread::spawn(move || {
+            let Some(recognizer) = OfflineRecognizer::create(&config) else {
+                let _ = ready_tx.send(Err(
+                    "failed to create sherpa-onnx offline recognizer".to_string()
+                ));
+                return;
+            };
+
+            let _ = ready_tx.send(Ok(()));
+
+            while let Some(request) = receiver.blocking_recv() {
+                let result = Self::run_recognition(&recognizer, &request);
+                let _ = request.response_tx.send(result);
+            }
+        });
+
+        ready_rx
+            .recv()
+            .map_err(|_| "recognizer worker thread panicked during startup".to_string())??;
+
+        Ok(Self { sender })
+    }
+
+    fn run_recognition(
+        recognizer: &OfflineRecognizer,
+        request: &RecognitionRequest,
+    ) -> Result<AsrResult, String> {
+        let stream = recognizer.create_stream();
+        stream.accept_waveform(request.sample_rate, &request.samples);
+        recognizer.decode(&stream);
+        let result = stream
+            .get_result()
+            .ok_or_else(|| "failed to get recognition result".to_string())?;
+        Ok(map_result(result, &request.language))
+    }
+}
+
+#[async_trait]
+impl AsrEngine for SherpaAsrEngine {
+    async fn recognize(
+        &self,
+        samples: &[f32],
+        sample_rate: i32,
+        language: &str,
+    ) -> Result<AsrResult, String> {
+        let (response_tx, response_rx) = oneshot::channel();
+        let request = RecognitionRequest {
+            samples: samples.to_vec(),
+            sample_rate,
+            language: language.to_string(),
+            response_tx,
+        };
+
+        self.sender
+            .send(request)
+            .await
+            .map_err(|_| "recognizer worker is no longer running".to_string())?;
+
+        response_rx
+            .await
+            .map_err(|_| "recognizer result channel closed".to_string())?
+    }
+}
+
+/// Map a sherpa-onnx result into the service-level `AsrResult`.
+fn map_result(result: OfflineRecognizerResult, language: &str) -> AsrResult {
+    let tokens = match (&result.tokens, &result.timestamps, &result.durations) {
+        (tokens, Some(timestamps), Some(durations)) => tokens
+            .iter()
+            .enumerate()
+            .map(|(index, text)| {
+                let start = f64::from(*timestamps.get(index).unwrap_or(&0.0));
+                let duration = f64::from(*durations.get(index).unwrap_or(&0.0));
+                TokenInfo {
+                    text: text.clone(),
+                    confidence: 1.0,
+                    start,
+                    end: start + duration,
+                }
+            })
+            .collect(),
+        (tokens, _, _) => tokens
+            .iter()
+            .map(|text| TokenInfo {
+                text: text.clone(),
+                confidence: 1.0,
+                start: 0.0,
+                end: 0.0,
+            })
+            .collect(),
+    };
+
+    AsrResult {
+        text: result.text,
+        tokens,
+        language: language.to_string(),
+    }
+}
+
+/// Decode a WAV file from raw bytes into normalized f32 samples and sample rate.
+///
+/// # Errors
+///
+/// Returns an error if the bytes are not a valid WAV file or contain an
+/// unsupported sample format.
+pub fn decode_wav(bytes: &[u8]) -> Result<(Vec<f32>, i32), String> {
+    let cursor = Cursor::new(bytes.to_vec());
+    let mut reader = hound::WavReader::new(cursor).map_err(|err| format!("invalid wav: {err}"))?;
+    let spec = reader.spec();
+    let sample_rate = i32::try_from(spec.sample_rate)
+        .map_err(|_| format!("unsupported sample rate: {}", spec.sample_rate))?;
+
+    let max = f32::from(i16::MAX);
+    let samples: Result<Vec<f32>, _> = reader
+        .samples::<i16>()
+        .map(|sample| sample.map(|value| f32::from(value) / max))
+        .collect();
+
+    let samples = samples.map_err(|err| format!("wav sample decode error: {err}"))?;
+    Ok((samples, sample_rate))
+}
+
+/// Health check handler.
+#[must_use]
+pub async fn health() -> (StatusCode, &'static str) {
+    (StatusCode::OK, "ok")
+}
+
+/// Transcribe handler: decode WAV bytes and run the ASR engine.
+#[tracing::instrument(skip(state, body))]
+pub async fn transcribe(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<TranscribeResponse>, (StatusCode, String)> {
+    let language = headers
+        .get("X-Language")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("en");
+
+    let (samples, sample_rate) = decode_wav(&body).map_err(|err| (StatusCode::BAD_REQUEST, err))?;
+
+    let result = state
+        .engine
+        .recognize(&samples, sample_rate, language)
+        .await
+        .map_err(|err| (StatusCode::INTERNAL_SERVER_ERROR, err))?;
+
+    Ok(Json(TranscribeResponse {
+        text: result.text,
+        tokens: result.tokens,
+        language: result.language,
+    }))
+}
+
+/// Mock ASR engine for unit tests.
+#[cfg(test)]
+pub struct MockAsrEngine {
+    result: Result<AsrResult, String>,
+}
+
+#[cfg(test)]
+impl MockAsrEngine {
+    /// Create a mock that always returns `result`.
+    #[must_use]
+    pub fn new(result: Result<AsrResult, String>) -> Self {
+        Self { result }
+    }
+}
+
+#[cfg(test)]
+#[async_trait]
+impl AsrEngine for MockAsrEngine {
+    async fn recognize(
+        &self,
+        _samples: &[f32],
+        _sample_rate: i32,
+        language: &str,
+    ) -> Result<AsrResult, String> {
+        match &self.result {
+            Ok(result) => Ok(AsrResult {
+                text: result.text.clone(),
+                tokens: result.tokens.clone(),
+                language: language.to_string(),
+            }),
+            Err(err) => Err(err.clone()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Router, body::Body, http::Request, routing::post};
+    use std::io::Cursor;
+    use tower::util::ServiceExt;
+
+    fn synthetic_wav_bytes() -> Vec<u8> {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut buffer = Vec::new();
+        {
+            let mut writer =
+                hound::WavWriter::new(Cursor::new(&mut buffer), spec).expect("wav writer");
+            for index in 0..16000 {
+                let t = index as f32 / 16000.0;
+                let sample = (2.0 * std::f32::consts::PI * 440.0 * t).sin();
+                writer
+                    .write_sample((sample * f32::from(i16::MAX)) as i16)
+                    .expect("write sample");
+            }
+            writer.finalize().expect("finalize wav");
+        }
+        buffer
+    }
+
+    #[test]
+    fn decode_wav_parses_synthetic_mono_i16() {
+        let bytes = synthetic_wav_bytes();
+        let (samples, rate) = decode_wav(&bytes).expect("decode wav");
+        assert_eq!(rate, 16000);
+        assert_eq!(samples.len(), 16000);
+    }
+
+    #[tokio::test]
+    async fn transcribe_returns_json_with_mock_engine() {
+        let result = AsrResult {
+            text: "hello world".to_string(),
+            tokens: vec![TokenInfo {
+                text: "hello world".to_string(),
+                confidence: 1.0,
+                start: 0.0,
+                end: 1.0,
+            }],
+            language: "en".to_string(),
+        };
+        let state = AppState {
+            engine: Arc::new(MockAsrEngine::new(Ok(result))),
+        };
+        let app = Router::new()
+            .route("/asr", post(transcribe))
+            .with_state(state);
+
+        let bytes = synthetic_wav_bytes();
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/asr")
+                    .header("X-Language", "en")
+                    .body(Body::from(bytes))
+                    .expect("request"),
+            )
+            .await
+            .expect("router response");
+
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("read body");
+        let json: TranscribeResponse = serde_json::from_slice(&body).expect("deserialize response");
+
+        assert_eq!(json.text, "hello world");
+        assert_eq!(json.language, "en");
+        assert_eq!(json.tokens.len(), 1);
+        assert_eq!(json.tokens[0].text, "hello world");
+        assert!((json.tokens[0].confidence - 1.0).abs() < f64::EPSILON);
+    }
+
+    #[tokio::test]
+    async fn transcribe_returns_400_for_invalid_wav() {
+        let state = AppState {
+            engine: Arc::new(MockAsrEngine::new(Ok(AsrResult {
+                text: String::new(),
+                tokens: Vec::new(),
+                language: String::new(),
+            }))),
+        };
+        let app = Router::new()
+            .route("/asr", post(transcribe))
+            .with_state(state);
+
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/asr")
+                    .body(Body::from("not wav bytes"))
+                    .expect("request"),
+            )
+            .await
+            .expect("router response");
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+}

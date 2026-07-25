@@ -131,6 +131,14 @@ Implementation notes, API quirks, deviations from plans, and lessons from each p
 
 _Add more discoveries here as subsequent phases are implemented._
 
+## Phase 02 — asr-tertiary Parakeet-TDT service
+
+- `sherpa-onnx-sys` links native shared libraries (`libsherpa-onnx-c-api.so`, `libonnxruntime.so`) at build time. The build script only uses `SHERPA_ONNX_LIB_DIR` when set; otherwise linking fails. For local development we downloaded `sherpa-onnx-v1.13.4-linux-x64-shared-lib.tar.bz2` from the k2-fsa releases and pointed `SHERPA_ONNX_LIB_DIR` at its `lib/` directory.
+- `OfflineRecognizer` from `sherpa-onnx` is `!Send`/`!Sync` because it wraps a raw C pointer. The handler pattern keeps the recognizer on a dedicated worker thread and exposes an async channel to Axum's multi-threaded runtime, avoiding any `unsafe impl Send/Sync`.
+- Axum 0.7 depends on `tower` 0.5. The workspace declares `tower = "0.4"`, so `asr-tertiary` overrides to `tower = { version = "0.5", features = ["util"] }` so that `tower::util::ServiceExt::oneshot` works with `Router` in tests.
+- `Cargo.toml` was trimmed: removed unused `sap-core` and `tokio-test`, added `reqwest` for the ignored smoke integration test.
+- The Dockerfile downloads the same shared sherpa-onnx archive in the builder stage and copies the `.so` files into the runtime image so the image is self-contained.
+
 ---
 
 ## Dependency Version Notes

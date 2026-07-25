@@ -153,3 +153,19 @@ _Add more discoveries here as subsequent phases are implemented._
 | async-trait | 0.1 | Required for axum extractors and sap-model client traits |
 | serde | 1 | Internally tagged enums: `#[serde(tag = "type")]` |
 | hmac + sha2 | 0.12 / 0.10 | HMAC-SHA256 for token signing |
+
+---
+
+## Phase 02 — Live Model Services
+
+### asr-live-fallback
+
+- **Sherpa-onnx `OnlineRecognizer`/`OnlineStream` are not `Send`**: the wrapper structs contain raw pointers to opaque C types, so Rust does not auto-implement `Send`. Each WebSocket connection owns its own recognizer+stream pair and is only accessed from one task at a time, so an `unsafe impl Send for SherpaLiveStream` is sound. The crate overrides the workspace `unsafe_code = "deny"` lint with `#![allow(unsafe_code)]` and documents the safety rationale.
+
+- **Per-stream recognizer creation**: `SherpaLiveEngine` stores `OnlineRecognizerConfig` and creates a fresh `OnlineRecognizer` plus `OnlineStream` for every WebSocket. This matches the task spec but is expensive; a future optimization could share one recognizer across threads using a dedicated worker thread or a pool.
+
+- **sherpa-onnx-sys links dynamic libraries**: `SHERPA_ONNX_LIB_DIR` must point to a directory containing `libsherpa-onnx-c-api.so` and `libonnxruntime.so`. Local builds/tests require these libraries installed. The Dockerfile downloads the pre-built `sherpa-onnx-v1.13.4-linux-x64-shared-lib` release and sets `LD_LIBRARY_PATH`.
+
+- **cargo-chef + workspace crates**: `cargo chef cook` stubs workspace crate sources (it replaces `lib.rs` with an empty file). The Dockerfile restores the real crate/service sources after `cargo chef cook` and before the final `cargo build`. The builder base image was bumped from `rust:1.85-bookworm` (used in the plan template) to `rust:1.91-bookworm` because current `cargo-chef` dependencies require Rust >= 1.86.
+
+- **Model path is configurable**: `LIVE_FALLBACK_MODEL_PATH` defaults to `/models/funasr-mlt-nano`; `PORT` defaults to `8080`. The service validates that the model can be loaded at startup by creating and immediately dropping an `OnlineRecognizer`.

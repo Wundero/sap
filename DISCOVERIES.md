@@ -89,6 +89,22 @@ Implementation notes, API quirks, deviations from plans, and lessons from each p
 
 ---
 
+## Phase 02 — Model-Serving Services
+
+### T4: diarization
+
+**Sherpa-onnx native libraries required for linking**: The `sherpa-onnx-sys` v0.1.13 build script only emits `cargo:rustc-link-lib=dylib=sherpa-onnx-c-api` and `onnxruntime`. It does not build from source or auto-download. Local builds and the Dockerfile must provide pre-built shared libraries and set `SHERPA_ONNX_LIB_DIR` to the `lib` directory containing `libsherpa-onnx-c-api.so` and `libonnxruntime.so`. The Dockerfile downloads `sherpa-onnx-v1.13.4-linux-x64-shared-lib.tar.bz2` and copies the libraries into the runtime image so the rpath recorded at link time resolves.
+
+**FastClusteringConfig.num_clusters is `i32`, not `Option<i32>`**: The task spec mentioned `Option<i32>`, but the crate uses `i32` with `-1` as the auto-cluster sentinel. The service converts `X-Num-Speakers` to `i32`, defaulting to `-1` when the header is absent.
+
+**OfflineSpeakerDiarization is recreated per request**: The C++ object is not thread-safe for concurrent reuse. `SherpaDiarizer` holds a base `OfflineSpeakerDiarizationConfig`, clones it per call, adjusts `num_clusters`, creates a new `OfflineSpeakerDiarization`, processes the samples, and drops it.
+
+**WAV decode returns sample rate but handler does not validate it**: `decode_wav` returns `(samples, sample_rate)`. The handler ignores the rate because the diarizer expects the segmentation model's sample rate and will error internally if mismatched. Keeping the rate in the signature leaves room for future validation.
+
+**Integration test needs a library target**: Because `tests/smoke.rs` imports `diarization::handler`, the crate needed `src/lib.rs` re-exporting `handler`. The binary remains in `src/main.rs`.
+
+---
+
 ## Phase 02+ (TBD)
 
 _Add discoveries here as subsequent phases are implemented._

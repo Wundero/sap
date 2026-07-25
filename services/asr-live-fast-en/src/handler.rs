@@ -4,13 +4,13 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use async_trait::async_trait;
+use axum::extract::ws::{Message, WebSocket};
 use axum::{
+    Router,
     extract::{State, WebSocketUpgrade},
     response::Response,
     routing::get,
-    Router,
 };
-use axum::extract::ws::{Message, WebSocket};
 use sap_live_core::chunk::parse_frame;
 use sap_live_core::events::LiveEvent;
 use sherpa_onnx::{OnlineRecognizer, OnlineRecognizerConfig, OnlineStream};
@@ -125,7 +125,15 @@ async fn handle_socket<E: LiveEngine>(mut socket: WebSocket, state: AppState<E>)
     loop {
         match socket.recv().await {
             Some(Ok(Message::Binary(data))) => {
-                if let Err(err) = process_binary_message(&state, &mut stream, &data, &mut total_samples, &mut socket).await {
+                if let Err(err) = process_binary_message(
+                    &state,
+                    &mut stream,
+                    &data,
+                    &mut total_samples,
+                    &mut socket,
+                )
+                .await
+                {
                     tracing::error!(error = %err, "error processing binary message");
                     break;
                 }

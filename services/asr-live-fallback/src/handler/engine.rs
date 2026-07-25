@@ -123,7 +123,10 @@ impl LiveEngine for MockLiveEngine {
         }
     }
 
-    fn end_stream(&self, _stream: &mut dyn super::LiveStream) -> Result<Vec<LiveTextEvent>, String> {
+    fn end_stream(
+        &self,
+        _stream: &mut dyn super::LiveStream,
+    ) -> Result<Vec<LiveTextEvent>, String> {
         Ok(vec![
             LiveTextEvent::final_text("mock final", 0.0),
             LiveTextEvent::turn_end(),

@@ -6,11 +6,11 @@
 
 use std::sync::Arc;
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::State;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use sap_live_core::chunk::{parse_frame, ChunkFrame};
+use sap_live_core::chunk::{ChunkFrame, parse_frame};
 
 pub mod engine;
 pub mod event;

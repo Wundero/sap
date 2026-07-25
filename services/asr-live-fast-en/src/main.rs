@@ -5,13 +5,14 @@ use std::sync::Arc;
 use anyhow::Context;
 mod handler;
 
-use handler::{router, AppState, SherpaLiveEngine};
+use handler::{AppState, SherpaLiveEngine, router};
 use sherpa_onnx::{OnlineRecognizerConfig, OnlineTransducerModelConfig};
 
 fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt::init();
 
-    let model_path = std::env::var("ZIPFORMER_EN_MODEL_PATH").unwrap_or_else(|_| "/models/zipformer-en".into());
+    let model_path =
+        std::env::var("ZIPFORMER_EN_MODEL_PATH").unwrap_or_else(|_| "/models/zipformer-en".into());
     let port = std::env::var("PORT")
         .unwrap_or_else(|_| "8080".into())
         .parse::<u16>()
@@ -31,11 +32,7 @@ fn main() -> anyhow::Result<()> {
     tracing::info!(%port, %model_path, "asr-live-fast-en listening");
 
     let runtime = tokio::runtime::Runtime::new()?;
-    runtime.block_on(async {
-        axum::serve(listener, app)
-            .await
-            .context("server error")
-    })
+    runtime.block_on(async { axum::serve(listener, app).await.context("server error") })
 }
 
 fn build_recognizer_config(model_path: &str) -> OnlineRecognizerConfig {

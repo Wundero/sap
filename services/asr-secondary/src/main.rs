@@ -6,8 +6,8 @@
 
 use asr_secondary::handler::{self, AppState, SherpaAsrEngine};
 use axum::{
-    routing::{get, post},
     Router,
+    routing::{get, post},
 };
 use sherpa_onnx::{OfflineRecognizerConfig, OfflineWhisperModelConfig};
 use std::sync::Arc;

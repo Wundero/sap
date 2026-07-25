@@ -169,3 +169,28 @@ _Add more discoveries here as subsequent phases are implemented._
 - **cargo-chef + workspace crates**: `cargo chef cook` stubs workspace crate sources (it replaces `lib.rs` with an empty file). The Dockerfile restores the real crate/service sources after `cargo chef cook` and before the final `cargo build`. The builder base image was bumped from `rust:1.85-bookworm` (used in the plan template) to `rust:1.91-bookworm` because current `cargo-chef` dependencies require Rust >= 1.86.
 
 - **Model path is configurable**: `LIVE_FALLBACK_MODEL_PATH` defaults to `/models/funasr-mlt-nano`; `PORT` defaults to `8080`. The service validates that the model can be loaded at startup by creating and immediately dropping an `OnlineRecognizer`.
+
+### Phase 02 — Overall Summary
+
+- **Endpoint deviation from sap-model clients**: Services use plan's endpoint spec (`POST /asr` with raw bytes + headers for secondary/tertiary, `POST /diarize` for diarization, `POST /v1/chat/completions` for asr-primary). The sap-model `Http*Client` implementations (currently sending multipart to `POST /transcribe`) need reconciliation in a follow-up. Documented in plan as a known divergence.
+
+- **Service endpoint map**:
+  | Service | Endpoint | Request | Response |
+  |---------|----------|---------|----------|
+  | asr-primary | POST /v1/chat/completions | OpenAI JSON | OpenAI + logprobs |
+  | asr-secondary | POST /asr | Raw bytes + X-Language | { text, tokens, language } |
+  | asr-tertiary | POST /asr | Raw bytes + X-Language | { text, tokens, language } |
+  | diarization | POST /diarize | Raw bytes + X-Num-Speakers | { turns: [{start,end,speaker}] } |
+  | asr-live-fallback | WS /stream | ChunkFrame binary | LiveEvent JSON |
+  | asr-live-fast-en | WS /stream | ChunkFrame binary | LiveEvent JSON |
+  | All | GET /health | — | 200 "ok" |
+
+- **FunASR-MLT-Nano streaming unavailability**: The `OnlineModelConfig` does not support FunASR models. asr-live-fallback uses bilingual zh-en Zipformer (streaming transducer) as the multilingual fallback. If FunASR-MLT-Nano becomes available as a streaming model, only the env var `LIVE_FALLBACK_MODEL_PATH` and config struct need changing.
+
+- **Dockerfile cargo-chef builder Rust version**: The plan template's `rust:1.85-bookworm` was bumped to `rust:1.91-bookworm` because current `cargo-chef` dependencies require >= 1.86.
+
+- **asr-primary (Python)**: vLLM not available on build machine. Implementation passes `python -m py_compile` syntax check and 4 pytest smoke tests (TestClient + mock). Real validation requires GPU and model weights.
+
+- **Docker compose**: 6 model services added to `docker-compose.yml` with ports 8000-8005, volume mounts for `/models:ro`, healthchecks, GPU reservation for asr-primary, `start_period` for model loading delays.
+
+- **fetch-models.sh**: Downloads 8 model archives from k2-fsa GitHub releases (whisper-large-v3, parakeet-tdt, pyannote-segmentation, 3dspeaker-embedding, bilingual zh-en streaming fallback, zipformer-en, silero-vad, LID). Qwen3-ASR documented as Hugging Face manual step. Checksum verification included.

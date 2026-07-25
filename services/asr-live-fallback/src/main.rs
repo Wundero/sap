@@ -8,13 +8,13 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use anyhow::Context;
-use axum::{routing::get, Router};
+use axum::{Router, routing::get};
 use sherpa_onnx::{OnlineParaformerModelConfig, OnlineRecognizer, OnlineRecognizerConfig};
 use tower_http::trace::TraceLayer;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
-use asr_live_fallback::handler::{health, ws_stream, AppState, SherpaLiveEngine};
+use asr_live_fallback::handler::{AppState, SherpaLiveEngine, health, ws_stream};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -53,17 +53,13 @@ async fn main() -> anyhow::Result<()> {
         .layer(TraceLayer::new_for_http())
         .with_state(state);
 
-    let addr: SocketAddr = format!("0.0.0.0:{port}")
-        .parse()
-        .context("invalid PORT")?;
+    let addr: SocketAddr = format!("0.0.0.0:{port}").parse().context("invalid PORT")?;
     let listener = tokio::net::TcpListener::bind(addr)
         .await
         .context("failed to bind listener")?;
 
     tracing::info!(%addr, "asr-live-fallback listening");
-    axum::serve(listener, app)
-        .await
-        .context("server error")?;
+    axum::serve(listener, app).await.context("server error")?;
 
     Ok(())
 }

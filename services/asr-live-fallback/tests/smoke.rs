@@ -5,8 +5,8 @@
 
 use std::sync::Arc;
 
-use asr_live_fallback::handler::{ws_stream, AppState, MockLiveEngine};
-use axum::{routing::get, Router};
+use asr_live_fallback::handler::{AppState, MockLiveEngine, ws_stream};
+use axum::{Router, routing::get};
 use futures_util::{SinkExt, StreamExt};
 
 fn make_frame(seq: u32, payload: &[u8], flags: u8) -> Vec<u8> {

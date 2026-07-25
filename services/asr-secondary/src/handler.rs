@@ -48,8 +48,7 @@ pub async fn transcribe(
         .and_then(|value| value.to_str().ok())
         .unwrap_or("en");
 
-    let (samples, sample_rate) =
-        decode_wav(&body).map_err(|err| (StatusCode::BAD_REQUEST, err))?;
+    let (samples, sample_rate) = decode_wav(&body).map_err(|err| (StatusCode::BAD_REQUEST, err))?;
 
     let result = state
         .engine
@@ -67,7 +66,7 @@ pub async fn transcribe(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::{body::Body, http::Request, routing::post, Router};
+    use axum::{Router, body::Body, http::Request, routing::post};
     use tower::ServiceExt;
 
     fn synthetic_wav_bytes() -> Vec<u8> {
@@ -130,8 +129,7 @@ mod tests {
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .expect("read body");
-        let json: TranscribeResponse =
-            serde_json::from_slice(&body).expect("deserialize response");
+        let json: TranscribeResponse = serde_json::from_slice(&body).expect("deserialize response");
 
         assert_eq!(json.text, "hello world");
         assert_eq!(json.language, "en");

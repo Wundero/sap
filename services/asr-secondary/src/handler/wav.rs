@@ -10,8 +10,7 @@ use std::io::Cursor;
 /// unsupported sample format.
 pub fn decode_wav(bytes: &[u8]) -> Result<(Vec<f32>, i32), String> {
     let cursor = Cursor::new(bytes.to_vec());
-    let mut reader =
-        hound::WavReader::new(cursor).map_err(|err| format!("invalid wav: {err}"))?;
+    let mut reader = hound::WavReader::new(cursor).map_err(|err| format!("invalid wav: {err}"))?;
     let spec = reader.spec();
     let sample_rate = i32::try_from(spec.sample_rate)
         .map_err(|_| format!("unsupported sample rate: {}", spec.sample_rate))?;

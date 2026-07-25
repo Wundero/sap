@@ -50,7 +50,7 @@ impl SherpaAsrEngine {
         std::thread::spawn(move || {
             let Some(recognizer) = OfflineRecognizer::create(&config) else {
                 let _ = ready_tx.send(Err(
-                    "failed to create sherpa-onnx offline recognizer".to_string(),
+                    "failed to create sherpa-onnx offline recognizer".to_string()
                 ));
                 return;
             };

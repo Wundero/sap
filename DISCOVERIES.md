@@ -219,3 +219,12 @@ _Add more discoveries here as subsequent phases are implemented._
 - **Handler takes `&str` job_id, not `&JobId`**: The handler works with raw Redis hash keys. It receives `job_id: &str` for flexibility (stream messages provide job_id as string). Internally reconstructs `JobId` for the `EscalateReconcileMessage` via `uuid::Uuid::parse_str`.
 - **Stub merge logic**: Single pass-through segment spanning full diarization range. Speaker from first turn. Language/text from transcript. Confidence hardcoded 0.99. Fields `escalated: false`, `agreement_score: None`, `flagged_for_review: false`, `hypotheses: None` are stub defaults — will be set by later stages (escalate-reconcile).
 - **ACK on failure**: Main loop ACKs even on handler failure to avoid poison-pill redelivery loop. Dead-letter queue integration is future work.
+
+### Phase 03 — Task 6: escalate-reconcile-worker (width=0 passthrough)
+
+- **lib.rs added for integration test**: Binary crate alone cannot be imported from `tests/`. Added `src/lib.rs` re-exporting `pub mod handler;` — same pattern as diarize/transcribe/align-merge workers. Cargo auto-detects lib+bin from `src/lib.rs` + `[[bin]]`; no `[lib]` section needed.
+- **No `JobState::set_segments` exists**: Shared crate code must not change. Handler overwrites segments directly via `cmd("HSET").arg(job_key).arg("segments").arg(json)` — matches `append_segments` internals, avoids touching `sap-redis`.
+- **Width>0 deliberately unimplemented**: Handler only branches on `escalation_width == 0`; any non-zero width falls through to enqueue without segment mutation. Future phase owns real escalation logic.
+- **ACK only after successful handler**: Main loop ACKs after `process` returns `Ok`; on error message left pending for redelivery (avoids data loss on enqueue failure). Differs from align-merge worker which ACKs on failure to avoid poison-pill loop.
+- **`entry.get::<String>("data")` needs turbofish**: `redis::streams::StreamId::get<T: FromRedisValue>` can't infer `T` from `let Some(data) = ...` in a `let-else`; explicit `::<String>` required.
+- **`SapConfig::load()` returns `Result`**: Return type is `Result<Self, Box<figment::Error>>`; main unwraps via `?` with context, not `.load()` directly.

@@ -211,6 +211,18 @@ _Add more discoveries here as subsequent phases are implemented._
 
 ## Phase 03 — Passthrough Pipeline
 
+### Task 3: diarize-worker (stub diarization + fan-in)
+
+- **Lib+bin pattern for integration tests**: Added `src/lib.rs` with `pub mod handler;` so integration tests in `tests/` can import `diarize_worker::handler::process`. Without `[lib]` section in `Cargo.toml`, the binary crate's modules are inaccessible from integration tests — same pattern as transcribe/align-merge/escalate-reconcile workers.
+
+- **Shared downstream stream requires serial test execution**: The handler hardcodes `Q_ALIGN_MERGE` for the FanInGate downstream key. Multiple integration tests writing to the same stream cause cross-test interference (observed: downstream counts of 2 or 3 instead of expected 1). Fix: each test calls `DEL q:align-merge` at start, and tests run with `--test-threads=1`.
+
+- **Stub diarization uses hound for audio duration**: The handler calls `hound::WavReader::open()` to read sample count and sample rate, computing `duration = num_samples / sample_rate`. This avoids a hard dependency on `sap-audio` (which carries sherpa-onnx native lib requirements). The stub produces exactly one turn (`SPEAKER_00`) spanning 0.0 to the full audio duration.
+
+- **FanInGate mirrors transcribe-worker pattern**: The diarize handler calls `FanInGate::check_and_enqueue` with `stage="diarize"` and `required_stages=&["diarize", "transcribe"]`. Idempotency via `HSETNX` confirmed by double-redelivery test — second call returns `triggered=false` and downstream has exactly one entry.
+
+- **Two Redis connections in main**: The consumer wraps a `ConnectionManager` for stream ops (XREADGROUP, XACK). A separate `ConnectionManager` serves the handler (HSET, FanInGate). `StreamConsumer` does not expose its inner connection, so both are created from the same `redis::Client` — one for consumer, one for handler.
+
 ### Task 5: align-merge-worker
 
 - **Lib+bin pattern for integration tests**: Integration tests in `tests/` can only import from library crates. Added `src/lib.rs` that re-exports `pub mod handler; pub mod merge;` so integration tests can call `align_merge_worker::handler::handle_merge()`. The `main.rs` binary imports from the library crate.

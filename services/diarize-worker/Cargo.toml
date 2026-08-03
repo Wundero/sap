@@ -3,6 +3,10 @@ name = "diarize-worker"
 version = "0.1.0"
 edition = "2024"
 
+[lib]
+name = "diarize_worker"
+path = "src/lib.rs"
+
 [[bin]]
 name = "diarize-worker"
 path = "src/main.rs"
@@ -15,8 +19,13 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
 redis = { workspace = true }
+hound = { workspace = true }
 sap-core = { path = "../../crates/sap-core" }
 sap-queue = { path = "../../crates/sap-queue" }
 sap-redis = { path = "../../crates/sap-redis" }
 sap-model = { path = "../../crates/sap-model" }
+
+[dev-dependencies]
+uuid = { workspace = true }
+tempfile = "3"
 

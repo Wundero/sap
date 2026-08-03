@@ -7,6 +7,10 @@ edition = "2024"
 name = "speaker-label-worker"
 path = "src/main.rs"
 
+[lib]
+name = "speaker_label_worker"
+path = "src/lib.rs"
+
 [dependencies]
 tokio = { workspace = true }
 serde = { workspace = true }

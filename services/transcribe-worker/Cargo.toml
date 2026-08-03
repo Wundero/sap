@@ -7,6 +7,10 @@ edition = "2024"
 name = "transcribe-worker"
 path = "src/main.rs"
 
+[lib]
+name = "transcribe_worker"
+path = "src/lib.rs"
+
 [dependencies]
 tokio = { workspace = true }
 serde = { workspace = true }
@@ -20,3 +24,7 @@ sap-queue = { path = "../../crates/sap-queue" }
 sap-redis = { path = "../../crates/sap-redis" }
 sap-model = { path = "../../crates/sap-model" }
 
+[dev-dependencies]
+tokio = { workspace = true }
+redis = { workspace = true }
+serde_json = { workspace = true }

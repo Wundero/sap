@@ -194,3 +194,28 @@ _Add more discoveries here as subsequent phases are implemented._
 - **Docker compose**: 6 model services added to `docker-compose.yml` with ports 8000-8005, volume mounts for `/models:ro`, healthchecks, GPU reservation for asr-primary, `start_period` for model loading delays.
 
 - **fetch-models.sh**: Downloads 8 model archives from k2-fsa GitHub releases (whisper-large-v3, parakeet-tdt, pyannote-segmentation, 3dspeaker-embedding, bilingual zh-en streaming fallback, zipformer-en, silero-vad, LID). Qwen3-ASR documented as Hugging Face manual step. Checksum verification included.
+
+---
+
+## Phase 03 — Passthrough Pipeline (Task 4: transcribe-worker)
+
+- **Integration tests need `--test-threads=1`**: All transcribe-worker integration tests share the live Redis instance at `127.0.0.1:6379`. Multiple tests write to the same `Q_ALIGN_MERGE` stream. The tests clean up the stream via `DEL` at the start of each test, but parallel execution causes races. Run with `cargo test --test integration_test -p transcribe-worker -- --test-threads=1`.
+
+- **Pattern: lib.rs for binary crate testing**: The transcribe-worker binary crate needs `[lib]` section in `Cargo.toml` so integration tests in `tests/` can import `transcribe_worker::handler::process`. Without this, there's no way to test the handler logic from integration tests (Rust binaries don't expose their modules to integration tests).
+
+- **FanInGate mirrors diarize-worker pattern**: The transcribe handler calls `FanInGate::check_and_enqueue` with `stage="transcribe"` and `required_stages=&["diarize", "transcribe"]`. The FanInGate uses `HSETNX` for idempotency — tested via double-redelivery scenario.
+
+- **SapConfig::load() requires sap.toml or SAP_ env vars**: The main binary calls `SapConfig::load()` which looks for `sap.toml` in the working directory or `SAP_REDIS_URL` environment variable. Tests bypass this by connecting directly to `redis://127.0.0.1:6379/`.
+
+---
+
+## Phase 03 — Passthrough Pipeline
+
+### Task 5: align-merge-worker
+
+- **Lib+bin pattern for integration tests**: Integration tests in `tests/` can only import from library crates. Added `src/lib.rs` that re-exports `pub mod handler; pub mod merge;` so integration tests can call `align_merge_worker::handler::handle_merge()`. The `main.rs` binary imports from the library crate.
+- **`uuid` dev-dependency needed for tests**: `JobId` uses `uuid::Uuid` internally, but the test compares `uuid::Uuid::from(job_id)` values. Added `uuid = { workspace = true }` to dependencies.
+- **`redis::AsyncCommands` for `xread_options`**: The test's `read_stream_message` helper uses `conn.xread_options()` which requires `use redis::AsyncCommands` in scope. Without it, "no method named xread_options" error.
+- **Handler takes `&str` job_id, not `&JobId`**: The handler works with raw Redis hash keys. It receives `job_id: &str` for flexibility (stream messages provide job_id as string). Internally reconstructs `JobId` for the `EscalateReconcileMessage` via `uuid::Uuid::parse_str`.
+- **Stub merge logic**: Single pass-through segment spanning full diarization range. Speaker from first turn. Language/text from transcript. Confidence hardcoded 0.99. Fields `escalated: false`, `agreement_score: None`, `flagged_for_review: false`, `hypotheses: None` are stub defaults — will be set by later stages (escalate-reconcile).
+- **ACK on failure**: Main loop ACKs even on handler failure to avoid poison-pill redelivery loop. Dead-letter queue integration is future work.

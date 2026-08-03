@@ -18,4 +18,5 @@ redis = { workspace = true }
 sap-core = { path = "../../crates/sap-core" }
 sap-queue = { path = "../../crates/sap-queue" }
 sap-redis = { path = "../../crates/sap-redis" }
+uuid = { workspace = true }
 

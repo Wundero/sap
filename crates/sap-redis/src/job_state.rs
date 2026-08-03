@@ -3,7 +3,7 @@
 use redis::RedisResult;
 use redis::aio::ConnectionManager;
 use redis::cmd;
-use sap_core::types::{Segment, TranscriptResult};
+use sap_core::types::{Segment, TranscriptionRequest, TranscriptResult};
 
 /// Persists per-job state in a Redis hash keyed `job:{job_id}`.
 ///
@@ -86,6 +86,51 @@ impl JobState {
         Ok(())
     }
 
+    /// Store the creation timestamp for a job as an ISO 8601 string.
+    pub async fn set_created_at(
+        &mut self,
+        job_id: &str,
+        datetime: chrono::DateTime<chrono::Utc>,
+    ) -> RedisResult<()> {
+        let key = format!("job:{job_id}");
+        cmd("HSET")
+            .arg(&key)
+            .arg("created_at")
+            .arg(datetime.to_rfc3339())
+            .query_async::<_, i64>(&mut self.conn)
+            .await?;
+        Ok(())
+    }
+
+    /// Store the serialized transcription request JSON for a job.
+    pub async fn set_request_json(
+        &mut self,
+        job_id: &str,
+        request: &TranscriptionRequest,
+    ) -> RedisResult<()> {
+        let key = format!("job:{job_id}");
+        let json = serde_json::to_string(request).expect("serialize TranscriptionRequest");
+        cmd("HSET")
+            .arg(&key)
+            .arg("request_json")
+            .arg(&json)
+            .query_async::<_, i64>(&mut self.conn)
+            .await?;
+        Ok(())
+    }
+
+    /// Store the webhook URL string for a job.
+    pub async fn set_webhook_url(&mut self, job_id: &str, url: &str) -> RedisResult<()> {
+        let key = format!("job:{job_id}");
+        cmd("HSET")
+            .arg(&key)
+            .arg("webhook_url")
+            .arg(url)
+            .query_async::<_, i64>(&mut self.conn)
+            .await?;
+        Ok(())
+    }
+
     /// Retrieve the stored transcript result, or `None` if unset.
     pub async fn get_result(&mut self, job_id: &str) -> RedisResult<Option<TranscriptResult>> {
         let key = format!("job:{job_id}");
@@ -105,7 +150,7 @@ impl JobState {
 mod tests {
     use super::*;
     use chrono::Utc;
-    use sap_core::types::{JobId, SpeakerCluster};
+    use sap_core::types::{JobId, SpeakerCluster, TranscriptionRequest};
 
     async fn get_test_conn() -> ConnectionManager {
         let client = redis::Client::open("redis://127.0.0.1:6379/").unwrap();
@@ -203,6 +248,100 @@ mod tests {
         let got = got.expect("result present");
         assert_eq!(got.segments.len(), 1);
         assert_eq!(got.dominant_language, Some("en".into()));
+
+        let _: () = cmd("DEL")
+            .arg(format!("job:{job_id}"))
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn set_and_get_created_at() {
+        let job_id = uuid::Uuid::new_v4().to_string();
+        let mut conn = get_test_conn().await;
+        let mut state = JobState::new(conn.clone());
+
+        let now = Utc::now();
+        state
+            .set_created_at(&job_id, now)
+            .await
+            .expect("set created_at");
+
+        let stored: Option<String> = cmd("HGET")
+            .arg(format!("job:{job_id}"))
+            .arg("created_at")
+            .query_async(&mut conn)
+            .await
+            .expect("hget created_at");
+        let stored = stored.expect("created_at present");
+        let parsed = stored
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .expect("stored ISO 8601 parses");
+        assert!((parsed - now).num_seconds().abs() <= 1, "timestamp round-trips");
+
+        let _: () = cmd("DEL")
+            .arg(format!("job:{job_id}"))
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn set_and_get_request_json() {
+        let job_id = uuid::Uuid::new_v4().to_string();
+        let mut conn = get_test_conn().await;
+        let mut state = JobState::new(conn.clone());
+
+        let request = TranscriptionRequest {
+            audio_path: "/tmp/audio.wav".into(),
+            num_speakers: Some(2),
+            keyterms: Some(vec!["meeting".into()]),
+            language: Some("en".into()),
+            webhook_url: Some("https://example.com/hook".into()),
+        };
+        state
+            .set_request_json(&job_id, &request)
+            .await
+            .expect("set request_json");
+
+        let stored: Option<String> = cmd("HGET")
+            .arg(format!("job:{job_id}"))
+            .arg("request_json")
+            .query_async(&mut conn)
+            .await
+            .expect("hget request_json");
+        let stored = stored.expect("request_json present");
+        let deserialized: TranscriptionRequest =
+            serde_json::from_str(&stored).expect("deserialize request_json");
+        assert_eq!(deserialized, request);
+
+        let _: () = cmd("DEL")
+            .arg(format!("job:{job_id}"))
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn set_and_get_webhook_url() {
+        let job_id = uuid::Uuid::new_v4().to_string();
+        let mut conn = get_test_conn().await;
+        let mut state = JobState::new(conn.clone());
+
+        let url = "https://example.com/hook";
+        state
+            .set_webhook_url(&job_id, url)
+            .await
+            .expect("set webhook_url");
+
+        let stored: Option<String> = cmd("HGET")
+            .arg(format!("job:{job_id}"))
+            .arg("webhook_url")
+            .query_async(&mut conn)
+            .await
+            .expect("hget webhook_url");
+        assert_eq!(stored.as_deref(), Some(url));
 
         let _: () = cmd("DEL")
             .arg(format!("job:{job_id}"))

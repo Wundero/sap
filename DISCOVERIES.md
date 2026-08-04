@@ -240,3 +240,14 @@ _Add more discoveries here as subsequent phases are implemented._
 - **ACK only after successful handler**: Main loop ACKs after `process` returns `Ok`; on error message left pending for redelivery (avoids data loss on enqueue failure). Differs from align-merge worker which ACKs on failure to avoid poison-pill loop.
 - **`entry.get::<String>("data")` needs turbofish**: `redis::streams::StreamId::get<T: FromRedisValue>` can't infer `T` from `let Some(data) = ...` in a `let-else`; explicit `::<String>` required.
 - **`SapConfig::load()` returns `Result`**: Return type is `Result<Self, Box<figment::Error>>`; main unwraps via `?` with context, not `.load()` directly.
+
+### Phase 03 — Task 1: Gateway Service
+
+- **axum 0.7 uses `:param` not `{param}` in routes**: Despite axum 0.7.9 switching to matchit 0.7.x, path parameters use `:param` syntax (`/v1/transcriptions/:job_id`), NOT `{param}`. The `{param}` syntax is matchit 0.8+ (future axum 0.8). Route mismatch caused silent 404 — handler never called, no error logged.
+- **lib.rs needed for integration tests**: Binary crates can't be imported from `tests/`. Added `[lib]` section to Cargo.toml + `src/lib.rs` re-exporting public modules. Same pattern as asr-secondary worker.
+- **Pub/sub race: subscribe before enqueue**: `CompletionBridge::wait_for_completion` subscribes AND waits in one call. If enqueue happens before subscribe, downstream worker may publish before gateway subscribes, losing the message. Added `subscribe_then_wait()` that subscribes first, then runs enqueue closure, then waits. This prevents the race condition in held-connection tests.
+- **`GatewayConfig` constructed directly in tests**: Integration tests bypass `SapConfig::load()` (which reads `sap.toml` file). Instead construct `GatewayConfig` struct directly with test values. Port 0 for OS-assigned port.
+- **XREAD parsing structure**: Redis `XREAD BLOCK ... STREAMS key $` returns `Bulk([Bulk([key, Bulk([Bulk([id, Bulk([field, value])])])])])`. Deeper nesting than expected — four levels of Bulk wrapping to reach field data. Comments document the unwrap chain.
+- **`sap-audio` moved to dev-dependencies**: Not directly used by gateway source code. Kept only in `[dev-dependencies]` for integration test audio generation. Prevents `unused_crate_dependencies` clippy warning.
+- **`futures-util` added to dependencies**: `subscribe_then_wait()` uses `StreamExt::next()` on Redis pubsub stream. `futures-util` was not a transitive dependency from `sap-redis` — needed direct dependency.
+- **sccache breaks rebuilds**: `RUSTC_WRAPPER=/home/sam/.cargo/bin/sccache` (set in workspace `Cargo.toml [build]`) caused "No such file or directory" errors on incremental rebuilds. Used `RUSTC_WRAPPER=""` for test/build commands.

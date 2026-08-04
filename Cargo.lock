@@ -581,6 +581,7 @@ name = "finalize-worker"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "chrono",
  "redis",
  "reqwest",
  "sap-core",
@@ -591,6 +592,8 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid",
+ "wiremock",
 ]
 
 [[package]]
@@ -724,6 +727,7 @@ dependencies = [
  "anyhow",
  "axum",
  "chrono",
+ "futures-util",
  "redis",
  "reqwest",
  "sap-audio",

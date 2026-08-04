@@ -11,7 +11,8 @@ use sap_core::config::SapConfig;
 use sap_queue::messages::EscalateReconcileMessage;
 use sap_queue::streams::Q_ESCALATE_RECONCILE;
 use sap_redis::consumer::StreamConsumer;
-use tracing::info;
+use std::time::Duration;
+use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
 /// Redis consumer-group name for this worker.
@@ -49,6 +50,8 @@ async fn main() -> anyhow::Result<()> {
         "escalate-reconcile-worker listening"
     );
 
+    claim_and_process_pending(&mut consumer, &conn).await;
+
     loop {
         let Some(reply) = consumer.next_message(5000).await? else {
             continue;
@@ -73,6 +76,61 @@ async fn main() -> anyhow::Result<()> {
                         );
                     }
                 }
+            }
+        }
+    }
+}
+
+async fn claim_and_process_pending(
+    consumer: &mut StreamConsumer,
+    conn: &ConnectionManager,
+) {
+    let reply = match consumer.claim_pending(Duration::from_secs(30)).await {
+        Ok(reply) => reply,
+        Err(err) => {
+            error!(error = %err, "claim_pending failed, continuing");
+            return;
+        }
+    };
+
+    if reply.ids.is_empty() {
+        return;
+    }
+
+    info!(count = reply.ids.len(), "claimed pending messages, processing");
+
+    for entry in &reply.ids {
+        let data = match entry.get::<String>("data") {
+            Some(data) => data,
+            None => {
+                warn!(id = %entry.id, "claimed message has no data field");
+                let _ = consumer.ack_message(&entry.id).await;
+                continue;
+            }
+        };
+
+        let msg: EscalateReconcileMessage = match serde_json::from_str(&data) {
+            Ok(msg) => msg,
+            Err(err) => {
+                error!(id = %entry.id, error = %err, "claimed message deserialization failed");
+                let _ = consumer.ack_message(&entry.id).await;
+                continue;
+            }
+        };
+
+        match handler::process(conn, &msg).await {
+            Ok(()) => {
+                if let Err(err) = consumer.ack_message(&entry.id).await {
+                    error!(id = %entry.id, error = %err, "ack of claimed message failed");
+                }
+            }
+            Err(err) => {
+                error!(
+                    id = %entry.id,
+                    job_id = %msg.job_id,
+                    error = %err,
+                    "processing claimed message failed; leaving pending"
+                );
             }
         }
     }

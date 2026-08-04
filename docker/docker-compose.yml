@@ -162,6 +162,142 @@ services:
       start_period: 10s
     restart: unless-stopped
 
+  gateway:
+    build:
+      context: ..
+      dockerfile: services/gateway/Dockerfile
+    container_name: sap-gateway
+    ports:
+      - "3000:3000"
+    volumes:
+      - sap_audio:/tmp/sap-audio
+    environment:
+      REDIS_URL: redis://redis:6379
+      SHARED_VOLUME_PATH: /tmp/sap-audio
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  preprocess-worker:
+    build:
+      context: ..
+      dockerfile: services/preprocess-worker/Dockerfile
+    container_name: sap-preprocess-worker
+    volumes:
+      - sap_audio:/tmp/sap-audio
+    environment:
+      REDIS_URL: redis://redis:6379
+      SHARED_VOLUME_PATH: /tmp/sap-audio
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  diarize-worker:
+    build:
+      context: ..
+      dockerfile: services/diarize-worker/Dockerfile
+    container_name: sap-diarize-worker
+    volumes:
+      - sap_audio:/tmp/sap-audio
+    environment:
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  transcribe-worker:
+    build:
+      context: ..
+      dockerfile: services/transcribe-worker/Dockerfile
+    container_name: sap-transcribe-worker
+    volumes:
+      - sap_audio:/tmp/sap-audio
+    environment:
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  align-merge-worker:
+    build:
+      context: ..
+      dockerfile: services/align-merge-worker/Dockerfile
+    container_name: sap-align-merge-worker
+    environment:
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  escalate-reconcile-worker:
+    build:
+      context: ..
+      dockerfile: services/escalate-reconcile-worker/Dockerfile
+    container_name: sap-escalate-reconcile-worker
+    environment:
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  speaker-label-worker:
+    build:
+      context: ..
+      dockerfile: services/speaker-label-worker/Dockerfile
+    container_name: sap-speaker-label-worker
+    environment:
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  finalize-worker:
+    build:
+      context: ..
+      dockerfile: services/finalize-worker/Dockerfile
+    container_name: sap-finalize-worker
+    environment:
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  dlq-worker:
+    build:
+      context: ..
+      dockerfile: services/dlq-worker/Dockerfile
+    container_name: sap-dlq-worker
+    ports:
+      - "8090:8090"
+    environment:
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8090/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
 volumes:
   redis_data:
   pg_data:

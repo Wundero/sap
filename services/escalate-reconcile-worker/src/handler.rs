@@ -1,4 +1,7 @@
 //! Escalate-reconcile handler: passthrough for `escalation_width == 0`.
+//!
+//! Includes an idempotency guard so re-delivery of an already-processed job
+//! skips segment clearing while still fanning out a [`SpeakerLabelMessage`].
 
 use anyhow::{Context, Result};
 use redis::aio::ConnectionManager;
@@ -19,6 +22,11 @@ use tracing::info;
 /// written back, and a [`SpeakerLabelMessage`] is enqueued on
 /// [`Q_SPEAKER_LABEL`] with no speaker source.
 ///
+/// An idempotency guard checks the `escalate_reconcile_done` flag before
+/// clearing. If already set the handler still enqueues a downstream message
+/// (harmless duplicate) so the pipeline does not stall, but skips the
+/// segment-clearing work.
+///
 /// # Errors
 ///
 /// Returns an error if reading segments, storing them, or enqueueing the
@@ -28,6 +36,30 @@ pub async fn process(
     msg: &EscalateReconcileMessage,
 ) -> Result<()> {
     let job_id = msg.job_id.to_string();
+
+    let mut guard_state = JobState::new(conn.clone());
+    let done: Option<String> = guard_state
+        .hget(&job_id, "escalate_reconcile_done")
+        .await
+        .context("read escalate_reconcile_done flag")?;
+    if done.as_deref() == Some("1") {
+        info!(
+            job_id = %job_id,
+            "escalate-reconcile already done, skipping clearing"
+        );
+        let mut producer = StreamProducer::new(conn.clone());
+        producer
+            .enqueue(
+                Q_SPEAKER_LABEL,
+                &SpeakerLabelMessage {
+                    job_id: msg.job_id,
+                    speaker_source: None,
+                },
+            )
+            .await
+            .context("enqueue speaker-label (replay)")?;
+        return Ok(());
+    }
 
     if msg.escalation_width == 0 {
         let mut job_state = JobState::new(conn.clone());
@@ -70,6 +102,12 @@ pub async fn process(
         )
         .await
         .context("enqueue speaker-label")?;
+
+    let mut done_state = JobState::new(conn.clone());
+    done_state
+        .hsetnx_done(&job_id, "escalate_reconcile")
+        .await
+        .context("set escalate_reconcile_done flag")?;
 
     info!(job_id = %job_id, "escalate-reconcile passthrough complete");
     Ok(())

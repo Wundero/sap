@@ -26,6 +26,48 @@ Implementation notes, API quirks, deviations from plans, and lessons from each p
 
 **`tracing` usage**: Added `#[tracing::instrument]` on `SapConfig::load()` to satisfy `unused_crate_dependencies` lint. Otherwise the dep would be flagged as unused.
 
+## Phase 04 — Crash Handling Validation
+
+### T1: XAUTOCLAIM Reaper (sap-redis)
+
+**`claim_pending` type bug existed since inception**: XAUTOCLAIM returns `[cursor: String, entries: Array]` from Redis, but `query_async::<StreamClaimReply>` tried to deserialize the entire outer array. The first element (cursor string `"0-0"`) caused `"Response type not hashmap compatible"` panic. Never caught because all worker mains handle `claim_pending` errors with `warn!` and continue. Fix: parse as raw `redis::Value`, extract `parts[1]` (entries array), deserialize as `StreamClaimReply`.
+
+**XAUTOCLAIM JUSTID not used**: Plan specified JUSTID flag for ID-only returns, but the test expectations require full message data (to extract job_id from `data` field for delivery_count lookup). Using standard XAUTOCLAIM without JUSTID preserves data access.
+
+**ReaperConfig API**: Added to `StreamConsumer` as `reclaim_stale()` method taking `&ReaperConfig` + `&mut ConnectionManager` (state_conn for hash ops). Reaper logic: XAUTOCLAIM → extract job_id from data → HGET delivery_count → if ≥ max: XACK + XADD to dead-letter + set status=failed → else: HINCRBY delivery_count. Background loop via `start_reaper()` spawns tokio task with periodic sleep.
+
+**`extract_job_id` helper**: Generic JSON extraction via `serde_json::Value` — works for both `TestMsg { job_id, text }` and `sap_queue::messages` types (which serialize `JobId` as UUID string).
+
+### T2: Idempotent Stage Handlers (7 workers)
+
+**Done-flag inconsistency**: FanInGate uses HSETNX with value `"1"`, but preprocess-worker used HSET with `"true"`. Standardized all to HSETNX `"1"` matching `JobState::hsetnx_done()`.
+
+**Missing done flags**: align-merge, escalate-reconcile, speaker-label, finalize workers had NO `{stage}_done` flags before this phase. Each now sets flag via `JobState::hsetnx_done()` or `cmd("HSETNX")` after successful work.
+
+**FanInGate pre-set conflict**: Diarize/transcribe workers initially placed `hsetnx` BEFORE FanInGate, which caused FanInGate's own HSETNX to return 0 (field already exists) → `set == 1` check failed → fan-in never triggered. Fix: place `hsetnx` AFTER the FanInGate call (harmless no-op since FanInGate already set it, but serves as guard for redelivery check at handler top).
+
+**finalize-worker idempotency**: Uses HSETNX as atomic check-and-set at handler entry. If not-first (field already existed): skip result assembly + webhook firing, but STILL publish pub/sub via CompletionBridge (gateway may be waiting on fresh held connection). This is the only handler that must re-publish pub/sub on redelivery.
+
+**`redis::AsyncCommands` import** mostly unused: Several worker tasks added `use redis::AsyncCommands` for `conn.hget()` but some transitioned to `cmd("HGET")` pattern for consistency. `hset_nx` vs `hsetnx` method name caught by compiler — AsyncCommands trait uses `hset_nx` (snake_case).
+
+### T3: DLQ Worker
+
+**Postgres integration deferred**: `handle_dead_letter()` updates Redis job hash (status=failed, error_message, failed_stage, delivery_count). Postgres `jobs` table UPDATE is noted as TODO — requires `sqlx` dependency which is not yet in workspace.
+
+**`next_dead_letter` and `extract_job_id` marked `#[allow(dead_code)]`**: Included per plan spec for future streaming consumption, but main.rs implements its own loop. Unused code annotated to avoid warnings.
+
+### Test Isolation
+
+**Cross-test stream contamination**: Adding new idempotency tests to workers revealed pre-existing isolation issues. Shared Redis streams (`q:finalize`, `q:align-merge`, `q:diarize`) accumulated messages from different test binaries running in parallel (cargo test default is `--test-threads=N`). Fix: run Redis-dependent tests with `--test-threads=1`. See AGENTS.md reference: `cargo test -p sap-redis -- --test-threads=1`.
+
+**speaker-label-worker Q_FINALIZE cleanup**: Idempotency test originally cleaned up shared `Q_FINALIZE` stream, racing with integration test. Removed stream cleanup — only job-specific keys cleaned.
+
+### Docker Compose
+
+**No worker Dockerfiles existed**: Created 9 multi-stage Dockerfiles (cargo-chef pattern from asr-secondary) for: preprocess, diarize, transcribe, align-merge, escalate-reconcile, speaker-label, finalize, dlq-worker, gateway. All use `debian:bookworm-slim` runtime, `redis:6379` as default REDIS_URL, `restart: unless-stopped`.
+
+**Missing gateway Dockerfile**: Gateway service had no Dockerfile. Created with `/health` endpoint healthcheck on port 3000.
+
 ### T3: sap-queue
 
 **Parallel build race**: sap-queue depends on `sap_core::types::JobId`. Wave 1 ran T2 and T3 in parallel — T3 couldn't compile its tests until T2 finished. Code written against JobId spec contract, verified at Wave 1 gate. No semantic issues — JobId is a simple Uuid newtype.

@@ -98,12 +98,9 @@ async fn handler_stores_stub_diarization_result_with_correct_shape() {
     let result_json = hget(&mut conn, &job_id_str, "diarization_result")
         .await
         .expect("diarization_result stored");
-    let parsed: serde_json::Value =
+    let turns: Vec<serde_json::Value> =
         serde_json::from_str(&result_json).expect("valid JSON");
 
-    let turns = parsed["turns"]
-        .as_array()
-        .expect("turns is array");
     assert_eq!(turns.len(), 1, "one turn for stub");
     let turn = &turns[0];
     assert!(

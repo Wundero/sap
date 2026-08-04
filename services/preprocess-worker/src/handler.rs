@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use redis::aio::ConnectionManager;
 use redis::cmd;
+use redis::AsyncCommands;
 use sap_audio::io;
 use sap_audio::vad::VadDetector;
 use sap_queue::messages::{DiarizeMessage, PreprocessMessage, TranscribeMessage};
@@ -21,6 +22,42 @@ pub async fn process(
     conn: &mut ConnectionManager,
 ) -> Result<()> {
     let job_id_str = msg.job_id.to_string();
+    let job_key = format!("job:{}", job_id_str);
+
+    // Check if preprocess already done (idempotency guard)
+    let done: Option<String> = conn
+        .hget(&job_key, "preprocess_done")
+        .await
+        .context("check preprocess_done")?;
+    if done.as_deref() == Some("1") {
+        tracing::info!(
+            job_id = %job_id_str,
+            "preprocess already done, skipping VAD but still fanning out"
+        );
+
+        // Still fan out to downstream stages
+        let diarize_msg = DiarizeMessage {
+            job_id: msg.job_id,
+            audio_path: msg.audio_path.clone(),
+            num_speakers: None,
+        };
+        producer
+            .enqueue(Q_DIARIZE, &diarize_msg)
+            .await
+            .context("enqueue diarize")?;
+
+        let transcribe_msg = TranscribeMessage {
+            job_id: msg.job_id,
+            audio_path: msg.audio_path.clone(),
+            keyterms: None,
+        };
+        producer
+            .enqueue(Q_TRANSCRIBE_PRIMARY, &transcribe_msg)
+            .await
+            .context("enqueue transcribe-primary")?;
+
+        return Ok(());
+    }
 
     // 1. Read audio
     let audio = io::read_audio(&msg.audio_path).map_err(|e| anyhow::anyhow!("read audio: {e}"))?;
@@ -43,17 +80,22 @@ pub async fn process(
             .map_err(|e| anyhow::anyhow!("write segment: {e}"))?;
     }
 
-    // 4. Update job hash
-    let job_key = format!("job:{}", job_id_str);
-    cmd("HSET")
+    // 4. Update job hash — HSETNX for done flag (idempotent), HSET for count
+    cmd("HSETNX")
         .arg(&job_key)
         .arg("preprocess_done")
-        .arg("true")
+        .arg("1")
+        .query_async::<_, i64>(conn)
+        .await
+        .context("hsetnx preprocess_done")?;
+
+    cmd("HSET")
+        .arg(&job_key)
         .arg("segment_count")
         .arg(segments.len())
         .query_async::<_, i64>(conn)
         .await
-        .context("hset job state")?;
+        .context("hset segment_count")?;
 
     // 5. Fan-out to downstream queues
     let diarize_msg = DiarizeMessage {

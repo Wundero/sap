@@ -92,7 +92,7 @@ async fn handler_detects_speech_writes_segments_and_fans_out() {
         .query_async(&mut conn)
         .await
         .expect("hget preprocess_done");
-    assert_eq!(preprocess_done, "true");
+    assert_eq!(preprocess_done, "1");
 
     let segment_count: String = cmd("HGET")
         .arg(&job_key)
@@ -174,7 +174,7 @@ async fn handler_silence_produces_zero_segments_still_fans_out() {
         .query_async(&mut conn)
         .await
         .expect("hget preprocess_done");
-    assert_eq!(preprocess_done, "true");
+    assert_eq!(preprocess_done, "1");
 
     let segment_count: String = cmd("HGET")
         .arg(&job_key)

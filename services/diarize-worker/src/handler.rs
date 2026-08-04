@@ -3,6 +3,7 @@
 use anyhow::{Context, Result};
 use redis::aio::ConnectionManager;
 use redis::cmd;
+use redis::AsyncCommands;
 use sap_queue::messages::DiarizeMessage;
 use sap_queue::streams::Q_ALIGN_MERGE;
 use sap_redis::fanin::FanInGate;
@@ -29,6 +30,26 @@ pub async fn process(
 ) -> Result<()> {
     let job_id_str = msg.job_id.to_string();
     let job_key = format!("job:{job_id_str}");
+
+    // Idempotency guard: check diarize_done
+    let done: Option<String> = conn
+        .hget(&job_key, "diarize_done")
+        .await
+        .context("check diarize_done")?;
+    if done.as_deref() == Some("1") {
+        info!(job_id = %job_id_str, "diarize already done, skipping model call");
+        // Still run FanInGate — HSETNX handles exactly-once
+        let mut gate = FanInGate::new(conn.clone());
+        gate.check_and_enqueue(
+            &job_id_str,
+            "diarize",
+            &["diarize", "transcribe"],
+            Q_ALIGN_MERGE,
+        )
+        .await
+        .context("fanin check_and_enqueue (idempotent)")?;
+        return Ok(());
+    }
 
     // 1. Read audio duration
     let duration = read_audio_duration(&msg.audio_path)
@@ -70,6 +91,11 @@ pub async fn process(
     } else {
         debug!(job_id = %job_id_str, "fan-in not yet complete: waiting for transcribe");
     }
+
+    // Mark diarize done for idempotency guard
+    conn.hset_nx::<_, _, _, u32>(&job_key, "diarize_done", "1")
+        .await
+        .context("hsetnx diarize_done")?;
 
     Ok(())
 }

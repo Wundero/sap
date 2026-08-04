@@ -144,6 +144,56 @@ impl JobState {
             None => Ok(None),
         }
     }
+
+    /// Get a single hash field value for a job, or `None` if the field is unset.
+    ///
+    /// Generic over the value type via [`redis::FromRedisValue`].
+    pub async fn hget<T: redis::FromRedisValue>(
+        &mut self,
+        job_id: &str,
+        field: &str,
+    ) -> RedisResult<Option<T>> {
+        let key = format!("job:{job_id}");
+        cmd("HGET")
+            .arg(&key)
+            .arg(field)
+            .query_async(&mut self.conn)
+            .await
+    }
+
+    /// Atomically increment the job's `delivery_count` field and return the new value.
+    ///
+    /// Redis HINCRBY returns the new count as an i64; converted to `u32`.
+    pub async fn hincr_delivery_count(&mut self, job_id: &str) -> RedisResult<u32> {
+        let key = format!("job:{job_id}");
+        let count: i64 = cmd("HINCRBY")
+            .arg(&key)
+            .arg("delivery_count")
+            .arg(1)
+            .query_async(&mut self.conn)
+            .await?;
+        Ok(count as u32)
+    }
+
+    /// Atomically set `{stage}_done = "1"` for a job using HSETNX.
+    ///
+    /// Returns `true` if the field was newly created (first completion),
+    /// `false` if it already existed (idempotent re-delivery).
+    ///
+    /// This matches the convention used by [`crate::fanin::FanInGate`]
+    /// so both fan-in gates and handler idempotency guards use the
+    /// same flag values.
+    pub async fn hsetnx_done(&mut self, job_id: &str, stage: &str) -> RedisResult<bool> {
+        let key = format!("job:{job_id}");
+        let field = format!("{stage}_done");
+        let result: u32 = cmd("HSETNX")
+            .arg(&key)
+            .arg(&field)
+            .arg("1")
+            .query_async(&mut self.conn)
+            .await?;
+        Ok(result == 1)
+    }
 }
 
 #[cfg(test)]
@@ -315,6 +365,148 @@ mod tests {
         let deserialized: TranscriptionRequest =
             serde_json::from_str(&stored).expect("deserialize request_json");
         assert_eq!(deserialized, request);
+
+        let _: () = cmd("DEL")
+            .arg(format!("job:{job_id}"))
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_hget_existing_field() {
+        let job_id = uuid::Uuid::new_v4().to_string();
+        let mut conn = get_test_conn().await;
+        let mut state = JobState::new(conn.clone());
+
+        state
+            .set_status(&job_id, "processing")
+            .await
+            .expect("set status");
+
+        let got: Option<String> = state
+            .hget(&job_id, "status")
+            .await
+            .expect("hget existing field");
+        assert_eq!(got.as_deref(), Some("processing"));
+
+        let _: () = cmd("DEL")
+            .arg(format!("job:{job_id}"))
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_hget_missing_field() {
+        let job_id = uuid::Uuid::new_v4().to_string();
+        let mut conn = get_test_conn().await;
+        let mut state = JobState::new(conn.clone());
+
+        let got: Option<String> = state
+            .hget(&job_id, "status")
+            .await
+            .expect("hget missing field");
+        assert!(got.is_none(), "unset field yields None");
+
+        let _: () = cmd("DEL")
+            .arg(format!("job:{job_id}"))
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_hincr_delivery_count_from_zero() {
+        let job_id = uuid::Uuid::new_v4().to_string();
+        let mut conn = get_test_conn().await;
+        let mut state = JobState::new(conn.clone());
+
+        let first = state
+            .hincr_delivery_count(&job_id)
+            .await
+            .expect("first increment");
+        assert_eq!(first, 1, "first delivery counts as 1");
+
+        let _: () = cmd("DEL")
+            .arg(format!("job:{job_id}"))
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_hincr_delivery_count_increments() {
+        let job_id = uuid::Uuid::new_v4().to_string();
+        let mut conn = get_test_conn().await;
+        let mut state = JobState::new(conn.clone());
+
+        let first = state
+            .hincr_delivery_count(&job_id)
+            .await
+            .expect("first increment");
+        let second = state
+            .hincr_delivery_count(&job_id)
+            .await
+            .expect("second increment");
+        let third = state
+            .hincr_delivery_count(&job_id)
+            .await
+            .expect("third increment");
+        assert_eq!(first, 1);
+        assert_eq!(second, 2);
+        assert_eq!(third, 3, "counts increment sequentially");
+
+        let _: () = cmd("DEL")
+            .arg(format!("job:{job_id}"))
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_hsetnx_done_first_call_returns_true() {
+        let job_id = uuid::Uuid::new_v4().to_string();
+        let mut conn = get_test_conn().await;
+        let mut state = JobState::new(conn.clone());
+
+        let first = state
+            .hsetnx_done(&job_id, "transcribe")
+            .await
+            .expect("first hsetnx");
+        assert!(first, "first completion sets the flag");
+
+        let stored: Option<String> = cmd("HGET")
+            .arg(format!("job:{job_id}"))
+            .arg("transcribe_done")
+            .query_async(&mut conn)
+            .await
+            .expect("hget transcribe_done");
+        assert_eq!(stored.as_deref(), Some("1"), "flag stored as \"1\"");
+
+        let _: () = cmd("DEL")
+            .arg(format!("job:{job_id}"))
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_hsetnx_done_second_call_returns_false() {
+        let job_id = uuid::Uuid::new_v4().to_string();
+        let mut conn = get_test_conn().await;
+        let mut state = JobState::new(conn.clone());
+
+        let first = state
+            .hsetnx_done(&job_id, "transcribe")
+            .await
+            .expect("first hsetnx");
+        assert!(first);
+        let second = state
+            .hsetnx_done(&job_id, "transcribe")
+            .await
+            .expect("second hsetnx");
+        assert!(!second, "duplicate completion is a no-op");
 
         let _: () = cmd("DEL")
             .arg(format!("job:{job_id}"))

@@ -2,6 +2,7 @@
 //! via pub/sub, and fires a best-effort webhook delivery.
 
 use redis::aio::ConnectionManager;
+use redis::cmd;
 use sap_core::types::TranscriptResult;
 use sap_queue::messages::FinalizeMessage;
 use sap_redis::job_state::JobState;
@@ -26,6 +27,36 @@ pub async fn handle(
     msg: &FinalizeMessage,
 ) -> anyhow::Result<()> {
     let job_id_str = msg.job_id.to_string();
+    let job_key = format!("job:{job_id_str}");
+
+    // Atomic idempotency guard: HSETNX finalize_done = "1"
+    // Returns 1 if newly set (first time), 0 if already existed
+    let is_first: u32 = {
+        let mut c = conn.clone();
+        cmd("HSETNX")
+            .arg(&job_key)
+            .arg("finalize_done")
+            .arg("1")
+            .query_async(&mut c)
+            .await?
+    };
+
+    if is_first == 0 {
+        // Already finalized — skip work but still publish pub/sub
+        tracing::info!(
+            job_id = %job_id_str,
+            "finalize already done, skipping result assembly but publishing completion"
+        );
+        let mut state = JobState::new(conn.clone());
+        if let Ok(Some(result)) = state.get_result(&job_id_str).await {
+            let mut bridge = CompletionBridge::new(conn.clone(), redis_url);
+            bridge
+                .publish_completion(&job_id_str, &result)
+                .await?;
+        }
+        return Ok(());
+    }
+
     let mut state = JobState::new(conn.clone());
 
     let segments = state.get_segments(&job_id_str).await?;

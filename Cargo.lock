@@ -491,6 +491,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "dlq-worker"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "chrono",
+ "redis",
+ "sap-core",
+ "sap-queue",
+ "sap-redis",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "e2e-passthrough"
 version = "0.1.0"
 dependencies = [

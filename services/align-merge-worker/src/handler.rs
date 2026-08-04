@@ -3,6 +3,7 @@
 
 use crate::merge::{self, DiarizationTurn, StubTranscript};
 use redis::aio::ConnectionManager;
+use redis::AsyncCommands;
 use redis::cmd;
 use sap_queue::messages::EscalateReconcileMessage;
 use sap_queue::streams::Q_ESCALATE_RECONCILE;
@@ -26,6 +27,27 @@ pub async fn handle_merge(
     job_id: &str,
 ) -> anyhow::Result<()> {
     let job_key = format!("job:{job_id}");
+
+    let done: Option<String> = conn.hget(&job_key, "align_merge_done").await?;
+    if done.as_deref() == Some("1") {
+        info!(
+            job_id = %job_id,
+            "align-merge already done, skipping merge"
+        );
+        let escalate_msg = EscalateReconcileMessage {
+            job_id: sap_core::types::JobId(
+                uuid::Uuid::parse_str(job_id).unwrap_or_else(|_| uuid::Uuid::nil()),
+            ),
+            escalation_width: 0,
+            escalation_threshold: None,
+            qa_flag_threshold: None,
+        };
+        let mut producer = StreamProducer::new(conn.clone());
+        producer
+            .enqueue(Q_ESCALATE_RECONCILE, &escalate_msg)
+            .await?;
+        return Ok(());
+    }
 
     // Read diarization_result from job hash
     let diarization_raw: Option<String> = cmd("HGET")
@@ -89,6 +111,8 @@ pub async fn handle_merge(
         job_id = %job_id,
         "enqueued escalate-reconcile message"
     );
+
+    state.hsetnx_done(job_id, "align_merge").await?;
 
     Ok(())
 }

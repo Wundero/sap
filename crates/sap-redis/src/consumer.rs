@@ -5,7 +5,7 @@ use std::time::Duration;
 use redis::aio::ConnectionManager;
 use redis::streams::{StreamClaimReply, StreamReadReply};
 use redis::{AsyncCommands, RedisResult, cmd};
-use tracing::debug;
+use tracing::{debug, error, warn};
 
 /// A consumer group reader for a Redis stream.
 ///
@@ -17,6 +17,37 @@ pub struct StreamConsumer {
     stream_key: String,
     group: String,
     consumer_name: String,
+}
+
+/// Configuration for the background XAUTOCLAIM reaper task.
+#[derive(Debug, Clone)]
+pub struct ReaperConfig {
+    /// Minimum idle time in milliseconds before a message is considered stale.
+    pub min_idle_ms: u64,
+    /// Interval in seconds between reaper cycles.
+    pub claim_interval_secs: u64,
+    /// Maximum number of delivery attempts before routing to dead-letter.
+    pub max_delivery_count: u32,
+    /// Redis stream key for the dead-letter queue.
+    pub dead_letter_stream: String,
+}
+
+impl Default for ReaperConfig {
+    fn default() -> Self {
+        Self {
+            min_idle_ms: 60_000,
+            claim_interval_secs: 30,
+            max_delivery_count: 3,
+            dead_letter_stream: "q:dead-letter".to_string(),
+        }
+    }
+}
+
+fn extract_job_id(data: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(data)
+        .ok()
+        .and_then(|v| v.get("job_id").and_then(|j| j.as_str().map(String::from)))
+        .unwrap_or_default()
 }
 
 impl StreamConsumer {
@@ -91,8 +122,9 @@ impl StreamConsumer {
     ///
     /// Wraps `XAUTOCLAIM`. Returns the claimed entries.
     pub async fn claim_pending(&mut self, min_idle: Duration) -> RedisResult<StreamClaimReply> {
+        use redis::{FromRedisValue, Value};
         let min_idle_ms: usize = min_idle.as_millis().try_into().unwrap_or(usize::MAX);
-        let reply: StreamClaimReply = cmd("XAUTOCLAIM")
+        let reply: Value = cmd("XAUTOCLAIM")
             .arg(&self.stream_key)
             .arg(&self.group)
             .arg(&self.consumer_name)
@@ -100,7 +132,14 @@ impl StreamConsumer {
             .arg("0")
             .query_async(&mut self.conn)
             .await?;
-        Ok(reply)
+
+        // XAUTOCLAIM returns [cursor: BulkString, entries: Array].
+        // Extract the entries array (index 1) and deserialize as StreamClaimReply.
+        let entries = match &reply {
+            Value::Bulk(parts) if parts.len() >= 2 => parts[1].clone(),
+            _ => Value::Bulk(vec![]),
+        };
+        StreamClaimReply::from_redis_value(&entries)
     }
 
     /// Number of pending (delivered-but-unacked) entries for this group.
@@ -108,6 +147,148 @@ impl StreamConsumer {
         let reply: redis::streams::StreamPendingReply =
             self.conn.xpending(&self.stream_key, &self.group).await?;
         Ok(reply.count())
+    }
+
+    /// Run a single reaper cycle: XAUTOCLAIM stale messages and process them.
+    ///
+    /// For each claimed message, checks the `delivery_count` in the job state hash
+    /// (via `state_conn`). Messages exceeding `max_delivery_count` are ACK'd and
+    /// routed to the dead-letter stream. Messages below the threshold have their
+    /// `delivery_count` incremented.
+    pub async fn reclaim_stale(
+        &mut self,
+        config: &ReaperConfig,
+        state_conn: &mut ConnectionManager,
+    ) -> RedisResult<()> {
+        let claim_reply = self
+            .claim_pending(Duration::from_millis(config.min_idle_ms))
+            .await?;
+
+        for entry in &claim_reply.ids {
+            let data: String = entry.get("data").unwrap_or_default();
+            let job_id = extract_job_id(&data);
+            if job_id.is_empty() {
+                continue;
+            }
+
+            let job_key = format!("job:{job_id}");
+            let count_raw: Option<String> = cmd("HGET")
+                .arg(&job_key)
+                .arg("delivery_count")
+                .query_async(&mut *state_conn)
+                .await?;
+            let delivery_count: u32 = count_raw
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+
+            if delivery_count >= config.max_delivery_count {
+                self.ack_message(&entry.id).await?;
+
+                let stage = self.group.clone();
+                let dl_msg = crate::dead_letter::DeadLetterMessage {
+                    job_id: sap_core::types::JobId(
+                        uuid::Uuid::parse_str(&job_id).unwrap_or_default(),
+                    ),
+                    stage,
+                    original_message_id: entry.id.clone(),
+                    delivery_count,
+                    last_error: format!(
+                        "exceeded max delivery count ({})",
+                        config.max_delivery_count
+                    ),
+                    moved_at: chrono::Utc::now(),
+                };
+                let dl_json = serde_json::to_string(&dl_msg).unwrap_or_default();
+
+                let _: () = cmd("XADD")
+                    .arg(&config.dead_letter_stream)
+                    .arg("*")
+                    .arg("data")
+                    .arg(&dl_json)
+                    .query_async(&mut *state_conn)
+                    .await?;
+
+                let _: () = cmd("HSET")
+                    .arg(&job_key)
+                    .arg("status")
+                    .arg("failed")
+                    .arg("error_message")
+                    .arg(&dl_msg.last_error)
+                    .query_async(&mut *state_conn)
+                    .await?;
+
+                error!(
+                    job_id = %job_id,
+                    stage = %dl_msg.stage,
+                    delivery_count = %delivery_count,
+                    original_message_id = %entry.id,
+                    "message exceeded max delivery count, moved to dead-letter"
+                );
+            } else {
+                let new_count: i64 = cmd("HINCRBY")
+                    .arg(&job_key)
+                    .arg("delivery_count")
+                    .arg(1)
+                    .query_async(&mut *state_conn)
+                    .await?;
+
+                warn!(
+                    job_id = %job_id,
+                    delivery_count = %new_count,
+                    "reclaimed stale message, delivery count incremented"
+                );
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Spawn a background reaper task that periodically runs [`reclaim_stale`].
+    ///
+    /// The returned [`tokio::task::JoinHandle`] can be awaited or aborted to stop
+    /// the reaper.
+    pub fn start_reaper(&self, config: ReaperConfig) -> tokio::task::JoinHandle<()> {
+        let conn = self.conn.clone();
+        let stream_key = self.stream_key.clone();
+        let group = self.group.clone();
+        let consumer_name = self.consumer_name.clone();
+
+        tokio::spawn(async move {
+            let interval = Duration::from_secs(config.claim_interval_secs);
+
+            let mut consumer = match StreamConsumer::new(
+                conn.clone(),
+                &stream_key,
+                &group,
+                &consumer_name,
+            )
+            .await
+            {
+                Ok(c) => c,
+                Err(e) => {
+                    tracing::error!(%e, "reaper: failed to create consumer");
+                    return;
+                }
+            };
+            let mut state_conn = conn;
+
+            loop {
+                tokio::time::sleep(interval).await;
+
+                match consumer.reclaim_stale(&config, &mut state_conn).await {
+                    Ok(()) => {
+                        debug!(
+                            stream = %stream_key,
+                            group = %group,
+                            "reaper cycle complete"
+                        );
+                    }
+                    Err(e) => {
+                        error!(%e, "reaper cycle failed");
+                    }
+                }
+            }
+        })
     }
 }
 

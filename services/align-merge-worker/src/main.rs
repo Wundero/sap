@@ -4,7 +4,8 @@ use sap_queue::messages::AlignMergeMessage;
 use sap_queue::streams::Q_ALIGN_MERGE;
 use sap_redis::consumer::StreamConsumer;
 use std::env;
-use tracing::{error, info};
+use std::time::Duration;
+use tracing::{error, info, warn};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -14,10 +15,12 @@ async fn main() -> anyhow::Result<()> {
     info!(%redis_url, "align-merge-worker starting");
 
     let client = redis::Client::open(redis_url.as_str())?;
-    let conn: ConnectionManager = client.get_connection_manager().await?;
+    let mut conn: ConnectionManager = client.get_connection_manager().await?;
 
     let mut consumer = StreamConsumer::new(conn.clone(), Q_ALIGN_MERGE, "align-merge", "worker-1")
         .await?;
+
+    claim_and_process_pending(&mut consumer, &mut conn).await;
 
     info!("align-merge-worker ready, listening on {}", Q_ALIGN_MERGE);
 
@@ -68,6 +71,55 @@ async fn main() -> anyhow::Result<()> {
             Err(e) => {
                 error!(error = %e, "error reading from stream");
                 tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+            }
+        }
+    }
+}
+
+/// Claim all pending messages from previous crashed instances.
+async fn claim_and_process_pending(consumer: &mut StreamConsumer, conn: &mut ConnectionManager) {
+    let reply = match consumer.claim_pending(Duration::from_secs(30)).await {
+        Ok(r) => r,
+        Err(e) => {
+            warn!(%e, "claim_pending failed, continuing");
+            return;
+        }
+    };
+
+    if reply.ids.is_empty() {
+        return;
+    }
+
+    info!(count = reply.ids.len(), "claimed pending messages, processing");
+
+    // Process claimed entries. The keys/ids structure mirrors StreamReadReply.
+    for entry in &reply.ids {
+        let data: Option<String> = entry.get("data");
+        match data {
+            Some(raw) => {
+                match serde_json::from_str::<AlignMergeMessage>(&raw) {
+                    Ok(msg) => {
+                        let job_id = msg.job_id.to_string();
+                        match handler::handle_merge(conn, &job_id).await {
+                            Ok(()) => {
+                                if let Err(e) = consumer.ack_message(&entry.id).await {
+                                    error!(id = %entry.id, %e, "ack of claimed message failed");
+                                }
+                            }
+                            Err(e) => {
+                                error!(id = %entry.id, %e, "processing claimed message failed");
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        error!(id = %entry.id, %e, "claimed message deserialization failed");
+                        let _ = consumer.ack_message(&entry.id).await;
+                    }
+                }
+            }
+            None => {
+                warn!(id = %entry.id, "claimed message has no data field");
+                let _ = consumer.ack_message(&entry.id).await;
             }
         }
     }

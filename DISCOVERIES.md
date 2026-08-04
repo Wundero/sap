@@ -251,3 +251,16 @@ _Add more discoveries here as subsequent phases are implemented._
 - **`sap-audio` moved to dev-dependencies**: Not directly used by gateway source code. Kept only in `[dev-dependencies]` for integration test audio generation. Prevents `unused_crate_dependencies` clippy warning.
 - **`futures-util` added to dependencies**: `subscribe_then_wait()` uses `StreamExt::next()` on Redis pubsub stream. `futures-util` was not a transitive dependency from `sap-redis` — needed direct dependency.
 - **sccache breaks rebuilds**: `RUSTC_WRAPPER=/home/sam/.cargo/bin/sccache` (set in workspace `Cargo.toml [build]`) caused "No such file or directory" errors on incremental rebuilds. Used `RUSTC_WRAPPER=""` for test/build commands.
+
+### Phase 03 — Passthrough Pipeline
+
+- **FanInGate already built**: `sap_redis::fanin::FanInGate` was fully implemented in Phase 01 with exactly-once semantics via HSETNX + HMGET. Diarize/transcribe workers just call `check_and_enqueue(job_id, stage, &["diarize","transcribe"], Q_ALIGN_MERGE)`. No gateway coordination needed.
+- **CompletionBridge URL hardcoded**: `wait_for_completion` used hardcoded `"redis://127.0.0.1:6379/"`. Fixed by adding `redis_url` field to struct and parameter to `new()`. Gateway and finalize-worker now pass configurable URL.
+- **JobState lacked generic setters**: Only had `set_status`/`get_status` for simple fields. Added `set_created_at`, `set_request_json`, `set_webhook_url` for job creation metadata. Follows existing HSET pattern.
+- **Binary → lib+bin pattern**: All worker crates needed `src/lib.rs` to expose handler modules for integration tests. `[[bin]]` targets in Cargo.toml use `use crate_name::handler` syntax; tests import via external crate name.
+- **Integration tests need `--test-threads=1`**: All worker integration tests and E2E test share Redis streams (q:preprocess, q:diarize, etc.). Parallel execution causes race conditions on stream entry counts. Tests document this requirement.
+- **E2E test as workspace member**: Created `tests/e2e/` as a dedicated workspace member with its own Cargo.toml. Depends on all 8 service crates + shared crates. Uses `[[test]] harness = true` for standard test runner.
+- **Gateway multipart: axum feature needed**: Added `"multipart"` to workspace `axum` features. Gateway POST /v1/transcriptions accepts `audio` (file) + `request` (JSON) fields via `axum::extract::Multipart`.
+- **Workers use separate Redis connections**: Consumer loop pattern: one ConnectionManager for StreamConsumer, another for handler (JobState/StreamProducer/FanInGate need cloned conns). `redis::aio::ConnectionManager` is Clone (Arc-based pool).
+- **Webhook: fire-and-forget with best-effort**: `deliver_webhook` in finalize-worker spawns as `tokio::spawn`, retries once on 5xx/timeout, always returns `Ok(())`. Job completion not blocked by webhook failure.
+- **Pipeline stages use HSET for done flags**: Preprocess sets `preprocess_done=true` via raw HSET. Diarize/transcribe use FanInGate's HSETNX. All stage flags checked in E2E test for complete traversal verification.

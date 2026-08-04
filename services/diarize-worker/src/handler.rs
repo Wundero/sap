@@ -17,11 +17,6 @@ struct DiarizationTurn {
     speaker: String,
 }
 
-#[derive(Debug, Serialize)]
-struct StubDiarizationResult {
-    turns: Vec<DiarizationTurn>,
-}
-
 /// Process an incoming `DiarizeMessage`:
 ///
 /// 1. Read the audio file duration via `hound`.
@@ -40,16 +35,13 @@ pub async fn process(
         .with_context(|| format!("failed to read audio duration from {}", msg.audio_path))?;
     debug!(job_id = %job_id_str, duration, "audio duration read");
 
-    // 2. Create stub diarization result
-    let stub = StubDiarizationResult {
-        turns: vec![DiarizationTurn {
-            start: 0.0,
-            end: duration,
-            speaker: "SPEAKER_00".into(),
-        }],
-    };
-    let stub_json =
-        serde_json::to_string(&stub).context("serialize stub diarization result")?;
+    // 2. Create stub diarization result (store turns array, not wrapper object)
+    let turns = vec![DiarizationTurn {
+        start: 0.0,
+        end: duration,
+        speaker: "SPEAKER_00".into(),
+    }];
+    let stub_json = serde_json::to_string(&turns).context("serialize stub diarization result")?;
 
     // 3. Store diarization result in job hash
     cmd("HSET")

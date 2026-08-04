@@ -3,6 +3,7 @@ resolver = "2"
 members = [
   "crates/*",
   "services/*",
+  "tests/e2e",
 ]
 exclude = [
   "services/asr-primary",

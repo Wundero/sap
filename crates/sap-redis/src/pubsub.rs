@@ -14,12 +14,16 @@ use sap_core::types::TranscriptResult;
 /// bounded timeout.
 pub struct CompletionBridge {
     conn: ConnectionManager,
+    redis_url: String,
 }
 
 impl CompletionBridge {
-    /// Create a bridge backed by the given connection manager.
-    pub fn new(conn: ConnectionManager) -> Self {
-        Self { conn }
+    /// Create a bridge backed by the given connection manager and Redis URL.
+    pub fn new(conn: ConnectionManager, redis_url: impl Into<String>) -> Self {
+        Self {
+            conn,
+            redis_url: redis_url.into(),
+        }
     }
 
     /// Publish a transcript result to the job's completion channel.
@@ -47,7 +51,7 @@ impl CompletionBridge {
         timeout: Duration,
     ) -> RedisResult<Option<TranscriptResult>> {
         let channel = format!("job:{job_id}:complete");
-        let client = redis::Client::open("redis://127.0.0.1:6379/")?;
+        let client = redis::Client::open(self.redis_url.as_str())?;
         let mut pubsub_conn = client.get_async_pubsub().await?;
         pubsub_conn.subscribe(&channel).await?;
 
@@ -110,7 +114,7 @@ mod tests {
     async fn publish_and_receive() {
         let job_id = uuid::Uuid::new_v4().to_string();
         let conn = get_test_conn().await;
-        let bridge = CompletionBridge::new(conn);
+        let bridge = CompletionBridge::new(conn, "redis://127.0.0.1:6379/");
         let result = sample_result();
         let expected_segments = result.segments.len();
 
@@ -118,7 +122,7 @@ mod tests {
         let result_clone = result.clone();
         tokio::spawn(async move {
             let pub_conn = get_test_conn().await;
-            let mut pub_bridge = CompletionBridge::new(pub_conn);
+            let mut pub_bridge = CompletionBridge::new(pub_conn, "redis://127.0.0.1:6379/");
             tokio::time::sleep(Duration::from_millis(100)).await;
             pub_bridge
                 .publish_completion(&jid, &result_clone)
@@ -139,7 +143,7 @@ mod tests {
     async fn wait_timeout() {
         let job_id = uuid::Uuid::new_v4().to_string();
         let conn = get_test_conn().await;
-        let bridge = CompletionBridge::new(conn);
+        let bridge = CompletionBridge::new(conn, "redis://127.0.0.1:6379/");
 
         let received = bridge
             .wait_for_completion(&job_id, Duration::from_millis(100))

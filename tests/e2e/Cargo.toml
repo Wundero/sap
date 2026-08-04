@@ -1,0 +1,41 @@
+[package]
+name = "e2e-passthrough"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[[test]]
+name = "passthrough"
+path = "passthrough.rs"
+harness = true
+
+[dependencies]
+tokio = { workspace = true }
+redis = { workspace = true, features = ["tokio-comp", "aio", "streams", "connection-manager"] }
+axum = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+reqwest = { workspace = true, features = ["multipart"] }
+hound = { workspace = true }
+wiremock = { workspace = true }
+futures-util = "0.3"
+tempfile = "3"
+
+# Project crates
+sap-core = { path = "../../crates/sap-core" }
+sap-queue = { path = "../../crates/sap-queue" }
+sap-redis = { path = "../../crates/sap-redis" }
+sap-audio = { path = "../../crates/sap-audio" }
+
+# Service crates (lib targets)
+gateway = { path = "../../services/gateway" }
+preprocess-worker = { path = "../../services/preprocess-worker" }
+diarize-worker = { path = "../../services/diarize-worker" }
+transcribe-worker = { path = "../../services/transcribe-worker" }
+align-merge-worker = { path = "../../services/align-merge-worker" }
+escalate-reconcile-worker = { path = "../../services/escalate-reconcile-worker" }
+speaker-label-worker = { path = "../../services/speaker-label-worker" }
+finalize-worker = { path = "../../services/finalize-worker" }

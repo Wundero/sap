@@ -7,6 +7,10 @@ edition = "2024"
 name = "finalize-worker"
 path = "src/main.rs"
 
+[lib]
+name = "finalize_worker"
+path = "src/lib.rs"
+
 [dependencies]
 tokio = { workspace = true }
 serde = { workspace = true }
@@ -16,7 +20,13 @@ tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
 redis = { workspace = true }
 reqwest = { workspace = true }
+chrono = { workspace = true }
 sap-core = { path = "../../crates/sap-core" }
 sap-queue = { path = "../../crates/sap-queue" }
 sap-redis = { path = "../../crates/sap-redis" }
+
+[dev-dependencies]
+wiremock = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
 

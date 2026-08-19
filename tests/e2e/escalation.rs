@@ -15,6 +15,7 @@ use redis::aio::ConnectionManager;
 use redis::cmd;
 use sap_model::asr_primary::VllmAsrClient;
 use sap_model::asr_secondary::HttpAsrSecondaryClient;
+use sap_model::asr_tertiary::SherpaOnnxTertiaryClient;
 use sap_model::diarization::HttpDiarizationClient;
 use sap_queue::messages::{
     AlignMergeMessage, DiarizeMessage, EscalateReconcileMessage, FinalizeMessage,
@@ -183,9 +184,7 @@ async fn start_diarize_mock_turns(turns: serde_json::Value) -> wiremock::MockSer
     let server = wiremock::MockServer::start().await;
     wiremock::Mock::given(wiremock::matchers::method("POST"))
         .and(wiremock::matchers::path("/diarize"))
-        .respond_with(
-            wiremock::ResponseTemplate::new(200).set_body_json(diarize_turns_body(turns)),
-        )
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(diarize_turns_body(turns)))
         .mount(&server)
         .await;
     server
@@ -474,6 +473,7 @@ fn spawn_escalate_reconcile_worker(
     let sv = shared_volume.to_string();
     tokio::spawn(async move {
         let secondary_client = client;
+        let tertiary_client = SherpaOnnxTertiaryClient::new("http://127.0.0.1:9".to_string());
         let client = redis::Client::open(ru.as_str()).expect("escalate redis");
         let conn = client
             .get_connection_manager()
@@ -509,6 +509,7 @@ fn spawn_escalate_reconcile_worker(
                                 &conn,
                                 &msg,
                                 &secondary_client,
+                                &tertiary_client,
                                 &sv,
                             )
                             .await
@@ -800,7 +801,11 @@ async fn width1_low_threshold_forces_escalation() {
         let hypotheses = segment["hypotheses"]
             .as_array()
             .expect("escalated segment has hypotheses array");
-        assert_eq!(hypotheses.len(), 2, "expected primary + secondary hypotheses");
+        assert_eq!(
+            hypotheses.len(),
+            2,
+            "expected primary + secondary hypotheses"
+        );
     }
 
     let mut conn = redis_conn().await;
@@ -973,7 +978,11 @@ async fn width1_mixed_escalates_low_confidence_segment_only() {
     let job_id = result["job_id"].as_str().expect("job_id").to_string();
 
     let segments = result["segments"].as_array().expect("segments array");
-    assert_eq!(segments.len(), 2, "expected exactly 2 segments, got {segments:?}");
+    assert_eq!(
+        segments.len(),
+        2,
+        "expected exactly 2 segments, got {segments:?}"
+    );
 
     let escalated_count = segments
         .iter()
@@ -1052,7 +1061,11 @@ async fn secondary_unavailable_marks_escalation_failed() {
         .query_async(&mut conn)
         .await
         .expect("HGET status");
-    assert_eq!(status.as_deref(), Some("completed"), "job must complete, not fail");
+    assert_eq!(
+        status.as_deref(),
+        Some("completed"),
+        "job must complete, not fail"
+    );
 
     cleanup_job(&mut conn, &job_id).await;
     cleanup_streams(&mut conn).await;
@@ -1101,7 +1114,9 @@ async fn timeout_202_then_poll_for_escalated_result() {
     let result = poll_for_result(port, &job_id).await;
     let segments = result["segments"].as_array().expect("segments array");
     assert!(
-        segments.iter().any(|s| s["escalated"].as_bool() == Some(true)),
+        segments
+            .iter()
+            .any(|s| s["escalated"].as_bool() == Some(true)),
         "expected at least one escalated segment after polling"
     );
 

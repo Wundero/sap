@@ -14,6 +14,7 @@ use redis::aio::ConnectionManager;
 use redis::cmd;
 use sap_model::asr_primary::VllmAsrClient;
 use sap_model::asr_secondary::HttpAsrSecondaryClient;
+use sap_model::asr_tertiary::SherpaOnnxTertiaryClient;
 use sap_model::diarization::HttpDiarizationClient;
 use sap_queue::messages::{
     AlignMergeMessage, DiarizeMessage, EscalateReconcileMessage, FinalizeMessage,
@@ -412,6 +413,7 @@ fn spawn_escalate_reconcile_worker(
     let sv = shared_volume.to_string();
     tokio::spawn(async move {
         let secondary_client = client;
+        let tertiary_client = SherpaOnnxTertiaryClient::new("http://127.0.0.1:9".to_string());
         let client = redis::Client::open(ru.as_str()).expect("escalate redis");
         let conn = client
             .get_connection_manager()
@@ -447,6 +449,7 @@ fn spawn_escalate_reconcile_worker(
                                 &conn,
                                 &msg,
                                 &secondary_client,
+                                &tertiary_client,
                                 &sv,
                             )
                             .await

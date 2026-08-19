@@ -35,6 +35,10 @@ pub struct SapConfig {
     /// Base URL of the secondary ASR model service used for escalation.
     #[serde(default = "default_asr_secondary_url")]
     pub asr_secondary_url: String,
+    /// Base URL of the tertiary ASR model service (sherpa-onnx Parakeet-TDT)
+    /// used for width=2 ROVER reconciliation.
+    #[serde(default = "default_asr_tertiary_url")]
+    pub asr_tertiary_url: String,
     /// Base URL of the diarization model service.
     #[serde(default = "default_diarization_url")]
     pub diarization_url: String,
@@ -72,8 +76,12 @@ fn default_asr_secondary_url() -> String {
     "http://127.0.0.1:8001".into()
 }
 
-fn default_diarization_url() -> String {
+fn default_asr_tertiary_url() -> String {
     "http://127.0.0.1:8002".into()
+}
+
+fn default_diarization_url() -> String {
+    "http://127.0.0.1:8003".into()
 }
 
 impl SapConfig {
@@ -108,6 +116,7 @@ mod tests {
             rag_cache_ttl_seconds: default_rag_cache_ttl(),
             asr_primary_url: default_asr_primary_url(),
             asr_secondary_url: default_asr_secondary_url(),
+            asr_tertiary_url: default_asr_tertiary_url(),
             diarization_url: default_diarization_url(),
         };
         assert_eq!(cfg.redis_url, "redis://localhost:6379");
@@ -122,7 +131,8 @@ mod tests {
         assert_eq!(cfg.rag_cache_ttl_seconds, 3600);
         assert_eq!(cfg.asr_primary_url, "http://127.0.0.1:8000");
         assert_eq!(cfg.asr_secondary_url, "http://127.0.0.1:8001");
-        assert_eq!(cfg.diarization_url, "http://127.0.0.1:8002");
+        assert_eq!(cfg.asr_tertiary_url, "http://127.0.0.1:8002");
+        assert_eq!(cfg.diarization_url, "http://127.0.0.1:8003");
     }
 
     #[test]
@@ -137,7 +147,8 @@ mod tests {
             rag_cache_ttl_seconds: 7200,
             asr_primary_url: "http://10.0.0.5:9000".into(),
             asr_secondary_url: "http://10.0.0.6:9001".into(),
-            diarization_url: "http://10.0.0.7:9002".into(),
+            asr_tertiary_url: "http://10.0.0.7:9002".into(),
+            diarization_url: "http://10.0.0.8:9003".into(),
         };
         assert_eq!(cfg.redis_url, "redis://custom:6380");
         assert_eq!(
@@ -151,6 +162,7 @@ mod tests {
         assert_eq!(cfg.rag_cache_ttl_seconds, 7200);
         assert_eq!(cfg.asr_primary_url, "http://10.0.0.5:9000");
         assert_eq!(cfg.asr_secondary_url, "http://10.0.0.6:9001");
-        assert_eq!(cfg.diarization_url, "http://10.0.0.7:9002");
+        assert_eq!(cfg.asr_tertiary_url, "http://10.0.0.7:9002");
+        assert_eq!(cfg.diarization_url, "http://10.0.0.8:9003");
     }
 }

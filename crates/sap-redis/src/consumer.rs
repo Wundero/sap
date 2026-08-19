@@ -177,9 +177,7 @@ impl StreamConsumer {
                 .arg("delivery_count")
                 .query_async(&mut *state_conn)
                 .await?;
-            let delivery_count: u32 = count_raw
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0);
+            let delivery_count: u32 = count_raw.and_then(|s| s.parse().ok()).unwrap_or(0);
 
             if delivery_count >= config.max_delivery_count {
                 self.ack_message(&entry.id).await?;

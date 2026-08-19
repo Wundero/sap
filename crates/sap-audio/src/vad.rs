@@ -1,4 +1,6 @@
-use crate::io::AudioData;
+use std::borrow::Cow;
+
+use crate::io::{self, AudioData};
 
 /// A detected speech segment with start and end times in seconds.
 #[derive(Debug, Clone, PartialEq)]
@@ -7,87 +9,90 @@ pub struct SpeechSegment {
     pub end: f64,
 }
 
-/// Energy-based VAD detector.
-pub struct VadDetector {
-    sample_rate: u32,
-    energy_threshold: f32,
-    min_speech_frames: usize,
-    min_silence_frames: usize,
-}
+/// Earshot-based voice activity detector.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct VadDetector;
 
 impl VadDetector {
-    /// Create a new VAD detector with default thresholds.
-    /// - frame size: 20ms
-    /// - energy threshold: 0.01 (RMS)
-    /// - min speech duration: 100ms
-    /// - min silence duration: 200ms
+    /// Create a new VAD detector.
     #[must_use]
-    pub fn new(sample_rate: u32) -> Self {
-        Self {
-            sample_rate,
-            energy_threshold: 0.01,
-            min_speech_frames: (0.100_f64 / 0.020).ceil() as usize, // 100ms / 20ms = 5 frames
-            min_silence_frames: (0.200_f64 / 0.020).ceil() as usize, // 200ms / 20ms = 10 frames
-        }
+    pub const fn new() -> Self {
+        Self
     }
 
-    /// Detect speech segments in the audio data.
+    /// Detect speech segments in the audio data using `earshot`.
+    ///
+    /// Audio is resampled to 16 kHz mono if necessary, then scored in 256-sample
+    /// frames (16 ms). A frame with score `>= 0.5` is treated as speech.
+    /// Hysteresis requires at least 7 consecutive speech frames to open a
+    /// segment and at least 13 consecutive silence frames to close one.
     #[must_use]
     pub fn detect_speech(&self, audio: &AudioData) -> Vec<SpeechSegment> {
-        let frame_size = (f64::from(self.sample_rate) * 0.020) as usize; // 20ms frames
-        if frame_size == 0 || audio.samples.is_empty() {
-            return vec![];
+        const FRAME_LEN: usize = 256;
+        const FRAME_SECONDS: f64 = 0.016;
+        const MIN_SPEECH_FRAMES: usize = 7;
+        const MIN_SILENCE_FRAMES: usize = 13;
+
+        let samples: Cow<'_, [f32]> = if audio.sample_rate == 16_000 {
+            Cow::Borrowed(&audio.samples)
+        } else {
+            Cow::Owned(io::resample(&audio.samples, audio.sample_rate, 16_000))
+        };
+
+        if samples.len() < FRAME_LEN {
+            return Vec::new();
         }
 
-        let frames: Vec<bool> = audio
-            .samples
-            .chunks(frame_size)
-            .map(|chunk| {
-                let rms = (chunk.iter().map(|&s| s * s).sum::<f32>() / chunk.len() as f32).sqrt();
-                rms > self.energy_threshold
-            })
-            .collect();
+        let mut detector = earshot::Detector::default();
+        let mut frame = [0.0_f32; FRAME_LEN];
 
-        let frame_duration = frame_size as f64 / f64::from(audio.sample_rate);
         let mut segments = Vec::new();
         let mut in_speech = false;
-        let mut speech_start = 0_usize;
+        let mut speech_start_idx = 0_usize;
         let mut speech_frame_count = 0_usize;
         let mut silence_frame_count = 0_usize;
 
-        for (i, &is_speech) in frames.iter().enumerate() {
+        let frame_count = samples.len().div_ceil(FRAME_LEN);
+
+        for i in 0..frame_count {
+            let start = i * FRAME_LEN;
+            let end = (start + FRAME_LEN).min(samples.len());
+            frame.fill(0.0);
+            frame[..end - start].copy_from_slice(&samples[start..end]);
+
+            let is_speech = detector.predict_f32(&frame) >= 0.5;
+
             if is_speech {
                 if !in_speech {
                     speech_frame_count += 1;
-                    if speech_frame_count >= self.min_speech_frames {
+                    if speech_frame_count >= MIN_SPEECH_FRAMES {
                         in_speech = true;
-                        speech_start = i + 1 - speech_frame_count;
+                        speech_start_idx = i + 1 - speech_frame_count;
                         silence_frame_count = 0;
                     }
                 } else {
                     silence_frame_count = 0;
                 }
-            } else {
-                if in_speech {
-                    silence_frame_count += 1;
-                    if silence_frame_count >= self.min_silence_frames {
-                        let start = speech_start as f64 * frame_duration;
-                        let end = (i + 1 - silence_frame_count) as f64 * frame_duration;
-                        segments.push(SpeechSegment { start, end });
-                        in_speech = false;
-                        speech_frame_count = 0;
-                    }
-                } else {
+            } else if in_speech {
+                silence_frame_count += 1;
+                if silence_frame_count >= MIN_SILENCE_FRAMES {
+                    segments.push(SpeechSegment {
+                        start: speech_start_idx as f64 * FRAME_SECONDS,
+                        end: (i + 1 - silence_frame_count) as f64 * FRAME_SECONDS,
+                    });
+                    in_speech = false;
                     speech_frame_count = 0;
                 }
+            } else {
+                speech_frame_count = 0;
             }
         }
 
-        // Handle trailing speech
         if in_speech {
-            let start = speech_start as f64 * frame_duration;
-            let end = frames.len() as f64 * frame_duration;
-            segments.push(SpeechSegment { start, end });
+            segments.push(SpeechSegment {
+                start: speech_start_idx as f64 * FRAME_SECONDS,
+                end: frame_count as f64 * FRAME_SECONDS,
+            });
         }
 
         segments
@@ -99,16 +104,20 @@ mod tests {
     use super::*;
     use crate::io;
 
-    const SAMPLE_RATE: u32 = 16000;
+    const SAMPLE_RATE: u32 = 16_000;
+
+    fn audio(sample_rate: u32, samples: Vec<f32>) -> AudioData {
+        AudioData {
+            sample_rate,
+            samples,
+            channels: 1,
+        }
+    }
 
     #[test]
     fn silence_produces_no_segments() {
-        let audio = AudioData {
-            sample_rate: SAMPLE_RATE,
-            samples: io::generate_silence(SAMPLE_RATE, 1.0),
-            channels: 1,
-        };
-        let detector = VadDetector::new(SAMPLE_RATE);
+        let audio = audio(SAMPLE_RATE, io::generate_silence(SAMPLE_RATE, 1.0));
+        let detector = VadDetector::new();
         let segments = detector.detect_speech(&audio);
         assert!(
             segments.is_empty(),
@@ -117,24 +126,14 @@ mod tests {
     }
 
     #[test]
-    fn loud_tone_produces_segments() {
-        // Generate loud tone at amplitude 0.8
-        let samples: Vec<f32> = io::generate_sine_wave(440.0, SAMPLE_RATE, 0.5)
-            .into_iter()
-            .map(|s| s * 0.8)
-            .collect();
-        let audio = AudioData {
-            sample_rate: SAMPLE_RATE,
-            samples,
-            channels: 1,
-        };
-        let detector = VadDetector::new(SAMPLE_RATE);
+    fn speech_like_produces_segments() {
+        let audio = audio(SAMPLE_RATE, io::generate_speech_like(SAMPLE_RATE, 0.5));
+        let detector = VadDetector::new();
         let segments = detector.detect_speech(&audio);
         assert!(
             !segments.is_empty(),
-            "expected at least one speech segment for loud tone"
+            "expected at least one speech segment for speech-like signal"
         );
-        // Segment should cover most of the audio
         let total_detected: f64 = segments.iter().map(|s| s.end - s.start).sum();
         assert!(
             total_detected > 0.3,
@@ -145,32 +144,28 @@ mod tests {
     #[test]
     fn speech_silence_speech_produces_two_segments() {
         let mut samples = Vec::new();
-        // 0.3s loud tone
-        samples.extend(
-            io::generate_sine_wave(440.0, SAMPLE_RATE, 0.3)
-                .into_iter()
-                .map(|s| s * 0.8),
-        );
-        // 0.3s silence
+        samples.extend(io::generate_speech_like(SAMPLE_RATE, 0.3));
         samples.extend(io::generate_silence(SAMPLE_RATE, 0.3));
-        // 0.3s loud tone
-        samples.extend(
-            io::generate_sine_wave(440.0, SAMPLE_RATE, 0.3)
-                .into_iter()
-                .map(|s| s * 0.8),
-        );
+        samples.extend(io::generate_speech_like(SAMPLE_RATE, 0.3));
 
-        let audio = AudioData {
-            sample_rate: SAMPLE_RATE,
-            samples,
-            channels: 1,
-        };
-        let detector = VadDetector::new(SAMPLE_RATE);
+        let audio = audio(SAMPLE_RATE, samples);
+        let detector = VadDetector::new();
         let segments = detector.detect_speech(&audio);
         assert!(
             segments.len() >= 2,
             "expected at least 2 speech segments, got {}: {segments:?}",
             segments.len()
+        );
+    }
+
+    #[test]
+    fn non_16khz_audio_produces_segments() {
+        let audio = audio(44_100, io::generate_speech_like(44_100, 0.5));
+        let detector = VadDetector::new();
+        let segments = detector.detect_speech(&audio);
+        assert!(
+            !segments.is_empty(),
+            "expected at least one segment after resampling 44.1 kHz to 16 kHz"
         );
     }
 }

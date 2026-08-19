@@ -123,6 +123,51 @@ pub fn generate_silence(sample_rate: u32, duration_secs: f32) -> Vec<f32> {
     vec![0.0_f32; n]
 }
 
+/// Resample mono audio via linear interpolation.
+///
+/// Returns `samples.to_vec()` when `from_rate == to_rate`, and an empty vector
+/// when `samples` is empty or either rate is zero. Output length is
+/// `round(len * to_rate / from_rate)`.
+#[must_use]
+pub fn resample(samples: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32> {
+    if samples.is_empty() || from_rate == 0 || to_rate == 0 {
+        return Vec::new();
+    }
+    if from_rate == to_rate {
+        return samples.to_vec();
+    }
+
+    let ratio = f64::from(from_rate) / f64::from(to_rate);
+    let out_len = (samples.len() as f64 / ratio).round() as usize;
+    let mut out = Vec::with_capacity(out_len);
+    for i in 0..out_len {
+        let src = i as f64 * ratio;
+        let idx0 = src.floor() as usize;
+        let idx1 = (idx0 + 1).min(samples.len() - 1);
+        let frac = (src - idx0 as f64) as f32;
+        out.push(samples[idx0] * (1.0 - frac) + samples[idx1] * frac);
+    }
+    out
+}
+
+/// Generate an amplitude-modulated multi-harmonic signal that `earshot` reliably
+/// scores as speech, normalized to [-1, 1].
+#[must_use]
+pub fn generate_speech_like(sample_rate: u32, duration_secs: f32) -> Vec<f32> {
+    let n = ((sample_rate as f32) * duration_secs) as usize;
+    (0..n)
+        .map(|i| {
+            let t = i as f32 / sample_rate as f32;
+            let env = 0.5 + 0.5 * (2.0 * std::f32::consts::PI * 4.0 * t).sin();
+            let f0 = 120.0 + 30.0 * (2.0 * std::f32::consts::PI * 3.0 * t).sin();
+            let sig = 0.7 * (2.0 * std::f32::consts::PI * f0 * t).sin()
+                + 0.3 * (2.0 * std::f32::consts::PI * 2.0 * f0 * t).sin()
+                + 0.2 * (2.0 * std::f32::consts::PI * 3.0 * f0 * t).sin();
+            (sig * env * 0.6).clamp(-1.0, 1.0)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,5 +226,46 @@ mod tests {
             channels: 1,
         };
         assert_eq!(data.duration_seconds(), 0.0);
+    }
+
+    #[test]
+    fn resample_same_rate_is_identity() {
+        let samples = generate_sine_wave(440.0, SAMPLE_RATE, 0.5);
+        let out = resample(&samples, SAMPLE_RATE, SAMPLE_RATE);
+        assert_eq!(out, samples);
+    }
+
+    #[test]
+    fn resample_44100_to_16000_has_expected_length_and_range() {
+        let samples = generate_sine_wave(440.0, 44_100, 1.0);
+        let out = resample(&samples, 44_100, 16_000);
+        let expected_len = (samples.len() as f64 * 16_000.0 / 44_100.0).round() as usize;
+        assert_eq!(out.len(), expected_len);
+        assert!(
+            out.iter().all(|&s| s.abs() <= 1.0),
+            "resampled values must stay in [-1, 1]"
+        );
+    }
+
+    #[test]
+    fn resample_zero_rate_returns_empty() {
+        let samples = generate_sine_wave(440.0, SAMPLE_RATE, 0.1);
+        assert!(resample(&samples, 0, 16_000).is_empty());
+        assert!(resample(&samples, 16_000, 0).is_empty());
+        assert!(resample(&[], 16_000, 44_100).is_empty());
+    }
+
+    #[test]
+    fn generate_speech_like_nonempty_and_bounded() {
+        let samples = generate_speech_like(SAMPLE_RATE, 0.5);
+        assert_eq!(samples.len(), 8000);
+        assert!(
+            samples.iter().all(|&s| s.abs() <= 1.0),
+            "all samples must be within [-1, 1]"
+        );
+        assert!(
+            samples.iter().any(|&s| s.abs() > 0.01),
+            "speech-like signal must be non-silent"
+        );
     }
 }

@@ -17,8 +17,8 @@ async fn main() -> anyhow::Result<()> {
     let client = redis::Client::open(redis_url.as_str())?;
     let mut conn: ConnectionManager = client.get_connection_manager().await?;
 
-    let mut consumer = StreamConsumer::new(conn.clone(), Q_ALIGN_MERGE, "align-merge", "worker-1")
-        .await?;
+    let mut consumer =
+        StreamConsumer::new(conn.clone(), Q_ALIGN_MERGE, "align-merge", "worker-1").await?;
 
     claim_and_process_pending(&mut consumer, &mut conn).await;
 
@@ -90,33 +90,34 @@ async fn claim_and_process_pending(consumer: &mut StreamConsumer, conn: &mut Con
         return;
     }
 
-    info!(count = reply.ids.len(), "claimed pending messages, processing");
+    info!(
+        count = reply.ids.len(),
+        "claimed pending messages, processing"
+    );
 
     // Process claimed entries. The keys/ids structure mirrors StreamReadReply.
     for entry in &reply.ids {
         let data: Option<String> = entry.get("data");
         match data {
-            Some(raw) => {
-                match serde_json::from_str::<AlignMergeMessage>(&raw) {
-                    Ok(msg) => {
-                        let job_id = msg.job_id.to_string();
-                        match handler::handle_merge(conn, &job_id).await {
-                            Ok(()) => {
-                                if let Err(e) = consumer.ack_message(&entry.id).await {
-                                    error!(id = %entry.id, %e, "ack of claimed message failed");
-                                }
-                            }
-                            Err(e) => {
-                                error!(id = %entry.id, %e, "processing claimed message failed");
+            Some(raw) => match serde_json::from_str::<AlignMergeMessage>(&raw) {
+                Ok(msg) => {
+                    let job_id = msg.job_id.to_string();
+                    match handler::handle_merge(conn, &job_id).await {
+                        Ok(()) => {
+                            if let Err(e) = consumer.ack_message(&entry.id).await {
+                                error!(id = %entry.id, %e, "ack of claimed message failed");
                             }
                         }
-                    }
-                    Err(e) => {
-                        error!(id = %entry.id, %e, "claimed message deserialization failed");
-                        let _ = consumer.ack_message(&entry.id).await;
+                        Err(e) => {
+                            error!(id = %entry.id, %e, "processing claimed message failed");
+                        }
                     }
                 }
-            }
+                Err(e) => {
+                    error!(id = %entry.id, %e, "claimed message deserialization failed");
+                    let _ = consumer.ack_message(&entry.id).await;
+                }
+            },
             None => {
                 warn!(id = %entry.id, "claimed message has no data field");
                 let _ = consumer.ack_message(&entry.id).await;

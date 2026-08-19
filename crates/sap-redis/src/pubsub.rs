@@ -100,6 +100,8 @@ mod tests {
                 text: "hello".into(),
                 confidence: 0.9,
                 escalated: false,
+                escalation_failed: false,
+                snr: None,
                 agreement_score: None,
                 flagged_for_review: false,
                 hypotheses: None,

@@ -4,7 +4,7 @@
 
 use redis::aio::ConnectionManager;
 use redis::cmd;
-use sap_core::types::{JobId, Segment};
+use sap_core::types::Segment;
 use sap_queue::streams::Q_ESCALATE_RECONCILE;
 
 async fn get_test_conn() -> ConnectionManager {
@@ -19,11 +19,7 @@ async fn cleanup(conn: &mut ConnectionManager, keys: &[&str]) {
 }
 
 async fn stream_len(conn: &mut ConnectionManager, stream_key: &str) -> i64 {
-    cmd("XLEN")
-        .arg(stream_key)
-        .query_async(conn)
-        .await
-        .unwrap()
+    cmd("XLEN").arg(stream_key).query_async(conn).await.unwrap()
 }
 
 async fn get_segments(conn: &mut ConnectionManager, job_key: &str) -> Vec<Segment> {
@@ -39,38 +35,51 @@ async fn get_segments(conn: &mut ConnectionManager, job_key: &str) -> Vec<Segmen
     }
 }
 
+/// Seed a two-turn, two-segment job hash in the new input formats.
+async fn seed_job(conn: &mut ConnectionManager, job_key: &str) {
+    let diarization_json = r#"[
+        {"start": 0.0, "end": 2.0, "speaker": "SPEAKER_00"},
+        {"start": 2.0, "end": 4.0, "speaker": "SPEAKER_01"}
+    ]"#;
+    let transcription_json = r#"{
+        "segments": [
+            {"segment_id": 0, "start": 0.2, "end": 0.4, "text": "hello", "language": "en", "avg_confidence": 0.9},
+            {"segment_id": 1, "start": 2.2, "end": 2.4, "text": "world", "language": "en", "avg_confidence": 0.8}
+        ],
+        "dominant_language": "en"
+    }"#;
+    let request_json = r#"{"audio_path": "/tmp/test.wav", "escalation_width": 1}"#;
+
+    cmd("HSET")
+        .arg(job_key)
+        .arg("diarization_result")
+        .arg(diarization_json)
+        .query_async::<_, i64>(conn)
+        .await
+        .unwrap();
+    cmd("HSET")
+        .arg(job_key)
+        .arg("transcription_result")
+        .arg(transcription_json)
+        .query_async::<_, i64>(conn)
+        .await
+        .unwrap();
+    cmd("HSET")
+        .arg(job_key)
+        .arg("request_json")
+        .arg(request_json)
+        .query_async::<_, i64>(conn)
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
 async fn test_idempotent_handler_skips_merge_on_redelivery() {
     let mut conn = get_test_conn().await;
-    let job_id = JobId::new();
+    let job_id = uuid::Uuid::new_v4();
     let job_key = format!("job:{job_id}");
 
-    let diarization_json = r#"[
-        {"start": 0.5, "end": 3.2, "speaker": "SPEAKER_00"},
-        {"start": 3.5, "end": 7.0, "speaker": "SPEAKER_01"}
-    ]"#;
-    let transcription_json = r#"{
-        "text": "stub transcript text",
-        "language": "en",
-        "segments": [
-            {"start": 0.0, "end": 7.0, "text": "stub transcript text"}
-        ]
-    }"#;
-
-    cmd("HSET")
-        .arg(&job_key)
-        .arg("diarization_result")
-        .arg(diarization_json)
-        .query_async::<_, i64>(&mut conn)
-        .await
-        .unwrap();
-    cmd("HSET")
-        .arg(&job_key)
-        .arg("transcription_result")
-        .arg(transcription_json)
-        .query_async::<_, i64>(&mut conn)
-        .await
-        .unwrap();
+    seed_job(&mut conn, &job_key).await;
 
     let job_id_str = job_id.to_string();
 
@@ -79,10 +88,13 @@ async fn test_idempotent_handler_skips_merge_on_redelivery() {
         .expect("first handle_merge should succeed");
 
     let segments1 = get_segments(&mut conn, &job_key).await;
-    assert_eq!(segments1.len(), 1, "first call should produce segments");
+    assert_eq!(segments1.len(), 2, "first call should produce two segments");
 
     let stream_len1 = stream_len(&mut conn, Q_ESCALATE_RECONCILE).await;
-    assert_eq!(stream_len1, 1, "first call should enqueue one escalate message");
+    assert_eq!(
+        stream_len1, 1,
+        "first call should enqueue one escalate message"
+    );
 
     let done1: Option<String> = cmd("HGET")
         .arg(&job_key)
@@ -90,7 +102,11 @@ async fn test_idempotent_handler_skips_merge_on_redelivery() {
         .query_async(&mut conn)
         .await
         .unwrap();
-    assert_eq!(done1.as_deref(), Some("1"), "done flag should be set after first call");
+    assert_eq!(
+        done1.as_deref(),
+        Some("1"),
+        "done flag should be set after first call"
+    );
 
     align_merge_worker::handler::handle_merge(&mut conn, &job_id_str)
         .await
@@ -99,7 +115,7 @@ async fn test_idempotent_handler_skips_merge_on_redelivery() {
     let segments2 = get_segments(&mut conn, &job_key).await;
     assert_eq!(
         segments2.len(),
-        1,
+        2,
         "second call should not re-append segments"
     );
 
@@ -117,21 +133,17 @@ async fn test_idempotent_handler_skips_merge_on_redelivery() {
         .unwrap();
     assert_eq!(done2.as_deref(), Some("1"), "done flag should remain 1");
 
-    cleanup(
-        &mut conn,
-        &[&job_key, Q_ESCALATE_RECONCILE],
-    )
-    .await;
+    cleanup(&mut conn, &[&job_key, Q_ESCALATE_RECONCILE]).await;
 }
 
 #[tokio::test]
 async fn test_different_job_runs_normally() {
     let mut conn = get_test_conn().await;
 
-    let done_job = JobId::new();
+    let done_job = uuid::Uuid::new_v4();
     let done_key = format!("job:{done_job}");
 
-    let fresh_job = JobId::new();
+    let fresh_job = uuid::Uuid::new_v4();
     let fresh_key = format!("job:{fresh_job}");
 
     cmd("HSET")
@@ -146,11 +158,10 @@ async fn test_different_job_runs_normally() {
         {"start": 1.0, "end": 4.0, "speaker": "SPEAKER_00"}
     ]"#;
     let transcription_json = r#"{
-        "text": "fresh job transcript",
-        "language": "fr",
         "segments": [
-            {"start": 0.0, "end": 4.0, "text": "fresh job transcript"}
-        ]
+            {"segment_id": 0, "start": 1.5, "end": 2.0, "text": "fresh job transcript", "language": "fr", "avg_confidence": 0.9}
+        ],
+        "dominant_language": "fr"
     }"#;
 
     cmd("HSET")
@@ -174,8 +185,11 @@ async fn test_different_job_runs_normally() {
         .expect("fresh job should run full logic");
 
     let segments = get_segments(&mut conn, &fresh_key).await;
-    assert_eq!(segments.len(), 1, "fresh job should produce segments");
-    assert_eq!(segments[0].language, "fr", "fresh job language should be fr");
+    assert_eq!(segments.len(), 1, "fresh job should produce one segment");
+    assert_eq!(
+        segments[0].language, "fr",
+        "fresh job language should be fr"
+    );
 
     let done_flag: Option<String> = cmd("HGET")
         .arg(&fresh_key)
@@ -189,9 +203,5 @@ async fn test_different_job_runs_normally() {
         "fresh job should set done flag"
     );
 
-    cleanup(
-        &mut conn,
-        &[&done_key, &fresh_key, Q_ESCALATE_RECONCILE],
-    )
-    .await;
+    cleanup(&mut conn, &[&done_key, &fresh_key, Q_ESCALATE_RECONCILE]).await;
 }

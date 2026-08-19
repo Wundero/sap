@@ -50,9 +50,7 @@ pub async fn handle(
         let mut state = JobState::new(conn.clone());
         if let Ok(Some(result)) = state.get_result(&job_id_str).await {
             let mut bridge = CompletionBridge::new(conn.clone(), redis_url);
-            bridge
-                .publish_completion(&job_id_str, &result)
-                .await?;
+            bridge.publish_completion(&job_id_str, &result).await?;
         }
         return Ok(());
     }
@@ -123,6 +121,8 @@ mod tests {
             text: "test".into(),
             confidence: 0.9,
             escalated: false,
+            escalation_failed: false,
+            snr: None,
             agreement_score: None,
             flagged_for_review: false,
             hypotheses: None,

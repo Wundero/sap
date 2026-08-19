@@ -125,7 +125,7 @@ mod tests {
     fn test_snr_clean_signal() {
         let audio = generate_sine_wave(440.0, SAMPLE_RATE, 0.5);
         // Tiny deterministic noise floor appended after the sine.
-        let mut audio = [audio, noise(0.001, SAMPLE_RATE, 0.5)].concat();
+        let audio = [audio, noise(0.001, SAMPLE_RATE, 0.5)].concat();
         let segments = [SpeechSegment {
             start: 0.0,
             end: 0.5,

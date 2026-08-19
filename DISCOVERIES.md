@@ -306,3 +306,44 @@ _Add more discoveries here as subsequent phases are implemented._
 - **Workers use separate Redis connections**: Consumer loop pattern: one ConnectionManager for StreamConsumer, another for handler (JobState/StreamProducer/FanInGate need cloned conns). `redis::aio::ConnectionManager` is Clone (Arc-based pool).
 - **Webhook: fire-and-forget with best-effort**: `deliver_webhook` in finalize-worker spawns as `tokio::spawn`, retries once on 5xx/timeout, always returns `Ok(())`. Job completion not blocked by webhook failure.
 - **Pipeline stages use HSET for done flags**: Preprocess sets `preprocess_done=true` via raw HSET. Diarize/transcribe use FanInGate's HSETNX. All stage flags checked in E2E test for complete traversal verification.
+
+### Phase 05 — Escalation Gate (type-schema prerequisite)
+
+- **`Segment.snr` is an additive diagnostic (deliberate PRD §7 divergence)**: signal-to-noise ratio in dB, `Option<f64>` with `#[serde(default)]`. Must round-trip through the Redis job hash `segments` field — deliberately NOT `skip_serializing`. Downstream consumers that don't care ignore it.
+- **`Segment.escalation_failed` semantics**: `bool` with `#[serde(default)]`, set when the secondary model is unavailable during escalation (distinct from `escalated`, which marks the decision to escalate). Placed after `escalated` in field order.
+- **Backward compatibility via `#[serde(default)]`**: old serialized segments (pre-Phase-05) deserialize fine — `snr` defaults to `None`, `escalation_failed` to `false`. Round-trip tests cover `escalation_failed` true/false and `snr` Some(12.5)/None.
+- **`TranscriptionRequest` gained three optional overrides** (`escalation_width`, `escalation_threshold`, `snr_threshold`, all `Option` + `#[serde(default)]`), stored as `request_json` by the gateway and read back by workers — additive, no migration needed.
+- **`SapConfig` model-service URLs**: `asr_primary_url` (127.0.0.1:8000), `asr_secondary_url` (8001), `diarization_url` (8002), all serde-defaulted so existing `sap.toml` files keep working.
+- **Model services untouched**: asr-primary/asr-secondary/asr-tertiary/diarization/asr-live-* not modified — they don't construct `Segment` literals and consume config via `SapConfig` fields only when wired up in later phases.
+
+### Phase 10 — SNR estimation (sap-audio)
+
+- **`snr.rs` added**: `estimate_snr` (VAD-segment-based, mask approach) + `estimate_snr_simple` (20ms-frame energy sort, bottom/top 30%). Both `#[must_use]`, return `f64::NEG_INFINITY` for degenerate inputs (empty audio, no speech samples, no noise samples). dB clamped to [-20, 120].
+- **Test trap**: a segment covering the entire audio yields noise_count==0 → NEG_INFINITY, not a clean-signal SNR. Clean-signal test needs a real noise-only region outside the segment.
+- **Deterministic noise in tests**: sum of two inharmonic sines (731/1283 Hz) — no rand dependency, reproducible.
+
+### earshot VAD migration (ulw task)
+
+- **Replaced energy VAD with `earshot` crate (v1.2.1)**: `sap-audio::vad::VadDetector` now wraps `earshot::Detector`. earshot is fixed 16 kHz mono, exactly 256-sample (16 ms) frames, `predict_f32(&[f32]) -> f32` score in [0,1] (threshold 0.5), sync, model weights compiled into the binary (no runtime downloads). `VadDetector::new()` dropped the `sample_rate` arg (earshot hardcodes 16 kHz); only caller `preprocess-worker` updated (`VadDetector::new()`). `earshot` dep moved from `preprocess-worker` → `sap-audio`.
+- **Hand-rolled linear-interp resample**: `io::resample` converts non-16 kHz input to 16 kHz (no external dep). Acceptable for VAD (spectral/energy presence, not fidelity); no anti-aliasing — revisit only if fidelity-sensitive stages ever reuse it.
+- **Fresh `Detector::default()` per `detect_speech` call**: keeps the `&self` signature and determinism (preprocess idempotency test depends on same-input→same-output). One-shot per file is correct for preprocess.
+- **Hysteresis retimed for 16 ms frames**: min speech 7 frames (~112 ms), min silence 13 frames (~208 ms) — preserves the old 100/200 ms intent (old energy VAD used 20 ms frames).
+- **Test fixtures switched sine → speech-like**: neural VAD rejects pure 440 Hz tones (score ~0.46); `io::generate_speech_like` (AM multi-harmonic) scores ~0.7+ and is used by vad/io/preprocess/e2e tests. Silence still yields ~0.15-0.28 → 0 segments.
+- **Warm-up**: first ~3 frames show transient scores (context features zero-filled); the 7-frame min-speech gate suppresses spurious segments.
+
+### Phase 05 — Real ASR + Diarization + Escalation Gate (width=1)
+
+- **sap-model clients reconciled to real service contracts** (previously multipart `/transcribe` stubs): `VllmAsrClient` → `POST /v1/chat/completions` (OpenAI format; content uses `{"type":"audio","audio":"<b64>"}` NOT `audio_url`; `text` = join of `choices[0].message.content[].text`; `tokens` from `choices[0].logprobs[]` DIRECT array, confidence = exp(logprob); language hardcoded `"en"` since vLLM returns none; retry 3x 1s/2s/4s). `HttpAsrSecondaryClient` → `POST /asr` RAW WAV + `X-Language` header, response `{text,tokens,language}`, `confidence` = mean(tokens[].confidence) (NO top-level confidence in service response). `HttpDiarizationClient` → `POST /diarize` RAW WAV + `X-Num-Speakers` (only when Some), response wrapped `{turns:[...]}`, field renamed `speaker_label`→`speaker`.
+- **`asr-primary` is EXCLUDED from the cargo workspace** (Python/vLLM). The Rust `VllmAsrClient` targets its OpenAI-compatible endpoint; real validation requires GPU (see Phase 02 note).
+- **Job-hash contracts** (written by workers, read by downstream): `diarization_result` = bare JSON array `[{start,end,speaker}]`; `transcription_result` = `{"segments":[{segment_id,start|null,end|null,text,language,avg_confidence}],"dominant_language"}`; `segment:{n}:start/end/snr` (f64) + `overall_snr_min/max/avg` from preprocess; `request_json` carries `num_speakers`/`keyterms`/`escalation_*` and is read by preprocess (fan-out hints), align-merge (`escalation_width`), and escalate (thresholds).
+- **Merge is segment-level midpoint assignment, NOT token-level**: vLLM emits zero token timestamps, so the plan's token-level merge was adapted. Each transcript segment is assigned WHOLE to the earliest diarization turn containing its midpoint `(start+end)/2` (half-open `[start,end)`). Null-timestamp segments split across turns proportionally by turn duration (char-count). Confidence/snr per segment = arithmetic mean of assigned transcripts.
+- **Escalation gate is dual-threshold, strict `<`**: escalate when `avg_confidence < escalation_threshold` OR `snr` is finite and `< snr_threshold`. `snr=None` or non-finite (NEG_INFINITY for all-speech/all-silence) never triggers the SNR branch.
+- **width=1 reconcile**: `reconcile_confidence_select` builds primary+secondary `Hypothesis`, sets `escalated=true`, `hypotheses=[primary,secondary]`; secondary wins only on strictly higher confidence (ties → primary). On secondary failure → `escalation_failed=true`, primary text preserved, `hypotheses=[primary]`.
+- **Escalated-segment audio**: escalate-reconcile reads `{shared}/{job}/original.wav`, decodes via `sap_audio::io::read_audio`, slices `[start*rate, end*rate]`, re-encodes WAV via `hound` into a `Cursor<Vec<u8>>`. `hound` + `sap-audio` added as deps of escalate-reconcile-worker.
+- **cargo fmt drift**: rust 1.97.0's rustfmt reformatted ~50 files (line-joining, import reordering) beyond the logical changes. Cosmetic; committed alongside the feature. Future sessions should run `cargo fmt` first to establish a stable baseline.
+
+### Verifying the full suite (sherpa model services excluded)
+
+- The five sherpa-onnx model services (`asr-secondary`, `asr-tertiary`, `diarization`, `asr-live-fallback`, `asr-live-fast-en`) require native `libsherpa-onnx-c-api.so` + `libonnxruntime.so` (absent locally) and fail to link. Exclude them:
+  `RUSTC_WRAPPER="" cargo test --workspace --exclude asr-secondary --exclude asr-tertiary --exclude diarization --exclude asr-live-fallback --exclude asr-live-fast-en -- --test-threads=1`
+- E2E tests (`--test passthrough`, `--test escalation`) run the full pipeline through the gateway HTTP API against wiremock model services; `generate_speech_like` (not sine) must be used for test audio because earshot VAD rejects pure tones.

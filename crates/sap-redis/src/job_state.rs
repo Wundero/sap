@@ -3,7 +3,7 @@
 use redis::RedisResult;
 use redis::aio::ConnectionManager;
 use redis::cmd;
-use sap_core::types::{Segment, TranscriptionRequest, TranscriptResult};
+use sap_core::types::{Segment, TranscriptResult, TranscriptionRequest};
 
 /// Persists per-job state in a Redis hash keyed `job:{job_id}`.
 ///
@@ -220,6 +220,8 @@ mod tests {
             text: text.into(),
             confidence: 0.9,
             escalated: false,
+            escalation_failed: false,
+            snr: None,
             agreement_score: None,
             flagged_for_review: false,
             hypotheses: None,
@@ -328,7 +330,10 @@ mod tests {
         let parsed = stored
             .parse::<chrono::DateTime<chrono::Utc>>()
             .expect("stored ISO 8601 parses");
-        assert!((parsed - now).num_seconds().abs() <= 1, "timestamp round-trips");
+        assert!(
+            (parsed - now).num_seconds().abs() <= 1,
+            "timestamp round-trips"
+        );
 
         let _: () = cmd("DEL")
             .arg(format!("job:{job_id}"))
@@ -349,6 +354,9 @@ mod tests {
             keyterms: Some(vec!["meeting".into()]),
             language: Some("en".into()),
             webhook_url: Some("https://example.com/hook".into()),
+            escalation_width: Some(1),
+            escalation_threshold: Some(0.8),
+            snr_threshold: Some(10.0),
         };
         state
             .set_request_json(&job_id, &request)

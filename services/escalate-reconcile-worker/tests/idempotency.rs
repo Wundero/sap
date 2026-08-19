@@ -1,11 +1,12 @@
 //! Idempotency tests for the escalate-reconcile worker.
 //!
-//! Requires a local Redis at `redis://127.0.0.1:6379`.
+//! Requires a local Redis at `redis://127.0.0.1:6379`. Run with
+//! `--test-threads=1` because the tests share Redis stream keys.
 
 use redis::aio::ConnectionManager;
 use redis::cmd;
-use redis::streams::StreamReadReply;
 use sap_core::types::{Hypothesis, JobId, Segment, SpeakerCluster};
+use sap_model::asr_secondary::HttpAsrSecondaryClient;
 use sap_queue::messages::{EscalateReconcileMessage, SpeakerLabelMessage};
 use sap_queue::streams::{Q_ESCALATE_RECONCILE, Q_SPEAKER_LABEL};
 use sap_redis::consumer::StreamConsumer;
@@ -32,6 +33,8 @@ fn escalated_segment() -> Segment {
         text: "let us discuss the roadmap".into(),
         confidence: 0.71,
         escalated: true,
+        escalation_failed: false,
+        snr: None,
         agreement_score: Some(0.4),
         flagged_for_review: true,
         hypotheses: Some(vec![
@@ -49,15 +52,16 @@ fn escalated_segment() -> Segment {
     }
 }
 
-async fn read_one(conn: &mut ConnectionManager, stream: &str, group: &str) -> StreamReadReply {
+async fn read_one(conn: &mut ConnectionManager, stream: &str, group: &str) -> String {
     let mut consumer = StreamConsumer::new(conn.clone(), stream, group, "reader")
         .await
         .expect("consumer");
-    consumer
+    let reply = consumer
         .next_message(2000)
         .await
         .expect("read")
-        .expect("message present")
+        .expect("message present");
+    reply.keys[0].ids[0].get::<String>("data").expect("data field")
 }
 
 async fn clean(conn: &mut ConnectionManager, keys: &[&str]) {
@@ -77,6 +81,10 @@ async fn test_idempotent_handler_skips_clearing_on_redelivery() {
         .await
         .expect("seed segments");
 
+    // width=0 never calls the client, so a dummy base URL is safe.
+    let client = HttpAsrSecondaryClient::new("http://127.0.0.1:9".into());
+    let shared_volume = "/tmp/unused-escalate-volume";
+
     let msg = EscalateReconcileMessage {
         job_id,
         escalation_width: 0,
@@ -85,7 +93,8 @@ async fn test_idempotent_handler_skips_clearing_on_redelivery() {
     };
 
     // First call: normal processing
-    let result = escalate_reconcile_worker::handler::process(&conn, &msg).await;
+    let result =
+        escalate_reconcile_worker::handler::process(&conn, &msg, &client, shared_volume).await;
     assert!(result.is_ok(), "first call failed: {:?}", result.err());
 
     // Segments cleared
@@ -97,9 +106,7 @@ async fn test_idempotent_handler_skips_clearing_on_redelivery() {
     assert!(!stored[0].escalated, "escalated cleared by first call");
 
     // Q_SPEAKER_LABEL has 1 message
-    let reply1 = read_one(&mut conn, Q_SPEAKER_LABEL, "test_idem_s1").await;
-    let entry1 = &reply1.keys[0].ids[0];
-    let data1: String = entry1.get("data").expect("data field");
+    let data1 = read_one(&mut conn, Q_SPEAKER_LABEL, "test_idem_s1").await;
     let label1: SpeakerLabelMessage = serde_json::from_str(&data1).expect("deserialize");
     assert_eq!(label1.job_id, job_id);
 
@@ -111,7 +118,8 @@ async fn test_idempotent_handler_skips_clearing_on_redelivery() {
         .expect("append escalated segment for re-delivery");
 
     // Second call: guard fires, skips clearing
-    let result2 = escalate_reconcile_worker::handler::process(&conn, &msg).await;
+    let result2 =
+        escalate_reconcile_worker::handler::process(&conn, &msg, &client, shared_volume).await;
     assert!(result2.is_ok(), "second call failed: {:?}", result2.err());
 
     // Segments NOT re-cleared — second segment keeps escalate fields
@@ -139,9 +147,7 @@ async fn test_idempotent_handler_skips_clearing_on_redelivery() {
     );
 
     // Q_SPEAKER_LABEL has 2nd message (harmless duplicate)
-    let reply2 = read_one(&mut conn, Q_SPEAKER_LABEL, "test_idem_s2").await;
-    let entry2 = &reply2.keys[0].ids[0];
-    let data2: String = entry2.get("data").expect("data field");
+    let data2 = read_one(&mut conn, Q_SPEAKER_LABEL, "test_idem_s2").await;
     let label2: SpeakerLabelMessage = serde_json::from_str(&data2).expect("deserialize");
     assert_eq!(label2.job_id, job_id);
 

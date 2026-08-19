@@ -5,9 +5,9 @@
 //! speaker label and confidence (preserving the `cluster_id` assigned by
 //! diarization), then forwards the job to the finalize queue.
 
+use redis::AsyncCommands;
 use redis::aio::ConnectionManager;
 use redis::cmd;
-use redis::AsyncCommands;
 use sap_core::types::Segment;
 use sap_queue::messages::{FinalizeMessage, SpeakerLabelMessage};
 use sap_queue::streams::Q_FINALIZE;
@@ -27,10 +27,7 @@ use tracing::{debug, info};
 ///
 /// A configured speaker source is not handled in this phase; the job is
 /// still forwarded so the pipeline does not stall.
-pub async fn handle(
-    mut conn: ConnectionManager,
-    msg: &SpeakerLabelMessage,
-) -> anyhow::Result<()> {
+pub async fn handle(mut conn: ConnectionManager, msg: &SpeakerLabelMessage) -> anyhow::Result<()> {
     let job_id = msg.job_id.to_string();
     let job_key = format!("job:{job_id}");
 

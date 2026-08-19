@@ -35,6 +35,8 @@ fn segment_with_label(cluster_id: &str, label: &str, confidence: f64) -> Segment
         text: "hello world".into(),
         confidence: 0.9,
         escalated: false,
+        escalation_failed: false,
+        snr: None,
         agreement_score: None,
         flagged_for_review: false,
         hypotheses: None,
@@ -99,7 +101,11 @@ async fn read_finalize(conn: &mut ConnectionManager, consumer_num: u8) -> Finali
 
 async fn cleanup(conn: &mut ConnectionManager, keys: &[&str]) {
     for key in keys {
-        let _: () = cmd("DEL").arg(key).query_async(conn).await.expect("del key");
+        let _: () = cmd("DEL")
+            .arg(key)
+            .query_async(conn)
+            .await
+            .expect("del key");
     }
 }
 
@@ -129,8 +135,14 @@ async fn test_idempotent_handler_skips_label_clearing_on_redelivery() {
         .await
         .expect("read stored segments after first handle");
     assert_eq!(stored.len(), 2);
-    assert!(stored[0].speaker.label.is_none(), "label cleared on first pass");
-    assert!(stored[0].speaker.confidence.is_none(), "confidence cleared on first pass");
+    assert!(
+        stored[0].speaker.label.is_none(),
+        "label cleared on first pass"
+    );
+    assert!(
+        stored[0].speaker.confidence.is_none(),
+        "confidence cleared on first pass"
+    );
     assert_eq!(stored[0].speaker.cluster_id, "spk_0");
     assert_eq!(stored[1].speaker.cluster_id, "spk_1");
 
@@ -160,7 +172,10 @@ async fn test_idempotent_handler_skips_label_clearing_on_redelivery() {
         Some("Charlie"),
         "label preserved (guard blocked re-clearing)"
     );
-    assert!(stored2[0].speaker.confidence.is_some(), "confidence preserved");
+    assert!(
+        stored2[0].speaker.confidence.is_some(),
+        "confidence preserved"
+    );
     assert_eq!(
         stored2[1].speaker.label.as_deref(),
         Some("Diana"),

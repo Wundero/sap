@@ -63,7 +63,13 @@ pub struct Segment {
     pub language: String,
     pub text: String,
     pub confidence: f64,
+    /// Signal-to-noise ratio in dB for the segment (diagnostic).
+    #[serde(default)]
+    pub snr: Option<f64>,
     pub escalated: bool,
+    /// True when the secondary model was unavailable during escalation.
+    #[serde(default)]
+    pub escalation_failed: bool,
     pub agreement_score: Option<f64>,
     pub flagged_for_review: bool,
     pub hypotheses: Option<Vec<Hypothesis>>,
@@ -87,6 +93,15 @@ pub struct TranscriptionRequest {
     pub keyterms: Option<Vec<String>>,
     pub language: Option<String>,
     pub webhook_url: Option<String>,
+    /// Number of surrounding segments to include when escalating.
+    #[serde(default)]
+    pub escalation_width: Option<u8>,
+    /// Agreement-score threshold below which a segment is escalated.
+    #[serde(default)]
+    pub escalation_threshold: Option<f64>,
+    /// Minimum signal-to-noise ratio in dB required for transcription.
+    #[serde(default)]
+    pub snr_threshold: Option<f64>,
 }
 
 /// The lifecycle status of a transcription job.
@@ -153,7 +168,9 @@ mod tests {
             language: "en".into(),
             text: "Hello world".into(),
             confidence: 0.99,
+            snr: Some(12.5),
             escalated: true,
+            escalation_failed: true,
             agreement_score: Some(0.85),
             flagged_for_review: true,
             hypotheses: Some(vec![
@@ -187,7 +204,9 @@ mod tests {
             language: "en".into(),
             text: "Hi".into(),
             confidence: 0.98,
+            snr: None,
             escalated: false,
+            escalation_failed: false,
             agreement_score: None,
             flagged_for_review: false,
             hypotheses: None,
@@ -205,6 +224,9 @@ mod tests {
             keyterms: Some(vec!["AGI".into(), "LLM".into()]),
             language: Some("en".into()),
             webhook_url: Some("https://example.com/hook".into()),
+            escalation_width: Some(2),
+            escalation_threshold: Some(0.15),
+            snr_threshold: Some(8.0),
         };
         let json = serde_json::to_string(&req).expect("serialize request");
         let back: TranscriptionRequest = serde_json::from_str(&json).expect("deserialize request");

@@ -1,155 +1,400 @@
-//! Merge diarization turns and transcript into aligned Segments.
+//! Merge diarization turns and transcript segments into aligned [`Segment`]s.
 //!
-//! Stub phase: produces a single Segment spanning the full diarization turn range
-//! with the transcript's text and language.
+//! vLLM produces zero token timestamps, so transcript segments are assigned to
+//! diarization turns whole (by midpoint) rather than token-by-token.
+//! Null-timestamp transcript segments (no VAD timestamps) are distributed
+//! across turns proportionally to turn duration.
+
+use std::collections::HashMap;
 
 use sap_core::types::{Segment, SpeakerCluster};
 use serde::Deserialize;
 
-/// A diarization turn from the diarize-worker stub output.
-#[derive(Debug, Deserialize)]
+/// A diarization turn (one speaker segment).
+#[derive(Debug, Clone, Deserialize)]
 pub struct DiarizationTurn {
+    /// Start time in seconds.
     pub start: f64,
+    /// End time in seconds.
     pub end: f64,
+    /// Speaker identifier, e.g. `speaker_00`.
     pub speaker: String,
 }
 
-/// A stub transcription result from the transcribe-worker output.
+/// A transcript segment (one VAD segment's transcription).
 #[derive(Debug, Deserialize)]
-pub struct StubTranscript {
+pub struct SegmentTranscript {
+    /// VAD segment identifier, used to key the per-segment SNR lookup.
+    pub segment_id: usize,
+    /// Start time in seconds, or `None` when preprocess found no VAD segments.
+    pub start: Option<f64>,
+    /// End time in seconds, or `None` when preprocess found no VAD segments.
+    pub end: Option<f64>,
+    /// Transcribed text.
     pub text: String,
+    /// Detected language code, e.g. `"en"`.
     pub language: String,
-    pub segments: Vec<StubTranscriptSegment>,
+    /// Average token confidence of the transcription.
+    pub avg_confidence: f64,
+    /// Signal-to-noise ratio in dB, filled from the job hash by the handler.
+    #[serde(default)]
+    pub snr: Option<f64>,
 }
 
-/// A segment within a stub transcript.
+/// The stored transcription result payload produced by the transcribe worker.
 #[derive(Debug, Deserialize)]
-pub struct StubTranscriptSegment {
-    pub start: f64,
-    pub end: f64,
-    pub text: String,
+pub struct TranscriptionResult {
+    /// Per-segment transcriptions.
+    pub segments: Vec<SegmentTranscript>,
+    /// Dominant language of the whole audio.
+    #[serde(default)]
+    pub dominant_language: String,
 }
 
-/// Merge diarization turns and a transcript into a `Vec<Segment>`.
+/// Per-turn accumulation state used while assigning transcript segments.
+#[derive(Default)]
+struct TurnAcc {
+    texts: Vec<String>,
+    langs: Vec<String>,
+    conf_sum: f64,
+    conf_count: usize,
+    snr_sum: f64,
+    snr_count: usize,
+}
+
+impl TurnAcc {
+    /// Record a whole transcript segment (timestamped) against this turn.
+    fn add_full(&mut self, transcript: &SegmentTranscript, text: String) {
+        self.texts.push(text);
+        self.langs.push(transcript.language.clone());
+        self.conf_sum += transcript.avg_confidence;
+        self.conf_count += 1;
+        if let Some(snr) = transcript.snr {
+            self.snr_sum += snr;
+            self.snr_count += 1;
+        }
+    }
+
+    /// Build the merged [`Segment`] for this turn.
+    fn build_segment(&self, turn: &DiarizationTurn) -> Segment {
+        Segment {
+            start: turn.start,
+            end: turn.end,
+            speaker: SpeakerCluster {
+                cluster_id: turn.speaker.clone(),
+                label: None,
+                confidence: None,
+            },
+            language: majority_language(&self.langs),
+            text: self.texts.join(" "),
+            confidence: self.conf_sum / self.conf_count as f64,
+            snr: (self.snr_count > 0).then(|| self.snr_sum / self.snr_count as f64),
+            escalated: false,
+            escalation_failed: false,
+            agreement_score: None,
+            flagged_for_review: false,
+            hypotheses: None,
+        }
+    }
+}
+
+/// Merge diarization turns and transcript segments into aligned [`Segment`]s.
 ///
-/// Stub phase behavior:
-/// - Returns empty `Vec` if `diarization_turns` is empty.
-/// - Otherwise creates a single `Segment` spanning from the earliest turn start
-///   to the latest turn end, using the transcript's language and full text.
-/// - Speaker is taken from the first diarization turn's `speaker` field.
-/// - Confidence is hardcoded to 0.99 for stub output.
+/// Timestamped transcripts are assigned whole to the earliest turn whose
+/// half-open interval `[start, end)` contains the segment midpoint. Segments
+/// whose midpoint falls outside every turn are dropped. Null-timestamp
+/// transcripts are split across turns proportionally to turn duration. Turns
+/// receiving no text are skipped.
+///
+/// The result is sorted by `start` ascending.
 #[must_use]
-pub fn merge_segments(
-    diarization_turns: &[DiarizationTurn],
-    transcript: &StubTranscript,
-) -> Vec<Segment> {
-    if diarization_turns.is_empty() {
+pub fn merge(turns: &[DiarizationTurn], transcripts: &[SegmentTranscript]) -> Vec<Segment> {
+    if turns.is_empty() {
         return Vec::new();
     }
 
-    let start = diarization_turns
-        .iter()
-        .map(|t| t.start)
-        .fold(f64::INFINITY, f64::min);
-    let end = diarization_turns
-        .iter()
-        .map(|t| t.end)
-        .fold(0.0_f64, f64::max);
-    let speaker = diarization_turns
-        .first()
-        .map(|t| t.speaker.clone())
-        .unwrap_or_default();
+    let mut ordered: Vec<&DiarizationTurn> = turns.iter().collect();
+    ordered.sort_by(|a, b| a.start.total_cmp(&b.start));
 
-    vec![Segment {
-        start,
-        end,
-        speaker: SpeakerCluster {
-            cluster_id: speaker,
-            label: None,
-            confidence: None,
-        },
-        language: transcript.language.clone(),
-        text: transcript.text.clone(),
-        confidence: 0.99,
-        escalated: false,
-        agreement_score: None,
-        flagged_for_review: false,
-        hypotheses: None,
-    }]
+    let mut accs: Vec<TurnAcc> = (0..ordered.len()).map(|_| TurnAcc::default()).collect();
+
+    // Pass 1: timestamped segments → midpoint containment (whole segment).
+    for t in transcripts {
+        let (Some(start), Some(end)) = (t.start, t.end) else {
+            continue;
+        };
+        let midpoint = (start + end) / 2.0;
+        let Some(idx) = ordered
+            .iter()
+            .position(|turn| midpoint >= turn.start && midpoint < turn.end)
+        else {
+            continue;
+        };
+        accs[idx].add_full(t, t.text.clone());
+    }
+
+    // Pass 2: null-timestamp segments → proportional split across turns.
+    let shares = duration_shares(&ordered);
+    for t in transcripts {
+        if t.start.is_some() && t.end.is_some() {
+            continue;
+        }
+        if t.text.is_empty() {
+            continue;
+        }
+        for (idx, slice) in split_proportionally(&t.text, &shares).into_iter().enumerate() {
+            if slice.is_empty() {
+                continue;
+            }
+            accs[idx].add_full(t, slice);
+        }
+    }
+
+    // Build one segment per turn that received text, already in start order.
+    ordered
+        .iter()
+        .zip(&accs)
+        .filter(|(_, acc)| !acc.texts.is_empty())
+        .map(|(turn, acc)| acc.build_segment(turn))
+        .collect()
+}
+
+/// Compute each turn's share of the total duration, or equal shares if the
+/// total duration is zero.
+fn duration_shares(turns: &[&DiarizationTurn]) -> Vec<f64> {
+    let durations: Vec<f64> = turns.iter().map(|t| (t.end - t.start).max(0.0)).collect();
+    let total: f64 = durations.iter().sum();
+    if total > 0.0 {
+        durations.iter().map(|d| d / total).collect()
+    } else {
+        let n = turns.len() as f64;
+        vec![1.0 / n; turns.len()]
+    }
+}
+
+/// Split `text` into one slice per share, proportional to each share's weight.
+///
+/// Slice boundaries are the running cumulative share scaled to the character
+/// count and rounded to the nearest character index; the final slice always
+/// reaches the end of the text.
+fn split_proportionally(text: &str, shares: &[f64]) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let len = chars.len();
+    let mut slices = Vec::with_capacity(shares.len());
+    let mut start = 0usize;
+    let mut cumulative = 0.0f64;
+
+    for (i, &share) in shares.iter().enumerate() {
+        cumulative += share;
+        let end = if i + 1 == shares.len() {
+            len
+        } else {
+            ((cumulative * len as f64).round() as usize).clamp(start, len)
+        };
+        slices.push(chars[start..end].iter().collect::<String>());
+        start = end;
+    }
+
+    slices
+}
+
+/// Majority vote over assigned languages; ties resolve to the first
+/// encountered language, and an empty vote yields `"en"`.
+fn majority_language(langs: &[String]) -> String {
+    if langs.is_empty() {
+        return "en".to_owned();
+    }
+
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    let mut order: Vec<&str> = Vec::new();
+    for lang in langs {
+        if !counts.contains_key(lang.as_str()) {
+            order.push(lang.as_str());
+        }
+        *counts.entry(lang.as_str()).or_insert(0) += 1;
+    }
+
+    let mut best = order[0];
+    let mut best_count = counts[best];
+    for &lang in &order[1..] {
+        if counts[lang] > best_count {
+            best = lang;
+            best_count = counts[lang];
+        }
+    }
+    best.to_owned()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn turn(start: f64, end: f64, speaker: &str) -> DiarizationTurn {
+        DiarizationTurn {
+            start,
+            end,
+            speaker: speaker.to_owned(),
+        }
+    }
+
+    fn transcript(
+        id: usize,
+        start: Option<f64>,
+        end: Option<f64>,
+        text: &str,
+        confidence: f64,
+    ) -> SegmentTranscript {
+        SegmentTranscript {
+            segment_id: id,
+            start,
+            end,
+            text: text.to_owned(),
+            language: "en".to_owned(),
+            avg_confidence: confidence,
+            snr: Some(10.0),
+        }
+    }
+
     #[test]
-    fn test_merge_empty_turns_returns_empty() {
-        let transcript = StubTranscript {
-            text: "hello".into(),
-            language: "en".into(),
-            segments: vec![],
-        };
-        let segments = merge_segments(&[], &transcript);
+    fn single_turn_single_segment_full_overlap() {
+        let turns = vec![turn(0.0, 5.0, "SPEAKER_00")];
+        let transcripts = vec![transcript(0, Some(0.0), Some(5.0), "hello", 0.9)];
+        let segments = merge(&turns, &transcripts);
+
+        assert_eq!(segments.len(), 1);
+        let seg = &segments[0];
+        assert!((seg.start - 0.0).abs() < 1e-9);
+        assert!((seg.end - 5.0).abs() < 1e-9);
+        assert_eq!(seg.speaker.cluster_id, "SPEAKER_00");
+        assert_eq!(seg.text, "hello");
+        assert_eq!(seg.language, "en");
+        assert!((seg.confidence - 0.9).abs() < 1e-9);
+        assert_eq!(seg.snr, Some(10.0));
+    }
+
+    #[test]
+    fn multi_turn_multi_segment_distinct_ranges() {
+        let turns = vec![turn(0.0, 1.0, "A"), turn(1.0, 2.0, "B"), turn(2.0, 3.0, "C")];
+        let transcripts = vec![
+            transcript(0, Some(0.2), Some(0.4), "aaa", 0.9),
+            transcript(1, Some(1.2), Some(1.4), "bbb", 0.8),
+            transcript(2, Some(2.2), Some(2.4), "ccc", 0.7),
+        ];
+        let segments = merge(&turns, &transcripts);
+
+        assert_eq!(segments.len(), 3);
+        assert_eq!(segments[0].speaker.cluster_id, "A");
+        assert_eq!(segments[0].text, "aaa");
+        assert_eq!(segments[1].speaker.cluster_id, "B");
+        assert_eq!(segments[1].text, "bbb");
+        assert_eq!(segments[2].speaker.cluster_id, "C");
+        assert_eq!(segments[2].text, "ccc");
+    }
+
+    #[test]
+    fn overlapping_turns_midpoint_assigns_to_earliest() {
+        let turns = vec![turn(0.0, 2.0, "A"), turn(1.0, 3.0, "B")];
+        let transcripts = vec![transcript(0, Some(1.4), Some(1.6), "mid", 0.9)];
+        let segments = merge(&turns, &transcripts);
+
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].speaker.cluster_id, "A");
+    }
+
+    #[test]
+    fn boundary_crossing_segment_goes_to_next_turn() {
+        // Midpoint 1.0 falls in [1,2) — not in [0,1) — so turn B wins.
+        let turns = vec![turn(0.0, 1.0, "A"), turn(1.0, 2.0, "B")];
+        let transcripts = vec![transcript(0, Some(0.9), Some(1.1), "cross", 0.9)];
+        let segments = merge(&turns, &transcripts);
+
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].speaker.cluster_id, "B");
+    }
+
+    #[test]
+    fn empty_turn_is_skipped() {
+        let turns = vec![turn(0.0, 1.0, "A"), turn(1.0, 2.0, "B"), turn(2.0, 3.0, "C")];
+        let transcripts = vec![
+            transcript(0, Some(0.2), Some(0.4), "first", 0.9),
+            transcript(1, Some(2.2), Some(2.4), "third", 0.8),
+        ];
+        let segments = merge(&turns, &transcripts);
+
+        assert_eq!(segments.len(), 2);
+        assert_eq!(segments[0].speaker.cluster_id, "A");
+        assert_eq!(segments[1].speaker.cluster_id, "C");
+    }
+
+    #[test]
+    fn midpoint_outside_all_turns_is_dropped() {
+        let turns = vec![turn(0.0, 1.0, "A")];
+        let transcripts = vec![transcript(0, Some(5.0), Some(6.0), "late", 0.9)];
+        let segments = merge(&turns, &transcripts);
+
         assert!(segments.is_empty());
     }
 
     #[test]
-    fn test_merge_single_turn_returns_one_segment() {
-        let turns = vec![DiarizationTurn {
-            start: 0.5,
-            end: 3.2,
-            speaker: "SPEAKER_00".into(),
-        }];
-        let transcript = StubTranscript {
-            text: "stub transcript".into(),
-            language: "en".into(),
-            segments: vec![StubTranscriptSegment {
-                start: 0.0,
-                end: 3.2,
-                text: "stub transcript".into(),
-            }],
-        };
-        let segments = merge_segments(&turns, &transcript);
+    fn null_timestamp_single_turn_gets_all_text() {
+        let turns = vec![turn(0.0, 10.0, "A")];
+        let transcripts = vec![transcript(0, None, None, "hello world", 0.9)];
+        let segments = merge(&turns, &transcripts);
+
         assert_eq!(segments.len(), 1);
-        let seg = &segments[0];
-        assert!((seg.start - 0.5).abs() < 0.001);
-        assert!((seg.end - 3.2).abs() < 0.001);
-        assert_eq!(seg.speaker.cluster_id, "SPEAKER_00");
-        assert_eq!(seg.language, "en");
-        assert_eq!(seg.text, "stub transcript");
-        assert!((seg.confidence - 0.99).abs() < 0.001);
-        assert!(!seg.escalated);
-        assert!(seg.agreement_score.is_none());
-        assert!(!seg.flagged_for_review);
-        assert!(seg.hypotheses.is_none());
+        assert_eq!(segments[0].text, "hello world");
+        assert_eq!(segments[0].speaker.cluster_id, "A");
     }
 
     #[test]
-    fn test_merge_multiple_turns_spans_full_range() {
-        let turns = vec![
-            DiarizationTurn {
-                start: 0.5,
-                end: 3.2,
-                speaker: "SPEAKER_00".into(),
-            },
-            DiarizationTurn {
-                start: 3.5,
-                end: 7.0,
-                speaker: "SPEAKER_01".into(),
-            },
+    fn null_timestamp_three_turns_proportional_split() {
+        let turns = vec![turn(0.0, 1.0, "A"), turn(1.0, 2.0, "B"), turn(2.0, 3.0, "C")];
+        let transcripts = vec![transcript(0, None, None, "abcdef", 0.9)];
+        let segments = merge(&turns, &transcripts);
+
+        assert_eq!(segments.len(), 3);
+        assert_eq!(segments[0].text, "ab");
+        assert_eq!(segments[1].text, "cd");
+        assert_eq!(segments[2].text, "ef");
+    }
+
+    #[test]
+    fn confidence_is_mean_of_assigned() {
+        let turns = vec![turn(0.0, 10.0, "A")];
+        let transcripts = vec![
+            transcript(0, Some(0.0), Some(1.0), "a", 0.9),
+            transcript(1, Some(1.0), Some(2.0), "b", 0.8),
+            transcript(2, Some(2.0), Some(3.0), "c", 0.7),
         ];
-        let transcript = StubTranscript {
-            text: "full transcript".into(),
-            language: "fr".into(),
-            segments: vec![],
-        };
-        let segments = merge_segments(&turns, &transcript);
+        let segments = merge(&turns, &transcripts);
+
         assert_eq!(segments.len(), 1);
-        let seg = &segments[0];
-        assert!((seg.start - 0.5).abs() < 0.001, "start of first turn");
-        assert!((seg.end - 7.0).abs() < 0.001, "end of last turn");
-        assert_eq!(seg.speaker.cluster_id, "SPEAKER_00", "first turn speaker");
-        assert_eq!(seg.language, "fr");
-        assert_eq!(seg.text, "full transcript");
+        assert!((segments[0].confidence - 0.8).abs() < 1e-9);
+    }
+
+    #[test]
+    fn snr_is_mean_ignoring_none() {
+        let turns = vec![turn(0.0, 10.0, "A")];
+        let mut a = transcript(0, Some(0.0), Some(1.0), "a", 0.9);
+        a.snr = Some(10.0);
+        let mut b = transcript(1, Some(1.0), Some(2.0), "b", 0.9);
+        b.snr = Some(20.0);
+        let mut c = transcript(2, Some(2.0), Some(3.0), "c", 0.9);
+        c.snr = None;
+        let segments = merge(&turns, &[a, b, c]);
+
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].snr, Some(15.0));
+    }
+
+    #[test]
+    fn no_snr_yields_none() {
+        let turns = vec![turn(0.0, 10.0, "A")];
+        let mut a = transcript(0, Some(0.0), Some(1.0), "a", 0.9);
+        a.snr = None;
+        let segments = merge(&turns, &[a]);
+
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].snr, None);
     }
 }

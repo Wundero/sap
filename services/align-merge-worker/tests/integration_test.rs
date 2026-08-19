@@ -2,10 +2,10 @@
 //!
 //! Uses real Redis. Run with `--test-threads=1`.
 
-use redis::AsyncCommands;
 use redis::aio::ConnectionManager;
 use redis::cmd;
-use sap_core::types::{JobId, Segment};
+use redis::AsyncCommands;
+use sap_core::types::Segment;
 use sap_queue::messages::EscalateReconcileMessage;
 use sap_queue::streams::Q_ESCALATE_RECONCILE;
 
@@ -38,21 +38,22 @@ async fn read_stream_message(conn: &mut ConnectionManager, stream_key: &str) -> 
 #[tokio::test]
 async fn test_merge_stores_segments_and_enqueues_next_stage() {
     let mut conn = get_test_conn().await;
-    let job_id = JobId::new();
+    let job_id = uuid::Uuid::new_v4();
     let job_key = format!("job:{job_id}");
 
-    // Given: populated job hash with diarization + transcription results
+    // Given: populated job hash with diarization + transcription + SNR + request
     let diarization_json = r#"[
-        {"start": 0.5, "end": 3.2, "speaker": "SPEAKER_00"},
-        {"start": 3.5, "end": 7.0, "speaker": "SPEAKER_01"}
+        {"start": 0.0, "end": 2.0, "speaker": "SPEAKER_00"},
+        {"start": 2.0, "end": 4.0, "speaker": "SPEAKER_01"}
     ]"#;
     let transcription_json = r#"{
-        "text": "stub transcript text",
-        "language": "en",
         "segments": [
-            {"start": 0.0, "end": 7.0, "text": "stub transcript text"}
-        ]
+            {"segment_id": 0, "start": 0.2, "end": 0.4, "text": "hello", "language": "en", "avg_confidence": 0.9},
+            {"segment_id": 1, "start": 2.2, "end": 2.4, "text": "world", "language": "en", "avg_confidence": 0.8}
+        ],
+        "dominant_language": "en"
     }"#;
+    let request_json = r#"{"audio_path": "/tmp/test.wav", "escalation_width": 1}"#;
 
     cmd("HSET")
         .arg(&job_key)
@@ -65,6 +66,27 @@ async fn test_merge_stores_segments_and_enqueues_next_stage() {
         .arg(&job_key)
         .arg("transcription_result")
         .arg(transcription_json)
+        .query_async::<_, i64>(&mut conn)
+        .await
+        .unwrap();
+    cmd("HSET")
+        .arg(&job_key)
+        .arg("segment:0:snr")
+        .arg("10.5")
+        .query_async::<_, i64>(&mut conn)
+        .await
+        .unwrap();
+    cmd("HSET")
+        .arg(&job_key)
+        .arg("segment:1:snr")
+        .arg("8.2")
+        .query_async::<_, i64>(&mut conn)
+        .await
+        .unwrap();
+    cmd("HSET")
+        .arg(&job_key)
+        .arg("request_json")
+        .arg(request_json)
         .query_async::<_, i64>(&mut conn)
         .await
         .unwrap();
@@ -85,20 +107,34 @@ async fn test_merge_stores_segments_and_enqueues_next_stage() {
     let segments: Vec<Segment> =
         serde_json::from_str(&segments_json).expect("segments should deserialize");
 
-    assert_eq!(segments.len(), 1, "should produce exactly one merged segment");
+    assert_eq!(
+        segments.len(),
+        2,
+        "should produce one segment per non-empty turn"
+    );
+
     let seg = &segments[0];
-    assert!((seg.start - 0.5).abs() < 0.001, "start should be 0.5 (first turn start)");
-    assert!((seg.end - 7.0).abs() < 0.001, "end should be 7.0 (last turn end)");
+    assert!((seg.start - 0.0).abs() < 0.001, "first turn start");
+    assert!((seg.end - 2.0).abs() < 0.001, "first turn end");
     assert_eq!(seg.speaker.cluster_id, "SPEAKER_00");
     assert_eq!(seg.language, "en");
-    assert_eq!(seg.text, "stub transcript text");
-    assert!((seg.confidence - 0.99).abs() < 0.001, "confidence should be 0.99");
+    assert_eq!(seg.text, "hello");
+    assert!((seg.confidence - 0.9).abs() < 0.001, "confidence");
+    assert_eq!(seg.snr, Some(10.5), "snr read from segment:0:snr");
     assert!(!seg.escalated, "escalated should be false");
     assert!(seg.agreement_score.is_none(), "agreement_score should be None");
     assert!(!seg.flagged_for_review, "flagged_for_review should be false");
     assert!(seg.hypotheses.is_none(), "hypotheses should be None");
 
-    // Then: Q_ESCALATE_RECONCILE enqueued with expected message
+    let seg = &segments[1];
+    assert!((seg.start - 2.0).abs() < 0.001, "second turn start");
+    assert!((seg.end - 4.0).abs() < 0.001, "second turn end");
+    assert_eq!(seg.speaker.cluster_id, "SPEAKER_01");
+    assert_eq!(seg.text, "world");
+    assert!((seg.confidence - 0.8).abs() < 0.001, "confidence");
+    assert_eq!(seg.snr, Some(8.2), "snr read from segment:1:snr");
+
+    // Then: Q_ESCALATE_RECONCILE enqueued with width passthrough
     let data = read_stream_message(&mut conn, Q_ESCALATE_RECONCILE)
         .await
         .expect("escalate-reconcile message should be enqueued");
@@ -106,34 +142,29 @@ async fn test_merge_stores_segments_and_enqueues_next_stage() {
         serde_json::from_str(&data).expect("should deserialize EscalateReconcileMessage");
     assert_eq!(
         uuid::Uuid::from(escalate_msg.job_id),
-        uuid::Uuid::from(job_id),
+        job_id,
         "job_id should match"
     );
-    assert_eq!(escalate_msg.escalation_width, 0);
+    assert_eq!(
+        escalate_msg.escalation_width, 1,
+        "escalation_width should passthrough from request_json"
+    );
     assert!(escalate_msg.escalation_threshold.is_none());
     assert!(escalate_msg.qa_flag_threshold.is_none());
 
     // Cleanup
-    cleanup(
-        &mut conn,
-        &[&job_key, Q_ESCALATE_RECONCILE],
-    )
-    .await;
+    cleanup(&mut conn, &[&job_key, Q_ESCALATE_RECONCILE]).await;
 }
 
 #[tokio::test]
 async fn test_merge_empty_diarization_no_crash() {
     let mut conn = get_test_conn().await;
-    let job_id = JobId::new();
+    let job_id = uuid::Uuid::new_v4();
     let job_key = format!("job:{job_id}");
 
-    // Given: empty diarization turns + stub transcript
+    // Given: empty diarization turns + empty transcription segments
     let diarization_json = "[]";
-    let transcription_json = r#"{
-        "text": "stub text",
-        "language": "en",
-        "segments": []
-    }"#;
+    let transcription_json = r#"{"segments": [], "dominant_language": "en"}"#;
 
     cmd("HSET")
         .arg(&job_key)
@@ -165,7 +196,10 @@ async fn test_merge_empty_diarization_no_crash() {
     let segments_json = segments_json.expect("segments should be present");
     let segments: Vec<Segment> =
         serde_json::from_str(&segments_json).expect("segments should deserialize");
-    assert!(segments.is_empty(), "empty diarization should produce empty segments");
+    assert!(
+        segments.is_empty(),
+        "empty diarization should produce empty segments"
+    );
 
     // Then: Q_ESCALATE_RECONCILE still enqueued (pipeline continues)
     let data = read_stream_message(&mut conn, Q_ESCALATE_RECONCILE)
@@ -173,12 +207,11 @@ async fn test_merge_empty_diarization_no_crash() {
         .expect("escalate-reconcile should be enqueued even for empty segments");
     let escalate_msg: EscalateReconcileMessage =
         serde_json::from_str(&data).expect("should deserialize EscalateReconcileMessage");
-    assert_eq!(escalate_msg.escalation_width, 0);
+    assert_eq!(
+        escalate_msg.escalation_width, 0,
+        "absent request_json defaults width to 0"
+    );
 
     // Cleanup
-    cleanup(
-        &mut conn,
-        &[&job_key, Q_ESCALATE_RECONCILE],
-    )
-    .await;
+    cleanup(&mut conn, &[&job_key, Q_ESCALATE_RECONCILE]).await;
 }

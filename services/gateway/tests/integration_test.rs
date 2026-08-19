@@ -6,8 +6,7 @@ use sap_redis::pubsub::CompletionBridge;
 
 fn make_test_audio_bytes() -> Vec<u8> {
     let samples = sap_audio::io::generate_sine_wave(440.0, 16000, 0.5);
-    let path =
-        std::env::temp_dir().join(format!("test_audio_{}.wav", uuid::Uuid::new_v4()));
+    let path = std::env::temp_dir().join(format!("test_audio_{}.wav", uuid::Uuid::new_v4()));
     sap_audio::io::write_wav(&path, &samples, 16000).unwrap();
     let bytes = std::fs::read(&path).unwrap();
     let _ = std::fs::remove_file(&path);
@@ -27,10 +26,7 @@ async fn start_server(max_wait: u64) -> TestServer {
 
     let client = redis::Client::open(redis_url_str).unwrap();
     let mut conn = client.get_connection_manager().await.unwrap();
-    let _: () = redis::cmd("FLUSHDB")
-        .query_async(&mut conn)
-        .await
-        .unwrap();
+    let _: () = redis::cmd("FLUSHDB").query_async(&mut conn).await.unwrap();
 
     let config = gateway::config::GatewayConfig {
         port: 0,
@@ -45,9 +41,7 @@ async fn start_server(max_wait: u64) -> TestServer {
     });
 
     let router = gateway::routes::create_router(state);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
 
     let handle = tokio::spawn(async move {
@@ -79,6 +73,8 @@ fn make_result(job_id: &str) -> TranscriptResult {
             text: "hello world".into(),
             confidence: 0.95,
             escalated: false,
+            escalation_failed: false,
+            snr: None,
             agreement_score: None,
             flagged_for_review: false,
             hypotheses: None,
@@ -161,46 +157,38 @@ async fn post_multipart_held_connection_receives_result() {
         if let Ok(redis::Value::Bulk(streams)) = result {
             if let Some(redis::Value::Bulk(stream_result)) = streams.first() {
                 // stream_result = ["q:preprocess", entries_list]
-                if let Some(redis::Value::Bulk(entries_list)) =
-                    stream_result.iter().skip(1).next()
+                if let Some(redis::Value::Bulk(entries_list)) = stream_result.iter().skip(1).next()
                 {
                     // entries_list = [entry_item] where entry_item = [id, fields]
                     if let Some(redis::Value::Bulk(entry_item)) = entries_list.first() {
-                        if let Some(redis::Value::Bulk(fields)) =
-                            entry_item.iter().skip(1).next()
-                        {
-                        let data_idx = fields.iter().position(|v| {
-                            matches!(v, redis::Value::Data(d) if d == b"data")
-                        });
-                        if let Some(idx) = data_idx {
-                            if let Some(redis::Value::Data(data_bytes)) =
-                                fields.iter().nth(idx + 1)
-                            {
-                                let data_str = String::from_utf8_lossy(data_bytes);
-                                if let Ok(preprocess_msg) =
-                                    serde_json::from_str::<serde_json::Value>(&data_str)
+                        if let Some(redis::Value::Bulk(fields)) = entry_item.iter().skip(1).next() {
+                            let data_idx = fields
+                                .iter()
+                                .position(|v| matches!(v, redis::Value::Data(d) if d == b"data"));
+                            if let Some(idx) = data_idx {
+                                if let Some(redis::Value::Data(data_bytes)) =
+                                    fields.iter().nth(idx + 1)
                                 {
-                                    let job_id =
-                                        preprocess_msg["job_id"].as_str().unwrap();
-                                    let result = make_result(job_id);
+                                    let data_str = String::from_utf8_lossy(data_bytes);
+                                    if let Ok(preprocess_msg) =
+                                        serde_json::from_str::<serde_json::Value>(&data_str)
+                                    {
+                                        let job_id = preprocess_msg["job_id"].as_str().unwrap();
+                                        let result = make_result(job_id);
 
-                                    let inner_client =
-                                        redis::Client::open(redis_url).unwrap();
-                                    let inner_conn =
-                                        inner_client.get_connection_manager().await.unwrap();
-                                    let mut bridge =
-                                        CompletionBridge::new(inner_conn, redis_url);
-                                    bridge
-                                        .publish_completion(job_id, &result)
-                                        .await
-                                        .unwrap();
+                                        let inner_client = redis::Client::open(redis_url).unwrap();
+                                        let inner_conn =
+                                            inner_client.get_connection_manager().await.unwrap();
+                                        let mut bridge =
+                                            CompletionBridge::new(inner_conn, redis_url);
+                                        bridge.publish_completion(job_id, &result).await.unwrap();
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        }
         }
     });
 

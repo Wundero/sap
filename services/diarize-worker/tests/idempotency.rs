@@ -4,8 +4,11 @@
 use redis::aio::ConnectionManager;
 use redis::cmd;
 use sap_core::types::JobId;
+use sap_model::diarization::HttpDiarizationClient;
 use sap_queue::messages::DiarizeMessage;
 use sap_queue::streams::Q_ALIGN_MERGE;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn write_test_wav(duration_secs: f32) -> (tempfile::TempDir, String) {
     let dir = tempfile::tempdir().expect("create temp dir");
@@ -51,11 +54,7 @@ async fn cleanup(conn: &mut ConnectionManager, keys: &[String]) {
 }
 
 async fn stream_len(conn: &mut ConnectionManager, key: &str) -> usize {
-    cmd("XLEN")
-        .arg(key)
-        .query_async(conn)
-        .await
-        .expect("xlen")
+    cmd("XLEN").arg(key).query_async(conn).await.expect("xlen")
 }
 
 async fn hget(conn: &mut ConnectionManager, job_id: &str, field: &str) -> Option<String> {
@@ -68,6 +67,23 @@ async fn hget(conn: &mut ConnectionManager, job_id: &str, field: &str) -> Option
         .expect("hget")
 }
 
+/// Start a mock diarization service answering `POST /diarize` with a single
+/// speaker turn.
+async fn start_mock_service() -> (MockServer, HttpDiarizationClient) {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/diarize"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "turns": [
+                { "start": 0.0, "end": 1.0, "speaker": "speaker_00" }
+            ]
+        })))
+        .mount(&server)
+        .await;
+    let client = HttpDiarizationClient::new(server.uri());
+    (server, client)
+}
+
 #[tokio::test]
 async fn test_idempotent_handler_skips_diarization_on_redelivery() {
     let (_dir, audio_path) = write_test_wav(0.3);
@@ -76,7 +92,13 @@ async fn test_idempotent_handler_skips_diarization_on_redelivery() {
     let mut conn = get_test_conn().await;
 
     // Clean downstream queue
-    let _: () = cmd("DEL").arg(Q_ALIGN_MERGE).query_async(&mut conn).await.unwrap();
+    let _: () = cmd("DEL")
+        .arg(Q_ALIGN_MERGE)
+        .query_async(&mut conn)
+        .await
+        .unwrap();
+
+    let (server, client) = start_mock_service().await;
 
     // Given: a diarize message
     let msg1 = DiarizeMessage {
@@ -86,13 +108,16 @@ async fn test_idempotent_handler_skips_diarization_on_redelivery() {
     };
 
     // When: process runs first time
-    diarize_worker::handler::process(msg1, &mut conn)
+    diarize_worker::handler::process(msg1, &client, &mut conn)
         .await
         .expect("first process");
 
     // Then: diarization_result stored
     let result = hget(&mut conn, &job_id_str, "diarization_result").await;
-    assert!(result.is_some(), "diarization_result exists after first run");
+    assert!(
+        result.is_some(),
+        "diarization_result exists after first run"
+    );
 
     // Then: diarize_done flag set
     let done = hget(&mut conn, &job_id_str, "diarize_done").await;
@@ -104,9 +129,16 @@ async fn test_idempotent_handler_skips_diarization_on_redelivery() {
         audio_path,
         num_speakers: None,
     };
-    diarize_worker::handler::process(msg2, &mut conn)
+    diarize_worker::handler::process(msg2, &client, &mut conn)
         .await
         .expect("second process (idempotent)");
+
+    // Then: model service called exactly once (redelivery skipped the call)
+    let requests = server
+        .received_requests()
+        .await
+        .expect("received requests recorded");
+    assert_eq!(requests.len(), 1, "model called exactly once");
 
     // Then: Q_ALIGN_MERGE has ≤ 1 entry (FanInGate HSETNX prevents double enqueue)
     let len = stream_len(&mut conn, Q_ALIGN_MERGE).await;
@@ -127,7 +159,11 @@ async fn test_fanin_idempotent_on_redelivery() {
     let mut conn = get_test_conn().await;
 
     // Clean downstream queue
-    let _: () = cmd("DEL").arg(Q_ALIGN_MERGE).query_async(&mut conn).await.unwrap();
+    let _: () = cmd("DEL")
+        .arg(Q_ALIGN_MERGE)
+        .query_async(&mut conn)
+        .await
+        .unwrap();
 
     // Given: transcribe already done (simulating transcribe completed first)
     let job_key = format!("job:{job_id_str}");
@@ -139,13 +175,15 @@ async fn test_fanin_idempotent_on_redelivery() {
         .await
         .expect("hset transcribe_done");
 
+    let (_server, client) = start_mock_service().await;
+
     // When: diarize runs first time (triggers fanin enqueue)
     let msg1 = DiarizeMessage {
         job_id,
         audio_path: audio_path.clone(),
         num_speakers: None,
     };
-    diarize_worker::handler::process(msg1, &mut conn)
+    diarize_worker::handler::process(msg1, &client, &mut conn)
         .await
         .expect("first process");
 
@@ -159,16 +197,13 @@ async fn test_fanin_idempotent_on_redelivery() {
         audio_path,
         num_speakers: None,
     };
-    diarize_worker::handler::process(msg2, &mut conn)
+    diarize_worker::handler::process(msg2, &client, &mut conn)
         .await
         .expect("second process (idempotent)");
 
     // Then: still exactly one message (idempotent)
     let len_after_second = stream_len(&mut conn, Q_ALIGN_MERGE).await;
-    assert_eq!(
-        len_after_second, 1,
-        "redelivery does not double-enqueue"
-    );
+    assert_eq!(len_after_second, 1, "redelivery does not double-enqueue");
 
     cleanup(
         &mut conn,

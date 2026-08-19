@@ -15,9 +15,13 @@ async fn main() -> anyhow::Result<()> {
     let client = redis::Client::open(redis_url.as_str())?;
     let conn: ConnectionManager = client.get_connection_manager().await?;
 
-    let mut consumer =
-        StreamConsumer::new(conn.clone(), Q_SPEAKER_LABEL, "speaker-label", "speaker-label-1")
-            .await?;
+    let mut consumer = StreamConsumer::new(
+        conn.clone(),
+        Q_SPEAKER_LABEL,
+        "speaker-label",
+        "speaker-label-1",
+    )
+    .await?;
 
     claim_and_process_pending(&mut consumer, conn.clone()).await;
 
@@ -77,7 +81,10 @@ async fn claim_and_process_pending(consumer: &mut StreamConsumer, conn: Connecti
         return;
     }
 
-    info!(count = reply.ids.len(), "claimed pending messages, processing");
+    info!(
+        count = reply.ids.len(),
+        "claimed pending messages, processing"
+    );
 
     for entry in &reply.ids {
         let entry_id = entry.id.clone();

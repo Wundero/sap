@@ -8,6 +8,7 @@ use anyhow::Context;
 use escalate_reconcile_worker::handler;
 use redis::aio::ConnectionManager;
 use sap_core::config::SapConfig;
+use sap_model::asr_secondary::HttpAsrSecondaryClient;
 use sap_queue::messages::EscalateReconcileMessage;
 use sap_queue::streams::Q_ESCALATE_RECONCILE;
 use sap_redis::consumer::StreamConsumer;
@@ -22,27 +23,22 @@ const GROUP: &str = "escalate-reconcile";
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| EnvFilter::new("info")),
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
         .init();
 
     let config = SapConfig::load().context("load sap config")?;
-    let client = redis::Client::open(config.redis_url.as_str())
-        .context("open redis client")?;
+    let client = redis::Client::open(config.redis_url.as_str()).context("open redis client")?;
     let conn: ConnectionManager = client
         .get_connection_manager()
         .await
         .context("acquire redis connection")?;
 
-    let mut consumer = StreamConsumer::new(
-        conn.clone(),
-        Q_ESCALATE_RECONCILE,
-        GROUP,
-        "worker-1",
-    )
-    .await
-    .context("create stream consumer")?;
+    let asr_secondary = HttpAsrSecondaryClient::new(config.asr_secondary_url.clone());
+
+    let mut consumer = StreamConsumer::new(conn.clone(), Q_ESCALATE_RECONCILE, GROUP, "worker-1")
+        .await
+        .context("create stream consumer")?;
 
     info!(
         stream = Q_ESCALATE_RECONCILE,
@@ -50,7 +46,13 @@ async fn main() -> anyhow::Result<()> {
         "escalate-reconcile-worker listening"
     );
 
-    claim_and_process_pending(&mut consumer, &conn).await;
+    claim_and_process_pending(
+        &mut consumer,
+        &conn,
+        &asr_secondary,
+        &config.shared_volume_path,
+    )
+    .await;
 
     loop {
         let Some(reply) = consumer.next_message(5000).await? else {
@@ -64,7 +66,8 @@ async fn main() -> anyhow::Result<()> {
                 let msg: EscalateReconcileMessage =
                     serde_json::from_str(&data).context("parse escalate-reconcile message")?;
 
-                match handler::process(&conn, &msg).await {
+                match handler::process(&conn, &msg, &asr_secondary, &config.shared_volume_path).await
+                {
                     Ok(()) => {
                         consumer.ack_message(&entry.id).await?;
                     }
@@ -84,6 +87,8 @@ async fn main() -> anyhow::Result<()> {
 async fn claim_and_process_pending(
     consumer: &mut StreamConsumer,
     conn: &ConnectionManager,
+    asr_secondary: &HttpAsrSecondaryClient,
+    shared_volume: &str,
 ) {
     let reply = match consumer.claim_pending(Duration::from_secs(30)).await {
         Ok(reply) => reply,
@@ -97,7 +102,10 @@ async fn claim_and_process_pending(
         return;
     }
 
-    info!(count = reply.ids.len(), "claimed pending messages, processing");
+    info!(
+        count = reply.ids.len(),
+        "claimed pending messages, processing"
+    );
 
     for entry in &reply.ids {
         let data = match entry.get::<String>("data") {
@@ -118,7 +126,7 @@ async fn claim_and_process_pending(
             }
         };
 
-        match handler::process(conn, &msg).await {
+        match handler::process(conn, &msg, asr_secondary, shared_volume).await {
             Ok(()) => {
                 if let Err(err) = consumer.ack_message(&entry.id).await {
                     error!(id = %entry.id, error = %err, "ack of claimed message failed");

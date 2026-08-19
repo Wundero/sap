@@ -165,10 +165,7 @@ async fn create_transcription(
 
     if state.config.max_http_wait_seconds == 0 {
         let mut producer = StreamProducer::new(state.conn.clone());
-        let msg = PreprocessMessage {
-            job_id,
-            audio_path,
-        };
+        let msg = PreprocessMessage { job_id, audio_path };
         if let Err(e) = producer.enqueue(Q_PREPROCESS, &msg).await {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -190,10 +187,7 @@ async fn create_transcription(
 
     let producer_conn = state.conn.clone();
     let redis_url = state.config.redis_url.clone();
-    let msg = PreprocessMessage {
-        job_id,
-        audio_path,
-    };
+    let msg = PreprocessMessage { job_id, audio_path };
 
     let enqueue_fn = async move {
         let mut producer = StreamProducer::new(producer_conn);
@@ -201,14 +195,7 @@ async fn create_transcription(
         Ok(())
     };
 
-    match held_connection::subscribe_then_wait(
-        &redis_url,
-        &job_id_str,
-        enqueue_fn,
-        timeout,
-    )
-    .await
-    {
+    match held_connection::subscribe_then_wait(&redis_url, &job_id_str, enqueue_fn, timeout).await {
         Ok(Some(result)) => (
             StatusCode::OK,
             Json(serde_json::to_value(result).expect("serialize TranscriptResult")),

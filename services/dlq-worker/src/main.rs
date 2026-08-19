@@ -37,9 +37,10 @@ async fn main() -> Result<()> {
 
     let consumer_name = std::env::var("HOSTNAME").unwrap_or_else(|_| "dlq-worker-1".to_string());
 
-    let mut consumer = StreamConsumer::new(consumer_conn, Q_DEAD_LETTER, CONSUMER_GROUP, &consumer_name)
-        .await
-        .expect("create dlq consumer");
+    let mut consumer =
+        StreamConsumer::new(consumer_conn, Q_DEAD_LETTER, CONSUMER_GROUP, &consumer_name)
+            .await
+            .expect("create dlq consumer");
 
     // Health endpoint
     let app = axum::Router::new().route(

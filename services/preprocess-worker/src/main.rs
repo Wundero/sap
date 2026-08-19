@@ -48,13 +48,7 @@ async fn main() -> Result<()> {
 
     let mut producer = StreamProducer::new(conn.clone());
 
-    claim_and_process_pending(
-        &mut consumer,
-        &mut producer,
-        &mut conn,
-        &shared_volume,
-    )
-    .await;
+    claim_and_process_pending(&mut consumer, &mut producer, &mut conn, &shared_volume).await;
 
     info!("preprocess-worker listening on {Q_PREPROCESS}");
 
@@ -84,16 +78,14 @@ async fn main() -> Result<()> {
                                         )
                                         .await
                                         {
-                                            Ok(()) => {
-                                                match consumer.ack_message(id).await {
-                                                    Ok(()) => {
-                                                        info!(%id, "acked");
-                                                    }
-                                                    Err(e) => {
-                                                        error!(%id, %e, "ack failed");
-                                                    }
+                                            Ok(()) => match consumer.ack_message(id).await {
+                                                Ok(()) => {
+                                                    info!(%id, "acked");
                                                 }
-                                            }
+                                                Err(e) => {
+                                                    error!(%id, %e, "ack failed");
+                                                }
+                                            },
                                             Err(e) => {
                                                 error!(%id, %e, "handler failed — not acking");
                                             }
@@ -162,39 +154,35 @@ async fn claim_and_process_pending(
         return;
     }
 
-    info!(count = reply.ids.len(), "claimed pending messages, processing");
+    info!(
+        count = reply.ids.len(),
+        "claimed pending messages, processing"
+    );
 
     // Process claimed entries. The keys/ids structure mirrors StreamReadReply.
     for entry in &reply.ids {
         let data: Option<String> = entry.get("data");
         match data {
-            Some(raw) => {
-                match serde_json::from_str::<PreprocessMessage>(&raw) {
-                    Ok(msg) => {
-                        match preprocess_worker::handler::process(
-                            msg,
-                            shared_volume,
-                            producer,
-                            conn,
-                        )
+            Some(raw) => match serde_json::from_str::<PreprocessMessage>(&raw) {
+                Ok(msg) => {
+                    match preprocess_worker::handler::process(msg, shared_volume, producer, conn)
                         .await
-                        {
-                            Ok(()) => {
-                                if let Err(e) = consumer.ack_message(&entry.id).await {
-                                    error!(id = %entry.id, %e, "ack of claimed message failed");
-                                }
-                            }
-                            Err(e) => {
-                                error!(id = %entry.id, %e, "processing claimed message failed");
+                    {
+                        Ok(()) => {
+                            if let Err(e) = consumer.ack_message(&entry.id).await {
+                                error!(id = %entry.id, %e, "ack of claimed message failed");
                             }
                         }
-                    }
-                    Err(e) => {
-                        error!(id = %entry.id, %e, "claimed message deserialization failed");
-                        let _ = consumer.ack_message(&entry.id).await;
+                        Err(e) => {
+                            error!(id = %entry.id, %e, "processing claimed message failed");
+                        }
                     }
                 }
-            }
+                Err(e) => {
+                    error!(id = %entry.id, %e, "claimed message deserialization failed");
+                    let _ = consumer.ack_message(&entry.id).await;
+                }
+            },
             None => {
                 warn!(id = %entry.id, "claimed message has no data field");
                 let _ = consumer.ack_message(&entry.id).await;

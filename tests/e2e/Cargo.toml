@@ -9,6 +9,11 @@ name = "passthrough"
 path = "passthrough.rs"
 harness = true
 
+[[test]]
+name = "escalation"
+path = "escalation.rs"
+harness = true
+
 [dependencies]
 tokio = { workspace = true }
 redis = { workspace = true, features = ["tokio-comp", "aio", "streams", "connection-manager"] }
@@ -29,6 +34,7 @@ sap-core = { path = "../../crates/sap-core" }
 sap-queue = { path = "../../crates/sap-queue" }
 sap-redis = { path = "../../crates/sap-redis" }
 sap-audio = { path = "../../crates/sap-audio" }
+sap-model = { path = "../../crates/sap-model" }
 
 # Service crates (lib targets)
 gateway = { path = "../../services/gateway" }

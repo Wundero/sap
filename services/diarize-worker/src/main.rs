@@ -2,6 +2,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use sap_core::config::SapConfig;
+use sap_model::diarization::HttpDiarizationClient;
 use sap_queue::messages::DiarizeMessage;
 use sap_queue::streams::Q_DIARIZE;
 use sap_redis::consumer::StreamConsumer;
@@ -18,11 +19,12 @@ async fn main() -> Result<()> {
 
     info!("diarize-worker starting");
 
-    let config =
-        SapConfig::load().context("failed to load SapConfig")?;
+    let config = SapConfig::load().context("failed to load SapConfig")?;
 
-    let client = redis::Client::open(config.redis_url.as_str())
-        .context("failed to create Redis client")?;
+    let diarize_client = HttpDiarizationClient::new(config.diarization_url);
+
+    let client =
+        redis::Client::open(config.redis_url.as_str()).context("failed to create Redis client")?;
 
     // Consumer connection (owns stream group operations)
     let consumer_conn = client
@@ -58,37 +60,34 @@ async fn main() -> Result<()> {
                         let msg_id = entry.id.clone();
                         let data: Option<String> = entry.get("data");
                         match data {
-                            Some(raw) => {
-                                match serde_json::from_str::<DiarizeMessage>(&raw) {
-                                    Ok(diarize_msg) => {
-                                        let job_id = diarize_msg.job_id.to_string();
-                                        info!(%job_id, msg_id = %msg_id, "processing diarize message");
+                            Some(raw) => match serde_json::from_str::<DiarizeMessage>(&raw) {
+                                Ok(diarize_msg) => {
+                                    let job_id = diarize_msg.job_id.to_string();
+                                    info!(%job_id, msg_id = %msg_id, "processing diarize message");
 
-                                        match diarize_worker::handler::process(
-                                            diarize_msg,
-                                            &mut handler_conn,
-                                        )
-                                        .await
-                                        {
-                                            Ok(()) => {
-                                                if let Err(e) =
-                                                    consumer.ack_message(&msg_id).await
-                                                {
-                                                    error!(%job_id, error = %e, "failed to ack message");
-                                                } else {
-                                                    info!(%job_id, "acked diarize message");
-                                                }
-                                            }
-                                            Err(e) => {
-                                                error!(%job_id, error = %e, "handler failed");
+                                    match diarize_worker::handler::process(
+                                        diarize_msg,
+                                        &diarize_client,
+                                        &mut handler_conn,
+                                    )
+                                    .await
+                                    {
+                                        Ok(()) => {
+                                            if let Err(e) = consumer.ack_message(&msg_id).await {
+                                                error!(%job_id, error = %e, "failed to ack message");
+                                            } else {
+                                                info!(%job_id, "acked diarize message");
                                             }
                                         }
-                                    }
-                                    Err(e) => {
-                                        error!(msg_id = %msg_id, error = %e, "failed to parse DiarizeMessage");
+                                        Err(e) => {
+                                            error!(%job_id, error = %e, "handler failed");
+                                        }
                                     }
                                 }
-                            }
+                                Err(e) => {
+                                    error!(msg_id = %msg_id, error = %e, "failed to parse DiarizeMessage");
+                                }
+                            },
                             None => {
                                 error!(msg_id = %msg_id, "message missing 'data' field");
                             }

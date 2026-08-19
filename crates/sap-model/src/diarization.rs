@@ -1,15 +1,26 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
+/// One speaker turn within a diarization result.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DiarizationTurn {
+    /// Start time in seconds.
     pub start: f64,
+    /// End time in seconds.
     pub end: f64,
-    pub speaker_label: String,
+    /// Speaker identifier, e.g. `speaker_00`.
+    pub speaker: String,
 }
 
+/// Client contract for the speaker diarization service.
 #[async_trait]
 pub trait DiarizationClient: Send + Sync {
+    /// Diarize raw WAV audio, optionally constraining the speaker count.
+    ///
+    /// # Errors
+    ///
+    /// Returns a string error on transport failure, non-2xx status, or an
+    /// unparseable response.
     async fn diarize(
         &self,
         audio_bytes: &[u8],
@@ -17,18 +28,27 @@ pub trait DiarizationClient: Send + Sync {
     ) -> Result<Vec<DiarizationTurn>, String>;
 }
 
+/// HTTP client for the diarization service (`POST /diarize`).
 pub struct HttpDiarizationClient {
     client: reqwest::Client,
     base_url: String,
 }
 
 impl HttpDiarizationClient {
+    /// Build a client against `base_url`.
+    #[must_use]
     pub fn new(base_url: String) -> Self {
         Self {
             client: reqwest::Client::new(),
             base_url,
         }
     }
+}
+
+/// Response body returned by the diarization service.
+#[derive(Debug, Deserialize)]
+struct DiarizeResponse {
+    turns: Vec<DiarizationTurn>,
 }
 
 #[async_trait]
@@ -39,67 +59,80 @@ impl DiarizationClient for HttpDiarizationClient {
         num_speakers: Option<u32>,
     ) -> Result<Vec<DiarizationTurn>, String> {
         let url = format!("{}/diarize", self.base_url);
-        let audio_part = reqwest::multipart::Part::bytes(audio_bytes.to_vec())
-            .file_name("audio.wav")
-            .mime_str("audio/wav")
-            .map_err(|e| e.to_string())?;
-        let mut form = reqwest::multipart::Form::new().part("audio", audio_part);
+        let mut request = self.client.post(&url).body(audio_bytes.to_vec());
         if let Some(n) = num_speakers {
-            form = form.text("num_speakers", n.to_string());
+            request = request.header("X-Num-Speakers", n.to_string());
         }
-        let resp = self
-            .client
-            .post(&url)
-            .multipart(form)
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
-        if resp.status().is_success() {
-            resp.json().await.map_err(|e| e.to_string())
-        } else {
-            Err(format!("Diarization returned {}", resp.status()))
+
+        let resp = request.send().await.map_err(|e| e.to_string())?;
+
+        if !resp.status().is_success() {
+            return Err(format!("diarization returned {}", resp.status()));
         }
+
+        let parsed: DiarizeResponse = resp.json().await.map_err(|e| e.to_string())?;
+        Ok(parsed.turns)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wiremock::matchers::{method, path};
+    use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
-    #[tokio::test]
-    async fn diarize_two_speakers() {
-        let mock_server = MockServer::start().await;
-        let body = serde_json::json!([
-            {"start": 0.0, "end": 1.0, "speaker_label": "A"},
-            {"start": 1.0, "end": 2.0, "speaker_label": "B"}
-        ]);
-        Mock::given(method("POST"))
-            .and(path("/diarize"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(&body))
-            .mount(&mock_server)
-            .await;
-        let client = HttpDiarizationClient::new(mock_server.uri());
-        let turns = client.diarize(b"audio", Some(2)).await.unwrap();
-        assert_eq!(turns.len(), 2);
-        assert_eq!(turns[0].speaker_label, "A");
-        assert_eq!(turns[1].speaker_label, "B");
+    fn turns_body() -> serde_json::Value {
+        serde_json::json!({
+            "turns": [
+                { "start": 0.0, "end": 1.0, "speaker": "speaker_00" },
+                { "start": 1.0, "end": 2.0, "speaker": "speaker_01" }
+            ]
+        })
     }
 
     #[tokio::test]
-    async fn diarize_auto_detect() {
-        let mock_server = MockServer::start().await;
-        let body = serde_json::json!([
-            {"start": 0.0, "end": 3.0, "speaker_label": "SPK0"}
-        ]);
+    async fn diarize_two_speakers() {
+        let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/diarize"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(&body))
-            .mount(&mock_server)
+            .respond_with(ResponseTemplate::new(200).set_body_json(turns_body()))
+            .mount(&server)
             .await;
-        let client = HttpDiarizationClient::new(mock_server.uri());
+
+        let client = HttpDiarizationClient::new(server.uri());
+        let turns = client.diarize(b"audio", Some(2)).await.unwrap();
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].speaker, "speaker_00");
+        assert_eq!(turns[1].speaker, "speaker_01");
+    }
+
+    #[tokio::test]
+    async fn diarize_auto_detect_sends_no_speaker_header() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/diarize"))
+            .and(|request: &wiremock::Request| !request.headers.contains_key("x-num-speakers"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(turns_body()))
+            .mount(&server)
+            .await;
+
+        let client = HttpDiarizationClient::new(server.uri());
         let turns = client.diarize(b"audio", None).await.unwrap();
-        assert_eq!(turns.len(), 1);
+        assert_eq!(turns.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn diarize_sends_speaker_header_when_specified() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/diarize"))
+            .and(header("X-Num-Speakers", "2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(turns_body()))
+            .mount(&server)
+            .await;
+
+        let client = HttpDiarizationClient::new(server.uri());
+        let turns = client.diarize(b"audio", Some(2)).await.unwrap();
+        assert_eq!(turns.len(), 2);
     }
 }

@@ -19,4 +19,10 @@ sap-core = { path = "../../crates/sap-core" }
 sap-queue = { path = "../../crates/sap-queue" }
 sap-redis = { path = "../../crates/sap-redis" }
 sap-model = { path = "../../crates/sap-model" }
+sap-audio = { path = "../../crates/sap-audio" }
+hound = { workspace = true }
+
+[dev-dependencies]
+wiremock = { workspace = true }
+tempfile = "3"
 

@@ -42,12 +42,7 @@ async fn main() -> anyhow::Result<()> {
                                 continue;
                             }
                         };
-                        match finalize_worker::handler::handle(
-                            conn.clone(),
-                            &redis_url,
-                            &msg,
-                        )
-                        .await
+                        match finalize_worker::handler::handle(conn.clone(), &redis_url, &msg).await
                         {
                             Ok(()) => {
                                 consumer.ack_message(&entry_id).await?;

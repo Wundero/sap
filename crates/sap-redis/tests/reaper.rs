@@ -179,10 +179,7 @@ async fn test_reaper_exceeds_delivery_count() {
         .query_async(&mut conn)
         .await
         .unwrap();
-    assert!(
-        dl_len > 0,
-        "dead-letter stream should contain the message"
-    );
+    assert!(dl_len > 0, "dead-letter stream should contain the message");
 
     cleanup(&mut conn, &[&stream, &job_key, "q:dead-letter"]).await;
 }

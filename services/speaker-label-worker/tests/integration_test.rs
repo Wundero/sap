@@ -36,6 +36,8 @@ fn segment_with_label(cluster_id: &str, label: &str, confidence: f64) -> Segment
         text: "hello world".into(),
         confidence: 0.9,
         escalated: false,
+        escalation_failed: false,
+        snr: None,
         agreement_score: None,
         flagged_for_review: false,
         hypotheses: None,
@@ -83,7 +85,11 @@ async fn read_finalize(conn: &mut ConnectionManager) -> FinalizeMessage {
 
 async fn cleanup(conn: &mut ConnectionManager, keys: &[&str]) {
     for key in keys {
-        let _: () = cmd("DEL").arg(key).query_async(conn).await.expect("del key");
+        let _: () = cmd("DEL")
+            .arg(key)
+            .query_async(conn)
+            .await
+            .expect("del key");
     }
 }
 

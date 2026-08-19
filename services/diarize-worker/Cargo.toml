@@ -13,19 +13,19 @@ path = "src/main.rs"
 
 [dependencies]
 tokio = { workspace = true }
-serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
 redis = { workspace = true }
-hound = { workspace = true }
 sap-core = { path = "../../crates/sap-core" }
 sap-queue = { path = "../../crates/sap-queue" }
 sap-redis = { path = "../../crates/sap-redis" }
 sap-model = { path = "../../crates/sap-model" }
 
 [dev-dependencies]
+wiremock = { workspace = true }
+hound = { workspace = true }
 uuid = { workspace = true }
 tempfile = "3"
 

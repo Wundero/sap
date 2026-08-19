@@ -23,7 +23,8 @@ impl GatewayConfig {
     ///
     /// Returns an error if required configuration values cannot be loaded.
     pub fn load() -> anyhow::Result<Self> {
-        let sap = SapConfig::load().map_err(|e| anyhow::anyhow!("failed to load SapConfig: {e}"))?;
+        let sap =
+            SapConfig::load().map_err(|e| anyhow::anyhow!("failed to load SapConfig: {e}"))?;
         let port = std::env::var("PORT")
             .unwrap_or_else(|_| "3000".to_string())
             .parse::<u16>()

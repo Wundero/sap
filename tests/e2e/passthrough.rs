@@ -12,13 +12,16 @@ use std::time::Duration;
 
 use redis::aio::ConnectionManager;
 use redis::cmd;
+use sap_model::asr_primary::VllmAsrClient;
+use sap_model::asr_secondary::HttpAsrSecondaryClient;
+use sap_model::diarization::HttpDiarizationClient;
 use sap_queue::messages::{
     AlignMergeMessage, DiarizeMessage, EscalateReconcileMessage, FinalizeMessage,
     PreprocessMessage, SpeakerLabelMessage, TranscribeMessage,
 };
 use sap_queue::streams::{
-    Q_ALIGN_MERGE, Q_DIARIZE, Q_ESCALATE_RECONCILE, Q_FINALIZE, Q_PREPROCESS,
-    Q_SPEAKER_LABEL, Q_TRANSCRIBE_PRIMARY,
+    Q_ALIGN_MERGE, Q_DIARIZE, Q_ESCALATE_RECONCILE, Q_FINALIZE, Q_PREPROCESS, Q_SPEAKER_LABEL,
+    Q_TRANSCRIBE_PRIMARY,
 };
 use sap_redis::consumer::StreamConsumer;
 use sap_redis::producer::StreamProducer;
@@ -29,9 +32,9 @@ const REDIS_URL: &str = "redis://127.0.0.1:6379/";
 // Test audio generation (inline — no fixture file needed)
 // ---------------------------------------------------------------------------
 
-/// Generate 1 second of 440 Hz sine wave at 16000 Hz as a WAV byte buffer.
+/// Generate 1 second of speech-like audio at 16000 Hz as a WAV byte buffer.
 fn generate_test_audio() -> Vec<u8> {
-    let samples = sap_audio::io::generate_sine_wave(440.0, 16000, 1.0);
+    let samples = sap_audio::io::generate_speech_like(16000, 1.0);
     let mut buf = std::io::Cursor::new(Vec::new());
     let spec = hound::WavSpec {
         channels: 1,
@@ -65,7 +68,11 @@ async fn redis_conn() -> ConnectionManager {
 /// Delete job hash and all stream keys for a job.
 async fn cleanup_job(conn: &mut ConnectionManager, job_id: &str) {
     let job_key = format!("job:{job_id}");
-    let _ = cmd("DEL").arg(&job_key).query_async::<_, ()>(conn).await.ok();
+    let _ = cmd("DEL")
+        .arg(&job_key)
+        .query_async::<_, ()>(conn)
+        .await
+        .ok();
 }
 
 /// Delete all stage queue streams.
@@ -81,6 +88,68 @@ async fn cleanup_streams(conn: &mut ConnectionManager) {
     ] {
         let _ = cmd("DEL").arg(stream).query_async::<_, ()>(conn).await.ok();
     }
+}
+
+// ---------------------------------------------------------------------------
+// Model service mocks (wiremock)
+// ---------------------------------------------------------------------------
+
+/// Chat-completions response body for the primary ASR service.
+///
+/// Confidence is `exp(mean logprob)`. A logprob of `-0.05` yields ~0.95
+/// (high); `-3.0` yields ~0.05 (low).
+fn primary_success_body(logprob: f64) -> serde_json::Value {
+    serde_json::json!({
+        "choices": [{
+            "index": 0,
+            "message": {
+                "role": "assistant",
+                "content": [{ "type": "text", "text": "hello world" }]
+            },
+            "logprobs": [
+                { "token": "hello", "logprob": logprob,
+                  "top_logprobs": [{ "token": "hello", "logprob": logprob }] }
+            ],
+            "finish_reason": "stop"
+        }]
+    })
+}
+
+/// Diarization turns response body with a single turn covering `end` seconds.
+fn diarize_turns_body(end: f64) -> serde_json::Value {
+    serde_json::json!({
+        "turns": [{ "start": 0.0, "end": end, "speaker": "speaker_00" }]
+    })
+}
+
+/// Start a primary-ASR mock returning high-confidence transcriptions.
+async fn start_primary_mock() -> wiremock::MockServer {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(
+            wiremock::ResponseTemplate::new(200).set_body_json(primary_success_body(-0.05)),
+        )
+        .mount(&server)
+        .await;
+    server
+}
+
+/// Start a diarization mock returning a single turn covering `end` seconds.
+async fn start_diarize_mock(end: f64) -> wiremock::MockServer {
+    let server = wiremock::MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/diarize"))
+        .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(diarize_turns_body(end)))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// A dummy secondary-ASR client pointed at a closed port (`width=0` never calls it).
+#[must_use]
+fn dummy_secondary_client() -> HttpAsrSecondaryClient {
+    HttpAsrSecondaryClient::new("http://127.0.0.1:9".to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -147,9 +216,13 @@ fn spawn_preprocess_worker(redis_url: &str, shared_volume: &str) -> tokio::task:
     })
 }
 
-fn spawn_diarize_worker(redis_url: &str) -> tokio::task::JoinHandle<()> {
+fn spawn_diarize_worker(
+    redis_url: &str,
+    client: HttpDiarizationClient,
+) -> tokio::task::JoinHandle<()> {
     let ru = redis_url.to_string();
     tokio::spawn(async move {
+        let diarize_client = client;
         let client = redis::Client::open(ru.as_str()).expect("diarize redis");
         let consumer_conn = client
             .get_connection_manager()
@@ -159,10 +232,9 @@ fn spawn_diarize_worker(redis_url: &str) -> tokio::task::JoinHandle<()> {
             .get_connection_manager()
             .await
             .expect("diarize handler conn");
-        let mut consumer =
-            StreamConsumer::new(consumer_conn, Q_DIARIZE, "diarize", "diarize-e2e")
-                .await
-                .expect("diarize consumer");
+        let mut consumer = StreamConsumer::new(consumer_conn, Q_DIARIZE, "diarize", "diarize-e2e")
+            .await
+            .expect("diarize consumer");
         let _ = consumer.claim_pending(Duration::from_secs(1)).await;
 
         loop {
@@ -176,7 +248,13 @@ fn spawn_diarize_worker(redis_url: &str) -> tokio::task::JoinHandle<()> {
                             let Ok(msg) = serde_json::from_str::<DiarizeMessage>(&data) else {
                                 continue;
                             };
-                            match diarize_worker::handler::process(msg, &mut handler_conn).await {
+                            match diarize_worker::handler::process(
+                                msg,
+                                &diarize_client,
+                                &mut handler_conn,
+                            )
+                            .await
+                            {
                                 Ok(()) => {
                                     let _ = consumer.ack_message(&entry.id).await;
                                 }
@@ -197,9 +275,15 @@ fn spawn_diarize_worker(redis_url: &str) -> tokio::task::JoinHandle<()> {
     })
 }
 
-fn spawn_transcribe_worker(redis_url: &str) -> tokio::task::JoinHandle<()> {
+fn spawn_transcribe_worker(
+    redis_url: &str,
+    client: VllmAsrClient,
+    shared_volume: &str,
+) -> tokio::task::JoinHandle<()> {
     let ru = redis_url.to_string();
+    let sv = shared_volume.to_string();
     tokio::spawn(async move {
+        let transcribe_client = client;
         let client = redis::Client::open(ru.as_str()).expect("transcribe redis");
         let consumer_conn = client
             .get_connection_manager()
@@ -230,7 +314,14 @@ fn spawn_transcribe_worker(redis_url: &str) -> tokio::task::JoinHandle<()> {
                             let Ok(msg) = serde_json::from_str::<TranscribeMessage>(&data) else {
                                 continue;
                             };
-                            match transcribe_worker::handler::process(msg, &mut handler_conn).await {
+                            match transcribe_worker::handler::process(
+                                msg,
+                                &transcribe_client,
+                                &mut handler_conn,
+                                &sv,
+                            )
+                            .await
+                            {
                                 Ok(()) => {
                                     let _ = consumer.ack_message(&entry.id).await;
                                 }
@@ -263,10 +354,14 @@ fn spawn_align_merge_worker(redis_url: &str) -> tokio::task::JoinHandle<()> {
             .get_connection_manager()
             .await
             .expect("align-merge consumer conn");
-        let mut consumer =
-            StreamConsumer::new(consumer_conn, Q_ALIGN_MERGE, "align-merge", "align-merge-e2e")
-                .await
-                .expect("align-merge consumer");
+        let mut consumer = StreamConsumer::new(
+            consumer_conn,
+            Q_ALIGN_MERGE,
+            "align-merge",
+            "align-merge-e2e",
+        )
+        .await
+        .expect("align-merge consumer");
         let _ = consumer.claim_pending(Duration::from_secs(1)).await;
 
         loop {
@@ -308,9 +403,15 @@ fn spawn_align_merge_worker(redis_url: &str) -> tokio::task::JoinHandle<()> {
     })
 }
 
-fn spawn_escalate_reconcile_worker(redis_url: &str) -> tokio::task::JoinHandle<()> {
+fn spawn_escalate_reconcile_worker(
+    redis_url: &str,
+    client: HttpAsrSecondaryClient,
+    shared_volume: &str,
+) -> tokio::task::JoinHandle<()> {
     let ru = redis_url.to_string();
+    let sv = shared_volume.to_string();
     tokio::spawn(async move {
+        let secondary_client = client;
         let client = redis::Client::open(ru.as_str()).expect("escalate redis");
         let conn = client
             .get_connection_manager()
@@ -338,12 +439,18 @@ fn spawn_escalate_reconcile_worker(redis_url: &str) -> tokio::task::JoinHandle<(
                             let Some(data) = entry.get::<String>("data") else {
                                 continue;
                             };
-                            let Ok(msg) =
-                                serde_json::from_str::<EscalateReconcileMessage>(&data)
+                            let Ok(msg) = serde_json::from_str::<EscalateReconcileMessage>(&data)
                             else {
                                 continue;
                             };
-                            match escalate_reconcile_worker::handler::process(&conn, &msg).await {
+                            match escalate_reconcile_worker::handler::process(
+                                &conn,
+                                &msg,
+                                &secondary_client,
+                                &sv,
+                            )
+                            .await
+                            {
                                 Ok(()) => {
                                     let _ = consumer.ack_message(&entry.id).await;
                                 }
@@ -394,8 +501,7 @@ fn spawn_speaker_label_worker(redis_url: &str) -> tokio::task::JoinHandle<()> {
                             let Some(data) = entry.get::<String>("data") else {
                                 continue;
                             };
-                            let Ok(msg) = serde_json::from_str::<SpeakerLabelMessage>(&data)
-                            else {
+                            let Ok(msg) = serde_json::from_str::<SpeakerLabelMessage>(&data) else {
                                 continue;
                             };
                             match speaker_label_worker::handler::handle(conn.clone(), &msg).await {
@@ -473,13 +579,16 @@ fn spawn_finalize_worker(redis_url: &str) -> tokio::task::JoinHandle<()> {
 fn spawn_all_workers(
     redis_url: &str,
     shared_volume: &str,
+    primary: VllmAsrClient,
+    diarize: HttpDiarizationClient,
+    secondary: HttpAsrSecondaryClient,
 ) -> Vec<tokio::task::JoinHandle<()>> {
     vec![
         spawn_preprocess_worker(redis_url, shared_volume),
-        spawn_diarize_worker(redis_url),
-        spawn_transcribe_worker(redis_url),
+        spawn_diarize_worker(redis_url, diarize),
+        spawn_transcribe_worker(redis_url, primary, shared_volume),
         spawn_align_merge_worker(redis_url),
-        spawn_escalate_reconcile_worker(redis_url),
+        spawn_escalate_reconcile_worker(redis_url, secondary, shared_volume),
         spawn_speaker_label_worker(redis_url),
         spawn_finalize_worker(redis_url),
     ]
@@ -587,11 +696,23 @@ async fn assert_all_stage_flags(conn: &mut ConnectionManager, job_id: &str) {
 #[tokio::test]
 async fn happy_path_returns_transcript_result() {
     let shared_volume = tempfile::tempdir().expect("temp dir");
-    let sv_path = shared_volume.path().to_str().expect("temp dir path").to_string();
+    let sv_path = shared_volume
+        .path()
+        .to_str()
+        .expect("temp dir path")
+        .to_string();
     let audio_bytes = generate_test_audio();
 
     // Spawn all workers
-    let _workers = spawn_all_workers(REDIS_URL, &sv_path);
+    let primary_mock = start_primary_mock().await;
+    let diarize_mock = start_diarize_mock(10.0).await;
+    let _workers = spawn_all_workers(
+        REDIS_URL,
+        &sv_path,
+        VllmAsrClient::new(primary_mock.uri()),
+        HttpDiarizationClient::new(diarize_mock.uri()),
+        dummy_secondary_client(),
+    );
 
     // Start gateway on port 0 (auto-assign)
     let state = Arc::new(gateway::routes::AppState {
@@ -651,7 +772,11 @@ async fn happy_path_returns_transcript_result() {
 #[tokio::test]
 async fn webhook_delivers_transcript_result() {
     let shared_volume = tempfile::tempdir().expect("temp dir");
-    let sv_path = shared_volume.path().to_str().expect("temp dir path").to_string();
+    let sv_path = shared_volume
+        .path()
+        .to_str()
+        .expect("temp dir path")
+        .to_string();
     let audio_bytes = generate_test_audio();
 
     // Start wiremock server
@@ -666,7 +791,15 @@ async fn webhook_delivers_transcript_result() {
         .await;
 
     // Spawn workers + gateway
-    let _workers = spawn_all_workers(REDIS_URL, &sv_path);
+    let primary_mock = start_primary_mock().await;
+    let diarize_mock = start_diarize_mock(10.0).await;
+    let _workers = spawn_all_workers(
+        REDIS_URL,
+        &sv_path,
+        VllmAsrClient::new(primary_mock.uri()),
+        HttpDiarizationClient::new(diarize_mock.uri()),
+        dummy_secondary_client(),
+    );
     let state = Arc::new(gateway::routes::AppState {
         conn: redis_conn().await,
         config: gateway::config::GatewayConfig {
@@ -734,10 +867,22 @@ async fn webhook_delivers_transcript_result() {
 #[tokio::test]
 async fn get_status_returns_result_after_completion() {
     let shared_volume = tempfile::tempdir().expect("temp dir");
-    let sv_path = shared_volume.path().to_str().expect("temp dir path").to_string();
+    let sv_path = shared_volume
+        .path()
+        .to_str()
+        .expect("temp dir path")
+        .to_string();
     let audio_bytes = generate_test_audio();
 
-    let _workers = spawn_all_workers(REDIS_URL, &sv_path);
+    let primary_mock = start_primary_mock().await;
+    let diarize_mock = start_diarize_mock(10.0).await;
+    let _workers = spawn_all_workers(
+        REDIS_URL,
+        &sv_path,
+        VllmAsrClient::new(primary_mock.uri()),
+        HttpDiarizationClient::new(diarize_mock.uri()),
+        dummy_secondary_client(),
+    );
     let state = Arc::new(gateway::routes::AppState {
         conn: redis_conn().await,
         config: gateway::config::GatewayConfig {
@@ -769,22 +914,25 @@ async fn get_status_returns_result_after_completion() {
     // GET /v1/transcriptions/{job_id}
     let client = reqwest::Client::new();
     let get_resp = client
-        .get(format!("http://127.0.0.1:{port}/v1/transcriptions/{job_id}"))
+        .get(format!(
+            "http://127.0.0.1:{port}/v1/transcriptions/{job_id}"
+        ))
         .timeout(Duration::from_secs(10))
         .send()
         .await
         .expect("GET status");
-    assert_eq!(get_resp.status(), 200, "GET should return 200 after completion");
+    assert_eq!(
+        get_resp.status(),
+        200,
+        "GET should return 200 after completion"
+    );
     let get_result: serde_json::Value = get_resp.json().await.expect("parse GET result");
     assert_eq!(
         get_result["job_id"].as_str(),
         Some(job_id.as_str()),
         "GET result job_id matches"
     );
-    assert!(
-        get_result["segments"].is_array(),
-        "GET result has segments"
-    );
+    assert!(get_result["segments"].is_array(), "GET result has segments");
 
     // Cleanup
     let mut conn = redis_conn().await;
@@ -797,7 +945,11 @@ async fn get_status_returns_result_after_completion() {
 #[tokio::test]
 async fn get_status_returns_404_for_nonexistent() {
     let shared_volume = tempfile::tempdir().expect("temp dir");
-    let sv_path = shared_volume.path().to_str().expect("temp dir path").to_string();
+    let sv_path = shared_volume
+        .path()
+        .to_str()
+        .expect("temp dir path")
+        .to_string();
 
     let state = Arc::new(gateway::routes::AppState {
         conn: redis_conn().await,
@@ -829,11 +981,7 @@ async fn get_status_returns_404_for_nonexistent() {
         .send()
         .await
         .expect("GET nonexistent");
-    assert_eq!(
-        get_resp.status(),
-        404,
-        "GET nonexistent should return 404"
-    );
+    assert_eq!(get_resp.status(), 404, "GET nonexistent should return 404");
 
     drop(shared_volume);
 }
@@ -842,11 +990,23 @@ async fn get_status_returns_404_for_nonexistent() {
 #[tokio::test]
 async fn timeout_returns_202_with_job_id() {
     let shared_volume = tempfile::tempdir().expect("temp dir");
-    let sv_path = shared_volume.path().to_str().expect("temp dir path").to_string();
+    let sv_path = shared_volume
+        .path()
+        .to_str()
+        .expect("temp dir path")
+        .to_string();
     let audio_bytes = generate_test_audio();
 
     // Spawn workers so the job can be processed (for cleanup validation)
-    let _workers = spawn_all_workers(REDIS_URL, &sv_path);
+    let primary_mock = start_primary_mock().await;
+    let diarize_mock = start_diarize_mock(10.0).await;
+    let _workers = spawn_all_workers(
+        REDIS_URL,
+        &sv_path,
+        VllmAsrClient::new(primary_mock.uri()),
+        HttpDiarizationClient::new(diarize_mock.uri()),
+        dummy_secondary_client(),
+    );
 
     let state = Arc::new(gateway::routes::AppState {
         conn: redis_conn().await,
@@ -897,10 +1057,22 @@ async fn timeout_returns_202_with_job_id() {
 #[tokio::test]
 async fn fan_in_exactly_once() {
     let shared_volume = tempfile::tempdir().expect("temp dir");
-    let sv_path = shared_volume.path().to_str().expect("temp dir path").to_string();
+    let sv_path = shared_volume
+        .path()
+        .to_str()
+        .expect("temp dir path")
+        .to_string();
     let audio_bytes = generate_test_audio();
 
-    let _workers = spawn_all_workers(REDIS_URL, &sv_path);
+    let primary_mock = start_primary_mock().await;
+    let diarize_mock = start_diarize_mock(10.0).await;
+    let _workers = spawn_all_workers(
+        REDIS_URL,
+        &sv_path,
+        VllmAsrClient::new(primary_mock.uri()),
+        HttpDiarizationClient::new(diarize_mock.uri()),
+        dummy_secondary_client(),
+    );
     let state = Arc::new(gateway::routes::AppState {
         conn: redis_conn().await,
         config: gateway::config::GatewayConfig {
@@ -980,7 +1152,10 @@ async fn fan_in_exactly_once() {
         .query_async(&mut conn)
         .await
         .expect("HGET segments");
-    assert!(segments.is_some(), "segments should exist after align-merge");
+    assert!(
+        segments.is_some(),
+        "segments should exist after align-merge"
+    );
 
     // Cleanup
     cleanup_job(&mut conn, &job_id).await;
@@ -992,10 +1167,22 @@ async fn fan_in_exactly_once() {
 #[tokio::test]
 async fn all_stages_traversed() {
     let shared_volume = tempfile::tempdir().expect("temp dir");
-    let sv_path = shared_volume.path().to_str().expect("temp dir path").to_string();
+    let sv_path = shared_volume
+        .path()
+        .to_str()
+        .expect("temp dir path")
+        .to_string();
     let audio_bytes = generate_test_audio();
 
-    let _workers = spawn_all_workers(REDIS_URL, &sv_path);
+    let primary_mock = start_primary_mock().await;
+    let diarize_mock = start_diarize_mock(10.0).await;
+    let _workers = spawn_all_workers(
+        REDIS_URL,
+        &sv_path,
+        VllmAsrClient::new(primary_mock.uri()),
+        HttpDiarizationClient::new(diarize_mock.uri()),
+        dummy_secondary_client(),
+    );
     let state = Arc::new(gateway::routes::AppState {
         conn: redis_conn().await,
         config: gateway::config::GatewayConfig {

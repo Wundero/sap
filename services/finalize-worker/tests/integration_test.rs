@@ -42,6 +42,8 @@ fn test_segment(start: f64, end: f64, lang: &str, text: &str) -> Segment {
         text: text.to_string(),
         confidence: 0.95,
         escalated: false,
+        escalation_failed: false,
+        snr: None,
         agreement_score: None,
         flagged_for_review: false,
         hypotheses: None,
@@ -126,7 +128,10 @@ async fn finalize_with_webhook_and_pubsub() {
     assert_eq!(pub_result.job_id, job_id);
     assert_eq!(pub_result.segments.len(), 3);
     assert_eq!(pub_result.dominant_language.as_deref(), Some("en"));
-    assert!((pub_result.duration_seconds - 7.5).abs() < 0.001, "max end = 7.5");
+    assert!(
+        (pub_result.duration_seconds - 7.5).abs() < 0.001,
+        "max end = 7.5"
+    );
     assert!(
         pub_result.completed_at >= before && pub_result.completed_at <= after,
         "completed_at between before and after"

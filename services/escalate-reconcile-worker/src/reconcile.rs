@@ -1,7 +1,16 @@
 //! Confidence-based reconciliation between primary and secondary transcripts.
 
+use sap_core::rover::{RoverResult, rover_align, rover_vote};
 use sap_core::types::{Hypothesis, Segment};
 use sap_model::asr_secondary::SecondaryTranscriptResult;
+use sap_model::asr_tertiary::{TertiaryToken, TertiaryTranscriptResult};
+
+/// A single word and its confidence, used to feed ROVER hypotheses.
+#[derive(Debug, Clone)]
+pub struct WordToken {
+    pub text: String,
+    pub confidence: f64,
+}
 
 /// Reconcile a primary segment with a secondary transcription.
 ///
@@ -35,9 +44,160 @@ pub fn reconcile_confidence_select(
     out
 }
 
+/// Reconcile three transcripts (primary, secondary, tertiary) via ROVER voting.
+///
+/// Tokenizes each transcript into words with per-word confidences, aligns them
+/// into a Word Confusion Network, and votes to produce a merged transcript.
+/// The returned segment records all three hypotheses, an agreement score equal
+/// to the mean vote margin, and a review flag when agreement is below `0.7`.
+#[must_use]
+pub fn reconcile_rover(
+    segment: &Segment,
+    secondary: &SecondaryTranscriptResult,
+    tertiary: &TertiaryTranscriptResult,
+) -> Segment {
+    let (primary_words, primary_confs) = tokenize_to_words(
+        &segment.text,
+        &[WordToken {
+            text: segment.text.clone(),
+            confidence: segment.confidence,
+        }],
+    );
+    let (secondary_words, secondary_confs) = tokenize_to_words(
+        &secondary.text,
+        &[WordToken {
+            text: secondary.text.clone(),
+            confidence: secondary.confidence,
+        }],
+    );
+    let tertiary_tokens: Vec<WordToken> = tertiary
+        .tokens
+        .iter()
+        .map(|t| WordToken {
+            text: t.text.clone(),
+            confidence: t.confidence,
+        })
+        .collect();
+    let (tertiary_words, tertiary_confs) = tokenize_to_words(&tertiary.text, &tertiary_tokens);
+
+    let hypotheses: [&[String]; 3] = [&primary_words, &secondary_words, &tertiary_words];
+    let confidences: [&[f64]; 3] = [&primary_confs, &secondary_confs, &tertiary_confs];
+    let columns = rover_align(&hypotheses, &confidences);
+    let result = rover_vote(&columns);
+
+    build_merged_segment(segment, &result, secondary, tertiary)
+}
+
+/// Reconcile a primary segment with a tertiary transcription.
+///
+/// The tertiary transcription wins only when its mean token confidence is
+/// strictly higher than the primary confidence; ties keep the primary text.
+#[must_use]
+pub fn reconcile_confidence_select_with_tertiary(
+    segment: &Segment,
+    tertiary: &TertiaryTranscriptResult,
+) -> Segment {
+    let primary = Hypothesis {
+        model: "asr-primary".into(),
+        text: segment.text.clone(),
+        confidence: segment.confidence,
+    };
+    let tertiary_conf = mean_token_confidence(&tertiary.tokens);
+    let tertiary_hypothesis = Hypothesis {
+        model: "asr-tertiary".into(),
+        text: tertiary.text.clone(),
+        confidence: tertiary_conf,
+    };
+
+    let mut out = segment.clone();
+    out.escalated = true;
+    out.escalation_failed = false;
+    out.hypotheses = Some(vec![primary, tertiary_hypothesis]);
+
+    if tertiary_conf > segment.confidence {
+        out.text = tertiary.text.clone();
+        out.confidence = tertiary_conf;
+    }
+    out
+}
+
+#[must_use]
+fn build_merged_segment(
+    segment: &Segment,
+    rover_result: &RoverResult,
+    secondary: &SecondaryTranscriptResult,
+    tertiary: &TertiaryTranscriptResult,
+) -> Segment {
+    let mean_margin = if rover_result.words.is_empty() {
+        0.0
+    } else {
+        rover_result
+            .words
+            .iter()
+            .map(|w| w.vote_margin)
+            .sum::<f64>()
+            / rover_result.words.len() as f64
+    };
+
+    let mut out = segment.clone();
+    out.text = rover_result.text.clone();
+    out.confidence = mean_margin;
+    out.escalated = true;
+    out.escalation_failed = false;
+    out.agreement_score = Some(mean_margin);
+    out.flagged_for_review = mean_margin < 0.7;
+    out.hypotheses = Some(vec![
+        Hypothesis {
+            model: "asr-primary".into(),
+            text: segment.text.clone(),
+            confidence: segment.confidence,
+        },
+        Hypothesis {
+            model: "asr-secondary".into(),
+            text: secondary.text.clone(),
+            confidence: secondary.confidence,
+        },
+        Hypothesis {
+            model: "asr-tertiary".into(),
+            text: tertiary.text.clone(),
+            confidence: mean_token_confidence(&tertiary.tokens),
+        },
+    ]);
+    out
+}
+
+#[must_use]
+fn tokenize_to_words(text: &str, tokens: &[WordToken]) -> (Vec<String>, Vec<f64>) {
+    if tokens.is_empty() {
+        let words: Vec<String> = text.split_whitespace().map(str::to_string).collect();
+        let confidences = vec![1.0; words.len()];
+        (words, confidences)
+    } else {
+        let mut words = Vec::new();
+        let mut confidences = Vec::new();
+        for token in tokens {
+            for word in token.text.split_whitespace() {
+                words.push(word.to_string());
+                confidences.push(token.confidence);
+            }
+        }
+        (words, confidences)
+    }
+}
+
+#[must_use]
+fn mean_token_confidence(tokens: &[TertiaryToken]) -> f64 {
+    if tokens.is_empty() {
+        0.0
+    } else {
+        tokens.iter().map(|t| t.confidence).sum::<f64>() / tokens.len() as f64
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sap_core::rover::RoverWord;
     use sap_core::types::SpeakerCluster;
 
     fn segment(confidence: f64, text: &str) -> Segment {
@@ -65,6 +225,14 @@ mod tests {
         SecondaryTranscriptResult {
             text: text.into(),
             confidence,
+            language: "en".into(),
+        }
+    }
+
+    fn tertiary(text: &str, tokens: Vec<TertiaryToken>) -> TertiaryTranscriptResult {
+        TertiaryTranscriptResult {
+            text: text.into(),
+            tokens,
             language: "en".into(),
         }
     }
@@ -112,5 +280,180 @@ mod tests {
         let seg = segment(0.6, "primary text");
         let out = reconcile_confidence_select(&seg, &secondary(0.7, "secondary text"));
         assert!(out.escalated);
+    }
+
+    fn tertiary_tokens(pairs: &[(&str, f64)]) -> Vec<TertiaryToken> {
+        pairs
+            .iter()
+            .enumerate()
+            .map(|(i, (text, confidence))| TertiaryToken {
+                text: (*text).into(),
+                confidence: *confidence,
+                start: i as f64 * 0.5,
+                end: (i as f64 * 0.5) + 0.5,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_reconcile_rover_unanimous() {
+        let seg = segment(0.9, "hello world");
+        let out = reconcile_rover(
+            &seg,
+            &secondary(0.8, "hello world"),
+            &tertiary(
+                "hello world",
+                tertiary_tokens(&[("hello", 0.95), ("world", 0.9)]),
+            ),
+        );
+        assert_eq!(out.text, "hello world");
+        assert_eq!(out.hypotheses.as_ref().expect("hypotheses").len(), 3);
+        assert!(out.escalated);
+    }
+
+    #[test]
+    fn test_reconcile_rover_with_substitution() {
+        let seg = segment(0.9, "hello world");
+        let out = reconcile_rover(
+            &seg,
+            &secondary(0.8, "hello world"),
+            &tertiary(
+                "helo world",
+                tertiary_tokens(&[("helo", 0.9), ("world", 0.9)]),
+            ),
+        );
+        assert_eq!(out.text, "hello world");
+    }
+
+    #[test]
+    fn test_reconcile_rover_hypotheses_stored() {
+        let seg = segment(0.9, "hello world");
+        let out = reconcile_rover(
+            &seg,
+            &secondary(0.8, "hello world"),
+            &tertiary(
+                "hello world",
+                tertiary_tokens(&[("hello", 0.95), ("world", 0.9)]),
+            ),
+        );
+        let hyps = out.hypotheses.expect("hypotheses set");
+        assert_eq!(hyps.len(), 3);
+        assert_eq!(hyps[0].model, "asr-primary");
+        assert_eq!(hyps[0].text, "hello world");
+        assert_eq!(hyps[1].model, "asr-secondary");
+        assert_eq!(hyps[1].text, "hello world");
+        assert_eq!(hyps[2].model, "asr-tertiary");
+        assert_eq!(hyps[2].text, "hello world");
+    }
+
+    #[test]
+    fn test_reconcile_rover_vote_margins() {
+        let seg = segment(0.9, "hello world");
+        let out = reconcile_rover(
+            &seg,
+            &secondary(0.8, "hello world"),
+            &tertiary(
+                "hello world",
+                tertiary_tokens(&[("hello", 0.95), ("world", 0.9)]),
+            ),
+        );
+        let score = out.agreement_score.expect("agreement_score set");
+        assert!(score > 0.0 && score <= 1.0);
+        assert!(approx(out.confidence, score));
+    }
+
+    #[test]
+    fn test_tokenize_to_words_single() {
+        let (words, confs) = tokenize_to_words(
+            "hi",
+            &[WordToken {
+                text: "hi".into(),
+                confidence: 0.9,
+            }],
+        );
+        assert_eq!(words, vec!["hi".to_string()]);
+        assert_eq!(confs, vec![0.9]);
+    }
+
+    #[test]
+    fn test_tokenize_to_words_multi_word_token() {
+        let (words, confs) = tokenize_to_words(
+            "hello world",
+            &[WordToken {
+                text: "hello world".into(),
+                confidence: 0.8,
+            }],
+        );
+        assert_eq!(words, vec!["hello".to_string(), "world".to_string()]);
+        assert_eq!(confs, vec![0.8, 0.8]);
+    }
+
+    #[test]
+    fn test_build_merged_segment_confidence() {
+        let seg = segment(0.5, "orig");
+        let rover = RoverResult {
+            text: "a b".into(),
+            words: vec![
+                RoverWord {
+                    word: "a".into(),
+                    vote_margin: 0.9,
+                },
+                RoverWord {
+                    word: "b".into(),
+                    vote_margin: 0.7,
+                },
+            ],
+        };
+        let out = build_merged_segment(
+            &seg,
+            &rover,
+            &secondary(0.8, "a b"),
+            &tertiary("a b", vec![]),
+        );
+        assert!(approx(out.confidence, 0.8));
+        let score = out.agreement_score.expect("agreement_score set");
+        assert!(approx(score, 0.8));
+    }
+
+    #[test]
+    fn test_build_merged_segment_review_flag() {
+        let seg = segment(0.5, "orig");
+        let low = RoverResult {
+            text: "a b".into(),
+            words: vec![
+                RoverWord {
+                    word: "a".into(),
+                    vote_margin: 0.5,
+                },
+                RoverWord {
+                    word: "b".into(),
+                    vote_margin: 0.5,
+                },
+            ],
+        };
+        let out_low =
+            build_merged_segment(&seg, &low, &secondary(0.5, "a b"), &tertiary("a b", vec![]));
+        assert!(out_low.flagged_for_review);
+
+        let high = RoverResult {
+            text: "a b".into(),
+            words: vec![
+                RoverWord {
+                    word: "a".into(),
+                    vote_margin: 0.9,
+                },
+                RoverWord {
+                    word: "b".into(),
+                    vote_margin: 0.9,
+                },
+            ],
+        };
+        let out_high = build_merged_segment(
+            &seg,
+            &high,
+            &secondary(0.9, "a b"),
+            &tertiary("a b", vec![]),
+        );
+        assert!(!out_high.flagged_for_review);
     }
 }

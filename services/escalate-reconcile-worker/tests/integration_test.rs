@@ -9,6 +9,7 @@ use redis::aio::ConnectionManager;
 use redis::cmd;
 use sap_core::types::{Hypothesis, JobId, Segment, SpeakerCluster, TranscriptionRequest};
 use sap_model::asr_secondary::HttpAsrSecondaryClient;
+use sap_model::asr_tertiary::SherpaOnnxTertiaryClient;
 use sap_queue::messages::{EscalateReconcileMessage, SpeakerLabelMessage};
 use sap_queue::streams::Q_SPEAKER_LABEL;
 use sap_redis::consumer::StreamConsumer;
@@ -57,7 +58,10 @@ fn sample_segment(
 }
 
 /// Build a transcription request with the given thresholds.
-fn request_with(escalation_threshold: Option<f64>, snr_threshold: Option<f64>) -> TranscriptionRequest {
+fn request_with(
+    escalation_threshold: Option<f64>,
+    snr_threshold: Option<f64>,
+) -> TranscriptionRequest {
     TranscriptionRequest {
         audio_path: String::new(),
         num_speakers: None,
@@ -111,6 +115,37 @@ async fn mount_asr(mock: &MockServer, text: &str, confidence: f64, language: &st
         .await;
 }
 
+/// Mount a successful tertiary ASR response on the mock server.
+async fn mount_tertiary(
+    mock: &MockServer,
+    text: &str,
+    tokens_confidences: &[(&str, f64)],
+    language: &str,
+) {
+    let tokens: Vec<serde_json::Value> = tokens_confidences
+        .iter()
+        .enumerate()
+        .map(|(i, (token, confidence))| {
+            serde_json::json!({
+                "text": token,
+                "confidence": confidence,
+                "start": i as f64 * 0.5,
+                "end": (i as f64 * 0.5) + 0.5,
+            })
+        })
+        .collect();
+    let body = serde_json::json!({
+        "text": text,
+        "tokens": tokens,
+        "language": language,
+    });
+    Mock::given(method("POST"))
+        .and(path("/asr"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&body))
+        .mount(mock)
+        .await;
+}
+
 /// Read the next message from a stream using a fresh consumer group.
 async fn read_one(conn: &mut ConnectionManager, stream: &str, group: &str) -> Option<String> {
     let mut consumer = StreamConsumer::new(conn.clone(), stream, group, "reader")
@@ -151,7 +186,14 @@ async fn width_zero_passthrough_clears_escalate_fields() {
         text: "hello world".into(),
         confidence: 0.5,
     }]);
-    seed_job(&conn, &job_id, &[pre], &request_with(None, None), temp.path()).await;
+    seed_job(
+        &conn,
+        &job_id,
+        &[pre],
+        &request_with(None, None),
+        temp.path(),
+    )
+    .await;
 
     let msg = EscalateReconcileMessage {
         job_id,
@@ -160,7 +202,14 @@ async fn width_zero_passthrough_clears_escalate_fields() {
         qa_flag_threshold: None,
     };
 
-    process_call(&conn, &msg, &client, &shared_volume).await;
+    process_call(
+        &conn,
+        &msg,
+        &client,
+        &SherpaOnnxTertiaryClient::new("http://127.0.0.1:9".into()),
+        &shared_volume,
+    )
+    .await;
 
     let mut job_state = JobState::new(conn.clone());
     let stored = job_state
@@ -174,7 +223,9 @@ async fn width_zero_passthrough_clears_escalate_fields() {
     assert!(!stored[0].flagged_for_review, "flagged_for_review cleared");
     assert_eq!(stored[0].hypotheses, None, "hypotheses cleared");
 
-    let data = read_one(&mut conn, Q_SPEAKER_LABEL, "w0_spk").await.expect("label msg");
+    let data = read_one(&mut conn, Q_SPEAKER_LABEL, "w0_spk")
+        .await
+        .expect("label msg");
     let label: SpeakerLabelMessage = serde_json::from_str(&data).expect("deserialize");
     assert_eq!(label.job_id, job_id);
     assert_eq!(label.speaker_source, None);
@@ -196,7 +247,14 @@ async fn width_one_all_escalate_populates_hypotheses() {
         sample_segment(0.0, 0.5, 0.5, None, "first", "en"),
         sample_segment(0.5, 1.0, 0.5, None, "second", "en"),
     ];
-    seed_job(&conn, &job_id, &segments, &request_with(Some(0.99), None), temp.path()).await;
+    seed_job(
+        &conn,
+        &job_id,
+        &segments,
+        &request_with(Some(0.99), None),
+        temp.path(),
+    )
+    .await;
 
     let msg = EscalateReconcileMessage {
         job_id,
@@ -204,7 +262,14 @@ async fn width_one_all_escalate_populates_hypotheses() {
         escalation_threshold: None,
         qa_flag_threshold: None,
     };
-    process_call(&conn, &msg, &client, &shared_volume).await;
+    process_call(
+        &conn,
+        &msg,
+        &client,
+        &SherpaOnnxTertiaryClient::new("http://127.0.0.1:9".into()),
+        &shared_volume,
+    )
+    .await;
 
     let mut job_state = JobState::new(conn.clone());
     let stored = job_state
@@ -233,7 +298,14 @@ async fn width_one_none_escalate_clears_fields() {
     let job_id = JobId::new();
     let mut conn = redis_conn().await;
     let segments = vec![sample_segment(0.0, 1.0, 0.5, None, "hello", "en")];
-    seed_job(&conn, &job_id, &segments, &request_with(Some(0.01), None), temp.path()).await;
+    seed_job(
+        &conn,
+        &job_id,
+        &segments,
+        &request_with(Some(0.01), None),
+        temp.path(),
+    )
+    .await;
 
     let msg = EscalateReconcileMessage {
         job_id,
@@ -241,7 +313,14 @@ async fn width_one_none_escalate_clears_fields() {
         escalation_threshold: None,
         qa_flag_threshold: None,
     };
-    process_call(&conn, &msg, &client, &shared_volume).await;
+    process_call(
+        &conn,
+        &msg,
+        &client,
+        &SherpaOnnxTertiaryClient::new("http://127.0.0.1:9".into()),
+        &shared_volume,
+    )
+    .await;
 
     let mut job_state = JobState::new(conn.clone());
     let stored = job_state
@@ -269,7 +348,14 @@ async fn width_one_partial_escalates_only_low_confidence() {
         sample_segment(0.0, 0.5, 0.4, None, "low", "en"),
         sample_segment(0.5, 1.0, 0.9, None, "high", "en"),
     ];
-    seed_job(&conn, &job_id, &segments, &request_with(Some(0.8), None), temp.path()).await;
+    seed_job(
+        &conn,
+        &job_id,
+        &segments,
+        &request_with(Some(0.8), None),
+        temp.path(),
+    )
+    .await;
 
     let msg = EscalateReconcileMessage {
         job_id,
@@ -277,7 +363,14 @@ async fn width_one_partial_escalates_only_low_confidence() {
         escalation_threshold: None,
         qa_flag_threshold: None,
     };
-    process_call(&conn, &msg, &client, &shared_volume).await;
+    process_call(
+        &conn,
+        &msg,
+        &client,
+        &SherpaOnnxTertiaryClient::new("http://127.0.0.1:9".into()),
+        &shared_volume,
+    )
+    .await;
 
     let mut job_state = JobState::new(conn.clone());
     let stored = job_state
@@ -287,8 +380,14 @@ async fn width_one_partial_escalates_only_low_confidence() {
     assert_eq!(stored.len(), 2);
     assert!(stored[0].escalated, "low-confidence segment escalated");
     assert!(stored[0].hypotheses.is_some(), "hypotheses populated");
-    assert!(!stored[1].escalated, "high-confidence segment not escalated");
-    assert_eq!(stored[1].hypotheses, None, "no hypotheses for confident segment");
+    assert!(
+        !stored[1].escalated,
+        "high-confidence segment not escalated"
+    );
+    assert_eq!(
+        stored[1].hypotheses, None,
+        "no hypotheses for confident segment"
+    );
 
     cleanup(&mut conn, &job_id).await;
 }
@@ -304,7 +403,14 @@ async fn width_one_snr_below_threshold_escalates() {
     let job_id = JobId::new();
     let mut conn = redis_conn().await;
     let segments = vec![sample_segment(0.0, 1.0, 0.9, Some(3.0), "hello", "en")];
-    seed_job(&conn, &job_id, &segments, &request_with(Some(0.8), None), temp.path()).await;
+    seed_job(
+        &conn,
+        &job_id,
+        &segments,
+        &request_with(Some(0.8), None),
+        temp.path(),
+    )
+    .await;
 
     let msg = EscalateReconcileMessage {
         job_id,
@@ -312,7 +418,14 @@ async fn width_one_snr_below_threshold_escalates() {
         escalation_threshold: None,
         qa_flag_threshold: None,
     };
-    process_call(&conn, &msg, &client, &shared_volume).await;
+    process_call(
+        &conn,
+        &msg,
+        &client,
+        &SherpaOnnxTertiaryClient::new("http://127.0.0.1:9".into()),
+        &shared_volume,
+    )
+    .await;
 
     let mut job_state = JobState::new(conn.clone());
     let stored = job_state
@@ -341,7 +454,14 @@ async fn width_one_secondary_503_marks_failed() {
     let job_id = JobId::new();
     let mut conn = redis_conn().await;
     let segments = vec![sample_segment(0.0, 1.0, 0.5, None, "primary text", "en")];
-    seed_job(&conn, &job_id, &segments, &request_with(Some(0.8), None), temp.path()).await;
+    seed_job(
+        &conn,
+        &job_id,
+        &segments,
+        &request_with(Some(0.8), None),
+        temp.path(),
+    )
+    .await;
 
     let msg = EscalateReconcileMessage {
         job_id,
@@ -349,7 +469,14 @@ async fn width_one_secondary_503_marks_failed() {
         escalation_threshold: None,
         qa_flag_threshold: None,
     };
-    process_call(&conn, &msg, &client, &shared_volume).await;
+    process_call(
+        &conn,
+        &msg,
+        &client,
+        &SherpaOnnxTertiaryClient::new("http://127.0.0.1:9".into()),
+        &shared_volume,
+    )
+    .await;
 
     let mut job_state = JobState::new(conn.clone());
     let stored = job_state
@@ -390,7 +517,14 @@ async fn width_one_sends_language_header() {
     let job_id = JobId::new();
     let mut conn = redis_conn().await;
     let segments = vec![sample_segment(0.0, 1.0, 0.5, None, "bonjour", "fr")];
-    seed_job(&conn, &job_id, &segments, &request_with(Some(0.8), None), temp.path()).await;
+    seed_job(
+        &conn,
+        &job_id,
+        &segments,
+        &request_with(Some(0.8), None),
+        temp.path(),
+    )
+    .await;
 
     let msg = EscalateReconcileMessage {
         job_id,
@@ -398,7 +532,14 @@ async fn width_one_sends_language_header() {
         escalation_threshold: None,
         qa_flag_threshold: None,
     };
-    process_call(&conn, &msg, &client, &shared_volume).await;
+    process_call(
+        &conn,
+        &msg,
+        &client,
+        &SherpaOnnxTertiaryClient::new("http://127.0.0.1:9".into()),
+        &shared_volume,
+    )
+    .await;
 
     // The header-matcher mock only responds when X-Language: fr was sent.
     let mut job_state = JobState::new(conn.clone());
@@ -407,7 +548,10 @@ async fn width_one_sends_language_header() {
         .await
         .expect("read segments");
     assert!(stored[0].escalated, "escalated");
-    assert_eq!(stored[0].text, "secondary fr", "header matched, secondary text won");
+    assert_eq!(
+        stored[0].text, "secondary fr",
+        "header matched, secondary text won"
+    );
 
     cleanup(&mut conn, &job_id).await;
 }
@@ -423,7 +567,14 @@ async fn width_one_secondary_wins_confidence_select() {
     let job_id = JobId::new();
     let mut conn = redis_conn().await;
     let segments = vec![sample_segment(0.0, 1.0, 0.5, None, "primary text", "en")];
-    seed_job(&conn, &job_id, &segments, &request_with(Some(0.8), None), temp.path()).await;
+    seed_job(
+        &conn,
+        &job_id,
+        &segments,
+        &request_with(Some(0.8), None),
+        temp.path(),
+    )
+    .await;
 
     let msg = EscalateReconcileMessage {
         job_id,
@@ -431,7 +582,14 @@ async fn width_one_secondary_wins_confidence_select() {
         escalation_threshold: None,
         qa_flag_threshold: None,
     };
-    process_call(&conn, &msg, &client, &shared_volume).await;
+    process_call(
+        &conn,
+        &msg,
+        &client,
+        &SherpaOnnxTertiaryClient::new("http://127.0.0.1:9".into()),
+        &shared_volume,
+    )
+    .await;
 
     let mut job_state = JobState::new(conn.clone());
     let stored = job_state
@@ -439,7 +597,10 @@ async fn width_one_secondary_wins_confidence_select() {
         .await
         .expect("read segments");
     assert_eq!(stored[0].text, "secondary text", "secondary text won");
-    assert!((stored[0].confidence - 0.9).abs() < 1e-6, "secondary confidence won");
+    assert!(
+        (stored[0].confidence - 0.9).abs() < 1e-6,
+        "secondary confidence won"
+    );
 
     cleanup(&mut conn, &job_id).await;
 }
@@ -449,9 +610,462 @@ async fn process_call(
     conn: &ConnectionManager,
     msg: &EscalateReconcileMessage,
     client: &HttpAsrSecondaryClient,
+    tertiary: &SherpaOnnxTertiaryClient,
     shared_volume: &str,
 ) {
-    escalate_reconcile_worker::handler::process(conn, msg, client, shared_volume)
+    escalate_reconcile_worker::handler::process(conn, msg, client, tertiary, shared_volume)
         .await
         .expect("handler succeeded");
+}
+
+#[tokio::test]
+async fn test_width2_both_succeed() {
+    let sec_mock = MockServer::start().await;
+    let tert_mock = MockServer::start().await;
+    mount_asr(&sec_mock, "hello world", 0.9, "en").await;
+    mount_tertiary(
+        &tert_mock,
+        "hello world",
+        &[("hello", 0.95), ("world", 0.9)],
+        "en",
+    )
+    .await;
+    let client = HttpAsrSecondaryClient::new(sec_mock.uri());
+    let tertiary = SherpaOnnxTertiaryClient::new(tert_mock.uri());
+    let temp = tempfile::tempdir().expect("temp dir");
+    let shared_volume = temp.path().to_str().expect("path").to_string();
+
+    let job_id = JobId::new();
+    let mut conn = redis_conn().await;
+    let segments = vec![sample_segment(0.0, 1.0, 0.5, None, "primary text", "en")];
+    seed_job(
+        &conn,
+        &job_id,
+        &segments,
+        &request_with(Some(0.99), None),
+        temp.path(),
+    )
+    .await;
+
+    let msg = EscalateReconcileMessage {
+        job_id,
+        escalation_width: 2,
+        escalation_threshold: None,
+        qa_flag_threshold: None,
+    };
+    process_call(&conn, &msg, &client, &tertiary, &shared_volume).await;
+
+    let mut job_state = JobState::new(conn.clone());
+    let stored = job_state
+        .get_segments(&job_id.to_string())
+        .await
+        .expect("read segments");
+    assert_eq!(stored.len(), 1);
+    assert!(stored[0].escalated, "segment escalated");
+    assert_eq!(stored[0].text, "hello world");
+    let hyps = stored[0].hypotheses.as_ref().expect("hypotheses set");
+    assert_eq!(hyps.len(), 3, "three hypotheses recorded");
+    assert!(stored[0].agreement_score.is_some(), "agreement_score set");
+
+    cleanup(&mut conn, &job_id).await;
+}
+
+#[tokio::test]
+async fn test_width2_tertiary_fails_gracefully() {
+    let sec_mock = MockServer::start().await;
+    let tert_mock = MockServer::start().await;
+    mount_asr(&sec_mock, "secondary text", 0.9, "en").await;
+    Mock::given(method("POST"))
+        .and(path("/asr"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&tert_mock)
+        .await;
+    let client = HttpAsrSecondaryClient::new(sec_mock.uri());
+    let tertiary = SherpaOnnxTertiaryClient::new(tert_mock.uri());
+    let temp = tempfile::tempdir().expect("temp dir");
+    let shared_volume = temp.path().to_str().expect("path").to_string();
+
+    let job_id = JobId::new();
+    let mut conn = redis_conn().await;
+    let segments = vec![sample_segment(0.0, 1.0, 0.5, None, "primary text", "en")];
+    seed_job(
+        &conn,
+        &job_id,
+        &segments,
+        &request_with(Some(0.99), None),
+        temp.path(),
+    )
+    .await;
+
+    let msg = EscalateReconcileMessage {
+        job_id,
+        escalation_width: 2,
+        escalation_threshold: None,
+        qa_flag_threshold: None,
+    };
+    process_call(&conn, &msg, &client, &tertiary, &shared_volume).await;
+
+    let mut job_state = JobState::new(conn.clone());
+    let stored = job_state
+        .get_segments(&job_id.to_string())
+        .await
+        .expect("read segments");
+    assert_eq!(stored.len(), 1);
+    assert!(stored[0].escalated, "segment escalated");
+    assert!(!stored[0].escalation_failed, "not escalation_failed");
+    let hyps = stored[0].hypotheses.as_ref().expect("hypotheses set");
+    assert_eq!(hyps.len(), 2, "two hypotheses recorded");
+    assert_eq!(hyps[0].model, "asr-primary");
+    assert_eq!(hyps[1].model, "asr-secondary");
+
+    cleanup(&mut conn, &job_id).await;
+}
+
+#[tokio::test]
+async fn test_width2_secondary_fails_gracefully() {
+    let sec_mock = MockServer::start().await;
+    let tert_mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/asr"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&sec_mock)
+        .await;
+    mount_tertiary(&tert_mock, "tertiary text", &[("tertiary", 0.9)], "en").await;
+    let client = HttpAsrSecondaryClient::new(sec_mock.uri());
+    let tertiary = SherpaOnnxTertiaryClient::new(tert_mock.uri());
+    let temp = tempfile::tempdir().expect("temp dir");
+    let shared_volume = temp.path().to_str().expect("path").to_string();
+
+    let job_id = JobId::new();
+    let mut conn = redis_conn().await;
+    let segments = vec![sample_segment(0.0, 1.0, 0.5, None, "primary text", "en")];
+    seed_job(
+        &conn,
+        &job_id,
+        &segments,
+        &request_with(Some(0.99), None),
+        temp.path(),
+    )
+    .await;
+
+    let msg = EscalateReconcileMessage {
+        job_id,
+        escalation_width: 2,
+        escalation_threshold: None,
+        qa_flag_threshold: None,
+    };
+    process_call(&conn, &msg, &client, &tertiary, &shared_volume).await;
+
+    let mut job_state = JobState::new(conn.clone());
+    let stored = job_state
+        .get_segments(&job_id.to_string())
+        .await
+        .expect("read segments");
+    assert_eq!(stored.len(), 1);
+    assert!(stored[0].escalated, "segment escalated");
+    let hyps = stored[0].hypotheses.as_ref().expect("hypotheses set");
+    assert_eq!(hyps.len(), 2, "two hypotheses recorded");
+    assert_eq!(hyps[0].model, "asr-primary");
+    assert_eq!(hyps[1].model, "asr-tertiary");
+
+    cleanup(&mut conn, &job_id).await;
+}
+
+#[tokio::test]
+async fn test_width2_both_fail() {
+    let sec_mock = MockServer::start().await;
+    let tert_mock = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/asr"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&sec_mock)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/asr"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&tert_mock)
+        .await;
+    let client = HttpAsrSecondaryClient::new(sec_mock.uri());
+    let tertiary = SherpaOnnxTertiaryClient::new(tert_mock.uri());
+    let temp = tempfile::tempdir().expect("temp dir");
+    let shared_volume = temp.path().to_str().expect("path").to_string();
+
+    let job_id = JobId::new();
+    let mut conn = redis_conn().await;
+    let segments = vec![sample_segment(0.0, 1.0, 0.5, None, "primary text", "en")];
+    seed_job(
+        &conn,
+        &job_id,
+        &segments,
+        &request_with(Some(0.99), None),
+        temp.path(),
+    )
+    .await;
+
+    let msg = EscalateReconcileMessage {
+        job_id,
+        escalation_width: 2,
+        escalation_threshold: None,
+        qa_flag_threshold: None,
+    };
+    process_call(&conn, &msg, &client, &tertiary, &shared_volume).await;
+
+    let mut job_state = JobState::new(conn.clone());
+    let stored = job_state
+        .get_segments(&job_id.to_string())
+        .await
+        .expect("read segments");
+    assert_eq!(stored.len(), 1);
+    assert!(stored[0].escalated, "segment escalated");
+    assert!(stored[0].escalation_failed, "escalation_failed set");
+    assert_eq!(stored[0].text, "primary text", "primary text preserved");
+    let hyps = stored[0].hypotheses.as_ref().expect("hypotheses set");
+    assert_eq!(hyps.len(), 1, "single primary hypothesis");
+    assert_eq!(hyps[0].model, "asr-primary");
+
+    cleanup(&mut conn, &job_id).await;
+}
+
+#[tokio::test]
+async fn test_width2_parallel_calls() {
+    let sec_mock = MockServer::start().await;
+    let tert_mock = MockServer::start().await;
+    let sec_body = serde_json::json!({
+        "text": "hello world",
+        "tokens": [
+            { "text": "hello world", "confidence": 0.9, "start": 0.0, "end": 1.0 }
+        ],
+        "language": "en"
+    });
+    Mock::given(method("POST"))
+        .and(path("/asr"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&sec_body))
+        .expect(1)
+        .mount(&sec_mock)
+        .await;
+    let tert_body = serde_json::json!({
+        "text": "hello world",
+        "tokens": [
+            { "text": "hello", "confidence": 0.95, "start": 0.0, "end": 0.5 },
+            { "text": "world", "confidence": 0.9, "start": 0.5, "end": 1.0 }
+        ],
+        "language": "en"
+    });
+    Mock::given(method("POST"))
+        .and(path("/asr"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&tert_body))
+        .expect(1)
+        .mount(&tert_mock)
+        .await;
+    let client = HttpAsrSecondaryClient::new(sec_mock.uri());
+    let tertiary = SherpaOnnxTertiaryClient::new(tert_mock.uri());
+    let temp = tempfile::tempdir().expect("temp dir");
+    let shared_volume = temp.path().to_str().expect("path").to_string();
+
+    let job_id = JobId::new();
+    let mut conn = redis_conn().await;
+    let segments = vec![sample_segment(0.0, 1.0, 0.5, None, "primary text", "en")];
+    seed_job(
+        &conn,
+        &job_id,
+        &segments,
+        &request_with(Some(0.99), None),
+        temp.path(),
+    )
+    .await;
+
+    let msg = EscalateReconcileMessage {
+        job_id,
+        escalation_width: 2,
+        escalation_threshold: None,
+        qa_flag_threshold: None,
+    };
+    process_call(&conn, &msg, &client, &tertiary, &shared_volume).await;
+
+    let mut job_state = JobState::new(conn.clone());
+    let stored = job_state
+        .get_segments(&job_id.to_string())
+        .await
+        .expect("read segments");
+    assert_eq!(stored.len(), 1);
+    assert!(stored[0].escalated, "segment escalated");
+    let hyps = stored[0].hypotheses.as_ref().expect("hypotheses set");
+    assert_eq!(hyps.len(), 3, "three hypotheses recorded");
+
+    drop(sec_mock);
+    drop(tert_mock);
+
+    cleanup(&mut conn, &job_id).await;
+}
+
+#[tokio::test]
+async fn test_width2_language_hint_passed() {
+    let sec_mock = MockServer::start().await;
+    let tert_mock = MockServer::start().await;
+    let sec_body = serde_json::json!({
+        "text": "bonjour monde",
+        "tokens": [
+            { "text": "bonjour monde", "confidence": 0.9, "start": 0.0, "end": 1.0 }
+        ],
+        "language": "fr"
+    });
+    Mock::given(method("POST"))
+        .and(path("/asr"))
+        .and(header("X-Language", "fr"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&sec_body))
+        .mount(&sec_mock)
+        .await;
+    let tert_body = serde_json::json!({
+        "text": "bonjour monde",
+        "tokens": [
+            { "text": "bonjour", "confidence": 0.95, "start": 0.0, "end": 0.5 },
+            { "text": "monde", "confidence": 0.9, "start": 0.5, "end": 1.0 }
+        ],
+        "language": "fr"
+    });
+    Mock::given(method("POST"))
+        .and(path("/asr"))
+        .and(header("X-Language", "fr"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&tert_body))
+        .mount(&tert_mock)
+        .await;
+    let client = HttpAsrSecondaryClient::new(sec_mock.uri());
+    let tertiary = SherpaOnnxTertiaryClient::new(tert_mock.uri());
+    let temp = tempfile::tempdir().expect("temp dir");
+    let shared_volume = temp.path().to_str().expect("path").to_string();
+
+    let job_id = JobId::new();
+    let mut conn = redis_conn().await;
+    let segments = vec![sample_segment(0.0, 1.0, 0.5, None, "bonjour", "fr")];
+    seed_job(
+        &conn,
+        &job_id,
+        &segments,
+        &request_with(Some(0.99), None),
+        temp.path(),
+    )
+    .await;
+
+    let msg = EscalateReconcileMessage {
+        job_id,
+        escalation_width: 2,
+        escalation_threshold: None,
+        qa_flag_threshold: None,
+    };
+    process_call(&conn, &msg, &client, &tertiary, &shared_volume).await;
+
+    let mut job_state = JobState::new(conn.clone());
+    let stored = job_state
+        .get_segments(&job_id.to_string())
+        .await
+        .expect("read segments");
+    assert_eq!(stored.len(), 1);
+    assert!(stored[0].escalated, "segment escalated");
+    let hyps = stored[0].hypotheses.as_ref().expect("hypotheses set");
+    assert_eq!(hyps.len(), 3, "three hypotheses recorded");
+
+    cleanup(&mut conn, &job_id).await;
+}
+
+#[tokio::test]
+async fn test_width2_non_escalated_passthrough() {
+    let client = HttpAsrSecondaryClient::new("http://127.0.0.1:9".into());
+    let tertiary = SherpaOnnxTertiaryClient::new("http://127.0.0.1:9".into());
+    let temp = tempfile::tempdir().expect("temp dir");
+    let shared_volume = temp.path().to_str().expect("path").to_string();
+
+    let job_id = JobId::new();
+    let mut conn = redis_conn().await;
+    let segments = vec![sample_segment(0.0, 1.0, 0.9, None, "primary text", "en")];
+    seed_job(
+        &conn,
+        &job_id,
+        &segments,
+        &request_with(Some(0.01), None),
+        temp.path(),
+    )
+    .await;
+
+    let msg = EscalateReconcileMessage {
+        job_id,
+        escalation_width: 2,
+        escalation_threshold: None,
+        qa_flag_threshold: None,
+    };
+    process_call(&conn, &msg, &client, &tertiary, &shared_volume).await;
+
+    let mut job_state = JobState::new(conn.clone());
+    let stored = job_state
+        .get_segments(&job_id.to_string())
+        .await
+        .expect("read segments");
+    assert_eq!(stored.len(), 1);
+    assert!(!stored[0].escalated, "not escalated");
+    assert!(!stored[0].escalation_failed, "escalation_failed cleared");
+    assert_eq!(stored[0].agreement_score, None, "agreement_score cleared");
+    assert!(!stored[0].flagged_for_review, "flagged_for_review cleared");
+    assert_eq!(stored[0].hypotheses, None, "hypotheses cleared");
+
+    cleanup(&mut conn, &job_id).await;
+}
+
+#[tokio::test]
+async fn test_width2_mixed_segments() {
+    let sec_mock = MockServer::start().await;
+    let tert_mock = MockServer::start().await;
+    mount_asr(&sec_mock, "hello world", 0.9, "en").await;
+    mount_tertiary(
+        &tert_mock,
+        "hello world",
+        &[("hello", 0.95), ("world", 0.9)],
+        "en",
+    )
+    .await;
+    let client = HttpAsrSecondaryClient::new(sec_mock.uri());
+    let tertiary = SherpaOnnxTertiaryClient::new(tert_mock.uri());
+    let temp = tempfile::tempdir().expect("temp dir");
+    let shared_volume = temp.path().to_str().expect("path").to_string();
+
+    let job_id = JobId::new();
+    let mut conn = redis_conn().await;
+    let segments = vec![
+        sample_segment(0.0, 0.5, 0.4, None, "low", "en"),
+        sample_segment(0.5, 1.0, 0.9, None, "high", "en"),
+    ];
+    seed_job(
+        &conn,
+        &job_id,
+        &segments,
+        &request_with(Some(0.8), None),
+        temp.path(),
+    )
+    .await;
+
+    let msg = EscalateReconcileMessage {
+        job_id,
+        escalation_width: 2,
+        escalation_threshold: None,
+        qa_flag_threshold: None,
+    };
+    process_call(&conn, &msg, &client, &tertiary, &shared_volume).await;
+
+    let mut job_state = JobState::new(conn.clone());
+    let stored = job_state
+        .get_segments(&job_id.to_string())
+        .await
+        .expect("read segments");
+    assert_eq!(stored.len(), 2);
+    assert!(stored[0].escalated, "low-confidence segment escalated");
+    let hyps = stored[0].hypotheses.as_ref().expect("hypotheses set");
+    assert_eq!(hyps.len(), 3, "three hypotheses for escalated segment");
+    assert!(
+        !stored[1].escalated,
+        "high-confidence segment not escalated"
+    );
+    assert_eq!(
+        stored[1].hypotheses, None,
+        "no hypotheses for confident segment"
+    );
+
+    cleanup(&mut conn, &job_id).await;
 }

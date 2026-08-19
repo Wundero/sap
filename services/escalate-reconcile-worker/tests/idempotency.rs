@@ -7,6 +7,7 @@ use redis::aio::ConnectionManager;
 use redis::cmd;
 use sap_core::types::{Hypothesis, JobId, Segment, SpeakerCluster};
 use sap_model::asr_secondary::HttpAsrSecondaryClient;
+use sap_model::asr_tertiary::SherpaOnnxTertiaryClient;
 use sap_queue::messages::{EscalateReconcileMessage, SpeakerLabelMessage};
 use sap_queue::streams::{Q_ESCALATE_RECONCILE, Q_SPEAKER_LABEL};
 use sap_redis::consumer::StreamConsumer;
@@ -61,7 +62,9 @@ async fn read_one(conn: &mut ConnectionManager, stream: &str, group: &str) -> St
         .await
         .expect("read")
         .expect("message present");
-    reply.keys[0].ids[0].get::<String>("data").expect("data field")
+    reply.keys[0].ids[0]
+        .get::<String>("data")
+        .expect("data field")
 }
 
 async fn clean(conn: &mut ConnectionManager, keys: &[&str]) {
@@ -81,8 +84,9 @@ async fn test_idempotent_handler_skips_clearing_on_redelivery() {
         .await
         .expect("seed segments");
 
-    // width=0 never calls the client, so a dummy base URL is safe.
+    // width=0 never calls the clients, so dummy base URLs are safe.
     let client = HttpAsrSecondaryClient::new("http://127.0.0.1:9".into());
+    let tertiary = SherpaOnnxTertiaryClient::new("http://127.0.0.1:9".into());
     let shared_volume = "/tmp/unused-escalate-volume";
 
     let msg = EscalateReconcileMessage {
@@ -94,7 +98,8 @@ async fn test_idempotent_handler_skips_clearing_on_redelivery() {
 
     // First call: normal processing
     let result =
-        escalate_reconcile_worker::handler::process(&conn, &msg, &client, shared_volume).await;
+        escalate_reconcile_worker::handler::process(&conn, &msg, &client, &tertiary, shared_volume)
+            .await;
     assert!(result.is_ok(), "first call failed: {:?}", result.err());
 
     // Segments cleared
@@ -119,7 +124,8 @@ async fn test_idempotent_handler_skips_clearing_on_redelivery() {
 
     // Second call: guard fires, skips clearing
     let result2 =
-        escalate_reconcile_worker::handler::process(&conn, &msg, &client, shared_volume).await;
+        escalate_reconcile_worker::handler::process(&conn, &msg, &client, &tertiary, shared_volume)
+            .await;
     assert!(result2.is_ok(), "second call failed: {:?}", result2.err());
 
     // Segments NOT re-cleared — second segment keeps escalate fields

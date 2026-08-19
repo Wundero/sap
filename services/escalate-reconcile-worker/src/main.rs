@@ -9,6 +9,7 @@ use escalate_reconcile_worker::handler;
 use redis::aio::ConnectionManager;
 use sap_core::config::SapConfig;
 use sap_model::asr_secondary::HttpAsrSecondaryClient;
+use sap_model::asr_tertiary::SherpaOnnxTertiaryClient;
 use sap_queue::messages::EscalateReconcileMessage;
 use sap_queue::streams::Q_ESCALATE_RECONCILE;
 use sap_redis::consumer::StreamConsumer;
@@ -35,6 +36,7 @@ async fn main() -> anyhow::Result<()> {
         .context("acquire redis connection")?;
 
     let asr_secondary = HttpAsrSecondaryClient::new(config.asr_secondary_url.clone());
+    let asr_tertiary = SherpaOnnxTertiaryClient::new(config.asr_tertiary_url.clone());
 
     let mut consumer = StreamConsumer::new(conn.clone(), Q_ESCALATE_RECONCILE, GROUP, "worker-1")
         .await
@@ -50,6 +52,7 @@ async fn main() -> anyhow::Result<()> {
         &mut consumer,
         &conn,
         &asr_secondary,
+        &asr_tertiary,
         &config.shared_volume_path,
     )
     .await;
@@ -66,7 +69,14 @@ async fn main() -> anyhow::Result<()> {
                 let msg: EscalateReconcileMessage =
                     serde_json::from_str(&data).context("parse escalate-reconcile message")?;
 
-                match handler::process(&conn, &msg, &asr_secondary, &config.shared_volume_path).await
+                match handler::process(
+                    &conn,
+                    &msg,
+                    &asr_secondary,
+                    &asr_tertiary,
+                    &config.shared_volume_path,
+                )
+                .await
                 {
                     Ok(()) => {
                         consumer.ack_message(&entry.id).await?;
@@ -88,6 +98,7 @@ async fn claim_and_process_pending(
     consumer: &mut StreamConsumer,
     conn: &ConnectionManager,
     asr_secondary: &HttpAsrSecondaryClient,
+    tertiary: &SherpaOnnxTertiaryClient,
     shared_volume: &str,
 ) {
     let reply = match consumer.claim_pending(Duration::from_secs(30)).await {
@@ -126,7 +137,7 @@ async fn claim_and_process_pending(
             }
         };
 
-        match handler::process(conn, &msg, asr_secondary, shared_volume).await {
+        match handler::process(conn, &msg, asr_secondary, tertiary, shared_volume).await {
             Ok(()) => {
                 if let Err(err) = consumer.ack_message(&entry.id).await {
                     error!(id = %entry.id, error = %err, "ack of claimed message failed");

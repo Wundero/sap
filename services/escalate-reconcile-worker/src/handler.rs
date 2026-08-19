@@ -1,8 +1,10 @@
 //! Escalate-reconcile handler.
 //!
 //! Reads segments from the job hash and either clears escalate-reconcile
-//! fields (`escalation_width == 0` passthrough) or runs the secondary ASR
-//! model on segments that fail the escalation gate (`escalation_width == 1`).
+//! fields (`escalation_width == 0` passthrough), runs the secondary ASR model
+//! on segments that fail the escalation gate (`escalation_width == 1`), or
+//! runs secondary + tertiary ASR and reconciles the three transcripts with
+//! ROVER voting (`escalation_width == 2`).
 //!
 //! An idempotency guard checks the `escalate_reconcile_done` flag before any
 //! work. If already set, the handler still enqueues a downstream
@@ -14,14 +16,17 @@ use redis::aio::ConnectionManager;
 use redis::cmd;
 use sap_core::types::{Hypothesis, JobId, Segment, TranscriptionRequest};
 use sap_model::asr_secondary::{AsrSecondaryClient, SecondaryTranscriptResult};
+use sap_model::asr_tertiary::AsrTertiaryClient;
 use sap_queue::messages::{EscalateReconcileMessage, SpeakerLabelMessage};
 use sap_queue::streams::Q_SPEAKER_LABEL;
 use sap_redis::job_state::JobState;
 use sap_redis::producer::StreamProducer;
 use tracing::{info, warn};
 
-use crate::gate::{should_escalate, DEFAULT_ESCALATION_THRESHOLD, DEFAULT_SNR_THRESHOLD_DB};
-use crate::reconcile::reconcile_confidence_select;
+use crate::gate::{DEFAULT_ESCALATION_THRESHOLD, DEFAULT_SNR_THRESHOLD_DB, should_escalate};
+use crate::reconcile::{
+    reconcile_confidence_select, reconcile_confidence_select_with_tertiary, reconcile_rover,
+};
 
 /// Process one escalate-reconcile message.
 ///
@@ -32,7 +37,8 @@ use crate::reconcile::reconcile_confidence_select;
 pub async fn process(
     conn: &ConnectionManager,
     msg: &EscalateReconcileMessage,
-    client: &dyn AsrSecondaryClient,
+    secondary: &dyn AsrSecondaryClient,
+    tertiary: &dyn AsrTertiaryClient,
     shared_volume: &str,
 ) -> Result<()> {
     let job_id = msg.job_id.to_string();
@@ -75,58 +81,33 @@ pub async fn process(
         .await
         .context("read segments")?;
 
-    let processed = if msg.escalation_width == 0 {
-        segments
-            .into_iter()
-            .map(|mut segment| {
-                segment.escalated = false;
-                segment.escalation_failed = false;
-                segment.agreement_score = None;
-                segment.flagged_for_review = false;
-                segment.hypotheses = None;
-                segment
-            })
-            .collect()
-    } else {
-        let audio_path = format!("{shared_volume}/{job_id}/original.wav");
-        let mut out = Vec::with_capacity(segments.len());
-        for mut segment in segments {
-            if should_escalate(
-                segment.confidence,
-                segment.snr,
+    let audio_path = format!("{shared_volume}/{job_id}/original.wav");
+
+    let processed = match msg.escalation_width {
+        0 => process_width0(segments),
+        1 => {
+            process_width1(
+                segments,
+                secondary,
+                &audio_path,
+                &job_id,
                 escalation_threshold,
                 snr_threshold,
-            ) {
-                match transcribe_secondary(client, &audio_path, &segment).await {
-                    Ok(secondary) => {
-                        segment = reconcile_confidence_select(&segment, &secondary);
-                    }
-                    Err(err) => {
-                        warn!(
-                            job_id = %job_id,
-                            start = segment.start,
-                            error = %err,
-                            "secondary transcription failed"
-                        );
-                        segment.escalated = true;
-                        segment.escalation_failed = true;
-                        segment.hypotheses = Some(vec![Hypothesis {
-                            model: "asr-primary".into(),
-                            text: segment.text.clone(),
-                            confidence: segment.confidence,
-                        }]);
-                    }
-                }
-            } else {
-                segment.escalated = false;
-                segment.escalation_failed = false;
-                segment.agreement_score = None;
-                segment.flagged_for_review = false;
-                segment.hypotheses = None;
-            }
-            out.push(segment);
+            )
+            .await?
         }
-        out
+        2 => {
+            process_width2(
+                segments,
+                secondary,
+                tertiary,
+                &audio_path,
+                escalation_threshold,
+                snr_threshold,
+            )
+            .await?
+        }
+        w => return Err(anyhow::anyhow!("unsupported escalation_width: {w}")),
     };
 
     let json = serde_json::to_string(&processed).context("serialize processed segments")?;
@@ -151,12 +132,172 @@ pub async fn process(
     Ok(())
 }
 
+/// Width 0: clear escalate-reconcile fields on every segment.
+fn process_width0(segments: Vec<Segment>) -> Vec<Segment> {
+    segments
+        .into_iter()
+        .map(|mut segment| {
+            clear_escalate_fields(&mut segment);
+            segment
+        })
+        .collect()
+}
+
+/// Width 1: run the secondary ASR model on segments that fail the gate.
+async fn process_width1(
+    segments: Vec<Segment>,
+    secondary: &dyn AsrSecondaryClient,
+    audio_path: &str,
+    job_id: &str,
+    escalation_threshold: f64,
+    snr_threshold: f64,
+) -> Result<Vec<Segment>> {
+    let mut out = Vec::with_capacity(segments.len());
+    for mut segment in segments {
+        if should_escalate(
+            segment.confidence,
+            segment.snr,
+            escalation_threshold,
+            snr_threshold,
+        ) {
+            match transcribe_secondary(secondary, audio_path, &segment).await {
+                Ok(secondary_result) => {
+                    segment = reconcile_confidence_select(&segment, &secondary_result);
+                }
+                Err(err) => {
+                    warn!(
+                        job_id = %job_id,
+                        start = segment.start,
+                        error = %err,
+                        "secondary transcription failed"
+                    );
+                    segment.escalated = true;
+                    segment.escalation_failed = true;
+                    segment.hypotheses = Some(vec![Hypothesis {
+                        model: "asr-primary".into(),
+                        text: segment.text.clone(),
+                        confidence: segment.confidence,
+                    }]);
+                }
+            }
+        } else {
+            clear_escalate_fields(&mut segment);
+        }
+        out.push(segment);
+    }
+    Ok(out)
+}
+
+/// Width 2: run secondary + tertiary ASR and reconcile via ROVER voting.
+async fn process_width2(
+    segments: Vec<Segment>,
+    secondary: &dyn AsrSecondaryClient,
+    tertiary: &dyn AsrTertiaryClient,
+    audio_path: &str,
+    escalation_threshold: f64,
+    snr_threshold: f64,
+) -> Result<Vec<Segment>> {
+    let mut out = Vec::with_capacity(segments.len());
+    for segment in segments {
+        let processed = if should_escalate(
+            segment.confidence,
+            segment.snr,
+            escalation_threshold,
+            snr_threshold,
+        ) {
+            handle_escalated_segment_width2(&segment, audio_path, secondary, tertiary).await
+        } else {
+            let mut cleared = segment;
+            clear_escalate_fields(&mut cleared);
+            cleared
+        };
+        out.push(processed);
+    }
+    Ok(out)
+}
+
+/// Clear the escalate-reconcile fields on a segment.
+fn clear_escalate_fields(segment: &mut Segment) {
+    segment.escalated = false;
+    segment.escalation_failed = false;
+    segment.agreement_score = None;
+    segment.flagged_for_review = false;
+    segment.hypotheses = None;
+}
+
+/// Slice one segment's audio, run secondary + tertiary ASR in parallel, and
+/// reconcile the three transcripts.
+async fn handle_escalated_segment_width2(
+    segment: &Segment,
+    audio_path: &str,
+    secondary: &dyn AsrSecondaryClient,
+    tertiary: &dyn AsrTertiaryClient,
+) -> Segment {
+    let audio = match slice_segment_audio(audio_path, segment) {
+        Ok(audio) => audio,
+        Err(err) => {
+            warn!(error = %err, "secondary/tertiary audio slicing failed");
+            let mut out = segment.clone();
+            out.escalated = true;
+            out.escalation_failed = true;
+            out.hypotheses = Some(vec![Hypothesis {
+                model: "asr-primary".into(),
+                text: segment.text.clone(),
+                confidence: segment.confidence,
+            }]);
+            return out;
+        }
+    };
+
+    let (secondary_result, tertiary_result) = tokio::join!(
+        secondary.transcribe_segment(&audio, &segment.language),
+        tertiary.transcribe_segment(&audio, &segment.language),
+    );
+
+    match (secondary_result, tertiary_result) {
+        (Ok(sec), Ok(tert)) => reconcile_rover(segment, &sec, &tert),
+        (Ok(sec), Err(e)) => {
+            tracing::warn!(error = %e, "Tertiary ASR failed, falling back to width=1");
+            reconcile_confidence_select(segment, &sec)
+        }
+        (Err(e), Ok(tert)) => {
+            tracing::warn!(error = %e, "Secondary ASR failed, using tertiary for width=1");
+            reconcile_confidence_select_with_tertiary(segment, &tert)
+        }
+        (Err(e1), Err(e2)) => {
+            tracing::error!(
+                secondary_error = %e1,
+                tertiary_error = %e2,
+                "Both secondary and tertiary ASR failed"
+            );
+            let mut out = segment.clone();
+            out.escalated = true;
+            out.escalation_failed = true;
+            out.hypotheses = Some(vec![Hypothesis {
+                model: "asr-primary".into(),
+                text: segment.text.clone(),
+                confidence: segment.confidence,
+            }]);
+            out
+        }
+    }
+}
+
 /// Read the original WAV for a job, slice out one segment, and transcribe it.
 async fn transcribe_secondary(
     client: &dyn AsrSecondaryClient,
     audio_path: &str,
     segment: &Segment,
 ) -> Result<SecondaryTranscriptResult> {
+    let wav_bytes = slice_segment_audio(audio_path, segment)?;
+    client
+        .transcribe_segment(&wav_bytes, &segment.language)
+        .await
+        .map_err(anyhow::Error::msg)
+}
+
+/// Read the original WAV, slice out one segment, and re-encode it as 16-bit mono WAV.
+fn slice_segment_audio(audio_path: &str, segment: &Segment) -> anyhow::Result<Vec<u8>> {
     let audio = sap_audio::io::read_audio(audio_path)
         .map_err(|e| anyhow::anyhow!("read original audio {audio_path}: {e}"))?;
     let total = audio.samples.len();
@@ -172,21 +313,18 @@ async fn transcribe_secondary(
     };
     let mut cursor = std::io::Cursor::new(Vec::new());
     {
-        let mut writer =
-            hound::WavWriter::new(&mut cursor, spec).map_err(|e| anyhow::anyhow!("WAV writer: {e}"))?;
+        let mut writer = hound::WavWriter::new(&mut cursor, spec)
+            .map_err(|e| anyhow::anyhow!("WAV writer: {e}"))?;
         for &sample in &audio.samples[start..end] {
             writer
                 .write_sample((sample.clamp(-1.0, 1.0) * i16::MAX as f32) as i16)
                 .map_err(|e| anyhow::anyhow!("WAV sample write: {e}"))?;
         }
-        writer.finalize().map_err(|e| anyhow::anyhow!("WAV finalize: {e}"))?;
+        writer
+            .finalize()
+            .map_err(|e| anyhow::anyhow!("WAV finalize: {e}"))?;
     }
-    let wav_bytes = cursor.into_inner();
-
-    client
-        .transcribe_segment(&wav_bytes, &segment.language)
-        .await
-        .map_err(anyhow::Error::msg)
+    Ok(cursor.into_inner())
 }
 
 /// Enqueue a [`SpeakerLabelMessage`] with no speaker source.

@@ -22,6 +22,15 @@
 | `submit-for-processing` hand-off | single audio file | manifest-based hand-off to async multi-channel diarization (Phase 18 §13.3) |
 | Cross-stream time alignment | — | explicit sync mechanism (Open Question → resolved default, configurable) |
 
+> **Whole-session diarization is authoritative (addendum §4).** The async multi-channel
+> diarization this phase hands off to (Phase 18 §13.3) produces the *authoritative*
+> whole-session speaker/diarization context that backs the webhook. Per-turn `correction`
+> events sent to the client during an active session — including any emitted by Phase 25's
+> progressive-delivery mode — may carry provisional, turn-only-context diarization that gets
+> silently superseded once this whole-session pass finishes. Do NOT add complexity trying to
+> make per-turn diarization "as good as possible": the client-facing live stream is not the
+> quality bar that matters (addendum §3, §4).
+
 ---
 
 ## Architecture Flow (this phase)

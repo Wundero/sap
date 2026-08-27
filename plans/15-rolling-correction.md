@@ -44,6 +44,18 @@ live-correction-worker (THIS PHASE):
 
 **Turn-boundary snapping invariant**: Both trigger modes are turn-boundary-snapped. Never cut mid-turn. If a single turn exceeds the window lifetime, wait for its `turn_end` however long it takes (per PRD §14 resolved design note).
 
+> **Mutual exclusivity with progressive delivery (addendum §3).** `rolling_correction` and
+> `progressive_offline_quality` are mutually exclusive at session creation (validated in
+> Phase 12 / Phase 25) — one targets lighter `asr-primary`-only correction, the other full
+> replacement of the same segments by the async pipeline. They must never both be enabled.
+>
+> **Relationship to progressive-delivery `correction` events (addendum §4).** This phase's
+> corrections are pure `asr-primary` re-decodes — they carry *no* diarization. Phase 25's
+> progressive-delivery mode reuses this phase's `correction` event type and stable per-word
+> references, but its events *may* carry provisional, turn-only-context diarization that the
+> whole-session pass silently supersedes. The event schema this phase defines is the shared
+> contract both modes emit; the client contract below is unchanged.
+
 ---
 
 ## Task Dependency Graph
@@ -463,6 +475,7 @@ T1, T2, T3 are parallelizable. T4 can start in parallel but needs T3's accurate 
 - [ ] **Correction disabled by default**: no subscription, no events, no worker activity for sessions without `rolling_correction.enabled`.
 - [ ] **asr-primary unavailable**: correction skipped gracefully. Warning logged. Session continues. Next window retried.
 - [ ] **Mutually exclusive modes**: `window_lifetime` and `turn_count` cannot both be active. Validated at session creation (Phase 12).
+- [ ] **Mutually exclusive with progressive delivery**: `rolling_correction.enabled` and `progressive_offline_quality` cannot both be true (addendum §3).
 - [ ] **Client disconnect**: correction dropped silently. No retry, no queue, no error.
 - [ ] **Fire-and-forget**: correction publishing does not block the worker pipeline. Redis publish failure logged and skipped.
 - [ ] **E2E test suite**: all 8 scenarios pass (`cargo test --test live_correction`).

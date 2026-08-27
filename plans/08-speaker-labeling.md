@@ -78,6 +78,17 @@ speaker-label-worker (enrollment-update consumer):
     → evict oldest/lowest-confidence sample if > enrollment_sample_cap (default 20)
 ```
 
+> **Mid-session variant (deferred to Phase 25).** The §6a self-update loop above is the
+> *post-session* baseline — it fires only after a job completes, benefiting future sessions.
+> The addendum (`prds/live-transcript-addendum-prd.md` §2) specifies a **mid-session** variant
+> that fires *during* a long-running live session, for use with Phase 25's progressive-delivery
+> mode, so a speaker matched from a thin enrollment sample early in a session gets sharper
+> matching for the rest of that same session. That variant reuses this phase's
+> `q:enrollment-update` consumer verbatim but is built in Phase 25, not here — it carries a
+> distinct, higher risk (an early wrong match that clears the floor can compound within one
+> session), and the addendum explicitly says the 0.95 floor is a starting point, not a settled
+> answer for the mid-session case specifically.
+
 ## Task Dependency Graph
 
 ```

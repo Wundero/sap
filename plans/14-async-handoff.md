@@ -70,6 +70,28 @@ Retention sweep (background, in live-gateway):
     → awaiting_close_and_process sessions NEVER expired
 ```
 
+> **Distinction from progressive delivery (Phase 25 / addendum §3).** This phase's
+> `submit-for-processing` is the *explicit, gated* handoff — the full recording goes to the async
+> pipeline once, either immediately (closed) or auto-fired on close (`awaiting_close_and_process`).
+> Phase 25 adds a **different mode**: when a session sets `progressive_offline_quality: true`,
+> completed turns are submitted to the async pipeline *automatically and continuously* during the
+> session — not gated behind `submit-for-processing`, not batched until close. The two are
+> complementary, not alternatives: progressive delivery handles per-turn live correction while a
+> session is open; this phase's whole-session job still runs and backs the webhook.
+>
+> **Per-turn vs whole-session diarization (addendum §4 — resolved).** The webhook result is always
+> the full-session pipeline's output, so whole-session diarization/speaker-labeling context is
+> authoritative, full stop. Per-turn `correction` events sent during an active session (Phase 25)
+> may carry provisional, turn-only-context diarization that gets silently superseded once the
+> whole-session pass finishes. This phase is the owner of the whole-session pass — it must not let
+> any per-turn delivery become, even accidentally, the source of truth for the final result.
+>
+> **In-session incremental diarization state (addendum §5 — cross-ref).** Phase 25 maintains a
+> cumulative per-cluster embedding set that accumulates across a session, so *this* phase's
+> whole-session pass can consume accumulated evidence rather than clustering the entire session
+> from zero. This phase should be written to accept such accumulated state when present (it's
+> optional — sessions without Phase 25 still cluster from zero).
+
 ---
 
 ## Task Dependency Graph

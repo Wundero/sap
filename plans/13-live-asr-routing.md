@@ -71,6 +71,14 @@ Client WebSocket (existing, Phase 12)
 9. VAD detects threshold silence → emit `turn_end`, flush model connection
 10. Final text assembled, stored in session state (Redis), streamed to client
 
+> **Progressive delivery hook (Phase 25 / addendum §3).** At step 9's `turn_end`, if the
+> session's `progressive_offline_quality` flag is set, the turn's audio is *also* eligible for
+> automatic submission to the async pipeline (Phase 25 Task 2) — continuously, not gated behind
+> `submit-for-processing`. This phase only needs to emit a clean `turn_end` boundary with enough
+> info (turn audio span, `turn_id`) for Phase 25 to act on; the actual submission logic lives
+> there, not here. The `turn_end` event is the single trigger point for both rolling correction
+> (Phase 15) and progressive delivery (Phase 25).
+
 ---
 
 ## Detailed Tasks
@@ -690,6 +698,7 @@ min_lid_confidence = 0.5
 - [ ] Mixed-language sessions: per-turn routing works correctly across language switches
 - [ ] Turn state machine resets cleanly between turns (no state bleed)
 - [ ] Session state stores `TurnTranscript` with `word_refs` for correction pass (Phase 15)
+- [ ] `turn_end` carries enough info (turn audio span / `turn_id`) for Phase 25 progressive-delivery auto-submit to act on
 - [ ] All live model services have `/health` endpoints responding (dependency from Phase 02)
 - [ ] `docker compose up` starts redis + live-gateway + asr-live-fast-en + asr-live-fallback
 - [ ] Live-gateway health endpoint `GET /health` returns 200 with subsystem status (VAD, LID, router)

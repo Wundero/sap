@@ -12,10 +12,16 @@
 
 ```
 POST /v1/live-sessions
-  json (all optional): { rolling_correction: {...} | null }
+  json (all optional): {
+      rolling_correction: {...} | null,
+      progressive_offline_quality: bool | null      # Phase 25 (addendum §3); default false
+  }
+    → validate: progressive_offline_quality == true AND rolling_correction.enabled == true
+      → 400 (mutually exclusive — addendum §3: enabling both isn't a coherent combination,
+        one targets lighter correction, the other full replacement of the same segments)
     → mint SessionId (UUID v4)
     → store session state in Redis hash: session:{id}
-        fields: state, created_at, config (rolling_correction JSON blob)
+        fields: state, created_at, config (rolling_correction + progressive_offline_quality JSON)
     → mint access_token + refresh_token via sap-auth
     → return { session_id, access_token, refresh_token, expiry times }
 
@@ -268,6 +274,10 @@ use crate::AppState;
 pub struct CreateSessionRequest {
     #[serde(default)]
     pub rolling_correction: RollingCorrectionConfig,
+    /// Phase 25 (addendum §3): offline-quality progressive delivery mode.
+    /// Mutually exclusive with `rolling_correction.enabled == true`.
+    #[serde(default)]
+    pub progressive_offline_quality: bool,
 }
 
 // ── Response types ─────────────────────────────────────────────
@@ -306,6 +316,17 @@ pub async fn create_session(
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": err })),
+        );
+    }
+
+    // Phase 25 (addendum §3): progressive_offline_quality is mutually exclusive with
+    // rolling_correction — enabling both isn't a coherent combination.
+    if req.progressive_offline_quality && req.rolling_correction.enabled {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "progressive_offline_quality and rolling_correction are mutually exclusive"
+            })),
         );
     }
 
@@ -401,6 +422,8 @@ pub async fn get_session(
 - `POST /v1/live-sessions` with `rolling_correction: { enabled: true, mode: "turn_count" }` (no turn_count) → 400
 - `GET /v1/live-sessions/{id}` with valid session → 200, returns metadata
 - `GET /v1/live-sessions/{id}` with nonexistent id → 404
+- `POST /v1/live-sessions` with `progressive_offline_quality: true` (no rolling_correction) → 201, flag persisted in session config
+- `POST /v1/live-sessions` with `progressive_offline_quality: true` AND `rolling_correction: { enabled: true, ... }` → 400 (mutually exclusive — addendum §3)
 
 **Category**: `ultrabrain` | **Skills**: [`programming`]
 
@@ -1187,6 +1210,7 @@ mod e2e {
 - [ ] State machine uses Redis WATCH/MULTI for atomic transitions
 - [ ] Recording file on shared volume at `/data/audio/live/{session_id}/recording.raw` contains correctly ordered concatenated audio
 - [ ] Rolling correction config validated: `window_lifetime_seconds` ∈ [15,900], `turn_count` ∈ [5,50], mutually exclusive mode params
+- [ ] `progressive_offline_quality` flag accepted and persisted; mutually exclusive with `rolling_correction.enabled == true` (addendum §3 → 400)
 - [ ] Session seed data stored in Redis hash: `session:{id}` with fields `state`, `created_at`, `access_token_hash`, `config`
 
 ---
@@ -1198,7 +1222,7 @@ Branch: `phase-12-live-gateway`
 Atomic commits (in dependency order):
 
 1. `feat(live-gateway): scaffold Cargo.toml, main.rs, session domain types`
-2. `feat(live-gateway): add POST /v1/live-sessions with rolling_correction validation and token minting`
+2. `feat(live-gateway): add POST /v1/live-sessions with rolling_correction + progressive_offline_quality validation (mutually exclusive) and token minting`
 3. `feat(live-gateway): add GET /v1/live-sessions/{id} metadata endpoint`
 4. `feat(live-gateway): add WebSocket upgrade with query-param token authentication`
 5. `feat(live-gateway): add chunk frame parsing and dual-tee recording with BTreeMap reorder`

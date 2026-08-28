@@ -24,6 +24,7 @@ use sap_redis::producer::StreamProducer;
 use tracing::{info, warn};
 
 use crate::gate::{DEFAULT_ESCALATION_THRESHOLD, DEFAULT_SNR_THRESHOLD_DB, should_escalate};
+use crate::qa::DEFAULT_QA_FLAG_THRESHOLD;
 use crate::reconcile::{
     reconcile_confidence_select, reconcile_confidence_select_with_tertiary, reconcile_rover,
 };
@@ -62,7 +63,7 @@ pub async fn process(
         .hget(&job_id, "request_json")
         .await
         .context("read request_json")?;
-    let (escalation_threshold, snr_threshold) = request_json
+    let (escalation_threshold, snr_threshold, qa_flag_threshold) = request_json
         .as_deref()
         .and_then(|s| serde_json::from_str::<TranscriptionRequest>(s).ok())
         .map(|request| {
@@ -71,9 +72,14 @@ pub async fn process(
                     .escalation_threshold
                     .unwrap_or(DEFAULT_ESCALATION_THRESHOLD),
                 request.snr_threshold.unwrap_or(DEFAULT_SNR_THRESHOLD_DB),
+                request.qa_flag_threshold.unwrap_or(DEFAULT_QA_FLAG_THRESHOLD),
             )
         })
-        .unwrap_or((DEFAULT_ESCALATION_THRESHOLD, DEFAULT_SNR_THRESHOLD_DB));
+        .unwrap_or((
+            DEFAULT_ESCALATION_THRESHOLD,
+            DEFAULT_SNR_THRESHOLD_DB,
+            DEFAULT_QA_FLAG_THRESHOLD,
+        ));
 
     let mut job_state = JobState::new(conn.clone());
     let segments = job_state
@@ -93,6 +99,7 @@ pub async fn process(
                 &job_id,
                 escalation_threshold,
                 snr_threshold,
+                qa_flag_threshold,
             )
             .await?
         }
@@ -104,6 +111,7 @@ pub async fn process(
                 &audio_path,
                 escalation_threshold,
                 snr_threshold,
+                qa_flag_threshold,
             )
             .await?
         }
@@ -151,6 +159,7 @@ async fn process_width1(
     job_id: &str,
     escalation_threshold: f64,
     snr_threshold: f64,
+    qa_flag_threshold: f64,
 ) -> Result<Vec<Segment>> {
     let mut out = Vec::with_capacity(segments.len());
     for mut segment in segments {
@@ -162,7 +171,8 @@ async fn process_width1(
         ) {
             match transcribe_secondary(secondary, audio_path, &segment).await {
                 Ok(secondary_result) => {
-                    segment = reconcile_confidence_select(&segment, &secondary_result);
+                    segment =
+                        reconcile_confidence_select(&segment, &secondary_result, qa_flag_threshold);
                 }
                 Err(err) => {
                     warn!(
@@ -196,6 +206,7 @@ async fn process_width2(
     audio_path: &str,
     escalation_threshold: f64,
     snr_threshold: f64,
+    qa_flag_threshold: f64,
 ) -> Result<Vec<Segment>> {
     let mut out = Vec::with_capacity(segments.len());
     for segment in segments {
@@ -205,7 +216,14 @@ async fn process_width2(
             escalation_threshold,
             snr_threshold,
         ) {
-            handle_escalated_segment_width2(&segment, audio_path, secondary, tertiary).await
+            handle_escalated_segment_width2(
+                &segment,
+                audio_path,
+                secondary,
+                tertiary,
+                qa_flag_threshold,
+            )
+            .await
         } else {
             let mut cleared = segment;
             clear_escalate_fields(&mut cleared);
@@ -223,6 +241,7 @@ fn clear_escalate_fields(segment: &mut Segment) {
     segment.agreement_score = None;
     segment.flagged_for_review = false;
     segment.hypotheses = None;
+    segment.contested_spans = None;
 }
 
 /// Slice one segment's audio, run secondary + tertiary ASR in parallel, and
@@ -232,6 +251,7 @@ async fn handle_escalated_segment_width2(
     audio_path: &str,
     secondary: &dyn AsrSecondaryClient,
     tertiary: &dyn AsrTertiaryClient,
+    qa_flag_threshold: f64,
 ) -> Segment {
     let audio = match slice_segment_audio(audio_path, segment) {
         Ok(audio) => audio,
@@ -255,14 +275,14 @@ async fn handle_escalated_segment_width2(
     );
 
     match (secondary_result, tertiary_result) {
-        (Ok(sec), Ok(tert)) => reconcile_rover(segment, &sec, &tert),
+        (Ok(sec), Ok(tert)) => reconcile_rover(segment, &sec, &tert, qa_flag_threshold),
         (Ok(sec), Err(e)) => {
             tracing::warn!(error = %e, "Tertiary ASR failed, falling back to width=1");
-            reconcile_confidence_select(segment, &sec)
+            reconcile_confidence_select(segment, &sec, qa_flag_threshold)
         }
         (Err(e), Ok(tert)) => {
             tracing::warn!(error = %e, "Secondary ASR failed, using tertiary for width=1");
-            reconcile_confidence_select_with_tertiary(segment, &tert)
+            reconcile_confidence_select_with_tertiary(segment, &tert, qa_flag_threshold)
         }
         (Err(e1), Err(e2)) => {
             tracing::error!(

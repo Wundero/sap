@@ -2,4 +2,5 @@
 
 pub mod gate;
 pub mod handler;
+pub mod qa;
 pub mod reconcile;

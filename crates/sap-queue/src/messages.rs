@@ -1,4 +1,4 @@
-use sap_core::types::JobId;
+use sap_core::types::{JobId, SpeakerSource};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -34,17 +34,13 @@ pub struct EscalateReconcileMessage {
     pub qa_flag_threshold: Option<f64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum SpeakerSource {
-    Enrollments,
-    External(String),
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SpeakerLabelMessage {
     pub job_id: JobId,
     pub speaker_source: Option<SpeakerSource>,
+    /// Speaker-count hint (count-only tier). Informational here; the hint is
+    /// consumed upstream by diarization clustering.
+    pub num_speakers: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -56,9 +52,25 @@ pub struct FinalizeMessage {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct EnrollmentUpdateMessage {
     pub job_id: JobId,
-    pub speaker_id: String,
+    pub speaker_id: uuid::Uuid,
     pub segment_audio_path: String,
     pub confidence: f64,
+}
+
+/// Per-cluster speaker match metadata written to the job hash by the
+/// speaker-label worker and consumed by the finalize worker to fire
+/// `q:enrollment-update` messages.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SpeakerMatchRecord {
+    pub cluster_id: String,
+    pub label: Option<String>,
+    pub confidence: Option<f64>,
+    /// Enrolled-speaker id (in-cluster tier only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker_id: Option<uuid::Uuid>,
+    /// Path to the sliced segment audio (in-cluster tier only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub segment_audio_path: Option<String>,
 }
 
 #[cfg(test)]
@@ -137,12 +149,19 @@ mod tests {
 
     #[test]
     fn speaker_source_roundtrip() {
-        let enrollments = SpeakerSource::Enrollments;
+        let enrollments = SpeakerSource::InCluster {
+            ids: Some(vec!["spk-1".into()]),
+            enrollment_confidence_floor: None,
+            enrollment_sample_cap: None,
+        };
         let json = serde_json::to_string(&enrollments).unwrap();
         let back: SpeakerSource = serde_json::from_str(&json).unwrap();
         assert_eq!(enrollments, back);
 
-        let external = SpeakerSource::External("some_source".into());
+        let external = SpeakerSource::ExternalApi {
+            user_ids: Some(vec!["u1".into()]),
+            api_base_url: Some("https://api.example.com".into()),
+        };
         let json = serde_json::to_string(&external).unwrap();
         let back: SpeakerSource = serde_json::from_str(&json).unwrap();
         assert_eq!(external, back);
@@ -152,7 +171,23 @@ mod tests {
     fn speaker_label_message_roundtrip() {
         let msg = SpeakerLabelMessage {
             job_id: JobId::new(),
-            speaker_source: Some(SpeakerSource::External("vendor_x".into())),
+            speaker_source: Some(SpeakerSource::ExternalApi {
+                user_ids: Some(vec!["u1".into()]),
+                api_base_url: Some("https://api.example.com".into()),
+            }),
+            num_speakers: None,
+        };
+        let json = serde_json::to_string(&msg).unwrap();
+        let back: SpeakerLabelMessage = serde_json::from_str(&json).unwrap();
+        assert_eq!(msg, back);
+    }
+
+    #[test]
+    fn speaker_label_message_count_only() {
+        let msg = SpeakerLabelMessage {
+            job_id: JobId::new(),
+            speaker_source: None,
+            num_speakers: Some(3),
         };
         let json = serde_json::to_string(&msg).unwrap();
         let back: SpeakerLabelMessage = serde_json::from_str(&json).unwrap();
@@ -185,7 +220,7 @@ mod tests {
     fn enrollment_update_message_roundtrip() {
         let msg = EnrollmentUpdateMessage {
             job_id: JobId::new(),
-            speaker_id: "spk_001".into(),
+            speaker_id: uuid::Uuid::new_v4(),
             segment_audio_path: "/tmp/segment.wav".into(),
             confidence: 0.92,
         };

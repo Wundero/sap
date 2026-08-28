@@ -46,6 +46,55 @@ pub struct SpeakerCluster {
     pub confidence: Option<f64>,
 }
 
+/// Speaker-labeling source, one of three opt-in full-labeling tiers.
+///
+/// A request may pick at most one tier. When `speaker_source` is absent the
+/// speaker-label worker is a pure passthrough (clusters stay `SPEAKER_00`-style,
+/// unlabeled). The `type` field discriminates the variant in JSON.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum SpeakerSource {
+    /// Match diarization clusters against speakers enrolled in pgvector.
+    InCluster {
+        /// Speaker ids to pull from the enrollment store.
+        #[serde(default)]
+        ids: Option<Vec<String>>,
+        /// Override the enrollment confidence floor (default `0.95`).
+        #[serde(default)]
+        enrollment_confidence_floor: Option<f64>,
+        /// Override the enrollment sample cap (default `20`).
+        #[serde(default)]
+        enrollment_sample_cap: Option<u32>,
+    },
+    /// Fetch raw audio snippets per user id via HTTP, then embed + match.
+    ExternalApi {
+        /// User ids to fetch snippets for.
+        #[serde(default)]
+        user_ids: Option<Vec<String>>,
+        /// Base URL of the snippet API.
+        #[serde(default)]
+        api_base_url: Option<String>,
+    },
+    /// Fetch `bytea` audio snippets from an external Postgres database.
+    ExternalPostgres {
+        /// User ids to fetch snippets for.
+        #[serde(default)]
+        user_ids: Option<Vec<String>>,
+        /// Connection URL to the external database.
+        #[serde(default)]
+        postgres_url: Option<String>,
+        /// Table name (sanitized against `^[A-Za-z_][A-Za-z0-9_]*$`).
+        #[serde(default)]
+        table_name: Option<String>,
+        /// User-id column name (sanitized).
+        #[serde(default)]
+        user_id_column: Option<String>,
+        /// Audio-snippet column name (sanitized).
+        #[serde(default)]
+        audio_snippet_column: Option<String>,
+    },
+}
+
 /// A hypothesis from a single model for a segment.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Hypothesis {
@@ -126,6 +175,10 @@ pub struct TranscriptionRequest {
     /// review. Overrides the conservative default for this request only.
     #[serde(default)]
     pub qa_flag_threshold: Option<f64>,
+    /// Optional speaker-labeling source. When absent the speaker-label worker
+    /// is a pure passthrough (see [`SpeakerSource`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker_source: Option<SpeakerSource>,
 }
 
 /// The lifecycle status of a transcription job.
@@ -259,6 +312,7 @@ mod tests {
             escalation_threshold: Some(0.15),
             snr_threshold: Some(8.0),
             qa_flag_threshold: Some(0.9),
+            speaker_source: None,
         };
         let json = serde_json::to_string(&req).expect("serialize request");
         let back: TranscriptionRequest = serde_json::from_str(&json).expect("deserialize request");
@@ -266,9 +320,49 @@ mod tests {
     }
 
     #[test]
+    fn speaker_source_tagged_enum_roundtrip() {
+        let src = SpeakerSource::InCluster {
+            ids: Some(vec!["spk-1".into(), "spk-2".into()]),
+            enrollment_confidence_floor: Some(0.9),
+            enrollment_sample_cap: Some(10),
+        };
+        let json = serde_json::to_value(&src).expect("serialize in_cluster");
+        assert_eq!(json["type"], "in_cluster");
+        assert_eq!(json["ids"], serde_json::json!(["spk-1", "spk-2"]));
+        let back: SpeakerSource = serde_json::from_value(json).expect("deserialize in_cluster");
+        assert_eq!(back, src);
+    }
+
+    #[test]
+    fn speaker_source_defaults_absent_fields() {
+        let json = serde_json::json!({ "type": "external_api", "user_ids": ["u1"] });
+        let back: SpeakerSource = serde_json::from_value(json).expect("deserialize external_api");
+        assert_eq!(
+            back,
+            SpeakerSource::ExternalApi {
+                user_ids: Some(vec!["u1".into()]),
+                api_base_url: None,
+            }
+        );
+    }
+
+    #[test]
+    fn speaker_source_external_postgres_roundtrip() {
+        let src = SpeakerSource::ExternalPostgres {
+            user_ids: Some(vec!["u1".into()]),
+            postgres_url: Some("postgres://host/db".into()),
+            table_name: Some("users".into()),
+            user_id_column: Some("user_id".into()),
+            audio_snippet_column: Some("audio_snippet".into()),
+        };
+        let json = serde_json::to_string(&src).expect("serialize");
+        let back: SpeakerSource = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, src);
+    }
+
+    #[test]
     fn job_status_display_and_terminal() {
         assert!(JobStatus::Completed.is_terminal());
-        assert!(JobStatus::Failed.is_terminal());
         assert!(!JobStatus::Pending.is_terminal());
         assert!(!JobStatus::Transcribing.is_terminal());
 

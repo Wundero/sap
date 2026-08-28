@@ -170,6 +170,7 @@ fn fallback_request() -> TranscriptionRequest {
         escalation_width: None,
         escalation_threshold: None,
         snr_threshold: None,
+        qa_flag_threshold: None,
     }
 }
 

@@ -78,6 +78,7 @@ fn make_result(job_id: &str) -> TranscriptResult {
             agreement_score: None,
             flagged_for_review: false,
             hypotheses: None,
+            contested_spans: None,
         }],
         dominant_language: Some("en".into()),
         duration_seconds: 0.5,

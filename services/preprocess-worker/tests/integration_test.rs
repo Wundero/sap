@@ -325,6 +325,7 @@ async fn handler_stores_segment_metadata_and_propagates_request_hints() {
         escalation_width: Some(1),
         escalation_threshold: Some(0.2),
         snr_threshold: Some(10.0),
+        qa_flag_threshold: None,
     };
     let _: () = cmd("HSET")
         .arg(&job_key)

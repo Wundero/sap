@@ -54,6 +54,22 @@ pub struct Hypothesis {
     pub confidence: f64,
 }
 
+/// Contested span as surfaced to API consumers — includes the actual text for
+/// reviewer convenience.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContestedSpan {
+    /// Start word index (0-based, relative to the segment's word list).
+    #[serde(rename = "start_word")]
+    pub start_word: usize,
+    /// End word index (inclusive).
+    #[serde(rename = "end_word")]
+    pub end_word: usize,
+    /// The actual text of the contested words, space-joined for display.
+    pub text: String,
+    /// Mean vote margin across this span (0.0 - 1.0, always < 0.6).
+    pub margin: f64,
+}
+
 /// A transcribed time segment with speaker and language info.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Segment {
@@ -73,6 +89,10 @@ pub struct Segment {
     pub agreement_score: Option<f64>,
     pub flagged_for_review: bool,
     pub hypotheses: Option<Vec<Hypothesis>>,
+    /// Contested spans detected by 3-way ROVER QA. Present only for 3-way
+    /// escalated segments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contested_spans: Option<Vec<ContestedSpan>>,
 }
 
 /// The complete transcription result for a job.
@@ -102,6 +122,10 @@ pub struct TranscriptionRequest {
     /// Minimum signal-to-noise ratio in dB required for transcription.
     #[serde(default)]
     pub snr_threshold: Option<f64>,
+    /// Agreement-score threshold below which a segment is flagged for QA
+    /// review. Overrides the conservative default for this request only.
+    #[serde(default)]
+    pub qa_flag_threshold: Option<f64>,
 }
 
 /// The lifecycle status of a transcription job.
@@ -185,6 +209,12 @@ mod tests {
                     confidence: 0.97,
                 },
             ]),
+            contested_spans: Some(vec![ContestedSpan {
+                start_word: 0,
+                end_word: 1,
+                text: "Hello world".into(),
+                margin: 0.45,
+            }]),
         };
         let json = serde_json::to_string(&segment).expect("serialize segment");
         let back: Segment = serde_json::from_str(&json).expect("deserialize segment");
@@ -210,6 +240,7 @@ mod tests {
             agreement_score: None,
             flagged_for_review: false,
             hypotheses: None,
+            contested_spans: None,
         };
         let json = serde_json::to_string(&segment).expect("serialize segment");
         let back: Segment = serde_json::from_str(&json).expect("deserialize segment");
@@ -227,6 +258,7 @@ mod tests {
             escalation_width: Some(2),
             escalation_threshold: Some(0.15),
             snr_threshold: Some(8.0),
+            qa_flag_threshold: Some(0.9),
         };
         let json = serde_json::to_string(&req).expect("serialize request");
         let back: TranscriptionRequest = serde_json::from_str(&json).expect("deserialize request");
@@ -251,5 +283,30 @@ mod tests {
         let json = serde_json::to_string(&id).expect("serialize JobId");
         let back: JobId = serde_json::from_str(&json).expect("deserialize JobId");
         assert_eq!(uuid::Uuid::from(id), uuid::Uuid::from(back));
+    }
+
+    #[test]
+    fn segment_serde_omits_null_contested_spans() {
+        let segment = Segment {
+            start: 0.0,
+            end: 1.0,
+            speaker: SpeakerCluster {
+                cluster_id: "spk_0".into(),
+                label: None,
+                confidence: None,
+            },
+            language: "en".into(),
+            text: "hi".into(),
+            confidence: 0.9,
+            snr: None,
+            escalated: false,
+            escalation_failed: false,
+            agreement_score: None,
+            flagged_for_review: false,
+            hypotheses: None,
+            contested_spans: None,
+        };
+        let json = serde_json::to_string(&segment).unwrap();
+        assert!(!json.contains("contested_spans"));
     }
 }

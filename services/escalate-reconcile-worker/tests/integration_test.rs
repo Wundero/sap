@@ -54,6 +54,7 @@ fn sample_segment(
         agreement_score: None,
         flagged_for_review: false,
         hypotheses: None,
+        contested_spans: None,
     }
 }
 
@@ -71,6 +72,7 @@ fn request_with(
         escalation_width: None,
         escalation_threshold,
         snr_threshold,
+        qa_flag_threshold: None,
     }
 }
 

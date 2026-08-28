@@ -225,6 +225,7 @@ mod tests {
             agreement_score: None,
             flagged_for_review: false,
             hypotheses: None,
+            contested_spans: None,
         }
     }
 
@@ -357,6 +358,7 @@ mod tests {
             escalation_width: Some(1),
             escalation_threshold: Some(0.8),
             snr_threshold: Some(10.0),
+            qa_flag_threshold: None,
         };
         state
             .set_request_json(&job_id, &request)

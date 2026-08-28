@@ -47,6 +47,7 @@ fn test_segment(start: f64, end: f64, lang: &str, text: &str) -> Segment {
         agreement_score: None,
         flagged_for_review: false,
         hypotheses: None,
+        contested_spans: None,
     }
 }
 

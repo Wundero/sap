@@ -126,6 +126,7 @@ mod tests {
             agreement_score: None,
             flagged_for_review: false,
             hypotheses: None,
+            contested_spans: None,
         }
     }
 

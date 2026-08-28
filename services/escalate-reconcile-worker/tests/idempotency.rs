@@ -50,6 +50,7 @@ fn escalated_segment() -> Segment {
                 confidence: 0.55,
             },
         ]),
+        contested_spans: None,
     }
 }
 

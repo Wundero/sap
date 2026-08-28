@@ -45,7 +45,7 @@ impl WorkerConfig {
                 .ok()
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(7200),
-            embedding_model_path: var("EMBEDDING_MODEL_PATH", ""),
+            embedding_model_path: var("EMBEDDING_MODEL_PATH", "/models/3dspeaker-embedding"),
         }
     }
 
@@ -71,11 +71,8 @@ async fn main() -> anyhow::Result<()> {
     let embedding: Arc<dyn EmbeddingExtractor> = {
         #[cfg(feature = "sherpa")]
         {
-            Arc::new(
-                speaker_label_worker::embedding::SherpaEmbeddingExtractor::new(
-                    config.embedding_model_path.clone(),
-                ),
-            )
+            let model_file = format!("{}/model.onnx", config.embedding_model_path);
+            Arc::new(speaker_label_worker::embedding::SherpaEmbeddingExtractor::new(model_file))
         }
         #[cfg(not(feature = "sherpa"))]
         {

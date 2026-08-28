@@ -258,10 +258,18 @@ services:
       context: ..
       dockerfile: services/speaker-label-worker/Dockerfile
     container_name: sap-speaker-label-worker
+    volumes:
+      - sap_audio:/tmp/sap-audio
+      - ./models:/models:ro
     environment:
       REDIS_URL: redis://redis:6379
+      POSTGRES_URL: postgres://sap:sap_dev@postgres:5432/sap
+      SHARED_VOLUME_PATH: /tmp/sap-audio
+      EMBEDDING_MODEL_PATH: /models/3dspeaker-embedding
     depends_on:
       redis:
+        condition: service_healthy
+      postgres:
         condition: service_healthy
     restart: unless-stopped
 

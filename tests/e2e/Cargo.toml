@@ -19,6 +19,11 @@ name = "rover"
 path = "rover.rs"
 harness = true
 
+[[test]]
+name = "qa_scoring"
+path = "qa_scoring.rs"
+harness = true
+
 [dependencies]
 tokio = { workspace = true }
 redis = { workspace = true, features = ["tokio-comp", "aio", "streams", "connection-manager"] }

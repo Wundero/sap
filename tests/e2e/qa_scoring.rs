@@ -616,6 +616,12 @@ fn spawn_speaker_label_worker(redis_url: &str) -> tokio::task::JoinHandle<()> {
         .expect("speaker-label consumer");
         let _ = consumer.claim_pending(Duration::from_secs(1)).await;
 
+        let deps = speaker_label_worker::handler::SpeakerLabelDeps {
+            embedding: Arc::new(speaker_label_worker::embedding::MockEmbeddingExtractor),
+            pool: None,
+            config: speaker_label_worker::handler::SpeakerLabelConfig::default(),
+        };
+
         loop {
             match consumer.next_message(1000).await {
                 Ok(Some(reply)) => {
@@ -627,7 +633,9 @@ fn spawn_speaker_label_worker(redis_url: &str) -> tokio::task::JoinHandle<()> {
                             let Ok(msg) = serde_json::from_str::<SpeakerLabelMessage>(&data) else {
                                 continue;
                             };
-                            match speaker_label_worker::handler::handle(conn.clone(), &msg).await {
+                            match speaker_label_worker::handler::handle(conn.clone(), &msg, &deps)
+                                .await
+                            {
                                 Ok(()) => {
                                     let _ = consumer.ack_message(&entry.id).await;
                                 }
@@ -1139,7 +1147,10 @@ async fn qa_flag_threshold_override_changes_flagging() {
     // Lenient: threshold 0.01 → quality 0.5 >= 0.01 → not flagged.
     let lenient = make_request_json(1, 0.99, -100.0, 0.01);
     let lenient_result = submit_and_collect(port, &audio_bytes, &lenient, 150).await;
-    let lenient_id = lenient_result["job_id"].as_str().expect("job_id").to_string();
+    let lenient_id = lenient_result["job_id"]
+        .as_str()
+        .expect("job_id")
+        .to_string();
 
     let aggressive_flagged = aggressive_result["segments"]
         .as_array()
@@ -1285,7 +1296,9 @@ async fn final_response_schema_has_all_qa_fields() {
     let result = submit_and_collect(port, &audio_bytes, &request, 150).await;
     let job_id = result["job_id"].as_str().expect("job_id").to_string();
 
-    let segments = result["segments"].as_array().expect("top-level segments array");
+    let segments = result["segments"]
+        .as_array()
+        .expect("top-level segments array");
     assert!(!segments.is_empty(), "expected at least one segment");
 
     const QA_KEYS: [&str; 4] = [

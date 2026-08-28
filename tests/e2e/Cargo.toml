@@ -24,6 +24,11 @@ name = "qa_scoring"
 path = "qa_scoring.rs"
 harness = true
 
+[[test]]
+name = "speakers"
+path = "speakers.rs"
+harness = true
+
 [dependencies]
 tokio = { workspace = true }
 redis = { workspace = true, features = ["tokio-comp", "aio", "streams", "connection-manager"] }
@@ -38,6 +43,7 @@ hound = { workspace = true }
 wiremock = { workspace = true }
 futures-util = "0.3"
 tempfile = "3"
+sqlx = { workspace = true }
 
 # Project crates
 sap-core = { path = "../../crates/sap-core" }

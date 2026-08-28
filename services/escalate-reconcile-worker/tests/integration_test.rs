@@ -73,6 +73,7 @@ fn request_with(
         escalation_threshold,
         snr_threshold,
         qa_flag_threshold: None,
+        speaker_source: None,
     }
 }
 

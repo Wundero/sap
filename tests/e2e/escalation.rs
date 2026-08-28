@@ -556,6 +556,12 @@ fn spawn_speaker_label_worker(redis_url: &str) -> tokio::task::JoinHandle<()> {
         .expect("speaker-label consumer");
         let _ = consumer.claim_pending(Duration::from_secs(1)).await;
 
+        let deps = speaker_label_worker::handler::SpeakerLabelDeps {
+            embedding: Arc::new(speaker_label_worker::embedding::MockEmbeddingExtractor),
+            pool: None,
+            config: speaker_label_worker::handler::SpeakerLabelConfig::default(),
+        };
+
         loop {
             match consumer.next_message(1000).await {
                 Ok(Some(reply)) => {
@@ -567,7 +573,9 @@ fn spawn_speaker_label_worker(redis_url: &str) -> tokio::task::JoinHandle<()> {
                             let Ok(msg) = serde_json::from_str::<SpeakerLabelMessage>(&data) else {
                                 continue;
                             };
-                            match speaker_label_worker::handler::handle(conn.clone(), &msg).await {
+                            match speaker_label_worker::handler::handle(conn.clone(), &msg, &deps)
+                                .await
+                            {
                                 Ok(()) => {
                                     let _ = consumer.ack_message(&entry.id).await;
                                 }

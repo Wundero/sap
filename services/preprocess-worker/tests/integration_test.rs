@@ -174,7 +174,8 @@ async fn handler_detects_speech_writes_segments_and_fans_out() {
     assert_eq!(diarize_msg.num_speakers, Some(3));
 
     // Then: downstream messages enqueued on q:transcribe-primary
-    let transcribe_msg: TranscribeMessage = read_for_job(&mut conn, Q_TRANSCRIBE_PRIMARY, job_id).await;
+    let transcribe_msg: TranscribeMessage =
+        read_for_job(&mut conn, Q_TRANSCRIBE_PRIMARY, job_id).await;
     assert_eq!(transcribe_msg.job_id, job_id);
     assert_eq!(transcribe_msg.audio_path, audio_path);
     assert_eq!(
@@ -260,7 +261,8 @@ async fn handler_silence_produces_zero_segments_still_fans_out() {
     assert_eq!(diarize_msg.job_id, job_id);
     assert_eq!(diarize_msg.num_speakers, Some(2));
 
-    let transcribe_msg: TranscribeMessage = read_for_job(&mut conn, Q_TRANSCRIBE_PRIMARY, job_id).await;
+    let transcribe_msg: TranscribeMessage =
+        read_for_job(&mut conn, Q_TRANSCRIBE_PRIMARY, job_id).await;
     assert_eq!(transcribe_msg.job_id, job_id);
     assert_eq!(transcribe_msg.keyterms, Some(vec!["quiet".to_string()]));
 
@@ -326,6 +328,7 @@ async fn handler_stores_segment_metadata_and_propagates_request_hints() {
         escalation_threshold: Some(0.2),
         snr_threshold: Some(10.0),
         qa_flag_threshold: None,
+        speaker_source: None,
     };
     let _: () = cmd("HSET")
         .arg(&job_key)
@@ -364,7 +367,10 @@ async fn handler_stores_segment_metadata_and_propagates_request_hints() {
         .expect("hget segment:0:end")
         .parse()
         .expect("segment:0:end is f64");
-    assert!(start.is_finite(), "segment start must be finite, got {start}");
+    assert!(
+        start.is_finite(),
+        "segment start must be finite, got {start}"
+    );
     assert!(end.is_finite(), "segment end must be finite, got {end}");
     assert!(end > start, "segment end {end} must exceed start {start}");
 

@@ -2,6 +2,12 @@
 
 use uuid::Uuid;
 
+/// Output dimension of the 3D-Speaker speaker embedding model
+/// (`3dspeaker_speech_eres2net_base_sv_zh-cn_3dspeaker_16k.onnx`, ERes2Net
+/// base). Must match the `speaker_samples.embedding vector(N)` column width
+/// and the `EMBEDDING_MODEL_PATH` model used at deploy time.
+pub const SPEAKER_EMBEDDING_DIM: usize = 192;
+
 /// An enrolled speaker together with all stored reference samples.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnrolledSpeaker {

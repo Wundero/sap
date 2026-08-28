@@ -141,9 +141,9 @@ impl EmbeddingExtractor for FailingEmbeddingExtractor {
 #[derive(Debug, Clone, Default)]
 pub struct MockEmbeddingExtractor;
 
-/// Dimension of the mock embedding. Matches the `vector(512)` column width in
-/// `speaker_samples`.
-pub const MOCK_EMBEDDING_DIM: usize = 512;
+/// Dimension of the mock embedding. Matches the `vector(192)` column width in
+/// `speaker_samples` via [`sap_core::enrollment::SPEAKER_EMBEDDING_DIM`].
+pub const MOCK_EMBEDDING_DIM: usize = sap_core::enrollment::SPEAKER_EMBEDDING_DIM;
 
 #[async_trait]
 impl EmbeddingExtractor for MockEmbeddingExtractor {

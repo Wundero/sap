@@ -33,10 +33,11 @@ CREATE TABLE IF NOT EXISTS speaker_enrollments (
 );
 
 -- Speaker samples (embeddings stored via pgvector)
+-- Embedding width (192) matches the 3D-Speaker ERes2Net base model output.
 CREATE TABLE IF NOT EXISTS speaker_samples (
   sample_id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
   speaker_id UUID REFERENCES speaker_enrollments(speaker_id) ON DELETE CASCADE,
-  embedding vector(512),
+  embedding vector(192),
   audio_path TEXT NOT NULL,
   confidence FLOAT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()

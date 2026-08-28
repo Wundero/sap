@@ -14,7 +14,7 @@
 use anyhow::{Context, Result};
 use redis::aio::ConnectionManager;
 use redis::cmd;
-use sap_core::types::{Hypothesis, JobId, Segment, TranscriptionRequest};
+use sap_core::types::{Hypothesis, JobId, Segment, SpeakerSource, TranscriptionRequest};
 use sap_model::asr_secondary::{AsrSecondaryClient, SecondaryTranscriptResult};
 use sap_model::asr_tertiary::AsrTertiaryClient;
 use sap_queue::messages::{EscalateReconcileMessage, SpeakerLabelMessage};
@@ -46,6 +46,32 @@ pub async fn process(
     let job_key = format!("job:{job_id}");
 
     let mut guard_state = JobState::new(conn.clone());
+    let request_json: Option<String> = guard_state
+        .hget(&job_id, "request_json")
+        .await
+        .context("read request_json")?;
+    let request = request_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<TranscriptionRequest>(s).ok());
+
+    let (escalation_threshold, snr_threshold, qa_flag_threshold) = request
+        .as_ref()
+        .map(|r| {
+            (
+                r.escalation_threshold
+                    .unwrap_or(DEFAULT_ESCALATION_THRESHOLD),
+                r.snr_threshold.unwrap_or(DEFAULT_SNR_THRESHOLD_DB),
+                r.qa_flag_threshold.unwrap_or(DEFAULT_QA_FLAG_THRESHOLD),
+            )
+        })
+        .unwrap_or((
+            DEFAULT_ESCALATION_THRESHOLD,
+            DEFAULT_SNR_THRESHOLD_DB,
+            DEFAULT_QA_FLAG_THRESHOLD,
+        ));
+    let speaker_source = request.as_ref().and_then(|r| r.speaker_source.clone());
+    let num_speakers = request.as_ref().and_then(|r| r.num_speakers);
+
     let done: Option<String> = guard_state
         .hget(&job_id, "escalate_reconcile_done")
         .await
@@ -55,31 +81,9 @@ pub async fn process(
             job_id = %job_id,
             "escalate-reconcile already done, replaying speaker-label"
         );
-        enqueue_speaker_label(conn, msg.job_id).await?;
+        enqueue_speaker_label(conn, msg.job_id, speaker_source, num_speakers).await?;
         return Ok(());
     }
-
-    let request_json: Option<String> = guard_state
-        .hget(&job_id, "request_json")
-        .await
-        .context("read request_json")?;
-    let (escalation_threshold, snr_threshold, qa_flag_threshold) = request_json
-        .as_deref()
-        .and_then(|s| serde_json::from_str::<TranscriptionRequest>(s).ok())
-        .map(|request| {
-            (
-                request
-                    .escalation_threshold
-                    .unwrap_or(DEFAULT_ESCALATION_THRESHOLD),
-                request.snr_threshold.unwrap_or(DEFAULT_SNR_THRESHOLD_DB),
-                request.qa_flag_threshold.unwrap_or(DEFAULT_QA_FLAG_THRESHOLD),
-            )
-        })
-        .unwrap_or((
-            DEFAULT_ESCALATION_THRESHOLD,
-            DEFAULT_SNR_THRESHOLD_DB,
-            DEFAULT_QA_FLAG_THRESHOLD,
-        ));
 
     let mut job_state = JobState::new(conn.clone());
     let segments = job_state
@@ -128,7 +132,7 @@ pub async fn process(
         .await
         .context("store processed segments")?;
 
-    enqueue_speaker_label(conn, msg.job_id).await?;
+    enqueue_speaker_label(conn, msg.job_id, speaker_source, num_speakers).await?;
 
     let mut done_state = JobState::new(conn.clone());
     done_state
@@ -347,15 +351,22 @@ fn slice_segment_audio(audio_path: &str, segment: &Segment) -> anyhow::Result<Ve
     Ok(cursor.into_inner())
 }
 
-/// Enqueue a [`SpeakerLabelMessage`] with no speaker source.
-async fn enqueue_speaker_label(conn: &ConnectionManager, job_id: JobId) -> Result<()> {
+/// Enqueue a [`SpeakerLabelMessage`] carrying the request's speaker source and
+/// count hint.
+async fn enqueue_speaker_label(
+    conn: &ConnectionManager,
+    job_id: JobId,
+    speaker_source: Option<SpeakerSource>,
+    num_speakers: Option<u32>,
+) -> Result<()> {
     let mut producer = StreamProducer::new(conn.clone());
     producer
         .enqueue(
             Q_SPEAKER_LABEL,
             &SpeakerLabelMessage {
                 job_id,
-                speaker_source: None,
+                speaker_source,
+                num_speakers,
             },
         )
         .await

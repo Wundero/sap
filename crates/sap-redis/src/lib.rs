@@ -1,5 +1,6 @@
-//! Redis stream consumer, producer, fan-in, pub/sub, and job state for SAP.
+//! Redis stream consumer, producer, fan-in, pub/sub, cache, and job state for SAP.
 
+pub mod cache;
 pub mod consumer;
 pub mod dead_letter;
 pub mod fanin;

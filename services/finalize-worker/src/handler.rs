@@ -1,13 +1,19 @@
 //! Finalize handler: assembles `TranscriptResult`, stores it, publishes
-//! via pub/sub, and fires a best-effort webhook delivery.
+//! via pub/sub, fires a best-effort webhook delivery, and enqueues
+//! `q:enrollment-update` for high-confidence in-cluster speaker matches.
 
 use redis::aio::ConnectionManager;
 use redis::cmd;
-use sap_core::types::TranscriptResult;
-use sap_queue::messages::FinalizeMessage;
+use sap_core::types::{JobId, SpeakerSource, TranscriptResult, TranscriptionRequest};
+use sap_queue::messages::{EnrollmentUpdateMessage, FinalizeMessage, SpeakerMatchRecord};
+use sap_queue::streams::Q_ENROLLMENT_UPDATE;
 use sap_redis::job_state::JobState;
+use sap_redis::producer::StreamProducer;
 use sap_redis::pubsub::CompletionBridge;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
+
+/// Default enrollment confidence floor used when the request does not override it.
+const DEFAULT_ENROLLMENT_CONFIDENCE_FLOOR: f64 = 0.95;
 
 /// Process a [`FinalizeMessage`] and complete the job.
 ///
@@ -87,6 +93,75 @@ pub async fn handle(
         debug!(job_id = %job_id_str, url = %webhook_url, "webhook delivery spawned");
     }
 
+    let enroll_conn = conn.clone();
+    let enroll_job_id = msg.job_id;
+    tokio::spawn(async move {
+        if let Err(error) = fire_enrollment_updates(&enroll_conn, &enroll_job_id).await {
+            warn!(job_id = %enroll_job_id, %error, "enrollment update enqueue failed");
+        }
+    });
+
+    Ok(())
+}
+
+/// Fire-and-forget enqueue of `q:enrollment-update` messages for in-cluster
+/// matches at or above the enrollment confidence floor.
+async fn fire_enrollment_updates(conn: &ConnectionManager, job_id: &JobId) -> anyhow::Result<()> {
+    let job_key = format!("job:{job_id}");
+    let matches_json: Option<String> = cmd("HGET")
+        .arg(&job_key)
+        .arg("speaker_matches")
+        .query_async(&mut conn.clone())
+        .await?;
+    let Some(matches_json) = matches_json else {
+        return Ok(());
+    };
+    let Ok(matches) = serde_json::from_str::<Vec<SpeakerMatchRecord>>(&matches_json) else {
+        return Ok(());
+    };
+
+    let request_json: Option<String> = cmd("HGET")
+        .arg(&job_key)
+        .arg("request_json")
+        .query_async(&mut conn.clone())
+        .await?;
+    let floor = request_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<TranscriptionRequest>(s).ok())
+        .and_then(|r| r.speaker_source)
+        .and_then(|source| match source {
+            SpeakerSource::InCluster {
+                enrollment_confidence_floor,
+                ..
+            } => enrollment_confidence_floor,
+            _ => None,
+        })
+        .unwrap_or(DEFAULT_ENROLLMENT_CONFIDENCE_FLOOR);
+
+    let mut producer = StreamProducer::new(conn.clone());
+    for record in matches {
+        let (Some(speaker_id), Some(segment_audio_path), Some(confidence)) = (
+            record.speaker_id,
+            record.segment_audio_path,
+            record.confidence,
+        ) else {
+            continue;
+        };
+        if confidence < floor {
+            continue;
+        }
+        producer
+            .enqueue(
+                Q_ENROLLMENT_UPDATE,
+                &EnrollmentUpdateMessage {
+                    job_id: *job_id,
+                    speaker_id,
+                    segment_audio_path,
+                    confidence,
+                },
+            )
+            .await?;
+    }
     Ok(())
 }
 

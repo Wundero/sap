@@ -1,108 +1,373 @@
-//! Speaker-label passthrough handler.
+//! Speaker-label handler — tier dispatch router.
 //!
-//! This phase implements the null-label passthrough: when no
-//! [`SpeakerSource`] is configured the handler clears every segment's
-//! speaker label and confidence (preserving the `cluster_id` assigned by
-//! diarization), then forwards the job to the finalize queue.
+//! Consumes `q:speaker-label` messages and routes across five paths:
+//! passthrough (no `speaker_source`, no `num_speakers`), count-only
+//! (`num_speakers` set, no `speaker_source`), in-cluster, external-API, and
+//! external-Postgres. The latter three converge on the same centroid +
+//! cosine-similarity matching step.
+
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use redis::AsyncCommands;
 use redis::aio::ConnectionManager;
 use redis::cmd;
-use sap_core::types::Segment;
-use sap_queue::messages::{FinalizeMessage, SpeakerLabelMessage};
+use sap_core::types::{Segment, SpeakerSource};
+use sap_queue::messages::{FinalizeMessage, SpeakerLabelMessage, SpeakerMatchRecord};
 use sap_queue::streams::Q_FINALIZE;
 use sap_redis::job_state::JobState;
 use sap_redis::producer::StreamProducer;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
+use uuid::Uuid;
+
+use crate::embedding::{EmbeddingExtractor, decode_wav_bytes};
+use crate::external_api::{self, UserAudioSnippet};
+use crate::external_postgres;
+use crate::in_cluster;
+
+/// Service-level configuration for the speaker-label worker.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpeakerLabelConfig {
+    /// Shared volume path (holds `{job_id}/original.wav`).
+    pub shared_volume: String,
+    /// Cosine-similarity threshold above which a cluster is labeled.
+    pub similarity_threshold: f64,
+    /// Default enrollment confidence floor.
+    pub enrollment_confidence_floor: f64,
+    /// Default enrollment sample cap.
+    pub enrollment_sample_cap: u32,
+    /// Fallback TTL for the external-API cache when no `Cache-Control` header.
+    pub external_api_default_cache_ttl: u64,
+}
+
+impl Default for SpeakerLabelConfig {
+    fn default() -> Self {
+        Self {
+            shared_volume: "/tmp/sap-audio".to_string(),
+            similarity_threshold: 0.7,
+            enrollment_confidence_floor: 0.95,
+            enrollment_sample_cap: 20,
+            external_api_default_cache_ttl: 7200,
+        }
+    }
+}
+
+/// Dependencies injected into [`handle`].
+pub struct SpeakerLabelDeps {
+    /// Embedding extractor shared across all tiers.
+    pub embedding: Arc<dyn EmbeddingExtractor>,
+    /// Enrollment pool for the in-cluster tier (required only for in-cluster).
+    pub pool: Option<sqlx::PgPool>,
+    /// Service-level configuration.
+    pub config: SpeakerLabelConfig,
+}
+
+/// A candidate speaker embedding for matching.
+struct Candidate {
+    label: String,
+    speaker_id: Option<Uuid>,
+    embedding: Vec<f32>,
+}
 
 /// Process a [`SpeakerLabelMessage`].
 ///
-/// When `speaker_source` is `None`:
-/// 1. Reads all segments from the job hash.
-/// 2. Sets `speaker.label` and `speaker.confidence` to `None` on every
-///    segment, leaving `speaker.cluster_id` untouched.
-/// 3. Writes the updated segments back to the job hash.
-/// 4. Reads the job's `webhook_url`.
-/// 5. Enqueues a [`FinalizeMessage`] on [`Q_FINALIZE`].
+/// # Errors
 ///
-/// A configured speaker source is not handled in this phase; the job is
-/// still forwarded so the pipeline does not stall.
-pub async fn handle(mut conn: ConnectionManager, msg: &SpeakerLabelMessage) -> anyhow::Result<()> {
+/// Returns an error when tier dispatch, matching, or Redis persistence fails.
+pub async fn handle(
+    conn: ConnectionManager,
+    msg: &SpeakerLabelMessage,
+    deps: &SpeakerLabelDeps,
+) -> anyhow::Result<()> {
     let job_id = msg.job_id.to_string();
     let job_key = format!("job:{job_id}");
 
-    // Idempotency guard: if already processed, skip label clearing but still
-    // forward to finalize so the pipeline does not stall on redelivery.
-    let done: Option<String> = conn.hget(&job_key, "speaker_label_done").await?;
+    let done: Option<String> = conn.clone().hget(&job_key, "speaker_label_done").await?;
     if done.as_deref() == Some("1") {
-        info!(
-            job_id = %job_id,
-            "speaker-label already done, skipping label clearing"
-        );
-        let mut producer = StreamProducer::new(conn.clone());
-        let webhook_url: Option<String> = cmd("HGET")
-            .arg(&job_key)
-            .arg("webhook_url")
-            .query_async(&mut conn)
-            .await?;
-        producer
-            .enqueue(
-                Q_FINALIZE,
-                &FinalizeMessage {
-                    job_id: msg.job_id,
-                    webhook_url,
-                },
-            )
-            .await?;
+        info!(job_id = %job_id, "speaker-label already done, forwarding to finalize");
+        forward_to_finalize(&conn, &job_key, msg.job_id).await?;
         return Ok(());
     }
 
     let mut state = JobState::new(conn.clone());
-    let mut producer = StreamProducer::new(conn.clone());
+    let mut segments = state.get_segments(&job_id).await?;
 
-    if msg.speaker_source.is_none() {
-        let mut segments: Vec<Segment> = state.get_segments(&job_id).await?;
-        for segment in &mut segments {
-            segment.speaker.label = None;
-            segment.speaker.confidence = None;
+    match &msg.speaker_source {
+        None => {
+            clear_labels(&mut segments);
+            if msg.num_speakers.is_some() {
+                debug!(job_id = %job_id, "count-only tier: clusters remain unlabeled");
+            } else {
+                debug!(job_id = %job_id, "passthrough: cleared speaker labels");
+            }
         }
-        let json = serde_json::to_string(&segments)?;
-        cmd("HSET")
-            .arg(&job_key)
-            .arg("segments")
-            .arg(&json)
-            .query_async::<_, i64>(&mut conn)
-            .await?;
-        debug!(
-            job_id = %job_id,
-            count = segments.len(),
-            "cleared speaker labels (passthrough)"
-        );
+        Some(source) => {
+            dispatch(source, &mut segments, &conn, &job_id, deps).await?;
+        }
     }
 
-    let webhook_url: Option<String> = cmd("HGET")
+    let json = serde_json::to_string(&segments)?;
+    cmd("HSET")
         .arg(&job_key)
-        .arg("webhook_url")
-        .query_async(&mut conn)
+        .arg("segments")
+        .arg(&json)
+        .query_async::<_, i64>(&mut conn.clone())
         .await?;
 
-    producer
-        .enqueue(
-            Q_FINALIZE,
-            &FinalizeMessage {
-                job_id: msg.job_id,
-                webhook_url,
-            },
-        )
-        .await?;
+    forward_to_finalize(&conn, &job_key, msg.job_id).await?;
 
-    // Mark speaker-label phase as done so redelivery is a no-op.
     cmd("HSETNX")
         .arg(&job_key)
         .arg("speaker_label_done")
         .arg("1")
-        .query_async::<_, ()>(&mut conn)
+        .query_async::<_, ()>(&mut conn.clone())
         .await?;
 
+    Ok(())
+}
+
+/// Route a configured [`SpeakerSource`] to its full-labeling tier.
+async fn dispatch(
+    source: &SpeakerSource,
+    segments: &mut [Segment],
+    conn: &ConnectionManager,
+    job_id: &str,
+    deps: &SpeakerLabelDeps,
+) -> anyhow::Result<()> {
+    match source {
+        SpeakerSource::InCluster { ids, .. } => {
+            let pool = deps.pool.as_ref().ok_or_else(|| {
+                anyhow::anyhow!("in_cluster speaker source requires a postgres pool")
+            })?;
+            let speaker_ids = parse_ids(ids.as_deref().unwrap_or(&[]))?;
+            let enrolled = in_cluster::get_speaker_candidates(pool, &speaker_ids).await?;
+            let candidates: Vec<Candidate> = enrolled
+                .iter()
+                .flat_map(|speaker| {
+                    speaker.samples.iter().map(|sample| Candidate {
+                        label: speaker.display_name.clone(),
+                        speaker_id: Some(speaker.speaker_id),
+                        embedding: sample.embedding.clone(),
+                    })
+                })
+                .collect();
+            label_with_candidates(segments, candidates, conn, job_id, deps, true).await?;
+        }
+        SpeakerSource::ExternalApi {
+            user_ids,
+            api_base_url,
+        } => {
+            let base = api_base_url.as_deref().ok_or_else(|| {
+                anyhow::anyhow!("external_api speaker source requires api_base_url")
+            })?;
+            let user_ids = user_ids.clone().unwrap_or_default();
+            let mut cache = sap_redis::cache::Cache::new(conn.clone());
+            let config = external_api::ExternalApiConfig {
+                default_cache_ttl_seconds: deps.config.external_api_default_cache_ttl,
+            };
+            let snippets =
+                external_api::fetch_user_snippets(base, &user_ids, &mut cache, &config).await?;
+            let candidates = embed_snippets(snippets, deps.embedding.as_ref()).await?;
+            label_with_candidates(segments, candidates, conn, job_id, deps, false).await?;
+        }
+        SpeakerSource::ExternalPostgres {
+            user_ids,
+            postgres_url,
+            table_name,
+            user_id_column,
+            audio_snippet_column,
+        } => {
+            let url = postgres_url.as_deref().ok_or_else(|| {
+                anyhow::anyhow!("external_postgres speaker source requires postgres_url")
+            })?;
+            let table = table_name.as_deref().ok_or_else(|| {
+                anyhow::anyhow!("external_postgres speaker source requires table_name")
+            })?;
+            let uid_col = user_id_column.as_deref().ok_or_else(|| {
+                anyhow::anyhow!("external_postgres speaker source requires user_id_column")
+            })?;
+            let audio_col = audio_snippet_column.as_deref().ok_or_else(|| {
+                anyhow::anyhow!("external_postgres speaker source requires audio_snippet_column")
+            })?;
+            let user_ids = user_ids.clone().unwrap_or_default();
+            let fetched = external_postgres::fetch_snippets_from_external_pg(
+                url, table, uid_col, audio_col, &user_ids,
+            )
+            .await?;
+            for failure in &fetched.decode_failures {
+                warn!(
+                    job_id,
+                    user_id = %failure,
+                    "external_postgres snippet failed to decode as audio"
+                );
+            }
+            let candidates = embed_snippets(fetched.snippets, deps.embedding.as_ref()).await?;
+            label_with_candidates(segments, candidates, conn, job_id, deps, false).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Compute embeddings for raw snippets, skipping undecodable audio.
+async fn embed_snippets(
+    snippets: Vec<UserAudioSnippet>,
+    extractor: &dyn EmbeddingExtractor,
+) -> anyhow::Result<Vec<Candidate>> {
+    let mut out = Vec::with_capacity(snippets.len());
+    for snippet in snippets {
+        let Ok((samples, rate)) = decode_wav_bytes(&snippet.audio_bytes) else {
+            warn!(user_id = %snippet.user_id, "skipping undecodable snippet");
+            continue;
+        };
+        let embedding = extractor.extract(&samples, rate).await?;
+        out.push(Candidate {
+            label: snippet.user_id,
+            speaker_id: None,
+            embedding,
+        });
+    }
+    Ok(out)
+}
+
+/// Shared matching step: compute centroids, match against candidates, and
+/// assign labels. For the in-cluster tier, also records `speaker_matches` for
+/// the enrollment self-update loop.
+async fn label_with_candidates(
+    segments: &mut [Segment],
+    candidates: Vec<Candidate>,
+    conn: &ConnectionManager,
+    job_id: &str,
+    deps: &SpeakerLabelDeps,
+    in_cluster: bool,
+) -> anyhow::Result<()> {
+    let audio_path = format!("{}/{job_id}/original.wav", deps.config.shared_volume);
+    let centroids =
+        crate::label::compute_cluster_centroids(segments, &audio_path, deps.embedding.as_ref())
+            .await?;
+
+    let candidate_embeddings: Vec<Vec<f32>> =
+        candidates.iter().map(|c| c.embedding.clone()).collect();
+    let centroid_vecs: Vec<Vec<f32>> = centroids.iter().map(|c| c.centroid.clone()).collect();
+    let matches = sap_core::matching::match_clusters(
+        &centroid_vecs,
+        &candidate_embeddings,
+        deps.config.similarity_threshold,
+    );
+
+    let mut labels: HashMap<String, (String, Option<Uuid>, f64)> = HashMap::new();
+    for (centroid, best) in centroids.iter().zip(&matches) {
+        if let Some(best) = best {
+            let candidate = &candidates[best.candidate_index];
+            labels.insert(
+                centroid.cluster_id.clone(),
+                (candidate.label.clone(), candidate.speaker_id, best.score),
+            );
+        }
+    }
+
+    for segment in segments.iter_mut() {
+        match labels.get(&segment.speaker.cluster_id) {
+            Some((label, _, confidence)) => {
+                segment.speaker.label = Some(label.clone());
+                segment.speaker.confidence = Some(*confidence);
+            }
+            None => {
+                segment.speaker.label = None;
+                segment.speaker.confidence = None;
+            }
+        }
+    }
+
+    let speaker_matches = if in_cluster {
+        build_speaker_matches(segments, &labels, job_id, &deps.config.shared_volume)?
+    } else {
+        Vec::new()
+    };
+    let matches_json = serde_json::to_string(&speaker_matches)?;
+    let mut write_conn = conn.clone();
+    cmd("HSET")
+        .arg(format!("job:{job_id}"))
+        .arg("speaker_matches")
+        .arg(&matches_json)
+        .query_async::<_, i64>(&mut write_conn)
+        .await?;
+
+    Ok(())
+}
+
+/// Slice and persist per-segment audio for in-cluster matches, producing the
+/// records the finalize worker turns into `q:enrollment-update` messages.
+fn build_speaker_matches(
+    segments: &[Segment],
+    labels: &HashMap<String, (String, Option<Uuid>, f64)>,
+    job_id: &str,
+    shared_volume: &str,
+) -> anyhow::Result<Vec<SpeakerMatchRecord>> {
+    let audio_path = format!("{shared_volume}/{job_id}/original.wav");
+    let audio = sap_audio::io::read_audio(&audio_path)
+        .map_err(|e| anyhow::anyhow!("read original audio {audio_path}: {e}"))?;
+    let seg_dir = format!("{shared_volume}/{job_id}/segments");
+    std::fs::create_dir_all(&seg_dir)?;
+
+    let mut records = Vec::new();
+    for (index, segment) in segments.iter().enumerate() {
+        let Some((label, Some(speaker_id), confidence)) = labels.get(&segment.speaker.cluster_id)
+        else {
+            continue;
+        };
+        let start =
+            ((segment.start * f64::from(audio.sample_rate)) as usize).min(audio.samples.len());
+        let end = ((segment.end * f64::from(audio.sample_rate)) as usize).min(audio.samples.len());
+        let start = start.min(end);
+        let seg_path = format!("{seg_dir}/label_{index}.wav");
+        sap_audio::io::write_segment(&seg_path, &audio, start, end)
+            .map_err(|e| anyhow::anyhow!("write segment audio: {e}"))?;
+        records.push(SpeakerMatchRecord {
+            cluster_id: segment.speaker.cluster_id.clone(),
+            label: Some(label.clone()),
+            confidence: Some(*confidence),
+            speaker_id: Some(*speaker_id),
+            segment_audio_path: Some(seg_path),
+        });
+    }
+    Ok(records)
+}
+
+/// Clear speaker labels and confidence on every segment (passthrough/count-only).
+fn clear_labels(segments: &mut [Segment]) {
+    for segment in segments {
+        segment.speaker.label = None;
+        segment.speaker.confidence = None;
+    }
+}
+
+/// Parse speaker-id strings into UUIDs.
+fn parse_ids(ids: &[String]) -> anyhow::Result<Vec<Uuid>> {
+    ids.iter()
+        .map(|s| Uuid::parse_str(s).map_err(|e| anyhow::anyhow!("invalid speaker id '{s}': {e}")))
+        .collect()
+}
+
+/// Forward the job to the finalize queue with its stored webhook URL.
+async fn forward_to_finalize(
+    conn: &ConnectionManager,
+    job_key: &str,
+    job_id: sap_core::types::JobId,
+) -> anyhow::Result<()> {
+    let mut producer = StreamProducer::new(conn.clone());
+    let webhook_url: Option<String> = cmd("HGET")
+        .arg(job_key)
+        .arg("webhook_url")
+        .query_async(&mut conn.clone())
+        .await?;
+    producer
+        .enqueue(
+            Q_FINALIZE,
+            &FinalizeMessage {
+                job_id,
+                webhook_url,
+            },
+        )
+        .await?;
     Ok(())
 }

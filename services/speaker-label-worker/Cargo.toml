@@ -11,6 +11,10 @@ path = "src/main.rs"
 name = "speaker_label_worker"
 path = "src/lib.rs"
 
+[features]
+default = []
+sherpa = ["dep:sherpa-onnx"]
+
 [dependencies]
 tokio = { workspace = true }
 serde = { workspace = true }
@@ -20,8 +24,19 @@ tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
 redis = { workspace = true }
 uuid = { workspace = true }
+reqwest = { workspace = true }
+async-trait = { workspace = true }
+sqlx = { workspace = true }
+pgvector = { workspace = true }
+sherpa-onnx = { workspace = true, optional = true }
+hound = { workspace = true }
 sap-core = { path = "../../crates/sap-core" }
 sap-queue = { path = "../../crates/sap-queue" }
 sap-redis = { path = "../../crates/sap-redis" }
 sap-model = { path = "../../crates/sap-model" }
+sap-audio = { path = "../../crates/sap-audio" }
+
+[dev-dependencies]
+wiremock = { workspace = true }
+tempfile = "3"
 

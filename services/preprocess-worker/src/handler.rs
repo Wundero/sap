@@ -95,7 +95,8 @@ pub async fn process(
         io::write_segment(&seg_path, &audio, start_sample, end_sample)
             .map_err(|e| anyhow::anyhow!("write segment: {e}"))?;
 
-        let seg_snr = snr::estimate_snr(&audio.samples, std::slice::from_ref(seg), audio.sample_rate);
+        let seg_snr =
+            snr::estimate_snr(&audio.samples, std::slice::from_ref(seg), audio.sample_rate);
         segment_snrs.push(seg_snr);
 
         hset_f64(conn, &job_key, (format!("segment:{n}:start"), seg.start)).await?;
@@ -171,6 +172,7 @@ fn fallback_request() -> TranscriptionRequest {
         escalation_threshold: None,
         snr_threshold: None,
         qa_flag_threshold: None,
+        speaker_source: None,
     }
 }
 

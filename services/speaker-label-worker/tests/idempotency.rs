@@ -3,6 +3,8 @@
 //! Verifies that the `speaker_label_done` flag prevents re-processing on
 //! redelivery while still forwarding to the finalize queue.
 
+use std::sync::Arc;
+
 use redis::aio::ConnectionManager;
 use redis::cmd;
 use sap_core::types::{JobId, Segment, SpeakerCluster};
@@ -10,7 +12,16 @@ use sap_queue::messages::{FinalizeMessage, SpeakerLabelMessage};
 use sap_queue::streams::Q_FINALIZE;
 use sap_redis::consumer::StreamConsumer;
 use sap_redis::job_state::JobState;
-use speaker_label_worker::handler;
+use speaker_label_worker::embedding::MockEmbeddingExtractor;
+use speaker_label_worker::handler::{self, SpeakerLabelConfig, SpeakerLabelDeps};
+
+fn deps() -> SpeakerLabelDeps {
+    SpeakerLabelDeps {
+        embedding: Arc::new(MockEmbeddingExtractor),
+        pool: None,
+        config: SpeakerLabelConfig::default(),
+    }
+}
 
 const WEBHOOK: &str = "https://hooks.example.com/callback";
 
@@ -124,8 +135,9 @@ async fn test_idempotent_handler_skips_label_clearing_on_redelivery() {
     let msg = SpeakerLabelMessage {
         job_id,
         speaker_source: None,
+        num_speakers: None,
     };
-    handler::handle(conn.clone(), &msg)
+    handler::handle(conn.clone(), &msg, &deps())
         .await
         .expect("first handle succeeds");
 
@@ -158,7 +170,7 @@ async fn test_idempotent_handler_skips_label_clearing_on_redelivery() {
     // ------------------------------------------------------------------
     reseed_segments(&mut conn, &job_key, "Charlie", "Diana").await;
 
-    handler::handle(conn.clone(), &msg)
+    handler::handle(conn.clone(), &msg, &deps())
         .await
         .expect("second handle succeeds (idempotent)");
 

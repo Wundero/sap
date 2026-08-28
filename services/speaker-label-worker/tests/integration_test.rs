@@ -3,6 +3,8 @@
 //! Uses a real Redis (docker compose) to exercise the handler against the
 //! job hash and the `q:finalize` stream.
 
+use std::sync::Arc;
+
 use redis::aio::ConnectionManager;
 use redis::cmd;
 use sap_core::types::{JobId, Segment, SpeakerCluster};
@@ -11,7 +13,16 @@ use sap_queue::streams::Q_FINALIZE;
 use sap_redis::consumer::StreamConsumer;
 use sap_redis::job_state::JobState;
 use sap_redis::producer::StreamProducer;
-use speaker_label_worker::handler;
+use speaker_label_worker::embedding::MockEmbeddingExtractor;
+use speaker_label_worker::handler::{self, SpeakerLabelConfig, SpeakerLabelDeps};
+
+fn deps() -> SpeakerLabelDeps {
+    SpeakerLabelDeps {
+        embedding: Arc::new(MockEmbeddingExtractor),
+        pool: None,
+        config: SpeakerLabelConfig::default(),
+    }
+}
 
 const WEBHOOK: &str = "https://hooks.example.com/callback";
 
@@ -106,12 +117,13 @@ async fn clears_labels_preserves_clusters_and_forwards_webhook() {
     let msg = SpeakerLabelMessage {
         job_id,
         speaker_source: None,
+        num_speakers: None,
     };
     producer
         .enqueue("q:speaker-label", &msg)
         .await
         .expect("enqueue speaker-label message");
-    handler::handle(conn.clone(), &msg)
+    handler::handle(conn.clone(), &msg, &deps())
         .await
         .expect("handler succeeds");
 
@@ -151,8 +163,9 @@ async fn no_webhook_url_means_none_in_finalize_message() {
     let msg = SpeakerLabelMessage {
         job_id,
         speaker_source: None,
+        num_speakers: None,
     };
-    handler::handle(conn.clone(), &msg)
+    handler::handle(conn.clone(), &msg, &deps())
         .await
         .expect("handler succeeds");
 

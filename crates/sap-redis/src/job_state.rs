@@ -359,6 +359,7 @@ mod tests {
             escalation_threshold: Some(0.8),
             snr_threshold: Some(10.0),
             qa_flag_threshold: None,
+            speaker_source: None,
         };
         state
             .set_request_json(&job_id, &request)

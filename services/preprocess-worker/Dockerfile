@@ -13,8 +13,11 @@ COPY . .
 RUN cargo build --release -p preprocess-worker
 
 FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends libssl3 ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends libssl3 ca-certificates curl && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /app/target/release/preprocess-worker /usr/local/bin/preprocess-worker
-ENV REDIS_URL=redis://redis:6379
+ENV SAP_REDIS_URL=redis://redis:6379
 ENV SHARED_VOLUME_PATH=/tmp/sap-audio
+ENV HEALTH_PORT=9101
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD curl -f http://localhost:9101/health || exit 1
 CMD ["preprocess-worker"]

@@ -14,6 +14,22 @@ async fn main() -> anyhow::Result<()> {
 
     let redis_url =
         std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_string());
+
+    // Health endpoint — liveness only, no external dependency.
+    let health_port: u16 = std::env::var("HEALTH_PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(9107);
+    let health_app = axum::Router::new().route(
+        "/health",
+        axum::routing::get(|| async { axum::http::StatusCode::OK }),
+    );
+    let health_listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{health_port}"))
+        .await
+        .expect("bind health port");
+    tokio::spawn(async move { axum::serve(health_listener, health_app).await.ok(); });
+    info!(%health_port, "health endpoint started");
+
     let client = redis::Client::open(redis_url.as_str())?;
     let conn: ConnectionManager = client.get_connection_manager().await?;
 

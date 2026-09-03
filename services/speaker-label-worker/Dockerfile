@@ -51,5 +51,9 @@ COPY --from=builder /app/sherpa-onnx-lib /app/sherpa-onnx-lib
 COPY --from=builder /app/target/release/speaker-label-worker /usr/local/bin/speaker-label-worker
 
 ENV EMBEDDING_MODEL_PATH=/models/3dspeaker-embedding
+ENV HEALTH_PORT=9106
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD curl -f http://localhost:9106/health || exit 1
 
 CMD ["speaker-label-worker"]

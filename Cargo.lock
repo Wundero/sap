@@ -16,6 +16,7 @@ name = "align-merge-worker"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "redis",
  "sap-core",
  "sap-queue",
@@ -534,6 +535,7 @@ name = "diarize-worker"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "hound",
  "redis",
  "sap-core",
@@ -684,6 +686,7 @@ name = "escalate-reconcile-worker"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "hound",
  "redis",
  "sap-audio",
@@ -763,6 +766,7 @@ name = "finalize-worker"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "chrono",
  "redis",
  "reqwest",
@@ -1760,6 +1764,7 @@ name = "preprocess-worker"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "axum",
  "redis",
  "sap-audio",
  "sap-core",
@@ -2377,6 +2382,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "axum",
  "hound",
  "pgvector",
  "redis",
@@ -3076,6 +3082,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "axum",
  "hound",
  "redis",
  "sap-core",

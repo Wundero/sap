@@ -25,6 +25,21 @@ async fn main() -> Result<()> {
 
     let config = SapConfig::load()?;
 
+    // Health endpoint — liveness only, no external dependency.
+    let health_port: u16 = std::env::var("HEALTH_PORT")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(9103);
+    let health_app = axum::Router::new().route(
+        "/health",
+        axum::routing::get(|| async { axum::http::StatusCode::OK }),
+    );
+    let health_listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{health_port}"))
+        .await
+        .expect("bind health port");
+    tokio::spawn(async move { axum::serve(health_listener, health_app).await.ok(); });
+    tracing::info!(%health_port, "health endpoint started");
+
     let redis_client = redis::Client::open(config.redis_url.as_str())?;
     let conn = redis_client.get_connection_manager().await?;
     let mut handler_conn = conn.clone();

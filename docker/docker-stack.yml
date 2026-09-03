@@ -1,31 +1,444 @@
-# SAP Docker Swarm stack (placeholder for future deployment)
-# See docker/docker-compose.yml for local development
-version: "3.8"
+# =============================================================================
+# SAP Audio Pipeline — Docker Swarm Stack
+# =============================================================================
+# Prerequisites:
+#   docker swarm init
+#   docker node update --label-add gpu=true <gpu-node>       # for GPU nodes
+#   docker node update --label-add role=manager <manager>     # for infra/gateway
+#   mkdir -p /var/lib/sap/{postgres,redis,models} /tmp/sap-audio
+#
+# Deploy:
+#   docker stack deploy -c docker/docker-stack.yml sap
+# Scale:
+#   docker service scale sap_transcribe-worker=3
+# Teardown:
+#   docker stack rm sap
+# =============================================================================
+
+version: "3.9"
+
+x-sap-worker-deploy: &sap-worker-deploy
+  restart_policy:
+    condition: on-failure
+    delay: 5s
+    max_attempts: 3
+    window: 30s
+  update_config:
+    parallelism: 1
+    delay: 10s
+    order: start-first
+  placement:
+    constraints:
+      - node.role == worker
 
 services:
-  admin:
-    image: sap-admin:latest
-    ports:
-      - target: 3000
-        published: 3001
+  # ─── Infrastructure ───────────────────────────────────────────────
+  postgres:
+    image: pgvector/pgvector:pg16
+    networks: [sap-net]
     environment:
-      DATABASE_URL: postgresql://sap:sap_dev@postgres:5432/sap
-      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-dev-secret-change-me}
-      BETTER_AUTH_URL: http://localhost:3001
-      CORS_ORIGIN: http://localhost:3001
-    depends_on:
-      - postgres
+      POSTGRES_USER: sap
+      POSTGRES_PASSWORD: sap_dev
+      POSTGRES_DB: sap
+    volumes:
+      - sap-postgres-data:/var/lib/postgresql/data
+    deploy:
+      replicas: 1
+      restart_policy: { condition: on-failure, delay: 5s, max_attempts: 3, window: 30s }
+      update_config: { parallelism: 1, delay: 10s, order: start-first }
+      placement:
+        constraints: [node.role == manager]
     healthcheck:
-      test:
-        [
-          "CMD",
-          "bun",
-          "-e",
-          "fetch('http://localhost:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
-        ]
+      test: ["CMD-SHELL", "pg_isready -U sap -d sap"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 10s
-    restart: unless-stopped
 
+  redis:
+    image: redis:7-alpine
+    networks: [sap-net]
+    volumes:
+      - sap-redis-data:/data
+    deploy:
+      replicas: 1
+      restart_policy: { condition: on-failure, delay: 5s, max_attempts: 3, window: 30s }
+      update_config: { parallelism: 1, delay: 10s, order: start-first }
+      placement:
+        constraints: [node.role == manager]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  # ─── Model Services ───────────────────────────────────────────────
+  asr-primary:
+    image: sap-asr-primary:latest
+    networks: [sap-net]
+    ports: [{ target: 8000, published: 8000, mode: host }]
+    volumes:
+      - sap-models:/models:ro
+    environment:
+      MODEL_PATH: /models/qwen3-asr-1.7b
+      PORT: "8000"
+    deploy:
+      replicas: 1
+      restart_policy: { condition: on-failure, delay: 10s, max_attempts: 3, window: 60s }
+      update_config: { parallelism: 1, delay: 30s, order: start-first, failure_action: rollback }
+      placement:
+        constraints: [node.labels.gpu == true]
+      resources:
+        limits: { memory: 8G }
+        reservations:
+          memory: 4G
+          generic_resources:
+            - discrete_resource_spec: { kind: "NVIDIA-GPU", value: 1 }
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  asr-secondary:
+    image: sap-asr-secondary:latest
+    networks: [sap-net]
+    ports: [{ target: 8080, published: 8001, mode: host }]
+    volumes:
+      - sap-models:/models:ro
+    environment:
+      WHISPER_MODEL_PATH: /models/whisper-large-v3
+      PORT: "8080"
+    deploy:
+      replicas: 1
+      restart_policy: { condition: on-failure, delay: 10s, max_attempts: 3, window: 60s }
+      update_config: { parallelism: 1, delay: 30s, order: start-first }
+      placement:
+        constraints: [node.role == worker]
+      resources:
+        limits: { memory: 4G }
+        reservations: { memory: 2G }
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  asr-tertiary:
+    image: sap-asr-tertiary:latest
+    networks: [sap-net]
+    ports: [{ target: 8080, published: 8002, mode: host }]
+    volumes:
+      - sap-models:/models:ro
+    environment:
+      PARAKEET_MODEL_PATH: /models/parakeet-tdt
+      PORT: "8080"
+    deploy:
+      replicas: 1
+      restart_policy: { condition: on-failure, delay: 10s, max_attempts: 3, window: 60s }
+      update_config: { parallelism: 1, delay: 30s, order: start-first }
+      placement:
+        constraints: [node.role == worker]
+      resources:
+        limits: { memory: 4G }
+        reservations: { memory: 2G }
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  diarization:
+    image: sap-diarization:latest
+    networks: [sap-net]
+    ports: [{ target: 8080, published: 8003, mode: host }]
+    volumes:
+      - sap-models:/models:ro
+    environment:
+      SEGMENTATION_MODEL_PATH: /models/pyannote-segmentation
+      EMBEDDING_MODEL_PATH: /models/3dspeaker-embedding
+      PORT: "8080"
+    deploy:
+      replicas: 1
+      restart_policy: { condition: on-failure, delay: 10s, max_attempts: 3, window: 60s }
+      update_config: { parallelism: 1, delay: 30s, order: start-first }
+      placement:
+        constraints: [node.role == worker]
+      resources:
+        limits: { memory: 4G }
+        reservations: { memory: 2G }
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  # ─── Pipeline Workers ─────────────────────────────────────────────
+  gateway:
+    image: sap-gateway:latest
+    networks: [sap-net]
+    ports:
+      - { target: 3000, published: 3000, mode: host }
+    volumes:
+      - sap-audio:/tmp/sap-audio
+    environment:
+      SAP_REDIS_URL: redis://redis:6379
+      SAP_SHARED_VOLUME_PATH: /tmp/sap-audio
+      PORT: "3000"
+    deploy:
+      replicas: 1
+      restart_policy: { condition: on-failure, delay: 5s, max_attempts: 5, window: 30s }
+      update_config: { parallelism: 1, delay: 10s, order: start-first, failure_action: rollback }
+      placement:
+        constraints: [node.role == manager]
+      resources:
+        limits: { memory: 512M }
+        reservations: { memory: 128M }
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  preprocess-worker:
+    image: sap-preprocess-worker:latest
+    networks: [sap-net]
+    volumes:
+      - sap-audio:/tmp/sap-audio
+    environment:
+      SAP_REDIS_URL: redis://redis:6379
+      SAP_SHARED_VOLUME_PATH: /tmp/sap-audio
+      HEALTH_PORT: "9101"
+    deploy: { <<: *sap-worker-deploy }
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9101/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  diarize-worker:
+    image: sap-diarize-worker:latest
+    networks: [sap-net]
+    volumes:
+      - sap-audio:/tmp/sap-audio
+    environment:
+      SAP_REDIS_URL: redis://redis:6379
+      SAP_DIARIZATION_URL: http://diarization:8080
+      HEALTH_PORT: "9102"
+    deploy: { <<: *sap-worker-deploy }
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9102/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  transcribe-worker:
+    image: sap-transcribe-worker:latest
+    networks: [sap-net]
+    volumes:
+      - sap-audio:/tmp/sap-audio
+    environment:
+      SAP_REDIS_URL: redis://redis:6379
+      SAP_SHARED_VOLUME_PATH: /tmp/sap-audio
+      SAP_ASR_PRIMARY_URL: http://asr-primary:8000
+      SAP_ASR_SECONDARY_URL: http://asr-secondary:8080
+      SAP_ASR_TERTIARY_URL: http://asr-tertiary:8080
+      HEALTH_PORT: "9103"
+    deploy:
+      replicas: 2
+      restart_policy: { condition: on-failure, delay: 5s, max_attempts: 3, window: 30s }
+      update_config: { parallelism: 1, delay: 10s, order: start-first }
+      placement:
+        constraints: [node.role == worker]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9103/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  align-merge-worker:
+    image: sap-align-merge-worker:latest
+    networks: [sap-net]
+    environment:
+      REDIS_URL: redis://redis:6379
+      HEALTH_PORT: "9104"
+    deploy: { <<: *sap-worker-deploy }
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9104/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  escalate-reconcile-worker:
+    image: sap-escalate-reconcile-worker:latest
+    networks: [sap-net]
+    volumes:
+      - sap-audio:/tmp/sap-audio
+    environment:
+      SAP_REDIS_URL: redis://redis:6379
+      SAP_SHARED_VOLUME_PATH: /tmp/sap-audio
+      SAP_ASR_SECONDARY_URL: http://asr-secondary:8080
+      SAP_ASR_TERTIARY_URL: http://asr-tertiary:8080
+      HEALTH_PORT: "9105"
+    deploy: { <<: *sap-worker-deploy }
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9105/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  speaker-label-worker:
+    image: sap-speaker-label-worker:latest
+    networks: [sap-net]
+    volumes:
+      - sap-audio:/tmp/sap-audio
+      - sap-models:/models:ro
+    environment:
+      REDIS_URL: redis://redis:6379
+      POSTGRES_URL: postgres://sap:sap_dev@postgres:5432/sap
+      SHARED_VOLUME_PATH: /tmp/sap-audio
+      EMBEDDING_MODEL_PATH: /models/3dspeaker-embedding
+      HEALTH_PORT: "9106"
+    deploy: { <<: *sap-worker-deploy }
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9106/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  finalize-worker:
+    image: sap-finalize-worker:latest
+    networks: [sap-net]
+    environment:
+      REDIS_URL: redis://redis:6379
+      HEALTH_PORT: "9107"
+    deploy: { <<: *sap-worker-deploy }
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9107/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  dlq-worker:
+    image: sap-dlq-worker:latest
+    networks: [sap-net]
+    ports:
+      - { target: 8090, published: 8090, mode: host }
+    environment:
+      REDIS_URL: redis://redis:6379
+      DLQ_PORT: "8090"
+    deploy:
+      replicas: 1
+      restart_policy: { condition: on-failure, delay: 5s, max_attempts: 3, window: 30s }
+      update_config: { parallelism: 1, delay: 10s, order: start-first }
+      placement:
+        constraints: [node.role == worker]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8090/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  # ─── Live Services ────────────────────────────────────────────────
+  asr-live-fallback:
+    image: sap-asr-live-fallback:latest
+    networks: [sap-net]
+    ports: [{ target: 8080, published: 8004, mode: host }]
+    volumes:
+      - sap-models:/models:ro
+    environment:
+      LIVE_FALLBACK_MODEL_PATH: /models/funasr-mlt-nano
+      PORT: "8080"
+    deploy:
+      replicas: 1
+      restart_policy: { condition: on-failure, delay: 10s, max_attempts: 3, window: 60s }
+      update_config: { parallelism: 1, delay: 30s, order: start-first }
+      placement:
+        constraints: [node.role == worker]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  asr-live-fast-en:
+    image: sap-asr-live-fast-en:latest
+    networks: [sap-net]
+    ports: [{ target: 8080, published: 8005, mode: host }]
+    volumes:
+      - sap-models:/models:ro
+    environment:
+      ZIPFORMER_EN_MODEL_PATH: /models/zipformer-en
+      PORT: "8080"
+    deploy:
+      replicas: 1
+      restart_policy: { condition: on-failure, delay: 10s, max_attempts: 3, window: 60s }
+      update_config: { parallelism: 1, delay: 30s, order: start-first }
+      placement:
+        constraints: [node.role == worker]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+  # ─── Admin Dashboard ──────────────────────────────────────────────
+  admin:
+    image: sap-admin:latest
+    networks: [sap-net]
+    ports:
+      - { target: 3000, published: 3001, mode: host }
+    environment:
+      DATABASE_URL: postgresql://sap:sap_dev@postgres:5432/sap
+      BETTER_AUTH_SECRET: dev-secret-change-in-prod
+      BETTER_AUTH_URL: http://localhost:3001
+      CORS_ORIGIN: http://localhost:3001
+    deploy:
+      replicas: 1
+      restart_policy: { condition: on-failure, delay: 5s, max_attempts: 3, window: 30s }
+      update_config: { parallelism: 1, delay: 10s, order: start-first, failure_action: rollback }
+      placement:
+        constraints: [node.role == manager]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+# ─── Named Volumes ──────────────────────────────────────────────────
+volumes:
+  sap-postgres-data:
+    driver: local
+    driver_opts: { type: none, o: bind, device: /var/lib/sap/postgres }
+  sap-redis-data:
+    driver: local
+    driver_opts: { type: none, o: bind, device: /var/lib/sap/redis }
+  sap-audio:
+    driver: local
+    driver_opts: { type: none, o: bind, device: /tmp/sap-audio }
+  sap-models:
+    driver: local
+    driver_opts: { type: none, o: bind, device: /var/lib/sap/models }
+
+# ─── Networks ───────────────────────────────────────────────────────
+networks:
+  sap-net:
+    name: sap-net
+    driver: overlay
+    attachable: true

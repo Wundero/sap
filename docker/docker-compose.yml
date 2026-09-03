@@ -201,8 +201,9 @@ services:
     volumes:
       - sap_audio:/tmp/sap-audio
     environment:
-      REDIS_URL: redis://redis:6379
-      SHARED_VOLUME_PATH: /tmp/sap-audio
+      SAP_REDIS_URL: redis://redis:6379
+      SAP_SHARED_VOLUME_PATH: /tmp/sap-audio
+      PORT: "3000"
     depends_on:
       redis:
         condition: service_healthy
@@ -223,11 +224,18 @@ services:
     volumes:
       - sap_audio:/tmp/sap-audio
     environment:
-      REDIS_URL: redis://redis:6379
-      SHARED_VOLUME_PATH: /tmp/sap-audio
+      SAP_REDIS_URL: redis://redis:6379
+      SAP_SHARED_VOLUME_PATH: /tmp/sap-audio
+      HEALTH_PORT: "9101"
     depends_on:
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9101/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     restart: unless-stopped
 
   diarize-worker:
@@ -238,10 +246,20 @@ services:
     volumes:
       - sap_audio:/tmp/sap-audio
     environment:
-      REDIS_URL: redis://redis:6379
+      SAP_REDIS_URL: redis://redis:6379
+      SAP_DIARIZATION_URL: http://diarization:8080
+      HEALTH_PORT: "9102"
     depends_on:
       redis:
         condition: service_healthy
+      diarization:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9102/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     restart: unless-stopped
 
   transcribe-worker:
@@ -252,10 +270,23 @@ services:
     volumes:
       - sap_audio:/tmp/sap-audio
     environment:
-      REDIS_URL: redis://redis:6379
+      SAP_REDIS_URL: redis://redis:6379
+      SAP_SHARED_VOLUME_PATH: /tmp/sap-audio
+      SAP_ASR_PRIMARY_URL: http://asr-primary:8000
+      SAP_ASR_SECONDARY_URL: http://asr-secondary:8080
+      SAP_ASR_TERTIARY_URL: http://asr-tertiary:8080
+      HEALTH_PORT: "9103"
     depends_on:
       redis:
         condition: service_healthy
+      asr-primary:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9103/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     restart: unless-stopped
 
   align-merge-worker:
@@ -265,9 +296,16 @@ services:
     container_name: sap-align-merge-worker
     environment:
       REDIS_URL: redis://redis:6379
+      HEALTH_PORT: "9104"
     depends_on:
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9104/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     restart: unless-stopped
 
   escalate-reconcile-worker:
@@ -275,11 +313,23 @@ services:
       context: ..
       dockerfile: services/escalate-reconcile-worker/Dockerfile
     container_name: sap-escalate-reconcile-worker
+    volumes:
+      - sap_audio:/tmp/sap-audio
     environment:
-      REDIS_URL: redis://redis:6379
+      SAP_REDIS_URL: redis://redis:6379
+      SAP_SHARED_VOLUME_PATH: /tmp/sap-audio
+      SAP_ASR_SECONDARY_URL: http://asr-secondary:8080
+      SAP_ASR_TERTIARY_URL: http://asr-tertiary:8080
+      HEALTH_PORT: "9105"
     depends_on:
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9105/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     restart: unless-stopped
 
   speaker-label-worker:
@@ -295,11 +345,18 @@ services:
       POSTGRES_URL: postgres://sap:sap_dev@postgres:5432/sap
       SHARED_VOLUME_PATH: /tmp/sap-audio
       EMBEDDING_MODEL_PATH: /models/3dspeaker-embedding
+      HEALTH_PORT: "9106"
     depends_on:
       redis:
         condition: service_healthy
       postgres:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9106/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     restart: unless-stopped
 
   finalize-worker:
@@ -309,9 +366,16 @@ services:
     container_name: sap-finalize-worker
     environment:
       REDIS_URL: redis://redis:6379
+      HEALTH_PORT: "9107"
     depends_on:
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9107/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     restart: unless-stopped
 
   dlq-worker:

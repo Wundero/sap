@@ -29,6 +29,11 @@ name = "speakers"
 path = "speakers.rs"
 harness = true
 
+[[test]]
+name = "live_asr"
+path = "live_asr.rs"
+harness = true
+
 [dependencies]
 tokio = { workspace = true }
 redis = { workspace = true, features = ["tokio-comp", "aio", "streams", "connection-manager"] }
@@ -43,10 +48,12 @@ hound = { workspace = true }
 wiremock = { workspace = true }
 futures-util = "0.3"
 tempfile = "3"
+tokio-tungstenite = { workspace = true }
 sqlx = { workspace = true }
 
 # Project crates
 sap-core = { path = "../../crates/sap-core" }
+sap-live-core = { path = "../../crates/sap-live-core" }
 sap-queue = { path = "../../crates/sap-queue" }
 sap-redis = { path = "../../crates/sap-redis" }
 sap-audio = { path = "../../crates/sap-audio" }

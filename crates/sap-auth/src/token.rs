@@ -82,8 +82,10 @@ fn get_signing_key() -> Result<Vec<u8>, String> {
     }
     #[cfg(not(test))]
     {
-        Err("SAP_AUTH_SECRET must be set to a non-empty secret before serving live sessions"
-            .to_string())
+        Err(
+            "SAP_AUTH_SECRET must be set to a non-empty secret before serving live sessions"
+                .to_string(),
+        )
     }
 }
 

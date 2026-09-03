@@ -276,19 +276,19 @@ async fn test_multiple_segments_distinct_text() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(openai_body(
-            "first segment",
-            &[("first", -0.1)],
-        )))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(openai_body("first segment", &[("first", -0.1)])),
+        )
         .up_to_n_times(1)
         .mount(&server)
         .await;
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(openai_body(
-            "second segment",
-            &[("second", -0.2)],
-        )))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(openai_body("second segment", &[("second", -0.2)])),
+        )
         .mount(&server)
         .await;
 
@@ -317,10 +317,7 @@ async fn test_multiple_segments_distinct_text() {
     assert_eq!(text1, "second segment");
 
     // Then: aggregate has both segments in order
-    let result: String = conn
-        .hget(&job_key, "transcription_result")
-        .await
-        .unwrap();
+    let result: String = conn.hget(&job_key, "transcription_result").await.unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&result).unwrap();
     let segments = parsed["segments"].as_array().unwrap();
     assert_eq!(segments.len(), 2);
@@ -365,7 +362,10 @@ async fn test_avg_confidence_equals_client_confidence() {
     .expect("process");
 
     // Then: avg_confidence == exp(mean logprob) == exp(-0.1)
-    let conf: String = conn.hget(&job_key, "segment:0:avg_confidence").await.unwrap();
+    let conf: String = conn
+        .hget(&job_key, "segment:0:avg_confidence")
+        .await
+        .unwrap();
     let conf: f64 = conf.parse().unwrap();
     assert!((conf - 0.904_837).abs() < 1e-4, "got {conf}");
 
@@ -390,7 +390,13 @@ async fn test_partial_failure_unreadable_segment_not_failed() {
     let mut conn = get_test_conn().await;
     cleanup_keys(&mut conn, &[job_key.clone(), Q_ALIGN_MERGE.to_string()]).await;
     setup_segments(&mut conn, dir.path(), &job_id, 3).await;
-    std::fs::remove_file(dir.path().join(&job_id_str).join("segments").join("seg_1.wav")).unwrap();
+    std::fs::remove_file(
+        dir.path()
+            .join(&job_id_str)
+            .join("segments")
+            .join("seg_1.wav"),
+    )
+    .unwrap();
 
     let client = VllmAsrClient::new(server.uri());
 
@@ -477,7 +483,10 @@ async fn test_all_segments_failed_marks_job_failed() {
 
     // Then: fan-in still ran (downstream enqueued despite all segments failing)
     let len = stream_len(&mut conn, Q_ALIGN_MERGE).await;
-    assert_eq!(len, 1, "fan-in still enqueues downstream when all segments fail");
+    assert_eq!(
+        len, 1,
+        "fan-in still enqueues downstream when all segments fail"
+    );
 
     // Then: transcribe_done set (stage not stuck for redelivery)
     let done: Option<String> = conn.hget(&job_key, "transcribe_done").await.unwrap();
@@ -496,7 +505,9 @@ async fn test_fanin_diarize_first_then_transcribe_triggers_once() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(openai_body("hello", &[("hello", -0.1)])))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(openai_body("hello", &[("hello", -0.1)])),
+        )
         .mount(&server)
         .await;
 
@@ -547,7 +558,9 @@ async fn test_fanin_transcribe_first_then_diarize_triggers_once() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(openai_body("hello", &[("hello", -0.1)])))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(openai_body("hello", &[("hello", -0.1)])),
+        )
         .mount(&server)
         .await;
 

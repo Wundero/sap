@@ -242,11 +242,9 @@ async fn num_speakers_hint_passed_as_header() {
     Mock::given(method("POST"))
         .and(path("/diarize"))
         .and(header("X-Num-Speakers", "2"))
-        .respond_with(
-            ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "turns": two_speaker_turns()
-            })),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "turns": two_speaker_turns()
+        })))
         .mount(&server)
         .await;
     let client = HttpDiarizationClient::new(server.uri());

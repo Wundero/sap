@@ -54,9 +54,7 @@ pub async fn process(
 
     // Number of preprocessed speech segments (0 when preprocess found none).
     let segment_count_raw: Option<String> = conn.hget(&job_key, "segment_count").await?;
-    let segment_count: usize = segment_count_raw
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0);
+    let segment_count: usize = segment_count_raw.and_then(|v| v.parse().ok()).unwrap_or(0);
 
     let mut successes: Vec<SuccessfulSegment> = Vec::new();
 
@@ -71,7 +69,10 @@ pub async fn process(
             }
         };
 
-        match client.transcribe(&audio_bytes, msg.keyterms.as_deref()).await {
+        match client
+            .transcribe(&audio_bytes, msg.keyterms.as_deref())
+            .await
+        {
             Ok(result) => {
                 let tokens_json = serde_json::to_string(&result.tokens)?;
 

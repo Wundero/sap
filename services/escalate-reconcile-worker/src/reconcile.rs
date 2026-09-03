@@ -166,17 +166,15 @@ fn build_merged_segment(
     tertiary: &TertiaryTranscriptResult,
     qa_flag_threshold: f64,
 ) -> Segment {
-    let margins: Vec<f64> = rover_result
-        .words
-        .iter()
-        .map(|w| w.vote_margin)
-        .collect();
+    let margins: Vec<f64> = rover_result.words.iter().map(|w| w.vote_margin).collect();
     let score = compute_three_way_from_margins(&margins);
     let mean_margin = score.quality();
 
     let words: Vec<String> = rover_result.words.iter().map(|w| w.word.clone()).collect();
     let contested_spans: Vec<ContestedSpan> = match &score {
-        QaScore::ThreeWay { contested_spans, .. } => contested_spans
+        QaScore::ThreeWay {
+            contested_spans, ..
+        } => contested_spans
             .iter()
             .map(|span| contested_span_to_api(span, &words))
             .collect(),
@@ -482,8 +480,13 @@ mod tests {
                 },
             ],
         };
-        let out_low =
-            build_merged_segment(&seg, &low, &secondary(0.5, "a b"), &tertiary("a b", vec![]), 0.7);
+        let out_low = build_merged_segment(
+            &seg,
+            &low,
+            &secondary(0.5, "a b"),
+            &tertiary("a b", vec![]),
+            0.7,
+        );
         assert!(out_low.flagged_for_review);
 
         let high = RoverResult {

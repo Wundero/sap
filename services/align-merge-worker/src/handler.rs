@@ -84,7 +84,11 @@ pub async fn handle_merge(conn: &mut ConnectionManager, job_id: &str) -> anyhow:
     let job_key = format!("job:{job_id}");
 
     // Idempotency guard: already merged → only re-enqueue next stage.
-    if hget_string(conn, &job_key, "align_merge_done").await?.as_deref() == Some("1") {
+    if hget_string(conn, &job_key, "align_merge_done")
+        .await?
+        .as_deref()
+        == Some("1")
+    {
         info!(
             job_id = %job_id,
             "align-merge already done, re-enqueuing escalate-reconcile"
@@ -95,11 +99,11 @@ pub async fn handle_merge(conn: &mut ConnectionManager, job_id: &str) -> anyhow:
     }
 
     // Diarization turns (bare JSON array).
-    let turns: Vec<DiarizationTurn> = match hget_string(conn, &job_key, "diarization_result").await?
-    {
-        Some(raw) => serde_json::from_str(&raw)?,
-        None => Vec::new(),
-    };
+    let turns: Vec<DiarizationTurn> =
+        match hget_string(conn, &job_key, "diarization_result").await? {
+            Some(raw) => serde_json::from_str(&raw)?,
+            None => Vec::new(),
+        };
 
     // Transcript segments, with SNR filled from per-segment job-hash fields.
     let mut transcripts: Vec<SegmentTranscript> =

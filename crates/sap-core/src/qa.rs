@@ -74,11 +74,7 @@ impl TranscriptHypothesis {
     pub fn new(model: impl Into<String>, text: impl Into<String>, confidence: f64) -> Self {
         Self {
             model: model.into(),
-            text: text
-                .into()
-                .split_whitespace()
-                .map(str::to_string)
-                .collect(),
+            text: text.into().split_whitespace().map(str::to_string).collect(),
             confidence,
         }
     }
@@ -271,10 +267,8 @@ mod tests {
 
     #[test]
     fn two_way_both_empty_zero_wer() {
-        let score = compute_agreement_score(
-            &[hyp("a", ""), hyp("b", "")],
-            ReconciliationType::TwoWay,
-        );
+        let score =
+            compute_agreement_score(&[hyp("a", ""), hyp("b", "")], ReconciliationType::TwoWay);
         assert!(approx(wer_of(score), 0.0));
     }
 

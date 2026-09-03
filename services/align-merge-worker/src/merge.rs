@@ -143,7 +143,10 @@ pub fn merge(turns: &[DiarizationTurn], transcripts: &[SegmentTranscript]) -> Ve
         if t.text.is_empty() {
             continue;
         }
-        for (idx, slice) in split_proportionally(&t.text, &shares).into_iter().enumerate() {
+        for (idx, slice) in split_proportionally(&t.text, &shares)
+            .into_iter()
+            .enumerate()
+        {
             if slice.is_empty() {
                 continue;
             }
@@ -275,7 +278,11 @@ mod tests {
 
     #[test]
     fn multi_turn_multi_segment_distinct_ranges() {
-        let turns = vec![turn(0.0, 1.0, "A"), turn(1.0, 2.0, "B"), turn(2.0, 3.0, "C")];
+        let turns = vec![
+            turn(0.0, 1.0, "A"),
+            turn(1.0, 2.0, "B"),
+            turn(2.0, 3.0, "C"),
+        ];
         let transcripts = vec![
             transcript(0, Some(0.2), Some(0.4), "aaa", 0.9),
             transcript(1, Some(1.2), Some(1.4), "bbb", 0.8),
@@ -315,7 +322,11 @@ mod tests {
 
     #[test]
     fn empty_turn_is_skipped() {
-        let turns = vec![turn(0.0, 1.0, "A"), turn(1.0, 2.0, "B"), turn(2.0, 3.0, "C")];
+        let turns = vec![
+            turn(0.0, 1.0, "A"),
+            turn(1.0, 2.0, "B"),
+            turn(2.0, 3.0, "C"),
+        ];
         let transcripts = vec![
             transcript(0, Some(0.2), Some(0.4), "first", 0.9),
             transcript(1, Some(2.2), Some(2.4), "third", 0.8),
@@ -349,7 +360,11 @@ mod tests {
 
     #[test]
     fn null_timestamp_three_turns_proportional_split() {
-        let turns = vec![turn(0.0, 1.0, "A"), turn(1.0, 2.0, "B"), turn(2.0, 3.0, "C")];
+        let turns = vec![
+            turn(0.0, 1.0, "A"),
+            turn(1.0, 2.0, "B"),
+            turn(2.0, 3.0, "C"),
+        ];
         let transcripts = vec![transcript(0, None, None, "abcdef", 0.9)];
         let segments = merge(&turns, &transcripts);
 

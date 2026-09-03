@@ -2,9 +2,9 @@
 //!
 //! Uses real Redis. Run with `--test-threads=1`.
 
+use redis::AsyncCommands;
 use redis::aio::ConnectionManager;
 use redis::cmd;
-use redis::AsyncCommands;
 use sap_core::types::Segment;
 use sap_queue::messages::EscalateReconcileMessage;
 use sap_queue::streams::Q_ESCALATE_RECONCILE;
@@ -122,8 +122,14 @@ async fn test_merge_stores_segments_and_enqueues_next_stage() {
     assert!((seg.confidence - 0.9).abs() < 0.001, "confidence");
     assert_eq!(seg.snr, Some(10.5), "snr read from segment:0:snr");
     assert!(!seg.escalated, "escalated should be false");
-    assert!(seg.agreement_score.is_none(), "agreement_score should be None");
-    assert!(!seg.flagged_for_review, "flagged_for_review should be false");
+    assert!(
+        seg.agreement_score.is_none(),
+        "agreement_score should be None"
+    );
+    assert!(
+        !seg.flagged_for_review,
+        "flagged_for_review should be false"
+    );
     assert!(seg.hypotheses.is_none(), "hypotheses should be None");
 
     let seg = &segments[1];

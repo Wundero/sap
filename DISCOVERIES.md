@@ -446,3 +446,39 @@ _Add more discoveries here as subsequent phases are implemented._
 - **`live-gateway`, `fallback-ingest`, `live-correction-worker` have `src/` but no Dockerfile** — they belong to live-system phases (12–15). Deferred (Task 8 optional). `asr-live-fallback`/`asr-live-fast-en` already have Dockerfiles + are in compose/stack.
 - **Workers needed `curl` added** to the runtime stage for `HEALTHCHECK` (the 6 simple workers only installed `libssl3 ca-certificates`; `speaker-label`/`dlq` already had curl). Also corrected the baked `ENV REDIS_URL` → `ENV SAP_REDIS_URL` in the 4 `SapConfig`-based worker Dockerfiles.
 - **`docker stack config` validates the new stack** (Docker 29.7.1); compose `version:` key is obsolete-but-ignored (pre-existing). YAML anchors (`x-sap-worker-deploy` + `<<:`) are supported by compose-go.
+
+## Phase 11 — Integration docs, security review, lint pass
+
+### API contract vs PRD §7 divergence (important)
+
+The **implemented** gateway contract diverges from `prds/transcription-pipeline-v2.md` §7. Docs and `tests/integration/api_contract.rs` pin the *actual* shape (authoritative = `sap-core` types):
+
+- **Response** (`TranscriptResult`): `{ job_id, segments, dominant_language, duration_seconds, completed_at }` — PRD §7 only sketched `{ segments: [...] }`.
+- **`Segment`**: has `snr`, `escalation_failed`, `contested_spans` (extra); has **no** `channel` and **no** `keyterms` fields (PRD v2 added both; neither is implemented).
+- **Request** (`TranscriptionRequest`): `num_speakers` is `Option<u32>` (not `{min,max}`); `prompt`/`find_replace`/`mode`/`filter_filler_words`/`speaker_labels`/`replace_labels_in_transcript`/`channel_speakers` are **not implemented**. Real request is `audio_path` (required but overwritten) + `num_speakers`, `keyterms`, `language`, `webhook_url`, `escalation_width`, `escalation_threshold`, `snr_threshold`, `qa_flag_threshold`, `speaker_source`.
+
+### Security fixes (see docs/security.md for the full report)
+
+- **Webhook SSRF**: `sap_core::security::validate_webhook_url(url, allow_private)` rejects non-`http(s)` schemes + private/loopback/link-local IPs. Private-host blocking is gated behind `SAP_ALLOW_PRIVATE_WEBHOOK_URLS` (default false) so the e2e suite (wiremock on `127.0.0.1`) can still deliver local webhooks. `finalize-worker` drops the redundant re-validation but disables reqwest redirects (redirects are the residual SSRF vector).
+- **sap-auth fail-closed**: `get_signing_key()` now returns `Err` when `SAP_AUTH_SECRET` is unset/empty in production (was a hardcoded fallback). A fixed key is used only under `#[cfg(test)]`.
+- **admin env fail-closed**: `@sap-admin/env` `BETTER_AUTH_SECRET` (min 16) and `DATABASE_URL` are required (no insecure `dev-secret`/`postgres:password` defaults). `BETTER_AUTH_SECRET_FILE` is supported for Docker secrets.
+- **Swarm secret**: `docker-stack.yml` admin now uses `better_auth_secret` Docker secret (create via `docker secret create better_auth_secret <file>`), replacing the hardcoded `dev-secret-change-in-prod`.
+- **`admin/.env` secret in git history**: `BoOVS85b8pWpKYyIKeMEuUgWZ8ToNTr5` was committed at `461b403`. File is now gitignored/untracked, but **rotate it** — it remains in history.
+
+### Integration test crate (`tests/integration/`)
+
+New workspace member. `api_contract.rs` is the runnable (verified) schema-conformance suite (8 tests, no infra). `full_stack.rs`, `crash_full.rs`, `speakers_full.rs`, `live_full_stack.rs` are `#[ignore]`d full-stack harnesses (require `docker compose up` + model weights; no GPU/models in this env). The runnable worker-level/gateway-level equivalents already live in `tests/e2e/` (`passthrough`, `escalation`, `rover`, `qa_scoring`, `speakers`).
+
+Run the verifiable integration test: `cargo test -p integration --test api_contract`.
+
+### Turbo / JS tooling fixes
+
+- **`admin/turbo.json`**: removed invalid `ui: "tui"` key (Turbo 2.10 rejects it) and added `extends: ["//"]` (Turbo 2 requires it on nested configs). These blocked `bun run typecheck`/`lint` entirely.
+- **`packageManager`**: root `package.json` gained `"packageManager": "bun@1.3.14"` (Turbo 2 requires it).
+- **`@types/node`**: `@sap-admin/env` had no `@types/node` (bun isolates per-package node_modules), so `process`/`node:fs` were untyped. Added `@types/node: ^20` (needed by the new secret-file support).
+
+### Pre-existing, not fixed (out of scope)
+
+- `bun test` still fails on `admin/tests/e2e/dashboard.spec.ts` — Playwright cannot run under bun (no Node.js in this env). Documented in Phase 09; unchanged.
+- `cargo clippy --workspace -- -D warnings` passes **without** the sherpa-service exclusions (those are only needed for `cargo test` linking). Verified full-workspace clean.
+- The `unused manifest key: build` cargo warning (`[build] rustc-wrapper` in Cargo.toml, belongs in `.cargo/config.toml`) remains — pre-existing, documented in Phase 01.

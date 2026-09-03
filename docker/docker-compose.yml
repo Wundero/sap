@@ -191,6 +191,43 @@ services:
       start_period: 10s
     restart: unless-stopped
 
+  live-gateway:
+    build:
+      context: ..
+      dockerfile: services/live-gateway/Dockerfile
+    container_name: sap-live-gateway
+    ports:
+      - "8090:8090"
+    volumes:
+      - ./models:/models:ro
+      - sap_audio:/data/audio
+    environment:
+      SAP_REDIS_URL: redis://redis:6379
+      SAP_SHARED_VOLUME_PATH: /data/audio
+      PORT: "8090"
+      LIVE__TURN_DETECTOR__SILENCE_THRESHOLD_MS: "800"
+      LIVE__TURN_DETECTOR__LID_BUFFER_SECS: "1.0"
+      LIVE__LID__ENCODER_PATH: /models/sherpa-lid/encoder.onnx
+      LIVE__LID__DECODER_PATH: /models/sherpa-lid/decoder.onnx
+      LIVE__LID__MIN_CONFIDENCE: "0.5"
+      LIVE__MODEL_ROUTER__FALLBACK_URL: ws://asr-live-fallback:8080/stream
+      LIVE__MODEL_ROUTER__FAST_LANGUAGES__EN: ws://asr-live-fast-en:8080/stream
+      LIVE__MODEL_ROUTER__MIN_LID_CONFIDENCE: "0.5"
+    depends_on:
+      redis:
+        condition: service_healthy
+      asr-live-fast-en:
+        condition: service_healthy
+      asr-live-fallback:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8090/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
   gateway:
     build:
       context: ..

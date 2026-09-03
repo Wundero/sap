@@ -6,3 +6,4 @@ admin-tmp/
 .next
 *.tsbuildinfo
 .env
+test-results/

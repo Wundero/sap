@@ -678,6 +678,7 @@ async fn spawn_gateway(shared_volume: &str, max_http_wait_seconds: u64) -> u16 {
             redis_url: REDIS_URL.to_string(),
             shared_volume_path: shared_volume.to_string(),
             max_http_wait_seconds,
+            allow_private_webhook_urls: true,
         },
     });
     let router = gateway::routes::create_router(state);

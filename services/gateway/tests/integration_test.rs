@@ -33,6 +33,7 @@ async fn start_server(max_wait: u64) -> TestServer {
         redis_url: redis_url_str.to_string(),
         shared_volume_path: temp_dir.path().to_str().unwrap().to_string(),
         max_http_wait_seconds: max_wait,
+            allow_private_webhook_urls: true,
     };
 
     let state = Arc::new(gateway::routes::AppState {

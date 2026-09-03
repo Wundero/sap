@@ -733,6 +733,7 @@ async fn happy_path_returns_transcript_result() {
             redis_url: REDIS_URL.to_string(),
             shared_volume_path: sv_path.clone(),
             max_http_wait_seconds: 60,
+            allow_private_webhook_urls: true,
         },
     });
     let router = gateway::routes::create_router(state);
@@ -818,6 +819,7 @@ async fn webhook_delivers_transcript_result() {
             redis_url: REDIS_URL.to_string(),
             shared_volume_path: sv_path.clone(),
             max_http_wait_seconds: 60,
+            allow_private_webhook_urls: true,
         },
     });
     let router = gateway::routes::create_router(state);
@@ -901,6 +903,7 @@ async fn get_status_returns_result_after_completion() {
             redis_url: REDIS_URL.to_string(),
             shared_volume_path: sv_path.clone(),
             max_http_wait_seconds: 60,
+            allow_private_webhook_urls: true,
         },
     });
     let router = gateway::routes::create_router(state);
@@ -969,6 +972,7 @@ async fn get_status_returns_404_for_nonexistent() {
             redis_url: REDIS_URL.to_string(),
             shared_volume_path: sv_path.clone(),
             max_http_wait_seconds: 60,
+            allow_private_webhook_urls: true,
         },
     });
     let router = gateway::routes::create_router(state);
@@ -1026,6 +1030,7 @@ async fn timeout_returns_202_with_job_id() {
             redis_url: REDIS_URL.to_string(),
             shared_volume_path: sv_path.clone(),
             max_http_wait_seconds: 0, // Return immediately with 202
+            allow_private_webhook_urls: true,
         },
     });
     let router = gateway::routes::create_router(state);
@@ -1091,6 +1096,7 @@ async fn fan_in_exactly_once() {
             redis_url: REDIS_URL.to_string(),
             shared_volume_path: sv_path.clone(),
             max_http_wait_seconds: 60,
+            allow_private_webhook_urls: true,
         },
     });
     let router = gateway::routes::create_router(state);
@@ -1201,6 +1207,7 @@ async fn all_stages_traversed() {
             redis_url: REDIS_URL.to_string(),
             shared_volume_path: sv_path.clone(),
             max_http_wait_seconds: 60,
+            allow_private_webhook_urls: true,
         },
     });
     let router = gateway::routes::create_router(state);

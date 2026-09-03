@@ -11,11 +11,6 @@ use tracing::{error, warn};
 /// Retries once on transient failures (5xx, connection errors, timeouts).
 /// Never fails — webhook errors are logged, not propagated.
 pub async fn deliver_webhook(url: &str, result: &TranscriptResult) {
-    if let Err(e) = sap_core::security::validate_webhook_url(url) {
-        error!(url = %url, error = %e, "webhook URL failed validation; not delivering");
-        return;
-    }
-
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()

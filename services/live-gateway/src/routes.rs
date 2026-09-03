@@ -176,9 +176,18 @@ pub async fn get_session(
     }
 }
 
-/// `GET /health` — liveness probe.
-async fn health() -> impl IntoResponse {
-    (StatusCode::OK, "ok")
+/// `GET /health` — liveness probe with live ASR subsystem status.
+async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let status = state.turn_pipeline.subsystem_status();
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "status": "ok",
+            "vad": status.vad,
+            "lid": status.lid,
+            "router": status.router,
+        })),
+    )
 }
 
 /// Build the axum router for the live gateway.
@@ -209,6 +218,7 @@ mod tests {
             port: 0,
             redis_url: "redis://127.0.0.1:6379/".to_string(),
             shared_volume_root: dir.path().to_string_lossy().to_string(),
+            live: crate::config::LiveConfig::default(),
         };
         let client = redis::Client::open(config.redis_url.as_str()).unwrap();
         let state = build_state(config, &client).await.unwrap();

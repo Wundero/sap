@@ -4,11 +4,16 @@
 pub mod auth;
 pub mod chunk_handler;
 pub mod config;
+pub mod event_relay;
+pub mod language_id;
+pub mod model_router;
 pub mod recorder;
 pub mod routes;
 pub mod session;
 pub mod session_store;
 pub mod state_machine;
+pub mod turn_detector;
+pub mod turn_pipeline;
 pub mod ws;
 
 use std::collections::HashMap;
@@ -21,10 +26,12 @@ use sap_live_core::events::LiveEvent;
 
 use crate::chunk_handler::ChunkHandler;
 use crate::config::LiveGatewayConfig;
+use crate::language_id::{LanguageIdentifier, LidConfig};
 use crate::recorder::SessionRecorder;
 use crate::session::SessionId;
 use crate::session_store::SessionStore;
 use crate::state_machine::SessionStateMachine;
+use crate::turn_pipeline::TurnPipeline;
 
 /// Set of active WebSocket outbound channels, keyed by session.
 ///
@@ -46,6 +53,40 @@ pub struct AppState {
     pub chunk_handler: Arc<ChunkHandler>,
     /// Per-session recording file manager.
     pub recorder: Arc<SessionRecorder>,
+    /// Live ASR turn pipeline (VAD → LID → routing → relay).
+    pub turn_pipeline: Arc<TurnPipeline>,
+}
+
+/// Load the language identifier from configuration, degrading gracefully.
+///
+/// Returns `None` when the `sherpa` feature is disabled, model paths are
+/// unset, or sherpa-onnx cannot build the identifier — in which case every
+/// turn routes to the fallback model.
+fn load_lid(config: &LidConfig) -> Option<Arc<dyn LanguageIdentifier>> {
+    #[cfg(feature = "sherpa")]
+    {
+        if config.encoder_path.is_empty() || config.decoder_path.is_empty() {
+            tracing::info!("LID model paths not configured; all turns route to fallback");
+            return None;
+        }
+        match crate::language_id::SherpaLanguageIdentifier::from_paths(
+            &config.encoder_path,
+            &config.decoder_path,
+            config.min_confidence,
+        ) {
+            Some(lid) => Some(Arc::new(lid)),
+            None => {
+                tracing::warn!("LID model failed to load; all turns route to fallback");
+                None
+            }
+        }
+    }
+    #[cfg(not(feature = "sherpa"))]
+    {
+        let _ = config;
+        tracing::info!("sherpa feature disabled; LID unavailable, all turns route to fallback");
+        None
+    }
 }
 
 /// Build the shared application state from configuration and a Redis client.
@@ -64,7 +105,18 @@ pub async fn build_state(
         config.shared_volume_root.clone(),
     )));
     let connections: ConnectionSet = Arc::new(RwLock::new(HashMap::new()));
-    let chunk_handler = Arc::new(ChunkHandler::new(recorder.clone(), connections.clone()));
+    let lid = load_lid(&config.live.lid);
+    let turn_pipeline = Arc::new(TurnPipeline::new(
+        crate::model_router::ModelRouter::new(config.live.model_router.clone()),
+        lid,
+        config.live.turn_detector.clone(),
+        config.live.lid.sample_rate,
+        connections.clone(),
+    ));
+    let chunk_handler = Arc::new(
+        ChunkHandler::new(recorder.clone(), connections.clone())
+            .with_turn_pipeline(turn_pipeline.clone()),
+    );
     let state_machine = Arc::new(SessionStateMachine::new(redis_client.clone()));
 
     Ok(Arc::new(AppState {
@@ -74,6 +126,7 @@ pub async fn build_state(
         connections,
         chunk_handler,
         recorder,
+        turn_pipeline,
     }))
 }
 

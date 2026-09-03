@@ -11,6 +11,7 @@ use sap_live_core::events::LiveEvent;
 use crate::ConnectionSet;
 use crate::recorder::SessionRecorder;
 use crate::session::SessionId;
+use crate::turn_pipeline::TurnPipeline;
 
 /// Per-session chunk reorder state.
 #[derive(Debug, Default)]
@@ -26,6 +27,7 @@ pub struct ChunkHandler {
     states: RwLock<HashMap<SessionId, ChunkState>>,
     recorder: Arc<SessionRecorder>,
     connections: ConnectionSet,
+    turn_pipeline: Option<Arc<TurnPipeline>>,
 }
 
 impl ChunkHandler {
@@ -36,7 +38,15 @@ impl ChunkHandler {
             states: RwLock::new(HashMap::new()),
             recorder,
             connections,
+            turn_pipeline: None,
         }
+    }
+
+    /// Attach the live ASR turn pipeline to feed ordered audio through VAD.
+    #[must_use]
+    pub fn with_turn_pipeline(mut self, turn_pipeline: Arc<TurnPipeline>) -> Self {
+        self.turn_pipeline = Some(turn_pipeline);
+        self
     }
 
     /// Process an incoming chunk frame for a session.
@@ -46,6 +56,7 @@ impl ChunkHandler {
     /// finalizes the recording, and a watermark advance broadcasts an ack.
     pub async fn handle_chunk(&self, session_id: SessionId, frame: ChunkFrame) {
         let is_end_of_stream = frame.is_end_of_stream();
+        let is_audio = frame.is_audio();
 
         let (to_append, advanced, watermark) = {
             let mut states = self.states.write().await;
@@ -84,13 +95,23 @@ impl ChunkHandler {
         };
 
         for (seq, payload) in to_append {
-            if let Err(e) = self.recorder.append_chunk(session_id, seq, payload).await {
+            if let Err(e) = self
+                .recorder
+                .append_chunk(session_id, seq, payload.clone())
+                .await
+            {
                 tracing::error!(%session_id, seq, %e, "failed to append chunk to recording");
+            }
+            if is_audio && let Some(pipeline) = &self.turn_pipeline {
+                pipeline.process_audio(session_id, &payload).await;
             }
         }
 
         if is_end_of_stream {
             self.recorder.finalize_recording(session_id).await;
+            if let Some(pipeline) = &self.turn_pipeline {
+                pipeline.end_session(session_id).await;
+            }
         }
 
         if advanced {

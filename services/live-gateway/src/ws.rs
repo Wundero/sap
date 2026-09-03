@@ -156,6 +156,7 @@ async fn handle_ws_connection(
             tracing::error!(%validated_sid, %e, "failed to transition session to closed");
         }
         state.recorder.finalize_recording(validated_sid).await;
+        state.turn_pipeline.end_session(validated_sid).await;
     }
 }
 

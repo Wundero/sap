@@ -14,7 +14,7 @@ use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
-use live_gateway::config::LiveGatewayConfig;
+use live_gateway::config::{LiveConfig, LiveGatewayConfig};
 use live_gateway::{AppState, build_state, create_router};
 
 /// Client-side WebSocket stream type.
@@ -54,6 +54,7 @@ async fn setup() -> TestServer {
         port: 0,
         redis_url: "redis://127.0.0.1:6379/".to_string(),
         shared_volume_root: dir.path().to_string_lossy().to_string(),
+        live: LiveConfig::default(),
     };
     let client = redis::Client::open(config.redis_url.as_str()).unwrap();
     let state = build_state(config, &client).await.unwrap();

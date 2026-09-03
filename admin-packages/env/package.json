@@ -26,6 +26,7 @@
   },
   "devDependencies": {
     "@sap-admin/config": "workspace:*",
+    "@types/node": "^20",
     "typescript": "catalog:"
   }
 }

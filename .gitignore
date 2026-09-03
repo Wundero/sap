@@ -3,3 +3,6 @@
 node_modules/
 target
 admin-tmp/
+.next
+*.tsbuildinfo
+.env

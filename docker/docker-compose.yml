@@ -34,6 +34,35 @@ services:
       retries: 5
     restart: unless-stopped
 
+  admin:
+    build:
+      context: ..
+      dockerfile: admin/Dockerfile
+    container_name: sap-admin
+    ports:
+      - "3001:3000"
+    environment:
+      DATABASE_URL: postgresql://sap:sap_dev@postgres:5432/sap
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-dev-secret-change-me}
+      BETTER_AUTH_URL: http://localhost:3001
+      CORS_ORIGIN: http://localhost:3001
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "fetch('http://localhost:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
   asr-primary:
     build:
       context: ..

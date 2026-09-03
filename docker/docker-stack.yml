@@ -1,4 +1,31 @@
 # SAP Docker Swarm stack (placeholder for future deployment)
 # See docker/docker-compose.yml for local development
 version: "3.8"
-services: {}
+
+services:
+  admin:
+    image: sap-admin:latest
+    ports:
+      - target: 3000
+        published: 3001
+    environment:
+      DATABASE_URL: postgresql://sap:sap_dev@postgres:5432/sap
+      BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:-dev-secret-change-me}
+      BETTER_AUTH_URL: http://localhost:3001
+      CORS_ORIGIN: http://localhost:3001
+    depends_on:
+      - postgres
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "fetch('http://localhost:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+

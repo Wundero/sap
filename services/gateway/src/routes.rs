@@ -108,6 +108,16 @@ async fn create_transcription(
         }
     };
 
+    if let Some(ref webhook_url) = request.webhook_url {
+        if let Err(e) = sap_core::security::validate_webhook_url(webhook_url) {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": format!("invalid webhook_url: {e}") })),
+            )
+                .into_response();
+        }
+    }
+
     let job_id = JobId::new();
     let job_id_str = job_id.to_string();
 

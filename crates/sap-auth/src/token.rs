@@ -64,11 +64,27 @@ impl std::fmt::Display for RefreshToken {
     }
 }
 
-/// Get the signing key from environment or use a default for testing.
-fn get_signing_key() -> Vec<u8> {
-    std::env::var("SAP_AUTH_SECRET")
-        .unwrap_or_else(|_| "sap-dev-secret-key-change-in-production".to_string())
-        .into_bytes()
+/// Get the signing key from `SAP_AUTH_SECRET`.
+///
+/// Fail-closed: refuses to sign/verify with a missing or empty secret in
+/// production. A fixed key is used only under `#[cfg(test)]` so the crate's own
+/// tests can run without an environment variable.
+fn get_signing_key() -> Result<Vec<u8>, String> {
+    if let Ok(secret) = std::env::var("SAP_AUTH_SECRET") {
+        let secret = secret.trim();
+        if !secret.is_empty() {
+            return Ok(secret.to_string().into_bytes());
+        }
+    }
+    #[cfg(test)]
+    {
+        return Ok("test-only-insecure-secret".to_string().into_bytes());
+    }
+    #[cfg(not(test))]
+    {
+        Err("SAP_AUTH_SECRET must be set to a non-empty secret before serving live sessions"
+            .to_string())
+    }
 }
 
 /// Sign a payload and return the base64-encoded token.
@@ -76,7 +92,7 @@ fn sign_payload(payload: &TokenPayload) -> Result<String, String> {
     let payload_json = serde_json::to_string(payload).map_err(|e| e.to_string())?;
     let payload_b64 = base64_encode(&payload_json);
 
-    let key = get_signing_key();
+    let key = get_signing_key()?;
     let mut mac = HmacSha256::new_from_slice(&key).map_err(|e| e.to_string())?;
     mac.update(payload_b64.as_bytes());
     let signature = mac.finalize().into_bytes();
@@ -96,7 +112,7 @@ fn verify_and_extract(token: &str) -> Result<TokenPayload, String> {
     let sig_hex = parts[1];
 
     // Verify signature using timing-safe comparison
-    let key = get_signing_key();
+    let key = get_signing_key()?;
     let mut mac = HmacSha256::new_from_slice(&key).map_err(|e| e.to_string())?;
     mac.update(payload_b64.as_bytes());
 

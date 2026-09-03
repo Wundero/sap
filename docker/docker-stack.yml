@@ -403,9 +403,11 @@ services:
     networks: [sap-net]
     ports:
       - { target: 3000, published: 3001, mode: host }
+    secrets:
+      - better_auth_secret
     environment:
       DATABASE_URL: postgresql://sap:sap_dev@postgres:5432/sap
-      BETTER_AUTH_SECRET: dev-secret-change-in-prod
+      BETTER_AUTH_SECRET_FILE: /run/secrets/better_auth_secret
       BETTER_AUTH_URL: http://localhost:3001
       CORS_ORIGIN: http://localhost:3001
     deploy:
@@ -442,3 +444,9 @@ networks:
     name: sap-net
     driver: overlay
     attachable: true
+
+# ─── Secrets ────────────────────────────────────────────────────────
+# Create before deploy:  docker secret create better_auth_secret <file>
+secrets:
+  better_auth_secret:
+    external: true

@@ -101,6 +101,7 @@ pub async fn fetch_user_snippets(
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .context("build HTTP client")?;
 

@@ -3,26 +3,41 @@ name = "live-gateway"
 version = "0.1.0"
 edition = "2024"
 
+[lib]
+name = "live_gateway"
+path = "src/lib.rs"
+
 [[bin]]
 name = "live-gateway"
 path = "src/main.rs"
 
 [dependencies]
 tokio = { workspace = true }
+axum = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+redis = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
-axum = { workspace = true }
-redis = { workspace = true }
-uuid = { workspace = true }
-tokio-tungstenite = { workspace = true }
-tower = { workspace = true }
+thiserror = { workspace = true }
 tower-http = { workspace = true }
-hmac = { workspace = true }
+futures-util = "0.3"
 sha2 = { workspace = true }
+sap-core = { path = "../../crates/sap-core" }
 sap-live-core = { path = "../../crates/sap-live-core" }
 sap-auth = { path = "../../crates/sap-auth" }
 sap-redis = { path = "../../crates/sap-redis" }
 
+[dev-dependencies]
+reqwest = { workspace = true, features = ["json"] }
+tokio-tungstenite = { workspace = true }
+futures-util = "0.3"
+tempfile = "3"
+serde_json = { workspace = true }
+uuid = { workspace = true }
+redis = { workspace = true }
+axum = { workspace = true }
+tokio = { workspace = true }

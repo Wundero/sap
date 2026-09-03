@@ -482,3 +482,34 @@ Run the verifiable integration test: `cargo test -p integration --test api_contr
 - `bun test` still fails on `admin/tests/e2e/dashboard.spec.ts` — Playwright cannot run under bun (no Node.js in this env). Documented in Phase 09; unchanged.
 - `cargo clippy --workspace -- -D warnings` passes **without** the sherpa-service exclusions (those are only needed for `cargo test` linking). Verified full-workspace clean.
 - The `unused manifest key: build` cargo warning (`[build] rustc-wrapper` in Cargo.toml, belongs in `.cargo/config.toml`) remains — pre-existing, documented in Phase 01.
+
+## Phase 12 — Live Gateway Sessions
+
+### Plan code was a loose reference — real crate APIs differ
+
+The plan's snippets (plan §12) assumed APIs that don't exist. Adapted to the actual crates:
+
+- **sap-auth**: no `TokenValidator` / `mint_live_session_tokens` / `AccessToken::expires_at` / `token.session_id()`. Real API: `mint_tokens(&SessionId) -> (AccessToken, RefreshToken)`, `validate_access_token(&AccessToken) -> SessionId`, `AccessToken(pub String)` tuple struct, `TokenConfig::default()` exposes the 2h/24h TTLs (used to compute `*_expires_at`). Query-param extraction via `middleware::extract_token_from_query`.
+- **sap-live-core**: `parse_frame` returns `(ChunkFrame, usize)` (not bare `ChunkFrame`); `ChunkFrame.flags` is a `u8` with `is_end_of_stream()` (no `flags.end_of_stream()`). Reused `types::{SessionId, SessionState}` and `events::LiveEvent::Ack` instead of redefining them (plan redefined all three).
+- **sap-redis**: has no session store → `SessionStore` built inside `live-gateway` (Redis hash `session:{id}`, fields `state`/`created_at`/`access_token_hash`/`config`).
+
+### Deviations
+
+- **`[lib] name = "live_gateway"`** — hyphens illegal in lib target names (plan/instruction said `live-gateway`).
+- **WATCH/MULTI needs a dedicated connection**: `ConnectionManager`/`MultiplexedConnection` do not safely support WATCH. Used `Client::get_tokio_connection()` (single non-multiplexed `aio::Connection`) for the state machine. `get_tokio_connection()` is **deprecated** in redis 0.25.5 but is the only non-multiplexed async connection — guarded with `#[allow(deprecated)]` + a doc comment.
+- **`Cmd::exec_async` doesn't exist in redis 0.25.5** — used `Cmd::query_async` for WATCH/HGET/MULTI/HSET/EXEC/UNWATCH.
+- **`std::env::set_var` is `unsafe` in edition 2024** — tests must set `SAP_AUTH_SECRET` (sap-auth fail-closed outside `#[cfg(test)]`), done via a `Once`-guarded `unsafe` helper with `#[allow(unsafe_code)]`.
+- **Batched frames**: docs/live-api.md says one WS message may batch multiple frames. ws.rs keeps a per-connection byte buffer + `drain_frames` (mirrors `asr-live-fallback`), feeding each parsed `ChunkFrame` to the handler. The plan assumed one frame per message.
+- **Duplicate guard extended**: the plan only checked `pending.contains_key(seq)`; a stale `seq < watermark` would sit in `pending` forever and block the contiguous-flush loop. Added `seq < watermark` → skip.
+- **Ack via `LiveEvent::Ack`** (sap-live-core `events.rs`, serde tag `"type"`), not a bespoke `WsEvent` enum.
+- **`progressive_offline_quality` persisted**: plan's `SessionRecord.config` was just `RollingCorrectionConfig`; stored as `SessionConfig { rolling_correction, progressive_offline_quality }` (acceptance requires the flag be persisted).
+- **ws.rs single-socket `tokio::select!`** instead of the plan's "split + spawn send task" (that split doesn't compile: Pong needs the sink moved into the task). Matches `asr-live-fallback`.
+- **`unused_crate_dependencies` is inert**: no `[lints] workspace = true` anywhere in the repo, so `sap-redis` (unused — own store built) and `futures-util` (only used by the test client) in `[dependencies]` don't fail the build.
+
+### Known limitation (accepted)
+
+Chunk reordering is correct for the Phase-12 single-connection-per-session assumption. The recorder append happens *outside* the reorder lock, so two **concurrent** connections to the *same* session could interleave file appends out of order. The plan explicitly assumes one connection per session ("For Phase 12, there is typically one connection per session"); multi-connection ordering is a future concern.
+
+### E2E test
+
+`services/live-gateway/tests/live_gateway_sessions.rs` runs the lib **in-process** (no testcontainers — not in the repo; matches `tests/e2e` convention) against local Redis at `redis://127.0.0.1:6379/`. `sap-live-core` is in `[dependencies]`, so no dev-dep addition was needed for the chunk-frame constants.

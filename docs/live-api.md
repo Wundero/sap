@@ -8,8 +8,10 @@
 
 | Method | Path | Status | Description |
 |---|---|---|---|
-| `POST` | `/v1/live-sessions` | ✏️ planned | Create a live session, return tokens |
-| `GET` | `/v1/live-sessions/{session_id}/stream` | ✏️ planned | WebSocket upgrade (auth via query) |
+| `POST` | `/v1/live-sessions` | ✅ | Create a live session, return tokens |
+| `GET` | `/v1/live-sessions/{session_id}` | ✅ | Session metadata (state, recording size) |
+| `GET` | `/v1/live-sessions/{session_id}/stream` | ✅ | WebSocket upgrade (auth via query) |
+| `GET` | `/health` (live-gateway) | ✅ | Liveness + subsystem status (VAD, LID, router) |
 | `POST` | `/v1/live-sessions/{session_id}/submit-for-processing` | ✏️ planned | Hand off to batch pipeline |
 | `POST` | `/v1/auth/refresh` | ✏️ planned | Rotate tokens |
 | `POST` | `/v1/fallback-ingest/{session_id}/chunks` | ✏️ planned | HTTP fallback ingest |
@@ -24,7 +26,10 @@ All server→client messages are JSON text frames with a discriminating `type` f
 ### Server → client events
 
 ```json
-{ "type": "turn_start", "language": "en" }
+{ "type": "turn_start", "language": "en", "confidence": 0.92, "ts": 1.5 }
+```
+```json
+{ "type": "turn_start", "language": null, "confidence": null, "ts": 1.5 }
 ```
 ```json
 { "type": "partial_text", "text": "…", "ts": 1.5,
@@ -34,7 +39,7 @@ All server→client messages are JSON text frames with a discriminating `type` f
 { "type": "final_text", "text": "…", "ts": 1.5, "word_refs": null }
 ```
 ```json
-{ "type": "turn_end" }
+{ "type": "turn_end", "ts": 4.2 }
 ```
 ```json
 { "type": "correction",
@@ -47,11 +52,14 @@ All server→client messages are JSON text frames with a discriminating `type` f
 { "type": "auth_refresh", "access_token": "…" }
 ```
 
-`word_refs` is `null` or an array of `{word, start, end, confidence}`. `ack.watermark` is the
-highest `sequence_index` acknowledged.
+`turn_start.language` is `null` and `confidence` is `null` when language identification is
+unavailable (LID model missing or low confidence) — the turn routes to the fallback model.
+`turn_start`/`turn_end` carry a `ts` timestamp (seconds) for turn-boundary bookkeeping (rolling
+correction, progressive delivery). `word_refs` is `null` or an array of
+`{word, start, end, confidence}`. `ack.watermark` is the highest `sequence_index` acknowledged.
 
-**Currently emitted**: `partial_text`, `final_text`, `turn_end`, `ack`.
-`turn_start`, `correction`, `auth_refresh` are defined but not yet produced by any service.
+**Currently emitted** by the live gateway: `turn_start`, `partial_text`, `final_text`,
+`turn_end`, `ack`. `correction` and `auth_refresh` are defined but not yet produced.
 
 ### Client → server
 

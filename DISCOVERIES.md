@@ -513,3 +513,44 @@ Chunk reordering is correct for the Phase-12 single-connection-per-session assum
 ### E2E test
 
 `services/live-gateway/tests/live_gateway_sessions.rs` runs the lib **in-process** (no testcontainers — not in the repo; matches `tests/e2e` convention) against local Redis at `redis://127.0.0.1:6379/`. `sap-live-core` is in `[dependencies]`, so no dev-dep addition was needed for the chunk-frame constants.
+
+## Phase 13 — Live ASR: Turn Detection & Language Routing
+
+### Plan code was a loose reference — real crate APIs differ (same as Phase 12)
+
+The plan's snippets assumed APIs that don't exist. Adapted to the actual crates:
+
+- **earshot 1.2.1 has no `Vad`/`VadConfig`/`VadDecision`** — the plan's sketch names types that don't exist. Real API: `earshot::Detector` with `predict_f32(&[f32; 256]) -> f32` (exactly 256 samples = 16 ms @ 16 kHz, samples in `[-1,1]`, score `>0.5` = voice) and `reset()`. `Detector` does NOT implement `Debug` → manual `Debug` impl in `turn_detector.rs` (drops the `detector` field).
+- **Pure sine waves don't trip earshot** — a 440 Hz sine at ±0.5 crosses the voice threshold too late/never. Tests use a 240 Hz **sawtooth** (`0.5 * (2*phase - 1.0)`) which the VAD classifies immediately. Documented in the turn-detector test fixture.
+- **sherpa-onnx 0.1.13 LID is Whisper-based, has no confidence** — `SpokenLanguageIdentification` takes `SpokenLanguageIdentificationConfig { whisper: { encoder, decoder, tail_paddings } }` (encoder+decoder ONNX, NOT a single `model.onnx`), `create() -> Option<Self>`, `create_stream() -> OfflineStream`, `compute(&stream) -> Option<SpokenLanguageIdentificationResult { lang: String }>`. There is **no `confidence()` method** — `SherpaLanguageIdentifier` emits the constant `SHERPA_LID_CONFIDENCE = 1.0`; the `min_confidence` gate stays in place for future confidence-bearing backends.
+- **`SpokenLanguageIdentification` is `Send` but not `Sync`** → wrapped in `Arc<Mutex<_>>`; model work runs on `spawn_blocking`.
+
+### `sherpa-onnx` is optional (feature `sherpa`)
+
+sherpa-onnx-sys links `libsherpa-onnx-c-api.so` + `libonnxruntime.so`, absent in local dev (Phase 02 finding). If it were a hard dep, `cargo test -p live-gateway` would fail to **link** locally. Solution (matches `speaker-label-worker`): `sherpa-onnx = { workspace = true, optional = true }` + `[features] sherpa = ["dep:sherpa-onnx"]`. The `SherpaLanguageIdentifier` type + its impl are `#[cfg(feature = "sherpa")]`; the trait, `LidConfig`, `CachedLanguageIdentifier`, and the mock are unconditional. Local `cargo test -p live-gateway` builds with the feature off → LID is `None` → every turn routes to fallback (the plan's "LID unavailable → graceful degradation"). `cargo check --features sherpa` type-checks (no link); the Docker build enables it.
+
+### `LiveEvent` schema extended (breaking)
+
+`sap_live_core::events::LiveEvent` gained fields to carry turn-boundary info for Phase 15/25:
+- `TurnStart { language: String }` → `TurnStart { language: Option<String>, confidence: Option<f32>, ts: f64 }`
+- `TurnEnd` (unit) → `TurnEnd { ts: f64 }`
+
+One construction site fixed (`asr-live-fallback/src/handler/event.rs` `into_live_event`). This is the single client-facing schema (docs/live-api.md); the plan's bespoke `partial`/`final` event types and `WordRef.index` were **not** created — the model services already emit `LiveEvent` JSON (`partial_text`/`final_text`/`ack` tags), which `event_relay::parse_model_message` reuses unchanged. `WordRef` (no `index`) passes through verbatim; the ASR models emit no word refs today, so `index` is a Phase 15 concern.
+
+### Config: `LIVE__` env nesting
+
+figment's `Env::prefixed("LIVE__").split("__")` maps `LIVE__SECTION__KEY` → `section.key` (lowercased). Gotcha: `Env::prefixed("LIVE")` or `prefixed("LIVE_")` produces a leading `.`/`_` that figment's empty-segment check rejects. `TurnDetectorConfig` initially lacked per-field `#[serde(default)]`, so a *partial* env override (`LIVE__TURN_DETECTOR__SILENCE_THRESHOLD_MS=400`) failed deserialization with `MissingField` — added `#[serde(default = "...")]` on all three fields (plan had them; the initial module missed them).
+
+### Turn pipeline design
+
+`turn_pipeline.rs` owns the per-session VAD state machine + transcript, spawning one tokio task per turn that runs LID → `select_model` → `connect` (with fast→fallback degradation) → streams. The bidirectional model WS is handled by `ModelConnection::split()` (added) into a `SplitSink`/`SplitStream`, so audio forwarding and event reading interleave in a `tokio::select!`. The gateway **re-frames** audio with its own per-turn sequence numbering (0,1,2…) and sends an `FLAG_END_OF_STREAM` frame at turn end to force the model to finalize. The LID buffer (~1s lookback) is used **only** for LID, never forwarded to the ASR model (the model receives speech from `TurnStart` onward; the pre-speech lookback is silence).
+
+### Transcript persistence deferred
+
+`TranscriptAccumulator` is in-memory per session (guarded by `Arc<Mutex<_>>`). The plan's "store in Redis under `session:{id}`" is deferred to Phase 15 (rolling correction), which will define the exact format; `TurnTranscript.model_type`/`TurnTranscript` would need `Serialize`/`Deserialize` to persist, and the consumer isn't built yet.
+
+### Tests
+
+- Module tests run locally: `turn_detector` (10 inline), `language_id` (6), `model_router` (8), `event_relay` (7), plus config (2). `services/live-gateway/tests/live_asr_integration.rs` runs the pipeline end-to-end **in-process** with a mock ASR model WS server (emits `partial_text`/`final_text`), asserting `turn_start` → partials → `final_text` → `turn_end` over the client WS. No Docker needed.
+- `tests/e2e/live_asr.rs` is docker-gated (`#[ignore]`, connects to the real `live-gateway` + `asr-live-fast-en` + `asr-live-fallback`). Audio generated programmatically (sawtooth/silence) — the plan's `.wav` fixtures were skipped (a generation script adds no value over programmatic synthesis).
+- `model_router` module implementation was authored but its test file was left with **zero tests** after a parallel agent hit the tool-call limit (stuck polling for the concurrently-authored `language_id::LidResult`); the 8 routing tests were written directly afterward.

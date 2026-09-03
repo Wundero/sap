@@ -62,7 +62,7 @@ impl LiveTextEvent {
                 ts,
                 word_refs: None,
             },
-            _ => LiveEvent::TurnEnd,
+            _ => LiveEvent::TurnEnd { ts },
         }
     }
 }

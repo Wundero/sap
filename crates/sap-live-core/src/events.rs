@@ -19,8 +19,14 @@ pub struct CorrectionSpan {
 pub enum LiveEvent {
     /// A new turn has started with the detected language.
     TurnStart {
-        /// The detected language code.
-        language: String,
+        /// The detected language code, or `None` when identification failed
+        /// (caller routes to the fallback model).
+        language: Option<String>,
+        /// Language-identification confidence (0.0–1.0), or `None` when the
+        /// LID model produced no confidence.
+        confidence: Option<f32>,
+        /// Turn start timestamp in seconds.
+        ts: f64,
     },
     /// Partial (interim) transcription text.
     PartialText {
@@ -41,7 +47,10 @@ pub enum LiveEvent {
         word_refs: Option<Vec<WordRef>>,
     },
     /// The current turn has ended.
-    TurnEnd,
+    TurnEnd {
+        /// Turn end timestamp in seconds.
+        ts: f64,
+    },
     /// Rolling correction spans for previously-finalized text.
     Correction {
         /// The corrected spans.
@@ -80,10 +89,21 @@ mod tests {
     #[test]
     fn turn_start_roundtrip() {
         let event = LiveEvent::TurnStart {
-            language: "en".into(),
+            language: Some("en".into()),
+            confidence: Some(0.9),
+            ts: 1.0,
         };
         let json = serde_json::to_string(&event).unwrap();
         assert!(json.contains("\"type\":\"turn_start\""));
+        let back: LiveEvent = serde_json::from_str(&json).unwrap();
+        assert_eq!(event, back);
+    }
+
+    #[test]
+    fn turn_end_roundtrip() {
+        let event = LiveEvent::TurnEnd { ts: 2.5 };
+        let json = serde_json::to_string(&event).unwrap();
+        assert!(json.contains("\"type\":\"turn_end\""));
         let back: LiveEvent = serde_json::from_str(&json).unwrap();
         assert_eq!(event, back);
     }

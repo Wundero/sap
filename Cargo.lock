@@ -1362,6 +1362,35 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c8fae54786f62fb2918dcfae3d568594e50eb9b5c25bf04371af6fe7516452fb"
 
 [[package]]
+name = "integration"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "chrono",
+ "finalize-worker",
+ "futures-util",
+ "gateway",
+ "hound",
+ "redis",
+ "reqwest",
+ "sap-audio",
+ "sap-core",
+ "sap-live-core",
+ "sap-queue",
+ "sap-redis",
+ "serde",
+ "serde_json",
+ "speaker-label-worker",
+ "sqlx",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.21.0",
+ "uuid",
+ "wiremock",
+]
+
+[[package]]
 name = "ipnet"
 version = "2.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

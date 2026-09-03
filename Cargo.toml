@@ -4,6 +4,7 @@ members = [
   "crates/*",
   "services/*",
   "tests/e2e",
+  "tests/integration",
 ]
 exclude = [
   "services/asr-primary",

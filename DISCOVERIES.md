@@ -554,3 +554,86 @@ figment's `Env::prefixed("LIVE__").split("__")` maps `LIVE__SECTION__KEY` → `s
 - Module tests run locally: `turn_detector` (10 inline), `language_id` (6), `model_router` (8), `event_relay` (7), plus config (2). `services/live-gateway/tests/live_asr_integration.rs` runs the pipeline end-to-end **in-process** with a mock ASR model WS server (emits `partial_text`/`final_text`), asserting `turn_start` → partials → `final_text` → `turn_end` over the client WS. No Docker needed.
 - `tests/e2e/live_asr.rs` is docker-gated (`#[ignore]`, connects to the real `live-gateway` + `asr-live-fast-en` + `asr-live-fallback`). Audio generated programmatically (sawtooth/silence) — the plan's `.wav` fixtures were skipped (a generation script adds no value over programmatic synthesis).
 - `model_router` module implementation was authored but its test file was left with **zero tests** after a parallel agent hit the tool-call limit (stuck polling for the concurrently-authored `language_id::LidResult`); the 8 routing tests were written directly afterward.
+
+## Phase 14 — Async Handoff & Retention
+
+### `SessionState::Submitted` added to `sap-live-core`
+
+The plan's state table references a `submitted` state, but `sap_live_core::types::SessionState`
+only had `Open`/`Closed`/`AwaitingCloseAndProcess`/`Expired`. Added `Submitted` (plus the
+`session_store` wire mapping and state-machine transitions). No other crate exhaustively matches
+`SessionState`, so the additive variant is safe.
+
+### Closed-path submit transitions `closed → submitted` (deviation)
+
+The plan says a closed session "stays closed" after submit, with `job_id` stored on the session.
+Kept the state as `closed` the retention reaper would delete the recording while the async job is
+still in flight (the reaper targets `closed` sessions past TTL). Instead, submitting a closed
+session transitions it to `submitted`, which both makes re-submit idempotent (hits the `submitted`
+branch) and shields the in-flight recording from the reaper. Acceptance criteria do not require
+"stays closed".
+
+### Job record includes `request_json` (deviation from plan field list)
+
+The plan's Task 4 job-record field list (`status`, `source`, `session_id`, `webhook_url`,
+`escalation_width`, `keyterms`, `speaker_source`, `num_speakers`, `created_at`) omitted
+`request_json`. Every downstream stage reads `request_json` (the full `TranscriptionRequest`) for
+`num_speakers`, `keyterms`, `escalation_width`, `escalation_threshold`, `speaker_source`, etc.
+Writing only the listed fields would break the pipeline (preprocess-worker falls back to an empty
+request, dropping speaker/keyterm hints). The job record therefore writes `status`, `created_at`,
+`request_json`, `webhook_url` (mirroring the async gateway) plus the new observability fields
+`source = "live_session"` and `session_id`.
+
+### Recording format: raw PCM → WAV at handoff (deviation)
+
+The live recording (`recording.raw`) is 16 kHz mono 16-bit little-endian PCM (see
+`docs/live-api.md`). The async pipeline's `sap_audio::io::read_audio` is hound-based and requires a
+WAV header, so a raw PCM file cannot be read directly. Rather than changing the recorder (which
+feeds the in-memory live pipeline and is consumed nowhere else), the handoff converts the raw
+recording to `recording.wav` (`sap_audio::io::write_wav`) and enqueues the `.wav` path in
+`PreprocessMessage`. The plan's `audio_path = …/recording.raw` expectation is therefore adjusted to
+`…/recording.wav`. Sample rate is fixed at 16 kHz (documented in the handoff module).
+
+### `closed_at` timestamp added on close
+
+The reaper computes age from a `closed_at` hash field, which did not previously exist. The
+state machine's `close_session` now writes `closed_at` (RFC3339) atomically during the
+`open → closed` transition. The reaper skips sessions lacking a parseable `closed_at`.
+
+### Reaper tombstone keeps the session hash (deviation)
+
+The plan's reaper step "DEL `session:{id}` … then set an expired tombstone" would leave a
+tombstone hash with only `state`, which the strict `SessionStore::load_session` (requires
+`created_at`/`access_token_hash`/`config`) would reject. Instead the reaper HSETs `state=expired`
+in place and sets `EXPIRE 3600` on the key, leaving the other fields intact so `load_session`
+still returns `SessionState::Expired` during the tombstone's lifetime. Handoff/job_id suffix keys
+are deleted separately.
+
+### Docker shared-volume mount path mismatch (fixed)
+
+live-gateway mounted `sap_audio` at `/data/audio` while the async workers/gateway mount it at
+`/tmp/sap-audio`, so the handoff's `PreprocessMessage.audio_path` would not resolve inside the
+preprocess-worker. Aligned live-gateway to mount at `/tmp/sap-audio` with
+`SAP_SHARED_VOLUME_PATH=/tmp/sap-audio`.
+
+### Auth: submit-for-processing is Bearer-authenticated
+
+The plan says "same sap-auth middleware as all live-gateway routes", but the existing
+create/get-session routes are unauthenticated (auth is token-based via WebSocket). The new endpoint
+uses the existing `AuthenticatedSession` extractor (Bearer access token) and cross-checks the token's
+session against the path, matching the WebSocket handler's `path_sid != validated_sid` guard.
+
+### State-machine `close_session` replaces `transition_to_closed`
+
+`transition_to_closed` was replaced by `close_session`, which atomically (WATCH/MULTI/EXEC with a
+bounded retry loop) dispatches `open → closed`, `awaiting_close_and_process → submitted`, or a no-op
+for already-terminal states. The retry loop (not a single EXEC-then-bail) is required so two
+concurrent closes yield exactly one auto-fire (the loser re-reads `submitted` and no-ops). The
+WebSocket close handler now finalizes the recording *before* `close_session` so the file is complete
+on disk before auto-fire reads it.
+
+### E2E retention tests rely on `closed_at` backdating
+
+The reaper TTL is validated to `[3600, 86400]` (can't use a 2s TTL as the plan's E2E sketch
+suggested). The docker-gated E2E retention tests instead HSET `closed_at` two hours in the past and
+poll for the `expired` tombstone (reaper interval defaults to 300s).

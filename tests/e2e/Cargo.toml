@@ -34,6 +34,11 @@ name = "live_asr"
 path = "live_asr.rs"
 harness = true
 
+[[test]]
+name = "live_handoff"
+path = "live_handoff.rs"
+harness = true
+
 [dependencies]
 tokio = { workspace = true }
 redis = { workspace = true, features = ["tokio-comp", "aio", "streams", "connection-manager"] }

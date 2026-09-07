@@ -637,3 +637,97 @@ on disk before auto-fire reads it.
 The reaper TTL is validated to `[3600, 86400]` (can't use a 2s TTL as the plan's E2E sketch
 suggested). The docker-gated E2E retention tests instead HSET `closed_at` two hours in the past and
 poll for the `expired` tombstone (reaper interval defaults to 300s).
+
+## Phase 15 — Rolling Correction
+
+### Correction span contract uses char offsets, not word timestamps
+
+The plan (Task 4/5) specifies word-timestamp spans (`from_word_ts`/`to_word_ts`/`kind`), but the
+fast ASR tier emits no word-level refs (`word_refs` is `None` today) and vLLM returns no token
+timestamps. Existing `sap-live-core::events::CorrectionSpan` already used char offsets
+(`start_char`/`end_char`/`old_text`/`new_text`), so correction spans are char-offset into the
+fast-tier window text; the edit kind is implicit (replace/insert/delete via `old_text`/`new_text`
+emptiness). The plan's `CorrectionKind` enum is dropped. This was a confirmed decision (see
+`docs/live-architecture.md` "Known spec/code discrepancies").
+
+### `LiveEvent::Correction` gained an optional `window`
+
+Added `CorrectionWindow { start_ts, end_ts }` and `window: Option<CorrectionWindow>` to the
+existing `Correction { spans }` variant so the client can map spans back to the re-decoded audio
+range. `#[serde(skip_serializing_if = "Option::is_none")]` not used — the field is always
+`Some` in practice but `None`-tolerant for the existing round-trip test.
+
+### Turn publishing was deferred from Phase 13 and added here
+
+Phase 13's `TranscriptAccumulator` was in-memory only (DISCOVERIES Phase 13); the plan's
+"publish `turn_end` to `session:{id}:turns`" never landed. This phase threads a
+`redis::aio::ConnectionManager` into `TurnPipeline`/`run_turn` and publishes a `TurnMessage`
+(`session_id`/`turn_id`/`start_ts`/`end_ts`/`duration_seconds`/`text`) on every turn end
+(including the connect-failure branch with empty text). Publishing is unconditional — the worker
+filters by session config, so the gateway doesn't read config on the hot path.
+
+### `levenshtein_align`/`AlignmentOp` were private; now `pub`
+
+`crates/sap-core/src/rover.rs` had `fn levenshtein_align` + `enum AlignmentOp` (private). Exposed
+as `pub` with doc comments for the differ. `AlignmentOp` derives `Clone + Copy + PartialEq + Eq + Debug`.
+
+### Session config duplicated in worker (deserialize-only mirror)
+
+`live-gateway` owns `SessionConfig`/`RollingCorrectionConfig`/`RollingCorrectionMode`; the worker
+can't depend on the gateway crate (binary). Rather than move the types into `sap-live-core` (which
+already has a *different*, unused `RollingCorrectionConfig` in `types.rs`), the worker defines a
+deserialize-only mirror of the gateway's JSON in `config.rs`. `RollingCorrectionMode` is the serde
+`snake_case` enum; `trigger_mode()` maps it to `TriggerMode { WindowLifetime(f64) | TurnCount(u32) }`.
+
+### `Token`/`PrimaryTranscriptResult` live in `sap-model`, not `sap-core`
+
+The plan's `use sap_core::types::Token` is wrong — `Token`/`PrimaryTranscriptResult` are in
+`sap_model::asr_primary`. The corrector returns `PrimaryTranscriptResult` directly (no redundant
+`CorrectionResult` wrapper). The plan's `language_hint` param is dropped because
+`VllmAsrClient::transcribe` takes only `(audio_bytes, keyterms)` and vLLM hardcodes language `"en"`.
+
+### Levenshtein tie-break produces non-positional spans for replace+insert
+
+Unit-cost `levenshtein_align` (Match > Sub > Delete > Insert backtrack) aligns `"the quick fox"` →
+`"the fast brown fox"` as `insert "fast"` + `quick→brown` (cost 2), NOT the plan's expected
+`quick→fast` + `insert "brown"`. Both are valid minimal edit scripts and applying either yields the
+accurate text; the plan's test-5 expectation was corrected to match actual Levenshtein output.
+Changing the tie-break would affect Phase-06 ROVER voting, so it is intentionally left as-is.
+
+### Correction relay uses a single global PSUBSCRIBE
+
+The plan's per-session subscribe/unsubscribe lifecycle (Task 5 tests) is replaced with one
+`PSUBSCRIBE session:*:corrections` task that forwards to whatever sessions currently have open
+WebSocket connections (dropping silently when none). Simpler, and the "disabled session" case is
+naturally handled (the worker never publishes corrections for disabled sessions). Relay core
+(`parse_correction`/`extract_session_id`/`correction_to_event`/forward) is unit-tested in-process.
+
+### Distributed lock for multi-worker safety
+
+`acquire_lock` does `SET correction:{id}:lock 1 NX EX 30` around the correction pipeline so
+multiple workers subscribed to the same `session:*:turns` pattern don't double-correct a window.
+
+### Worker not yet in docker-compose; E2E is docker-gated
+
+`live-correction-worker` has no Dockerfile/compose entry (deferred, DISCOVERIES Phase 11). The E2E
+test (`tests/e2e/live_correction.rs`, `#[ignore]`) is written against the live stack and needs the
+worker started separately with `SAP_ASR_PRIMARY_URL` pointed at a controllable endpoint. Scenarios
+5–7 (controlled replace/insert/delete spans, asr-primary unavailability) are covered at the unit
+level (corrector wiremock + differ suites) since a docker E2E can't swap the worker's
+`asr_primary_url` to a test-controlled wiremock.
+
+### Recording format: 16 kHz mono 16-bit PCM (hardcoded)
+
+`SAMPLE_RATE = 16_000` / `CHANNELS = 1` are constants in the worker (`main.rs`) and match the
+system-wide live audio format (docs/live-api.md). No per-session sample rate is stored in Redis
+(the gateway's `SessionConfig` has no rate field), so the worker assumes the standard.
+
+### Pre-existing test/lint drift (not fixed, out of scope)
+
+- Reaper tests scan `session:*` globally and race other session-creating tests under parallel
+  execution — flaky unless `--test-threads=1` (pre-existing, Phase 14).
+- `cargo fmt --check` reports drift in `crates/sap-core/src/security.rs`,
+  `services/gateway/src/routes.rs`, `services/gateway/tests/*`, `tests/{e2e,integration}/*` —
+  pre-existing, untouched.
+- `cargo test --workspace` fails to link `asr-live-fallback`/`asr-live-fast-en` locally
+  (missing native `libsherpa-onnx-c-api`/`libonnxruntime`; Docker-only).

@@ -8,6 +8,7 @@ pub mod event_relay;
 pub mod handoff;
 pub mod language_id;
 pub mod model_router;
+pub mod reaper;
 pub mod recorder;
 pub mod routes;
 pub mod session;

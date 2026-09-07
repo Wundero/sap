@@ -19,6 +19,7 @@ fn state_str(state: SessionState) -> &'static str {
         SessionState::Open => "open",
         SessionState::Closed => "closed",
         SessionState::AwaitingCloseAndProcess => "awaiting_close_and_process",
+        SessionState::Submitted => "submitted",
         SessionState::Expired => "expired",
     }
 }
@@ -29,6 +30,7 @@ fn parse_state(s: &str) -> anyhow::Result<SessionState> {
         "open" => Ok(SessionState::Open),
         "closed" => Ok(SessionState::Closed),
         "awaiting_close_and_process" => Ok(SessionState::AwaitingCloseAndProcess),
+        "submitted" => Ok(SessionState::Submitted),
         "expired" => Ok(SessionState::Expired),
         other => anyhow::bail!("unknown session state: {other}"),
     }

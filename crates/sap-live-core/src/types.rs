@@ -47,6 +47,9 @@ pub enum SessionState {
     Closed,
     /// Session is awaiting final processing before expiring.
     AwaitingCloseAndProcess,
+    /// Session has been submitted to the async pipeline; its recording is the
+    /// source of an in-flight (or completed) transcription job.
+    Submitted,
     /// Session has expired.
     Expired,
 }
@@ -116,6 +119,7 @@ mod tests {
                 SessionState::AwaitingCloseAndProcess,
                 "\"awaiting_close_and_process\"",
             ),
+            (SessionState::Submitted, "\"submitted\""),
             (SessionState::Expired, "\"expired\""),
         ];
         for (state, expected) in states {

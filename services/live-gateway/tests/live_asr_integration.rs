@@ -29,7 +29,10 @@ fn set_auth_secret() {
     SET_SECRET.call_once(|| {
         #[allow(unsafe_code)]
         unsafe {
-            std::env::set_var("SAP_AUTH_SECRET", "live-asr-integration-secret");
+            std::env::set_var(
+                "SAP_AUTH_SECRET",
+                "live-asr-integration-secret-0123456789abcdef01",
+            );
         }
     });
 }

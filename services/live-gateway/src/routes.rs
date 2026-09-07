@@ -12,8 +12,9 @@ use serde::{Deserialize, Serialize};
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
-use sap_auth::middleware::AuthenticatedSession;
-use sap_auth::token::{TokenConfig, mint_tokens};
+use sap_auth::error::AuthError;
+use sap_auth::middleware::{AuthExtractor, AuthLayer};
+use sap_auth::token::mint_tokens;
 use sap_core::security::validate_webhook_url;
 
 use crate::AppState;
@@ -65,11 +66,23 @@ pub struct SessionMetadataResponse {
     pub recording_size_bytes: Option<u64>,
 }
 
-/// Compute an RFC3339 expiry timestamp from a token TTL.
-fn expires_at_rfc3339(ttl: std::time::Duration) -> String {
-    let expires_at = Utc::now()
-        + chrono::Duration::from_std(ttl).expect("token TTL fits within chrono Duration range");
+/// Compute an RFC3339 expiry timestamp from a token TTL in seconds.
+fn expires_at_rfc3339(ttl_secs: u64) -> String {
+    let expires_at = Utc::now() + chrono::Duration::seconds(ttl_secs as i64);
     expires_at.to_rfc3339()
+}
+
+/// Request body for `POST /v1/auth/refresh`.
+#[derive(Debug, Deserialize)]
+pub struct RefreshRequest {
+    refresh_token: String,
+}
+
+/// Response body for `POST /v1/auth/refresh`.
+#[derive(Debug, Serialize)]
+pub struct RefreshResponse {
+    access_token: String,
+    access_token_expires_at: String,
 }
 
 /// `POST /v1/live-sessions` — create a session, mint tokens, persist state.
@@ -97,24 +110,25 @@ pub async fn create_session(
 
     let session_id = SessionId::new();
 
-    let (access_token, refresh_token) = match mint_tokens(&session_id) {
-        Ok(tokens) => tokens,
-        Err(e) => {
-            tracing::error!(%e, "failed to mint tokens");
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "token_mint_failed" })),
-            )
-                .into_response();
-        }
-    };
+    let mut redis_conn = state.redis.clone();
+    let (access_token, refresh_token) =
+        match mint_tokens(&session_id, &state.auth_config, &mut redis_conn).await {
+            Ok(tokens) => tokens,
+            Err(e) => {
+                tracing::error!(%e, "failed to mint tokens");
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(serde_json::json!({ "error": "token_mint_failed" })),
+                )
+                    .into_response();
+            }
+        };
 
-    let ttl = TokenConfig::default();
     let record = SessionRecord {
         session_id,
         state: SessionState::Open,
         created_at: Utc::now(),
-        access_token_hash: hash_access_token(&access_token.0),
+        access_token_hash: hash_access_token(access_token.as_str()),
         config: SessionConfig {
             rolling_correction: req.rolling_correction,
             progressive_offline_quality: req.progressive_offline_quality,
@@ -134,10 +148,10 @@ pub async fn create_session(
         StatusCode::CREATED,
         Json(serde_json::json!(CreateSessionResponse {
             session_id,
-            access_token: access_token.0,
-            access_token_expires_at: expires_at_rfc3339(ttl.access_token_ttl),
-            refresh_token: refresh_token.0,
-            refresh_token_expires_at: expires_at_rfc3339(ttl.refresh_token_ttl),
+            access_token: access_token.into_string(),
+            access_token_expires_at: expires_at_rfc3339(state.auth_config.access_token_ttl),
+            refresh_token: refresh_token.into_string(),
+            refresh_token_expires_at: expires_at_rfc3339(state.auth_config.refresh_token_ttl),
         })),
     )
         .into_response()
@@ -183,15 +197,15 @@ pub async fn get_session(
 /// session recording to the async pipeline.
 pub async fn submit_for_processing(
     State(state): State<Arc<AppState>>,
-    AuthenticatedSession(auth_sid): AuthenticatedSession,
+    AuthExtractor(auth): AuthExtractor,
     Path(session_id): Path<Uuid>,
     Json(req): Json<SubmitForProcessingRequest>,
 ) -> impl IntoResponse {
     let sid = SessionId::from(session_id);
-    if auth_sid != sid {
+    if auth.session_id != sid {
         return (
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({ "error": "session_id_mismatch" })),
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({ "error": "unauthorized", "reason": "session_id_mismatch" })),
         )
             .into_response();
     }
@@ -264,6 +278,54 @@ pub async fn submit_for_processing(
     }
 }
 
+/// `POST /v1/auth/refresh` — mint a new access token from a valid refresh token.
+///
+/// This endpoint is intentionally not protected by `AuthLayer`: the refresh
+/// token value itself is the credential. Refresh is stateless and cheap (HMAC
+/// signing only); rate limiting may be added later if abuse is observed.
+pub async fn refresh_token_handler(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<RefreshRequest>,
+) -> impl IntoResponse {
+    let mut redis_conn = state.redis.clone();
+    match sap_auth::token::refresh_access_token(
+        &req.refresh_token,
+        &state.auth_config,
+        &mut redis_conn,
+    )
+    .await
+    {
+        Ok(access_token) => (
+            StatusCode::OK,
+            Json(RefreshResponse {
+                access_token: access_token.into_string(),
+                access_token_expires_at: expires_at_rfc3339(state.auth_config.access_token_ttl),
+            }),
+        )
+            .into_response(),
+        Err(
+            AuthError::RefreshTokenNotFound
+            | AuthError::RefreshTokenExpired
+            | AuthError::InvalidTokenFormat,
+        ) => (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({
+                "error": "invalid_refresh_token",
+                "reason": "invalid_refresh_token",
+            })),
+        )
+            .into_response(),
+        Err(e) => {
+            tracing::error!(%e, "refresh token error");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "internal_error" })),
+            )
+                .into_response()
+        }
+    }
+}
+
 /// `GET /health` — liveness probe with live ASR subsystem status.
 async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let status = state.turn_pipeline.subsystem_status();
@@ -280,18 +342,25 @@ async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
 
 /// Build the axum router for the live gateway.
 pub fn create_router(state: Arc<AppState>) -> Router {
+    let auth_config = state.auth_config.clone();
+
+    let protected = Router::new()
+        .route(
+            "/v1/live-sessions/:session_id/submit-for-processing",
+            post(submit_for_processing),
+        )
+        .layer(AuthLayer::new(auth_config));
+
     Router::new()
         .route("/health", get(health))
         .route("/v1/live-sessions", post(create_session))
+        .route("/v1/auth/refresh", post(refresh_token_handler))
         .route("/v1/live-sessions/:session_id", get(get_session))
         .route(
             "/v1/live-sessions/:session_id/stream",
             get(ws_stream_handler),
         )
-        .route(
-            "/v1/live-sessions/:session_id/submit-for-processing",
-            post(submit_for_processing),
-        )
+        .merge(protected)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -352,8 +421,10 @@ mod tests {
         assert_eq!(status, StatusCode::CREATED);
 
         let session_id = body["session_id"].as_str().unwrap().to_string();
-        assert!(!body["access_token"].as_str().unwrap().is_empty());
-        assert!(!body["refresh_token"].as_str().unwrap().is_empty());
+        let access_token = body["access_token"].as_str().unwrap();
+        let refresh_token = body["refresh_token"].as_str().unwrap();
+        assert!(access_token.starts_with("sap_at_v1."));
+        assert!(refresh_token.starts_with("sap_rt_v1."));
         assert!(body["access_token_expires_at"].as_str().is_some());
         assert!(body["refresh_token_expires_at"].as_str().is_some());
 
@@ -476,19 +547,20 @@ mod tests {
 
     async fn create_session_with_token(state: &Arc<AppState>) -> (SessionId, String) {
         let session_id = SessionId::new();
-        let access_token = mint_tokens(&session_id).unwrap().0;
+        let access_token =
+            sap_auth::token::mint_access_token(&session_id, &state.auth_config).unwrap();
         let record = SessionRecord {
             session_id,
             state: SessionState::Open,
             created_at: Utc::now(),
-            access_token_hash: hash_access_token(&access_token.0),
+            access_token_hash: hash_access_token(access_token.as_str()),
             config: SessionConfig {
                 rolling_correction: RollingCorrectionConfig::default(),
                 progressive_offline_quality: false,
             },
         };
         state.sessions.store_session(&record).await.unwrap();
-        (session_id, access_token.0)
+        (session_id, access_token.into_string())
     }
 
     #[tokio::test]
@@ -532,7 +604,9 @@ mod tests {
         let (state, _dir) = test_state().await;
         let url = start_server(state.clone()).await;
         let missing_sid = SessionId::new();
-        let token = mint_tokens(&missing_sid).unwrap().0.0;
+        let token = sap_auth::token::mint_access_token(&missing_sid, &state.auth_config)
+            .unwrap()
+            .into_string();
 
         let (status, body) = submit(
             &url,
@@ -559,5 +633,122 @@ mod tests {
         )
         .await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+
+    async fn post_refresh(
+        url: &str,
+        body: serde_json::Value,
+    ) -> (reqwest::StatusCode, serde_json::Value) {
+        let client = reqwest::Client::new();
+        let resp = client
+            .post(format!("{url}/v1/auth/refresh"))
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = resp.status();
+        let body = resp.json().await.unwrap_or(serde_json::json!({}));
+        (status, body)
+    }
+
+    #[tokio::test]
+    async fn refresh_valid_token_returns_new_access() {
+        let (state, _dir) = test_state().await;
+        let url = start_server(state.clone()).await;
+        let (_status, created) = post_session(&url, serde_json::json!({})).await;
+        let refresh_token = created["refresh_token"].as_str().unwrap().to_string();
+
+        let (status, body) =
+            post_refresh(&url, serde_json::json!({ "refresh_token": refresh_token })).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            body["access_token"]
+                .as_str()
+                .unwrap()
+                .starts_with("sap_at_v1.")
+        );
+        assert!(body["access_token_expires_at"].as_str().is_some());
+    }
+
+    #[tokio::test]
+    async fn refresh_nonexistent_token() {
+        let (state, _dir) = test_state().await;
+        let url = start_server(state.clone()).await;
+        let bogus = format!("sap_rt_v1.{}", "a".repeat(64));
+        let (status, body) =
+            post_refresh(&url, serde_json::json!({ "refresh_token": bogus })).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["error"].as_str().unwrap(), "invalid_refresh_token");
+    }
+
+    #[tokio::test]
+    async fn refresh_expired_token() {
+        let (state, _dir) = test_state().await;
+        let url = start_server(state.clone()).await;
+        let hex = "b".repeat(64);
+        let mut conn = state.redis.clone();
+        let entry = serde_json::json!({ "session_id": SessionId::new().to_string(), "exp": 1 });
+        let _: () = redis::cmd("SET")
+            .arg(format!("refresh_token:{hex}"))
+            .arg(entry.to_string())
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+
+        let (status, body) = post_refresh(
+            &url,
+            serde_json::json!({ "refresh_token": format!("sap_rt_v1.{hex}") }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["error"].as_str().unwrap(), "invalid_refresh_token");
+
+        let _: () = redis::cmd("DEL")
+            .arg(format!("refresh_token:{hex}"))
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn refresh_token_no_prefix() {
+        let (state, _dir) = test_state().await;
+        let url = start_server(state.clone()).await;
+        let (status, body) = post_refresh(
+            &url,
+            serde_json::json!({ "refresh_token": "no-prefix-token" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert_eq!(body["error"].as_str().unwrap(), "invalid_refresh_token");
+    }
+
+    #[tokio::test]
+    async fn refresh_malformed_json_400() {
+        let (state, _dir) = test_state().await;
+        let url = start_server(state.clone()).await;
+        let client = reqwest::Client::new();
+        let resp = client
+            .post(format!("{url}/v1/auth/refresh"))
+            .body("{ not valid json")
+            .header("content-type", "application/json")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn refresh_missing_body_400() {
+        let (state, _dir) = test_state().await;
+        let url = start_server(state.clone()).await;
+        let client = reqwest::Client::new();
+        let resp = client
+            .post(format!("{url}/v1/auth/refresh"))
+            .header("content-type", "application/json")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     }
 }

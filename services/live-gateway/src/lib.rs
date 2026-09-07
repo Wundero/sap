@@ -26,6 +26,7 @@ use std::sync::Arc;
 use redis::aio::ConnectionManager;
 use tokio::sync::{RwLock, mpsc};
 
+use sap_auth::config::AuthConfig;
 use sap_live_core::events::LiveEvent;
 
 use crate::chunk_handler::ChunkHandler;
@@ -51,6 +52,8 @@ pub struct AppState {
     pub sessions: SessionStore,
     /// Redis connection manager for handoff job-record creation + enqueue.
     pub redis: ConnectionManager,
+    /// HMAC token signing/validation configuration.
+    pub auth_config: Arc<AuthConfig>,
     /// Atomic session state machine (Open → Closed transitions).
     pub state_machine: Arc<SessionStateMachine>,
     /// Active WebSocket connections, used for ack broadcasts.
@@ -125,11 +128,13 @@ pub async fn build_state(
             .with_turn_pipeline(turn_pipeline.clone()),
     );
     let state_machine = Arc::new(SessionStateMachine::new(redis_client.clone()));
+    let auth_config = Arc::new(AuthConfig::from_env());
 
     Ok(Arc::new(AppState {
         config,
         sessions,
         redis: conn,
+        auth_config,
         state_machine,
         connections,
         chunk_handler,
@@ -149,12 +154,17 @@ pub(crate) mod test_support {
     /// Set `SAP_AUTH_SECRET` so token minting/validation works in tests.
     ///
     /// `std::env::set_var` is `unsafe` in edition 2024; this is a test-only
-    /// helper and the value is set exactly once before any test reads it.
+    /// helper and the value is set exactly once before any test reads it. The
+    /// value must be ≥ 32 bytes to satisfy `sap_auth::AuthConfig`'s minimum
+    /// signing-key length.
     pub(crate) fn set_auth_secret() {
         SET_SECRET.call_once(|| {
             #[allow(unsafe_code)]
             unsafe {
-                std::env::set_var("SAP_AUTH_SECRET", "live-gateway-test-secret");
+                std::env::set_var(
+                    "SAP_AUTH_SECRET",
+                    "live-gateway-test-secret-0123456789abcdef0123456789",
+                );
             }
         });
     }

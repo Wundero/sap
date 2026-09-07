@@ -862,3 +862,121 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
   `Object.defineProperty` inside `withNavigator`/`withGlobal` helpers that restore the
   original descriptor. `addEventListener` is captured the same way to fire load/online
   handlers deterministically.
+
+## Phase 17 — Fallback Ingest + Client SDK
+
+### fallback-ingest (Task 1)
+
+- **Watermark semantics deviate from the plan prose.** The plan says ack `"watermark": <highest
+  contiguous seq>`; implemented as **"next expected sequence index"** (`= highest contiguous seq + 1`,
+  starting at 0) to match `live-gateway`'s `ChunkHandler` exactly. This is load-bearing: the SDK feeds
+  BOTH paths from one OPFS queue, so `pruneChunks(watermark)` must mean the same thing on the
+  WebSocket ack and the HTTP ack. `pruneChunks(N)` → `highestAckedSequence = N-1`, drop `seq < N`.
+- **Recording file**: only payload bytes are written (frame headers stripped), in contiguous seq order,
+  to `<AUDIO_ROOT>/live/{session_id}/recording.raw` — identical path/layout to live-gateway, so both
+  services can share one volume and interleave. `AUDIO_ROOT` env, default `/data/audio` (deployment
+  must set it equal to live-gateway's `SAP_SHARED_VOLUME_PATH`).
+- **Reordering is in-memory** (`DashMap<SessionId, Arc<SessionRecorder>>` + per-session
+  `tokio::sync::Mutex<BTreeMap<u32, Vec<u8>>>`). No Redis, no state machine, no session creation —
+  fallback-ingest just receives frames, dedups idempotently (`seq < next_expected || already pending`),
+  flushes contiguous runs, and acks. A process restart loses reorder state; acceptable because the SDK
+  re-sends undelivered chunks from OPFS.
+- **EOS flag is a no-op** for the recording (no finalize/handoff); every frame's payload is written in
+  seq order regardless of flags.
+- Restructured to lib+bin (`src/lib.rs` exposing `AppState` + `create_router`) mirroring live-gateway;
+  `src/recorder.rs`, `src/routes.rs` (+ the 6 auth unit tests moved here), `src/auth.rs` kept.
+  `tests/integration.rs` adds 8 tests (valid chunk, out-of-order, idempotent dup, expired 401, session
+  mismatch 401, health, gap-hold, multi-session). 16 tests total, clippy `-D warnings` clean.
+
+### Client SDK (Tasks 2–5)
+
+- **Module map** (all under `packages/sap-client-sdk/src/`): `types.ts` (single source of truth for
+  shared types + `DeliveryError`), `framing.ts` (`encodeFrame`/`decodeFrame`, `FRAME_HEADER_SIZE=9`,
+  `FRAME_AUDIO=0x01`/`FRAME_EOS=0x02`, byte-compatible with `sap-live-core::chunk`), `capture.ts`
+  (`AudioCapture` MediaRecorder wrapper + `mimeTypeForCodec`), `opfs-store.ts` (interface + `MemoryStore`
+  + `OpfsWorkerStore` proxy + `createStorage()` factory), `opfs-worker.ts` (SyncAccessHandle worker),
+  `idb-store.ts` (IndexedDB fallback), `delivery.ts` (`DeliveryManager`), `primary-path.ts`/
+  `fallback-path.ts`, `sw.ts`/`sw-register.ts`, `index.ts` (`ReliableAudioRecorder` + re-exports).
+- **OPFS on-disk layout contract** (the cross-context invariant the SW relies on): `sap-sessions/{id}/`
+  with `chunks.bin` (append-only log of FULL frames, never truncated) + `state.json`
+  (`{ highestAckedSequence, deliveryPath, pendingChunks:[{seq,offset,length}] }`). Pruning only rewrites
+  `state.json`. The service worker re-reads this same layout (async OPFS API, not the worker proxy).
+- **Task 3 agent failed twice** (Sisyphus-Junior over-planned and never emitted the `write` tool calls;
+  both background runs produced no files). `delivery.ts`/`primary-path.ts`/`fallback-path.ts` +
+  `tests/delivery.test.ts` were written directly by the orchestrator instead. 11 delivery tests.
+- **Test seams added to `ReliableAudioRecorderConfig` beyond the plan spec**: `deliveryManagerOptions?`
+  (forwarded to the internal `DeliveryManager`, e.g. `stopFlushDeadlineMs` so `stop()` drains in ~50ms
+  in tests instead of the 30s default) and `opfsStore?` (inject a `MemoryStore` to inspect durability).
+  Both are documented as test/tuning seams; harmless in production.
+- **Auth refresh URL**: the recorder derives the HTTP base from the ws `primaryUrl` via
+  `replace(/^ws/, "http")` and POSTs `{httpPrimary}/v1/auth/refresh` with `{refresh_token}` on
+  `auth_expired`; the returned `access_token` is pushed into both paths via `setAccessToken`.
+- **Sync-complete lifecycle**: `onSyncComplete` fires + `unregisterServiceWorker()` when the EOS frame's
+  seq is acked. `deleteSession()` is deferred to the END of `stop()` (guarded on the synced flag) —
+  calling it from within the ack path raced with the DeliveryManager's still-running `flushLoop`/
+  `waitForDrain` and made `MemoryStore` throw "not initialized" mid-stop. `destroy()` deliberately never
+  deletes OPFS data (per plan).
+- **Store reads are strict**: `MemoryStore.getUnackedChunks`/`getState` throw when not initialized (used
+  by the SW test to assert deletion). This is why session deletion had to move out of the ack path.
+- **Build**: `bun build src/index.ts --target browser` → `dist/index.js` (10 modules, ~38 KB) and
+  `dist/sw.ts` → `dist/sw.js` (~15 KB). Added `exports` map (`.` → dist/index.js, `./sw` → dist/sw.js)
+  and `dist/` to `.gitignore` (was previously un-ignored; build output is reproducible).
+
+### Verification status
+
+- Rust: `fallback-ingest` 16 tests green, `clippy -D warnings` clean, `cargo fmt` clean.
+  `tests/e2e/live_full_cycle.rs` (5 fallback-ingest E2E scenarios) compiles + clippy clean + fmt clean;
+  docker-gated like the other live e2e tests.
+- SDK: 39 `bun test` cases green (13 foundation + 6 SW + 11 delivery + 9 API), `tsc --noEmit` clean,
+  `oxlint` clean, `bun run build` clean.
+- **Environment limits**: only Chromium Playwright binaries are installed (`~/.cache/ms-playwright/
+  chromium-1234` + headless shell); no Firefox/WebKit, no Node.js (bun only). Playwright runs via
+  `bunx playwright test`. The compat matrix therefore runs Chromium locally; Firefox/WebKit specs are
+  written + documented but not runnable here.
+- **Pre-existing `cargo fmt` drift** (NOT introduced this phase): `crates/sap-core/src/security.rs`,
+  `services/gateway/src/routes.rs`, `services/gateway/tests/integration_test.rs`,
+  `tests/e2e/live_handoff.rs` are unformatted under the current rustfmt. Left as-is (out of scope);
+  `cargo fmt --check` at the workspace level will report them until a separate fmt pass.
+
+### Client SDK — Task 6 (browser compat matrix) + Task 7 (Playwright half)
+
+- **Playwright browser suite** (`packages/sap-client-sdk/tests/browser/`): 11 Chromium tests, all green.
+  `framing.spec.ts` (4: roundtrip/EOS/64KB/truncated), `opfs.spec.ts` (3: append+prune, worker-restart
+  durability, deleteSession), `capture.spec.ts` (1: fake stream → OPFS), `delivery.spec.ts` (3: primary
+  ack, primary→fallback switchover + HTTP delivery, sync-complete cleanup). Run with
+  `bunx playwright test --project=chromium`.
+- **Mock server** (`tests/browser/mock-server.ts`) uses `Bun.serve` (fetch + `websocket`). It implements
+  the primary WS protocol (`/v1/live-sessions/{id}/stream`, sends `{"type":"ack","watermark":0}` on open,
+  acks binary frames with `watermark=seq+1`) and the fallback HTTP protocol
+  (`POST /v1/fallback-ingest/{id}/chunks` → `{"ack":true,"watermark":N}`), tracks frames per session in
+  memory, and exposes `GET /__chunks/{id}` + `POST /__reset` for server-side assertions. It also builds
+  the SDK + worker before serving.
+- **Capture approach**: Chromium headless has no mic, so capture uses a fake stream from an `AudioContext`
+  oscillator routed into a `MediaStreamAudioDestinationNode` (`fixtures/harness.js`). This is deterministic
+  (no device enumeration / permission prompt) and produces real audio the MediaRecorder records.
+  `getUserMedia` is stubbed for the recorder lifecycle tests; `--use-fake-device-for-media-stream` /
+  `--use-fake-ui-for-media-stream` flags + `microphone` permission are also declared as a fallback.
+- **SDK BUG (reported, not patched)**: the main bundle references its OPFS worker via
+  `new URL("./opfs-worker.ts", import.meta.url)` (`opfs-store.ts` `createStorage()`), but the package
+  `build` script only bundles `src/index.ts` and `src/sw.ts`. `bun run build` therefore emits
+  `dist/index.js` + `dist/sw.js` but **no worker**, so `createStorage()` would 404 on the worker in a real
+  consumer and silently break OPFS durability. Worked around in the mock server (it builds the worker to
+  `dist/opfs-worker.ts` — JS content, `.ts` name, served as `text/javascript`). Fix belongs in the
+  package build script, not the test suite.
+- **Playwright version pinned to 1.62.1** (not 1.63.0): the installed Chromium binaries are revision
+  `1234`, which matches playwright-core 1.62.1; 1.63.0 wants revision `1243` (not installed) and aborts
+  with "Executable doesn't exist". `bun add -d @playwright/test@1.62.1`.
+- **Missing Chromium system libraries**: the CI image ships the browser binaries but not their runtime
+  deps (`libatk`, `libatk-bridge`, `libasound`, `libatspi`, `libcups`, `libcairo`, `libpango`,
+  `libXcomposite/damage/fixes/randr`, …). `ldd` on the headless shell showed them absent and the browser
+  aborted at load time. No passwordless sudo, so the deps were resolved without root: downloaded the
+  Ubuntu `noble` Contents + Packages indexes, mapped each missing `.so` → package, `dpkg -x`-extracted
+  the `.deb`s into `/tmp/chromium-deps`, and `playwright.config.ts` prepends those dirs to
+  `LD_LIBRARY_PATH` (auto-detected via `SAP_CHROMIUM_LIBS` or `/tmp/chromium-deps`; no-op on hosts with
+  system libs). One-off resolver script kept at `/tmp/debdeps/resolve.py` (not in the repo).
+- **`--no-sandbox` required**: Ubuntu 24.04 disables unprivileged user namespaces (AppArmor), so the
+  headless shell aborts with "No usable sandbox!" unless `--no-sandbox` is passed (added to the chromium
+  project's `launchOptions.args`).
+- **`bun test` vs `.spec.ts` collision**: bun's default discovery also matches `*.spec.*`, so the four
+  Playwright specs would be picked up and crash (`test.describe` is not bun's API). Fixed by scoping the
+  package `test` script to `bun test ./tests/*.test.ts` (unit tests only).

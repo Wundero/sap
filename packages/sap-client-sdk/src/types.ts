@@ -7,6 +7,9 @@
  * re-declaring these types.
  */
 
+import type { DeliveryManagerOptions } from "./delivery";
+import type { OPFSStore } from "./opfs-store";
+
 /** Audio codec used for MediaRecorder capture. */
 export type AudioCodec = "opus" | "pcm";
 
@@ -90,6 +93,10 @@ export interface ReliableAudioRecorderConfig {
   shouldFallback?: (state: FallbackState) => boolean;
   /** Interval (ms) for periodic primary health checks while on fallback. Default 30000. */
   primaryRecoveryIntervalMs?: number;
+  /** Options forwarded to the internal DeliveryManager (test seam / tuning). */
+  deliveryManagerOptions?: DeliveryManagerOptions;
+  /** Durable chunk store to use instead of auto-detecting (test seam). */
+  opfsStore?: OPFSStore;
   /** Called when a chunk is queued to the OPFS store. */
   onChunkQueued?: (sequenceIndex: number) => void;
   /** Called when a chunk is acknowledged by the server. */

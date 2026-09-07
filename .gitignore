@@ -7,3 +7,4 @@ admin-tmp/
 *.tsbuildinfo
 .env
 test-results/
+dist/

@@ -821,3 +821,44 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - **`cargo clean` regret**: ran it before reading the note above — wiped `target/` (1.2GiB)
   while sibling Rust agents may be building. Rust crates rebuild deterministically; leave
   `target/` alone until phase 17 completes.
+
+### Phase 17 — Task 4: Service worker retry tier
+
+- **SW delivery always uses the HTTP fallback path** (`POST /v1/fallback-ingest/{sessionId}/chunks`):
+  WebSockets in a background SW are unreliable (worker can die between events). `postChunk`
+  is the single transport seam; `flushUnackedChunks` is fully transport-agnostic via `FlushDeps`.
+- **`lib.dom.d.ts` lacks the SW-global-scope types**: `ServiceWorkerGlobalScope`,
+  `ExtendableEvent`, `SyncEvent`, `ExtendableMessageEvent` live in the `WebWorker` lib, and
+  `ServiceWorkerRegistration.sync` / `SyncManager` are absent from `lib.dom.d.ts` entirely.
+  tsconfig cannot gain the `WebWorker` lib (DOM/WebWorker conflict on `self`/`navigator`
+  typings — see Task 2 notes). Fix: minimal structural interfaces (`SwServiceWorkerScope`,
+  `SwExtendableEvent`, `SwSyncEvent`, `SwExtendableMessageEvent` in sw.ts; `SwSyncManager` in
+  sw-register.ts) declared locally, with runtime `"sync" in registration` / `instanceof`
+  guards before every use. If a future task adds `WebWorker` to tsconfig lib, these local
+  interfaces can be deleted in favor of the real types.
+- **Session registry design**: `sap-sessions/registry.json` = `[{ sessionId, accessToken,
+  fallbackUrl, recording? }]`, written by the main thread (`writeSessionRegistry`, exported
+  for Task 5), read by the SW (`readSessionRegistry`). Per-session `state.json` deliberately
+  carries no credentials. The `recording` flag lets the SW skip actively-recording sessions.
+- **Deviation — no delete on empty sessions**: `flushUnackedChunks` deletes a session only
+  when it delivered ≥1 chunk AND zero unacked remain. A session arriving with zero unacked
+  chunks is left alone: the main thread may still be recording, and deleting its OPFS
+  directory mid-capture loses data. Spec's literal "zero remaining ⇒ deleteSession" would
+  race the live recorder (SW sync can fire between chunk captures). Main-thread sync-complete
+  lifecycle owns cleanup for that case.
+- **SW-context store caveat**: `createStorage()` returns the IndexedDB-backed store inside a
+  service worker (SWs cannot spawn the dedicated `Worker` used by the OPFS SyncAccessHandle
+  backend). The flush logic is store-agnostic, so a SW-direct OPFS reader (Chromium exposes
+  OPFS to SWs) can be plugged in later without touching the flush loop — Task 6 compat
+  validation owns that decision.
+- **Lifecycle wiring is import-safe and testable**: top-level auto-bind only fires when
+  `self instanceof ServiceWorkerGlobalScope` (checked via `globalThis` constructor lookup —
+  the bare identifier is undeclared in bun/node). `bindServiceWorkerLifecycle` is exported so
+  test 6 exercises install/activate with a mock scope instead of mutating `globalThis.self`
+  before import (bun module caching would make that flaky).
+- **`unregisterServiceWorker()` takes no scriptURL** (contract fixed by task spec), so it
+  matches registrations whose worker `scriptURL` ends with the SDK's default path `/sw.js`.
+- **Mocking navigator under bun**: `globalThis.navigator` is configurable; tests swap it via
+  `Object.defineProperty` inside `withNavigator`/`withGlobal` helpers that restore the
+  original descriptor. `addEventListener` is captured the same way to fire load/online
+  handlers deterministically.

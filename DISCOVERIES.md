@@ -731,3 +731,42 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
   pre-existing, untouched.
 - `cargo test --workspace` fails to link `asr-live-fallback`/`asr-live-fast-en` locally
   (missing native `libsherpa-onnx-c-api`/`libonnxruntime`; Docker-only).
+
+### Phase 16 — Authentication System (HMAC tokens)
+
+- **`SessionId` lives in `sap-live-core`, not `sap-core`** as the plan assumed. `sap-auth`
+  depends on `sap-live-core` (already the case in the Phase 01 scaffold).
+- **No `sap_redis::RedisOps` trait exists.** The plan referenced it, but the codebase uses
+  `redis::aio::ConnectionManager` directly everywhere (`SessionStore` convention). `sap-auth`
+  token functions take `&mut ConnectionManager`; refresh tokens are stored at
+  `refresh_token:{hex}` as JSON `{"session_id","exp"}` with `EX = refresh_token_ttl`.
+- **Phase 01 scaffold was replaced, not extended.** The scaffold minted *stateless* HMAC
+  refresh tokens with hex signatures and no prefix. Phase 16 implements the plan spec:
+  `sap_at_v1.<base64url_payload>.<base64url_sig>` access tokens and opaque
+  `sap_rt_v1.<32_byte_hex>` refresh tokens persisted in Redis (revocable). Added `base64`
+  and `getrandom` to workspace deps (both already cached locally).
+- **`AuthConfig::from_env()` fails closed** (panics) on missing/empty/<32-byte key; the
+  panic is the security invariant. `try_from_env()` returns `Result` for testability. Added
+  `SAP_AUTH_ACCESS_TOKEN_TTL` / `SAP_AUTH_REFRESH_TOKEN_TTL` env overrides (seconds) so the
+  E2E test can use 5s/30s lifetimes; defaults remain 2h/24h.
+- **Selective `AuthLayer` application.** `AuthLayer` (tower Layer) short-circuits 401 before
+  the inner service; `AuthExtractor` reads the injected `AuthenticatedSession` from
+  extensions. Applied via a merged sub-router so only `submit-for-processing` is protected —
+  `create-session`, `auth/refresh`, `/health`, and the WS upgrade (query-param auth) stay
+  public. `refresh` is public by design: the refresh token *is* the credential.
+- **Uniform 401 for auth failures.** `submit-for-processing`'s `session_id_mismatch` moved
+  from 403 → 401 to match the no-timing-side-channel rule; fallback-ingest does the same.
+- **WS in-band refresh never disconnects.** A rejected `auth_refresh` keeps the old token
+  active and replies `auth_refresh_error`; rate-limited to 1 attempt/30s/connection. The
+  `token_expiring` hint fires once when the token is within 5 min of expiry.
+- **fallback-ingest is auth-only in this phase.** Chunk recording/processing is deferred;
+  the handler authenticates, cross-checks `session_id`, and acknowledges bytes. Default port
+  `3200` (env `PORT`). Not yet in `docker-compose.yml`.
+- **E2E `live_auth.rs` (13 scenarios) is docker-gated.** Scenarios 8–9 need fallback-ingest
+  run separately (`PORT=3200`). Scenario 11 simulates revocation via a direct Redis `DEL` of
+  `refresh_token:{hex}` — there is no public revoke endpoint in the MVP.
+- **Reaper flakiness (Phase 14) now also affects auth tests.** New session-creating tests in
+  `auth.rs`/`routes.rs` share the global `session:*` namespace; run
+  `cargo test -p live-gateway -- --test-threads=1`.
+- **Test secrets bumped to ≥32 bytes** (`live-gateway` + integration tests) to satisfy the
+  minimum signing-key length.

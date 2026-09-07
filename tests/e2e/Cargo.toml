@@ -44,6 +44,11 @@ name = "live_correction"
 path = "live_correction.rs"
 harness = true
 
+[[test]]
+name = "live_auth"
+path = "live_auth.rs"
+harness = true
+
 [dependencies]
 tokio = { workspace = true }
 redis = { workspace = true, features = ["tokio-comp", "aio", "streams", "connection-manager"] }

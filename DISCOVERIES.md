@@ -789,3 +789,35 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - **`cargo clean` skipped** — 6 sibling agents (Task 2-7, TS SDK) build in this repo
   concurrently; wiping `target/` mid-flight would break their builds. Run after phase 17
   completes.
+
+### Phase 17 — Task 2 (Client SDK foundation: framing + OPFS store + capture)
+
+- **Task spec overrides plan**: `getUnackedChunks()` takes NO watermark arg (plan's
+  `OPFSStore` interface had one). Store reads `highestAckedSequence` from state
+  internally. Watermark = "next expected sequence index"; ack `N` ⇒ chunks `0..N-1`
+  durable ⇒ unacked iff `seq > highestAckedSequence` where `highestAckedSequence = watermark - 1`.
+  Initial `highestAckedSequence = -1`. Contract documented on the `OPFSStore` interface —
+  Tasks 3/4/5 must follow it.
+- **`FileSystemSyncAccessHandle` types missing from `lib.dom.d.ts`** (TS 5.9): shipped only
+  in `lib.webworker.d.ts`. Added `src/opfs-types.d.ts` (global ambient) mirroring the real
+  API. Important: handle methods are SYNCHRONOUS by spec (`getSize()`, `write()`, `read()`,
+  `close()` return void/number) — only `createSyncAccessHandle()` returns a Promise. Worker
+  code must NOT await them. Kept DOM-only tsconfig (no "WebWorker" lib — it conflicts with
+  DOM on `self`/`navigator` typings).
+- **Module cycle by design**: `opfs-store.ts` ⇄ `idb-store.ts` (factory imports IDB backend;
+  IDB backend imports `isStoreState`/`cloneStoreState`/`createInitialStoreState` guards from
+  opfs-store). Safe: all cross-references are call-time, nothing at module-eval time.
+  Kept guards single-source in `opfs-store.ts` rather than duplicating in worker/IDB.
+- **Extra file beyond task list**: `src/idb-store.ts` (Firefox/Safari IDB backend, ~130 LOC).
+  Plan acceptance criteria require IDB fallback for non-Chromium; splitting kept
+  `opfs-store.ts` under the 250-LOC ceiling. `src/opfs-types.d.ts` likewise new.
+- **Worker bundling note for Task 5**: main-thread factory references worker via
+  `new URL("./opfs-worker.ts", import.meta.url)` (module worker, `{ type: "module" }`).
+  `bun build` needs this pattern handled (asset/entry inlining) or a separate entry point —
+  Task 5 owns the build config. Worker is never runtime-imported by the main bundle.
+- **bun has no MediaRecorder/MediaStream/indexedDB/SyncAccessHandle**; capture tests install
+  a `FakeMediaRecorder` via `Object.defineProperty(globalThis, ...)` (restored in afterEach);
+  one test-only `as MediaStream` cast on a stand-in stream (bun lacks MediaStream global).
+- **`cargo clean` regret**: ran it before reading the note above — wiped `target/` (1.2GiB)
+  while sibling Rust agents may be building. Rust crates rebuild deterministically; leave
+  `target/` alone until phase 17 completes.

@@ -1,6 +1,11 @@
 use serde::{Deserialize, Serialize};
 
 /// A span in the transcript text that was corrected.
+///
+/// Offsets are character positions into the fast-tier transcript of the
+/// correction window. `old_text`/`new_text` encode the edit kind implicitly:
+/// replace (both non-empty), insert (`old_text` empty), or delete (`new_text`
+/// empty).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CorrectionSpan {
     /// Character offset where the correction starts.
@@ -11,6 +16,15 @@ pub struct CorrectionSpan {
     pub old_text: String,
     /// The corrected text.
     pub new_text: String,
+}
+
+/// The audio time range a rolling-correction pass re-decoded.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CorrectionWindow {
+    /// Window start timestamp in seconds.
+    pub start_ts: f64,
+    /// Window end timestamp in seconds.
+    pub end_ts: f64,
 }
 
 /// All WebSocket event types, tagged by "type" field in JSON.
@@ -53,6 +67,8 @@ pub enum LiveEvent {
     },
     /// Rolling correction spans for previously-finalized text.
     Correction {
+        /// The audio time range that was re-decoded.
+        window: Option<CorrectionWindow>,
         /// The corrected spans.
         spans: Vec<CorrectionSpan>,
     },
@@ -123,6 +139,10 @@ mod tests {
     #[test]
     fn correction_roundtrip() {
         let event = LiveEvent::Correction {
+            window: Some(CorrectionWindow {
+                start_ts: 1.0,
+                end_ts: 3.0,
+            }),
             spans: vec![CorrectionSpan {
                 start_char: 0,
                 end_char: 5,

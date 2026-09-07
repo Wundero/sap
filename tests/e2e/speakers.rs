@@ -215,6 +215,7 @@ async fn passthrough_no_config_is_noop() {
         num_speakers: None,
         channel_speakers: None,
         speaker_labels: None,
+        replace_labels_in_transcript: false,
     };
     // Failing extractor + no pool proves passthrough never touches either.
     speaker_label_worker::handler::handle(conn.clone(), &msg, &passthrough_deps(&sv))
@@ -264,6 +265,7 @@ async fn count_only_leaves_clusters_unlabeled() {
         }),
         channel_speakers: None,
         speaker_labels: None,
+        replace_labels_in_transcript: false,
     };
     speaker_label_worker::handler::handle(conn.clone(), &msg, &passthrough_deps(&sv))
         .await
@@ -321,6 +323,7 @@ async fn in_cluster_matches_enrolled_speakers() {
         }),
         channel_speakers: None,
         speaker_labels: None,
+        replace_labels_in_transcript: false,
     };
     speaker_label_worker::handler::handle(conn.clone(), &msg, &deps(Some(pool.clone()), &sv))
         .await
@@ -405,6 +408,7 @@ async fn in_cluster_self_update_grows_samples() {
         num_speakers: None,
         channel_speakers: None,
         speaker_labels: None,
+        replace_labels_in_transcript: false,
     };
     speaker_label_worker::handler::handle(conn.clone(), &msg, &deps(Some(pool.clone()), &sv))
         .await
@@ -513,6 +517,7 @@ async fn external_api_labels_from_mocked_snippets() {
         num_speakers: None,
         channel_speakers: None,
         speaker_labels: None,
+        replace_labels_in_transcript: false,
     };
     speaker_label_worker::handler::handle(conn.clone(), &msg, &deps(None, &sv))
         .await
@@ -574,6 +579,7 @@ async fn external_postgres_valid_labels() {
         num_speakers: None,
         channel_speakers: None,
         speaker_labels: None,
+        replace_labels_in_transcript: false,
     };
     speaker_label_worker::handler::handle(conn.clone(), &msg, &deps(None, &sv))
         .await
@@ -621,6 +627,7 @@ async fn external_postgres_invalid_identifier_rejected() {
         num_speakers: None,
         channel_speakers: None,
         speaker_labels: None,
+        replace_labels_in_transcript: false,
     };
     let err = speaker_label_worker::handler::handle(conn.clone(), &msg, &deps(None, &sv))
         .await

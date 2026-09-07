@@ -140,6 +140,7 @@ async fn test_idempotent_handler_skips_label_clearing_on_redelivery() {
         num_speakers: None,
         channel_speakers: None,
         speaker_labels: None,
+        replace_labels_in_transcript: false,
     };
     handler::handle(conn.clone(), &msg, &deps())
         .await

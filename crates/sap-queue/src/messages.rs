@@ -3,6 +3,14 @@ use std::collections::HashMap;
 use sap_core::types::{ChannelSpeakers, JobId, KeytermEntry, SpeakerCountRange, SpeakerSource};
 use serde::{Deserialize, Serialize};
 
+/// Serde default for opt-out booleans that default to `true` (mirrors
+/// `sap_core::types::default_true`). Old payloads omitting the field parse to
+/// `true`, matching the application default for
+/// [`SpeakerLabelMessage::replace_labels_in_transcript`].
+const fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PreprocessMessage {
     pub job_id: JobId,
@@ -77,6 +85,13 @@ pub struct SpeakerLabelMessage {
     /// map (in `channel_speakers`) takes precedence for covered channels.
     #[serde(default)]
     pub speaker_labels: Option<HashMap<String, String>>,
+    /// Rewrite spoken candidate names to their resolved speaker label in the
+    /// transcript (§13.2). `true` by default (opt-out): when `true` and the
+    /// resolved tier is `in_cluster`, matched speakers' stored candidate names
+    /// are replaced in-transcript with their resolved label. `false` leaves
+    /// spoken names untouched while labeling still happens.
+    #[serde(default = "default_true")]
+    pub replace_labels_in_transcript: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -296,6 +311,7 @@ mod tests {
             num_speakers: None,
             channel_speakers: None,
             speaker_labels: None,
+            replace_labels_in_transcript: true,
         };
         let json = serde_json::to_string(&msg).unwrap();
         let back: SpeakerLabelMessage = serde_json::from_str(&json).unwrap();
@@ -313,6 +329,7 @@ mod tests {
             }),
             channel_speakers: None,
             speaker_labels: None,
+            replace_labels_in_transcript: false,
         };
         let json = serde_json::to_string(&msg).unwrap();
         let back: SpeakerLabelMessage = serde_json::from_str(&json).unwrap();
@@ -355,6 +372,7 @@ mod tests {
                 "spk_0".to_string(),
                 "Default".to_string(),
             )])),
+            replace_labels_in_transcript: true,
         };
         let json = serde_json::to_string(&msg).unwrap();
         let back: SpeakerLabelMessage = serde_json::from_str(&json).unwrap();
@@ -371,6 +389,10 @@ mod tests {
         let back: SpeakerLabelMessage = serde_json::from_value(json).unwrap();
         assert_eq!(back.channel_speakers, None);
         assert_eq!(back.speaker_labels, None);
+        assert!(
+            back.replace_labels_in_transcript,
+            "missing replace_labels_in_transcript defaults to true"
+        );
     }
 
     #[test]

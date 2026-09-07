@@ -123,6 +123,7 @@ async fn clears_labels_preserves_clusters_and_forwards_webhook() {
         num_speakers: None,
         channel_speakers: None,
         speaker_labels: None,
+        replace_labels_in_transcript: false,
     };
     producer
         .enqueue("q:speaker-label", &msg)
@@ -171,6 +172,7 @@ async fn no_webhook_url_means_none_in_finalize_message() {
         num_speakers: None,
         channel_speakers: None,
         speaker_labels: None,
+        replace_labels_in_transcript: false,
     };
     handler::handle(conn.clone(), &msg, &deps())
         .await
@@ -326,12 +328,13 @@ async fn per_channel_speakers_resolve_and_override_labels() {
                 }),
                 num_speakers: None,
                 speaker_labels: Some(std::collections::HashMap::from([(
-                    "ch1_spk_00".to_string(),
+                    "bob-mc".to_string(),
                     "Patient".to_string(),
                 )])),
             },
         ]),
         speaker_labels: None,
+        replace_labels_in_transcript: false,
     };
 
     let deps = SpeakerLabelDeps {
@@ -364,4 +367,121 @@ async fn per_channel_speakers_resolve_and_override_labels() {
 
     cleanup(&mut conn, &[&job_key, Q_FINALIZE]).await;
     cleanup_enrollments(&pool).await;
+}
+
+fn text_segment(cluster_id: &str, start: f64, end: f64, text: &str) -> Segment {
+    Segment {
+        start,
+        end,
+        speaker: SpeakerCluster {
+            cluster_id: cluster_id.to_string(),
+            label: None,
+            confidence: None,
+        },
+        language: "en".into(),
+        text: text.into(),
+        confidence: 0.9,
+        snr: None,
+        escalated: false,
+        escalation_failed: false,
+        agreement_score: None,
+        flagged_for_review: false,
+        hypotheses: None,
+        contested_spans: None,
+        channel: None,
+        keyterms: None,
+    }
+}
+
+async fn run_name_replacement(replace: bool) -> Vec<Segment> {
+    let mut conn = test_conn().await;
+    let pool = pg_pool().await;
+    cleanup_enrollments(&pool).await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let sv = tmp.path().to_str().expect("path").to_string();
+    let job_id = JobId::new();
+    let job_key = format!("job:{job_id}");
+
+    let alice_audio = sap_audio::io::generate_speech_like(SAMPLE_RATE, 0.5);
+    let alice_id = in_cluster::enroll_speaker(
+        &pool,
+        &MockEmbeddingExtractor,
+        "alice",
+        "Alice",
+        &["Dr. Alice Smith".to_string(), "Alice".to_string()],
+        &samples_to_wav(&alice_audio),
+        "",
+    )
+    .await
+    .expect("enroll speaker");
+
+    let dir = format!("{sv}/{job_id}");
+    std::fs::create_dir_all(&dir).expect("create job dir");
+    sap_audio::io::write_wav(format!("{dir}/original.wav"), &alice_audio, SAMPLE_RATE)
+        .expect("write original.wav");
+
+    let segments = vec![text_segment("spk_0", 0.0, 0.5, "thanks Dr. Alice Smith")];
+    let json = serde_json::to_string(&segments).expect("serialize segments");
+    let _: i64 = cmd("HSET")
+        .arg(&job_key)
+        .arg("segments")
+        .arg(&json)
+        .query_async(&mut conn)
+        .await
+        .expect("seed segments");
+
+    let msg = SpeakerLabelMessage {
+        job_id,
+        speaker_source: Some(SpeakerSource::InCluster {
+            ids: Some(vec![alice_id.to_string()]),
+            enrollment_confidence_floor: None,
+            enrollment_sample_cap: None,
+        }),
+        num_speakers: None,
+        channel_speakers: None,
+        speaker_labels: Some(std::collections::HashMap::from([(
+            "alice".to_string(),
+            "Clinician".to_string(),
+        )])),
+        replace_labels_in_transcript: replace,
+    };
+
+    let deps = SpeakerLabelDeps {
+        embedding: Arc::new(MockEmbeddingExtractor),
+        pool: Some(pool.clone()),
+        config: SpeakerLabelConfig {
+            shared_volume: sv.clone(),
+            ..SpeakerLabelConfig::default()
+        },
+    };
+
+    handler::handle(conn.clone(), &msg, &deps)
+        .await
+        .expect("handler succeeds");
+
+    let mut state = JobState::new(conn.clone());
+    let stored = state
+        .get_segments(&job_id.to_string())
+        .await
+        .expect("read segments");
+
+    cleanup(&mut conn, &[&job_key, Q_FINALIZE]).await;
+    cleanup_enrollments(&pool).await;
+    stored
+}
+
+#[tokio::test]
+async fn replace_labels_in_transcript_true_rewrites_names() {
+    let stored = run_name_replacement(true).await;
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].speaker.label.as_deref(), Some("Clinician"));
+    assert_eq!(stored[0].text, "thanks Clinician");
+}
+
+#[tokio::test]
+async fn replace_labels_in_transcript_false_leaves_text_untouched() {
+    let stored = run_name_replacement(false).await;
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].speaker.label.as_deref(), Some("Clinician"));
+    assert_eq!(stored[0].text, "thanks Dr. Alice Smith");
 }

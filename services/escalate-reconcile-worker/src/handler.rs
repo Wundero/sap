@@ -78,6 +78,9 @@ pub async fn process(
     let num_speakers = request.as_ref().and_then(|r| r.num_speakers.clone());
     let channel_speakers = request.as_ref().and_then(|r| r.channel_speakers.clone());
     let speaker_labels = request.as_ref().and_then(|r| r.speaker_labels.clone());
+    let replace_labels_in_transcript = request
+        .as_ref()
+        .is_none_or(|r| r.replace_labels_in_transcript);
 
     let done: Option<String> = guard_state
         .hget(&job_id, "escalate_reconcile_done")
@@ -95,6 +98,7 @@ pub async fn process(
             num_speakers,
             channel_speakers,
             speaker_labels,
+            replace_labels_in_transcript,
         )
         .await?;
         return Ok(());
@@ -154,6 +158,7 @@ pub async fn process(
         num_speakers,
         channel_speakers,
         speaker_labels,
+        replace_labels_in_transcript,
     )
     .await?;
 
@@ -375,7 +380,8 @@ fn slice_segment_audio(audio_path: &str, segment: &Segment) -> anyhow::Result<Ve
 }
 
 /// Enqueue a [`SpeakerLabelMessage`] carrying the request's speaker source,
-/// speaker-count bounds, per-channel config, and label overrides.
+/// speaker-count bounds, per-channel config, label overrides, and the
+/// in-transcript name-replacement flag.
 async fn enqueue_speaker_label(
     conn: &ConnectionManager,
     job_id: JobId,
@@ -383,6 +389,7 @@ async fn enqueue_speaker_label(
     num_speakers: Option<SpeakerCountRange>,
     channel_speakers: Option<Vec<ChannelSpeakers>>,
     speaker_labels: Option<HashMap<String, String>>,
+    replace_labels_in_transcript: bool,
 ) -> Result<()> {
     let mut producer = StreamProducer::new(conn.clone());
     producer
@@ -394,6 +401,7 @@ async fn enqueue_speaker_label(
                 num_speakers,
                 channel_speakers,
                 speaker_labels,
+                replace_labels_in_transcript,
             },
         )
         .await

@@ -11,3 +11,4 @@ pub mod external_postgres;
 pub mod handler;
 pub mod in_cluster;
 pub mod label;
+pub mod name_replace;

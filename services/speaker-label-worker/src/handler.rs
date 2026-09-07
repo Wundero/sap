@@ -6,7 +6,7 @@
 //! external-Postgres. The latter three converge on the same centroid +
 //! cosine-similarity matching step.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use redis::AsyncCommands;
@@ -24,6 +24,7 @@ use crate::embedding::{EmbeddingExtractor, decode_wav_bytes};
 use crate::external_api::{self, UserAudioSnippet};
 use crate::external_postgres;
 use crate::in_cluster;
+use crate::name_replace::{self, ResolvedSpeaker};
 
 /// Service-level configuration for the speaker-label worker.
 #[derive(Debug, Clone, PartialEq)]
@@ -66,6 +67,8 @@ pub struct SpeakerLabelDeps {
 struct Candidate {
     label: String,
     speaker_id: Option<Uuid>,
+    user_id: Option<String>,
+    candidate_names: Vec<String>,
     embedding: Vec<f32>,
 }
 
@@ -92,10 +95,15 @@ pub async fn handle(
     let mut state = JobState::new(conn.clone());
     let mut segments = state.get_segments(&job_id).await?;
 
-    if msg.channel_speakers.is_some() && segments.iter().any(|s| s.channel.is_some()) {
-        label_by_channel(msg, &mut segments, &conn, &job_id, deps).await?;
+    let resolved = if msg.channel_speakers.is_some() && segments.iter().any(|s| s.channel.is_some())
+    {
+        label_by_channel(msg, &mut segments, &conn, &job_id, deps).await?
     } else {
-        label_top_level(msg, &mut segments, &conn, &job_id, deps).await?;
+        label_top_level(msg, &mut segments, &conn, &job_id, deps).await?
+    };
+
+    if msg.replace_labels_in_transcript {
+        name_replace::replace_names_in_transcript(&mut segments, &resolved);
     }
 
     let json = serde_json::to_string(&segments)?;
@@ -122,14 +130,15 @@ pub async fn handle(
 ///
 /// The passthrough/count-only tiers clear labels; a configured
 /// [`SpeakerSource`] runs its full-labeling tier. `speaker_labels` overrides
-/// the matched label for covered cluster ids.
+/// the matched label for covered user ids. Returns the matched enrolled
+/// speakers for in-transcript name replacement (empty outside `in_cluster`).
 async fn label_top_level(
     msg: &SpeakerLabelMessage,
     segments: &mut [Segment],
     conn: &ConnectionManager,
     job_id: &str,
     deps: &SpeakerLabelDeps,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<ResolvedSpeaker>> {
     match &msg.speaker_source {
         None => {
             clear_labels(segments, None);
@@ -138,9 +147,10 @@ async fn label_top_level(
             } else {
                 debug!(job_id = %job_id, "passthrough: cleared speaker labels");
             }
+            Ok(Vec::new())
         }
         Some(source) => {
-            let matches = dispatch(
+            let (matches, resolved) = dispatch(
                 source,
                 segments,
                 None,
@@ -151,9 +161,9 @@ async fn label_top_level(
             )
             .await?;
             write_speaker_matches(conn, job_id, &matches).await?;
+            Ok(resolved)
         }
     }
-    Ok(())
 }
 
 /// Apply per-channel labeling when `channel_speakers` is present and segments
@@ -162,17 +172,19 @@ async fn label_top_level(
 /// Segments are partitioned by channel; each channel resolves its effective
 /// config as `channel_speakers[i]` fields when present, else the top-level
 /// message fields, else the "none" tier. Segments missing a channel (mixed
-/// input) are treated as "none" tier.
+/// input) are treated as "none" tier. Returns the matched enrolled speakers
+/// across all channels for in-transcript name replacement.
 async fn label_by_channel(
     msg: &SpeakerLabelMessage,
     segments: &mut [Segment],
     conn: &ConnectionManager,
     job_id: &str,
     deps: &SpeakerLabelDeps,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Vec<ResolvedSpeaker>> {
     let channels: BTreeSet<i32> = segments.iter().filter_map(|s| s.channel).collect();
 
     let mut all_matches: Vec<SpeakerMatchRecord> = Vec::new();
+    let mut all_resolved: Vec<ResolvedSpeaker> = Vec::new();
     let mut did_full_label = false;
 
     for channel in channels {
@@ -194,7 +206,7 @@ async fn label_by_channel(
             }
             Some(source) => {
                 did_full_label = true;
-                let matches = dispatch(
+                let (matches, resolved) = dispatch(
                     source,
                     segments,
                     Some(channel),
@@ -205,6 +217,7 @@ async fn label_by_channel(
                 )
                 .await?;
                 all_matches.extend(matches);
+                all_resolved.extend(resolved);
             }
         }
     }
@@ -220,12 +233,13 @@ async fn label_by_channel(
         write_speaker_matches(conn, job_id, &all_matches).await?;
     }
 
-    Ok(())
+    Ok(all_resolved)
 }
 
 /// Route a configured [`SpeakerSource`] to its full-labeling tier, restricted
-/// to `channel` (when `Some`) and returning the in-cluster `speaker_matches`
-/// records (empty for the external tiers).
+/// to `channel` (when `Some`). Returns the in-cluster `speaker_matches`
+/// records plus the matched enrolled speakers for name replacement (both empty
+/// for the external tiers).
 async fn dispatch(
     source: &SpeakerSource,
     segments: &mut [Segment],
@@ -234,7 +248,7 @@ async fn dispatch(
     conn: &ConnectionManager,
     job_id: &str,
     deps: &SpeakerLabelDeps,
-) -> anyhow::Result<Vec<SpeakerMatchRecord>> {
+) -> anyhow::Result<(Vec<SpeakerMatchRecord>, Vec<ResolvedSpeaker>)> {
     match source {
         SpeakerSource::InCluster { ids, .. } => {
             let pool = deps.pool.as_ref().ok_or_else(|| {
@@ -248,6 +262,8 @@ async fn dispatch(
                     speaker.samples.iter().map(|sample| Candidate {
                         label: speaker.display_name.clone(),
                         speaker_id: Some(speaker.speaker_id),
+                        user_id: Some(speaker.user_id.clone()),
+                        candidate_names: speaker.candidate_names.clone(),
                         embedding: sample.embedding.clone(),
                     })
                 })
@@ -348,8 +364,10 @@ async fn embed_snippets(
         };
         let embedding = extractor.extract(&samples, rate).await?;
         out.push(Candidate {
-            label: snippet.user_id,
+            label: snippet.user_id.clone(),
             speaker_id: None,
+            user_id: Some(snippet.user_id),
+            candidate_names: Vec::new(),
             embedding,
         });
     }
@@ -358,7 +376,8 @@ async fn embed_snippets(
 
 /// Shared matching step: compute centroids, match against candidates, and
 /// assign labels. For the in-cluster tier, returns `speaker_matches` for the
-/// enrollment self-update loop (written by the caller).
+/// enrollment self-update loop plus the matched enrolled speakers for
+/// in-transcript name replacement; both are empty for the external tiers.
 async fn label_with_candidates(
     segments: &mut [Segment],
     channel: Option<i32>,
@@ -367,7 +386,7 @@ async fn label_with_candidates(
     job_id: &str,
     deps: &SpeakerLabelDeps,
     in_cluster: bool,
-) -> anyhow::Result<Vec<SpeakerMatchRecord>> {
+) -> anyhow::Result<(Vec<SpeakerMatchRecord>, Vec<ResolvedSpeaker>)> {
     let audio_path = format!("{}/{job_id}/original.wav", deps.config.shared_volume);
     let centroids = crate::label::compute_cluster_centroids(
         segments,
@@ -387,13 +406,30 @@ async fn label_with_candidates(
     );
 
     let mut labels: HashMap<String, (String, Option<Uuid>, f64)> = HashMap::new();
+    let mut resolved: Vec<ResolvedSpeaker> = Vec::new();
+    let mut resolved_users: HashSet<String> = HashSet::new();
     for (centroid, best) in centroids.iter().zip(&matches) {
         if let Some(best) = best {
             let candidate = &candidates[best.candidate_index];
+            let resolved_label = override_label(
+                candidate.user_id.as_deref(),
+                &candidate.label,
+                speaker_labels,
+            );
             labels.insert(
                 centroid.cluster_id.clone(),
-                (candidate.label.clone(), candidate.speaker_id, best.score),
+                (resolved_label.clone(), candidate.speaker_id, best.score),
             );
+            if in_cluster
+                && let Some(user_id) = &candidate.user_id
+                && resolved_users.insert(user_id.clone())
+            {
+                resolved.push(ResolvedSpeaker {
+                    user_id: user_id.clone(),
+                    resolved_label,
+                    candidate_names: candidate.candidate_names.clone(),
+                });
+            }
         }
     }
 
@@ -403,11 +439,7 @@ async fn label_with_candidates(
         }
         match labels.get(&segment.speaker.cluster_id) {
             Some((label, _, confidence)) => {
-                segment.speaker.label = Some(override_label(
-                    &segment.speaker.cluster_id,
-                    label,
-                    speaker_labels,
-                ));
+                segment.speaker.label = Some(label.clone());
                 segment.speaker.confidence = Some(*confidence);
             }
             None => {
@@ -417,22 +449,23 @@ async fn label_with_candidates(
         }
     }
 
-    if in_cluster {
-        build_speaker_matches(segments, &labels, job_id, &deps.config.shared_volume)
+    let speaker_matches = if in_cluster {
+        build_speaker_matches(segments, &labels, job_id, &deps.config.shared_volume)?
     } else {
-        Ok(Vec::new())
-    }
+        Vec::new()
+    };
+    Ok((speaker_matches, resolved))
 }
 
-/// Apply the `speaker_labels` override (if present) over the resolved label.
+/// Apply the `speaker_labels` override (if present) over the resolved label,
+/// keyed by the matched speaker's user id.
 fn override_label(
-    cluster_id: &str,
+    user_id: Option<&str>,
     resolved: &str,
     speaker_labels: &Option<HashMap<String, String>>,
 ) -> String {
-    speaker_labels
-        .as_ref()
-        .and_then(|map| map.get(cluster_id))
+    user_id
+        .and_then(|id| speaker_labels.as_ref().and_then(|map| map.get(id)))
         .cloned()
         .unwrap_or_else(|| resolved.to_owned())
 }

@@ -109,10 +109,20 @@ pub struct RoverResult {
 
 /// A single edit operation mapping a hypothesis onto the reference (primary)
 /// hypothesis during Levenshtein alignment.
-enum AlignmentOp {
+///
+/// Indices are 0-based positions into the reference (first tuple element) and
+/// hypothesis (second tuple element) word slices. `Insert`/`Delete` carry a
+/// single index because they touch only one sequence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlignmentOp {
+    /// The reference and hypothesis words at the two indices match.
     Match(usize, usize),
+    /// The reference word at the first index is substituted by the hypothesis
+    /// word at the second index.
     Sub(usize, usize),
+    /// A hypothesis word at the index is inserted (no reference word).
     Insert(usize),
+    /// A reference word at the index is deleted (no hypothesis word).
     Delete(usize),
 }
 
@@ -130,7 +140,8 @@ fn confidence_at(confidences: &[&[f64]], row: usize, col: usize) -> Option<f64> 
 /// Computes a Levenshtein edit-distance alignment between `ref_words` and
 /// `hyp_words` (all edit costs `1.0`; match/substitution distinguished by
 /// case-insensitive word identity). Returns ops in forward order.
-fn levenshtein_align(ref_words: &[String], hyp_words: &[String]) -> Vec<AlignmentOp> {
+#[must_use]
+pub fn levenshtein_align(ref_words: &[String], hyp_words: &[String]) -> Vec<AlignmentOp> {
     let ref_norm: Vec<String> = ref_words.iter().map(|w| normalize_word(w)).collect();
     let hyp_norm: Vec<String> = hyp_words.iter().map(|w| normalize_word(w)).collect();
     let m = ref_words.len();

@@ -115,7 +115,7 @@ pub enum SpeakerSource {
 /// `{ "min": int|null, "max": int|null }`: `min: None` means no lower bound,
 /// `max: None` means no upper bound (auto-detect). The legacy V1 integer form
 /// is intentionally **not** accepted — no alias or untagged tolerance exists.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SpeakerCountRange {
     /// Inclusive lower bound on detected speakers. `None` = no constraint.
     #[serde(default)]

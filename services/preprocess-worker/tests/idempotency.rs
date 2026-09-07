@@ -1,7 +1,7 @@
 use redis::aio::ConnectionManager;
 use redis::cmd;
 use sap_audio::io;
-use sap_core::types::JobId;
+use sap_core::types::{JobId, SpeakerCountRange};
 use sap_queue::messages::{DiarizeMessage, PreprocessMessage, TranscribeMessage};
 use sap_queue::streams::{Q_DIARIZE, Q_TRANSCRIBE_PRIMARY};
 use sap_redis::producer::StreamProducer;
@@ -193,7 +193,10 @@ async fn test_idempotent_handler_skips_work_on_redelivery() {
     for m in &ours {
         assert_eq!(
             m.num_speakers,
-            Some(2),
+            Some(SpeakerCountRange {
+                min: Some(2),
+                max: Some(2)
+            }),
             "diarize fan-out must carry num_speakers from request_json"
         );
     }

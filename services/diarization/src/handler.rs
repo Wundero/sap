@@ -12,6 +12,8 @@ use sherpa_onnx::{OfflineSpeakerDiarization, OfflineSpeakerDiarizationConfig};
 use std::io::Cursor;
 use std::sync::Arc;
 
+use crate::clustering::{cluster_constrained, unique_speaker_count};
+
 /// One speaker turn within a diarization result.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct DiarizationTurn {
@@ -40,7 +42,8 @@ pub struct AppState {
 /// Abstraction over speaker diarization engines.
 #[async_trait]
 pub trait Diarizer: Send + Sync {
-    /// Run diarization on mono f32 samples.
+    /// Run diarization on mono f32 samples, constraining the speaker count
+    /// to `[min_speakers, max_speakers]` where present.
     ///
     /// # Errors
     ///
@@ -48,7 +51,8 @@ pub trait Diarizer: Send + Sync {
     async fn diarize(
         &self,
         samples: &[f32],
-        num_speakers: Option<u32>,
+        min_speakers: Option<u32>,
+        max_speakers: Option<u32>,
     ) -> Result<Vec<DiarizationTurn>, String>;
 }
 
@@ -67,17 +71,16 @@ impl SherpaDiarizer {
     pub fn new(config: OfflineSpeakerDiarizationConfig) -> Self {
         Self { config }
     }
-}
 
-#[async_trait]
-impl Diarizer for SherpaDiarizer {
-    async fn diarize(
+    /// Run a single clustering pass with `num_clusters` (`-1` = auto).
+    /// Returns the speaker turns and the number of distinct speakers.
+    fn run(
         &self,
         samples: &[f32],
-        num_speakers: Option<u32>,
-    ) -> Result<Vec<DiarizationTurn>, String> {
+        num_clusters: i32,
+    ) -> Result<(Vec<DiarizationTurn>, usize), String> {
         let mut config = self.config.clone();
-        config.clustering.num_clusters = num_speakers.map_or(-1, |n| n as i32);
+        config.clustering.num_clusters = num_clusters;
 
         let diarizer = OfflineSpeakerDiarization::create(&config)
             .ok_or_else(|| "failed to create offline speaker diarization".to_string())?;
@@ -86,7 +89,7 @@ impl Diarizer for SherpaDiarizer {
             .process(samples)
             .ok_or_else(|| "diarization processing failed".to_string())?;
 
-        let turns = result
+        let turns: Vec<DiarizationTurn> = result
             .sort_by_start_time()
             .into_iter()
             .map(|seg| DiarizationTurn {
@@ -96,7 +99,34 @@ impl Diarizer for SherpaDiarizer {
             })
             .collect();
 
-        Ok(turns)
+        let count = unique_speaker_count(&turns);
+        Ok((turns, count))
+    }
+}
+
+#[async_trait]
+impl Diarizer for SherpaDiarizer {
+    async fn diarize(
+        &self,
+        samples: &[f32],
+        min_speakers: Option<u32>,
+        max_speakers: Option<u32>,
+    ) -> Result<Vec<DiarizationTurn>, String> {
+        match (min_speakers, max_speakers) {
+            // No bounds: one fully automatic pass.
+            (None, None) => Ok(self.run(samples, -1)?.0),
+            // Equal bounds: one fixed-target pass.
+            (Some(n), Some(m)) if n == m => {
+                let target = i32::try_from(n)
+                    .map_err(|_| "speaker count exceeds supported range".to_string())?;
+                Ok(self.run(samples, target)?.0)
+            }
+            // Ranged bounds: auto pass first, then a single constrained
+            // re-pass only if the auto count violates a bound.
+            (min, max) => {
+                cluster_constrained(|num_clusters| self.run(samples, num_clusters), min, max)
+            }
+        }
     }
 }
 
@@ -109,7 +139,8 @@ impl Diarizer for MockDiarizer {
     async fn diarize(
         &self,
         _samples: &[f32],
-        _num_speakers: Option<u32>,
+        _min_speakers: Option<u32>,
+        _max_speakers: Option<u32>,
     ) -> Result<Vec<DiarizationTurn>, String> {
         Ok(vec![
             DiarizationTurn {
@@ -181,8 +212,12 @@ pub async fn diarize(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<DiarizeResponse>, (StatusCode, String)> {
-    let num_speakers = headers
-        .get("X-Num-Speakers")
+    let min_speakers = headers
+        .get("X-Min-Speakers")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u32>().ok());
+    let max_speakers = headers
+        .get("X-Max-Speakers")
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u32>().ok());
 
@@ -190,7 +225,7 @@ pub async fn diarize(
 
     let turns = state
         .diarizer
-        .diarize(&samples, num_speakers)
+        .diarize(&samples, min_speakers, max_speakers)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -244,17 +279,49 @@ mod tests {
         assert_eq!(response.0.turns[1].speaker, "speaker_01");
     }
 
+    struct RecordingDiarizer {
+        seen: std::sync::Mutex<Option<(Option<u32>, Option<u32>)>>,
+    }
+
+    #[async_trait]
+    impl Diarizer for RecordingDiarizer {
+        async fn diarize(
+            &self,
+            _samples: &[f32],
+            min_speakers: Option<u32>,
+            max_speakers: Option<u32>,
+        ) -> Result<Vec<DiarizationTurn>, String> {
+            *self.seen.lock().unwrap() = Some((min_speakers, max_speakers));
+            Ok(vec![])
+        }
+    }
+
     #[tokio::test]
-    async fn diarize_with_header_parses_num_speakers() {
+    async fn diarize_forwards_parsed_bounds_to_diarizer() {
+        let recorder = Arc::new(RecordingDiarizer {
+            seen: std::sync::Mutex::new(None),
+        });
         let state = AppState {
-            diarizer: Arc::new(MockDiarizer),
+            diarizer: recorder.clone(),
         };
         let mut headers = HeaderMap::new();
-        headers.insert("X-Num-Speakers", "3".parse().unwrap());
+        headers.insert("X-Min-Speakers", "2".parse().unwrap());
+        headers.insert("X-Max-Speakers", "4".parse().unwrap());
         let wav = make_test_wav();
-        let response = diarize(State(state), headers, Bytes::from(wav))
-            .await
-            .unwrap();
-        assert_eq!(response.0.turns.len(), 2);
+        let _ = diarize(State(state), headers, Bytes::from(wav)).await;
+        assert_eq!(*recorder.seen.lock().unwrap(), Some((Some(2), Some(4))));
+    }
+
+    #[tokio::test]
+    async fn diarize_ignores_missing_bounds() {
+        let recorder = Arc::new(RecordingDiarizer {
+            seen: std::sync::Mutex::new(None),
+        });
+        let state = AppState {
+            diarizer: recorder.clone(),
+        };
+        let wav = make_test_wav();
+        let _ = diarize(State(state), HeaderMap::new(), Bytes::from(wav)).await;
+        assert_eq!(*recorder.seen.lock().unwrap(), Some((None, None)));
     }
 }

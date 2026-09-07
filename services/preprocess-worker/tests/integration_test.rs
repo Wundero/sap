@@ -171,7 +171,13 @@ async fn handler_detects_speech_writes_segments_and_fans_out() {
     let diarize_msg: DiarizeMessage = read_for_job(&mut conn, Q_DIARIZE, job_id).await;
     assert_eq!(diarize_msg.job_id, job_id);
     assert_eq!(diarize_msg.audio_path, audio_path);
-    assert_eq!(diarize_msg.num_speakers, Some(3));
+    assert_eq!(
+        diarize_msg.num_speakers,
+        Some(SpeakerCountRange {
+            min: Some(3),
+            max: Some(3)
+        })
+    );
 
     // Then: downstream messages enqueued on q:transcribe-primary
     let transcribe_msg: TranscribeMessage =
@@ -259,7 +265,13 @@ async fn handler_silence_produces_zero_segments_still_fans_out() {
     // Then: downstream messages STILL enqueued (0 segments is valid)
     let diarize_msg: DiarizeMessage = read_for_job(&mut conn, Q_DIARIZE, job_id).await;
     assert_eq!(diarize_msg.job_id, job_id);
-    assert_eq!(diarize_msg.num_speakers, Some(2));
+    assert_eq!(
+        diarize_msg.num_speakers,
+        Some(SpeakerCountRange {
+            min: Some(2),
+            max: Some(2)
+        })
+    );
 
     let transcribe_msg: TranscribeMessage =
         read_for_job(&mut conn, Q_TRANSCRIBE_PRIMARY, job_id).await;
@@ -417,7 +429,13 @@ async fn handler_stores_segment_metadata_and_propagates_request_hints() {
     let diarize_data = read_latest_data(&mut conn, Q_DIARIZE).await;
     let diarize_msg: DiarizeMessage =
         serde_json::from_str(&diarize_data).expect("deserialize diarize");
-    assert_eq!(diarize_msg.num_speakers, Some(2));
+    assert_eq!(
+        diarize_msg.num_speakers,
+        Some(SpeakerCountRange {
+            min: Some(2),
+            max: Some(2)
+        })
+    );
 
     let transcribe_data = read_latest_data(&mut conn, Q_TRANSCRIBE_PRIMARY).await;
     let transcribe_msg: TranscribeMessage =

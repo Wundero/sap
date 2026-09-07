@@ -71,7 +71,8 @@ async fn diarize_returns_turns() {
             Request::builder()
                 .method("POST")
                 .uri("/diarize")
-                .header("X-Num-Speakers", "2")
+                .header("X-Min-Speakers", "2")
+                .header("X-Max-Speakers", "2")
                 .body(Body::from(wav))
                 .unwrap(),
         )

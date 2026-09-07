@@ -58,7 +58,11 @@ pub async fn process(
 
     // 2. Diarize via model service — fatal on failure
     let turns = client
-        .diarize(&audio_bytes, msg.num_speakers)
+        .diarize(
+            &audio_bytes,
+            msg.num_speakers.as_ref().and_then(|r| r.min),
+            msg.num_speakers.as_ref().and_then(|r| r.max),
+        )
         .await
         .map_err(|e| anyhow::anyhow!("diarization failed: {e}"))?;
     info!(job_id = %job_id_str, turns = turns.len(), "diarization complete");

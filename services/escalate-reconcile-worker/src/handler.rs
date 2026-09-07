@@ -72,9 +72,7 @@ pub async fn process(
             DEFAULT_QA_FLAG_THRESHOLD,
         ));
     let speaker_source = request.as_ref().and_then(|r| r.speaker_source.clone());
-    let num_speakers = request
-        .as_ref()
-        .and_then(|r| speaker_count_hint(&r.num_speakers));
+    let num_speakers = request.as_ref().and_then(|r| r.num_speakers.clone());
 
     let done: Option<String> = guard_state
         .hget(&job_id, "escalate_reconcile_done")
@@ -356,12 +354,12 @@ fn slice_segment_audio(audio_path: &str, segment: &Segment) -> anyhow::Result<Ve
 }
 
 /// Enqueue a [`SpeakerLabelMessage`] carrying the request's speaker source and
-/// count hint.
+/// speaker-count bounds.
 async fn enqueue_speaker_label(
     conn: &ConnectionManager,
     job_id: JobId,
     speaker_source: Option<SpeakerSource>,
-    num_speakers: Option<u32>,
+    num_speakers: Option<SpeakerCountRange>,
 ) -> Result<()> {
     let mut producer = StreamProducer::new(conn.clone());
     producer
@@ -376,22 +374,4 @@ async fn enqueue_speaker_label(
         .await
         .context("enqueue speaker-label")?;
     Ok(())
-}
-
-/// Collapse a V2 `{min,max}` speaker range into the legacy single-count hint
-/// carried by [`SpeakerLabelMessage`].
-///
-/// Transitional mapping until Task 7 threads the full range through the
-/// speaker-label message: an exact-fixed range (`min == max`) yields that
-/// count; any genuinely bounded range (which the legacy message cannot
-/// express) yields `None`.
-#[must_use]
-fn speaker_count_hint(range: &Option<SpeakerCountRange>) -> Option<u32> {
-    match range {
-        Some(SpeakerCountRange {
-            min: Some(min),
-            max: Some(max),
-        }) if min == max => Some(*min),
-        _ => None,
-    }
 }

@@ -5,7 +5,7 @@ use redis::cmd;
 use sap_audio::io;
 use sap_audio::snr;
 use sap_audio::vad::VadDetector;
-use sap_core::types::{KeytermEntry, SpeakerCountRange, TranscriptionRequest};
+use sap_core::types::{KeytermEntry, TranscriptionRequest};
 use sap_queue::messages::{DiarizeMessage, PreprocessMessage, TranscribeMessage};
 use sap_queue::streams::{Q_DIARIZE, Q_TRANSCRIBE_PRIMARY};
 use sap_redis::producer::StreamProducer;
@@ -54,7 +54,7 @@ pub async fn process(
         let diarize_msg = DiarizeMessage {
             job_id: msg.job_id,
             audio_path: msg.audio_path.clone(),
-            num_speakers: speaker_count_hint(&request.num_speakers),
+            num_speakers: request.num_speakers.clone(),
         };
         producer
             .enqueue(Q_DIARIZE, &diarize_msg)
@@ -138,7 +138,7 @@ pub async fn process(
     let diarize_msg = DiarizeMessage {
         job_id: msg.job_id,
         audio_path: msg.audio_path.clone(),
-        num_speakers: speaker_count_hint(&request.num_speakers),
+        num_speakers: request.num_speakers.clone(),
     };
     producer
         .enqueue(Q_DIARIZE, &diarize_msg)
@@ -180,24 +180,6 @@ fn fallback_request() -> TranscriptionRequest {
         speaker_labels: None,
         replace_labels_in_transcript: true,
         channel_speakers: None,
-    }
-}
-
-/// Collapse a V2 `{min,max}` speaker range into the legacy single-count hint
-/// carried by [`DiarizeMessage`].
-///
-/// Transitional mapping until Task 7 threads the full range through the
-/// diarization message: an exact-fixed range (`min == max`) yields that count;
-/// any genuinely bounded range (which the legacy message cannot express)
-/// yields `None`, letting the diarization service auto-detect.
-#[must_use]
-fn speaker_count_hint(range: &Option<SpeakerCountRange>) -> Option<u32> {
-    match range {
-        Some(SpeakerCountRange {
-            min: Some(min),
-            max: Some(max),
-        }) if min == max => Some(*min),
-        _ => None,
     }
 }
 

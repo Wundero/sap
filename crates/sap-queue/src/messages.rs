@@ -1,4 +1,4 @@
-use sap_core::types::{JobId, SpeakerSource};
+use sap_core::types::{JobId, SpeakerCountRange, SpeakerSource};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -11,7 +11,8 @@ pub struct PreprocessMessage {
 pub struct DiarizeMessage {
     pub job_id: JobId,
     pub audio_path: String,
-    pub num_speakers: Option<u32>,
+    /// Speaker-count bounds for diarization clustering (`None` = fully auto).
+    pub num_speakers: Option<SpeakerCountRange>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -38,9 +39,10 @@ pub struct EscalateReconcileMessage {
 pub struct SpeakerLabelMessage {
     pub job_id: JobId,
     pub speaker_source: Option<SpeakerSource>,
-    /// Speaker-count hint (count-only tier). Informational here; the hint is
-    /// consumed upstream by diarization clustering.
-    pub num_speakers: Option<u32>,
+    /// Speaker-count bounds (count-only tier). Consumed upstream by
+    /// diarization clustering; `Some` with no `speaker_source` selects the
+    /// count-only labeling path.
+    pub num_speakers: Option<SpeakerCountRange>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -93,7 +95,10 @@ mod tests {
         let msg = DiarizeMessage {
             job_id: JobId::new(),
             audio_path: "/tmp/test.wav".into(),
-            num_speakers: Some(2),
+            num_speakers: Some(SpeakerCountRange {
+                min: Some(2),
+                max: Some(2),
+            }),
         };
         let json = serde_json::to_string(&msg).unwrap();
         let back: DiarizeMessage = serde_json::from_str(&json).unwrap();
@@ -187,7 +192,10 @@ mod tests {
         let msg = SpeakerLabelMessage {
             job_id: JobId::new(),
             speaker_source: None,
-            num_speakers: Some(3),
+            num_speakers: Some(SpeakerCountRange {
+                min: Some(3),
+                max: Some(3),
+            }),
         };
         let json = serde_json::to_string(&msg).unwrap();
         let back: SpeakerLabelMessage = serde_json::from_str(&json).unwrap();

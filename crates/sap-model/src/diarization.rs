@@ -15,7 +15,9 @@ pub struct DiarizationTurn {
 /// Client contract for the speaker diarization service.
 #[async_trait]
 pub trait DiarizationClient: Send + Sync {
-    /// Diarize raw WAV audio, optionally constraining the speaker count.
+    /// Diarize raw WAV audio, optionally constraining the speaker count to
+    /// `[min_speakers, max_speakers]`. A `None` bound is unconstrained
+    /// (`None` min = 0, `None` max = auto-detect).
     ///
     /// # Errors
     ///
@@ -24,7 +26,8 @@ pub trait DiarizationClient: Send + Sync {
     async fn diarize(
         &self,
         audio_bytes: &[u8],
-        num_speakers: Option<u32>,
+        min_speakers: Option<u32>,
+        max_speakers: Option<u32>,
     ) -> Result<Vec<DiarizationTurn>, String>;
 }
 
@@ -56,12 +59,16 @@ impl DiarizationClient for HttpDiarizationClient {
     async fn diarize(
         &self,
         audio_bytes: &[u8],
-        num_speakers: Option<u32>,
+        min_speakers: Option<u32>,
+        max_speakers: Option<u32>,
     ) -> Result<Vec<DiarizationTurn>, String> {
         let url = format!("{}/diarize", self.base_url);
         let mut request = self.client.post(&url).body(audio_bytes.to_vec());
-        if let Some(n) = num_speakers {
-            request = request.header("X-Num-Speakers", n.to_string());
+        if let Some(min) = min_speakers {
+            request = request.header("X-Min-Speakers", min.to_string());
+        }
+        if let Some(max) = max_speakers {
+            request = request.header("X-Max-Speakers", max.to_string());
         }
 
         let resp = request.send().await.map_err(|e| e.to_string())?;
@@ -100,39 +107,75 @@ mod tests {
             .await;
 
         let client = HttpDiarizationClient::new(server.uri());
-        let turns = client.diarize(b"audio", Some(2)).await.unwrap();
+        let turns = client.diarize(b"audio", Some(2), Some(2)).await.unwrap();
         assert_eq!(turns.len(), 2);
         assert_eq!(turns[0].speaker, "speaker_00");
         assert_eq!(turns[1].speaker, "speaker_01");
     }
 
     #[tokio::test]
-    async fn diarize_auto_detect_sends_no_speaker_header() {
+    async fn diarize_auto_detect_sends_no_speaker_headers() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/diarize"))
-            .and(|request: &wiremock::Request| !request.headers.contains_key("x-num-speakers"))
+            .and(|request: &wiremock::Request| {
+                !request.headers.contains_key("x-min-speakers")
+                    && !request.headers.contains_key("x-max-speakers")
+            })
             .respond_with(ResponseTemplate::new(200).set_body_json(turns_body()))
             .mount(&server)
             .await;
 
         let client = HttpDiarizationClient::new(server.uri());
-        let turns = client.diarize(b"audio", None).await.unwrap();
+        let turns = client.diarize(b"audio", None, None).await.unwrap();
         assert_eq!(turns.len(), 2);
     }
 
     #[tokio::test]
-    async fn diarize_sends_speaker_header_when_specified() {
+    async fn diarize_sends_min_speaker_header_only() {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/diarize"))
-            .and(header("X-Num-Speakers", "2"))
+            .and(header("X-Min-Speakers", "2"))
+            .and(|request: &wiremock::Request| !request.headers.contains_key("x-max-speakers"))
             .respond_with(ResponseTemplate::new(200).set_body_json(turns_body()))
             .mount(&server)
             .await;
 
         let client = HttpDiarizationClient::new(server.uri());
-        let turns = client.diarize(b"audio", Some(2)).await.unwrap();
+        let turns = client.diarize(b"audio", Some(2), None).await.unwrap();
+        assert_eq!(turns.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn diarize_sends_max_speaker_header_only() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/diarize"))
+            .and(header("X-Max-Speakers", "4"))
+            .and(|request: &wiremock::Request| !request.headers.contains_key("x-min-speakers"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(turns_body()))
+            .mount(&server)
+            .await;
+
+        let client = HttpDiarizationClient::new(server.uri());
+        let turns = client.diarize(b"audio", None, Some(4)).await.unwrap();
+        assert_eq!(turns.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn diarize_sends_both_speaker_headers() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/diarize"))
+            .and(header("X-Min-Speakers", "2"))
+            .and(header("X-Max-Speakers", "4"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(turns_body()))
+            .mount(&server)
+            .await;
+
+        let client = HttpDiarizationClient::new(server.uri());
+        let turns = client.diarize(b"audio", Some(2), Some(4)).await.unwrap();
         assert_eq!(turns.len(), 2);
     }
 }

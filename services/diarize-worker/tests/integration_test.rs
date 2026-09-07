@@ -5,7 +5,7 @@
 /// share the `q:align-merge` stream.
 use redis::aio::ConnectionManager;
 use redis::cmd;
-use sap_core::types::JobId;
+use sap_core::types::{JobId, SpeakerCountRange};
 use sap_model::diarization::HttpDiarizationClient;
 use sap_queue::messages::DiarizeMessage;
 use sap_queue::streams::Q_ALIGN_MERGE;
@@ -127,7 +127,10 @@ async fn process_stores_turns_sets_flags_and_triggers_fanin() {
     let msg = DiarizeMessage {
         job_id,
         audio_path,
-        num_speakers: Some(2),
+        num_speakers: Some(SpeakerCountRange {
+            min: Some(2),
+            max: Some(2),
+        }),
     };
 
     diarize_worker::handler::process(msg, &client, &mut conn)
@@ -230,18 +233,19 @@ async fn three_speakers_detected_count_is_three() {
 }
 
 #[tokio::test]
-async fn num_speakers_hint_passed_as_header() {
+async fn num_speakers_range_passed_as_min_and_max_headers() {
     let (_dir, audio_path) = write_test_wav(0.2);
     let job_id = JobId::new();
     let job_id_str = job_id.to_string();
     let mut conn = get_test_conn().await;
 
-    // Mock only matches when the X-Num-Speakers header equals "2" — a missing
-    // or wrong header yields 404 and the handler returns Err.
+    // Mock only matches when both bound headers equal "2" — a missing or
+    // wrong header yields 404 and the handler returns Err.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/diarize"))
-        .and(header("X-Num-Speakers", "2"))
+        .and(header("X-Min-Speakers", "2"))
+        .and(header("X-Max-Speakers", "2"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "turns": two_speaker_turns()
         })))
@@ -252,12 +256,128 @@ async fn num_speakers_hint_passed_as_header() {
     let msg = DiarizeMessage {
         job_id,
         audio_path,
-        num_speakers: Some(2),
+        num_speakers: Some(SpeakerCountRange {
+            min: Some(2),
+            max: Some(2),
+        }),
     };
 
     diarize_worker::handler::process(msg, &client, &mut conn)
         .await
-        .expect("handler process with matching header");
+        .expect("handler process with matching headers");
+
+    let done_flag = hget(&mut conn, &job_id_str, "diarize_done").await;
+    assert_eq!(done_flag.as_deref(), Some("1"), "diarize_done flag present");
+
+    cleanup(&mut conn, &[format!("job:{job_id_str}")]).await;
+}
+
+#[tokio::test]
+async fn min_only_range_passes_only_min_header() {
+    let (_dir, audio_path) = write_test_wav(0.2);
+    let job_id = JobId::new();
+    let job_id_str = job_id.to_string();
+    let mut conn = get_test_conn().await;
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/diarize"))
+        .and(header("X-Min-Speakers", "2"))
+        .and(|request: &wiremock::Request| !request.headers.contains_key("x-max-speakers"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "turns": two_speaker_turns()
+        })))
+        .mount(&server)
+        .await;
+    let client = HttpDiarizationClient::new(server.uri());
+
+    let msg = DiarizeMessage {
+        job_id,
+        audio_path,
+        num_speakers: Some(SpeakerCountRange {
+            min: Some(2),
+            max: None,
+        }),
+    };
+
+    diarize_worker::handler::process(msg, &client, &mut conn)
+        .await
+        .expect("handler process with min-only header");
+
+    let done_flag = hget(&mut conn, &job_id_str, "diarize_done").await;
+    assert_eq!(done_flag.as_deref(), Some("1"), "diarize_done flag present");
+
+    cleanup(&mut conn, &[format!("job:{job_id_str}")]).await;
+}
+
+#[tokio::test]
+async fn max_only_range_passes_only_max_header() {
+    let (_dir, audio_path) = write_test_wav(0.2);
+    let job_id = JobId::new();
+    let job_id_str = job_id.to_string();
+    let mut conn = get_test_conn().await;
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/diarize"))
+        .and(header("X-Max-Speakers", "4"))
+        .and(|request: &wiremock::Request| !request.headers.contains_key("x-min-speakers"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "turns": two_speaker_turns()
+        })))
+        .mount(&server)
+        .await;
+    let client = HttpDiarizationClient::new(server.uri());
+
+    let msg = DiarizeMessage {
+        job_id,
+        audio_path,
+        num_speakers: Some(SpeakerCountRange {
+            min: None,
+            max: Some(4),
+        }),
+    };
+
+    diarize_worker::handler::process(msg, &client, &mut conn)
+        .await
+        .expect("handler process with max-only header");
+
+    let done_flag = hget(&mut conn, &job_id_str, "diarize_done").await;
+    assert_eq!(done_flag.as_deref(), Some("1"), "diarize_done flag present");
+
+    cleanup(&mut conn, &[format!("job:{job_id_str}")]).await;
+}
+
+#[tokio::test]
+async fn no_range_passes_no_speaker_headers() {
+    let (_dir, audio_path) = write_test_wav(0.2);
+    let job_id = JobId::new();
+    let job_id_str = job_id.to_string();
+    let mut conn = get_test_conn().await;
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/diarize"))
+        .and(|request: &wiremock::Request| {
+            !request.headers.contains_key("x-min-speakers")
+                && !request.headers.contains_key("x-max-speakers")
+        })
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "turns": two_speaker_turns()
+        })))
+        .mount(&server)
+        .await;
+    let client = HttpDiarizationClient::new(server.uri());
+
+    let msg = DiarizeMessage {
+        job_id,
+        audio_path,
+        num_speakers: None,
+    };
+
+    diarize_worker::handler::process(msg, &client, &mut conn)
+        .await
+        .expect("handler process without speaker headers");
 
     let done_flag = hget(&mut conn, &job_id_str, "diarize_done").await;
     assert_eq!(done_flag.as_deref(), Some("1"), "diarize_done flag present");

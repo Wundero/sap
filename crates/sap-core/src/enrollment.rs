@@ -17,6 +17,10 @@ pub struct EnrolledSpeaker {
     pub user_id: String,
     /// Human-readable label applied to matched clusters.
     pub display_name: String,
+    /// Ordered candidate names for this speaker (e.g. `["Dr. Smith", "Alex
+    /// Smith"]`), used for in-transcript name replacement. Empty when no
+    /// candidate names were supplied at enrollment.
+    pub candidate_names: Vec<String>,
     /// Stored reference embeddings for this speaker.
     pub samples: Vec<SpeakerSample>,
 }

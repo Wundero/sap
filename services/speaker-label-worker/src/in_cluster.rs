@@ -10,6 +10,9 @@ use crate::embedding::{EmbeddingExtractor, decode_wav_bytes};
 
 /// Enroll a speaker and store a reference sample embedding in pgvector.
 ///
+/// Optionally stores an ordered list of candidate names (`candidate_names`)
+/// used for in-transcript name replacement; pass an empty slice to skip.
+///
 /// # Errors
 ///
 /// Returns an error when the audio cannot be decoded, embedding extraction
@@ -19,6 +22,7 @@ pub async fn enroll_speaker(
     extractor: &dyn EmbeddingExtractor,
     user_id: &str,
     display_name: &str,
+    candidate_names: &[String],
     audio_bytes: &[u8],
     audio_path: &str,
 ) -> anyhow::Result<Uuid> {
@@ -35,8 +39,31 @@ pub async fn enroll_speaker(
     .await
     .context("insert speaker enrollment")?;
 
+    insert_candidate_names(pool, speaker_id, candidate_names).await?;
     insert_sample(pool, speaker_id, &embedding, audio_path, 1.0).await?;
     Ok(speaker_id)
+}
+
+/// Insert the ordered candidate names for `speaker_id` (0-based position).
+async fn insert_candidate_names(
+    pool: &PgPool,
+    speaker_id: Uuid,
+    candidate_names: &[String],
+) -> anyhow::Result<()> {
+    if candidate_names.is_empty() {
+        return Ok(());
+    }
+    sqlx::query(
+        "INSERT INTO speaker_candidate_names (speaker_id, name, position) \
+         SELECT $1, name, ord - 1 \
+         FROM unnest($2::text[]) WITH ORDINALITY AS t(name, ord)",
+    )
+    .bind(speaker_id)
+    .bind(candidate_names.to_vec())
+    .execute(pool)
+    .await
+    .context("insert speaker candidate names")?;
+    Ok(())
 }
 
 /// Insert a single reference sample embedding for `speaker_id`.
@@ -169,10 +196,20 @@ pub async fn get_speaker_candidates(
             )
             .collect();
 
+        let candidate_names: Vec<String> = sqlx::query_scalar(
+            "SELECT name FROM speaker_candidate_names WHERE speaker_id = $1 \
+             ORDER BY position ASC",
+        )
+        .bind(speaker_id)
+        .fetch_all(pool)
+        .await
+        .context("fetch speaker candidate names")?;
+
         out.push(EnrolledSpeaker {
             speaker_id,
             user_id,
             display_name: display_name.unwrap_or_default(),
+            candidate_names,
             samples,
         });
     }

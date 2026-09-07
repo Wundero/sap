@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use redis::aio::ConnectionManager;
 use redis::cmd;
-use sap_core::types::{JobId, Segment, SpeakerCluster, SpeakerSource};
+use sap_core::types::{JobId, Segment, SpeakerCluster, SpeakerCountRange, SpeakerSource};
 use sap_queue::messages::{FinalizeMessage, SpeakerLabelMessage};
 use sap_queue::streams::{Q_ENROLLMENT_UPDATE, Q_FINALIZE};
 use sap_redis::consumer::StreamConsumer;
@@ -174,6 +174,7 @@ async fn enroll(
     pool: &sqlx::PgPool,
     user_id: &str,
     display_name: &str,
+    candidate_names: &[String],
     audio: &[f32],
 ) -> uuid::Uuid {
     let extractor = MockEmbeddingExtractor;
@@ -182,6 +183,7 @@ async fn enroll(
         &extractor,
         user_id,
         display_name,
+        candidate_names,
         &samples_to_wav(audio),
         "",
     )
@@ -254,7 +256,10 @@ async fn count_only_leaves_clusters_unlabeled() {
     let msg = SpeakerLabelMessage {
         job_id,
         speaker_source: None,
-        num_speakers: Some(3),
+        num_speakers: Some(SpeakerCountRange {
+            min: Some(3),
+            max: Some(3),
+        }),
     };
     speaker_label_worker::handler::handle(conn.clone(), &msg, &passthrough_deps(&sv))
         .await
@@ -288,8 +293,8 @@ async fn in_cluster_matches_enrolled_speakers() {
 
     let alice_audio = sap_audio::io::generate_speech_like(SAMPLE_RATE, 0.5);
     let bob_audio = sap_audio::io::generate_sine_wave(440.0, SAMPLE_RATE, 0.5);
-    let alice_id = enroll(&pool, "alice-e2e", "Alice", &alice_audio).await;
-    let bob_id = enroll(&pool, "bob-e2e", "Bob", &bob_audio).await;
+    let alice_id = enroll(&pool, "alice-e2e", "Alice", &[], &alice_audio).await;
+    let bob_id = enroll(&pool, "bob-e2e", "Bob", &[], &bob_audio).await;
 
     let segments = vec![
         segment("speaker_00", 0.0, 0.5),
@@ -306,7 +311,10 @@ async fn in_cluster_matches_enrolled_speakers() {
             enrollment_confidence_floor: None,
             enrollment_sample_cap: None,
         }),
-        num_speakers: Some(2),
+        num_speakers: Some(SpeakerCountRange {
+            min: Some(2),
+            max: Some(2),
+        }),
     };
     speaker_label_worker::handler::handle(conn.clone(), &msg, &deps(Some(pool.clone()), &sv))
         .await
@@ -329,6 +337,40 @@ async fn in_cluster_matches_enrolled_speakers() {
 }
 
 // ---------------------------------------------------------------------------
+// Scenario 10 — candidate names stored and retrieved in order
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn in_cluster_candidate_names_stored_and_retrieved() {
+    let pool = pg_pool().await;
+    cleanup_enrollments(&pool).await;
+
+    let alice_audio = sap_audio::io::generate_speech_like(SAMPLE_RATE, 0.5);
+    let candidate_names = vec!["Dr. Alice Smith".to_string(), "Alice Smith".to_string()];
+    let alice_id = enroll(
+        &pool,
+        "alice-names-e2e",
+        "Alice",
+        &candidate_names,
+        &alice_audio,
+    )
+    .await;
+
+    let candidates = in_cluster::get_speaker_candidates(&pool, &[alice_id])
+        .await
+        .expect("get speaker candidates");
+    assert_eq!(candidates.len(), 1, "one candidate returned");
+    assert_eq!(candidates[0].candidate_names, candidate_names);
+    assert_eq!(candidates[0].display_name, "Alice");
+    assert!(
+        !candidates[0].samples.is_empty(),
+        "embedding samples present"
+    );
+
+    cleanup_enrollments(&pool).await;
+}
+
+// ---------------------------------------------------------------------------
 // Scenario 3 — self-update enqueues enrollment and grows samples
 // ---------------------------------------------------------------------------
 
@@ -342,7 +384,7 @@ async fn in_cluster_self_update_grows_samples() {
     let job_id = JobId::new();
 
     let alice_audio = sap_audio::io::generate_speech_like(SAMPLE_RATE, 0.5);
-    let alice_id = enroll(&pool, "alice-update-e2e", "Alice", &alice_audio).await;
+    let alice_id = enroll(&pool, "alice-update-e2e", "Alice", &[], &alice_audio).await;
 
     let segments = vec![segment("speaker_00", 0.0, 0.5)];
     seed_job(&conn, &sv, &job_id, &segments, &alice_audio).await;
@@ -592,7 +634,7 @@ async fn below_floor_no_enrollment_update() {
     let job_id = JobId::new();
 
     let alice_audio = sap_audio::io::generate_speech_like(SAMPLE_RATE, 0.5);
-    let alice_id = enroll(&pool, "alice-floor-e2e", "Alice", &alice_audio).await;
+    let alice_id = enroll(&pool, "alice-floor-e2e", "Alice", &[], &alice_audio).await;
 
     // Seed a speaker_matches record with a below-floor confidence directly, so
     // finalize's floor filter is exercised without depending on match scores.
@@ -658,7 +700,7 @@ async fn sample_cap_evicts_oldest() {
     let job_id = JobId::new();
 
     let alice_audio = sap_audio::io::generate_speech_like(SAMPLE_RATE, 0.5);
-    let alice_id = enroll(&pool, "alice-cap-e2e", "Alice", &alice_audio).await;
+    let alice_id = enroll(&pool, "alice-cap-e2e", "Alice", &[], &alice_audio).await;
 
     // Pre-fill to the cap with distinct audio paths, tracking the oldest.
     let extractor = MockEmbeddingExtractor;

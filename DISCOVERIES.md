@@ -770,3 +770,22 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
   `cargo test -p live-gateway -- --test-threads=1`.
 - **Test secrets bumped to ≥32 bytes** (`live-gateway` + integration tests) to satisfy the
   minimum signing-key length.
+
+### Phase 17 — Task 1: fallback-ingest chunk reception + recording
+
+- **Watermark = "next expected seq", NOT "highest contiguous seq".** Deliberate deviation
+  from plan 17 prose to match live-gateway's `ChunkHandler` semantics (starts 0; flushing
+  seq 0 → 1; ack N = all seq < N durably written). SDK feeds both paths from one queue, so
+  the ack contract must be identical. Documented in `recorder.rs` `RecorderInner::next_expected`.
+- **EOS flag is inert in fallback-ingest.** No state machine, no finalization — every frame's
+  payload writes in seq order regardless of flags. `parse_frame` consumed-bytes count unused
+  (single-frame POST body); only the frame is taken.
+- **Auth unit tests moved from `main.rs` to `routes.rs` `#[cfg(test)]`** after lib/bin split;
+  `fallback_ingest_valid_token` response assertions updated (`accepted`/`received_bytes` →
+  `ack`/`watermark`).
+- **Lazy file open uses `Option<File>` + `ok_or_else` after the open branch** — avoids
+  borrow-checker conflict of `as_mut()` match vs `insert()` while honoring the mandated
+  `RecorderInner { file: Option<File> }` shape (no unsafe/unwrap in non-test code).
+- **`cargo clean` skipped** — 6 sibling agents (Task 2-7, TS SDK) build in this repo
+  concurrently; wiping `target/` mid-flight would break their builds. Run after phase 17
+  completes.

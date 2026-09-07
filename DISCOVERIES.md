@@ -980,3 +980,93 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - **`bun test` vs `.spec.ts` collision**: bun's default discovery also matches `*.spec.*`, so the four
   Playwright specs would be picked up and crash (`test.describe` is not bun's API). Fixed by scoping the
   package `test` script to `bun test ./tests/*.test.ts` (unit tests only).
+
+### Phase 18 Task 1 — Transcription V2 schema (types + gateway validation)
+
+- **V1 integer `num_speakers` is intentionally dead**: `TranscriptionRequest.num_speakers` is now
+  `Option<SpeakerCountRange>` and the legacy `"num_speakers": 3` JSON fails deserialization (no
+  alias/untagged tolerance). Callers must send `{"min":..,"max":..}`. V1-minimal payloads that *omit*
+  num_speakers/keyterms/language still parse via `#[serde(default)]`.
+- **Workspace literal fallout is bigger than the type itself**: every `TranscriptionRequest` **and**
+  `Segment` literal in the workspace breaks when the structs grow fields, including in `#[cfg(test)]`
+  helpers and integration-test seeds. Fixed all sites repo-wide (`cargo check --workspace --all-targets`
+  proves it). `Segment` gained `channel`/`keyterms` behind
+  `#[serde(default, skip_serializing_if = "Option::is_none")]` so V1 consumers see them absent.
+- **`KeytermEntry::canonical()` rule**: for a `Group`, the canonical output is the **longest** key;
+  `max_by_key` ties resolve to the last of the longest. All keys stay matching inputs via
+  `variants()`. Empty group → canonical `""`.
+- **`ChannelSpeakers` serde**: its three Options carry `#[serde(default)]` but no `skip_serializing_if`,
+  so `speaker_source`/`num_speakers`/`speaker_labels` serialize as explicit `null` inside
+  `channel_speakers[]` (same convention as the request's other Option fields). Gateway persistence test
+  asserts that exact wire shape (incl. `"keys": null` on `find_replace` entries).
+- **`bool` defaults need a serde helper**: `replace_labels_in_transcript` defaults `true` via
+  `const fn default_true()` (private helper in `sap-core` types.rs); plain `#[serde(default)]` only
+  yields `false`.
+- **Gateway validation** (all in `create_transcription` before enqueue): range with both bounds absent
+  → 400 `num_speakers with no bounds`; `min > max` → 400; unknown `mode` → 400 listing accepted modes
+  from `sap_core::types::PREMADE_MODES`. `routes.rs` imports the const via the `types` module path
+  (`sap_core::types::PREMADE_MODES`), since sap-core does not glob-re-export `types` at the crate root.
+- **Preprocess + escalate fan-out transitional mapping** (deviation from "don't touch worker logic",
+  required to keep the workspace compiling): worker handlers read the V2 range off
+  `TranscriptionRequest` but the legacy queue messages (`DiarizeMessage`/`SpeakerLabelMessage`) still
+  carry `Option<u32>`. A private `speaker_count_hint()` collapses a range to a count **only when
+  `min == max`** (exact-fixed range); any genuinely bounded range yields `None` (auto-detect). Preprocess
+  also maps grouped keyterms down to canonical strings via `KeytermEntry::canonical()` for the legacy
+  `TranscribeMessage`. Tasks 3/7 replace these with full-range/full-entry threading. Worker test seeds
+  were switched from integer `num_speakers` to equal-bound `{"min":n,"max":n}` JSON to keep them green.
+- **live-gateway/src/handoff.rs touched only at the sap-core literal**: its V1 mirror
+  `SubmitForProcessingRequest` is untouched (still `Option<u32>`/`Vec<String>`);
+  `to_transcription_request` adapts count → `{min:n,max:n}` fixed range and strings →
+  `KeytermEntry::Plain`, and V2-only knobs are left at defaults. Required for `cargo check --workspace`.
+- **Gateway integration tests are not parallel-safe**: they share one Redis DB (`FLUSHDB` per server
+  start) and the `q:preprocess` stream. Run with `cargo test -p gateway -- --test-threads=1`, else
+  `client_disconnect_does_not_cancel_job`/held-connection tests flake against other tests' wipes.
+- **Existing repo drift (not introduced here)**: root `Cargo.toml` has an unused `[build]` key warning;
+  several pre-existing formatting drifts were left when rustfmt wanted to reflow code untouched by this
+  task (e.g. `routes.rs` webhook let-chain, `integration_test.rs` `allow_private_webhook_urls` indent,
+  `api_contract.rs` serde_json import ordering).
+
+---
+
+## Phase 18 — Transcription V2
+
+### Wave 1 — Schema, diarization range, candidate names
+
+- **Migration numbering**: plan said `003_candidate_names.sql` but `003_admin_dashboard.sql` existed → new file is `004_candidate_names.sql` (table `speaker_candidate_names(speaker_id, name, position)`, PK `(speaker_id,name)`, `ON DELETE CASCADE`). CI (`.github/workflows/ci.yml`) still applies only migrations 001+002 → in_cluster suites needing 004 (`speakers.rs`, `transcription_v2.rs` scenarios 5/6) would fail in CI until CI applies 004. Update CI when this branch merges.
+- **Compose service name vs container_name**: `docker compose exec sap-postgres` fails; service is `postgres`, `sap-postgres` is only the container name. Migrate with `docker compose -f docker/docker-compose.yml exec -T postgres psql -U sap -d sap`.
+- **Legacy `X-Num-Speakers` header fully replaced** by `X-Min-Speakers`/`X-Max-Speakers` (each sent only when that bound is `Some`). V1 integer `num_speakers` JSON form intentionally rejected (no untagged tolerance) — schema is a hard V2 break documented in types.rs.
+- **SpeakerCountRange gains `Eq`** (T7) so messages/tests can assert equality.
+- **sherpa-onnx crates need local native libs to link test binaries**: set `SHERPA_ONNX_LIB_DIR=/home/sam/.local/lib/sherpa-onnx/sherpa-onnx-v1.13.4-linux-x64-shared-lib/lib` (also on `LD_LIBRARY_PATH`) or `cargo test -p diarization` (and other sherpa model services) fails with `unable to find library -lsherpa-onnx-c-api`. Pre-existing condition; `cargo check` unaffected.
+- **Clustering constraint semantics** (services/diarization/src/clustering.rs): sherpa exposes only single `num_clusters` int (-1=auto). Constrain algorithm = neither→auto; equal bounds→fixed n; else auto pass then ONE re-pass targeting the violated bound (re-run of full `process()`, embeddings not reusable via the Rust binding); failed re-pass falls back to auto result. Pure `resolve_cluster_target` + `cluster_constrained` helpers unit-tested.
+- **enroll_speaker signature**: candidate_names appended after display_name, batched insert via `unnest($2::text[]) WITH ORDINALITY` (1-based ord → `ord - 1` for 0-based position).
+- **Parallel-agent hazard (orchestration note)**: two background implementers sharing one working tree — one later ran a `git checkout`-style clean that silently reverted the other's uncommitted files (migration + speakers.rs survived, `in_cluster.rs`/`enrollment.rs` reverted). Wave gates must re-verify after parallel waves; prefer single-writer or commit-after-each-task.
+
+### Wave 2 — Transcribe prompt/keyterms + multi-channel
+
+- **TranscribeMessage** now carries `prompt: Option<String>` + `keyterms: Option<Vec<KeytermEntry>>` (sap-core type; dropped `Eq` derive since KeytermEntry has none). preprocess fan-out copies request fields verbatim.
+- **asr_primary prompt item** is a sibling `{type:"text", text:...}` content item after the "Transcribe the audio." instruction, truncated to `MAX_PROMPT_CHARS = 512` (chars, multibyte-safe). Never merged into the keyterm guidance sentence.
+- **Keyterm group expansion**: `expand_keyterms` in transcribe-worker flattens `KeytermEntry` → canonical (longest) first then other variants, dedup, empty→None. sap-model keeps `Option<&[String]>` (no sap-core dep in sap-model — deliberate).
+- **KeytermEntry::canonical** = longest variant (ties: last-of-longest via max_by_key); Group `value` semantics documented.
+- **Multi-channel data flow**: preprocess splits >1 ch into `{volume}/{job_id}/channels/ch_{i}.wav`; `DiarizeMessage.channels: Option<Vec<DiarizeChannel{audio_path, num_speakers}>>`; diarize-worker runs N independent calls and rewrites cluster ids to `ch{i}_{orig}` + tags turns `channel: Some(i)`; single-channel path byte-identical (channel omitted when None). `channel_speakers` only honored for genuinely multi-channel input (mono ignores it).
+- **`SpeakerLabelMessage` also carries `speaker_labels` + `channel_speakers` + `replace_labels_in_transcript`** (escalate threads request fields). Old queue payloads parse via serde defaults.
+- **Merge determinism (align-merge)**: turns sorted by `(channel, start)`; a transcript is consumed by exactly one turn (pass-1 containment first-wins), no double assignment across overlapping channel turns.
+- **speaker_labels override keyed by enrolled `user_id`** (not cluster_id — cluster ids are `ch{i}_` namespaced and caller never knows them). PRD example `{"userid_1": "Clinician"}`. Per-channel maps via ChannelSpeakers; uncovered channels fall back top-level → "none". Override applied to `SpeakerMatchRecord.label` too.
+- **Mode bundles resolved in finalize (post-ASR)**: consequence — a `mode`'s prompt/keyterms never reach asr-primary context biasing (mode merge happens after transcription). Only find/replace + keyterm annotation effects of a mode are observable downstream. Documented deviation; callers wanting ASR biasing should supply request-level prompt/keyterms.
+
+### Wave 3/4 — find/replace engine, name replace, modes, annotation, filler
+
+- **`sap_core::text` span engine** (shared by find/replace, keyterm annotation, name replacement): `Rule{canonical, patterns, replacement, report_value}`, `process(text, rules) -> (String, Vec<SpanMatch>)`. Case-insensitive Unicode fold, longest-match at each position, leftmost scan, non-overlapping (later overlaps skipped), char offsets into INPUT text, `replaced` = rewrite applied, confidence fixed 1.0. `report_value` lets annotate-only rules report the expansion while leaving text unchanged.
+- **find/replace matches** stored into `segment.keyterms` with pre-rewrite offsets; **annotate.rs `Edit` remap** converts every match offset to FINAL published-text coordinates after find/replace rewrites (replaced match end = start + chars(replacement)) then filler deletions (deletion inside a match shrinks end). Tests prove final offsets index the right substrings.
+- **In-transcript name replacement** (speaker-label): candidate names → resolved label via engine rules; fold-identical name owned by two differently-labeled speakers → rules dropped (ambiguous); identity replacements skipped; only `segment.text` touched (`keyterms` untouched by this pass). Feature is in_cluster-only (external tiers have no name data) but override map application is tier-uniform.
+- **`replace_labels_in_transcript` default true** via `#[serde(default = "default_true")]` on both TranscriptionRequest and SpeakerLabelMessage.
+- **filler lists** (filler.rs): en/eng, zh/cmn, hi, ko, es/spa, fr/fra + `CROSS_LINGUAL_DEFAULT = &[]` (unlisted languages = no filtering, conservative). Standalone-word removal only (never substrings like "umbrella"); removes token + one adjacent whitespace run; punctuation kept.
+- **Offset remap utility lives in finalize annotate.rs** (no cross-crate need → sap_core::text untouched by later tasks).
+- **Orchestration** extracted to `services/finalize-worker/src/postprocess.rs` so handler.rs stays ~190 pure LOC. No-mode/all-defaults/malformed request_json → fast skip, segments byte-identical to pre-V2.
+
+### Wave 5 — e2e suite + gate
+
+- **transcription_v2.rs** = Era-1 style (in-process workers + gateway + wiremock), self-contained spawn helpers with consumer suffix `-v2e2`. Scenarios 5/6 need a REAL PgPool + MockEmbeddingExtractor through the speaker-label stage — local spawner accepts `Option<sqlx::PgPool>`; deterministic in-cluster matching trick: enroll audio byte-identical to the centroid slice (cosine 1.0); stereo split trick for scenario 6 documented in the test.
+- **No committed stereo fixture** — synthesized 2-channel 16-bit PCM WAV in-test (interleaved frame-major) matching `sap_audio::read_channels` deinterleave.
+- **Workspace test determinism**: Redis-stream test binaries interfere when run with default intra-binary parallelism or across suites → canonical green gate is `cargo test --workspace -- --test-threads=1` (exit 0 verified). Plain `cargo test --workspace` flakes on align-merge idempotency under load (pre-existing pattern, see earlier phases).
+- **Commit granularity deviations** (plan wanted 11 atomic commits): T7+T8 (shared tests/e2e/speakers.rs) and T5+T6+T11 (shared lib.rs + postprocess wiring) each landed as one combined commit because file-level splitting would leave red intermediate commits.
+- **Pre-existing base drift, not from this phase**: `cargo fmt --check` still flags `security.rs` + `tests/e2e/live_handoff.rs` + `tests/integration/*`; `cargo clippy --workspace --all-targets` flags asr-secondary smoke (spawned process not wait()ed + collapsible if). CI-style `cargo clippy --workspace` (default targets) is clean.

@@ -55,6 +55,7 @@ async fn setup() -> TestServer {
         redis_url: "redis://127.0.0.1:6379/".to_string(),
         shared_volume_root: dir.path().to_string_lossy().to_string(),
         live: LiveConfig::default(),
+        allow_private_webhook_urls: true,
     };
     let client = redis::Client::open(config.redis_url.as_str()).unwrap();
     let state = build_state(config, &client).await.unwrap();

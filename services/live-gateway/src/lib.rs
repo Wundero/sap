@@ -5,6 +5,7 @@ pub mod auth;
 pub mod chunk_handler;
 pub mod config;
 pub mod event_relay;
+pub mod handoff;
 pub mod language_id;
 pub mod model_router;
 pub mod recorder;
@@ -20,6 +21,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use redis::aio::ConnectionManager;
 use tokio::sync::{RwLock, mpsc};
 
 use sap_live_core::events::LiveEvent;
@@ -45,6 +47,8 @@ pub struct AppState {
     pub config: LiveGatewayConfig,
     /// Redis-backed session store.
     pub sessions: SessionStore,
+    /// Redis connection manager for handoff job-record creation + enqueue.
+    pub redis: ConnectionManager,
     /// Atomic session state machine (Open → Closed transitions).
     pub state_machine: Arc<SessionStateMachine>,
     /// Active WebSocket connections, used for ack broadcasts.
@@ -100,7 +104,7 @@ pub async fn build_state(
 ) -> anyhow::Result<Arc<AppState>> {
     let conn = redis_client.get_connection_manager().await?;
 
-    let sessions = SessionStore::new(conn);
+    let sessions = SessionStore::new(conn.clone());
     let recorder = Arc::new(SessionRecorder::new(PathBuf::from(
         config.shared_volume_root.clone(),
     )));
@@ -122,6 +126,7 @@ pub async fn build_state(
     Ok(Arc::new(AppState {
         config,
         sessions,
+        redis: conn,
         state_machine,
         connections,
         chunk_handler,

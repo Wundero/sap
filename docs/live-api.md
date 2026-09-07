@@ -12,7 +12,7 @@
 | `GET` | `/v1/live-sessions/{session_id}` | ✅ | Session metadata (state, recording size) |
 | `GET` | `/v1/live-sessions/{session_id}/stream` | ✅ | WebSocket upgrade (auth via query) |
 | `GET` | `/health` (live-gateway) | ✅ | Liveness + subsystem status (VAD, LID, router) |
-| `POST` | `/v1/live-sessions/{session_id}/submit-for-processing` | ✏️ planned | Hand off to batch pipeline |
+| `POST` | `/v1/live-sessions/{session_id}/submit-for-processing` | ✅ | Hand off to batch pipeline |
 | `POST` | `/v1/auth/refresh` | ✏️ planned | Rotate tokens |
 | `POST` | `/v1/fallback-ingest/{session_id}/chunks` | ✏️ planned | HTTP fallback ingest |
 | `GET` | `/stream` (asr-live-fast-en / asr-live-fallback) | ✅ | Direct WebSocket to a model service |
@@ -97,14 +97,37 @@ frames. Audio is 16 kHz mono 16-bit PCM.
 
 ### `POST /v1/live-sessions/{session_id}/submit-for-processing`
 
+Submits the session recording to the async batch pipeline. Authenticated with the session's
+access token via `Authorization: Bearer <access_token>`; the token's session must match the path.
+
+The request body mirrors the async `TranscriptionRequest` minus `audio_path` (the recording on
+the shared volume supplies the audio). All fields are optional:
+
 ```json
-// request
-{ "job_config": { "webhook_url": null, "escalation_width": 1 } }
-// response (session open → queued_at_close)
-{ "status": "queued_at_close" }
-// response (session closed → job fires immediately)
-{ "status": "submitted", "job_id": "…" }
+{
+  "webhook_url": "https://example.com/hook",
+  "escalation_width": 1,
+  "keyterms": ["meeting", "decision"],
+  "speaker_source": { "type": "in_cluster", "ids": ["spk-1"] },
+  "num_speakers": 3,
+  "language": "en"
+}
 ```
+
+State-dependent responses:
+
+| Session state | HTTP | Body |
+|---|---|---|
+| `closed` | 202 | `{ "job_id": "…", "status": "queued_immediate" }` |
+| `open` | 202 | `{ "job_id": "…", "status": "queued_at_close" }` |
+| `awaiting_close_and_process` | 200 | `{ "job_id": "…", "status": "queued_at_close" }` |
+| `submitted` | 200 | `{ "job_id": "…", "status": "submitted" }` |
+| `expired` | 410 | `{ "error": "session_expired" }` |
+| not found | 404 | `{ "error": "session_not_found" }` |
+
+When submitted while `open`, the job fires automatically on session close (auto-fire); when
+submitted while `closed`, the job is enqueued immediately. The result is retrieved via the async
+pipeline's `GET /v1/transcriptions/{job_id}` (see [Batch pipeline cross-reference](#batch-pipeline-cross-reference)).
 
 ### `POST /v1/auth/refresh`
 

@@ -41,6 +41,8 @@ sap-core = { path = "../../crates/sap-core" }
 sap-live-core = { path = "../../crates/sap-live-core" }
 sap-auth = { path = "../../crates/sap-auth" }
 sap-redis = { path = "../../crates/sap-redis" }
+sap-queue = { path = "../../crates/sap-queue" }
+sap-audio = { path = "../../crates/sap-audio" }
 
 [dev-dependencies]
 reqwest = { workspace = true, features = ["json"] }

@@ -12,9 +12,12 @@ use serde::{Deserialize, Serialize};
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
+use sap_auth::middleware::AuthenticatedSession;
 use sap_auth::token::{TokenConfig, mint_tokens};
+use sap_core::security::validate_webhook_url;
 
 use crate::AppState;
+use crate::handoff::{SubmitForProcessingRequest, SubmitOutcome};
 use crate::session::{
     RollingCorrectionConfig, SessionConfig, SessionId, SessionRecord, SessionState,
 };
@@ -176,6 +179,91 @@ pub async fn get_session(
     }
 }
 
+/// `POST /v1/live-sessions/{session_id}/submit-for-processing` — submit a
+/// session recording to the async pipeline.
+pub async fn submit_for_processing(
+    State(state): State<Arc<AppState>>,
+    AuthenticatedSession(auth_sid): AuthenticatedSession,
+    Path(session_id): Path<Uuid>,
+    Json(req): Json<SubmitForProcessingRequest>,
+) -> impl IntoResponse {
+    let sid = SessionId::from(session_id);
+    if auth_sid != sid {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": "session_id_mismatch" })),
+        )
+            .into_response();
+    }
+
+    if let Some(ref url) = req.webhook_url
+        && let Err(e) = validate_webhook_url(url, state.config.allow_private_webhook_urls)
+    {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": format!("invalid webhook_url: {e}") })),
+        )
+            .into_response();
+    }
+
+    let mut conn = state.redis.clone();
+    let shared_volume = std::path::Path::new(&state.config.shared_volume_root);
+    match crate::handoff::handle_submit_for_processing(
+        sid,
+        req,
+        &state.sessions,
+        &state.state_machine,
+        &mut conn,
+        shared_volume,
+    )
+    .await
+    {
+        Ok(SubmitOutcome::QueuedImmediate { job_id }) => (
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({ "job_id": job_id.to_string(), "status": "queued_immediate" })),
+        )
+            .into_response(),
+        Ok(SubmitOutcome::QueuedAtClose { job_id }) => (
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({ "job_id": job_id.to_string(), "status": "queued_at_close" })),
+        )
+            .into_response(),
+        Ok(SubmitOutcome::AlreadyQueuedAtClose { job_id }) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "job_id": job_id.to_string(), "status": "queued_at_close" })),
+        )
+            .into_response(),
+        Ok(SubmitOutcome::AlreadySubmitted { job_id }) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "job_id": job_id.to_string(), "status": "submitted" })),
+        )
+            .into_response(),
+        Ok(SubmitOutcome::SessionExpired) => (
+            StatusCode::GONE,
+            Json(serde_json::json!({ "error": "session_expired" })),
+        )
+            .into_response(),
+        Ok(SubmitOutcome::SessionNotFound) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "session_not_found" })),
+        )
+            .into_response(),
+        Ok(SubmitOutcome::RecordingMissing) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({ "error": "recording_missing" })),
+        )
+            .into_response(),
+        Err(e) => {
+            tracing::error!(%e, %sid, "failed to submit session for processing");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "submit_failed" })),
+            )
+                .into_response()
+        }
+    }
+}
+
 /// `GET /health` — liveness probe with live ASR subsystem status.
 async fn health(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     let status = state.turn_pipeline.subsystem_status();
@@ -200,6 +288,10 @@ pub fn create_router(state: Arc<AppState>) -> Router {
             "/v1/live-sessions/:session_id/stream",
             get(ws_stream_handler),
         )
+        .route(
+            "/v1/live-sessions/:session_id/submit-for-processing",
+            post(submit_for_processing),
+        )
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -219,6 +311,7 @@ mod tests {
             redis_url: "redis://127.0.0.1:6379/".to_string(),
             shared_volume_root: dir.path().to_string_lossy().to_string(),
             live: crate::config::LiveConfig::default(),
+            allow_private_webhook_urls: true,
         };
         let client = redis::Client::open(config.redis_url.as_str()).unwrap();
         let state = build_state(config, &client).await.unwrap();
@@ -357,5 +450,114 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    }
+
+    async fn submit(
+        url: &str,
+        session_id: &str,
+        token: Option<&str>,
+        body: serde_json::Value,
+    ) -> (reqwest::StatusCode, serde_json::Value) {
+        let client = reqwest::Client::new();
+        let mut req = client
+            .post(format!(
+                "{url}/v1/live-sessions/{session_id}/submit-for-processing"
+            ))
+            .json(&body);
+        if let Some(token) = token {
+            req = req.bearer_auth(token);
+        }
+        let resp = req.send().await.unwrap();
+        let status = resp.status();
+        let text = resp.text().await.unwrap();
+        let body = serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({}));
+        (status, body)
+    }
+
+    async fn create_session_with_token(state: &Arc<AppState>) -> (SessionId, String) {
+        let session_id = SessionId::new();
+        let access_token = mint_tokens(&session_id).unwrap().0;
+        let record = SessionRecord {
+            session_id,
+            state: SessionState::Open,
+            created_at: Utc::now(),
+            access_token_hash: hash_access_token(&access_token.0),
+            config: SessionConfig {
+                rolling_correction: RollingCorrectionConfig::default(),
+                progressive_offline_quality: false,
+            },
+        };
+        state.sessions.store_session(&record).await.unwrap();
+        (session_id, access_token.0)
+    }
+
+    #[tokio::test]
+    async fn submit_open_session_returns_202_queued_at_close() {
+        let (state, _dir) = test_state().await;
+        let url = start_server(state.clone()).await;
+        let (sid, token) = create_session_with_token(&state).await;
+
+        let (status, body) =
+            submit(&url, &sid.to_string(), Some(&token), serde_json::json!({})).await;
+        assert_eq!(status, StatusCode::ACCEPTED);
+        assert_eq!(body["status"].as_str().unwrap(), "queued_at_close");
+        assert!(body["job_id"].as_str().is_some());
+    }
+
+    #[tokio::test]
+    async fn submit_open_twice_is_idempotent() {
+        let (state, _dir) = test_state().await;
+        let url = start_server(state.clone()).await;
+        let (sid, token) = create_session_with_token(&state).await;
+
+        let (s1, b1) = submit(&url, &sid.to_string(), Some(&token), serde_json::json!({})).await;
+        let (s2, b2) = submit(&url, &sid.to_string(), Some(&token), serde_json::json!({})).await;
+        assert_eq!(s1, StatusCode::ACCEPTED);
+        assert_eq!(s2, StatusCode::OK);
+        assert_eq!(b1["job_id"], b2["job_id"], "idempotent job_id");
+    }
+
+    #[tokio::test]
+    async fn submit_requires_bearer_token() {
+        let (state, _dir) = test_state().await;
+        let url = start_server(state.clone()).await;
+        let (sid, _token) = create_session_with_token(&state).await;
+
+        let (status, _body) = submit(&url, &sid.to_string(), None, serde_json::json!({})).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn submit_not_found_returns_404() {
+        let (state, _dir) = test_state().await;
+        let url = start_server(state.clone()).await;
+        let missing_sid = SessionId::new();
+        let token = mint_tokens(&missing_sid).unwrap().0.0;
+
+        let (status, body) = submit(
+            &url,
+            &missing_sid.to_string(),
+            Some(&token),
+            serde_json::json!({}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body["error"].as_str().unwrap(), "session_not_found");
+    }
+
+    #[tokio::test]
+    async fn submit_invalid_webhook_url_400() {
+        let (state, _dir) = test_state().await;
+        let url = start_server(state.clone()).await;
+        let (sid, token) = create_session_with_token(&state).await;
+
+        let (status, _body) = submit(
+            &url,
+            &sid.to_string(),
+            Some(&token),
+            serde_json::json!({ "webhook_url": "file:///etc/passwd" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
 }

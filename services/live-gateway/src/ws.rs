@@ -148,14 +148,23 @@ async fn handle_ws_connection(
     };
 
     if remaining == 0 {
-        if let Err(e) = state
-            .state_machine
-            .transition_to_closed(validated_sid)
-            .await
-        {
-            tracing::error!(%validated_sid, %e, "failed to transition session to closed");
-        }
         state.recorder.finalize_recording(validated_sid).await;
+        match state.state_machine.close_session(validated_sid).await {
+            Ok(crate::state_machine::CloseOutcome::AwaitingHandoff) => {
+                let mut conn = state.redis.clone();
+                let shared_volume = std::path::Path::new(&state.config.shared_volume_root);
+                if let Err(e) =
+                    crate::handoff::auto_fire_on_close(validated_sid, &mut conn, shared_volume)
+                        .await
+                {
+                    tracing::error!(%validated_sid, %e, "failed to auto-fire handoff on close");
+                }
+            }
+            Ok(_) => {}
+            Err(e) => {
+                tracing::error!(%validated_sid, %e, "failed to close session");
+            }
+        }
         state.turn_pipeline.end_session(validated_sid).await;
     }
 }

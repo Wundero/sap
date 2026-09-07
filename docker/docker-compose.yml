@@ -200,10 +200,10 @@ services:
       - "8090:8090"
     volumes:
       - ./models:/models:ro
-      - sap_audio:/data/audio
+      - sap_audio:/tmp/sap-audio
     environment:
       SAP_REDIS_URL: redis://redis:6379
-      SAP_SHARED_VOLUME_PATH: /data/audio
+      SAP_SHARED_VOLUME_PATH: /tmp/sap-audio
       PORT: "8090"
       LIVE__TURN_DETECTOR__SILENCE_THRESHOLD_MS: "800"
       LIVE__TURN_DETECTOR__LID_BUFFER_SECS: "1.0"

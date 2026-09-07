@@ -25,6 +25,55 @@ pub struct LiveConfig {
     /// Model routing settings.
     #[serde(default)]
     pub model_router: ModelRouterConfig,
+    /// Unclaimed-session retention sweep settings.
+    #[serde(default)]
+    pub reaper: ReaperConfig,
+}
+
+/// Configuration for the unclaimed-session retention sweep.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ReaperConfig {
+    /// How long a closed but unsubmitted session lives before cleanup, in
+    /// seconds. Validated to `[3600, 86400]` (1 hour to 24 hours).
+    #[serde(default = "default_unclaimed_ttl_seconds")]
+    pub unclaimed_session_ttl_seconds: u64,
+    /// How often the reaper scans for expired sessions, in seconds.
+    #[serde(default = "default_reaper_interval_seconds")]
+    pub reaper_interval_seconds: u64,
+}
+
+fn default_unclaimed_ttl_seconds() -> u64 {
+    3600
+}
+
+fn default_reaper_interval_seconds() -> u64 {
+    300
+}
+
+impl Default for ReaperConfig {
+    fn default() -> Self {
+        Self {
+            unclaimed_session_ttl_seconds: default_unclaimed_ttl_seconds(),
+            reaper_interval_seconds: default_reaper_interval_seconds(),
+        }
+    }
+}
+
+impl ReaperConfig {
+    /// Validate the retention TTL against the `[3600, 86400]` range.
+    ///
+    /// # Errors
+    ///
+    /// Returns a descriptive error when the TTL is out of range.
+    pub fn validate(&self) -> Result<(), String> {
+        let ttl = self.unclaimed_session_ttl_seconds;
+        if !(3600..=86400).contains(&ttl) {
+            return Err(format!(
+                "reaper.unclaimed_session_ttl_seconds must be in [3600, 86400], got {ttl}"
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Live Gateway service configuration.
@@ -38,6 +87,8 @@ pub struct LiveGatewayConfig {
     pub shared_volume_root: String,
     /// Live ASR subsystem configuration.
     pub live: LiveConfig,
+    /// Allow webhook URLs resolving to private/loopback addresses (SSRF guard).
+    pub allow_private_webhook_urls: bool,
 }
 
 impl LiveGatewayConfig {
@@ -57,11 +108,16 @@ impl LiveGatewayConfig {
             .merge(Env::prefixed("LIVE__").split("__"))
             .extract::<LiveConfig>()
             .map_err(|e| anyhow::anyhow!("invalid LIVE_ config: {e}"))?;
+        live.reaper.validate().map_err(anyhow::Error::msg)?;
+        let allow_private_webhook_urls = std::env::var("SAP_ALLOW_PRIVATE_WEBHOOK_URLS")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
         Ok(Self {
             port,
             redis_url: sap.redis_url,
             shared_volume_root: sap.shared_volume_path,
             live,
+            allow_private_webhook_urls,
         })
     }
 }
@@ -110,5 +166,31 @@ mod tests {
         assert_eq!(live.turn_detector.silence_threshold_ms, 800);
         assert_eq!(live.lid.min_confidence, 0.5);
         assert!(live.model_router.fast_languages.is_empty());
+    }
+
+    #[test]
+    fn reaper_config_defaults() {
+        let reaper = ReaperConfig::default();
+        assert_eq!(reaper.unclaimed_session_ttl_seconds, 3600);
+        assert_eq!(reaper.reaper_interval_seconds, 300);
+        assert!(reaper.validate().is_ok());
+    }
+
+    #[test]
+    fn reaper_config_ttl_below_minimum_rejected() {
+        let reaper = ReaperConfig {
+            unclaimed_session_ttl_seconds: 3599,
+            reaper_interval_seconds: 300,
+        };
+        assert!(reaper.validate().is_err());
+    }
+
+    #[test]
+    fn reaper_config_ttl_above_maximum_rejected() {
+        let reaper = ReaperConfig {
+            unclaimed_session_ttl_seconds: 86401,
+            reaper_interval_seconds: 300,
+        };
+        assert!(reaper.validate().is_err());
     }
 }

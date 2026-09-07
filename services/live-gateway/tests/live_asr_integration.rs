@@ -147,6 +147,7 @@ async fn setup(fallback_url: String) -> TestServer {
             },
             ..Default::default()
         },
+        allow_private_webhook_urls: true,
     };
     let client = redis::Client::open(config.redis_url.as_str()).unwrap();
     let state = build_state(config, &client).await.unwrap();

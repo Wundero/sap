@@ -73,8 +73,7 @@ fn frame(seq: u32, payload: &[u8]) -> Vec<u8> {
 }
 
 fn recording_path(session_id: &str) -> std::path::PathBuf {
-    let root =
-        std::env::var("AUDIO_ROOT").unwrap_or_else(|_| "/tmp/sap-audio".to_string());
+    let root = std::env::var("AUDIO_ROOT").unwrap_or_else(|_| "/tmp/sap-audio".to_string());
     std::path::PathBuf::from(root)
         .join("live")
         .join(session_id)
@@ -112,14 +111,21 @@ fallback_cycle_test!(fallback_ingest_chunk_flow, {
             frame(seq, &seq.to_be_bytes()),
         )
         .await?;
-        assert_eq!(status, reqwest::StatusCode::OK, "chunk {seq} rejected: {body}");
+        assert_eq!(
+            status,
+            reqwest::StatusCode::OK,
+            "chunk {seq} rejected: {body}"
+        );
         assert_eq!(body["ack"], true);
         assert_eq!(body["watermark"].as_u64(), Some(u64::from(seq) + 1));
     }
 
     let recording = tokio::fs::read(recording_path(&session.session_id)).await?;
     let expected: Vec<u8> = (0..10_u32).flat_map(u32::to_be_bytes).collect();
-    assert_eq!(recording, expected, "recording.raw must hold chunks 0..9 in order");
+    assert_eq!(
+        recording, expected,
+        "recording.raw must hold chunks 0..9 in order"
+    );
     Ok(())
 });
 
@@ -134,12 +140,19 @@ fallback_cycle_test!(fallback_ingest_out_of_order, {
             frame(seq, &seq.to_be_bytes()),
         )
         .await?;
-        assert_eq!(status, reqwest::StatusCode::OK, "chunk {seq} rejected: {body}");
+        assert_eq!(
+            status,
+            reqwest::StatusCode::OK,
+            "chunk {seq} rejected: {body}"
+        );
     }
 
     let recording = tokio::fs::read(recording_path(&session.session_id)).await?;
     let expected: Vec<u8> = (0..10_u32).flat_map(u32::to_be_bytes).collect();
-    assert_eq!(recording, expected, "recording.raw must hold chunks in seq order 0..9");
+    assert_eq!(
+        recording, expected,
+        "recording.raw must hold chunks in seq order 0..9"
+    );
     Ok(())
 });
 
@@ -169,7 +182,10 @@ fallback_cycle_test!(fallback_ingest_duplicate_idempotent, {
 
     let recording = tokio::fs::read(recording_path(&session.session_id)).await?;
     let expected: Vec<u8> = (0..=5_u32).flat_map(u32::to_be_bytes).collect();
-    assert_eq!(recording, expected, "seq 5 payload must appear exactly once");
+    assert_eq!(
+        recording, expected,
+        "seq 5 payload must appear exactly once"
+    );
     Ok(())
 });
 
@@ -195,12 +211,8 @@ fallback_cycle_test!(fallback_ingest_wrong_session_id_401, {
 fallback_cycle_test!(fallback_ingest_auth_token_expired_401, {
     let session = create_session().await?;
 
-    let (status, body) = post_chunk(
-        &session.session_id,
-        "bogus",
-        frame(0, &0_u32.to_be_bytes()),
-    )
-    .await?;
+    let (status, body) =
+        post_chunk(&session.session_id, "bogus", frame(0, &0_u32.to_be_bytes())).await?;
     assert_eq!(status, reqwest::StatusCode::UNAUTHORIZED);
     assert_eq!(body["error"], "unauthorized");
     Ok(())

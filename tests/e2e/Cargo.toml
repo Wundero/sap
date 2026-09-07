@@ -49,6 +49,11 @@ name = "live_auth"
 path = "live_auth.rs"
 harness = true
 
+[[test]]
+name = "live_full_cycle"
+path = "live_full_cycle.rs"
+harness = true
+
 [dependencies]
 tokio = { workspace = true }
 redis = { workspace = true, features = ["tokio-comp", "aio", "streams", "connection-manager"] }

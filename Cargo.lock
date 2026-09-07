@@ -1454,6 +1454,7 @@ name = "live-correction-worker"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "futures-util",
  "redis",
  "sap-core",
  "sap-live-core",
@@ -1461,9 +1462,11 @@ dependencies = [
  "sap-redis",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "wiremock",
 ]
 
 [[package]]

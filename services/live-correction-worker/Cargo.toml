@@ -7,6 +7,10 @@ edition = "2024"
 name = "live-correction-worker"
 path = "src/main.rs"
 
+[lib]
+name = "live_correction_worker"
+path = "src/lib.rs"
+
 [dependencies]
 tokio = { workspace = true }
 serde = { workspace = true }
@@ -15,8 +19,16 @@ tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
 redis = { workspace = true }
+futures-util = "0.3"
 sap-live-core = { path = "../../crates/sap-live-core" }
 sap-core = { path = "../../crates/sap-core" }
 sap-model = { path = "../../crates/sap-model" }
 sap-redis = { path = "../../crates/sap-redis" }
+
+[dev-dependencies]
+tokio = { workspace = true }
+serde_json = { workspace = true }
+redis = { workspace = true }
+wiremock = { workspace = true }
+tempfile = "3"
 

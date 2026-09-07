@@ -88,6 +88,8 @@ fn segment(cluster_id: &str, start: f64, end: f64) -> Segment {
         flagged_for_review: false,
         hypotheses: None,
         contested_spans: None,
+        channel: None,
+        keyterms: None,
     }
 }
 

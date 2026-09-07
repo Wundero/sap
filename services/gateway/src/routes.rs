@@ -11,7 +11,7 @@ use redis::aio::ConnectionManager;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 
-use sap_core::types::{JobId, TranscriptionRequest};
+use sap_core::types::{JobId, PREMADE_MODES, TranscriptionRequest};
 use sap_queue::messages::PreprocessMessage;
 use sap_queue::streams::Q_PREPROCESS;
 use sap_redis::job_state::JobState;
@@ -108,9 +108,43 @@ async fn create_transcription(
         }
     };
 
+    if let Some(range) = &request.num_speakers {
+        let bounds = (range.min, range.max);
+        match bounds {
+            (None, None) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": "invalid request: num_speakers with no bounds" })),
+                )
+                    .into_response();
+            }
+            (Some(min), Some(max)) if min > max => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({ "error": format!("invalid request: num_speakers min ({min}) exceeds max ({max})") })),
+                )
+                    .into_response();
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(mode) = &request.mode
+        && !PREMADE_MODES.contains(&mode.as_str())
+    {
+        let accepted = PREMADE_MODES.join(", ");
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": format!("unknown mode: {mode} (accepted modes: {accepted})") })),
+        )
+            .into_response();
+    }
+
     if let Some(ref webhook_url) = request.webhook_url
-        && let Err(e) =
-            sap_core::security::validate_webhook_url(webhook_url, state.config.allow_private_webhook_urls)
+        && let Err(e) = sap_core::security::validate_webhook_url(
+            webhook_url,
+            state.config.allow_private_webhook_urls,
+        )
     {
         return (
             StatusCode::BAD_REQUEST,

@@ -51,6 +51,8 @@ fn escalated_segment() -> Segment {
             },
         ]),
         contested_spans: None,
+        channel: None,
+        keyterms: None,
     }
 }
 

@@ -1,6 +1,20 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fmt;
+
+/// Serde default for fields that opt in to `true` (e.g.
+/// `replace_labels_in_transcript`).
+const fn default_true() -> bool {
+    true
+}
+
+/// Premade transcription mode names accepted by the gateway (§12.4).
+///
+/// A `mode` selects a static bundle of prompt/keyterms/find-replace entries
+/// assembled in the finalize worker. Shared by the gateway's parse-time
+/// validation and the mode-bundle loader so the two can never drift apart.
+pub const PREMADE_MODES: [&str; 2] = ["pharmaceutical", "legal"];
 
 /// Unique identifier for a transcription job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -95,6 +109,133 @@ pub enum SpeakerSource {
     },
 }
 
+/// Optional minimum/maximum bound on the number of speakers (§13.1).
+///
+/// Replaces the V1 plain-integer `num_speakers`. JSON form is
+/// `{ "min": int|null, "max": int|null }`: `min: None` means no lower bound,
+/// `max: None` means no upper bound (auto-detect). The legacy V1 integer form
+/// is intentionally **not** accepted — no alias or untagged tolerance exists.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SpeakerCountRange {
+    /// Inclusive lower bound on detected speakers. `None` = no constraint.
+    #[serde(default)]
+    pub min: Option<u32>,
+    /// Inclusive upper bound on detected speakers. `None` = auto-detect.
+    #[serde(default)]
+    pub max: Option<u32>,
+}
+
+/// One entry of the V2 `keyterms` list (§12.2): a plain string or an
+/// alternate-spelling group.
+///
+/// JSON `"CBT"` parses to [`KeytermEntry::Plain`]; JSON
+/// `{ "keys": ["CBT", "see BT"] }` parses to [`KeytermEntry::Group`]. Because
+/// the encoding is `#[serde(untagged)]` only these two shapes are accepted;
+/// any other value is a deserialization error.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum KeytermEntry {
+    /// A single canonical spelling of the keyterm.
+    Plain(String),
+    /// Alternate spellings of one keyterm that all bias toward a single
+    /// canonical output.
+    Group {
+        /// Every variant spelling that should be recognized for this keyterm.
+        keys: Vec<String>,
+    },
+}
+
+impl KeytermEntry {
+    /// Return the canonical output spelling for this entry.
+    ///
+    /// [`KeytermEntry::Plain`] yields its own string. [`KeytermEntry::Group`]
+    /// yields the **longest** variant (ties keep the last of the longest) as
+    /// the canonical form, because the most informative spelling is the best
+    /// output label while every variant in [`Self::variants`] remains a
+    /// matching input.
+    #[must_use]
+    pub fn canonical(&self) -> String {
+        match self {
+            Self::Plain(s) => s.clone(),
+            Self::Group { keys } => keys
+                .iter()
+                .max_by_key(|k| k.len())
+                .cloned()
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Return every spelling that should be recognized for this entry.
+    ///
+    /// [`KeytermEntry::Plain`] yields a single-element list;
+    /// [`KeytermEntry::Group`] yields all of its `keys`.
+    #[must_use]
+    pub fn variants(&self) -> Vec<String> {
+        match self {
+            Self::Plain(s) => vec![s.clone()],
+            Self::Group { keys } => keys.clone(),
+        }
+    }
+}
+
+/// One find/replace directive applied as a post-processing pass (§12.3).
+///
+/// `key` is the canonical term to detect and `value` its replacement text.
+/// When `replace` is `true` a matched span is rewritten to `value`; when
+/// `false` the match is only recorded for the §12.5 per-segment `keyterms`
+/// annotation and the transcript text is left untouched.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FindReplaceEntry {
+    /// Canonical term text to detect.
+    pub key: String,
+    /// Replacement (or display) text used when `replace` is `true`.
+    pub value: String,
+    /// Whether matched spans are rewritten (`true`) or annotation-only
+    /// (`false`).
+    #[serde(default)]
+    pub replace: bool,
+    /// Alternate spellings of `key` that should also match. `None` = no
+    /// alternates, match `key` itself only.
+    #[serde(default)]
+    pub keys: Option<Vec<String>>,
+}
+
+/// A detected keyterm or find/replace match surfaced on a segment (§12.5).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct KeytermMatch {
+    /// Canonical keyterm text that was matched.
+    pub key: String,
+    /// Display/replacement value associated with the match.
+    pub value: String,
+    /// Start offset of the match within the segment text.
+    pub start_index: i32,
+    /// End offset of the match within the segment text.
+    pub end_index: i32,
+    /// Detection confidence (`1.0` for exact literal matches).
+    pub confidence: f64,
+    /// True when the matched text was rewritten to `value`.
+    pub replaced: bool,
+}
+
+/// Per-channel speaker configuration for multi-channel audio (§13.3).
+///
+/// The array index of `TranscriptionRequest::channel_speakers` equals the
+/// channel number. The three fields mirror the top-level request speaker
+/// knobs; a present value here takes precedence over the top-level
+/// configuration for that channel.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChannelSpeakers {
+    /// Speaker-labeling source for this channel.
+    #[serde(default)]
+    pub speaker_source: Option<SpeakerSource>,
+    /// Speaker-count bounds for this channel.
+    #[serde(default)]
+    pub num_speakers: Option<SpeakerCountRange>,
+    /// Speaker-id → output-label overrides for this channel.
+    #[serde(default)]
+    pub speaker_labels: Option<HashMap<String, String>>,
+}
+
 /// A hypothesis from a single model for a segment.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Hypothesis {
@@ -142,6 +283,15 @@ pub struct Segment {
     /// escalated segments.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contested_spans: Option<Vec<ContestedSpan>>,
+    /// Zero-based channel this segment came from; `null`/absent for
+    /// single-channel audio (§13.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<i32>,
+    /// Keyterm / find-replace matches detected in this segment (§12.5).
+    /// Absent when there are no matches, or for segments produced by a V1
+    /// pipeline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyterms: Option<Vec<KeytermMatch>>,
 }
 
 /// The complete transcription result for a job.
@@ -157,10 +307,20 @@ pub struct TranscriptResult {
 /// A request to start a new transcription job.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptionRequest {
+    /// Path to the audio file on the shared volume.
     pub audio_path: String,
-    pub num_speakers: Option<u32>,
-    pub keyterms: Option<Vec<String>>,
+    /// Preferred speaker-count bounds (§13.1). JSON `{ "min", "max" }`; the
+    /// V1 plain-integer form is intentionally no longer accepted.
+    #[serde(default)]
+    pub num_speakers: Option<SpeakerCountRange>,
+    /// Keyterms to bias recognition toward (§12.2). Each entry is a plain
+    /// string or an alternate-spelling group.
+    #[serde(default)]
+    pub keyterms: Option<Vec<KeytermEntry>>,
+    /// Language hint for transcription.
+    #[serde(default)]
     pub language: Option<String>,
+    /// Webhook URL notified when the job completes.
     pub webhook_url: Option<String>,
     /// Number of surrounding segments to include when escalating.
     #[serde(default)]
@@ -179,6 +339,32 @@ pub struct TranscriptionRequest {
     /// is a pure passthrough (see [`SpeakerSource`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub speaker_source: Option<SpeakerSource>,
+    /// Scene-setting context fed to the asr-primary model (§12.1). When a
+    /// premade `mode` is also present this fully replaces the mode's prompt.
+    #[serde(default)]
+    pub prompt: Option<String>,
+    /// Find/replace directives applied as a post-processing pass (§12.3).
+    #[serde(default)]
+    pub find_replace: Option<Vec<FindReplaceEntry>>,
+    /// Premade mode name selecting a static bundle of prompt/keyterms/
+    /// find-replace entries (§12.4). Must be one of [`PREMADE_MODES`].
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// Remove filler words ("um", "uh", ...) from the final transcript (§14).
+    #[serde(default)]
+    pub filter_filler_words: bool,
+    /// Speaker-id → output-label overrides (§13.2). Overrides the resolved
+    /// label for matching cluster ids.
+    #[serde(default)]
+    pub speaker_labels: Option<HashMap<String, String>>,
+    /// Rewrite spoken candidate names to their resolved speaker label in the
+    /// transcript (§13.2). Only meaningful with an `in_cluster` speaker source.
+    #[serde(default = "default_true")]
+    pub replace_labels_in_transcript: bool,
+    /// Per-channel speaker configuration for multi-channel audio (§13.3).
+    /// Array index equals the channel number.
+    #[serde(default)]
+    pub channel_speakers: Option<Vec<ChannelSpeakers>>,
 }
 
 /// The lifecycle status of a transcription job.
@@ -268,6 +454,15 @@ mod tests {
                 text: "Hello world".into(),
                 margin: 0.45,
             }]),
+            channel: Some(0),
+            keyterms: Some(vec![KeytermMatch {
+                key: "CBT".into(),
+                value: "cognitive behavioural therapy".into(),
+                start_index: 0,
+                end_index: 11,
+                confidence: 1.0,
+                replaced: true,
+            }]),
         };
         let json = serde_json::to_string(&segment).expect("serialize segment");
         let back: Segment = serde_json::from_str(&json).expect("deserialize segment");
@@ -294,6 +489,8 @@ mod tests {
             flagged_for_review: false,
             hypotheses: None,
             contested_spans: None,
+            channel: None,
+            keyterms: None,
         };
         let json = serde_json::to_string(&segment).expect("serialize segment");
         let back: Segment = serde_json::from_str(&json).expect("deserialize segment");
@@ -301,22 +498,194 @@ mod tests {
     }
 
     #[test]
-    fn transcription_request_roundtrip() {
+    fn transcription_request_full_v2_roundtrip() {
         let req = TranscriptionRequest {
             audio_path: "/tmp/test.wav".into(),
-            num_speakers: Some(2),
-            keyterms: Some(vec!["AGI".into(), "LLM".into()]),
+            num_speakers: Some(SpeakerCountRange {
+                min: Some(2),
+                max: Some(4),
+            }),
+            keyterms: Some(vec![
+                KeytermEntry::Plain("AGI".into()),
+                KeytermEntry::Group {
+                    keys: vec!["CBT".into(), "see BT".into()],
+                },
+            ]),
             language: Some("en".into()),
             webhook_url: Some("https://example.com/hook".into()),
             escalation_width: Some(2),
             escalation_threshold: Some(0.15),
             snr_threshold: Some(8.0),
             qa_flag_threshold: Some(0.9),
-            speaker_source: None,
+            speaker_source: Some(SpeakerSource::InCluster {
+                ids: Some(vec!["spk-1".into()]),
+                enrollment_confidence_floor: None,
+                enrollment_sample_cap: None,
+            }),
+            prompt: Some("A medical review meeting.".into()),
+            find_replace: Some(vec![FindReplaceEntry {
+                key: "CBT".into(),
+                value: "cognitive behavioural therapy".into(),
+                replace: true,
+                keys: Some(vec!["see BT".into()]),
+            }]),
+            mode: Some("pharmaceutical".into()),
+            filter_filler_words: true,
+            speaker_labels: Some(HashMap::from([
+                ("spk_0".to_string(), "Clinician".to_string()),
+                ("spk_1".to_string(), "Patient".to_string()),
+            ])),
+            replace_labels_in_transcript: true,
+            channel_speakers: Some(vec![ChannelSpeakers {
+                speaker_source: None,
+                num_speakers: Some(SpeakerCountRange {
+                    min: None,
+                    max: Some(3),
+                }),
+                speaker_labels: None,
+            }]),
         };
         let json = serde_json::to_string(&req).expect("serialize request");
         let back: TranscriptionRequest = serde_json::from_str(&json).expect("deserialize request");
         assert_eq!(req, back);
+
+        // Spot-check the wire shape of the reworked fields.
+        let value = serde_json::to_value(&req).expect("serialize request value");
+        assert_eq!(value["num_speakers"]["min"], serde_json::json!(2));
+        assert_eq!(value["num_speakers"]["max"], serde_json::json!(4));
+        assert_eq!(value["keyterms"][0], serde_json::json!("AGI"));
+        assert_eq!(
+            value["keyterms"][1],
+            serde_json::json!({ "keys": ["CBT", "see BT"] })
+        );
+        assert_eq!(value["filter_filler_words"], serde_json::json!(true));
+        assert_eq!(
+            value["replace_labels_in_transcript"],
+            serde_json::json!(true)
+        );
+        assert_eq!(
+            value["speaker_labels"]["spk_0"],
+            serde_json::json!("Clinician")
+        );
+        assert_eq!(
+            value["channel_speakers"][0]["num_speakers"],
+            serde_json::json!({ "min": null, "max": 3 })
+        );
+    }
+
+    #[test]
+    fn transcription_request_v1_minimal_json_still_parses() {
+        // V1-minimal payload: only the required audio_path/webhook_url fields.
+        let back: TranscriptionRequest =
+            serde_json::from_str(r#"{"audio_path":"x","webhook_url":null}"#)
+                .expect("V1-minimal request parses");
+        assert_eq!(back.audio_path, "x");
+        assert_eq!(back.webhook_url, None);
+        assert_eq!(back.num_speakers, None);
+        assert_eq!(back.keyterms, None);
+        assert_eq!(back.language, None);
+        assert_eq!(back.prompt, None);
+        assert_eq!(back.mode, None);
+        assert!(!back.filter_filler_words);
+        assert!(back.replace_labels_in_transcript);
+        assert_eq!(back.channel_speakers, None);
+    }
+
+    #[test]
+    fn transcription_request_rejects_legacy_integer_num_speakers() {
+        // The V1 plain-integer form is deliberately dropped in V2 — no alias
+        // or untagged tolerance. Callers must send the `{min,max}` object.
+        let result: Result<TranscriptionRequest, _> =
+            serde_json::from_str(r#"{"audio_path":"x","webhook_url":null,"num_speakers":3}"#);
+        assert!(
+            result.is_err(),
+            "legacy integer num_speakers must fail to deserialize"
+        );
+    }
+
+    #[test]
+    fn speaker_count_range_roundtrip_bounds() {
+        for range in [
+            SpeakerCountRange {
+                min: Some(2),
+                max: None,
+            },
+            SpeakerCountRange {
+                min: None,
+                max: Some(3),
+            },
+            SpeakerCountRange {
+                min: Some(1),
+                max: Some(5),
+            },
+            SpeakerCountRange {
+                min: None,
+                max: None,
+            },
+        ] {
+            let json = serde_json::to_string(&range).expect("serialize range");
+            let back: SpeakerCountRange = serde_json::from_str(&json).expect("deserialize range");
+            assert_eq!(back, range);
+        }
+    }
+
+    #[test]
+    fn keyterm_entry_group_roundtrip_and_helpers() {
+        let plain = KeytermEntry::Plain("CBT".into());
+        assert_eq!(plain.canonical(), "CBT");
+        assert_eq!(plain.variants(), vec!["CBT".to_string()]);
+
+        let group = KeytermEntry::Group {
+            keys: vec!["CBT".into(), "cognitive behavioural therapy".into()],
+        };
+        let json = serde_json::to_string(&group).expect("serialize group");
+        assert_eq!(json, r#"{"keys":["CBT","cognitive behavioural therapy"]}"#);
+        let back: KeytermEntry = serde_json::from_str(&json).expect("deserialize group");
+        assert_eq!(back, group);
+
+        // Longest variant wins as canonical; all keys stay matching variants.
+        assert_eq!(
+            group.canonical(),
+            "cognitive behavioural therapy".to_string()
+        );
+        assert_eq!(
+            group.variants(),
+            vec![
+                "CBT".to_string(),
+                "cognitive behavioural therapy".to_string()
+            ]
+        );
+
+        // Plain-string JSON and group JSON both land in the right variants.
+        let from_plain: KeytermEntry =
+            serde_json::from_str(r#""LLM""#).expect("plain string parses");
+        assert_eq!(from_plain, KeytermEntry::Plain("LLM".into()));
+    }
+
+    #[test]
+    fn keyterm_entry_group_canonical_empty_keys_is_empty_string() {
+        let group = KeytermEntry::Group { keys: vec![] };
+        assert_eq!(group.canonical(), "");
+        assert!(group.variants().is_empty());
+    }
+
+    #[test]
+    fn find_replace_and_channel_speakers_defaults_apply_on_parse() {
+        let entry: FindReplaceEntry =
+            serde_json::from_str(r#"{"key":"CBT","value":"cognitive behavioural therapy"}"#)
+                .expect("key/value-only entry parses");
+        assert!(!entry.replace, "replace defaults to false");
+        assert_eq!(entry.keys, None, "keys defaults to None");
+
+        let channel: ChannelSpeakers = serde_json::from_str("{}").expect("empty object parses");
+        assert_eq!(channel.speaker_source, None);
+        assert_eq!(channel.num_speakers, None);
+        assert_eq!(channel.speaker_labels, None);
+    }
+
+    #[test]
+    fn premade_modes_const_lists_expected_modes() {
+        assert_eq!(PREMADE_MODES, ["pharmaceutical", "legal"]);
     }
 
     #[test]
@@ -399,6 +768,8 @@ mod tests {
             flagged_for_review: false,
             hypotheses: None,
             contested_spans: None,
+            channel: None,
+            keyterms: None,
         };
         let json = serde_json::to_string(&segment).unwrap();
         assert!(!json.contains("contested_spans"));

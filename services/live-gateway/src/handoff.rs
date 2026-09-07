@@ -11,7 +11,9 @@ use redis::aio::ConnectionManager;
 use serde::{Deserialize, Serialize};
 
 use sap_audio::io;
-use sap_core::types::{JobId, SpeakerSource, TranscriptionRequest};
+use sap_core::types::{
+    JobId, KeytermEntry, SpeakerCountRange, SpeakerSource, TranscriptionRequest,
+};
 use sap_queue::messages::PreprocessMessage;
 use sap_queue::streams::Q_PREPROCESS;
 use sap_redis::producer::StreamProducer;
@@ -231,8 +233,14 @@ fn to_transcription_request(
 ) -> TranscriptionRequest {
     TranscriptionRequest {
         audio_path: audio_path.to_string_lossy().to_string(),
-        num_speakers: request.num_speakers,
-        keyterms: request.keyterms.clone(),
+        num_speakers: request.num_speakers.map(|n| SpeakerCountRange {
+            min: Some(n),
+            max: Some(n),
+        }),
+        keyterms: request
+            .keyterms
+            .clone()
+            .map(|keys| keys.into_iter().map(KeytermEntry::Plain).collect()),
         language: request.language.clone(),
         webhook_url: request.webhook_url.clone(),
         escalation_width: request.escalation_width,
@@ -240,6 +248,15 @@ fn to_transcription_request(
         snr_threshold: request.snr_threshold,
         qa_flag_threshold: request.qa_flag_threshold,
         speaker_source: request.speaker_source.clone(),
+        // V2-only fields: the live handoff mirror stays V1, so every V2 knob
+        // is left at its default (the async pipeline treats them as absent).
+        prompt: None,
+        find_replace: None,
+        mode: None,
+        filter_filler_words: false,
+        speaker_labels: None,
+        replace_labels_in_transcript: true,
+        channel_speakers: None,
     }
 }
 
@@ -523,8 +540,17 @@ mod tests {
         };
         let tr = to_transcription_request(&req, Path::new("/data/audio/recording.wav"));
         assert_eq!(tr.audio_path, "/data/audio/recording.wav");
-        assert_eq!(tr.num_speakers, Some(3));
-        assert_eq!(tr.keyterms, Some(vec!["meeting".into()]));
+        assert_eq!(
+            tr.num_speakers,
+            Some(SpeakerCountRange {
+                min: Some(3),
+                max: Some(3),
+            })
+        );
+        assert_eq!(
+            tr.keyterms,
+            Some(vec![KeytermEntry::Plain("meeting".into())])
+        );
         assert_eq!(tr.language, Some("en".into()));
         assert_eq!(tr.webhook_url, Some("https://example.com/hook".into()));
         assert_eq!(tr.escalation_width, Some(2));

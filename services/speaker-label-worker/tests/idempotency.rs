@@ -52,6 +52,8 @@ fn segment_with_label(cluster_id: &str, label: &str, confidence: f64) -> Segment
         flagged_for_review: false,
         hypotheses: None,
         contested_spans: None,
+        channel: None,
+        keyterms: None,
     }
 }
 

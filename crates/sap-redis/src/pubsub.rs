@@ -106,6 +106,8 @@ mod tests {
                 flagged_for_review: false,
                 hypotheses: None,
                 contested_spans: None,
+                channel: None,
+                keyterms: None,
             }],
             dominant_language: Some("en".into()),
             duration_seconds: 1.0,

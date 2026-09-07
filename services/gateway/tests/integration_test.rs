@@ -33,7 +33,7 @@ async fn start_server(max_wait: u64) -> TestServer {
         redis_url: redis_url_str.to_string(),
         shared_volume_path: temp_dir.path().to_str().unwrap().to_string(),
         max_http_wait_seconds: max_wait,
-            allow_private_webhook_urls: true,
+        allow_private_webhook_urls: true,
     };
 
     let state = Arc::new(gateway::routes::AppState {
@@ -80,6 +80,8 @@ fn make_result(job_id: &str) -> TranscriptResult {
             flagged_for_review: false,
             hypotheses: None,
             contested_spans: None,
+            channel: None,
+            keyterms: None,
         }],
         dominant_language: Some("en".into()),
         duration_seconds: 0.5,
@@ -88,11 +90,6 @@ fn make_result(job_id: &str) -> TranscriptResult {
 }
 
 fn multipart_form(audio_bytes: Vec<u8>) -> reqwest::multipart::Form {
-    let audio_part = reqwest::multipart::Part::bytes(audio_bytes)
-        .file_name("test.wav")
-        .mime_str("audio/wav")
-        .unwrap();
-
     let request_json = serde_json::json!({
         "audio_path": "",
         "num_speakers": null,
@@ -100,10 +97,47 @@ fn multipart_form(audio_bytes: Vec<u8>) -> reqwest::multipart::Form {
         "language": "en",
         "webhook_url": null
     });
+    multipart_form_with_request(audio_bytes, request_json)
+}
+
+fn multipart_form_with_request(
+    audio_bytes: Vec<u8>,
+    request_json: serde_json::Value,
+) -> reqwest::multipart::Form {
+    let audio_part = reqwest::multipart::Part::bytes(audio_bytes)
+        .file_name("test.wav")
+        .mime_str("audio/wav")
+        .unwrap();
 
     reqwest::multipart::Form::new()
         .part("audio", audio_part)
         .text("request", request_json.to_string())
+}
+
+/// A full V2 request exercising every new field.
+fn v2_request_json() -> serde_json::Value {
+    serde_json::json!({
+        "audio_path": "",
+        "num_speakers": { "min": 2, "max": 4 },
+        "keyterms": ["AGI", { "keys": ["CBT", "see BT"] }],
+        "language": "en",
+        "webhook_url": null,
+        "prompt": "A medical review meeting.",
+        "find_replace": [
+            { "key": "CBT", "value": "cognitive behavioural therapy", "replace": true }
+        ],
+        "mode": "pharmaceutical",
+        "filter_filler_words": true,
+        "speaker_labels": { "spk_0": "Clinician", "spk_1": "Patient" },
+        "replace_labels_in_transcript": false,
+        "channel_speakers": [
+            {
+                "speaker_source": null,
+                "num_speakers": { "min": null, "max": 3 },
+                "speaker_labels": { "spk_1": "Patient" }
+            }
+        ]
+    })
 }
 
 #[tokio::test]
@@ -135,6 +169,83 @@ async fn post_multipart_max_wait_zero_returns_202() {
     let body: serde_json::Value = resp.json().await.unwrap();
     assert!(body["job_id"].is_string());
     assert_eq!(body["status"], "pending");
+}
+
+#[tokio::test]
+async fn v2_request_fields_persist_into_request_json_hash() {
+    let server = start_server(0).await;
+    let url = format!("http://127.0.0.1:{}/v1/transcriptions", server.port);
+
+    let client = reqwest::Client::new();
+    let resp = client
+        .post(&url)
+        .multipart(multipart_form_with_request(
+            make_test_audio_bytes(),
+            v2_request_json(),
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 202);
+
+    let body: serde_json::Value = resp.json().await.unwrap();
+    let job_id = body["job_id"].as_str().unwrap();
+
+    let mut conn = server.redis_conn.clone();
+    let stored: Option<String> = redis::cmd("HGET")
+        .arg(format!("job:{job_id}"))
+        .arg("request_json")
+        .query_async(&mut conn)
+        .await
+        .unwrap();
+    let stored = stored.expect("request_json present in job hash");
+    let parsed: serde_json::Value = serde_json::from_str(&stored).expect("stored JSON parses");
+
+    // Every V2 field round-trips verbatim into the stored hash value.
+    assert_eq!(
+        parsed["num_speakers"],
+        serde_json::json!({ "min": 2, "max": 4 })
+    );
+    assert_eq!(
+        parsed["keyterms"],
+        serde_json::json!(["AGI", { "keys": ["CBT", "see BT"] }])
+    );
+    assert_eq!(
+        parsed["prompt"],
+        serde_json::json!("A medical review meeting.")
+    );
+    assert_eq!(
+        parsed["find_replace"],
+        serde_json::json!([
+            { "key": "CBT", "value": "cognitive behavioural therapy", "replace": true, "keys": null }
+        ])
+    );
+    assert_eq!(parsed["mode"], serde_json::json!("pharmaceutical"));
+    assert_eq!(parsed["filter_filler_words"], serde_json::json!(true));
+    assert_eq!(
+        parsed["replace_labels_in_transcript"],
+        serde_json::json!(false)
+    );
+    assert_eq!(
+        parsed["speaker_labels"],
+        serde_json::json!({ "spk_0": "Clinician", "spk_1": "Patient" })
+    );
+    assert_eq!(
+        parsed["channel_speakers"],
+        serde_json::json!([
+            {
+                "speaker_source": null,
+                "num_speakers": { "min": null, "max": 3 },
+                "speaker_labels": { "spk_1": "Patient" }
+            }
+        ])
+    );
+
+    let _: () = redis::cmd("DEL")
+        .arg(format!("job:{job_id}"))
+        .query_async(&mut conn)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]

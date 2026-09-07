@@ -14,7 +14,9 @@
 use anyhow::{Context, Result};
 use redis::aio::ConnectionManager;
 use redis::cmd;
-use sap_core::types::{Hypothesis, JobId, Segment, SpeakerSource, TranscriptionRequest};
+use sap_core::types::{
+    Hypothesis, JobId, Segment, SpeakerCountRange, SpeakerSource, TranscriptionRequest,
+};
 use sap_model::asr_secondary::{AsrSecondaryClient, SecondaryTranscriptResult};
 use sap_model::asr_tertiary::AsrTertiaryClient;
 use sap_queue::messages::{EscalateReconcileMessage, SpeakerLabelMessage};
@@ -70,7 +72,9 @@ pub async fn process(
             DEFAULT_QA_FLAG_THRESHOLD,
         ));
     let speaker_source = request.as_ref().and_then(|r| r.speaker_source.clone());
-    let num_speakers = request.as_ref().and_then(|r| r.num_speakers);
+    let num_speakers = request
+        .as_ref()
+        .and_then(|r| speaker_count_hint(&r.num_speakers));
 
     let done: Option<String> = guard_state
         .hget(&job_id, "escalate_reconcile_done")
@@ -372,4 +376,22 @@ async fn enqueue_speaker_label(
         .await
         .context("enqueue speaker-label")?;
     Ok(())
+}
+
+/// Collapse a V2 `{min,max}` speaker range into the legacy single-count hint
+/// carried by [`SpeakerLabelMessage`].
+///
+/// Transitional mapping until Task 7 threads the full range through the
+/// speaker-label message: an exact-fixed range (`min == max`) yields that
+/// count; any genuinely bounded range (which the legacy message cannot
+/// express) yields `None`.
+#[must_use]
+fn speaker_count_hint(range: &Option<SpeakerCountRange>) -> Option<u32> {
+    match range {
+        Some(SpeakerCountRange {
+            min: Some(min),
+            max: Some(max),
+        }) if min == max => Some(*min),
+        _ => None,
+    }
 }

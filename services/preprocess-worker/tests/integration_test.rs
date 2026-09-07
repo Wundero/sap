@@ -3,7 +3,7 @@ use redis::aio::ConnectionManager;
 use redis::cmd;
 use redis::streams::{StreamReadOptions, StreamReadReply};
 use sap_audio::io;
-use sap_core::types::{JobId, TranscriptionRequest};
+use sap_core::types::{JobId, KeytermEntry, SpeakerCountRange, TranscriptionRequest};
 use sap_queue::messages::{DiarizeMessage, PreprocessMessage, TranscribeMessage};
 use sap_queue::streams::{Q_DIARIZE, Q_PREPROCESS, Q_TRANSCRIBE_PRIMARY};
 use sap_redis::producer::StreamProducer;
@@ -27,7 +27,7 @@ async fn seed_request_json(
 ) {
     let json = serde_json::json!({
         "audio_path": audio_path,
-        "num_speakers": num_speakers,
+        "num_speakers": { "min": num_speakers, "max": num_speakers },
         "keyterms": keyterms,
     });
     let _: () = cmd("HSET")
@@ -320,8 +320,14 @@ async fn handler_stores_segment_metadata_and_propagates_request_hints() {
 
     let request = TranscriptionRequest {
         audio_path: audio_path.clone(),
-        num_speakers: Some(2),
-        keyterms: Some(vec!["AGI".to_string(), "LLM".to_string()]),
+        num_speakers: Some(SpeakerCountRange {
+            min: Some(2),
+            max: Some(2),
+        }),
+        keyterms: Some(vec![
+            KeytermEntry::Plain("AGI".into()),
+            KeytermEntry::Plain("LLM".into()),
+        ]),
         language: Some("en".to_string()),
         webhook_url: None,
         escalation_width: Some(1),
@@ -329,6 +335,13 @@ async fn handler_stores_segment_metadata_and_propagates_request_hints() {
         snr_threshold: Some(10.0),
         qa_flag_threshold: None,
         speaker_source: None,
+        prompt: None,
+        find_replace: None,
+        mode: None,
+        filter_filler_words: false,
+        speaker_labels: None,
+        replace_labels_in_transcript: true,
+        channel_speakers: None,
     };
     let _: () = cmd("HSET")
         .arg(&job_key)

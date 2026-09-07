@@ -9,7 +9,7 @@ use sap_core::types::{
     ContestedSpan, Hypothesis, Segment, SpeakerCluster, SpeakerSource, TranscriptResult,
     TranscriptionRequest,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 fn full_segment() -> Segment {
     Segment {
@@ -39,6 +39,8 @@ fn full_segment() -> Segment {
             text: "Hello world".into(),
             margin: 0.45,
         }]),
+        channel: None,
+        keyterms: None,
     }
 }
 
@@ -97,6 +99,8 @@ fn segment_optional_fields_absent_when_none() {
         flagged_for_review: false,
         hypotheses: None,
         contested_spans: None,
+        channel: None,
+        keyterms: None,
     };
     let s = serde_json::to_string(&seg).unwrap();
     // `contested_spans` is skip_serializing_if None.
@@ -140,6 +144,13 @@ fn transcription_request_defaults_null_fields() {
         snr_threshold: None,
         qa_flag_threshold: None,
         speaker_source: None,
+        prompt: None,
+        find_replace: None,
+        mode: None,
+        filter_filler_words: false,
+        speaker_labels: None,
+        replace_labels_in_transcript: true,
+        channel_speakers: None,
     };
     let v = serde_json::to_value(&req).unwrap();
     let obj = v.as_object().unwrap();

@@ -25,7 +25,7 @@ async fn seed_request_json(
 ) {
     let json = serde_json::json!({
         "audio_path": audio_path,
-        "num_speakers": num_speakers,
+        "num_speakers": { "min": num_speakers, "max": num_speakers },
         "keyterms": keyterms,
     });
     let _: () = cmd("HSET")

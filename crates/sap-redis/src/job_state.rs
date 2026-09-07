@@ -200,7 +200,9 @@ impl JobState {
 mod tests {
     use super::*;
     use chrono::Utc;
-    use sap_core::types::{JobId, SpeakerCluster, TranscriptionRequest};
+    use sap_core::types::{
+        JobId, KeytermEntry, SpeakerCluster, SpeakerCountRange, TranscriptionRequest,
+    };
 
     async fn get_test_conn() -> ConnectionManager {
         let client = redis::Client::open("redis://127.0.0.1:6379/").unwrap();
@@ -226,6 +228,8 @@ mod tests {
             flagged_for_review: false,
             hypotheses: None,
             contested_spans: None,
+            channel: None,
+            keyterms: None,
         }
     }
 
@@ -351,8 +355,11 @@ mod tests {
 
         let request = TranscriptionRequest {
             audio_path: "/tmp/audio.wav".into(),
-            num_speakers: Some(2),
-            keyterms: Some(vec!["meeting".into()]),
+            num_speakers: Some(SpeakerCountRange {
+                min: Some(2),
+                max: Some(2),
+            }),
+            keyterms: Some(vec![KeytermEntry::Plain("meeting".into())]),
             language: Some("en".into()),
             webhook_url: Some("https://example.com/hook".into()),
             escalation_width: Some(1),
@@ -360,6 +367,13 @@ mod tests {
             snr_threshold: Some(10.0),
             qa_flag_threshold: None,
             speaker_source: None,
+            prompt: None,
+            find_replace: None,
+            mode: None,
+            filter_filler_words: false,
+            speaker_labels: None,
+            replace_labels_in_transcript: true,
+            channel_speakers: None,
         };
         state
             .set_request_json(&job_id, &request)

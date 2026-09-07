@@ -43,6 +43,8 @@ fn test_segment(start: f64, end: f64, lang: &str, text: &str) -> Segment {
         flagged_for_review: false,
         hypotheses: None,
         contested_spans: None,
+        channel: None,
+        keyterms: None,
     }
 }
 

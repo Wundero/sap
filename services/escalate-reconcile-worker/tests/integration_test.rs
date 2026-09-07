@@ -55,6 +55,8 @@ fn sample_segment(
         flagged_for_review: false,
         hypotheses: None,
         contested_spans: None,
+        channel: None,
+        keyterms: None,
     }
 }
 
@@ -74,6 +76,13 @@ fn request_with(
         snr_threshold,
         qa_flag_threshold: None,
         speaker_source: None,
+        prompt: None,
+        find_replace: None,
+        mode: None,
+        filter_filler_words: false,
+        speaker_labels: None,
+        replace_labels_in_transcript: true,
+        channel_speakers: None,
     }
 }
 

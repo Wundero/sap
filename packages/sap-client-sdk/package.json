@@ -14,13 +14,14 @@
   },
   "scripts": {
     "build": "bun build ./src/index.ts --outdir ./dist --target browser && bun build ./src/sw.ts --outdir ./dist --target browser",
-    "test": "bun test",
+    "test": "bun test ./tests/*.test.ts",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint src/"
   },
   "devDependencies": {
+    "@playwright/test": "1.62.1",
     "@types/bun": "latest",
-    "typescript": "^5.6.0",
-    "oxlint": "^0.6.0"
+    "oxlint": "^0.6.0",
+    "typescript": "^5.6.0"
   }
 }

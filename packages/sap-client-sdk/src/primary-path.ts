@@ -1,0 +1,293 @@
+/**
+ * Primary delivery path: WebSocket streaming to live-gateway.
+ *
+ * Chunks are sent as binary WebSocket frames; the server acknowledges them with
+ * JSON `{"type":"ack","watermark":N}` messages. A `{"type":"error","code":"auth_expired"}`
+ * message (or a close with code 4401) signals an expired access token.
+ */
+
+import { DeliveryError } from "./types";
+
+/** WebSocket readyState value for an open connection (WHATWG). */
+const WS_OPEN = 1;
+
+/** Default initial reconnect backoff, in milliseconds. */
+const DEFAULT_BACKOFF_BASE_MS = 1000;
+/** Default maximum reconnect backoff, in milliseconds. */
+const DEFAULT_BACKOFF_MAX_MS = 30000;
+
+/** Server-initiated close code meaning "access token expired". */
+const CLOSE_CODE_AUTH_EXPIRED = 4401;
+
+/** Optional knobs for deterministic testing and tuning. */
+export interface PrimaryPathOptions {
+  /** Sleep used for reconnect backoff. Defaults to a `setTimeout`-based sleep. */
+  sleep?: (ms: number) => Promise<void>;
+  /** Initial backoff in ms. Default 1000. */
+  backoffBaseMs?: number;
+  /** Backoff cap in ms. Default 30000. */
+  backoffMaxMs?: number;
+}
+
+/** Default backoff sleep. */
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Extract the sequence index from a chunk frame's first 4 bytes. */
+function frameSequence(frame: ArrayBuffer): number {
+  return new DataView(frame).getUint32(0);
+}
+
+/** True when `value` is a non-negative integer. */
+function isValidWatermark(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+/**
+ * WebSocket delivery to live-gateway (the primary tier).
+ *
+ * Maintains an auto-reconnect loop with exponential backoff and a deduplicated
+ * send queue. Chunks handed to `sendChunk` while disconnected are queued by
+ * sequence index and flushed (in order) once the socket opens.
+ */
+export class PrimaryPath {
+  private readonly primaryUrl: string;
+  private readonly sessionId: string;
+  private readonly onAck: (watermark: number) => void;
+  private readonly onError: (error: DeliveryError) => void;
+  private readonly sleep: (ms: number) => Promise<void>;
+  private readonly backoffBaseMs: number;
+  private readonly backoffMaxMs: number;
+
+  private accessToken: string;
+  private ws: WebSocket | null = null;
+  private readonly queue = new Map<number, ArrayBuffer>();
+  private retryDelayMs: number;
+  private autoReconnect = false;
+  private stopped = true;
+  private reconnectPending = false;
+  private generation = 0;
+  private connectAttempt: Promise<boolean> | null = null;
+
+  /**
+   * @param primaryUrl live-gateway base URL (e.g. `wss://gateway.example.com`).
+   * @param sessionId Live session identifier.
+   * @param accessToken Bearer token used as the WebSocket `access_token` query param.
+   * @param onAck Called with the server's ack watermark.
+   * @param onError Called with a classified delivery error.
+   */
+  public constructor(
+    primaryUrl: string,
+    sessionId: string,
+    accessToken: string,
+    onAck: (watermark: number) => void,
+    onError: (error: DeliveryError) => void,
+    options: PrimaryPathOptions = {},
+  ) {
+    this.primaryUrl = primaryUrl;
+    this.sessionId = sessionId;
+    this.accessToken = accessToken;
+    this.onAck = onAck;
+    this.onError = onError;
+    this.sleep = options.sleep ?? defaultSleep;
+    this.backoffBaseMs = options.backoffBaseMs ?? DEFAULT_BACKOFF_BASE_MS;
+    this.backoffMaxMs = options.backoffMaxMs ?? DEFAULT_BACKOFF_MAX_MS;
+    this.retryDelayMs = this.backoffBaseMs;
+  }
+
+  /**
+   * Open (or re-open) the WebSocket and start the auto-reconnect loop.
+   *
+   * Resolves once the first connection attempt settles — either the socket
+   * opened, or the initial attempt failed (the reconnect loop continues in the
+   * background either way).
+   */
+  public connect(): Promise<void> {
+    this.stopped = false;
+    this.autoReconnect = true;
+    this.cancelReconnect();
+    if (this.connectAttempt === null) {
+      const attempt = this.openOnce();
+      this.connectAttempt = attempt.finally(() => {
+        this.connectAttempt = null;
+      });
+      void attempt.then((opened) => {
+        if (!opened && !this.stopped) this.scheduleReconnect();
+      });
+    }
+    return this.connectAttempt.then(() => undefined);
+  }
+
+  /**
+   * Perform a single connection attempt without scheduling retries.
+   *
+   * Resolves `true` when the socket opens. On success the connection is adopted
+   * into normal auto-reconnect operation; on failure no retry is scheduled (the
+   * caller decides whether to try again).
+   */
+  public probe(): Promise<boolean> {
+    this.stopped = false;
+    this.autoReconnect = false;
+    this.cancelReconnect();
+    return this.openOnce().then((opened) => {
+      if (opened) this.autoReconnect = true;
+      return opened;
+    });
+  }
+
+  /** Queue a chunk (or send immediately when connected). Deduplicated by seq. */
+  public sendChunk(frame: ArrayBuffer): void {
+    const seq = frameSequence(frame);
+    const ws = this.ws;
+    if (ws !== null && ws.readyState === WS_OPEN) {
+      try {
+        ws.send(frame);
+        this.queue.delete(seq);
+        return;
+      } catch {
+        // Fall through to queue on send failure.
+      }
+    }
+    this.queue.set(seq, frame);
+  }
+
+  /** Update the access token used for subsequent (re)connections. */
+  public setAccessToken(token: string): void {
+    this.accessToken = token;
+  }
+
+  /** Close the socket, drop the queue, and stop auto-reconnect. */
+  public disconnect(): void {
+    this.stopped = true;
+    this.autoReconnect = false;
+    this.cancelReconnect();
+    this.queue.clear();
+    this.closeSocket();
+  }
+
+  private buildUrl(): string {
+    return `${this.primaryUrl}/v1/live-sessions/${this.sessionId}/stream?access_token=${encodeURIComponent(
+      this.accessToken,
+    )}`;
+  }
+
+  private openOnce(): Promise<boolean> {
+    this.closeSocket();
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(this.buildUrl());
+    } catch {
+      this.onError(
+        new DeliveryError("primary websocket construction failed", "primary", "connect_failed", true),
+      );
+      return Promise.resolve(false);
+    }
+    this.ws = ws;
+
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      const settle = (opened: boolean): void => {
+        if (settled) return;
+        settled = true;
+        resolve(opened);
+      };
+
+      ws.onopen = () => {
+        this.retryDelayMs = this.backoffBaseMs;
+        this.flushQueue();
+        settle(true);
+      };
+      ws.onmessage = (event: MessageEvent) => {
+        this.handleMessage(event.data);
+      };
+      ws.onerror = () => {
+        // The subsequent close event carries the failure; handled there.
+      };
+      ws.onclose = (event: CloseEvent) => {
+        // Ignore stale sockets that have already been replaced.
+        if (this.ws !== ws) return;
+        this.ws = null;
+        const error = classifyClose(event);
+        this.onError(error);
+        if (!settled) {
+          settle(false);
+          return;
+        }
+        if (this.autoReconnect && !this.stopped) this.scheduleReconnect();
+      };
+    });
+  }
+
+  private handleMessage(data: unknown): void {
+    if (typeof data !== "string") return;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(data);
+    } catch {
+      return;
+    }
+    if (typeof parsed !== "object" || parsed === null) return;
+    const record = parsed as Record<string, unknown>;
+    if (record.type === "ack" && isValidWatermark(record.watermark)) {
+      this.onAck(record.watermark);
+      return;
+    }
+    if (record.type === "error" && record.code === "auth_expired") {
+      this.onError(new DeliveryError("primary access token expired", "primary", "auth_expired", true));
+    }
+  }
+
+  private flushQueue(): void {
+    const ws = this.ws;
+    if (ws === null || ws.readyState !== WS_OPEN) return;
+    const ordered = [...this.queue.entries()].sort((a, b) => a[0] - b[0]).map((entry) => entry[1]);
+    this.queue.clear();
+    for (const frame of ordered) {
+      try {
+        ws.send(frame);
+      } catch {
+        break;
+      }
+    }
+  }
+
+  private closeSocket(): void {
+    const ws = this.ws;
+    this.ws = null;
+    if (ws === null) return;
+    try {
+      ws.close();
+    } catch {
+      // Closing during CONNECTING throws; the handlers are already detached.
+    }
+  }
+
+  private cancelReconnect(): void {
+    this.generation += 1;
+    this.reconnectPending = false;
+  }
+
+  private scheduleReconnect(): void {
+    if (this.stopped || this.reconnectPending) return;
+    this.reconnectPending = true;
+    const gen = this.generation;
+    const delay = this.retryDelayMs;
+    this.retryDelayMs = Math.min(this.retryDelayMs * 2, this.backoffMaxMs);
+    void this.sleep(delay).then(() => {
+      this.reconnectPending = false;
+      if (this.stopped || gen !== this.generation) return;
+      void this.openOnce().then((opened) => {
+        if (!opened && !this.stopped) this.scheduleReconnect();
+      });
+    });
+  }
+}
+
+/** Classify a WebSocket close event into a {@link DeliveryError}. */
+function classifyClose(event: CloseEvent): DeliveryError {
+  if (event.code === CLOSE_CODE_AUTH_EXPIRED) {
+    return new DeliveryError("primary access token expired", "primary", "auth_expired", true);
+  }
+  return new DeliveryError(`primary connection closed (code ${event.code})`, "primary", "connect_failed", true);
+}

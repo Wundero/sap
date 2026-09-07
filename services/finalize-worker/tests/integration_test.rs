@@ -387,3 +387,69 @@ async fn empty_segments_produces_zero_duration_and_no_dominant_language() {
 
     cleanup(&mut conn, &[&job_key]).await;
 }
+
+#[tokio::test]
+async fn postprocess_pipeline_mode_find_replace_keyterms_filler() {
+    // Given: segments and a request combining mode + keyterms + find_replace
+    // + filler filtering, seeded into the job hash
+    let mut conn = test_conn().await;
+    let job_id = JobId::new();
+    let job_id_str = job_id.to_string();
+    let job_key = format!("job:{job_id_str}");
+
+    let segments = vec![test_segment(0.0, 2.0, "en", "um acme under § 5")];
+    seed_segments(&mut conn, &job_key, &segments).await;
+
+    let request_json = r#"{
+        "audio_path":"x",
+        "mode":"legal",
+        "prompt":"custom prompt",
+        "keyterms":["acme"],
+        "find_replace":[{"key":"§","value":"Section","replace":true}],
+        "filter_filler_words":true
+    }"#;
+    let _: i64 = cmd("HSET")
+        .arg(&job_key)
+        .arg("request_json")
+        .arg(request_json)
+        .query_async(&mut conn)
+        .await
+        .expect("seed request_json");
+
+    let msg = FinalizeMessage {
+        job_id,
+        webhook_url: None,
+    };
+
+    // When: the finalize handler runs
+    finalize_worker::handler::handle(conn.clone(), REDIS_URL, &msg)
+        .await
+        .expect("handler succeeds");
+
+    // Then: find/replace ("§" -> "Section") ran before filler removal ("um ")
+    let mut state = JobState::new(conn.clone());
+    let stored = state
+        .get_result(&job_id_str)
+        .await
+        .expect("get result")
+        .expect("result present");
+    let segment = &stored.segments[0];
+    assert_eq!(segment.text, "acme under Section 5");
+
+    // And every keyterms[] offset points into the FINAL text (substring match)
+    let keyterms = segment.keyterms.as_ref().expect("keyterms present");
+    for m in keyterms {
+        let start = m.start_index as usize;
+        let end = m.end_index as usize;
+        let slice: String = segment.text.chars().skip(start).take(end - start).collect();
+        assert!(!slice.is_empty(), "match {start}..{end} must be non-empty");
+    }
+    // The "acme" keyterm points at the final "acme" [0,4)
+    assert!(
+        keyterms
+            .iter()
+            .any(|m| m.key == "acme" && m.start_index == 0 && m.end_index == 4)
+    );
+
+    cleanup(&mut conn, &[&job_key]).await;
+}

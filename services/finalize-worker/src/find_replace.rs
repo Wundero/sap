@@ -29,6 +29,31 @@ pub fn apply_find_replace(segments: &mut [Segment], entries: Option<&[FindReplac
         return;
     };
 
+    for segment in segments {
+        let (new_text, matches) = process_segment(&segment.text, entries);
+        segment.text = new_text;
+        if matches.is_empty() {
+            continue;
+        }
+        let mut keyterms = segment.keyterms.take().unwrap_or_default();
+        keyterms.extend(matches);
+        segment.keyterms = Some(keyterms);
+    }
+}
+
+/// Run find/replace over a single segment's text.
+///
+/// Returns the rewritten text plus the matches, whose offsets are char
+/// indices into the ORIGINAL (pre-rewrite) text. An empty `entries` list is a
+/// no-op returning the input text unchanged with no matches. The
+/// orchestration (see `postprocess`) owns storage so it can merge keyterm
+/// matches and remap offsets into the final published text.
+#[must_use]
+pub fn process_segment(text: &str, entries: &[FindReplaceEntry]) -> (String, Vec<KeytermMatch>) {
+    if entries.is_empty() {
+        return (text.to_string(), Vec::new());
+    }
+
     // Own the pattern vectors so the rules can borrow them.
     let pattern_lists: Vec<Vec<String>> = entries
         .iter()
@@ -53,20 +78,15 @@ pub fn apply_find_replace(segments: &mut [Segment], entries: Option<&[FindReplac
         })
         .collect();
 
-    for segment in segments {
-        let (new_text, matches) = sap_core::text::process(&segment.text, &rules);
-        segment.text = new_text;
-        if matches.is_empty() {
-            continue;
-        }
-        let mut keyterms = segment.keyterms.take().unwrap_or_default();
-        keyterms.extend(matches.into_iter().map(keyterm_from_span));
-        segment.keyterms = Some(keyterms);
-    }
+    let (new_text, matches) = sap_core::text::process(text, &rules);
+    (
+        new_text,
+        matches.into_iter().map(keyterm_from_span).collect(),
+    )
 }
 
 /// Convert a generic span match into the request-facing keyterm record.
-fn keyterm_from_span(span: SpanMatch) -> KeytermMatch {
+pub(crate) fn keyterm_from_span(span: SpanMatch) -> KeytermMatch {
     KeytermMatch {
         key: span.key,
         value: span.value,

@@ -1,54 +1,62 @@
+//! HMAC access/refresh token minting, validation, refresh, and revocation.
+//!
+//! Token formats:
+//! - Access token: `sap_at_v1.<base64url_json_payload>.<base64url_hmac_signature>`.
+//!   The HMAC-SHA256 is computed over everything before the final `.` and
+//!   verified in constant time via [`hmac::Mac::verify_slice`].
+//! - Refresh token: `sap_rt_v1.<32_byte_hex_random>`, an opaque random string
+//!   stored in Redis under `refresh_token:{hex}` with a TTL.
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
+use redis::aio::ConnectionManager;
 use sap_live_core::types::SessionId;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use crate::config::{AuthConfig, MIN_SIGNING_KEY_LENGTH};
+use crate::error::AuthError;
 
 type HmacSha256 = Hmac<Sha256>;
 
-/// Configuration for token lifetimes.
-#[derive(Debug, Clone)]
-pub struct TokenConfig {
-    /// Access token time-to-live.
-    pub access_token_ttl: Duration,
-    /// Refresh token time-to-live.
-    pub refresh_token_ttl: Duration,
-}
+const ACCESS_PREFIX: &str = "sap_at_v1.";
+const REFRESH_PREFIX: &str = "sap_rt_v1.";
 
-impl Default for TokenConfig {
-    fn default() -> Self {
-        Self {
-            access_token_ttl: Duration::from_secs(2 * 60 * 60), // 2 hours
-            refresh_token_ttl: Duration::from_secs(24 * 60 * 60), // 24 hours
-        }
+/// Access token wrapper. Format: `sap_at_v1.<base64url_payload>.<base64url_sig>`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AccessToken(String);
+
+/// Refresh token wrapper. Format: `sap_rt_v1.<32_byte_hex_random>`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct RefreshToken(String);
+
+impl AccessToken {
+    /// Borrow the raw token string.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Consume the wrapper, returning the raw token string.
+    #[must_use]
+    pub fn into_string(self) -> String {
+        self.0
     }
 }
 
-/// Structure of the token payload (signed, not encrypted).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct TokenPayload {
-    session_id: String,
-    exp: u64,
-    token_type: String, // "access" or "refresh"
-}
-
-/// An HMAC-signed access token. The inner string is redacted in Debug output.
-#[derive(Clone, PartialEq, Eq)]
-pub struct AccessToken(pub String);
-
-/// An HMAC-signed refresh token. The inner string is redacted in Debug output.
-#[derive(Clone, PartialEq, Eq)]
-pub struct RefreshToken(pub String);
-
-impl std::fmt::Debug for AccessToken {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("AccessToken").field(&"<redacted>").finish()
+impl RefreshToken {
+    /// Borrow the raw token string.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
     }
-}
 
-impl std::fmt::Debug for RefreshToken {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_tuple("RefreshToken").field(&"<redacted>").finish()
+    /// Consume the wrapper, returning the raw token string.
+    #[must_use]
+    pub fn into_string(self) -> String {
+        self.0
     }
 }
 
@@ -64,234 +72,275 @@ impl std::fmt::Display for RefreshToken {
     }
 }
 
-/// Get the signing key from `SAP_AUTH_SECRET`.
+// Tokens are secrets: never leak them through Debug output.
+impl std::fmt::Debug for AccessToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("AccessToken").field(&"<redacted>").finish()
+    }
+}
+
+impl std::fmt::Debug for RefreshToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("RefreshToken").field(&"<redacted>").finish()
+    }
+}
+
+/// Signed access token payload (not encrypted).
+#[derive(Debug, Serialize, Deserialize)]
+struct TokenPayload {
+    session_id: String,
+    exp: u64,
+    iat: u64,
+}
+
+/// Refresh token record stored in Redis.
+#[derive(Debug, Serialize, Deserialize)]
+struct RefreshTokenEntry {
+    session_id: String,
+    exp: u64,
+}
+
+/// Mint an access + refresh token pair for a session.
 ///
-/// Fail-closed: refuses to sign/verify with a missing or empty secret in
-/// production. A fixed key is used only under `#[cfg(test)]` so the crate's own
-/// tests can run without an environment variable.
-fn get_signing_key() -> Result<Vec<u8>, String> {
-    if let Ok(secret) = std::env::var("SAP_AUTH_SECRET") {
-        let secret = secret.trim();
-        if !secret.is_empty() {
-            return Ok(secret.to_string().into_bytes());
-        }
-    }
-    #[cfg(test)]
-    {
-        return Ok("test-only-insecure-secret".to_string().into_bytes());
-    }
-    #[cfg(not(test))]
-    {
-        Err(
-            "SAP_AUTH_SECRET must be set to a non-empty secret before serving live sessions"
-                .to_string(),
-        )
-    }
+/// The refresh token is persisted to Redis under `refresh_token:{hex}` with
+/// `EX = config.refresh_token_ttl`; the access token is stateless (HMAC).
+///
+/// # Errors
+///
+/// Returns an [`AuthError`] if signing, randomness, serialization, or the
+/// Redis write fails.
+pub async fn mint_tokens(
+    session_id: &SessionId,
+    config: &AuthConfig,
+    redis: &mut ConnectionManager,
+) -> Result<(AccessToken, RefreshToken), AuthError> {
+    let access = mint_access_token(session_id, config)?;
+    let refresh = generate_refresh_token()?;
+
+    let entry = RefreshTokenEntry {
+        session_id: session_id.to_string(),
+        exp: unix_now()? + config.refresh_token_ttl,
+    };
+    let value = serde_json::to_string(&entry)?;
+    let key = refresh_token_key(refresh_hex(&refresh.0)?);
+
+    redis::cmd("SET")
+        .arg(&key)
+        .arg(&value)
+        .arg("EX")
+        .arg(config.refresh_token_ttl)
+        .query_async::<_, ()>(redis)
+        .await?;
+
+    Ok((access, refresh))
 }
 
-/// Sign a payload and return the base64-encoded token.
-fn sign_payload(payload: &TokenPayload) -> Result<String, String> {
-    let payload_json = serde_json::to_string(payload).map_err(|e| e.to_string())?;
-    let payload_b64 = base64_encode(&payload_json);
+/// Mint a stateless access token only (no Redis access).
+///
+/// # Errors
+///
+/// Returns an [`AuthError`] if signing or serialization fails.
+pub fn mint_access_token(
+    session_id: &SessionId,
+    config: &AuthConfig,
+) -> Result<AccessToken, AuthError> {
+    let now = unix_now()?;
+    let payload = TokenPayload {
+        session_id: session_id.to_string(),
+        exp: now + config.access_token_ttl,
+        iat: now,
+    };
+    let payload_json = serde_json::to_string(&payload)?;
+    let payload_b64 = URL_SAFE_NO_PAD.encode(payload_json.as_bytes());
 
-    let key = get_signing_key()?;
-    let mut mac = HmacSha256::new_from_slice(&key).map_err(|e| e.to_string())?;
-    mac.update(payload_b64.as_bytes());
-    let signature = mac.finalize().into_bytes();
-    let sig_hex = hex_encode(&signature);
+    let prefix = format!("{ACCESS_PREFIX}{payload_b64}");
+    let sig = sign(&prefix, config)?;
 
-    Ok(format!("{payload_b64}.{sig_hex}"))
+    Ok(AccessToken(format!("{prefix}.{sig}")))
 }
 
-/// Verify a token and return the payload or an error.
-fn verify_and_extract(token: &str) -> Result<TokenPayload, String> {
-    let parts: Vec<&str> = token.split('.').collect();
-    if parts.len() != 2 {
-        return Err("invalid token format".to_string());
+/// Validate an access token and return its session ID.
+///
+/// # Errors
+///
+/// Returns [`AuthError::InvalidTokenFormat`], [`AuthError::InvalidSignature`],
+/// or [`AuthError::TokenExpired`] for malformed, forged, or stale tokens.
+pub fn validate_access_token(token: &str, config: &AuthConfig) -> Result<SessionId, AuthError> {
+    let payload = verify_and_extract(token, config)?;
+    parse_session_id(&payload.session_id)
+}
+
+/// Return the expiry instant of a valid access token.
+///
+/// # Errors
+///
+/// Returns the same errors as [`validate_access_token`].
+pub fn access_token_expires_at(
+    token: &str,
+    config: &AuthConfig,
+) -> Result<DateTime<Utc>, AuthError> {
+    let payload = verify_and_extract(token, config)?;
+    DateTime::from_timestamp(payload.exp as i64, 0).ok_or(AuthError::InvalidTokenFormat)
+}
+
+/// Validate a refresh token against Redis and return its session ID.
+///
+/// # Errors
+///
+/// Returns [`AuthError::InvalidTokenFormat`], [`AuthError::RefreshTokenNotFound`],
+/// or [`AuthError::RefreshTokenExpired`].
+pub async fn validate_refresh_token(
+    refresh_token: &str,
+    redis: &mut ConnectionManager,
+) -> Result<SessionId, AuthError> {
+    let hex = refresh_hex(refresh_token)?;
+    let key = refresh_token_key(hex);
+
+    let value: Option<String> = redis::cmd("GET").arg(&key).query_async(redis).await?;
+    let value = value.ok_or(AuthError::RefreshTokenNotFound)?;
+
+    let entry: RefreshTokenEntry = serde_json::from_str(&value)?;
+    if entry.exp <= unix_now()? {
+        return Err(AuthError::RefreshTokenExpired);
     }
 
-    let payload_b64 = parts[0];
-    let sig_hex = parts[1];
+    parse_session_id(&entry.session_id)
+}
 
-    // Verify signature using timing-safe comparison
-    let key = get_signing_key()?;
-    let mut mac = HmacSha256::new_from_slice(&key).map_err(|e| e.to_string())?;
-    mac.update(payload_b64.as_bytes());
+/// Mint a fresh access token from a valid refresh token.
+///
+/// Non-rotating for MVP: the same refresh token remains valid until its TTL
+/// expires. Token rotation is planned post-MVP.
+///
+/// # Errors
+///
+/// Returns the same errors as [`validate_refresh_token`] plus any error from
+/// [`mint_access_token`].
+pub async fn refresh_access_token(
+    refresh_token: &str,
+    config: &AuthConfig,
+    redis: &mut ConnectionManager,
+) -> Result<AccessToken, AuthError> {
+    let session_id = validate_refresh_token(refresh_token, redis).await?;
+    mint_access_token(&session_id, config)
+}
 
-    let expected_sig = mac.finalize().into_bytes();
-    let expected_hex = hex_encode(&expected_sig);
+/// Revoke a session's refresh token by deleting its Redis key.
+///
+/// Access tokens are stateless (HMAC), so they remain valid until their own
+/// short expiry — an accepted tradeoff for MVP.
+///
+/// # Errors
+///
+/// Returns an [`AuthError`] if the Redis delete fails.
+pub async fn revoke_session_tokens(
+    refresh_token: &str,
+    redis: &mut ConnectionManager,
+) -> Result<(), AuthError> {
+    let hex = refresh_hex(refresh_token)?;
+    let key = refresh_token_key(hex);
+    redis::cmd("DEL")
+        .arg(&key)
+        .query_async::<_, ()>(redis)
+        .await?;
+    Ok(())
+}
 
-    // Constant-time comparison
-    if expected_hex.len() != sig_hex.len() {
-        return Err("invalid signature".to_string());
+/// Verify a token and return its decoded payload.
+fn verify_and_extract(token: &str, config: &AuthConfig) -> Result<TokenPayload, AuthError> {
+    let rest = token
+        .strip_prefix(ACCESS_PREFIX)
+        .ok_or(AuthError::InvalidTokenFormat)?;
+    let (payload_b64, sig_b64) = rest.rsplit_once('.').ok_or(AuthError::InvalidTokenFormat)?;
+    if payload_b64.is_empty() || sig_b64.is_empty() {
+        return Err(AuthError::InvalidTokenFormat);
     }
-    let mut diff = 0u8;
-    for (a, b) in expected_hex.as_bytes().iter().zip(sig_hex.as_bytes()) {
-        diff |= a ^ b;
-    }
-    if diff != 0 {
-        return Err("invalid signature".to_string());
-    }
 
-    // Decode payload
-    let payload_json = base64_decode(payload_b64).map_err(|e| e.to_string())?;
-    let payload: TokenPayload = serde_json::from_str(&payload_json).map_err(|e| e.to_string())?;
+    let sig = URL_SAFE_NO_PAD
+        .decode(sig_b64)
+        .map_err(|_| AuthError::InvalidTokenFormat)?;
 
-    // Check expiration
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_secs();
-    if payload.exp < now {
-        return Err("token expired".to_string());
+    let prefix = format!("{ACCESS_PREFIX}{payload_b64}");
+    verify_signature(&prefix, &sig, config)?;
+
+    let payload_json = URL_SAFE_NO_PAD
+        .decode(payload_b64)
+        .map_err(|_| AuthError::InvalidTokenFormat)?;
+    let payload: TokenPayload = serde_json::from_slice(&payload_json)?;
+
+    if payload.exp <= unix_now()? {
+        return Err(AuthError::TokenExpired {
+            expired_at: DateTime::from_timestamp(payload.exp as i64, 0)
+                .ok_or(AuthError::InvalidTokenFormat)?,
+        });
     }
 
     Ok(payload)
 }
 
-/// Parse a UUID string into a [`SessionId`] without depending on the `uuid` crate directly.
-fn parse_session_id(s: &str) -> Result<SessionId, String> {
-    // SessionId wraps uuid::Uuid and derives Deserialize; parse via serde_json.
+/// Compute the base64url HMAC signature for `prefix`.
+fn sign(prefix: &str, config: &AuthConfig) -> Result<String, AuthError> {
+    let mut mac =
+        HmacSha256::new_from_slice(&config.signing_key).map_err(|_| AuthError::KeyTooShort {
+            actual: config.signing_key.len(),
+            minimum: MIN_SIGNING_KEY_LENGTH,
+        })?;
+    mac.update(prefix.as_bytes());
+    Ok(URL_SAFE_NO_PAD.encode(mac.finalize().into_bytes()))
+}
+
+/// Verify `sig` against the HMAC of `prefix` (constant time).
+fn verify_signature(prefix: &str, sig: &[u8], config: &AuthConfig) -> Result<(), AuthError> {
+    let mut mac =
+        HmacSha256::new_from_slice(&config.signing_key).map_err(|_| AuthError::KeyTooShort {
+            actual: config.signing_key.len(),
+            minimum: MIN_SIGNING_KEY_LENGTH,
+        })?;
+    mac.update(prefix.as_bytes());
+    mac.verify_slice(sig)
+        .map_err(|_| AuthError::InvalidSignature)
+}
+
+/// Generate an opaque 32-byte random refresh token.
+fn generate_refresh_token() -> Result<RefreshToken, AuthError> {
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes)
+        .map_err(|e| AuthError::Serialization(format!("OS RNG failure: {e}")))?;
+    Ok(RefreshToken(format!(
+        "{REFRESH_PREFIX}{}",
+        hex_encode(&bytes)
+    )))
+}
+
+/// Strip the `sap_rt_v1.` prefix, returning the hex body.
+fn refresh_hex(token: &str) -> Result<&str, AuthError> {
+    token
+        .strip_prefix(REFRESH_PREFIX)
+        .ok_or(AuthError::InvalidTokenFormat)
+}
+
+/// Redis key for a refresh token's hex body.
+fn refresh_token_key(hex: &str) -> String {
+    format!("refresh_token:{hex}")
+}
+
+/// Current Unix time in seconds.
+fn unix_now() -> Result<u64, AuthError> {
+    let ts = Utc::now().timestamp();
+    u64::try_from(ts).map_err(|e| AuthError::Serialization(format!("negative timestamp: {e}")))
+}
+
+/// Parse a UUID string into a [`SessionId`] without a direct `uuid` dependency.
+fn parse_session_id(s: &str) -> Result<SessionId, AuthError> {
     let json = format!("\"{s}\"");
-    serde_json::from_str::<SessionId>(&json).map_err(|e| e.to_string())
-}
-
-/// Mint a new access token + refresh token pair for a session.
-///
-/// # Errors
-/// Returns an error string if signing or serialization fails.
-pub fn mint_tokens(session_id: &SessionId) -> Result<(AccessToken, RefreshToken), String> {
-    let config = TokenConfig::default();
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_secs();
-
-    let access_payload = TokenPayload {
-        session_id: session_id.to_string(),
-        exp: now + config.access_token_ttl.as_secs(),
-        token_type: "access".to_string(),
-    };
-    let refresh_payload = TokenPayload {
-        session_id: session_id.to_string(),
-        exp: now + config.refresh_token_ttl.as_secs(),
-        token_type: "refresh".to_string(),
-    };
-
-    let access_token = AccessToken(sign_payload(&access_payload)?);
-    let refresh_token = RefreshToken(sign_payload(&refresh_payload)?);
-
-    Ok((access_token, refresh_token))
-}
-
-/// Validate an access token and return the session ID.
-///
-/// # Errors
-/// Returns an error string if the token is invalid, expired, or of the wrong type.
-pub fn validate_access_token(token: &AccessToken) -> Result<SessionId, String> {
-    let payload = verify_and_extract(&token.0)?;
-    if payload.token_type != "access" {
-        return Err("wrong token type".to_string());
-    }
-    parse_session_id(&payload.session_id)
-}
-
-/// Validate a refresh token and return the session ID + a new access token.
-///
-/// # Errors
-/// Returns an error string if the token is invalid, expired, or of the wrong type.
-pub fn validate_refresh_token(token: &RefreshToken) -> Result<(SessionId, AccessToken), String> {
-    let payload = verify_and_extract(&token.0)?;
-    if payload.token_type != "refresh" {
-        return Err("wrong token type".to_string());
-    }
-    let session_id = parse_session_id(&payload.session_id)?;
-
-    // Issue a new access token
-    let config = TokenConfig::default();
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_secs();
-    let new_access_payload = TokenPayload {
-        session_id: session_id.to_string(),
-        exp: now + config.access_token_ttl.as_secs(),
-        token_type: "access".to_string(),
-    };
-    let new_access = AccessToken(sign_payload(&new_access_payload)?);
-
-    Ok((session_id, new_access))
-}
-
-// Base64 encoding (URL-safe, no padding)
-fn base64_encode(data: &str) -> String {
-    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let bytes = data.as_bytes();
-    let mut result = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        result.push(CHARS[((n >> 18) & 0x3F) as usize] as char);
-        result.push(CHARS[((n >> 12) & 0x3F) as usize] as char);
-        if chunk.len() > 1 {
-            result.push(CHARS[((n >> 6) & 0x3F) as usize] as char);
-        }
-        if chunk.len() > 2 {
-            result.push(CHARS[(n & 0x3F) as usize] as char);
-        }
-    }
-    result
-}
-
-fn base64_decode(s: &str) -> Result<String, String> {
-    const DECODE: [i8; 128] = {
-        let mut table = [-1i8; 128];
-        let chars = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-        let mut i = 0;
-        while i < 64 {
-            table[chars[i] as usize] = i as i8;
-            i += 1;
-        }
-        table
-    };
-
-    let bytes: Vec<u8> = s.bytes().collect();
-    let mut result = Vec::new();
-    for chunk in bytes.chunks(4) {
-        let mut n = 0u32;
-        let mut count = 0;
-        for (i, &b) in chunk.iter().enumerate() {
-            if b >= 128 {
-                return Err("invalid base64 char".to_string());
-            }
-            let val = DECODE[b as usize];
-            if val < 0 {
-                return Err("invalid base64 char".to_string());
-            }
-            n |= (val as u32) << (18 - 6 * i);
-            count += 1;
-        }
-        if count >= 2 {
-            result.push(((n >> 16) & 0xFF) as u8);
-        }
-        if count >= 3 {
-            result.push(((n >> 8) & 0xFF) as u8);
-        }
-        if count >= 4 {
-            result.push((n & 0xFF) as u8);
-        }
-    }
-
-    String::from_utf8(result).map_err(|e| e.to_string())
+    serde_json::from_str::<SessionId>(&json).map_err(AuthError::from)
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
     use std::fmt::Write;
     let mut s = String::with_capacity(bytes.len() * 2);
     for b in bytes {
-        write!(&mut s, "{b:02x}").unwrap();
+        write!(&mut s, "{b:02x}").expect("write to String is infallible");
     }
     s
 }
@@ -299,95 +348,163 @@ fn hex_encode(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sap_live_core::types::SessionId;
 
-    #[test]
-    fn mint_and_validate_roundtrip() {
-        let session_id = SessionId::new();
-        let (access, _refresh) = mint_tokens(&session_id).unwrap();
-        let validated = validate_access_token(&access).unwrap();
-        assert_eq!(validated, session_id);
+    fn test_config() -> AuthConfig {
+        AuthConfig::new(vec![7u8; 32], 7_200, 86_400).unwrap()
+    }
+
+    async fn redis_conn() -> ConnectionManager {
+        let client = redis::Client::open("redis://127.0.0.1:6379/").unwrap();
+        client.get_connection_manager().await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn mint_tokens_produces_valid_pair() {
+        let config = test_config();
+        let sid = SessionId::new();
+        let mut conn = redis_conn().await;
+        let (access, refresh) = mint_tokens(&sid, &config, &mut conn).await.unwrap();
+        assert!(access.as_str().starts_with("sap_at_v1."));
+        assert!(refresh.as_str().starts_with("sap_rt_v1."));
+        assert_eq!(refresh.as_str().split('.').nth(1).unwrap().len(), 64);
+        delete_refresh(&mut conn, refresh.as_str()).await;
     }
 
     #[test]
-    fn invalid_signature_rejected() {
-        let session_id = SessionId::new();
-        let (access, _) = mint_tokens(&session_id).unwrap();
-        // Tamper with the signature
-        let parts: Vec<&str> = access.0.split('.').collect();
-        if parts.len() == 2 {
-            // Append garbage to signature
-            let bad_token = AccessToken(format!("{}.{}X", parts[0], parts[1]));
-            assert!(validate_access_token(&bad_token).is_err());
-        }
+    fn validate_access_token_roundtrip() {
+        let config = test_config();
+        let sid = SessionId::new();
+        let access = mint_access_token(&sid, &config).unwrap();
+        assert_eq!(
+            validate_access_token(access.as_str(), &config).unwrap(),
+            sid
+        );
     }
 
     #[test]
-    fn invalid_token_format_rejected() {
-        let bad_token = AccessToken("not-a-valid-token".to_string());
-        assert!(validate_access_token(&bad_token).is_err());
+    fn validate_access_token_expired() {
+        // ttl = 0 → exp = now → immediately expired.
+        let config = AuthConfig::new(vec![7u8; 32], 0, 86_400).unwrap();
+        let sid = SessionId::new();
+        let access = mint_access_token(&sid, &config).unwrap();
+        let err = validate_access_token(access.as_str(), &config).unwrap_err();
+        assert!(matches!(err, AuthError::TokenExpired { .. }));
     }
 
     #[test]
-    fn expired_token_rejected() {
-        // This tests the expiration check. Since we can't easily mock time,
-        // we verify that the expiration field exists in the payload by decoding manually.
-        let session_id = SessionId::new();
-        let (access, _) = mint_tokens(&session_id).unwrap();
-        // Decode the payload and check exp is in the future
-        let parts: Vec<&str> = access.0.split('.').collect();
-        assert_eq!(parts.len(), 2);
-        // Token should be valid now (just minted)
-        assert!(validate_access_token(&access).is_ok());
+    fn validate_access_token_invalid_signature() {
+        let config = test_config();
+        let sid = SessionId::new();
+        let access = mint_access_token(&sid, &config).unwrap();
+        // Flip the first signature byte's top data bit (decodes cleanly but
+        // produces a different signature than the payload was signed with).
+        let mut bytes = access.into_string().into_bytes();
+        let dot = bytes.iter().rposition(|&b| b == b'.').unwrap();
+        let idx = dot + 1;
+        bytes[idx] = if bytes[idx] == b'A' { b'B' } else { b'A' };
+        let raw = String::from_utf8(bytes).unwrap();
+        assert!(matches!(
+            validate_access_token(&raw, &config).unwrap_err(),
+            AuthError::InvalidSignature
+        ));
     }
 
     #[test]
-    fn refresh_token_flow() {
-        let session_id = SessionId::new();
-        let (_access, refresh) = mint_tokens(&session_id).unwrap();
-        // Validate refresh token returns same session_id + new access token
-        let (validated_sid, new_access) = validate_refresh_token(&refresh).unwrap();
-        assert_eq!(validated_sid, session_id);
-        // New access token should also be valid
-        let re_validated = validate_access_token(&new_access).unwrap();
-        assert_eq!(re_validated, session_id);
+    fn validate_access_token_missing_prefix() {
+        let config = test_config();
+        assert!(matches!(
+            validate_access_token("not-a-valid-token", &config).unwrap_err(),
+            AuthError::InvalidTokenFormat
+        ));
     }
 
     #[test]
-    fn wrong_token_type_rejected() {
-        let session_id = SessionId::new();
-        let (access, refresh) = mint_tokens(&session_id).unwrap();
-        // Try to validate refresh token as access token
-        let bad_access = AccessToken(refresh.0.clone());
-        assert!(validate_access_token(&bad_access).is_err());
-        // Try to validate access token as refresh token
-        let bad_refresh = RefreshToken(access.0.clone());
-        assert!(validate_refresh_token(&bad_refresh).is_err());
+    fn validate_access_token_tampered_payload() {
+        let config = test_config();
+        let sid = SessionId::new();
+        let access = mint_access_token(&sid, &config).unwrap();
+
+        // Re-encode the payload with a different session_id, keeping the old sig.
+        let rest = access.as_str().strip_prefix(ACCESS_PREFIX).unwrap();
+        let (payload_b64, sig_b64) = rest.rsplit_once('.').unwrap();
+        let payload_json = URL_SAFE_NO_PAD.decode(payload_b64).unwrap();
+        let mut payload: TokenPayload = serde_json::from_slice(&payload_json).unwrap();
+        payload.session_id = SessionId::new().to_string();
+        let new_payload_b64 = URL_SAFE_NO_PAD.encode(serde_json::to_vec(&payload).unwrap());
+        let tampered = format!("{ACCESS_PREFIX}{new_payload_b64}.{sig_b64}");
+
+        assert!(matches!(
+            validate_access_token(&tampered, &config).unwrap_err(),
+            AuthError::InvalidSignature
+        ));
+    }
+
+    #[tokio::test]
+    async fn refresh_token_valid() {
+        let config = test_config();
+        let sid = SessionId::new();
+        let mut conn = redis_conn().await;
+        let (_access, refresh) = mint_tokens(&sid, &config, &mut conn).await.unwrap();
+
+        let new_access = refresh_access_token(refresh.as_str(), &config, &mut conn)
+            .await
+            .unwrap();
+        assert_eq!(
+            validate_access_token(new_access.as_str(), &config).unwrap(),
+            sid
+        );
+        delete_refresh(&mut conn, refresh.as_str()).await;
+    }
+
+    #[tokio::test]
+    async fn refresh_token_not_found() {
+        let config = test_config();
+        let mut conn = redis_conn().await;
+        let bogus = RefreshToken(format!("{REFRESH_PREFIX}{}", hex_encode(&[0u8; 32])));
+        let err = refresh_access_token(bogus.as_str(), &config, &mut conn)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AuthError::RefreshTokenNotFound));
+    }
+
+    #[tokio::test]
+    async fn revoke_session_tokens_removes_key() {
+        let config = test_config();
+        let sid = SessionId::new();
+        let mut conn = redis_conn().await;
+        let (_access, refresh) = mint_tokens(&sid, &config, &mut conn).await.unwrap();
+
+        revoke_session_tokens(refresh.as_str(), &mut conn)
+            .await
+            .unwrap();
+        let err = refresh_access_token(refresh.as_str(), &config, &mut conn)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AuthError::RefreshTokenNotFound));
     }
 
     #[test]
-    fn base64_roundtrip() {
-        let original = "hello world test base64";
-        let encoded = base64_encode(original);
-        let decoded = base64_decode(&encoded).unwrap();
-        assert_eq!(decoded, original);
-    }
-
-    #[test]
-    fn debug_redacts_token() {
-        let session_id = SessionId::new();
-        let (access, refresh) = mint_tokens(&session_id).unwrap();
+    fn debug_redacts_tokens() {
+        let config = test_config();
+        let sid = SessionId::new();
+        let access = mint_access_token(&sid, &config).unwrap();
+        let refresh = generate_refresh_token().unwrap();
         let access_dbg = format!("{access:?}");
         let refresh_dbg = format!("{refresh:?}");
-        assert!(
-            !access_dbg.contains(&access.0),
-            "access token leaked in debug"
-        );
-        assert!(
-            !refresh_dbg.contains(&refresh.0),
-            "refresh token leaked in debug"
-        );
+        assert!(!access_dbg.contains(access.as_str()));
+        assert!(!refresh_dbg.contains(refresh.as_str()));
         assert!(access_dbg.contains("<redacted>"));
         assert!(refresh_dbg.contains("<redacted>"));
+    }
+
+    /// Delete a refresh token's Redis key (test cleanup).
+    async fn delete_refresh(conn: &mut ConnectionManager, token: &str) {
+        if let Ok(hex) = refresh_hex(token) {
+            let _: () = redis::cmd("DEL")
+                .arg(refresh_token_key(hex))
+                .query_async(conn)
+                .await
+                .unwrap();
+        }
     }
 }

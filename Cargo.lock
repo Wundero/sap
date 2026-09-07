@@ -731,13 +731,11 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
- "redis",
  "sap-auth",
  "sap-live-core",
- "sap-redis",
- "serde",
  "serde_json",
  "tokio",
+ "tower 0.4.13",
  "tracing",
  "tracing-subscriber",
  "uuid",
@@ -2100,11 +2098,19 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
+ "base64 0.22.1",
+ "chrono",
+ "getrandom 0.2.17",
  "hmac 0.12.1",
+ "redis",
  "sap-live-core",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "tower 0.4.13",
 ]
 
 [[package]]

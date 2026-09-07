@@ -3,5 +3,6 @@
 //!
 //! Consumes `q:finalize` messages.
 
+pub mod find_replace;
 pub mod handler;
 pub mod webhook;

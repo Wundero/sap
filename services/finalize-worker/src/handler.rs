@@ -4,7 +4,7 @@
 
 use redis::aio::ConnectionManager;
 use redis::cmd;
-use sap_core::types::{JobId, SpeakerSource, TranscriptResult, TranscriptionRequest};
+use sap_core::types::{JobId, Segment, SpeakerSource, TranscriptResult, TranscriptionRequest};
 use sap_queue::messages::{EnrollmentUpdateMessage, FinalizeMessage, SpeakerMatchRecord};
 use sap_queue::streams::Q_ENROLLMENT_UPDATE;
 use sap_redis::job_state::JobState;
@@ -63,8 +63,20 @@ pub async fn handle(
 
     let mut state = JobState::new(conn.clone());
 
-    let segments = state.get_segments(&job_id_str).await?;
+    let mut segments = state.get_segments(&job_id_str).await?;
     debug!(job_id = %job_id_str, count = segments.len(), "read segments for finalize");
+
+    // Post-processing pass 1 of 4: request find/replace (§12.3). Tolerant to
+    // a missing or malformed `request_json` — treated as no find/replace,
+    // mirroring the all-defaults behavior of other post-processing passes.
+    let request_json: Option<String> = cmd("HGET")
+        .arg(&job_key)
+        .arg("request_json")
+        .query_async(&mut conn.clone())
+        .await?;
+    if let Some(request_json) = request_json {
+        find_replace_pass(&request_json, &mut segments);
+    }
 
     let dominant_language = compute_dominant_language(&segments);
     let duration_seconds = segments.iter().map(|s| s.end).fold(0.0, f64::max);
@@ -165,6 +177,21 @@ async fn fire_enrollment_updates(conn: &ConnectionManager, job_id: &JobId) -> an
     Ok(())
 }
 
+/// Apply the request's `find_replace` directives to `segments` (§12.3).
+///
+/// Malformed JSON, a missing request, or an absent `find_replace` list is a
+/// no-op, mirroring the all-defaults behavior of other post-processing
+/// passes.
+fn find_replace_pass(request_json: &str, segments: &mut [Segment]) {
+    let Ok(request) = serde_json::from_str::<TranscriptionRequest>(request_json) else {
+        return;
+    };
+    let Some(entries) = request.find_replace.as_deref() else {
+        return;
+    };
+    crate::find_replace::apply_find_replace(segments, Some(entries));
+}
+
 /// Return the most common language across segments, or `None` if empty.
 fn compute_dominant_language(segments: &[sap_core::types::Segment]) -> Option<String> {
     use std::collections::HashMap;
@@ -230,5 +257,48 @@ mod tests {
         let segments = vec![seg("en"), seg("en"), seg("fr"), seg("fr")];
         let lang = compute_dominant_language(&segments);
         assert!(lang.as_deref() == Some("en") || lang.as_deref() == Some("fr"));
+    }
+
+    fn seg_text(lang: &str, text: &str) -> Segment {
+        let mut segment = seg(lang);
+        segment.text = text.to_string();
+        segment
+    }
+
+    #[test]
+    fn find_replace_pass_applies_request_entries() {
+        // Given a request carrying a find/replace directive
+        let request_json = r#"{"audio_path":"x","find_replace":[{"key":"acme","value":"ACME Corp","replace":true}]}"#;
+        let mut segments = vec![seg_text("en", "hello acme here")];
+        // When the pass runs
+        find_replace_pass(request_json, &mut segments);
+        // Then the segment text is rewritten and the match recorded
+        assert_eq!(segments[0].text, "hello ACME Corp here");
+        let keyterms = segments[0].keyterms.as_ref().expect("keyterms populated");
+        assert_eq!(keyterms.len(), 1);
+        assert_eq!(keyterms[0].key, "acme");
+        assert_eq!((keyterms[0].start_index, keyterms[0].end_index), (6, 10));
+    }
+
+    #[test]
+    fn find_replace_pass_tolerates_malformed_json() {
+        let mut segments = vec![seg_text("en", "keep me")];
+        // When fed invalid JSON
+        find_replace_pass("{not json", &mut segments);
+        // Then segments are untouched
+        assert_eq!(segments[0].text, "keep me");
+        assert!(segments[0].keyterms.is_none());
+    }
+
+    #[test]
+    fn find_replace_pass_noop_without_find_replace() {
+        // Given a request without find_replace entries
+        let request_json = r#"{"audio_path":"x"}"#;
+        let mut segments = vec![seg_text("en", "keep me")];
+        // When the pass runs
+        find_replace_pass(request_json, &mut segments);
+        // Then segments are untouched
+        assert_eq!(segments[0].text, "keep me");
+        assert!(segments[0].keyterms.is_none());
     }
 }

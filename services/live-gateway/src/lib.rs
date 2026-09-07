@@ -4,6 +4,7 @@
 pub mod auth;
 pub mod chunk_handler;
 pub mod config;
+pub mod correction_relay;
 pub mod event_relay;
 pub mod handoff;
 pub mod language_id;
@@ -117,6 +118,7 @@ pub async fn build_state(
         config.live.turn_detector.clone(),
         config.live.lid.sample_rate,
         connections.clone(),
+        conn.clone(),
     ));
     let chunk_handler = Arc::new(
         ChunkHandler::new(recorder.clone(), connections.clone())

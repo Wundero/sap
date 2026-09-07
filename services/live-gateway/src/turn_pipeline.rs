@@ -10,11 +10,13 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use futures_util::{SinkExt, StreamExt};
+use redis::aio::ConnectionManager;
 use tokio::sync::{RwLock, mpsc};
 use tokio_tungstenite::tungstenite::Message;
 
 use sap_live_core::chunk::{FLAG_AUDIO_CHUNK, FLAG_END_OF_STREAM};
 use sap_live_core::events::LiveEvent;
+use sap_live_core::messages::TurnMessage;
 
 use crate::ConnectionSet;
 use crate::event_relay::{TranscriptAccumulator, parse_model_message};
@@ -74,11 +76,13 @@ pub struct TurnPipeline {
     detector_config: TurnDetectorConfig,
     connections: ConnectionSet,
     sessions: RwLock<HashMap<SessionId, SessionState>>,
+    redis: ConnectionManager,
 }
 
 impl TurnPipeline {
     /// Build a pipeline. `lid` is `None` when LID is unavailable (all turns
-    /// route to the fallback model).
+    /// route to the fallback model). `redis` publishes turn-finalized
+    /// messages to `session:{id}:turns`.
     #[must_use]
     pub fn new(
         router: ModelRouter,
@@ -86,6 +90,7 @@ impl TurnPipeline {
         detector_config: TurnDetectorConfig,
         lid_sample_rate: u32,
         connections: ConnectionSet,
+        redis: ConnectionManager,
     ) -> Self {
         Self {
             router: Arc::new(router),
@@ -94,6 +99,7 @@ impl TurnPipeline {
             detector_config,
             connections,
             sessions: RwLock::new(HashMap::new()),
+            redis,
         }
     }
 
@@ -126,6 +132,7 @@ impl TurnPipeline {
                     self.router.clone(),
                     self.connections.clone(),
                     state.transcript.clone(),
+                    self.redis.clone(),
                     rx,
                 ));
                 let _ = tx.send(TurnInput::Audio(payload.to_vec()));
@@ -182,6 +189,7 @@ async fn run_turn(
     router: Arc<ModelRouter>,
     connections: ConnectionSet,
     transcript: Arc<Mutex<TranscriptAccumulator>>,
+    mut redis: ConnectionManager,
     mut rx: mpsc::UnboundedReceiver<TurnInput>,
 ) {
     let lid_result: Option<LidResult> = match &lid {
@@ -206,6 +214,17 @@ async fn run_turn(
                 .lock()
                 .expect("transcript mutex poisoned")
                 .finish_turn(None, start_ts);
+            let message = TurnMessage {
+                session_id: session_id.to_string(),
+                turn_id,
+                start_ts,
+                end_ts: start_ts,
+                duration_seconds: 0.0,
+                text: String::new(),
+            };
+            if let Err(error) = publish_turn(&mut redis, &message).await {
+                tracing::warn!(%session_id, %error, "failed to publish turn message");
+            }
             return;
         }
     };
@@ -226,7 +245,7 @@ async fn run_turn(
     transcript
         .lock()
         .expect("transcript mutex poisoned")
-        .begin_turn(turn_id, language, start_ts, model_type);
+        .begin_turn(turn_id.clone(), language, start_ts, model_type);
 
     let mut final_text: Option<String> = None;
     let mut end_ts = start_ts;
@@ -291,12 +310,42 @@ async fn run_turn(
         }
     }
 
+    let message = TurnMessage {
+        session_id: session_id.to_string(),
+        turn_id,
+        start_ts,
+        end_ts,
+        duration_seconds: (end_ts - start_ts).max(0.0),
+        text: final_text.clone().unwrap_or_default(),
+    };
     broadcast(&connections, session_id, LiveEvent::TurnEnd { ts: end_ts }).await;
     transcript
         .lock()
         .expect("transcript mutex poisoned")
         .finish_turn(final_text, end_ts);
+    if let Err(error) = publish_turn(&mut redis, &message).await {
+        tracing::warn!(%session_id, %error, "failed to publish turn message");
+    }
     let _ = sink.close().await;
+}
+
+/// Publish a finalized turn to the `session:{id}:turns` channel.
+///
+/// # Errors
+///
+/// Returns an error when serialization or the Redis `PUBLISH` fails.
+pub(crate) async fn publish_turn(
+    conn: &mut ConnectionManager,
+    msg: &TurnMessage,
+) -> anyhow::Result<()> {
+    let channel = format!("session:{}:turns", msg.session_id);
+    let payload = serde_json::to_string(msg)?;
+    redis::cmd("PUBLISH")
+        .arg(&channel)
+        .arg(&payload)
+        .query_async::<_, i64>(conn)
+        .await?;
+    Ok(())
 }
 
 /// Broadcast an event to every open client connection of a session.
@@ -326,4 +375,52 @@ fn frame_bytes(sequence: u32, flags: u8, payload: &[u8]) -> Vec<u8> {
     data.push(flags);
     data.extend_from_slice(payload);
     data
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    async fn get_test_conn() -> ConnectionManager {
+        let client = redis::Client::open("redis://127.0.0.1:6379/").unwrap();
+        client.get_connection_manager().await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn turn_publish_and_receive() {
+        let session_id = SessionId::new();
+        let channel = format!("session:{session_id}:turns");
+        let message = TurnMessage {
+            session_id: session_id.to_string(),
+            turn_id: format!("{session_id}:0"),
+            start_ts: 1.0,
+            end_ts: 4.5,
+            duration_seconds: 3.5,
+            text: "hello world".into(),
+        };
+        let expected = message.clone();
+
+        let conn = get_test_conn().await;
+        tokio::spawn(async move {
+            let mut conn = conn;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            publish_turn(&mut conn, &message).await.expect("publish");
+        });
+
+        let client = redis::Client::open("redis://127.0.0.1:6379/").unwrap();
+        let mut ps = client.get_async_pubsub().await.unwrap();
+        ps.subscribe(&channel).await.unwrap();
+        let received: Option<TurnMessage> =
+            tokio::time::timeout(Duration::from_secs(5), ps.on_message().next())
+                .await
+                .ok()
+                .flatten()
+                .map(|msg| {
+                    let payload: String = msg.get_payload().unwrap();
+                    serde_json::from_str(&payload).unwrap()
+                });
+        assert_eq!(received, Some(expected));
+    }
 }

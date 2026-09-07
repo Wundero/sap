@@ -38,6 +38,17 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(async move { reaper.run().await });
 
     let state = build_state(config, &redis_client).await?;
+
+    let relay = live_gateway::correction_relay::CorrectionRelay::new(
+        redis_client.clone(),
+        state.connections.clone(),
+    );
+    tokio::spawn(async move {
+        if let Err(error) = relay.run().await {
+            tracing::error!(%error, "correction relay exited with error");
+        }
+    });
+
     let app = create_router(state);
 
     let addr: SocketAddr = format!("0.0.0.0:{port}").parse().context("invalid port")?;

@@ -4,7 +4,7 @@
 use async_trait::async_trait;
 use redis::aio::ConnectionManager;
 use redis::{AsyncCommands, cmd};
-use sap_core::types::JobId;
+use sap_core::types::{JobId, KeytermEntry};
 use sap_model::asr_primary::{AsrPrimaryClient, PrimaryTranscriptResult, Token, VllmAsrClient};
 use sap_queue::messages::{AlignMergeMessage, TranscribeMessage};
 use sap_queue::streams::Q_ALIGN_MERGE;
@@ -140,16 +140,27 @@ fn openai_body(text: &str, logprobs: &[(&str, f64)]) -> serde_json::Value {
     })
 }
 
-/// A stateful fake ASR client that pops one canned result per call.
+/// Keyterms/prompt received by one fake ASR call.
+type RecordedCall = (Option<Vec<String>>, Option<String>);
+
+/// A stateful fake ASR client that pops one canned result per call and records
+/// the keyterms/prompt each call received so tests can assert what reached the
+/// model.
 struct FakeAsr {
     queue: Mutex<VecDeque<Result<PrimaryTranscriptResult, String>>>,
+    calls: Mutex<Vec<RecordedCall>>,
 }
 
 impl FakeAsr {
     fn new(results: Vec<Result<PrimaryTranscriptResult, String>>) -> Self {
         Self {
             queue: Mutex::new(results.into()),
+            calls: Mutex::new(Vec::new()),
         }
+    }
+
+    fn recorded_calls(&self) -> Vec<RecordedCall> {
+        self.calls.lock().unwrap().clone()
     }
 }
 
@@ -158,8 +169,13 @@ impl AsrPrimaryClient for FakeAsr {
     async fn transcribe(
         &self,
         _audio_bytes: &[u8],
-        _keyterms: Option<&[String]>,
+        keyterms: Option<&[String]>,
+        prompt: Option<&str>,
     ) -> Result<PrimaryTranscriptResult, String> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((keyterms.map(<[String]>::to_vec), prompt.map(str::to_string)));
         self.queue.lock().unwrap().pop_front().unwrap_or_else(|| {
             Ok(PrimaryTranscriptResult {
                 text: "default".into(),
@@ -190,6 +206,7 @@ fn transcribe_msg(job_id: JobId) -> TranscribeMessage {
         job_id,
         audio_path: "/tmp/test.wav".into(),
         keyterms: None,
+        prompt: None,
     }
 }
 
@@ -644,6 +661,55 @@ async fn test_dominant_language_most_common() {
     let parsed: serde_json::Value = serde_json::from_str(&result).unwrap();
     assert_eq!(parsed["dominant_language"], "en");
     assert_eq!(parsed["segments"].as_array().unwrap().len(), 4);
+
+    cleanup_keys(&mut conn, &[job_key, Q_ALIGN_MERGE.to_string()]).await;
+}
+
+#[tokio::test]
+async fn test_prompt_and_grouped_keyterms_reach_the_model_call() {
+    // Given: one segment and a fake that records each call's keyterms/prompt
+    let job_id = JobId::new();
+    let job_id_str = job_id.to_string();
+    let job_key = format!("job:{job_id_str}");
+
+    let fake = FakeAsr::new(vec![Ok(result_with("en", "done"))]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut conn = get_test_conn().await;
+    cleanup_keys(&mut conn, &[job_key.clone(), Q_ALIGN_MERGE.to_string()]).await;
+    setup_segments(&mut conn, dir.path(), &job_id, 1).await;
+
+    let msg = TranscribeMessage {
+        job_id,
+        audio_path: "/tmp/test.wav".into(),
+        keyterms: Some(vec![
+            KeytermEntry::Group {
+                keys: vec!["CBT".into(), "cognitive behavioural therapy".into()],
+            },
+            KeytermEntry::Plain("AGI".into()),
+        ]),
+        prompt: Some("A therapy session review.".into()),
+    };
+
+    // When: process the message
+    let mut handler_conn = conn.clone();
+    process(msg, &fake, &mut handler_conn, dir.path().to_str().unwrap())
+        .await
+        .expect("process");
+
+    // Then: the model call received the expanded biasing list — group canonical
+    // first, then the other variant, then the plain entry — and the prompt.
+    let calls = fake.recorded_calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].0,
+        Some(vec![
+            "cognitive behavioural therapy".to_string(),
+            "CBT".to_string(),
+            "AGI".to_string(),
+        ])
+    );
+    assert_eq!(calls[0].1.as_deref(), Some("A therapy session review."));
 
     cleanup_keys(&mut conn, &[job_key, Q_ALIGN_MERGE.to_string()]).await;
 }

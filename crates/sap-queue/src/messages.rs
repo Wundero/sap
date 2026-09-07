@@ -1,4 +1,4 @@
-use sap_core::types::{JobId, SpeakerCountRange, SpeakerSource};
+use sap_core::types::{JobId, KeytermEntry, SpeakerCountRange, SpeakerSource};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -15,11 +15,19 @@ pub struct DiarizeMessage {
     pub num_speakers: Option<SpeakerCountRange>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TranscribeMessage {
     pub job_id: JobId,
     pub audio_path: String,
-    pub keyterms: Option<Vec<String>>,
+    /// Keyterms to bias recognition toward. Each entry is a plain string or an
+    /// alternate-spelling group; the transcribe worker expands entries into the
+    /// flat biasing list sent to asr-primary.
+    #[serde(default)]
+    pub keyterms: Option<Vec<KeytermEntry>>,
+    /// Scene-setting context fed to the asr-primary model as a separate prompt
+    /// content item. Never sent to secondary/tertiary models.
+    #[serde(default)]
+    pub prompt: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -122,11 +130,52 @@ mod tests {
         let msg = TranscribeMessage {
             job_id: JobId::new(),
             audio_path: "/tmp/test.wav".into(),
-            keyterms: Some(vec!["meeting".into(), "decision".into()]),
+            keyterms: Some(vec![
+                KeytermEntry::Plain("meeting".into()),
+                KeytermEntry::Plain("decision".into()),
+            ]),
+            prompt: Some("A project planning session.".into()),
         };
         let json = serde_json::to_string(&msg).unwrap();
         let back: TranscribeMessage = serde_json::from_str(&json).unwrap();
         assert_eq!(msg, back);
+    }
+
+    #[test]
+    fn transcribe_message_roundtrip_grouped_keyterms_no_prompt() {
+        let msg = TranscribeMessage {
+            job_id: JobId::new(),
+            audio_path: "/tmp/test.wav".into(),
+            keyterms: Some(vec![
+                KeytermEntry::Group {
+                    keys: vec!["CBT".into(), "see BT".into()],
+                },
+                KeytermEntry::Plain("AGI".into()),
+            ]),
+            prompt: None,
+        };
+        let json = serde_json::to_string(&msg).unwrap();
+        let back: TranscribeMessage = serde_json::from_str(&json).unwrap();
+        assert_eq!(msg, back);
+
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            value["keyterms"][0],
+            serde_json::json!({ "keys": ["CBT", "see BT"] })
+        );
+        assert_eq!(value["keyterms"][1], serde_json::json!("AGI"));
+        assert_eq!(value["prompt"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn transcribe_message_defaults_absent_fields_to_none() {
+        let json = serde_json::json!({
+            "job_id": JobId::new(),
+            "audio_path": "/tmp/test.wav",
+        });
+        let back: TranscribeMessage = serde_json::from_value(json).unwrap();
+        assert_eq!(back.keyterms, None);
+        assert_eq!(back.prompt, None);
     }
 
     #[test]

@@ -22,7 +22,7 @@ pub async fn retranscribe_window(
     audio_bytes: &[u8],
     timeout: Duration,
 ) -> Result<PrimaryTranscriptResult, String> {
-    match tokio::time::timeout(timeout, client.transcribe(audio_bytes, None)).await {
+    match tokio::time::timeout(timeout, client.transcribe(audio_bytes, None, None)).await {
         Ok(Ok(result)) => Ok(result),
         Ok(Err(err)) => Err(err),
         Err(_elapsed) => Err(format!(

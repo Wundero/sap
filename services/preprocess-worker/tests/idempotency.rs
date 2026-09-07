@@ -1,7 +1,7 @@
 use redis::aio::ConnectionManager;
 use redis::cmd;
 use sap_audio::io;
-use sap_core::types::{JobId, SpeakerCountRange};
+use sap_core::types::{JobId, KeytermEntry, SpeakerCountRange};
 use sap_queue::messages::{DiarizeMessage, PreprocessMessage, TranscribeMessage};
 use sap_queue::streams::{Q_DIARIZE, Q_TRANSCRIBE_PRIMARY};
 use sap_redis::producer::StreamProducer;
@@ -216,9 +216,13 @@ async fn test_idempotent_handler_skips_work_on_redelivery() {
     for m in &ours {
         assert_eq!(
             m.keyterms,
-            Some(vec!["alpha".to_string(), "beta".to_string()]),
+            Some(vec![
+                KeytermEntry::Plain("alpha".into()),
+                KeytermEntry::Plain("beta".into())
+            ]),
             "transcribe fan-out must carry keyterms from request_json"
         );
+        assert_eq!(m.prompt, None);
     }
 
     // Cleanup

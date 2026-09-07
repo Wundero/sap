@@ -5,7 +5,7 @@ use redis::cmd;
 use sap_audio::io;
 use sap_audio::snr;
 use sap_audio::vad::VadDetector;
-use sap_core::types::{KeytermEntry, TranscriptionRequest};
+use sap_core::types::TranscriptionRequest;
 use sap_queue::messages::{DiarizeMessage, PreprocessMessage, TranscribeMessage};
 use sap_queue::streams::{Q_DIARIZE, Q_TRANSCRIBE_PRIMARY};
 use sap_redis::producer::StreamProducer;
@@ -64,7 +64,8 @@ pub async fn process(
         let transcribe_msg = TranscribeMessage {
             job_id: msg.job_id,
             audio_path: msg.audio_path.clone(),
-            keyterms: keyterm_strings(&request.keyterms),
+            keyterms: request.keyterms.clone(),
+            prompt: request.prompt.clone(),
         };
         producer
             .enqueue(Q_TRANSCRIBE_PRIMARY, &transcribe_msg)
@@ -148,7 +149,8 @@ pub async fn process(
     let transcribe_msg = TranscribeMessage {
         job_id: msg.job_id,
         audio_path: msg.audio_path.clone(),
-        keyterms: keyterm_strings(&request.keyterms),
+        keyterms: request.keyterms.clone(),
+        prompt: request.prompt.clone(),
     };
     producer
         .enqueue(Q_TRANSCRIBE_PRIMARY, &transcribe_msg)
@@ -181,19 +183,6 @@ fn fallback_request() -> TranscriptionRequest {
         replace_labels_in_transcript: true,
         channel_speakers: None,
     }
-}
-
-/// Map V2 keyterm entries to the plain canonical strings expected by the
-/// legacy [`TranscribeMessage`] (`None` in, `None` out).
-///
-/// Transitional mapping until Task 3 threads the richer entries through:
-/// each entry contributes its canonical spelling (`{keys}` groups resolve to
-/// their longest variant).
-#[must_use]
-fn keyterm_strings(entries: &Option<Vec<KeytermEntry>>) -> Option<Vec<String>> {
-    entries
-        .as_ref()
-        .map(|es| es.iter().map(KeytermEntry::canonical).collect())
 }
 
 /// Store a single `f64` field in the job hash.

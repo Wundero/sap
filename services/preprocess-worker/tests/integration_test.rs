@@ -186,8 +186,12 @@ async fn handler_detects_speech_writes_segments_and_fans_out() {
     assert_eq!(transcribe_msg.audio_path, audio_path);
     assert_eq!(
         transcribe_msg.keyterms,
-        Some(vec!["AGI".to_string(), "LLM".to_string()])
+        Some(vec![
+            KeytermEntry::Plain("AGI".into()),
+            KeytermEntry::Plain("LLM".into())
+        ])
     );
+    assert_eq!(transcribe_msg.prompt, None);
 
     // Cleanup Redis keys
     clean(
@@ -276,7 +280,11 @@ async fn handler_silence_produces_zero_segments_still_fans_out() {
     let transcribe_msg: TranscribeMessage =
         read_for_job(&mut conn, Q_TRANSCRIBE_PRIMARY, job_id).await;
     assert_eq!(transcribe_msg.job_id, job_id);
-    assert_eq!(transcribe_msg.keyterms, Some(vec!["quiet".to_string()]));
+    assert_eq!(
+        transcribe_msg.keyterms,
+        Some(vec![KeytermEntry::Plain("quiet".into())])
+    );
+    assert_eq!(transcribe_msg.prompt, None);
 
     clean(&mut conn, &[Q_DIARIZE, Q_TRANSCRIBE_PRIMARY, &job_key]).await;
 }
@@ -338,7 +346,9 @@ async fn handler_stores_segment_metadata_and_propagates_request_hints() {
         }),
         keyterms: Some(vec![
             KeytermEntry::Plain("AGI".into()),
-            KeytermEntry::Plain("LLM".into()),
+            KeytermEntry::Group {
+                keys: vec!["CBT".into(), "see BT".into()],
+            },
         ]),
         language: Some("en".to_string()),
         webhook_url: None,
@@ -347,7 +357,7 @@ async fn handler_stores_segment_metadata_and_propagates_request_hints() {
         snr_threshold: Some(10.0),
         qa_flag_threshold: None,
         speaker_source: None,
-        prompt: None,
+        prompt: Some("A medical review meeting.".into()),
         find_replace: None,
         mode: None,
         filter_filler_words: false,
@@ -442,7 +452,16 @@ async fn handler_stores_segment_metadata_and_propagates_request_hints() {
         serde_json::from_str(&transcribe_data).expect("deserialize transcribe");
     assert_eq!(
         transcribe_msg.keyterms,
-        Some(vec!["AGI".to_string(), "LLM".to_string()])
+        Some(vec![
+            KeytermEntry::Plain("AGI".into()),
+            KeytermEntry::Group {
+                keys: vec!["CBT".into(), "see BT".into()],
+            },
+        ])
+    );
+    assert_eq!(
+        transcribe_msg.prompt,
+        Some("A medical review meeting.".to_string())
     );
 
     clean(&mut conn, &[Q_DIARIZE, Q_TRANSCRIBE_PRIMARY, &job_key]).await;

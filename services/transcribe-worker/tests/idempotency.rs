@@ -52,6 +52,7 @@ fn transcribe_msg(job_id: JobId) -> TranscribeMessage {
         job_id,
         audio_path: "/tmp/idem-test.wav".into(),
         keyterms: None,
+        prompt: None,
     }
 }
 

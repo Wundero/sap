@@ -3,6 +3,7 @@
 use anyhow::Result;
 use redis::AsyncCommands;
 use redis::aio::ConnectionManager;
+use sap_core::types::KeytermEntry;
 use sap_model::asr_primary::AsrPrimaryClient;
 use sap_queue::messages::TranscribeMessage;
 use sap_queue::streams::Q_ALIGN_MERGE;
@@ -57,6 +58,7 @@ pub async fn process(
     let segment_count: usize = segment_count_raw.and_then(|v| v.parse().ok()).unwrap_or(0);
 
     let mut successes: Vec<SuccessfulSegment> = Vec::new();
+    let keyterms_opt = expand_keyterms(msg.keyterms.as_deref());
 
     for n in 0..segment_count {
         let seg_path = format!("{shared_volume}/{job_id_str}/segments/seg_{n}.wav");
@@ -70,7 +72,7 @@ pub async fn process(
         };
 
         match client
-            .transcribe(&audio_bytes, msg.keyterms.as_deref())
+            .transcribe(&audio_bytes, keyterms_opt.as_deref(), msg.prompt.as_deref())
             .await
         {
             Ok(result) => {
@@ -167,6 +169,36 @@ pub async fn process(
     Ok(())
 }
 
+/// Expand [`KeytermEntry`]s into the flat biasing string list sent to
+/// asr-primary.
+///
+/// Every spelling in an entry acts as a biasing input: plain strings map 1:1,
+/// groups contribute all of their `keys`. The entry's canonical spelling (the
+/// longest variant) is the primary output form and is always included first.
+/// Duplicates across entries are dropped while preserving first-seen order.
+/// `None` or a fully empty expansion yields `None` so the model call carries
+/// no keyterms item.
+#[must_use]
+fn expand_keyterms(entries: Option<&[KeytermEntry]>) -> Option<Vec<String>> {
+    let entries = entries?;
+    if entries.is_empty() {
+        return None;
+    }
+    let mut flat: Vec<String> = Vec::new();
+    for entry in entries {
+        let canonical = entry.canonical();
+        if !canonical.is_empty() && !flat.contains(&canonical) {
+            flat.push(canonical);
+        }
+        for variant in entry.variants() {
+            if !variant.is_empty() && !flat.contains(&variant) {
+                flat.push(variant);
+            }
+        }
+    }
+    if flat.is_empty() { None } else { Some(flat) }
+}
+
 /// Store a per-segment error message in the job hash.
 async fn store_segment_error(
     conn: &mut ConnectionManager,
@@ -217,4 +249,91 @@ async fn read_f64_field(
 ) -> Result<Option<f64>> {
     let value: Option<String> = conn.hget(job_key, field).await?;
     Ok(value.and_then(|v| v.parse::<f64>().ok()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::expand_keyterms;
+    use sap_core::types::KeytermEntry;
+
+    #[test]
+    fn plain_strings_pass_through_one_to_one() {
+        let entries = vec![
+            KeytermEntry::Plain("AGI".into()),
+            KeytermEntry::Plain("LLM".into()),
+        ];
+        let expanded = expand_keyterms(Some(&entries)).unwrap();
+        assert_eq!(expanded, vec!["AGI".to_string(), "LLM".to_string()]);
+    }
+
+    #[test]
+    fn group_yields_canonical_first_then_other_variants_without_duplicates() {
+        let entries = vec![KeytermEntry::Group {
+            keys: vec!["CBT".into(), "cognitive behavioural therapy".into()],
+        }];
+        let expanded = expand_keyterms(Some(&entries)).unwrap();
+        assert_eq!(
+            expanded,
+            vec![
+                "cognitive behavioural therapy".to_string(),
+                "CBT".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn canonical_appears_once_when_variants_already_include_it() {
+        let entries = vec![KeytermEntry::Group {
+            keys: vec!["cognitive behavioural therapy".into(), "CBT".into()],
+        }];
+        let expanded = expand_keyterms(Some(&entries)).unwrap();
+        assert_eq!(
+            expanded,
+            vec![
+                "cognitive behavioural therapy".to_string(),
+                "CBT".to_string(),
+            ]
+        );
+        assert_eq!(
+            expanded
+                .iter()
+                .filter(|s| s.as_str() == "cognitive behavioural therapy")
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn duplicates_across_entries_are_dropped() {
+        let entries = vec![
+            KeytermEntry::Plain("AGI".into()),
+            KeytermEntry::Group {
+                keys: vec!["AGI".into(), "AGI research".into()],
+            },
+        ];
+        let expanded = expand_keyterms(Some(&entries)).unwrap();
+        assert_eq!(
+            expanded,
+            vec!["AGI".to_string(), "AGI research".to_string()]
+        );
+    }
+
+    #[test]
+    fn empty_group_keys_contributes_nothing() {
+        let entries = vec![
+            KeytermEntry::Group { keys: vec![] },
+            KeytermEntry::Plain("AGI".into()),
+        ];
+        let expanded = expand_keyterms(Some(&entries)).unwrap();
+        assert_eq!(expanded, vec!["AGI".to_string()]);
+
+        let only_empty = vec![KeytermEntry::Group { keys: vec![] }];
+        assert_eq!(expand_keyterms(Some(&only_empty)), None);
+    }
+
+    #[test]
+    fn none_or_empty_slice_yields_none() {
+        assert_eq!(expand_keyterms(None), None);
+        assert_eq!(expand_keyterms(Some(&[])), None);
+    }
 }

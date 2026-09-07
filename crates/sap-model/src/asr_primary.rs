@@ -9,6 +9,14 @@ use tokio::time::sleep;
 /// Maximum number of request attempts before giving up.
 const MAX_ATTEMPTS: u32 = 3;
 
+/// Maximum prompt length sent to asr-primary, in characters (not bytes).
+///
+/// Qwen3-ASR treats the prompt as scene-setting context, not as content to
+/// reproduce. Long prompts dilute the keyterm guidance items that follow and
+/// waste token budget, so anything past this cap is truncated (on a `char`
+/// boundary — never mid-codepoint) before the request body is built.
+const MAX_PROMPT_CHARS: usize = 512;
+
 /// A single recognized token with an associated confidence score.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Token {
@@ -38,7 +46,8 @@ pub struct PrimaryTranscriptResult {
 /// Client contract for the primary (vLLM-served Qwen3-ASR) service.
 #[async_trait]
 pub trait AsrPrimaryClient: Send + Sync {
-    /// Transcribe raw audio, optionally biasing recognition with key terms.
+    /// Transcribe raw audio, optionally biasing recognition with key terms and
+    /// scene-setting `prompt` context.
     ///
     /// # Errors
     ///
@@ -48,6 +57,7 @@ pub trait AsrPrimaryClient: Send + Sync {
         &self,
         audio_bytes: &[u8],
         keyterms: Option<&[String]>,
+        prompt: Option<&str>,
     ) -> Result<PrimaryTranscriptResult, String>;
 }
 
@@ -113,12 +123,24 @@ struct ChatResponse {
 }
 
 /// Build the JSON request body for the chat completions endpoint.
-fn build_request_body(audio_bytes: &[u8], keyterms: Option<&[String]>) -> serde_json::Value {
+///
+/// The prompt (when `Some` and non-empty) is emitted as its own content item
+/// after the transcription instruction and before the keyterm guidance item —
+/// never merged into the guidance sentence.
+fn build_request_body(
+    audio_bytes: &[u8],
+    keyterms: Option<&[String]>,
+    prompt: Option<&str>,
+) -> serde_json::Value {
     let audio_b64 = STANDARD.encode(audio_bytes);
     let mut content = vec![
         serde_json::json!({ "type": "audio", "audio": audio_b64 }),
         serde_json::json!({ "type": "text", "text": "Transcribe the audio." }),
     ];
+    if let Some(scene) = prompt.filter(|p| !p.is_empty()) {
+        let capped: String = scene.chars().take(MAX_PROMPT_CHARS).collect();
+        content.push(serde_json::json!({ "type": "text", "text": capped }));
+    }
     if let Some(terms) = keyterms.filter(|terms| !terms.is_empty()) {
         let guidance = terms.join(",");
         content.push(serde_json::json!({
@@ -197,9 +219,10 @@ impl AsrPrimaryClient for VllmAsrClient {
         &self,
         audio_bytes: &[u8],
         keyterms: Option<&[String]>,
+        prompt: Option<&str>,
     ) -> Result<PrimaryTranscriptResult, String> {
         let url = format!("{}/v1/chat/completions", self.base_url);
-        let body = build_request_body(audio_bytes, keyterms);
+        let body = build_request_body(audio_bytes, keyterms, prompt);
 
         let mut last_error = String::new();
         for attempt in 0..MAX_ATTEMPTS {
@@ -235,7 +258,16 @@ impl AsrPrimaryClient for VllmAsrClient {
 mod tests {
     use super::*;
     use wiremock::matchers::{body_string_contains, method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+    use wiremock::{Match, Mock, MockServer, Request, ResponseTemplate};
+
+    /// A matcher that rejects bodies containing the given substring.
+    struct BodyDoesNotContain(String);
+
+    impl Match for BodyDoesNotContain {
+        fn matches(&self, request: &Request) -> bool {
+            !String::from_utf8_lossy(&request.body).contains(&self.0)
+        }
+    }
 
     fn short_timeout_client(base_url: String) -> VllmAsrClient {
         VllmAsrClient::with_timeout(base_url, Duration::from_secs(1))
@@ -270,7 +302,7 @@ mod tests {
             .await;
 
         let client = VllmAsrClient::new(server.uri());
-        let result = client.transcribe(b"fake audio", None).await.unwrap();
+        let result = client.transcribe(b"fake audio", None, None).await.unwrap();
 
         assert_eq!(result.text, "hello world");
         assert_eq!(result.language, "en");
@@ -295,7 +327,74 @@ mod tests {
         let client = VllmAsrClient::new(server.uri());
         let keyterms = vec!["alpha".to_string(), "beta".to_string()];
         let result = client
-            .transcribe(b"fake audio", Some(&keyterms))
+            .transcribe(b"fake audio", Some(&keyterms), None)
+            .await
+            .unwrap();
+        assert_eq!(result.text, "hello world");
+    }
+
+    #[tokio::test]
+    async fn test_transcribe_with_prompt() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .and(body_string_contains("A board meeting about drug safety."))
+            .and(body_string_contains("Use these key terms for guidance"))
+            .and(body_string_contains("alpha"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(success_body()))
+            .mount(&server)
+            .await;
+
+        let client = VllmAsrClient::new(server.uri());
+        let keyterms = vec!["alpha".to_string()];
+        let result = client
+            .transcribe(
+                b"fake audio",
+                Some(&keyterms),
+                Some("A board meeting about drug safety."),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.text, "hello world");
+    }
+
+    #[tokio::test]
+    async fn test_transcribe_truncates_overlong_prompt() {
+        let server = MockServer::start().await;
+        let long_prompt = "x".repeat(MAX_PROMPT_CHARS + 100);
+        let expected_prefix = "x".repeat(MAX_PROMPT_CHARS);
+        let overhang = "x".repeat(MAX_PROMPT_CHARS + 1);
+
+        // The truncated prefix must reach the wire; the overhang must not.
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .and(body_string_contains(&expected_prefix))
+            .and(BodyDoesNotContain(overhang))
+            .respond_with(ResponseTemplate::new(200).set_body_json(success_body()))
+            .mount(&server)
+            .await;
+
+        let client = VllmAsrClient::new(server.uri());
+        let result = client
+            .transcribe(b"fake audio", None, Some(&long_prompt))
+            .await
+            .unwrap();
+        assert_eq!(result.text, "hello world");
+    }
+
+    #[tokio::test]
+    async fn test_transcribe_prompt_empty_omits_prompt_item() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .and(BodyDoesNotContain("A board meeting".to_string()))
+            .respond_with(ResponseTemplate::new(200).set_body_json(success_body()))
+            .mount(&server)
+            .await;
+
+        let client = VllmAsrClient::new(server.uri());
+        let result = client
+            .transcribe(b"fake audio", None, Some(""))
             .await
             .unwrap();
         assert_eq!(result.text, "hello world");
@@ -311,7 +410,10 @@ mod tests {
             .await;
 
         let client = VllmAsrClient::new(server.uri());
-        let error = client.transcribe(b"fake audio", None).await.unwrap_err();
+        let error = client
+            .transcribe(b"fake audio", None, None)
+            .await
+            .unwrap_err();
         assert!(error.contains("500"));
     }
 
@@ -335,8 +437,37 @@ mod tests {
             .await;
 
         let client = short_timeout_client(server.uri());
-        let result = client.transcribe(b"fake audio", None).await.unwrap();
+        let result = client.transcribe(b"fake audio", None, None).await.unwrap();
         assert_eq!(result.text, "hello world");
+    }
+
+    #[test]
+    fn test_build_request_body_prompt_placement_and_multibyte_truncation() {
+        let audio = b"fake audio";
+        let keyterms = vec!["CBT".to_string()];
+
+        // Prompt present: 4 items — audio, instruction, prompt, guidance.
+        let body = build_request_body(audio, Some(&keyterms), Some("Scene set."));
+        let items = body["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(items.len(), 4);
+        assert_eq!(items[0]["type"], "audio");
+        assert_eq!(items[1]["text"], "Transcribe the audio.");
+        assert_eq!(items[2]["text"], "Scene set.");
+        assert!(items[3]["text"].as_str().unwrap().contains("CBT"));
+
+        // Prompt None: 3 items, no prompt item.
+        let body = build_request_body(audio, Some(&keyterms), None);
+        assert_eq!(body["messages"][0]["content"].as_array().unwrap().len(), 3);
+
+        // Multibyte truncation: 513 two-byte chars → exactly 512 chars, intact.
+        let long: String = "é".repeat(MAX_PROMPT_CHARS + 1);
+        let body = build_request_body(audio, None, Some(&long));
+        let prompt = body["messages"][0]["content"].as_array().unwrap()[2]["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert_eq!(prompt.chars().count(), MAX_PROMPT_CHARS);
+        assert_eq!(prompt.len(), MAX_PROMPT_CHARS * 2);
     }
 
     #[test]

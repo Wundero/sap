@@ -30,6 +30,11 @@ path = "speakers.rs"
 harness = true
 
 [[test]]
+name = "transcription_v2"
+path = "transcription_v2.rs"
+harness = true
+
+[[test]]
 name = "live_asr"
 path = "live_asr.rs"
 harness = true

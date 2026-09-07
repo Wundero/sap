@@ -105,6 +105,7 @@ async fn test_idempotent_handler_skips_diarization_on_redelivery() {
         job_id,
         audio_path: audio_path.clone(),
         num_speakers: None,
+        channels: None,
     };
 
     // When: process runs first time
@@ -128,6 +129,7 @@ async fn test_idempotent_handler_skips_diarization_on_redelivery() {
         job_id,
         audio_path,
         num_speakers: None,
+        channels: None,
     };
     diarize_worker::handler::process(msg2, &client, &mut conn)
         .await
@@ -182,6 +184,7 @@ async fn test_fanin_idempotent_on_redelivery() {
         job_id,
         audio_path: audio_path.clone(),
         num_speakers: None,
+        channels: None,
     };
     diarize_worker::handler::process(msg1, &client, &mut conn)
         .await
@@ -196,6 +199,7 @@ async fn test_fanin_idempotent_on_redelivery() {
         job_id,
         audio_path,
         num_speakers: None,
+        channels: None,
     };
     diarize_worker::handler::process(msg2, &client, &mut conn)
         .await

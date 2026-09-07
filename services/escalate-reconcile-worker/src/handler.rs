@@ -11,11 +11,14 @@
 //! [`SpeakerLabelMessage`] (harmless duplicate) so the pipeline does not stall,
 //! but skips all segment processing.
 
+use std::collections::HashMap;
+
 use anyhow::{Context, Result};
 use redis::aio::ConnectionManager;
 use redis::cmd;
 use sap_core::types::{
-    Hypothesis, JobId, Segment, SpeakerCountRange, SpeakerSource, TranscriptionRequest,
+    ChannelSpeakers, Hypothesis, JobId, Segment, SpeakerCountRange, SpeakerSource,
+    TranscriptionRequest,
 };
 use sap_model::asr_secondary::{AsrSecondaryClient, SecondaryTranscriptResult};
 use sap_model::asr_tertiary::AsrTertiaryClient;
@@ -73,6 +76,8 @@ pub async fn process(
         ));
     let speaker_source = request.as_ref().and_then(|r| r.speaker_source.clone());
     let num_speakers = request.as_ref().and_then(|r| r.num_speakers.clone());
+    let channel_speakers = request.as_ref().and_then(|r| r.channel_speakers.clone());
+    let speaker_labels = request.as_ref().and_then(|r| r.speaker_labels.clone());
 
     let done: Option<String> = guard_state
         .hget(&job_id, "escalate_reconcile_done")
@@ -83,7 +88,15 @@ pub async fn process(
             job_id = %job_id,
             "escalate-reconcile already done, replaying speaker-label"
         );
-        enqueue_speaker_label(conn, msg.job_id, speaker_source, num_speakers).await?;
+        enqueue_speaker_label(
+            conn,
+            msg.job_id,
+            speaker_source,
+            num_speakers,
+            channel_speakers,
+            speaker_labels,
+        )
+        .await?;
         return Ok(());
     }
 
@@ -134,7 +147,15 @@ pub async fn process(
         .await
         .context("store processed segments")?;
 
-    enqueue_speaker_label(conn, msg.job_id, speaker_source, num_speakers).await?;
+    enqueue_speaker_label(
+        conn,
+        msg.job_id,
+        speaker_source,
+        num_speakers,
+        channel_speakers,
+        speaker_labels,
+    )
+    .await?;
 
     let mut done_state = JobState::new(conn.clone());
     done_state
@@ -353,13 +374,15 @@ fn slice_segment_audio(audio_path: &str, segment: &Segment) -> anyhow::Result<Ve
     Ok(cursor.into_inner())
 }
 
-/// Enqueue a [`SpeakerLabelMessage`] carrying the request's speaker source and
-/// speaker-count bounds.
+/// Enqueue a [`SpeakerLabelMessage`] carrying the request's speaker source,
+/// speaker-count bounds, per-channel config, and label overrides.
 async fn enqueue_speaker_label(
     conn: &ConnectionManager,
     job_id: JobId,
     speaker_source: Option<SpeakerSource>,
     num_speakers: Option<SpeakerCountRange>,
+    channel_speakers: Option<Vec<ChannelSpeakers>>,
+    speaker_labels: Option<HashMap<String, String>>,
 ) -> Result<()> {
     let mut producer = StreamProducer::new(conn.clone());
     producer
@@ -369,6 +392,8 @@ async fn enqueue_speaker_label(
                 job_id,
                 speaker_source,
                 num_speakers,
+                channel_speakers,
+                speaker_labels,
             },
         )
         .await

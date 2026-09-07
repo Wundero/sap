@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use redis::aio::ConnectionManager;
 use redis::cmd;
-use sap_core::types::{JobId, Segment, SpeakerCluster};
+use sap_core::types::{ChannelSpeakers, JobId, Segment, SpeakerCluster, SpeakerSource};
 use sap_queue::messages::{FinalizeMessage, SpeakerLabelMessage};
 use sap_queue::streams::Q_FINALIZE;
 use sap_redis::consumer::StreamConsumer;
@@ -15,6 +15,7 @@ use sap_redis::job_state::JobState;
 use sap_redis::producer::StreamProducer;
 use speaker_label_worker::embedding::MockEmbeddingExtractor;
 use speaker_label_worker::handler::{self, SpeakerLabelConfig, SpeakerLabelDeps};
+use speaker_label_worker::in_cluster;
 
 fn deps() -> SpeakerLabelDeps {
     SpeakerLabelDeps {
@@ -120,6 +121,8 @@ async fn clears_labels_preserves_clusters_and_forwards_webhook() {
         job_id,
         speaker_source: None,
         num_speakers: None,
+        channel_speakers: None,
+        speaker_labels: None,
     };
     producer
         .enqueue("q:speaker-label", &msg)
@@ -166,6 +169,8 @@ async fn no_webhook_url_means_none_in_finalize_message() {
         job_id,
         speaker_source: None,
         num_speakers: None,
+        channel_speakers: None,
+        speaker_labels: None,
     };
     handler::handle(conn.clone(), &msg, &deps())
         .await
@@ -176,4 +181,187 @@ async fn no_webhook_url_means_none_in_finalize_message() {
     assert!(finalize.webhook_url.is_none(), "webhook_url stays None");
 
     cleanup(&mut conn, &[&job_key, Q_FINALIZE]).await;
+}
+
+const POSTGRES_URL: &str = "postgres://sap:sap_dev@localhost:5432/sap";
+const SAMPLE_RATE: u32 = 16_000;
+
+async fn pg_pool() -> sqlx::PgPool {
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(5)
+        .connect(POSTGRES_URL)
+        .await
+        .expect("postgres pool")
+}
+
+async fn cleanup_enrollments(pool: &sqlx::PgPool) {
+    sqlx::query("DELETE FROM speaker_samples")
+        .execute(pool)
+        .await
+        .ok();
+    sqlx::query("DELETE FROM speaker_enrollments")
+        .execute(pool)
+        .await
+        .ok();
+}
+
+fn samples_to_wav(samples: &[f32]) -> Vec<u8> {
+    let mut buf = std::io::Cursor::new(Vec::new());
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: SAMPLE_RATE,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::new(&mut buf, spec).expect("WAV writer");
+    for &s in samples {
+        writer
+            .write_sample((s.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16)
+            .expect("write sample");
+    }
+    writer.finalize().expect("finalize WAV");
+    buf.into_inner()
+}
+
+async fn enroll(
+    pool: &sqlx::PgPool,
+    user_id: &str,
+    display_name: &str,
+    audio: &[f32],
+) -> uuid::Uuid {
+    in_cluster::enroll_speaker(
+        pool,
+        &MockEmbeddingExtractor,
+        user_id,
+        display_name,
+        &[],
+        &samples_to_wav(audio),
+        "",
+    )
+    .await
+    .expect("enroll speaker")
+}
+
+fn channel_segment(cluster_id: &str, start: f64, end: f64, channel: i32) -> Segment {
+    Segment {
+        start,
+        end,
+        speaker: SpeakerCluster {
+            cluster_id: cluster_id.to_string(),
+            label: None,
+            confidence: None,
+        },
+        language: "en".into(),
+        text: "hello".into(),
+        confidence: 0.9,
+        snr: None,
+        escalated: false,
+        escalation_failed: false,
+        agreement_score: None,
+        flagged_for_review: false,
+        hypotheses: None,
+        contested_spans: None,
+        channel: Some(channel),
+        keyterms: None,
+    }
+}
+
+#[tokio::test]
+async fn per_channel_speakers_resolve_and_override_labels() {
+    let mut conn = test_conn().await;
+    let pool = pg_pool().await;
+    cleanup_enrollments(&pool).await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let sv = tmp.path().to_str().expect("path").to_string();
+    let job_id = JobId::new();
+    let job_key = format!("job:{job_id}");
+
+    // Enroll two speakers with distinct audio signatures.
+    let alice_audio = sap_audio::io::generate_speech_like(SAMPLE_RATE, 0.5);
+    let bob_audio = sap_audio::io::generate_sine_wave(440.0, SAMPLE_RATE, 0.5);
+    let alice_id = enroll(&pool, "alice-mc", "Alice", &alice_audio).await;
+    let bob_id = enroll(&pool, "bob-mc", "Bob", &bob_audio).await;
+
+    // original.wav: alice in [0, 0.5), bob in [0.5, 1.0).
+    let mut combined = alice_audio.clone();
+    combined.extend(bob_audio.clone());
+    let dir = format!("{sv}/{job_id}");
+    std::fs::create_dir_all(&dir).expect("create job dir");
+    sap_audio::io::write_wav(format!("{dir}/original.wav"), &combined, SAMPLE_RATE)
+        .expect("write original.wav");
+
+    // Channel-tagged segments keyed by namespaced cluster ids.
+    let segments = vec![
+        channel_segment("ch0_spk_00", 0.0, 0.5, 0),
+        channel_segment("ch1_spk_00", 0.5, 1.0, 1),
+    ];
+    let json = serde_json::to_string(&segments).expect("serialize segments");
+    let _: i64 = cmd("HSET")
+        .arg(&job_key)
+        .arg("segments")
+        .arg(&json)
+        .query_async(&mut conn)
+        .await
+        .expect("seed segments");
+
+    let msg = SpeakerLabelMessage {
+        job_id,
+        speaker_source: None,
+        num_speakers: None,
+        channel_speakers: Some(vec![
+            ChannelSpeakers {
+                speaker_source: Some(SpeakerSource::InCluster {
+                    ids: Some(vec![alice_id.to_string()]),
+                    enrollment_confidence_floor: None,
+                    enrollment_sample_cap: None,
+                }),
+                num_speakers: None,
+                speaker_labels: None,
+            },
+            ChannelSpeakers {
+                speaker_source: Some(SpeakerSource::InCluster {
+                    ids: Some(vec![bob_id.to_string()]),
+                    enrollment_confidence_floor: None,
+                    enrollment_sample_cap: None,
+                }),
+                num_speakers: None,
+                speaker_labels: Some(std::collections::HashMap::from([(
+                    "ch1_spk_00".to_string(),
+                    "Patient".to_string(),
+                )])),
+            },
+        ]),
+        speaker_labels: None,
+    };
+
+    let deps = SpeakerLabelDeps {
+        embedding: Arc::new(MockEmbeddingExtractor),
+        pool: Some(pool.clone()),
+        config: SpeakerLabelConfig {
+            shared_volume: sv.clone(),
+            ..SpeakerLabelConfig::default()
+        },
+    };
+
+    handler::handle(conn.clone(), &msg, &deps)
+        .await
+        .expect("handler succeeds");
+
+    let mut state = JobState::new(conn.clone());
+    let stored = state
+        .get_segments(&job_id.to_string())
+        .await
+        .expect("read segments");
+    assert_eq!(stored.len(), 2);
+
+    // Channel 0 resolved against alice's candidate set only → "Alice".
+    assert_eq!(stored[0].channel, Some(0));
+    assert_eq!(stored[0].speaker.label.as_deref(), Some("Alice"));
+
+    // Channel 1 resolved against bob's candidate set, overridden to "Patient".
+    assert_eq!(stored[1].channel, Some(1));
+    assert_eq!(stored[1].speaker.label.as_deref(), Some("Patient"));
+
+    cleanup(&mut conn, &[&job_key, Q_FINALIZE]).await;
+    cleanup_enrollments(&pool).await;
 }

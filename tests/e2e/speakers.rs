@@ -213,6 +213,8 @@ async fn passthrough_no_config_is_noop() {
         job_id,
         speaker_source: None,
         num_speakers: None,
+        channel_speakers: None,
+        speaker_labels: None,
     };
     // Failing extractor + no pool proves passthrough never touches either.
     speaker_label_worker::handler::handle(conn.clone(), &msg, &passthrough_deps(&sv))
@@ -260,6 +262,8 @@ async fn count_only_leaves_clusters_unlabeled() {
             min: Some(3),
             max: Some(3),
         }),
+        channel_speakers: None,
+        speaker_labels: None,
     };
     speaker_label_worker::handler::handle(conn.clone(), &msg, &passthrough_deps(&sv))
         .await
@@ -315,6 +319,8 @@ async fn in_cluster_matches_enrolled_speakers() {
             min: Some(2),
             max: Some(2),
         }),
+        channel_speakers: None,
+        speaker_labels: None,
     };
     speaker_label_worker::handler::handle(conn.clone(), &msg, &deps(Some(pool.clone()), &sv))
         .await
@@ -397,6 +403,8 @@ async fn in_cluster_self_update_grows_samples() {
             enrollment_sample_cap: None,
         }),
         num_speakers: None,
+        channel_speakers: None,
+        speaker_labels: None,
     };
     speaker_label_worker::handler::handle(conn.clone(), &msg, &deps(Some(pool.clone()), &sv))
         .await
@@ -503,6 +511,8 @@ async fn external_api_labels_from_mocked_snippets() {
             api_base_url: Some(server.uri()),
         }),
         num_speakers: None,
+        channel_speakers: None,
+        speaker_labels: None,
     };
     speaker_label_worker::handler::handle(conn.clone(), &msg, &deps(None, &sv))
         .await
@@ -562,6 +572,8 @@ async fn external_postgres_valid_labels() {
             audio_snippet_column: Some("audio_snippet".to_string()),
         }),
         num_speakers: None,
+        channel_speakers: None,
+        speaker_labels: None,
     };
     speaker_label_worker::handler::handle(conn.clone(), &msg, &deps(None, &sv))
         .await
@@ -607,6 +619,8 @@ async fn external_postgres_invalid_identifier_rejected() {
             audio_snippet_column: Some("audio_snippet".to_string()),
         }),
         num_speakers: None,
+        channel_speakers: None,
+        speaker_labels: None,
     };
     let err = speaker_label_worker::handler::handle(conn.clone(), &msg, &deps(None, &sv))
         .await

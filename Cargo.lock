@@ -556,6 +556,7 @@ dependencies = [
  "sap-model",
  "sap-queue",
  "sap-redis",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -1829,6 +1830,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "hound",
  "redis",
  "sap-audio",
  "sap-core",

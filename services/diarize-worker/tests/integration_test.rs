@@ -7,7 +7,7 @@ use redis::aio::ConnectionManager;
 use redis::cmd;
 use sap_core::types::{JobId, SpeakerCountRange};
 use sap_model::diarization::HttpDiarizationClient;
-use sap_queue::messages::DiarizeMessage;
+use sap_queue::messages::{DiarizeChannel, DiarizeMessage};
 use sap_queue::streams::Q_ALIGN_MERGE;
 use sap_redis::fanin::FanInGate;
 use wiremock::matchers::{header, method, path};
@@ -131,6 +131,7 @@ async fn process_stores_turns_sets_flags_and_triggers_fanin() {
             min: Some(2),
             max: Some(2),
         }),
+        channels: None,
     };
 
     diarize_worker::handler::process(msg, &client, &mut conn)
@@ -189,6 +190,7 @@ async fn single_speaker_detected_count_is_one() {
         job_id,
         audio_path,
         num_speakers: None,
+        channels: None,
     };
 
     diarize_worker::handler::process(msg, &client, &mut conn)
@@ -220,6 +222,7 @@ async fn three_speakers_detected_count_is_three() {
         job_id,
         audio_path,
         num_speakers: None,
+        channels: None,
     };
 
     diarize_worker::handler::process(msg, &client, &mut conn)
@@ -260,6 +263,7 @@ async fn num_speakers_range_passed_as_min_and_max_headers() {
             min: Some(2),
             max: Some(2),
         }),
+        channels: None,
     };
 
     diarize_worker::handler::process(msg, &client, &mut conn)
@@ -298,6 +302,7 @@ async fn min_only_range_passes_only_min_header() {
             min: Some(2),
             max: None,
         }),
+        channels: None,
     };
 
     diarize_worker::handler::process(msg, &client, &mut conn)
@@ -336,6 +341,7 @@ async fn max_only_range_passes_only_max_header() {
             min: None,
             max: Some(4),
         }),
+        channels: None,
     };
 
     diarize_worker::handler::process(msg, &client, &mut conn)
@@ -373,6 +379,7 @@ async fn no_range_passes_no_speaker_headers() {
         job_id,
         audio_path,
         num_speakers: None,
+        channels: None,
     };
 
     diarize_worker::handler::process(msg, &client, &mut conn)
@@ -405,6 +412,7 @@ async fn service_error_fails_job_without_completing() {
         job_id,
         audio_path,
         num_speakers: None,
+        channels: None,
     };
 
     // Then: job fails, nothing completed
@@ -438,6 +446,7 @@ async fn fanin_diarize_first_then_transcribe_enqueues_once() {
         job_id,
         audio_path,
         num_speakers: None,
+        channels: None,
     };
     diarize_worker::handler::process(msg, &client, &mut conn)
         .await
@@ -462,6 +471,107 @@ async fn fanin_diarize_first_then_transcribe_enqueues_once() {
     assert!(triggered, "fan-in triggered when transcribe completes last");
     let len = stream_len(&mut conn, Q_ALIGN_MERGE).await;
     assert_eq!(len, 1, "exactly one align-merge entry");
+
+    cleanup(
+        &mut conn,
+        &[format!("job:{job_id_str}"), Q_ALIGN_MERGE.to_string()],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn multi_channel_message_diarizes_each_channel_independently() {
+    let (_dir0, ch0) = write_test_wav(0.2);
+    let (_dir1, ch1) = write_test_wav(0.2);
+    let job_id = JobId::new();
+    let job_id_str = job_id.to_string();
+    let mut conn = get_test_conn().await;
+    clean_downstream(&mut conn).await;
+
+    // Mock returns one speaker turn per request; the handler must call it
+    // once per channel.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/diarize"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "turns": [ { "start": 0.0, "end": 1.0, "speaker": "speaker_00" } ]
+        })))
+        .mount(&server)
+        .await;
+    let client = HttpDiarizationClient::new(server.uri());
+
+    let msg = DiarizeMessage {
+        job_id,
+        audio_path: ch0.clone(),
+        num_speakers: None,
+        channels: Some(vec![
+            DiarizeChannel {
+                audio_path: ch0,
+                num_speakers: Some(SpeakerCountRange {
+                    min: Some(1),
+                    max: Some(1),
+                }),
+            },
+            DiarizeChannel {
+                audio_path: ch1,
+                num_speakers: Some(SpeakerCountRange {
+                    min: Some(2),
+                    max: Some(2),
+                }),
+            },
+        ]),
+    };
+
+    diarize_worker::handler::process(msg, &client, &mut conn)
+        .await
+        .expect("handler process");
+
+    // Then: one diarization call per channel, with per-channel headers.
+    let requests = server.received_requests().await.expect("received requests");
+    assert_eq!(requests.len(), 2, "one diarization call per channel");
+    assert_eq!(
+        requests[0]
+            .headers
+            .get("x-min-speakers")
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
+    assert_eq!(
+        requests[0]
+            .headers
+            .get("x-max-speakers")
+            .and_then(|v| v.to_str().ok()),
+        Some("1")
+    );
+    assert_eq!(
+        requests[1]
+            .headers
+            .get("x-min-speakers")
+            .and_then(|v| v.to_str().ok()),
+        Some("2")
+    );
+    assert_eq!(
+        requests[1]
+            .headers
+            .get("x-max-speakers")
+            .and_then(|v| v.to_str().ok()),
+        Some("2")
+    );
+
+    // Then: stored turns are channel-tagged and namespaced.
+    let result_json = hget(&mut conn, &job_id_str, "diarization_result")
+        .await
+        .expect("diarization_result stored");
+    let turns: Vec<serde_json::Value> = serde_json::from_str(&result_json).expect("valid JSON");
+    assert_eq!(turns.len(), 2, "two turns aggregated across channels");
+    assert_eq!(turns[0]["speaker"], "ch0_speaker_00");
+    assert_eq!(turns[0]["channel"], 0);
+    assert_eq!(turns[1]["speaker"], "ch1_speaker_00");
+    assert_eq!(turns[1]["channel"], 1);
+
+    // Then: detected_speaker_count counts the two distinct namespaced speakers.
+    let count = hget(&mut conn, &job_id_str, "detected_speaker_count").await;
+    assert_eq!(count.as_deref(), Some("2"));
 
     cleanup(
         &mut conn,

@@ -1,4 +1,6 @@
-use sap_core::types::{JobId, KeytermEntry, SpeakerCountRange, SpeakerSource};
+use std::collections::HashMap;
+
+use sap_core::types::{ChannelSpeakers, JobId, KeytermEntry, SpeakerCountRange, SpeakerSource};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -12,6 +14,21 @@ pub struct DiarizeMessage {
     pub job_id: JobId,
     pub audio_path: String,
     /// Speaker-count bounds for diarization clustering (`None` = fully auto).
+    pub num_speakers: Option<SpeakerCountRange>,
+    /// Per-channel diarization targets for multi-channel audio. `None` for
+    /// single-channel audio (the pre-existing behavior).
+    #[serde(default)]
+    pub channels: Option<Vec<DiarizeChannel>>,
+}
+
+/// One channel's diarization target within a [`DiarizeMessage`] (§13.3).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DiarizeChannel {
+    /// Absolute path to the per-channel mono WAV file on the shared volume.
+    pub audio_path: String,
+    /// Speaker-count bounds for this channel's diarization (`None` = fully
+    /// auto, or inherited from the request's top-level `num_speakers`).
+    #[serde(default)]
     pub num_speakers: Option<SpeakerCountRange>,
 }
 
@@ -51,6 +68,15 @@ pub struct SpeakerLabelMessage {
     /// diarization clustering; `Some` with no `speaker_source` selects the
     /// count-only labeling path.
     pub num_speakers: Option<SpeakerCountRange>,
+    /// Per-channel speaker configuration (§13.3). Array index equals the
+    /// channel number; present values take precedence over the top-level
+    /// fields for that channel.
+    #[serde(default)]
+    pub channel_speakers: Option<Vec<ChannelSpeakers>>,
+    /// Top-level speaker-id → output-label overrides (§13.2). The per-channel
+    /// map (in `channel_speakers`) takes precedence for covered channels.
+    #[serde(default)]
+    pub speaker_labels: Option<HashMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -107,6 +133,7 @@ mod tests {
                 min: Some(2),
                 max: Some(2),
             }),
+            channels: None,
         };
         let json = serde_json::to_string(&msg).unwrap();
         let back: DiarizeMessage = serde_json::from_str(&json).unwrap();
@@ -119,10 +146,47 @@ mod tests {
             job_id: JobId::new(),
             audio_path: "/tmp/test.wav".into(),
             num_speakers: None,
+            channels: None,
         };
         let json = serde_json::to_string(&msg).unwrap();
         let back: DiarizeMessage = serde_json::from_str(&json).unwrap();
         assert_eq!(msg, back);
+    }
+
+    #[test]
+    fn diarize_message_with_channels_roundtrip() {
+        let msg = DiarizeMessage {
+            job_id: JobId::new(),
+            audio_path: "/tmp/original.wav".into(),
+            num_speakers: None,
+            channels: Some(vec![
+                DiarizeChannel {
+                    audio_path: "/tmp/ch_0.wav".into(),
+                    num_speakers: Some(SpeakerCountRange {
+                        min: Some(1),
+                        max: Some(1),
+                    }),
+                },
+                DiarizeChannel {
+                    audio_path: "/tmp/ch_1.wav".into(),
+                    num_speakers: None,
+                },
+            ]),
+        };
+        let json = serde_json::to_string(&msg).unwrap();
+        let back: DiarizeMessage = serde_json::from_str(&json).unwrap();
+        assert_eq!(msg, back);
+    }
+
+    #[test]
+    fn diarize_message_missing_channels_defaults_to_none() {
+        let json = serde_json::json!({
+            "job_id": JobId::new(),
+            "audio_path": "/tmp/test.wav",
+        });
+        let back: DiarizeMessage = serde_json::from_value(json).unwrap();
+        assert_eq!(back.channels, None);
+        assert_eq!(back.num_speakers, None);
     }
 
     #[test]
@@ -230,6 +294,8 @@ mod tests {
                 api_base_url: Some("https://api.example.com".into()),
             }),
             num_speakers: None,
+            channel_speakers: None,
+            speaker_labels: None,
         };
         let json = serde_json::to_string(&msg).unwrap();
         let back: SpeakerLabelMessage = serde_json::from_str(&json).unwrap();
@@ -245,10 +311,66 @@ mod tests {
                 min: Some(3),
                 max: Some(3),
             }),
+            channel_speakers: None,
+            speaker_labels: None,
         };
         let json = serde_json::to_string(&msg).unwrap();
         let back: SpeakerLabelMessage = serde_json::from_str(&json).unwrap();
         assert_eq!(msg, back);
+    }
+
+    #[test]
+    fn speaker_label_message_with_channel_speakers_roundtrip() {
+        let msg = SpeakerLabelMessage {
+            job_id: JobId::new(),
+            speaker_source: Some(SpeakerSource::InCluster {
+                ids: Some(vec!["spk-1".into()]),
+                enrollment_confidence_floor: None,
+                enrollment_sample_cap: None,
+            }),
+            num_speakers: None,
+            channel_speakers: Some(vec![
+                ChannelSpeakers {
+                    speaker_source: None,
+                    num_speakers: Some(SpeakerCountRange {
+                        min: None,
+                        max: Some(2),
+                    }),
+                    speaker_labels: Some(HashMap::from([(
+                        "ch0_spk_00".to_string(),
+                        "Clinician".to_string(),
+                    )])),
+                },
+                ChannelSpeakers {
+                    speaker_source: Some(SpeakerSource::InCluster {
+                        ids: Some(vec!["spk-2".into()]),
+                        enrollment_confidence_floor: None,
+                        enrollment_sample_cap: None,
+                    }),
+                    num_speakers: None,
+                    speaker_labels: None,
+                },
+            ]),
+            speaker_labels: Some(HashMap::from([(
+                "spk_0".to_string(),
+                "Default".to_string(),
+            )])),
+        };
+        let json = serde_json::to_string(&msg).unwrap();
+        let back: SpeakerLabelMessage = serde_json::from_str(&json).unwrap();
+        assert_eq!(msg, back);
+    }
+
+    #[test]
+    fn speaker_label_message_missing_new_fields_defaults_to_none() {
+        let json = serde_json::json!({
+            "job_id": JobId::new(),
+            "speaker_source": null,
+            "num_speakers": null,
+        });
+        let back: SpeakerLabelMessage = serde_json::from_value(json).unwrap();
+        assert_eq!(back.channel_speakers, None);
+        assert_eq!(back.speaker_labels, None);
     }
 
     #[test]

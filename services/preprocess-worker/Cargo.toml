@@ -27,4 +27,5 @@ sap-audio = { path = "../../crates/sap-audio" }
 
 [dev-dependencies]
 tempfile = "3"
+hound = { workspace = true }
 

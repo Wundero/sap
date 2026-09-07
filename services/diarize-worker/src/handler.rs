@@ -6,23 +6,37 @@ use anyhow::{Context, Result};
 use redis::AsyncCommands;
 use redis::aio::ConnectionManager;
 use redis::cmd;
-use sap_model::diarization::{DiarizationClient, DiarizationTurn};
+use sap_model::diarization::DiarizationClient;
 use sap_queue::messages::DiarizeMessage;
 use sap_queue::streams::Q_ALIGN_MERGE;
 use sap_redis::fanin::FanInGate;
+use serde::Serialize;
 use tracing::{debug, info};
+
+/// A diarization turn as persisted to the job hash's `diarization_result`.
+///
+/// Single-channel turns omit `channel` entirely (byte-compatible with the
+/// pre-multi-channel format); multi-channel turns carry their zero-based
+/// channel index.
+#[derive(Debug, Clone, Serialize)]
+struct StoredTurn {
+    start: f64,
+    end: f64,
+    speaker: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    channel: Option<i32>,
+}
 
 /// Process an incoming `DiarizeMessage`:
 ///
 /// 1. Idempotency guard: if `diarize_done == "1"`, skip the model call but
 ///    still run the fan-in gate.
-/// 2. Read the full raw audio bytes from `audio_path` (fatal on failure).
-/// 3. Diarize via the injected `DiarizationClient` (fatal on failure).
-/// 4. Store `diarization_result` (bare turns array) and
+/// 2. Diarize each channel independently (or the single top-level audio path).
+/// 3. Store `diarization_result` (bare turns array) and
 ///    `detected_speaker_count` in the job hash.
-/// 5. Check the fan-in gate: if `transcribe` is also done, enqueue
+/// 4. Check the fan-in gate: if `transcribe` is also done, enqueue
 ///    `q:align-merge`.
-/// 6. Mark `diarize_done` for idempotency.
+/// 5. Mark `diarize_done` for idempotency.
 pub async fn process(
     msg: DiarizeMessage,
     client: &dyn DiarizationClient,
@@ -51,24 +65,14 @@ pub async fn process(
         return Ok(());
     }
 
-    // 1. Read full raw audio bytes — fatal for diarization
-    let audio_bytes = std::fs::read(&msg.audio_path)
-        .with_context(|| format!("failed to read audio from {}", msg.audio_path))?;
-    debug!(job_id = %job_id_str, bytes = audio_bytes.len(), "audio bytes read");
+    // 1. Diarize: per-channel when `msg.channels` is set, else the single
+    //    top-level audio path (unchanged single-channel behavior).
+    let stored_turns = diarize(&msg, client).await?;
+    info!(job_id = %job_id_str, turns = stored_turns.len(), "diarization complete");
 
-    // 2. Diarize via model service — fatal on failure
-    let turns = client
-        .diarize(
-            &audio_bytes,
-            msg.num_speakers.as_ref().and_then(|r| r.min),
-            msg.num_speakers.as_ref().and_then(|r| r.max),
-        )
-        .await
-        .map_err(|e| anyhow::anyhow!("diarization failed: {e}"))?;
-    info!(job_id = %job_id_str, turns = turns.len(), "diarization complete");
-
-    // 3. Store result (bare turns array) and detected speaker count
-    let turns_json = serde_json::to_string(&turns).context("serialize diarization result")?;
+    // 2. Store result (bare turns array) and detected speaker count
+    let turns_json =
+        serde_json::to_string(&stored_turns).context("serialize diarization result")?;
     cmd("HSET")
         .arg(&job_key)
         .arg("diarization_result")
@@ -77,7 +81,7 @@ pub async fn process(
         .await
         .context("HSET diarization_result")?;
 
-    let speaker_count = unique_speaker_count(&turns);
+    let speaker_count = unique_speaker_count(&stored_turns);
     cmd("HSET")
         .arg(&job_key)
         .arg("detected_speaker_count")
@@ -87,7 +91,7 @@ pub async fn process(
         .context("HSET detected_speaker_count")?;
     info!(job_id = %job_id_str, speaker_count, "stored diarization result");
 
-    // 4. Fan-in gate check
+    // 3. Fan-in gate check
     let mut gate = FanInGate::new(conn.clone());
     let triggered = gate
         .check_and_enqueue(
@@ -105,7 +109,7 @@ pub async fn process(
         debug!(job_id = %job_id_str, "fan-in not yet complete: waiting for transcribe");
     }
 
-    // 5. Mark diarize done for idempotency guard
+    // 4. Mark diarize done for idempotency guard
     conn.hset_nx::<_, _, _, u32>(&job_key, "diarize_done", "1")
         .await
         .context("hsetnx diarize_done")?;
@@ -113,8 +117,66 @@ pub async fn process(
     Ok(())
 }
 
+/// Run diarization for a message, producing the stored-turn list.
+///
+/// When `msg.channels` is `Some`, each channel's WAV is diarized independently
+/// and its turns are namespaced `ch{i}_{original}` with `channel = Some(i)`.
+/// When `None`, the single `audio_path` is diarized as today, yielding turns
+/// with `channel = None`. A failure on any channel fails the whole stage.
+async fn diarize(msg: &DiarizeMessage, client: &dyn DiarizationClient) -> Result<Vec<StoredTurn>> {
+    match &msg.channels {
+        Some(channels) => {
+            let mut all = Vec::new();
+            for (i, channel) in channels.iter().enumerate() {
+                let audio_bytes = std::fs::read(&channel.audio_path).with_context(|| {
+                    format!("failed to read channel audio from {}", channel.audio_path)
+                })?;
+                let turns = client
+                    .diarize(
+                        &audio_bytes,
+                        channel.num_speakers.as_ref().and_then(|r| r.min),
+                        channel.num_speakers.as_ref().and_then(|r| r.max),
+                    )
+                    .await
+                    .map_err(|e| anyhow::anyhow!("diarization failed for channel {i}: {e}"))?;
+                for turn in turns {
+                    all.push(StoredTurn {
+                        start: turn.start,
+                        end: turn.end,
+                        speaker: format!("ch{i}_{}", turn.speaker),
+                        channel: Some(i as i32),
+                    });
+                }
+            }
+            Ok(all)
+        }
+        None => {
+            let audio_bytes = std::fs::read(&msg.audio_path)
+                .with_context(|| format!("failed to read audio from {}", msg.audio_path))?;
+            debug!(bytes = audio_bytes.len(), "audio bytes read");
+            let turns = client
+                .diarize(
+                    &audio_bytes,
+                    msg.num_speakers.as_ref().and_then(|r| r.min),
+                    msg.num_speakers.as_ref().and_then(|r| r.max),
+                )
+                .await
+                .map_err(|e| anyhow::anyhow!("diarization failed: {e}"))?;
+            Ok(turns
+                .into_iter()
+                .map(|turn| StoredTurn {
+                    start: turn.start,
+                    end: turn.end,
+                    speaker: turn.speaker,
+                    channel: None,
+                })
+                .collect())
+        }
+    }
+}
+
 /// Count the number of unique speaker labels across the turns.
-fn unique_speaker_count(turns: &[DiarizationTurn]) -> usize {
+fn unique_speaker_count(turns: &[StoredTurn]) -> usize {
     turns
         .iter()
         .map(|turn| turn.speaker.as_str())

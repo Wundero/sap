@@ -19,7 +19,9 @@ pub struct ClusterCentroid {
 ///
 /// For each segment, the segment's audio slice is embedded; the centroid is
 /// the mean of all embeddings assigned to that cluster. Clusters whose
-/// segments all yield empty audio are omitted.
+/// segments all yield empty audio are omitted. When `channel` is `Some`, only
+/// segments tagged with that channel contribute, so centroids are computed per
+/// `(channel, cluster)` partition.
 ///
 /// # Errors
 ///
@@ -27,6 +29,7 @@ pub struct ClusterCentroid {
 /// extraction fails.
 pub async fn compute_cluster_centroids(
     segments: &[Segment],
+    channel: Option<i32>,
     audio_path: &str,
     extractor: &dyn EmbeddingExtractor,
 ) -> anyhow::Result<Vec<ClusterCentroid>> {
@@ -38,6 +41,9 @@ pub async fn compute_cluster_centroids(
     let mut groups: HashMap<String, Vec<Vec<f32>>> = HashMap::new();
 
     for segment in segments {
+        if channel.is_some() && segment.channel != channel {
+            continue;
+        }
         let cluster_id = segment.speaker.cluster_id.clone();
         if !groups.contains_key(&cluster_id) {
             order.push(cluster_id.clone());

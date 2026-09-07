@@ -63,6 +63,56 @@ pub fn read_audio<P: AsRef<Path>>(path: P) -> Result<AudioData, Box<dyn std::err
     })
 }
 
+/// Deinterleaved planar channel samples: one `Vec<f32>` of time-ordered
+/// samples per channel.
+pub type PlanarChannels = Vec<Vec<f32>>;
+
+/// Read a WAV file into per-channel planar `f32` samples without downmixing.
+///
+/// Hound yields samples in interleaved (frame-major) order: for a stereo file
+/// the samples alternate `[L0, R0, L1, R1, ...]`. This function deinterleaves
+/// that stream so `result[i]` holds channel `i`'s samples in time order. The
+/// channel count is `result.len()`, and the sample rate is returned alongside
+/// it. Callers that only need the channel count may use `result.len()`.
+///
+/// Supports 16-bit PCM and 32-bit float WAV files.
+///
+/// # Errors
+///
+/// Returns an error if the file cannot be opened, has an unsupported format,
+/// declares zero channels, or contains corrupt data.
+pub fn read_channels<P: AsRef<Path>>(
+    path: P,
+) -> Result<(u32, PlanarChannels), Box<dyn std::error::Error>> {
+    let mut reader = hound::WavReader::open(path)?;
+    let spec = reader.spec();
+    let sample_rate = spec.sample_rate;
+    let channels = usize::from(spec.channels);
+    if channels == 0 {
+        return Err("WAV file declares zero channels".into());
+    }
+
+    let samples: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Int => {
+            let max = i16::MAX as f32;
+            reader
+                .samples::<i16>()
+                .map(|s| s.map(|v| v as f32 / max))
+                .collect::<Result<Vec<f32>, _>>()?
+        }
+        hound::SampleFormat::Float => reader.samples::<f32>().collect::<Result<Vec<f32>, _>>()?,
+    };
+
+    let mut planar: Vec<Vec<f32>> = (0..channels)
+        .map(|_| Vec::with_capacity(samples.len() / channels))
+        .collect();
+    for (i, sample) in samples.into_iter().enumerate() {
+        planar[i % channels].push(sample);
+    }
+
+    Ok((sample_rate, planar))
+}
+
 /// Write mono f32 samples as 16-bit PCM WAV file.
 ///
 /// # Errors
@@ -253,6 +303,54 @@ mod tests {
         assert!(resample(&samples, 0, 16_000).is_empty());
         assert!(resample(&samples, 16_000, 0).is_empty());
         assert!(resample(&[], 16_000, 44_100).is_empty());
+    }
+
+    #[test]
+    fn read_channels_deinterleaves_stereo() {
+        let path = "/tmp/sap_test_stereo.wav";
+        let spec = hound::WavSpec {
+            channels: 2,
+            sample_rate: SAMPLE_RATE,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        {
+            let mut writer = hound::WavWriter::create(path, spec).expect("create stereo wav");
+            for i in 0..100 {
+                writer.write_sample((i * 100) as i16).expect("left sample");
+                writer.write_sample((i * 200) as i16).expect("right sample");
+            }
+            writer.finalize().expect("finalize stereo wav");
+        }
+
+        let (rate, planar) = read_channels(path).expect("read_channels");
+        assert_eq!(rate, SAMPLE_RATE);
+        assert_eq!(planar.len(), 2, "two channels");
+        assert_eq!(planar[0].len(), 100, "100 frames per channel");
+        assert_eq!(planar[1].len(), 100);
+
+        let max = i16::MAX as f32;
+        assert!(
+            (planar[0][1] - (100.0 / max)).abs() < 1e-4,
+            "left channel value"
+        );
+        assert!(
+            (planar[1][1] - (200.0 / max)).abs() < 1e-4,
+            "right channel value"
+        );
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn read_channels_mono_is_single_channel() {
+        let original = generate_sine_wave(440.0, SAMPLE_RATE, 0.1);
+        write_wav(TEST_PATH, &original, SAMPLE_RATE).expect("write mono wav");
+        let (rate, planar) = read_channels(TEST_PATH).expect("read_channels");
+        assert_eq!(rate, SAMPLE_RATE);
+        assert_eq!(planar.len(), 1, "mono wav yields one channel");
+        assert_eq!(planar[0].len(), original.len());
+        let _ = std::fs::remove_file(TEST_PATH);
     }
 
     #[test]

@@ -178,6 +178,10 @@ async fn handler_detects_speech_writes_segments_and_fans_out() {
             max: Some(3)
         })
     );
+    assert_eq!(
+        diarize_msg.channels, None,
+        "mono audio fans out with no per-channel diarization targets"
+    );
 
     // Then: downstream messages enqueued on q:transcribe-primary
     let transcribe_msg: TranscribeMessage =
@@ -465,4 +469,115 @@ async fn handler_stores_segment_metadata_and_propagates_request_hints() {
     );
 
     clean(&mut conn, &[Q_DIARIZE, Q_TRANSCRIBE_PRIMARY, &job_key]).await;
+}
+
+#[tokio::test]
+async fn stereo_audio_splits_into_per_channel_diarize_targets() {
+    let job_id = sap_core::types::JobId::new();
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let shared_volume = tmp.path().to_str().expect("utf8 path");
+    let audio_path = format!("{}/{}/original.wav", shared_volume, job_id);
+    std::fs::create_dir_all(format!("{}/{}", shared_volume, job_id)).expect("create job dir");
+
+    // Write a stereo WAV inline: identical speech-like content on both channels.
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: 16000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let samples = io::generate_speech_like(16000, 0.5);
+    {
+        let mut writer = hound::WavWriter::create(&audio_path, spec).expect("create stereo wav");
+        for &s in &samples {
+            let v = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+            writer.write_sample(v).expect("left sample");
+            writer.write_sample(v).expect("right sample");
+        }
+        writer.finalize().expect("finalize stereo wav");
+    }
+
+    let msg = PreprocessMessage {
+        job_id,
+        audio_path: audio_path.clone(),
+    };
+
+    let mut conn = redis_conn().await;
+    let mut producer = StreamProducer::new(conn.clone());
+
+    // Seed request_json with per-channel speaker-count bounds.
+    let request_json = serde_json::json!({
+        "audio_path": audio_path,
+        "num_speakers": { "min": 4, "max": 4 },
+        "channel_speakers": [
+            { "num_speakers": { "min": 1, "max": 1 } },
+            { "num_speakers": { "min": 2, "max": 2 } }
+        ]
+    });
+    let _: () = cmd("HSET")
+        .arg(format!("job:{job_id}"))
+        .arg("request_json")
+        .arg(request_json.to_string())
+        .query_async(&mut conn)
+        .await
+        .expect("seed request_json");
+
+    let result =
+        preprocess_worker::handler::process(msg, shared_volume, &mut producer, &mut conn).await;
+    assert!(result.is_ok(), "handler returned error: {:?}", result.err());
+
+    // Then: two channel files written, no third.
+    let channels_dir = format!("{}/{}/channels", shared_volume, job_id);
+    assert!(
+        std::path::Path::new(&format!("{channels_dir}/ch_0.wav")).exists(),
+        "ch_0.wav written"
+    );
+    assert!(
+        std::path::Path::new(&format!("{channels_dir}/ch_1.wav")).exists(),
+        "ch_1.wav written"
+    );
+    assert!(
+        !std::path::Path::new(&format!("{channels_dir}/ch_2.wav")).exists(),
+        "no spurious ch_2.wav"
+    );
+
+    // Then: DiarizeMessage carries per-channel targets with per-channel bounds.
+    let diarize_msg: DiarizeMessage = read_for_job(&mut conn, Q_DIARIZE, job_id).await;
+    assert_eq!(
+        diarize_msg.num_speakers,
+        Some(SpeakerCountRange {
+            min: Some(4),
+            max: Some(4)
+        }),
+        "top-level num_speakers preserved"
+    );
+    let channels = diarize_msg.channels.expect("channels populated");
+    assert_eq!(channels.len(), 2);
+    assert_eq!(channels[0].audio_path, format!("{channels_dir}/ch_0.wav"));
+    assert_eq!(
+        channels[0].num_speakers,
+        Some(SpeakerCountRange {
+            min: Some(1),
+            max: Some(1)
+        })
+    );
+    assert_eq!(channels[1].audio_path, format!("{channels_dir}/ch_1.wav"));
+    assert_eq!(
+        channels[1].num_speakers,
+        Some(SpeakerCountRange {
+            min: Some(2),
+            max: Some(2)
+        })
+    );
+
+    // Then: transcribe fan-out still targets the original audio path.
+    let transcribe_msg: TranscribeMessage =
+        read_for_job(&mut conn, Q_TRANSCRIBE_PRIMARY, job_id).await;
+    assert_eq!(transcribe_msg.audio_path, audio_path);
+
+    clean(
+        &mut conn,
+        &[Q_DIARIZE, Q_TRANSCRIBE_PRIMARY, &format!("job:{job_id}")],
+    )
+    .await;
 }

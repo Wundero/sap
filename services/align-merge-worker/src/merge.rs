@@ -19,6 +19,10 @@ pub struct DiarizationTurn {
     pub end: f64,
     /// Speaker identifier, e.g. `speaker_00`.
     pub speaker: String,
+    /// Zero-based channel this turn came from; `None` for single-channel
+    /// audio (§13.3).
+    #[serde(default)]
+    pub channel: Option<i32>,
 }
 
 /// A transcript segment (one VAD segment's transcription).
@@ -95,7 +99,7 @@ impl TurnAcc {
             flagged_for_review: false,
             hypotheses: None,
             contested_spans: None,
-            channel: None,
+            channel: turn.channel,
             keyterms: None,
         }
     }
@@ -117,7 +121,14 @@ pub fn merge(turns: &[DiarizationTurn], transcripts: &[SegmentTranscript]) -> Ve
     }
 
     let mut ordered: Vec<&DiarizationTurn> = turns.iter().collect();
-    ordered.sort_by(|a, b| a.start.total_cmp(&b.start));
+    // Channel-then-start order keeps assignment deterministic when turns from
+    // different channels overlap in time. For single-channel audio (all
+    // `channel == None`) this reduces to the pre-existing start-order sort.
+    ordered.sort_by(|a, b| {
+        a.channel
+            .cmp(&b.channel)
+            .then_with(|| a.start.total_cmp(&b.start))
+    });
 
     let mut accs: Vec<TurnAcc> = (0..ordered.len()).map(|_| TurnAcc::default()).collect();
 
@@ -240,6 +251,16 @@ mod tests {
             start,
             end,
             speaker: speaker.to_owned(),
+            channel: None,
+        }
+    }
+
+    fn turn_ch(start: f64, end: f64, speaker: &str, channel: i32) -> DiarizationTurn {
+        DiarizationTurn {
+            start,
+            end,
+            speaker: speaker.to_owned(),
+            channel: Some(channel),
         }
     }
 
@@ -414,5 +435,48 @@ mod tests {
 
         assert_eq!(segments.len(), 1);
         assert_eq!(segments[0].snr, None);
+    }
+
+    #[test]
+    fn multi_channel_turns_populate_segment_channel() {
+        let turns = vec![
+            turn_ch(0.0, 1.0, "ch0_spk_00", 0),
+            turn_ch(1.0, 2.0, "ch1_spk_00", 1),
+        ];
+        let transcripts = vec![
+            transcript(0, Some(0.2), Some(0.4), "left", 0.9),
+            transcript(1, Some(1.2), Some(1.4), "right", 0.9),
+        ];
+        let segments = merge(&turns, &transcripts);
+
+        assert_eq!(segments.len(), 2);
+        assert_eq!(segments[0].channel, Some(0));
+        assert_eq!(segments[0].text, "left");
+        assert_eq!(segments[1].channel, Some(1));
+        assert_eq!(segments[1].text, "right");
+    }
+
+    #[test]
+    fn overlapping_channel_turns_assign_transcript_once() {
+        let turns = vec![
+            turn_ch(0.0, 2.0, "ch0_spk_00", 0),
+            turn_ch(0.0, 2.0, "ch1_spk_00", 1),
+        ];
+        let transcripts = vec![transcript(0, Some(0.5), Some(1.5), "once", 0.9)];
+        let segments = merge(&turns, &transcripts);
+
+        assert_eq!(segments.len(), 1, "transcript consumed by exactly one turn");
+        assert_eq!(segments[0].channel, Some(0));
+        assert_eq!(segments[0].text, "once");
+    }
+
+    #[test]
+    fn single_channel_turns_keep_channel_none() {
+        let turns = vec![turn(0.0, 1.0, "A"), turn(1.0, 2.0, "B")];
+        let transcripts = vec![transcript(0, Some(0.2), Some(0.4), "a", 0.9)];
+        let segments = merge(&turns, &transcripts);
+
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].channel, None);
     }
 }

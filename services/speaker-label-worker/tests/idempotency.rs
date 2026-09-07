@@ -138,6 +138,8 @@ async fn test_idempotent_handler_skips_label_clearing_on_redelivery() {
         job_id,
         speaker_source: None,
         num_speakers: None,
+        channel_speakers: None,
+        speaker_labels: None,
     };
     handler::handle(conn.clone(), &msg, &deps())
         .await

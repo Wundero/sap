@@ -6,7 +6,7 @@ use sap_audio::io;
 use sap_audio::snr;
 use sap_audio::vad::VadDetector;
 use sap_core::types::TranscriptionRequest;
-use sap_queue::messages::{DiarizeMessage, PreprocessMessage, TranscribeMessage};
+use sap_queue::messages::{DiarizeChannel, DiarizeMessage, PreprocessMessage, TranscribeMessage};
 use sap_queue::streams::{Q_DIARIZE, Q_TRANSCRIBE_PRIMARY};
 use sap_redis::producer::StreamProducer;
 
@@ -51,10 +51,13 @@ pub async fn process(
         );
 
         // Still fan out to downstream stages
+        let diarize_channels =
+            build_diarize_channels(&request, shared_volume, &job_id_str, &msg.audio_path)?;
         let diarize_msg = DiarizeMessage {
             job_id: msg.job_id,
             audio_path: msg.audio_path.clone(),
             num_speakers: request.num_speakers.clone(),
+            channels: diarize_channels,
         };
         producer
             .enqueue(Q_DIARIZE, &diarize_msg)
@@ -136,10 +139,13 @@ pub async fn process(
     }
 
     // 6. Fan-out to downstream queues
+    let diarize_channels =
+        build_diarize_channels(&request, shared_volume, &job_id_str, &msg.audio_path)?;
     let diarize_msg = DiarizeMessage {
         job_id: msg.job_id,
         audio_path: msg.audio_path.clone(),
         num_speakers: request.num_speakers.clone(),
+        channels: diarize_channels,
     };
     producer
         .enqueue(Q_DIARIZE, &diarize_msg)
@@ -158,6 +164,53 @@ pub async fn process(
         .context("enqueue transcribe-primary")?;
 
     Ok(())
+}
+
+/// Build the per-channel diarization target list for multi-channel audio.
+///
+/// Reads the channel count (and deinterleaved samples) from `audio_path`,
+/// splitting into one mono WAV per channel under
+/// `{shared_volume}/{job_id}/channels/ch_{i}.wav`. Returns `None` for
+/// single-channel audio, which keeps the pre-existing single-file diarization
+/// path. Per-channel speaker counts come from
+/// `request.channel_speakers[i].num_speakers` when present, falling back to the
+/// request's top-level `num_speakers`.
+///
+/// `channel_speakers` is only honored when the audio is genuinely
+/// multi-channel: mono audio with a `channel_speakers` list is ignored.
+fn build_diarize_channels(
+    request: &TranscriptionRequest,
+    shared_volume: &str,
+    job_id_str: &str,
+    audio_path: &str,
+) -> Result<Option<Vec<DiarizeChannel>>> {
+    let (sample_rate, planar) =
+        io::read_channels(audio_path).map_err(|e| anyhow::anyhow!("read channels: {e}"))?;
+    let channel_count = planar.len();
+    if channel_count <= 1 {
+        return Ok(None);
+    }
+
+    let channels_dir = format!("{shared_volume}/{job_id_str}/channels");
+    std::fs::create_dir_all(&channels_dir).context("create channels dir")?;
+
+    let mut out = Vec::with_capacity(channel_count);
+    for (i, samples) in planar.iter().enumerate() {
+        let ch_path = format!("{channels_dir}/ch_{i}.wav");
+        io::write_wav(&ch_path, samples, sample_rate)
+            .map_err(|e| anyhow::anyhow!("write channel {i} wav: {e}"))?;
+        let num_speakers = request
+            .channel_speakers
+            .as_ref()
+            .and_then(|cs| cs.get(i))
+            .and_then(|c| c.num_speakers.clone())
+            .or_else(|| request.num_speakers.clone());
+        out.push(DiarizeChannel {
+            audio_path: ch_path,
+            num_speakers,
+        });
+    }
+    Ok(Some(out))
 }
 
 /// Fallback request used when the job's stored `request_json` is missing or

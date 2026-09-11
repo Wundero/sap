@@ -92,6 +92,8 @@ async fn spawn_mock_model() -> String {
                                 if frame.is_audio() {
                                     words += 1;
                                     let event = LiveEvent::PartialText {
+                                        stream_id: String::new(),
+                                        channel: 0,
                                         text: format!("word-{words}"),
                                         ts: 0.0,
                                         word_refs: None,
@@ -103,6 +105,8 @@ async fn spawn_mock_model() -> String {
                                 }
                                 if frame.is_end_of_stream() {
                                     let event = LiveEvent::FinalText {
+                                        stream_id: String::new(),
+                                        channel: 0,
                                         text: format!("word-{words} final"),
                                         ts: 0.0,
                                         word_refs: None,

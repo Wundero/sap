@@ -70,7 +70,8 @@ async fn connect_stream(session_id: &str, token: &str) -> anyhow::Result<Ws> {
 fn write_recording(session_id: &str, seconds: f64) -> anyhow::Result<()> {
     let dir = std::path::Path::new(SHARED_VOLUME)
         .join("live")
-        .join(session_id);
+        .join(session_id)
+        .join("0");
     std::fs::create_dir_all(&dir)?;
     let sample_count = (seconds * SAMPLE_RATE as f64) as usize;
     let samples: Vec<u8> = (0..sample_count)
@@ -80,7 +81,7 @@ fn write_recording(session_id: &str, seconds: f64) -> anyhow::Result<()> {
             (v as i16).to_le_bytes()
         })
         .collect();
-    std::fs::write(dir.join("recording.raw"), samples)?;
+    std::fs::write(dir.join("0.raw"), samples)?;
     Ok(())
 }
 
@@ -101,6 +102,8 @@ async fn publish_turn(msg: &TurnMessage) -> anyhow::Result<()> {
 fn turn(session_id: &str, id: &str, start: f64, end: f64, text: &str) -> TurnMessage {
     TurnMessage {
         session_id: session_id.to_string(),
+        stream_id: "0".to_string(),
+        channel: 0,
         turn_id: format!("{session_id}:{id}"),
         start_ts: start,
         end_ts: end,

@@ -15,6 +15,7 @@ pub mod routes;
 pub mod session;
 pub mod session_store;
 pub mod state_machine;
+pub mod timeline;
 pub mod turn_detector;
 pub mod turn_pipeline;
 pub mod ws;
@@ -36,13 +37,19 @@ use crate::recorder::SessionRecorder;
 use crate::session::SessionId;
 use crate::session_store::SessionStore;
 use crate::state_machine::SessionStateMachine;
+use crate::timeline::SessionTimeline;
 use crate::turn_pipeline::TurnPipeline;
 
-/// Set of active WebSocket outbound channels, keyed by session.
+/// Server-assigned per-session stream identifier.
+pub type StreamId = String;
+
+/// Set of active WebSocket outbound channels, keyed by session then stream.
 ///
-/// Each session may hold multiple concurrent connections; each connection
-/// contributes one unbounded sender of [`LiveEvent`]s used for ack broadcasts.
-pub type ConnectionSet = Arc<RwLock<HashMap<SessionId, Vec<mpsc::UnboundedSender<LiveEvent>>>>>;
+/// A session may hold multiple concurrent WebSocket connections, each with a
+/// server-assigned [`StreamId`]; each connection contributes one unbounded
+/// sender of [`LiveEvent`]s.
+pub type ConnectionSet =
+    Arc<RwLock<HashMap<SessionId, HashMap<StreamId, mpsc::UnboundedSender<LiveEvent>>>>>;
 
 /// Shared application state passed to all handlers via [`axum::extract::State`].
 pub struct AppState {
@@ -56,12 +63,16 @@ pub struct AppState {
     pub auth_config: Arc<AuthConfig>,
     /// Atomic session state machine (Open → Closed transitions).
     pub state_machine: Arc<SessionStateMachine>,
-    /// Active WebSocket connections, used for ack broadcasts.
+    /// Active WebSocket connections, used for event broadcasts.
     pub connections: ConnectionSet,
+    /// Per-session monotonic stream-id counter (server-assigned, no client id).
+    pub stream_counters: Arc<RwLock<HashMap<SessionId, u64>>>,
     /// Chunk reorder + recorder dispatch handler.
     pub chunk_handler: Arc<ChunkHandler>,
-    /// Per-session recording file manager.
+    /// Per-track recording file manager.
     pub recorder: Arc<SessionRecorder>,
+    /// Per-session cross-stream time-alignment timeline.
+    pub timeline: Arc<SessionTimeline>,
     /// Live ASR turn pipeline (VAD → LID → routing → relay).
     pub turn_pipeline: Arc<TurnPipeline>,
 }
@@ -114,6 +125,7 @@ pub async fn build_state(
         config.shared_volume_root.clone(),
     )));
     let connections: ConnectionSet = Arc::new(RwLock::new(HashMap::new()));
+    let timeline = Arc::new(SessionTimeline::new());
     let lid = load_lid(&config.live.lid);
     let turn_pipeline = Arc::new(TurnPipeline::new(
         crate::model_router::ModelRouter::new(config.live.model_router.clone()),
@@ -124,7 +136,7 @@ pub async fn build_state(
         conn.clone(),
     ));
     let chunk_handler = Arc::new(
-        ChunkHandler::new(recorder.clone(), connections.clone())
+        ChunkHandler::new(recorder.clone(), connections.clone(), timeline.clone())
             .with_turn_pipeline(turn_pipeline.clone()),
     );
     let state_machine = Arc::new(SessionStateMachine::new(redis_client.clone()));
@@ -137,8 +149,10 @@ pub async fn build_state(
         auth_config,
         state_machine,
         connections,
+        stream_counters: Arc::new(RwLock::new(HashMap::new())),
         chunk_handler,
         recorder,
+        timeline,
         turn_pipeline,
     }))
 }

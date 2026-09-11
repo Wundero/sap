@@ -23,11 +23,15 @@ fn corrections_channel(session_id: &str) -> String {
 pub async fn publish_correction(
     conn: &mut ConnectionManager,
     session_id: &str,
+    stream_id: &str,
+    channel: u8,
     window: &sap_live_core::events::CorrectionWindow,
     spans: &[CorrectionSpan],
 ) -> anyhow::Result<()> {
     let message = CorrectionMessage {
         session_id: session_id.to_string(),
+        stream_id: stream_id.to_string(),
+        channel,
         window: window.clone(),
         spans: spans.to_vec(),
     };
@@ -103,12 +107,21 @@ mod tests {
         };
         let span = sample_span(0);
 
-        publish_correction(&mut conn, &session_id, &window, std::slice::from_ref(&span))
-            .await
-            .expect("publish");
+        publish_correction(
+            &mut conn,
+            &session_id,
+            "0",
+            1,
+            &window,
+            std::slice::from_ref(&span),
+        )
+        .await
+        .expect("publish");
 
         let received = next_correction(&mut pubsub).await;
         assert_eq!(received.session_id, session_id);
+        assert_eq!(received.stream_id, "0");
+        assert_eq!(received.channel, 1);
         assert_eq!(received.window, window);
         assert_eq!(received.spans, vec![span]);
     }
@@ -129,7 +142,7 @@ mod tests {
         };
         let spans = vec![sample_span(0), sample_span(1), sample_span(2)];
 
-        publish_correction(&mut conn, &session_id, &window, &spans)
+        publish_correction(&mut conn, &session_id, "0", 1, &window, &spans)
             .await
             .expect("publish");
 
@@ -158,7 +171,7 @@ mod tests {
         };
         let spans: &[CorrectionSpan] = &[];
 
-        publish_correction(&mut conn, &session_id, &window, spans)
+        publish_correction(&mut conn, &session_id, "0", 1, &window, spans)
             .await
             .expect("publish");
 

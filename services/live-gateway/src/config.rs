@@ -10,6 +10,19 @@ use crate::language_id::LidConfig;
 use crate::model_router::ModelRouterConfig;
 use crate::turn_detector::TurnDetectorConfig;
 
+/// Cross-stream time-alignment strategy for multi-stream sessions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeAlignment {
+    /// Anchor each track on its first-chunk server receive instant (default).
+    #[default]
+    ReceiveTime,
+    /// Anchor on a client-supplied timestamp. The current frame format carries
+    /// no client timestamp, so this degrades to [`TimeAlignment::ReceiveTime`];
+    /// retained as a config seam for a future framing amendment.
+    ClientTimestamp,
+}
+
 /// Live ASR subsystem configuration (turn detection, LID, model routing).
 ///
 /// All fields default when `LIVE_*` env vars are absent, so the gateway starts
@@ -28,6 +41,9 @@ pub struct LiveConfig {
     /// Unclaimed-session retention sweep settings.
     #[serde(default)]
     pub reaper: ReaperConfig,
+    /// Cross-stream time alignment strategy for multi-stream recordings.
+    #[serde(default)]
+    pub time_alignment: TimeAlignment,
 }
 
 /// Configuration for the unclaimed-session retention sweep.

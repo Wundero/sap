@@ -59,8 +59,8 @@ impl CorrectionRelay {
 
 /// Forward an event to every open client connection of a session.
 async fn forward_to_session(connections: &ConnectionSet, session_id: SessionId, event: LiveEvent) {
-    if let Some(senders) = connections.read().await.get(&session_id) {
-        for tx in senders {
+    if let Some(streams) = connections.read().await.get(&session_id) {
+        for tx in streams.values() {
             let _ = tx.send(event.clone());
         }
     }
@@ -96,6 +96,8 @@ pub fn extract_session_id(channel: &str) -> Option<SessionId> {
 #[must_use]
 pub fn correction_to_event(msg: &CorrectionMessage) -> LiveEvent {
     LiveEvent::Correction {
+        stream_id: msg.stream_id.clone(),
+        channel: msg.channel,
         window: Some(msg.window.clone()),
         spans: msg.spans.clone(),
     }
@@ -115,6 +117,8 @@ mod tests {
     fn sample_correction() -> CorrectionMessage {
         CorrectionMessage {
             session_id: Uuid::new_v4().to_string(),
+            stream_id: "0".into(),
+            channel: 1,
             window: CorrectionWindow {
                 start_ts: 1.0,
                 end_ts: 3.0,
@@ -153,9 +157,17 @@ mod tests {
     fn correction_to_event_maps_window_and_spans() {
         let msg = sample_correction();
         let event = correction_to_event(&msg);
-        let LiveEvent::Correction { window, spans } = event else {
+        let LiveEvent::Correction {
+            stream_id,
+            channel,
+            window,
+            spans,
+        } = event
+        else {
             panic!("expected Correction event");
         };
+        assert_eq!(stream_id, "0");
+        assert_eq!(channel, 1);
         assert_eq!(window, Some(msg.window));
         assert_eq!(spans, msg.spans);
     }
@@ -165,7 +177,9 @@ mod tests {
         let connections: ConnectionSet = Arc::new(RwLock::new(HashMap::new()));
         let session_id = SessionId::new();
         let (tx, mut rx) = mpsc::unbounded_channel();
-        connections.write().await.insert(session_id, vec![tx]);
+        let mut streams = HashMap::new();
+        streams.insert("0".to_string(), tx);
+        connections.write().await.insert(session_id, streams);
 
         let msg = sample_correction();
         let event = correction_to_event(&msg);
@@ -176,7 +190,7 @@ mod tests {
         forward_to_session(&connections, SessionId::new(), correction_to_event(&msg)).await;
         assert!(rx.try_recv().is_err(), "no delivery when session unknown");
 
-        connections.write().await.insert(session_id, Vec::new());
+        connections.write().await.insert(session_id, HashMap::new());
         forward_to_session(&connections, session_id, correction_to_event(&msg)).await;
         assert!(
             rx.try_recv().is_err(),

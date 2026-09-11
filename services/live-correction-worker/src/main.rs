@@ -104,22 +104,23 @@ async fn run(
             }
         };
         let session_id = turn_msg.session_id.clone();
+        let track_key = correction_track_key(&session_id, &turn_msg.stream_id, turn_msg.channel);
 
-        if !ensure_trigger(&mut conn, config, &triggers, &session_id).await {
+        if !ensure_trigger(&mut conn, config, &triggers, &session_id, &track_key).await {
             continue;
         }
 
         let (window, state) = {
             let mut map = triggers.lock().await;
             let trigger = map
-                .get_mut(&session_id)
+                .get_mut(&track_key)
                 .expect("trigger was ensured to exist");
             let window = trigger.on_turn_end(TurnRecord::from(turn_msg));
             let state = trigger.state();
             (window, state)
         };
 
-        if let Err(e) = save_trigger_state(&mut conn, &session_id, &state).await {
+        if let Err(e) = save_trigger_state(&mut conn, &track_key, &state).await {
             tracing::warn!(%session_id, %e, "failed to persist trigger state");
         }
 
@@ -129,6 +130,7 @@ async fn run(
                 conn.clone(),
                 client.clone(),
                 session_id.clone(),
+                track_key,
                 window,
             ));
         }
@@ -137,16 +139,22 @@ async fn run(
     Ok(())
 }
 
-/// Ensure a trigger exists for `session_id`, creating it (loading config +
-/// restoring state) when absent. Returns `false` when the session is not
-/// correction-enabled and the turn should be ignored.
+/// Build the per-track correction key `{session_id}:{stream_id}:{channel}`.
+fn correction_track_key(session_id: &str, stream_id: &str, channel: u8) -> String {
+    format!("{session_id}:{stream_id}:{channel}")
+}
+
+/// Ensure a trigger exists for one correction track, creating it (loading
+/// config + restoring state) when absent. Returns `false` when the session is
+/// not correction-enabled and the turn should be ignored.
 async fn ensure_trigger(
     conn: &mut ConnectionManager,
     config: &CorrectionWorkerConfig,
     triggers: &Arc<Mutex<HashMap<String, CorrectionTrigger>>>,
     session_id: &str,
+    track_key: &str,
 ) -> bool {
-    if triggers.lock().await.contains_key(session_id) {
+    if triggers.lock().await.contains_key(track_key) {
         return true;
     }
     let Some(session) = load_session_config(conn, session_id).await.ok().flatten() else {
@@ -155,11 +163,11 @@ async fn ensure_trigger(
     let Some(mode) = session.rolling_correction.trigger_mode(config) else {
         return false;
     };
-    let state = load_trigger_state(conn, session_id)
+    let state = load_trigger_state(conn, track_key)
         .await
         .unwrap_or_default();
     triggers.lock().await.insert(
-        session_id.to_string(),
+        track_key.to_string(),
         CorrectionTrigger::restore(mode, state),
     );
     true
@@ -172,14 +180,20 @@ async fn run_correction(
     mut conn: ConnectionManager,
     client: Arc<VllmAsrClient>,
     session_id: String,
+    track_key: String,
     window: TriggeredWindow,
 ) {
-    if !acquire_lock(&mut conn, &session_id).await {
-        tracing::debug!(%session_id, "another worker owns the correction lock; skipping");
+    if !acquire_lock(&mut conn, &track_key).await {
+        tracing::debug!(%track_key, "another worker owns the correction lock; skipping");
         return;
     }
 
-    let recording_path = build_recording_path(Path::new(&config.audio_volume_path), &session_id);
+    let recording_path = build_recording_path(
+        Path::new(&config.audio_volume_path),
+        &session_id,
+        &window.stream_id,
+        window.channel,
+    );
     let audio = match extract_audio_window(
         &recording_path,
         window.start_ts,
@@ -216,7 +230,16 @@ async fn run_correction(
         start_ts: window.start_ts,
         end_ts: window.end_ts,
     };
-    if let Err(e) = publish_correction(&mut conn, &session_id, &wire_window, &spans).await {
+    if let Err(e) = publish_correction(
+        &mut conn,
+        &session_id,
+        &window.stream_id,
+        window.channel,
+        &wire_window,
+        &spans,
+    )
+    .await
+    {
         tracing::warn!(%session_id, %e, "failed to publish correction");
     }
 }

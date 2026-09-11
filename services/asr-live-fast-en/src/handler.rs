@@ -184,7 +184,11 @@ async fn process_binary_message<E: LiveEngine>(
         }
     }
 
-    let ack = LiveEvent::Ack { watermark };
+    let ack = LiveEvent::Ack {
+        stream_id: String::new(),
+        channel: 0,
+        watermark,
+    };
     send_text(socket, &ack).await?;
     Ok(())
 }
@@ -195,13 +199,18 @@ async fn send_event(
     total_samples: usize,
 ) -> anyhow::Result<()> {
     let ts = total_samples as f64 / 16_000.0;
+    let stream_id = String::new();
     let live_event = match event {
         LiveTextEvent::Partial { text } => LiveEvent::PartialText {
+            stream_id,
+            channel: 0,
             text: text.clone(),
             ts,
             word_refs: None,
         },
         LiveTextEvent::Final { text } => LiveEvent::FinalText {
+            stream_id,
+            channel: 0,
             text: text.clone(),
             ts,
             word_refs: None,

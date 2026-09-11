@@ -59,6 +59,12 @@ pub enum SessionState {
 pub struct Turn {
     /// Unique turn identifier.
     pub turn_id: String,
+    /// Server-assigned stream identifier this turn belongs to.
+    #[serde(default)]
+    pub stream_id: String,
+    /// Zero-based channel index within the stream.
+    #[serde(default)]
+    pub channel: u8,
     /// Start timestamp in seconds.
     pub start_ts: f64,
     /// End timestamp in seconds.

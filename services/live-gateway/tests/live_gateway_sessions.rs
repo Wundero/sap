@@ -89,10 +89,10 @@ fn recording_path(dir: &tempfile::TempDir, session_id: &str) -> std::path::PathB
     dir.path()
         .join("live")
         .join(session_id)
-        .join("recording.raw")
+        .join("0")
+        .join("0.raw")
 }
 
-/// Read the next ack watermark from the stream, skipping non-ack messages.
 async fn next_ack(ws: &mut Ws) -> Option<u32> {
     loop {
         let msg = match tokio::time::timeout(Duration::from_secs(5), ws.next()).await {
@@ -101,7 +101,8 @@ async fn next_ack(ws: &mut Ws) -> Option<u32> {
         };
         if let Message::Text(text) = msg {
             let value: serde_json::Value = serde_json::from_str(&text).ok()?;
-            if value.get("type").and_then(|t| t.as_str()) == Some("ack") {
+            let kind = value.get("type").and_then(|t| t.as_str());
+            if matches!(kind, Some("ack" | "stream_ack")) {
                 return value
                     .get("watermark")
                     .and_then(|w| w.as_u64())

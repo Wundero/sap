@@ -88,11 +88,13 @@ impl CorrectionTrigger {
 
     /// Snapshot the pending turns into a [`TriggeredWindow`] and reset state.
     fn build_window(&mut self) -> TriggeredWindow {
-        let start_ts = self
+        let first = self
             .pending
             .first()
-            .expect("pending is non-empty when a window fires")
-            .start_ts;
+            .expect("pending is non-empty when a window fires");
+        let stream_id = first.stream_id.clone();
+        let channel = first.channel;
+        let start_ts = first.start_ts;
         let end_ts = self
             .pending
             .last()
@@ -107,6 +109,8 @@ impl CorrectionTrigger {
             .join(" ");
         self.reset();
         TriggeredWindow {
+            stream_id,
+            channel,
             start_ts,
             end_ts,
             turn_ids,
@@ -122,9 +126,9 @@ impl CorrectionTrigger {
     }
 }
 
-/// Load persisted trigger state for a session.
+/// Load persisted trigger state for one correction track.
 ///
-/// Reads the JSON [`TriggerState`] stored at `correction:{session_id}:trigger`.
+/// Reads the JSON [`TriggerState`] stored at `correction:{track_key}:trigger`.
 /// Returns [`TriggerState::default`] when the key is absent.
 ///
 /// # Errors
@@ -133,9 +137,9 @@ impl CorrectionTrigger {
 /// valid serialized [`TriggerState`].
 pub async fn load_trigger_state(
     conn: &mut ConnectionManager,
-    session_id: &str,
+    track_key: &str,
 ) -> anyhow::Result<TriggerState> {
-    let key = format!("correction:{session_id}:trigger");
+    let key = format!("correction:{track_key}:trigger");
     let raw: Option<String> = cmd("GET")
         .arg(&key)
         .query_async(conn)
@@ -144,22 +148,22 @@ pub async fn load_trigger_state(
     let Some(raw) = raw else {
         return Ok(TriggerState::default());
     };
-    serde_json::from_str(&raw).with_context(|| format!("parse trigger state for {session_id}"))
+    serde_json::from_str(&raw).with_context(|| format!("parse trigger state for {track_key}"))
 }
 
-/// Persist trigger state for a session.
+/// Persist trigger state for one correction track.
 ///
-/// Writes the JSON [`TriggerState`] to `correction:{session_id}:trigger`.
+/// Writes the JSON [`TriggerState`] to `correction:{track_key}:trigger`.
 ///
 /// # Errors
 ///
 /// Returns an error if Redis is unreachable or serialization fails.
 pub async fn save_trigger_state(
     conn: &mut ConnectionManager,
-    session_id: &str,
+    track_key: &str,
     state: &TriggerState,
 ) -> anyhow::Result<()> {
-    let key = format!("correction:{session_id}:trigger");
+    let key = format!("correction:{track_key}:trigger");
     let payload = serde_json::to_string(state)?;
     cmd("SET")
         .arg(&key)
@@ -176,6 +180,8 @@ mod tests {
     fn turn(id: &str, start: f64, end: f64, duration: f64, text: &str) -> TurnRecord {
         TurnRecord {
             turn_id: id.to_string(),
+            stream_id: "0".to_string(),
+            channel: 0,
             start_ts: start,
             end_ts: end,
             duration_seconds: duration,

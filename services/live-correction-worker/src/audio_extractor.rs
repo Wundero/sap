@@ -8,15 +8,21 @@ use anyhow::Context;
 /// Bytes per mono 16-bit sample. Every PCM frame is 2 bytes.
 const BYTES_PER_SAMPLE: u64 = 2;
 
-/// Build the on-disk path of a session's continuous recording file.
+/// Build the on-disk path of one correction track's recording file.
 ///
-/// Layout: `<base_path>/live/<session_id>/recording.raw`.
+/// Layout: `<base_path>/live/<session_id>/<stream_id>/<channel>.raw`.
 #[must_use]
-pub fn build_recording_path(base_path: &Path, session_id: &str) -> PathBuf {
+pub fn build_recording_path(
+    base_path: &Path,
+    session_id: &str,
+    stream_id: &str,
+    channel: u8,
+) -> PathBuf {
     base_path
         .join("live")
         .join(session_id)
-        .join("recording.raw")
+        .join(stream_id)
+        .join(format!("{channel}.raw"))
 }
 
 /// Map a timestamp (seconds) to its byte offset within the recording file.
@@ -99,9 +105,9 @@ mod tests {
     /// Test pattern: two repeating bytes, so every even offset is `0xAB`.
     const PATTERN: [u8; 2] = [0xAB, 0xCD];
 
-    /// Write a synthetic 5-second recording into `{dir}/live/{session_id}/recording.raw`.
+    /// Write a synthetic 5-second recording into `{dir}/live/{session_id}/0/0.raw`.
     fn write_recording(dir: &tempfile::TempDir, session_id: &str, data: &[u8]) -> PathBuf {
-        let path = build_recording_path(dir.path(), session_id);
+        let path = build_recording_path(dir.path(), session_id, "0", 0);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, data).unwrap();
         path
@@ -118,8 +124,8 @@ mod tests {
     fn test_build_recording_path() {
         let base = Path::new("/mnt/audio");
         assert_eq!(
-            build_recording_path(base, "sess-123"),
-            PathBuf::from("/mnt/audio/live/sess-123/recording.raw")
+            build_recording_path(base, "sess-123", "0", 0),
+            PathBuf::from("/mnt/audio/live/sess-123/0/0.raw")
         );
     }
 
@@ -187,7 +193,7 @@ mod tests {
     #[test]
     fn test_extract_file_not_found() {
         let dir = tempdir().unwrap();
-        let path = build_recording_path(dir.path(), "sess-missing");
+        let path = build_recording_path(dir.path(), "sess-missing", "0", 0);
 
         let result = extract_audio_window(&path, 0.0, 1.0, SAMPLE_RATE, CHANNELS);
 

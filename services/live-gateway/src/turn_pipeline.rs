@@ -1,10 +1,11 @@
-//! Per-session live ASR turn pipeline.
+//! Per-`(stream_id, channel_index)` live ASR turn pipeline.
 //!
 //! Feeds ordered audio frames through VAD turn detection, runs language
 //! identification at each turn start, routes the turn to a fast-tier or
 //! fallback ASR model over WebSocket, and relays partial/final transcript
-//! events back to the client. Graceful degradation: a missing LID model or a
-//! failed fast-model connection falls back to the fallback model.
+//! events back to the client, each tagged with its `stream_id` + `channel`.
+//! Graceful degradation: a missing LID model or a failed fast-model connection
+//! falls back to the fallback model.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -49,15 +50,15 @@ struct ActiveTurn {
     tx: mpsc::UnboundedSender<TurnInput>,
 }
 
-/// Per-session turn-detection and transcript state.
-struct SessionState {
+/// Per-`(session, stream, channel)` turn-detection and transcript state.
+struct TrackState {
     detector: TurnDetector,
     transcript: Arc<Mutex<TranscriptAccumulator>>,
     active: Option<ActiveTurn>,
     turn_counter: u64,
 }
 
-impl SessionState {
+impl TrackState {
     fn new(config: &TurnDetectorConfig) -> Self {
         Self {
             detector: TurnDetector::new(config.clone()),
@@ -68,14 +69,16 @@ impl SessionState {
     }
 }
 
-/// Orchestrates the live ASR turn pipeline for all active sessions.
+type TrackKey = (SessionId, String, u8);
+
+/// Orchestrates the live ASR turn pipeline for all active tracks.
 pub struct TurnPipeline {
     router: Arc<ModelRouter>,
     lid: Option<Arc<dyn LanguageIdentifier>>,
     lid_sample_rate: u32,
     detector_config: TurnDetectorConfig,
     connections: ConnectionSet,
-    sessions: RwLock<HashMap<SessionId, SessionState>>,
+    tracks: RwLock<HashMap<TrackKey, TrackState>>,
     redis: ConnectionManager,
 }
 
@@ -98,32 +101,40 @@ impl TurnPipeline {
             lid_sample_rate,
             detector_config,
             connections,
-            sessions: RwLock::new(HashMap::new()),
+            tracks: RwLock::new(HashMap::new()),
             redis,
         }
     }
 
-    /// Feed one ordered audio chunk (16-bit mono PCM) through turn detection.
+    /// Feed one ordered audio chunk (16-bit mono PCM) of a track through VAD.
     ///
     /// On turn start this drains the LID buffer, spawns a turn task that runs
     /// LID + routing + model streaming, and begins forwarding audio. On turn
     /// end it signals the active turn task to flush and finalize.
-    pub async fn process_audio(&self, session_id: SessionId, payload: &[u8]) {
+    pub async fn process_audio(
+        &self,
+        session_id: SessionId,
+        stream_id: &str,
+        channel: u8,
+        payload: &[u8],
+    ) {
         let samples = pcm_i16_to_f32(payload);
 
-        let mut sessions = self.sessions.write().await;
-        let state = sessions
-            .entry(session_id)
-            .or_insert_with(|| SessionState::new(&self.detector_config));
+        let mut tracks = self.tracks.write().await;
+        let state = tracks
+            .entry((session_id, stream_id.to_string(), channel))
+            .or_insert_with(|| TrackState::new(&self.detector_config));
 
         match state.detector.process_chunk(&samples) {
             TurnEvent::TurnStart { timestamp } => {
                 let lid_buffer = state.detector.drain_lid_buffer();
-                let turn_id = format!("{session_id}:{}", state.turn_counter);
+                let turn_id = format!("{session_id}:{stream_id}:{channel}:{}", state.turn_counter);
                 state.turn_counter += 1;
                 let (tx, rx) = mpsc::unbounded_channel();
                 tokio::spawn(run_turn(
                     session_id,
+                    stream_id.to_string(),
+                    channel,
                     turn_id,
                     timestamp,
                     lid_buffer,
@@ -152,14 +163,47 @@ impl TurnPipeline {
         }
     }
 
-    /// Finalize any in-flight turn for a closing session.
-    pub async fn end_session(&self, session_id: SessionId) {
-        let mut sessions = self.sessions.write().await;
-        if let Some(state) = sessions.get_mut(&session_id)
+    /// Finalize any in-flight turn for one track.
+    pub async fn end_track(&self, session_id: SessionId, stream_id: &str, channel: u8) {
+        let mut tracks = self.tracks.write().await;
+        if let Some(state) = tracks.get_mut(&(session_id, stream_id.to_string(), channel))
             && let Some(active) = state.active.take()
         {
             let _ = active.tx.send(TurnInput::Finish { ts: 0.0 });
         }
+    }
+
+    /// Finalize every channel of one stream.
+    pub async fn end_stream(&self, session_id: SessionId, stream_id: &str) {
+        let keys: Vec<TrackKey> = {
+            let tracks = self.tracks.read().await;
+            tracks
+                .keys()
+                .filter(|(session, stream, _)| *session == session_id && stream == stream_id)
+                .cloned()
+                .collect()
+        };
+        let mut tracks = self.tracks.write().await;
+        for key in keys {
+            if let Some(state) = tracks.get_mut(&key)
+                && let Some(active) = state.active.take()
+            {
+                let _ = active.tx.send(TurnInput::Finish { ts: 0.0 });
+            }
+        }
+    }
+
+    /// Finalize any in-flight turn for a closing session.
+    pub async fn end_session(&self, session_id: SessionId) {
+        let mut tracks = self.tracks.write().await;
+        for ((session, _, _), state) in tracks.iter_mut() {
+            if *session == session_id
+                && let Some(active) = state.active.take()
+            {
+                let _ = active.tx.send(TurnInput::Finish { ts: 0.0 });
+            }
+        }
+        tracks.retain(|(session, _, _), _| *session != session_id);
     }
 
     /// Subsystem availability for the `/health` endpoint.
@@ -181,6 +225,8 @@ impl TurnPipeline {
 #[allow(clippy::too_many_arguments)]
 async fn run_turn(
     session_id: SessionId,
+    stream_id: String,
+    channel: u8,
     turn_id: String,
     start_ts: f64,
     lid_buffer: Vec<f32>,
@@ -203,11 +249,15 @@ async fn run_turn(
     let connection = match router.connect(&selection).await {
         Ok(connection) => connection,
         Err(error) => {
-            tracing::error!(%session_id, %error, "failed to connect ASR model for turn");
+            tracing::error!(%session_id, %stream_id, channel, %error, "failed to connect ASR model for turn");
             broadcast(
                 &connections,
                 session_id,
-                LiveEvent::TurnEnd { ts: start_ts },
+                LiveEvent::TurnEnd {
+                    stream_id: stream_id.clone(),
+                    channel,
+                    ts: start_ts,
+                },
             )
             .await;
             transcript
@@ -216,6 +266,8 @@ async fn run_turn(
                 .finish_turn(None, start_ts);
             let message = TurnMessage {
                 session_id: session_id.to_string(),
+                stream_id: stream_id.clone(),
+                channel,
                 turn_id,
                 start_ts,
                 end_ts: start_ts,
@@ -236,6 +288,8 @@ async fn run_turn(
         &connections,
         session_id,
         LiveEvent::TurnStart {
+            stream_id: stream_id.clone(),
+            channel,
             language: language.clone(),
             confidence,
             ts: start_ts,
@@ -273,15 +327,13 @@ async fn run_turn(
                 match message {
                     Some(Ok(Message::Text(json))) => {
                         if let Some(event) = parse_model_message(&json) {
-                            if let LiveEvent::FinalText { text, .. } = &event {
+                            let Some(attributed) = attribute_text(event, &stream_id, channel) else {
+                                continue;
+                            };
+                            if let LiveEvent::FinalText { text, .. } = &attributed {
                                 final_text = Some(text.clone());
                             }
-                            if matches!(
-                                event,
-                                LiveEvent::PartialText { .. } | LiveEvent::FinalText { .. }
-                            ) {
-                                broadcast(&connections, session_id, event).await;
-                            }
+                            broadcast(&connections, session_id, attributed).await;
                         }
                     }
                     Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
@@ -298,10 +350,11 @@ async fn run_turn(
             match message {
                 Ok(Message::Text(json)) => {
                     if let Some(event) = parse_model_message(&json)
-                        && let LiveEvent::FinalText { text, .. } = &event
+                        && let Some(attributed) = attribute_text(event, &stream_id, channel)
+                        && let LiveEvent::FinalText { text, .. } = &attributed
                     {
                         final_text = Some(text.clone());
-                        broadcast(&connections, session_id, event).await;
+                        broadcast(&connections, session_id, attributed).await;
                     }
                 }
                 Ok(Message::Close(_)) | Err(_) => break,
@@ -312,13 +365,24 @@ async fn run_turn(
 
     let message = TurnMessage {
         session_id: session_id.to_string(),
+        stream_id: stream_id.clone(),
+        channel,
         turn_id,
         start_ts,
         end_ts,
         duration_seconds: (end_ts - start_ts).max(0.0),
         text: final_text.clone().unwrap_or_default(),
     };
-    broadcast(&connections, session_id, LiveEvent::TurnEnd { ts: end_ts }).await;
+    broadcast(
+        &connections,
+        session_id,
+        LiveEvent::TurnEnd {
+            stream_id: stream_id.clone(),
+            channel,
+            ts: end_ts,
+        },
+    )
+    .await;
     transcript
         .lock()
         .expect("transcript mutex poisoned")
@@ -327,6 +391,40 @@ async fn run_turn(
         tracing::warn!(%session_id, %error, "failed to publish turn message");
     }
     let _ = sink.close().await;
+}
+
+/// Re-tag a model-emitted text event with the originating track's identity.
+///
+/// Returns `None` for non-text events (acks, turn boundaries), which the model
+/// services must not drive on the client timeline.
+fn attribute_text(event: LiveEvent, stream_id: &str, channel: u8) -> Option<LiveEvent> {
+    match event {
+        LiveEvent::PartialText {
+            text,
+            ts,
+            word_refs,
+            ..
+        } => Some(LiveEvent::PartialText {
+            stream_id: stream_id.to_string(),
+            channel,
+            text,
+            ts,
+            word_refs,
+        }),
+        LiveEvent::FinalText {
+            text,
+            ts,
+            word_refs,
+            ..
+        } => Some(LiveEvent::FinalText {
+            stream_id: stream_id.to_string(),
+            channel,
+            text,
+            ts,
+            word_refs,
+        }),
+        _ => None,
+    }
 }
 
 /// Publish a finalized turn to the `session:{id}:turns` channel.
@@ -350,8 +448,8 @@ pub(crate) async fn publish_turn(
 
 /// Broadcast an event to every open client connection of a session.
 async fn broadcast(connections: &ConnectionSet, session_id: SessionId, event: LiveEvent) {
-    if let Some(senders) = connections.read().await.get(&session_id) {
-        for tx in senders {
+    if let Some(streams) = connections.read().await.get(&session_id) {
+        for tx in streams.values() {
             let _ = tx.send(event.clone());
         }
     }
@@ -391,10 +489,12 @@ mod tests {
     #[tokio::test]
     async fn turn_publish_and_receive() {
         let session_id = SessionId::new();
-        let channel = format!("session:{session_id}:turns");
+        let channel_name = format!("session:{session_id}:turns");
         let message = TurnMessage {
             session_id: session_id.to_string(),
-            turn_id: format!("{session_id}:0"),
+            stream_id: "0".into(),
+            channel: 1,
+            turn_id: format!("{session_id}:0:1:0"),
             start_ts: 1.0,
             end_ts: 4.5,
             duration_seconds: 3.5,
@@ -411,7 +511,7 @@ mod tests {
 
         let client = redis::Client::open("redis://127.0.0.1:6379/").unwrap();
         let mut ps = client.get_async_pubsub().await.unwrap();
-        ps.subscribe(&channel).await.unwrap();
+        ps.subscribe(&channel_name).await.unwrap();
         let received: Option<TurnMessage> =
             tokio::time::timeout(Duration::from_secs(5), ps.on_message().next())
                 .await
@@ -422,5 +522,25 @@ mod tests {
                     serde_json::from_str(&payload).unwrap()
                 });
         assert_eq!(received, Some(expected));
+    }
+
+    #[test]
+    fn attribute_text_sets_stream_and_channel() {
+        let event = LiveEvent::PartialText {
+            stream_id: String::new(),
+            channel: 0,
+            text: "hi".into(),
+            ts: 1.0,
+            word_refs: None,
+        };
+        let attributed = attribute_text(event, "7", 2).unwrap();
+        let LiveEvent::PartialText {
+            stream_id, channel, ..
+        } = attributed
+        else {
+            panic!("expected PartialText");
+        };
+        assert_eq!(stream_id, "7");
+        assert_eq!(channel, 2);
     }
 }

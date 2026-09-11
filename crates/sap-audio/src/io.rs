@@ -138,6 +138,46 @@ pub fn write_wav<P: AsRef<Path>>(
     Ok(())
 }
 
+/// Write interleaved f32 samples as a multi-channel 16-bit PCM WAV file.
+///
+/// `interleaved` must already be interleaved frame-major (frame 0 channel 0,
+/// frame 0 channel 1, …, frame 1 channel 0, …). A zero `channels` is rejected.
+///
+/// # Errors
+///
+/// Returns an error if `channels` is zero, the sample count is not a multiple
+/// of `channels`, or the file cannot be created or written.
+pub fn write_wav_multichannel<P: AsRef<Path>>(
+    path: P,
+    interleaved: &[f32],
+    channels: u16,
+    sample_rate: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if channels == 0 {
+        return Err("channels must be non-zero".into());
+    }
+    if !interleaved.len().is_multiple_of(usize::from(channels)) {
+        return Err(format!(
+            "interleaved sample count {} is not a multiple of {channels} channels",
+            interleaved.len()
+        )
+        .into());
+    }
+    let spec = hound::WavSpec {
+        channels,
+        sample_rate,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(path, spec)?;
+    for &s in interleaved {
+        let clamped = s.clamp(-1.0, 1.0);
+        writer.write_sample((clamped * i16::MAX as f32) as i16)?;
+    }
+    writer.finalize()?;
+    Ok(())
+}
+
 /// Write a segment of audio to a WAV file.
 ///
 /// # Errors

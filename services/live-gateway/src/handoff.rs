@@ -1,9 +1,10 @@
 //! Live-to-async handoff: submit a session recording to the async pipeline.
 //!
-//! A closed session's raw PCM recording (`recording.raw`) is converted to a
-//! WAV file (`recording.wav`) so the async pipeline's `sap_audio::io::read_audio`
-//! (hound-based) can consume it. The live audio format is fixed at 16 kHz mono
-//! 16-bit PCM per `docs/live-api.md`.
+//! A session's per-`(stream, channel)` raw PCM tracks are combined into one
+//! multi-channel WAV file (`recording.wav`) so the async pipeline's
+//! multi-channel diarization can split and align them; a legacy single-track
+//! session (`recording.raw`) is converted to a mono WAV. The live audio format
+//! is fixed at 16 kHz mono 16-bit PCM per channel (`docs/live-api.md`).
 
 use std::path::{Path, PathBuf};
 
@@ -18,12 +19,16 @@ use sap_queue::messages::PreprocessMessage;
 use sap_queue::streams::Q_PREPROCESS;
 use sap_redis::producer::StreamProducer;
 
+use crate::recorder::RecordingManifest;
 use crate::session::{SessionId, SessionState};
 use crate::session_store::SessionStore;
 use crate::state_machine::{SessionStateMachine, TransitionOutcome};
 
 /// The sample rate (Hz) of live session audio. Fixed by `docs/live-api.md`.
 const LIVE_SAMPLE_RATE: u32 = 16_000;
+
+/// Name of the session recording manifest on the shared volume.
+const MANIFEST_FILENAME: &str = "manifest.json";
 
 /// Request body for `POST /v1/live-sessions/{id}/submit-for-processing`.
 ///
@@ -174,7 +179,15 @@ pub async fn handle_submit_for_processing(
 
             let job_id = JobId::new();
             let transcription = to_transcription_request(&request, &wav_path);
-            write_job_record(conn, &job_id, session_id, &transcription).await?;
+            let manifest = existing_manifest_path(shared_volume_root, session_id).await;
+            write_job_record(
+                conn,
+                &job_id,
+                session_id,
+                &transcription,
+                manifest.as_deref(),
+            )
+            .await?;
             enqueue_preprocess(conn, job_id, &wav_path).await?;
             set_job_id(conn, session_id, job_id).await?;
 
@@ -212,7 +225,15 @@ pub async fn auto_fire_on_close(
     };
 
     let transcription = to_transcription_request(&config.request, &wav_path);
-    write_job_record(conn, &config.job_id, session_id, &transcription).await?;
+    let manifest = existing_manifest_path(shared_volume_root, session_id).await;
+    write_job_record(
+        conn,
+        &config.job_id,
+        session_id,
+        &transcription,
+        manifest.as_deref(),
+    )
+    .await?;
     enqueue_preprocess(conn, config.job_id, &wav_path).await?;
     set_job_id(conn, session_id, config.job_id).await?;
     delete_handoff_config(conn, session_id).await?;
@@ -260,10 +281,124 @@ fn to_transcription_request(
     }
 }
 
-/// Convert the session's raw PCM recording to a WAV file, returning its path.
+/// Path to a session's recording manifest on the shared volume.
+#[must_use]
+pub fn manifest_path(shared_volume_root: &Path, session_id: SessionId) -> PathBuf {
+    shared_volume_root
+        .join("live")
+        .join(session_id.to_string())
+        .join(MANIFEST_FILENAME)
+}
+
+/// Read a session's recording manifest, or `None` when absent/unparseable.
+async fn read_manifest(
+    shared_volume_root: &Path,
+    session_id: SessionId,
+) -> Option<RecordingManifest> {
+    let bytes = tokio::fs::read(manifest_path(shared_volume_root, session_id))
+        .await
+        .ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+/// Convert the session's recorded tracks to a WAV file, returning its path.
 ///
-/// Returns `Ok(None)` when the raw recording does not exist.
+/// Multi-track sessions are combined into one N-channel WAV aligned by each
+/// track's manifest `start_offset_seconds` (shorter tracks zero-padded). A
+/// legacy single-track session (`recording.raw`, no manifest) is converted to a
+/// mono WAV. Returns `Ok(None)` when no recording exists.
 async fn ensure_wav(
+    shared_volume_root: &Path,
+    session_id: SessionId,
+) -> anyhow::Result<Option<PathBuf>> {
+    if let Some(manifest) = read_manifest(shared_volume_root, session_id).await {
+        return build_manifest_wav(shared_volume_root, session_id, &manifest).await;
+    }
+    ensure_legacy_wav(shared_volume_root, session_id).await
+}
+
+/// Combine a manifest's tracks into a single multi-channel WAV.
+async fn build_manifest_wav(
+    shared_volume_root: &Path,
+    session_id: SessionId,
+    manifest: &RecordingManifest,
+) -> anyhow::Result<Option<PathBuf>> {
+    let mut tracks: Vec<(&str, f64, Vec<f32>)> = Vec::new();
+    for stream in &manifest.streams {
+        for channel in &stream.channels {
+            tracks.push(read_track(shared_volume_root, channel).await);
+        }
+    }
+    if tracks.is_empty() {
+        return Ok(None);
+    }
+    if tracks.len() > usize::from(u16::MAX) {
+        anyhow::bail!("too many recording tracks: {}", tracks.len());
+    }
+
+    let offset_samples: Vec<usize> = tracks
+        .iter()
+        .map(|(_, offset, samples)| {
+            let _ = samples;
+            seconds_to_samples(*offset)
+        })
+        .collect();
+    let total_frames = tracks
+        .iter()
+        .zip(&offset_samples)
+        .map(|((_, _, samples), offset)| offset + samples.len())
+        .max()
+        .unwrap_or(0);
+
+    let channels = tracks.len();
+    let mut interleaved = Vec::with_capacity(total_frames * channels);
+    for frame in 0..total_frames {
+        for (index, (_, _, samples)) in tracks.iter().enumerate() {
+            let position = frame.checked_sub(offset_samples[index]);
+            interleaved.push(match position {
+                Some(position) if position < samples.len() => samples[position],
+                _ => 0.0,
+            });
+        }
+    }
+
+    let wav_path = recording_wav_path(shared_volume_root, session_id);
+    io::write_wav_multichannel(
+        &wav_path,
+        &interleaved,
+        u16::try_from(channels).map_err(|_| anyhow::anyhow!("channel count overflow"))?,
+        LIVE_SAMPLE_RATE,
+    )
+    .map_err(|e| anyhow::anyhow!("failed to write combined recording WAV: {e}"))?;
+    Ok(Some(wav_path))
+}
+
+/// Read one manifest track's raw PCM into normalized mono f32 samples.
+async fn read_track<'a>(
+    shared_volume_root: &Path,
+    channel: &'a crate::recorder::ManifestChannel,
+) -> (&'a str, f64, Vec<f32>) {
+    let path = shared_volume_root.join(&channel.file);
+    let samples = match tokio::fs::read(&path).await {
+        Ok(raw) => raw_pcm_to_f32(&raw),
+        Err(e) => {
+            tracing::warn!(file = %channel.file, %e, "manifest track missing, treating as silent");
+            Vec::new()
+        }
+    };
+    (&channel.file, channel.start_offset_seconds, samples)
+}
+
+/// Convert a start offset in seconds to a frame (sample) offset.
+fn seconds_to_samples(seconds: f64) -> usize {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    {
+        (seconds.max(0.0) * f64::from(LIVE_SAMPLE_RATE)) as usize
+    }
+}
+
+/// Legacy path: convert a session's single `recording.raw` to a mono WAV.
+async fn ensure_legacy_wav(
     shared_volume_root: &Path,
     session_id: SessionId,
 ) -> anyhow::Result<Option<PathBuf>> {
@@ -353,12 +488,13 @@ async fn read_job_id(conn: &mut ConnectionManager, session_id: SessionId) -> any
 }
 
 /// Write the async pipeline job record, mirroring the gateway's ingestion
-/// plus `source`/`session_id` observability fields.
+/// plus `source`/`session_id`/`manifest_path` observability fields.
 async fn write_job_record(
     conn: &mut ConnectionManager,
     job_id: &JobId,
     session_id: SessionId,
     request: &TranscriptionRequest,
+    manifest: Option<&Path>,
 ) -> anyhow::Result<()> {
     let request_json = serde_json::to_string(request)?;
     let mut cmd = redis::cmd("HSET");
@@ -376,8 +512,21 @@ async fn write_job_record(
     if let Some(url) = &request.webhook_url {
         cmd.arg("webhook_url").arg(url);
     }
+    if let Some(path) = manifest {
+        cmd.arg("manifest_path")
+            .arg(path.to_string_lossy().as_ref());
+    }
     cmd.query_async::<_, ()>(conn).await?;
     Ok(())
+}
+
+/// Return the session manifest path when the manifest file exists on disk.
+async fn existing_manifest_path(
+    shared_volume_root: &Path,
+    session_id: SessionId,
+) -> Option<PathBuf> {
+    let path = manifest_path(shared_volume_root, session_id);
+    tokio::fs::metadata(&path).await.ok().map(|_| path)
 }
 
 async fn enqueue_preprocess(
@@ -519,6 +668,68 @@ mod tests {
         assert_eq!(samples.len(), 2);
         assert!((samples[0] - (-1.0)).abs() < f32::EPSILON);
         assert!((samples[1] - (32_767.0 / 32_768.0)).abs() < f32::EPSILON);
+    }
+
+    fn pcm16(samples: &[f32]) -> Vec<u8> {
+        samples
+            .iter()
+            .flat_map(|s| ((s * 32_767.0) as i16).to_le_bytes())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn ensure_wav_combines_manifest_tracks_with_offsets() {
+        let dir = tempfile::tempdir().unwrap();
+        let sid = SessionId::new();
+        let base = dir.path();
+        let track_dir = base.join("live").join(sid.to_string()).join("0");
+        tokio::fs::create_dir_all(&track_dir).await.unwrap();
+
+        let channel0 = [0.5_f32, 0.25, 0.0, -0.5];
+        let channel1 = [-0.5_f32, -0.25, 0.0, 0.5];
+        tokio::fs::write(track_dir.join("0.raw"), pcm16(&channel0))
+            .await
+            .unwrap();
+        tokio::fs::write(track_dir.join("1.raw"), pcm16(&channel1))
+            .await
+            .unwrap();
+
+        let manifest = RecordingManifest {
+            session_id: sid.to_string(),
+            streams: vec![crate::recorder::ManifestStream {
+                stream_id: "0".into(),
+                channels: vec![
+                    crate::recorder::ManifestChannel {
+                        channel: 0,
+                        file: format!("live/{sid}/0/0.raw"),
+                        start_offset_seconds: 0.0,
+                    },
+                    crate::recorder::ManifestChannel {
+                        channel: 1,
+                        file: format!("live/{sid}/0/1.raw"),
+                        start_offset_seconds: 1.0 / f64::from(LIVE_SAMPLE_RATE),
+                    },
+                ],
+            }],
+        };
+        let json = serde_json::to_vec(&manifest).unwrap();
+        tokio::fs::write(manifest_path(base, sid), json)
+            .await
+            .unwrap();
+
+        let wav = ensure_wav(base, sid).await.unwrap().unwrap();
+        let (rate, planar) = sap_audio::io::read_channels(&wav).unwrap();
+        assert_eq!(rate, LIVE_SAMPLE_RATE);
+        assert_eq!(planar.len(), 2, "two channels combined");
+        assert!((planar[0][0] - channel0[0]).abs() < 1e-3);
+        assert!(
+            planar[1][0].abs() < 1e-6,
+            "channel 1 zero-padded at offset 0"
+        );
+        assert!(
+            (planar[1][1] - channel1[0]).abs() < 1e-3,
+            "channel 1 starts one frame later"
+        );
     }
 
     #[test]

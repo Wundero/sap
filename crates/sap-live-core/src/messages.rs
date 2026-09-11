@@ -12,6 +12,12 @@ use crate::events::{CorrectionSpan, CorrectionWindow};
 pub struct TurnMessage {
     /// Session identifier (UUID string).
     pub session_id: String,
+    /// Server-assigned stream identifier this turn belongs to.
+    #[serde(default)]
+    pub stream_id: String,
+    /// Zero-based channel index within the stream.
+    #[serde(default)]
+    pub channel: u8,
     /// Server-assigned turn identifier.
     pub turn_id: String,
     /// Turn start timestamp in seconds.
@@ -32,6 +38,12 @@ pub struct TurnMessage {
 pub struct CorrectionMessage {
     /// Session identifier (UUID string).
     pub session_id: String,
+    /// Server-assigned stream identifier the corrected text belongs to.
+    #[serde(default)]
+    pub stream_id: String,
+    /// Zero-based channel index within the stream.
+    #[serde(default)]
+    pub channel: u8,
     /// The audio time range that was re-decoded.
     pub window: CorrectionWindow,
     /// The character-offset correction spans to apply.
@@ -47,6 +59,8 @@ mod tests {
     fn turn_message_roundtrip() {
         let msg = TurnMessage {
             session_id: "s1".into(),
+            stream_id: "0".into(),
+            channel: 0,
             turn_id: "s1:0".into(),
             start_ts: 1.0,
             end_ts: 4.5,
@@ -62,6 +76,8 @@ mod tests {
     fn correction_message_roundtrip() {
         let msg = CorrectionMessage {
             session_id: "s1".into(),
+            stream_id: "0".into(),
+            channel: 0,
             window: CorrectionWindow {
                 start_ts: 1.0,
                 end_ts: 4.5,

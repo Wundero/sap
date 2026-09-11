@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 pub struct TurnRecord {
     /// Server-assigned turn identifier.
     pub turn_id: String,
+    /// Server-assigned stream identifier this turn belongs to.
+    pub stream_id: String,
+    /// Zero-based channel index within the stream.
+    pub channel: u8,
     /// Turn start timestamp in seconds.
     pub start_ts: f64,
     /// Turn end timestamp in seconds.
@@ -21,6 +25,8 @@ impl From<sap_live_core::messages::TurnMessage> for TurnRecord {
     fn from(msg: sap_live_core::messages::TurnMessage) -> Self {
         Self {
             turn_id: msg.turn_id,
+            stream_id: msg.stream_id,
+            channel: msg.channel,
             start_ts: msg.start_ts,
             end_ts: msg.end_ts,
             duration_seconds: msg.duration_seconds,
@@ -56,6 +62,10 @@ pub struct TriggerState {
 /// A correction window returned by the trigger when it fires.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TriggeredWindow {
+    /// Server-assigned stream identifier of the windowed turns.
+    pub stream_id: String,
+    /// Zero-based channel index of the windowed turns.
+    pub channel: u8,
     /// Window start timestamp in seconds (first turn's start).
     pub start_ts: f64,
     /// Window end timestamp in seconds (last turn's end).
@@ -75,6 +85,8 @@ mod tests {
     fn turn_record_from_message() {
         let msg = sap_live_core::messages::TurnMessage {
             session_id: "s1".into(),
+            stream_id: "2".into(),
+            channel: 3,
             turn_id: "s1:0".into(),
             start_ts: 1.0,
             end_ts: 4.0,
@@ -83,6 +95,8 @@ mod tests {
         };
         let record = TurnRecord::from(msg);
         assert_eq!(record.turn_id, "s1:0");
+        assert_eq!(record.stream_id, "2");
+        assert_eq!(record.channel, 3);
         assert_eq!(record.start_ts, 1.0);
         assert_eq!(record.end_ts, 4.0);
         assert_eq!(record.duration_seconds, 3.0);

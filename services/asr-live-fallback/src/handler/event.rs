@@ -53,16 +53,24 @@ impl LiveTextEvent {
         let ts = self.start_ts.unwrap_or(0.0);
         match self.event_type.as_str() {
             "PartialText" => LiveEvent::PartialText {
+                stream_id: String::new(),
+                channel: 0,
                 text: self.text,
                 ts,
                 word_refs: None,
             },
             "FinalText" => LiveEvent::FinalText {
+                stream_id: String::new(),
+                channel: 0,
                 text: self.text,
                 ts,
                 word_refs: None,
             },
-            _ => LiveEvent::TurnEnd { ts },
+            _ => LiveEvent::TurnEnd {
+                stream_id: String::new(),
+                channel: 0,
+                ts,
+            },
         }
     }
 }
@@ -79,6 +87,8 @@ mod tests {
         assert_eq!(
             live,
             LiveEvent::PartialText {
+                stream_id: String::new(),
+                channel: 0,
                 text: "hello".into(),
                 ts: 1.5,
                 word_refs: None,

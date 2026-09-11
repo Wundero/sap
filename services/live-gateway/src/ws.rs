@@ -85,21 +85,28 @@ async fn handle_ws_connection(
     // The upgrade handler already guarantees these match.
     debug_assert_eq!(path_sid, validated_sid);
 
+    let stream_id = assign_stream_id(&state, validated_sid).await;
     let (tx, mut rx) = mpsc::unbounded_channel::<LiveEvent>();
 
     {
         let mut connections = state.connections.write().await;
-        connections.entry(validated_sid).or_default().push(tx);
+        connections
+            .entry(validated_sid)
+            .or_default()
+            .insert(stream_id.clone(), tx);
     }
 
-    // Initial ack on connect.
-    let initial = LiveEvent::Ack { watermark: 0 };
+    // Connection-scoped ack on accept, carrying the server-assigned stream id.
+    let initial = LiveEvent::StreamAck {
+        stream_id: stream_id.clone(),
+        watermark: 0,
+    };
     match serde_json::to_string(&initial) {
         Ok(json) => {
             let _ = socket.send(Message::Text(json)).await;
         }
         Err(e) => {
-            tracing::warn!(%e, "failed to serialize initial ack");
+            tracing::warn!(%e, "failed to serialize initial stream_ack");
         }
     }
 
@@ -123,7 +130,10 @@ async fn handle_ws_connection(
                         buf.extend_from_slice(&data);
                         let frames = drain_frames(&mut buf);
                         for frame in frames {
-                            state.chunk_handler.handle_chunk(validated_sid, frame).await;
+                            state
+                                .chunk_handler
+                                .handle_chunk(validated_sid, &stream_id, frame)
+                                .await;
                         }
                     }
                     Some(Ok(Message::Text(text))) => {
@@ -176,9 +186,10 @@ async fn handle_ws_connection(
     let remaining = {
         let mut connections = state.connections.write().await;
         let count = match connections.get_mut(&validated_sid) {
-            Some(vec) => {
-                vec.retain(|sender| !sender.is_closed());
-                vec.len()
+            Some(streams) => {
+                streams.retain(|_, sender| !sender.is_closed());
+                streams.remove(&stream_id);
+                streams.len()
             }
             None => 0,
         };
@@ -188,8 +199,17 @@ async fn handle_ws_connection(
         count
     };
 
+    // Finalize this stream's in-flight turns regardless of session lifetime.
+    state
+        .turn_pipeline
+        .end_stream(validated_sid, &stream_id)
+        .await;
+
     if remaining == 0 {
-        state.recorder.finalize_recording(validated_sid).await;
+        if let Err(e) = state.chunk_handler.finalize_session(validated_sid).await {
+            tracing::error!(%validated_sid, %e, "failed to finalize session recording");
+        }
+        state.stream_counters.write().await.remove(&validated_sid);
         match state.state_machine.close_session(validated_sid).await {
             Ok(crate::state_machine::CloseOutcome::AwaitingHandoff) => {
                 let mut conn = state.redis.clone();
@@ -208,6 +228,15 @@ async fn handle_ws_connection(
         }
         state.turn_pipeline.end_session(validated_sid).await;
     }
+}
+
+/// Assign the next per-session monotonic stream id.
+async fn assign_stream_id(state: &Arc<AppState>, session_id: SessionId) -> String {
+    let mut counters = state.stream_counters.write().await;
+    let counter = counters.entry(session_id).or_insert(0);
+    let id = counter.to_string();
+    *counter += 1;
+    id
 }
 
 /// Handle an in-band `auth_refresh` message, returning a reply to send (or

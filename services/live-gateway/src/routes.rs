@@ -165,7 +165,7 @@ pub async fn get_session(
     let sid = SessionId::from(session_id);
     match state.sessions.load_session(&sid).await {
         Ok(Some(record)) => {
-            let recording_size_bytes = state.recorder.recording_size(sid).await;
+            let recording_size_bytes = state.recorder.session_size(sid).await;
             (
                 StatusCode::OK,
                 Json(serde_json::json!(SessionMetadataResponse {

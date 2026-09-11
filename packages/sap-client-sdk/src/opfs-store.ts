@@ -5,16 +5,24 @@
  *
  * ```
  * {OPFS root}/sap-sessions/{sessionId}/
- *   chunks.bin   — append-only log of FULL frames (9-byte header + payload)
+ *   chunks.bin   — append-only log of FULL frames (9-byte V1 header, or
+ *                  10-byte V2 header when the frame carries a channel byte)
  *   state.json   — { "highestAckedSequence": number,
  *                    "deliveryPath": "primary"|"fallback",
- *                    "pendingChunks": [{ seq, offset, length }] }
+ *                    "highestAckedByChannel"?: { [channel: string]: number },
+ *                    "pendingChunks": [{ seq, offset, length,
+ *                                        key?, channel? }] }
  * ```
  *
  * `pendingChunks[].offset` is the byte offset of the frame inside `chunks.bin`;
  * `length` is the full frame length. `chunks.bin` is never truncated — pruning
  * only updates `state.json`. Task 4 (service worker) and Task 3 (delivery)
  * rely on this layout.
+ *
+ * Multi-channel sessions key durable frames on a composite
+ * `key = channelIndex * 2^32 + sequenceIndex` (see {@link frameKey}) so
+ * channels never collide while each frame keeps its per-channel sequence.
+ * Channel 0 / V1 frames reduce to the plain `sequenceIndex` key.
  */
 
 import type { DeliveryPath } from "./types";
@@ -23,49 +31,102 @@ import { createIndexedDbStore } from "./idb-store";
 
 /** Location of one pending chunk within the session's chunk log. */
 export interface PendingChunk {
-  /** Frame sequence index (first 4 bytes of the frame header). */
+  /** Frame sequence index (first 4 bytes of the frame header), per channel. */
   seq: number;
   /** Byte offset of the frame inside `chunks.bin`. */
   offset: number;
   /** Full frame length in bytes (header + payload). */
   length: number;
+  /**
+   * Globally unique durability key: `channelIndex * 2^32 + seq`
+   * ({@link frameKey}). Absent (or equal to `seq`) for channel-0/V1 frames.
+   */
+  key?: number;
+  /** Capture channel index. Absent means 0 (V1 frame). */
+  channel?: number;
 }
 
 /** Durable state persisted per session as `state.json`. */
 export interface StoreState {
-  /** Highest sequence index acked by the server (watermark - 1). */
+  /** Highest sequence index acked by the server for channel 0 (watermark - 1). */
   highestAckedSequence: number;
   /** Delivery path that was last active. */
   deliveryPath: DeliveryPath;
   /** Chunks written to the log but not yet acked. */
   pendingChunks: PendingChunk[];
+  /**
+   * Highest acked sequence per channel > 0 (watermark - 1), keyed by the
+   * decimal channel index. Channel 0 lives in {@link highestAckedSequence}.
+   */
+  highestAckedByChannel?: Record<string, number>;
+}
+
+/**
+ * Composite durability key: `channelIndex * 4294967296 + sequenceIndex`.
+ *
+ * Globally unique across channels while the frame keeps its per-channel
+ * sequence. Safe as an exact JS number: max (255 * 2^32 + 2^32 - 1) ≈ 1.1e12,
+ * well below 2^53. For channel 0 this reduces to `sequenceIndex`.
+ */
+export function frameKey(channelIndex: number, sequenceIndex: number): number {
+  return channelIndex * 4294967296 + sequenceIndex;
+}
+
+/** Channel index of a pending chunk (0 for V1 entries without a channel field). */
+export function pendingChannel(pending: PendingChunk): number {
+  return pending.channel ?? 0;
+}
+
+/** Map key under which a pending chunk's frame bytes are stored. */
+export function pendingKey(pending: PendingChunk): number {
+  return pending.key ?? pending.seq;
+}
+
+/** Highest acked sequence (watermark - 1) for a channel, from store state. */
+export function highestAckedForChannel(state: StoreState, channel: number): number {
+  if (channel === 0) return state.highestAckedSequence;
+  return state.highestAckedByChannel?.[String(channel)] ?? -1;
 }
 
 /**
  * Durable per-session chunk store.
  *
- * # Watermark semantics (server-side convention)
+ * # Watermark semantics (server-side convention, per channel)
  *
- * A server ack `watermark: N` means "chunks with sequence index 0..N-1 are
- * durably written". Therefore:
+ * A server ack `watermark: N` for channel `c` means "channel-c chunks with
+ * sequence index 0..N-1 are durably written". Therefore:
  *
- * - a chunk with seq `s` is UNACKED iff `s >= watermark`, equivalently
- *   `s > highestAckedSequence` where `highestAckedSequence = watermark - 1`;
- * - `pruneChunks(watermark)` sets `highestAckedSequence = watermark - 1` and
- *   removes pending chunks with `seq < watermark`;
- * - `getUnackedChunks()` reads `highestAckedSequence` from stored state and
- *   returns pending chunks with `seq > highestAckedSequence`;
- * - the initial value of `highestAckedSequence` is -1 (nothing acked).
+ * - a channel-`c` chunk with seq `s` is UNACKED iff `s >= watermark`,
+ *   equivalently `s > highestAckedForChannel(state, c)` where that value is
+ *   `watermark - 1`;
+ * - `pruneChunks(watermark, c)` sets channel `c`'s acked watermark to
+ *   `watermark - 1` and removes channel-`c` pending chunks with
+ *   `seq < watermark`;
+ * - `getUnackedChunks()` returns pending chunks whose `seq` exceeds their own
+ *   channel's acked watermark;
+ * - the initial acked watermark for every channel is -1 (nothing acked).
+ * - with a single (channel-0) stream, `pruneChunks(watermark)` behaves exactly
+ *   as the pre-multi-channel API did.
  */
 export interface OPFSStore {
   /** Open (or re-open) the session, restoring persisted state if present. */
   init(sessionId: string): Promise<void>;
-  /** Append a full frame (9-byte header + payload) to the chunk log. */
-  appendChunk(frame: ArrayBuffer): Promise<void>;
-  /** Return framed bytes for every pending chunk with `seq > highestAckedSequence`. */
+  /**
+   * Append a full frame (9- or 10-byte header + payload) to the chunk log.
+   *
+   * @param frame The full framed bytes.
+   * @param key Optional explicit durability key ({@link frameKey}). When
+   *   omitted, the sequence index is decoded from the frame header bytes
+   *   0..3 (channel-0/V1 behavior).
+   */
+  appendChunk(frame: ArrayBuffer, key?: number): Promise<void>;
+  /** Return framed bytes for every pending chunk not yet acked on its channel. */
   getUnackedChunks(): Promise<ArrayBuffer[]>;
-  /** Mark chunks with `seq < watermark` as acked and drop them from pending. */
-  pruneChunks(watermark: number): Promise<void>;
+  /**
+   * Mark channel-`channel` chunks with `seq < watermark` as acked and drop
+   * them from pending. Default channel 0 (V1 behavior).
+   */
+  pruneChunks(watermark: number, channel?: number): Promise<void>;
   /** Return a copy of the persisted store state. */
   getState(): Promise<StoreState>;
   /** Merge a partial state (e.g. deliveryPath) and persist. */
@@ -84,7 +145,16 @@ export function cloneStoreState(state: StoreState): StoreState {
   return {
     highestAckedSequence: state.highestAckedSequence,
     deliveryPath: state.deliveryPath,
-    pendingChunks: state.pendingChunks.map((p) => ({ seq: p.seq, offset: p.offset, length: p.length })),
+    highestAckedByChannel: state.highestAckedByChannel
+      ? { ...state.highestAckedByChannel }
+      : undefined,
+    pendingChunks: state.pendingChunks.map((p) => ({
+      seq: p.seq,
+      offset: p.offset,
+      length: p.length,
+      key: p.key,
+      channel: p.channel,
+    })),
   };
 }
 
@@ -95,16 +165,24 @@ export function isStoreState(value: unknown): value is StoreState {
   if (typeof record.highestAckedSequence !== "number") return false;
   if (record.deliveryPath !== "primary" && record.deliveryPath !== "fallback") return false;
   if (!Array.isArray(record.pendingChunks)) return false;
-  return record.pendingChunks.every(isPendingChunk);
+  if (!record.pendingChunks.every(isPendingChunk)) return false;
+  if (record.highestAckedByChannel === undefined) return true;
+  if (typeof record.highestAckedByChannel !== "object" || record.highestAckedByChannel === null) {
+    return false;
+  }
+  return Object.values(record.highestAckedByChannel).every((v) => typeof v === "number");
 }
 
 function isPendingChunk(value: unknown): value is PendingChunk {
   if (typeof value !== "object" || value === null) return false;
   const record = value as Record<string, unknown>;
+  const optionalNumber = (v: unknown): boolean => v === undefined || typeof v === "number";
   return (
     typeof record.seq === "number" &&
     typeof record.offset === "number" &&
-    typeof record.length === "number"
+    typeof record.length === "number" &&
+    optionalNumber(record.key) &&
+    optionalNumber(record.channel)
   );
 }
 
@@ -130,19 +208,27 @@ export class MemoryStore implements OPFSStore {
     }
   }
 
-  public async appendChunk(frame: ArrayBuffer): Promise<void> {
+  public async appendChunk(frame: ArrayBuffer, key?: number): Promise<void> {
     const session = this.requireSession();
     const seq = new DataView(frame).getUint32(0);
-    session.frames.set(seq, frame);
-    session.state.pendingChunks.push({ seq, offset: 0, length: frame.byteLength });
+    const channel = key === undefined ? 0 : Math.floor(key / 4294967296);
+    const storeKey = key ?? seq;
+    session.frames.set(storeKey, frame);
+    session.state.pendingChunks.push({
+      seq,
+      offset: 0,
+      length: frame.byteLength,
+      key: key === undefined ? undefined : storeKey,
+      channel: channel === 0 ? undefined : channel,
+    });
   }
 
   public async getUnackedChunks(): Promise<ArrayBuffer[]> {
     const session = this.requireSession();
     const result: ArrayBuffer[] = [];
     for (const pending of session.state.pendingChunks) {
-      if (pending.seq <= session.state.highestAckedSequence) continue;
-      const frame = session.frames.get(pending.seq);
+      if (pending.seq <= highestAckedForChannel(session.state, pendingChannel(pending))) continue;
+      const frame = session.frames.get(pendingKey(pending));
       if (frame === undefined) {
         throw new Error(`frame for seq ${pending.seq} missing from store`);
       }
@@ -151,13 +237,24 @@ export class MemoryStore implements OPFSStore {
     return result;
   }
 
-  public async pruneChunks(watermark: number): Promise<void> {
+  public async pruneChunks(watermark: number, channel = 0): Promise<void> {
     const session = this.requireSession();
-    session.state.highestAckedSequence = watermark - 1;
-    for (const pending of session.state.pendingChunks) {
-      if (pending.seq < watermark) session.frames.delete(pending.seq);
+    if (channel === 0) {
+      session.state.highestAckedSequence = watermark - 1;
+    } else {
+      session.state.highestAckedByChannel = {
+        ...session.state.highestAckedByChannel,
+        [String(channel)]: watermark - 1,
+      };
     }
-    session.state.pendingChunks = session.state.pendingChunks.filter((p) => p.seq >= watermark);
+    for (const pending of session.state.pendingChunks) {
+      if (pendingChannel(pending) === channel && pending.seq < watermark) {
+        session.frames.delete(pendingKey(pending));
+      }
+    }
+    session.state.pendingChunks = session.state.pendingChunks.filter(
+      (p) => pendingChannel(p) !== channel || p.seq >= watermark,
+    );
   }
 
   public async getState(): Promise<StoreState> {
@@ -219,8 +316,8 @@ export class OpfsWorkerStore implements OPFSStore {
     return this.request({ type: "init", sessionId }).then(() => undefined);
   }
 
-  public appendChunk(frame: ArrayBuffer): Promise<void> {
-    return this.request({ type: "appendChunk", frame }).then(() => undefined);
+  public appendChunk(frame: ArrayBuffer, key?: number): Promise<void> {
+    return this.request({ type: "appendChunk", frame, key }).then(() => undefined);
   }
 
   public async getUnackedChunks(): Promise<ArrayBuffer[]> {
@@ -231,8 +328,8 @@ export class OpfsWorkerStore implements OPFSStore {
     throw new Error("worker returned invalid chunk list");
   }
 
-  public pruneChunks(watermark: number): Promise<void> {
-    return this.request({ type: "pruneChunks", watermark }).then(() => undefined);
+  public pruneChunks(watermark: number, channel = 0): Promise<void> {
+    return this.request({ type: "pruneChunks", watermark, channel }).then(() => undefined);
   }
 
   public async getState(): Promise<StoreState> {

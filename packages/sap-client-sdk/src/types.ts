@@ -87,6 +87,13 @@ export interface ReliableAudioRecorderConfig {
   codec?: AudioCodec;
   /** Timeslice interval for MediaRecorder in ms. Default 250. */
   timesliceMs?: number;
+  /**
+   * Number of capture channels. Default 1 (mono, channel 0, V1 frames).
+   * When > 1, capture is split into per-channel mono streams (see
+   * `splitChannels`) and each frame carries its channel index (V2 framing);
+   * sequence indices are per channel, starting at 0.
+   */
+  channels?: number;
   /** Consecutive primary failures before switching to fallback. Default 10. */
   fallbackFailureThreshold?: number;
   /** Custom predicate deciding when to fall back. Overrides the threshold. */
@@ -98,9 +105,9 @@ export interface ReliableAudioRecorderConfig {
   /** Durable chunk store to use instead of auto-detecting (test seam). */
   opfsStore?: OPFSStore;
   /** Called when a chunk is queued to the OPFS store. */
-  onChunkQueued?: (sequenceIndex: number) => void;
+  onChunkQueued?: (sequenceIndex: number, channelIndex?: number) => void;
   /** Called when a chunk is acknowledged by the server. */
-  onChunkAcked?: (sequenceIndex: number) => void;
+  onChunkAcked?: (sequenceIndex: number, channelIndex?: number) => void;
   /** Called when the active delivery path changes. */
   onPathChanged?: (path: DeliveryPath) => void;
   /** Called when all chunks are synced and the session can be deleted. */

@@ -39,6 +39,23 @@ function frameSequence(frame: ArrayBuffer): number {
   return new DataView(frame).getUint32(0);
 }
 
+/** Extract the channel index from a chunk frame (0 for V1 frames). */
+function frameChannel(frame: ArrayBuffer): number {
+  const view = new DataView(frame);
+  if (view.byteLength < 9) return 0;
+  if ((view.getUint8(8) & 0x04) === 0) return 0;
+  return view.byteLength >= 10 ? view.getUint8(9) : 0;
+}
+
+/**
+ * Deduplication key for the send queue: `channel * 2^32 + seq`, so frames
+ * from different channels never collide while order within a channel and
+ * channel 0 before channel 1 is preserved when the queue is flushed.
+ */
+function frameQueueKey(frame: ArrayBuffer): number {
+  return frameChannel(frame) * 4294967296 + frameSequence(frame);
+}
+
 /** True when `value` is a non-negative integer. */
 function isValidWatermark(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0;
@@ -54,7 +71,7 @@ function isValidWatermark(value: unknown): value is number {
 export class PrimaryPath {
   private readonly primaryUrl: string;
   private readonly sessionId: string;
-  private readonly onAck: (watermark: number) => void;
+  private readonly onAck: (watermark: number, channel?: number) => void;
   private readonly onError: (error: DeliveryError) => void;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly backoffBaseMs: number;
@@ -74,14 +91,14 @@ export class PrimaryPath {
    * @param primaryUrl live-gateway base URL (e.g. `wss://gateway.example.com`).
    * @param sessionId Live session identifier.
    * @param accessToken Bearer token used as the WebSocket `access_token` query param.
-   * @param onAck Called with the server's ack watermark.
+   * @param onAck Called with the server's ack watermark and channel index.
    * @param onError Called with a classified delivery error.
    */
   public constructor(
     primaryUrl: string,
     sessionId: string,
     accessToken: string,
-    onAck: (watermark: number) => void,
+    onAck: (watermark: number, channel?: number) => void,
     onError: (error: DeliveryError) => void,
     options: PrimaryPathOptions = {},
   ) {
@@ -136,20 +153,20 @@ export class PrimaryPath {
     });
   }
 
-  /** Queue a chunk (or send immediately when connected). Deduplicated by seq. */
+  /** Queue a chunk (or send immediately when connected). Deduplicated by channel+seq. */
   public sendChunk(frame: ArrayBuffer): void {
-    const seq = frameSequence(frame);
+    const key = frameQueueKey(frame);
     const ws = this.ws;
     if (ws !== null && ws.readyState === WS_OPEN) {
       try {
         ws.send(frame);
-        this.queue.delete(seq);
+        this.queue.delete(key);
         return;
       } catch {
         // Fall through to queue on send failure.
       }
     }
-    this.queue.set(seq, frame);
+    this.queue.set(key, frame);
   }
 
   /** Update the access token used for subsequent (re)connections. */
@@ -230,7 +247,11 @@ export class PrimaryPath {
     if (typeof parsed !== "object" || parsed === null) return;
     const record = parsed as Record<string, unknown>;
     if (record.type === "ack" && isValidWatermark(record.watermark)) {
-      this.onAck(record.watermark);
+      const channel =
+        typeof record.channel === "number" && Number.isInteger(record.channel) && record.channel >= 0
+          ? record.channel
+          : 0;
+      this.onAck(record.watermark, channel);
       return;
     }
     if (record.type === "error" && record.code === "auth_expired") {

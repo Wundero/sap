@@ -86,9 +86,11 @@ export interface FlushResult {
  * path, in sequence order.
  *
  * Per session:
- * 1. `store.init(sessionId)` and read unacked frames, sorted by sequence index.
- * 2. POST each frame; on success `pruneChunks(watermark)` with the returned
- *    watermark. On the first failure, stop this session (its remaining chunks
+ * 1. `store.init(sessionId)` and read unacked frames, sorted by channel then
+ *    sequence index.
+ * 2. POST each frame; on success `pruneChunks(watermark, channel)` with the
+ *    returned watermark and the frame's channel index. On the first failure,
+ *    stop this session (its remaining chunks
  *    stay in the store) and continue with the next session.
  * 3. When the session ends with zero unacked chunks AND at least one chunk was
  *    delivered in this pass, `deleteSession()` cleans up its directory.
@@ -109,12 +111,14 @@ export async function flushUnackedChunks(deps: FlushDeps): Promise<FlushResult> 
     await session.store.init(session.sessionId);
     const unacked = await session.store.getUnackedChunks();
     if (unacked.length === 0) continue;
-    const ordered = [...unacked].sort((a, b) => frameSequence(a) - frameSequence(b));
+    const ordered = [...unacked].sort(
+      (a, b) => frameChannel(a) * 4294967296 + frameSequence(a) - (frameChannel(b) * 4294967296 + frameSequence(b)),
+    );
     let sessionDelivered = 0;
     for (const frame of ordered) {
       try {
         const watermark = await deps.postChunk(session.fallbackUrl, session.sessionId, session.accessToken, frame);
-        await session.store.pruneChunks(watermark);
+        await session.store.pruneChunks(watermark, frameChannel(frame));
         sessionDelivered += 1;
       } catch {
         // Network failure (or store failure on prune): keep the rest of this
@@ -135,6 +139,18 @@ export async function flushUnackedChunks(deps: FlushDeps): Promise<FlushResult> 
 /** Read the sequence index from a framed chunk's header (first 4 bytes). */
 function frameSequence(frame: ArrayBuffer): number {
   return new DataView(frame).getUint32(0);
+}
+
+/**
+ * Read the channel index from a framed chunk (0 for V1 frames): when the
+ * `FLAG_HAS_CHANNEL` bit (0x04) is set at byte 8, the channel byte follows
+ * at offset 9 — matching the Rust `sap-live-core` wire contract.
+ */
+function frameChannel(frame: ArrayBuffer): number {
+  const view = new DataView(frame);
+  if (view.byteLength < 10) return 0;
+  if ((view.getUint8(8) & 0x04) === 0) return 0;
+  return view.getUint8(9);
 }
 
 /** Entry of the persisted session registry (see module header for layout). */

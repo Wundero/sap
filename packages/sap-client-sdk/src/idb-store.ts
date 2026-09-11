@@ -4,11 +4,12 @@
  *
  * Layout: database `sap-sessions`, object store `sessions` keyed by
  * `sessionId`, records `{ sessionId, state, frames }` where `frames` maps
- * `seq -> framed ArrayBuffer`. `pendingChunks[].offset`/`length` are unused
- * in this backend (frames are stored whole).
+ * the durability key (`channelIndex * 2^32 + seq`; plain `seq` for V1) to a
+ * framed ArrayBuffer. `pendingChunks[].offset`/`length` are unused in this
+ * backend (frames are stored whole).
  */
 
-import { cloneStoreState, createInitialStoreState } from "./opfs-store";
+import { cloneStoreState, createInitialStoreState, highestAckedForChannel, pendingChannel, pendingKey } from "./opfs-store";
 import type { OPFSStore, StoreState } from "./opfs-store";
 
 const DB_NAME = "sap-sessions";
@@ -43,11 +44,19 @@ export class IndexedDbStore implements OPFSStore {
     }
   }
 
-  public async appendChunk(frame: ArrayBuffer): Promise<void> {
+  public async appendChunk(frame: ArrayBuffer, key?: number): Promise<void> {
     const record = await this.requireRecord();
     const seq = new DataView(frame).getUint32(0);
-    record.frames.set(seq, frame);
-    record.state.pendingChunks.push({ seq, offset: 0, length: frame.byteLength });
+    const channel = key === undefined ? 0 : Math.floor(key / 4294967296);
+    const storeKey = key ?? seq;
+    record.frames.set(storeKey, frame);
+    record.state.pendingChunks.push({
+      seq,
+      offset: 0,
+      length: frame.byteLength,
+      key: key === undefined ? undefined : storeKey,
+      channel: channel === 0 ? undefined : channel,
+    });
     await this.writeRecord(record);
   }
 
@@ -55,8 +64,8 @@ export class IndexedDbStore implements OPFSStore {
     const record = await this.requireRecord();
     const result: ArrayBuffer[] = [];
     for (const pending of record.state.pendingChunks) {
-      if (pending.seq <= record.state.highestAckedSequence) continue;
-      const frame = record.frames.get(pending.seq);
+      if (pending.seq <= highestAckedForChannel(record.state, pendingChannel(pending))) continue;
+      const frame = record.frames.get(pendingKey(pending));
       if (frame === undefined) {
         throw new Error(`frame for seq ${pending.seq} missing from store`);
       }
@@ -65,13 +74,24 @@ export class IndexedDbStore implements OPFSStore {
     return result;
   }
 
-  public async pruneChunks(watermark: number): Promise<void> {
+  public async pruneChunks(watermark: number, channel = 0): Promise<void> {
     const record = await this.requireRecord();
-    record.state.highestAckedSequence = watermark - 1;
-    for (const pending of record.state.pendingChunks) {
-      if (pending.seq < watermark) record.frames.delete(pending.seq);
+    if (channel === 0) {
+      record.state.highestAckedSequence = watermark - 1;
+    } else {
+      record.state.highestAckedByChannel = {
+        ...record.state.highestAckedByChannel,
+        [String(channel)]: watermark - 1,
+      };
     }
-    record.state.pendingChunks = record.state.pendingChunks.filter((p) => p.seq >= watermark);
+    for (const pending of record.state.pendingChunks) {
+      if (pendingChannel(pending) === channel && pending.seq < watermark) {
+        record.frames.delete(pendingKey(pending));
+      }
+    }
+    record.state.pendingChunks = record.state.pendingChunks.filter(
+      (p) => pendingChannel(p) !== channel || p.seq >= watermark,
+    );
     await this.writeRecord(record);
   }
 

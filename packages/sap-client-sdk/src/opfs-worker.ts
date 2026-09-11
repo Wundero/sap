@@ -7,11 +7,13 @@
  *
  * ```
  * sap-sessions/{sessionId}/
- *   chunks.bin   — append-only log of FULL frames (9-byte header + payload),
+ *   chunks.bin   — append-only log of FULL frames (9-byte V1 header, or
+ *                  10-byte V2 header when the frame carries a channel byte),
  *                  written at the current end-of-file cursor
  *   state.json   — { "highestAckedSequence": number,
  *                    "deliveryPath": "primary"|"fallback",
- *                    "pendingChunks": [{ seq, offset, length }] }
+ *                    "highestAckedByChannel"?: { [channel: string]: number },
+ *                    "pendingChunks": [{ seq, offset, length, key?, channel? }] }
  * ```
  *
  * `pendingChunks[].offset` is the byte offset of the frame inside `chunks.bin`;
@@ -20,19 +22,22 @@
  * directory. The main thread (opfs-store.ts), delivery (Task 3) and the
  * service worker (Task 4) all rely on this layout.
  *
+ * Multi-channel sessions key pending frames on a composite
+ * `key = channelIndex * 2^32 + sequenceIndex` (opfs-store `frameKey`); watermarks
+ * are tracked per channel (`highestAckedByChannel` for channels > 0).
  * This file is a self-contained worker entry; the main bundle references it
  * only via a worker URL, never by importing it.
  */
 
-import { cloneStoreState, createInitialStoreState, isStoreState } from "./opfs-store";
+import { cloneStoreState, createInitialStoreState, isStoreState, pendingChannel, pendingKey, highestAckedForChannel } from "./opfs-store";
 import type { StoreState } from "./opfs-store";
 
 /** Requests the main thread sends to the worker (id correlates the response). */
 export type WorkerRequest =
   | { id: number; type: "init"; sessionId: string }
-  | { id: number; type: "appendChunk"; frame: ArrayBuffer }
+  | { id: number; type: "appendChunk"; frame: ArrayBuffer; key?: number }
   | { id: number; type: "getUnackedChunks" }
-  | { id: number; type: "pruneChunks"; watermark: number }
+  | { id: number; type: "pruneChunks"; watermark: number; channel?: number }
   | { id: number; type: "getState" }
   | { id: number; type: "updateState"; partial: Partial<StoreState> }
   | { id: number; type: "deleteSession" };
@@ -82,12 +87,12 @@ async function handleRequest(request: WorkerRequest): Promise<unknown> {
       await init(request.sessionId);
       return undefined;
     case "appendChunk":
-      await appendChunk(request.frame);
+      await appendChunk(request.frame, request.key);
       return undefined;
     case "getUnackedChunks":
       return getUnackedChunks();
     case "pruneChunks":
-      await pruneChunks(request.watermark);
+      await pruneChunks(request.watermark, request.channel);
       return undefined;
     case "getState":
       return getState();
@@ -125,23 +130,30 @@ async function init(session: string): Promise<void> {
 }
 
 /** Append a full frame at the current end of `chunks.bin` and record it. */
-async function appendChunk(frame: ArrayBuffer): Promise<void> {
+async function appendChunk(frame: ArrayBuffer, key?: number): Promise<void> {
   const current = requireSession();
   // SyncAccessHandle methods are synchronous by spec.
   const offset = current.chunksHandle.getSize();
   current.chunksHandle.write(new Uint8Array(frame), { at: offset });
   // Decode seq from the frame header's first 4 bytes (u32 big-endian).
   const seq = new DataView(frame).getUint32(0);
-  current.state.pendingChunks.push({ seq, offset, length: frame.byteLength });
+  const channel = key === undefined ? 0 : Math.floor(key / 4294967296);
+  current.state.pendingChunks.push({
+    seq,
+    offset,
+    length: frame.byteLength,
+    key: key === undefined ? undefined : key,
+    channel: channel === 0 ? undefined : channel,
+  });
   await persistState();
 }
 
-/** Return framed bytes for pending chunks with `seq > highestAckedSequence`. */
+/** Return framed bytes for pending chunks not yet acked on their channel. */
 async function getUnackedChunks(): Promise<ArrayBuffer[]> {
   const current = requireSession();
   const result: ArrayBuffer[] = [];
   for (const pending of current.state.pendingChunks) {
-    if (pending.seq <= current.state.highestAckedSequence) continue;
+    if (pending.seq <= highestAckedForChannel(current.state, pendingChannel(pending))) continue;
     const buffer = new ArrayBuffer(pending.length);
     current.chunksHandle.read(new Uint8Array(buffer), { at: pending.offset });
     result.push(buffer);
@@ -150,14 +162,23 @@ async function getUnackedChunks(): Promise<ArrayBuffer[]> {
 }
 
 /**
- * Mark chunks with `seq < watermark` as acked. Sets
- * `highestAckedSequence = watermark - 1`, drops those pending entries, and
- * persists `state.json`. `chunks.bin` is NOT truncated.
+ * Mark channel-`channel` chunks with `seq < watermark` as acked. Sets that
+ * channel's acked watermark to `watermark - 1`, drops those pending entries,
+ * and persists `state.json`. `chunks.bin` is NOT truncated.
  */
-async function pruneChunks(watermark: number): Promise<void> {
+async function pruneChunks(watermark: number, channel = 0): Promise<void> {
   const current = requireSession();
-  current.state.highestAckedSequence = watermark - 1;
-  current.state.pendingChunks = current.state.pendingChunks.filter((p) => p.seq >= watermark);
+  if (channel === 0) {
+    current.state.highestAckedSequence = watermark - 1;
+  } else {
+    current.state.highestAckedByChannel = {
+      ...current.state.highestAckedByChannel,
+      [String(channel)]: watermark - 1,
+    };
+  }
+  current.state.pendingChunks = current.state.pendingChunks.filter(
+    (p) => pendingChannel(p) !== channel || p.seq >= watermark,
+  );
   await persistState();
 }
 
@@ -233,14 +254,18 @@ function isWorkerRequest(value: unknown): value is WorkerRequest {
   switch (record.type) {
     case "init":
       return typeof record.sessionId === "string";
-    case "appendChunk":
-      return record.frame instanceof ArrayBuffer;
+    case "appendChunk": {
+      if (!(record.frame instanceof ArrayBuffer)) return false;
+      return record.key === undefined || typeof record.key === "number";
+    }
     case "getUnackedChunks":
     case "getState":
     case "deleteSession":
       return true;
-    case "pruneChunks":
-      return typeof record.watermark === "number";
+    case "pruneChunks": {
+      if (typeof record.watermark !== "number") return false;
+      return record.channel === undefined || typeof record.channel === "number";
+    }
     case "updateState":
       return typeof record.partial === "object" && record.partial !== null;
     default:

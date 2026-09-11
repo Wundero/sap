@@ -50,8 +50,12 @@ export interface DeliveryConfig {
   refreshAccessToken?: () => Promise<string>;
   /** The durable chunk store shared by both paths. */
   opfsStore: OPFSStore;
-  /** Called after each ack is applied to the store. */
-  onAck?: (watermark: number) => void;
+  /**
+   * Called after each ack is applied to the store. `channel` is the acked
+   * stream's channel index (0 when the server omits it — single-channel
+   * behavior).
+   */
+  onAck?: (watermark: number, channel?: number) => void;
   /** Called when the active delivery path changes. */
   onPathChanged?: (path: DeliveryPath) => void;
   /** Called on delivery errors (after auth handling). */
@@ -119,7 +123,7 @@ export class DeliveryManager {
       this.config.primaryUrl,
       this.config.sessionId,
       this.currentToken,
-      (watermark) => this.handleAck(watermark),
+      (watermark, channel) => this.handleAck(watermark, channel),
       (error) => this.handlePrimaryError(error),
       { sleep: this.sleep },
     );
@@ -127,7 +131,7 @@ export class DeliveryManager {
       this.config.fallbackUrl,
       this.config.sessionId,
       this.currentToken,
-      (watermark) => this.handleAck(watermark),
+      (watermark, channel) => this.handleAck(watermark, channel),
       (error) => this.handleFallbackError(error),
       { sleep: this.sleep },
     );
@@ -177,17 +181,17 @@ export class DeliveryManager {
     return this.config.primaryRecoveryIntervalMs ?? DEFAULT_RECOVERY_INTERVAL_MS;
   }
 
-  private handleAck(watermark: number): void {
+  private handleAck(watermark: number, channel = 0): void {
     this.consecutiveFailures = 0;
-    void this.applyAck(watermark);
+    void this.applyAck(watermark, channel);
   }
 
-  private async applyAck(watermark: number): Promise<void> {
+  private async applyAck(watermark: number, channel = 0): Promise<void> {
     const store = this.config.opfsStore;
-    await store.pruneChunks(watermark);
-    this.highestAckedSequence = watermark - 1;
+    await store.pruneChunks(watermark, channel);
+    if (channel === 0) this.highestAckedSequence = watermark - 1;
     await this.refreshPendingCount();
-    this.config.onAck?.(watermark);
+    this.config.onAck?.(watermark, channel);
     this.requestFlush();
   }
 

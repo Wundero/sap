@@ -34,17 +34,41 @@ function frameSequence(frame: ArrayBuffer): number {
   return new DataView(frame).getUint32(0);
 }
 
+/** Extract the channel index from a chunk frame (0 for V1 frames). */
+function frameChannel(frame: ArrayBuffer): number {
+  const view = new DataView(frame);
+  if (view.byteLength < 9) return 0;
+  if ((view.getUint8(8) & 0x04) === 0) return 0;
+  return view.byteLength >= 10 ? view.getUint8(9) : 0;
+}
+
+/** In-flight tracking key: `channel * 2^32 + seq` (channels never collide). */
+function frameInFlightKey(frame: ArrayBuffer): number {
+  return frameChannel(frame) * 4294967296 + frameSequence(frame);
+}
+
 /** True when `value` is a non-negative integer. */
 function isValidWatermark(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0;
 }
 
-/** Parse a `200` ack body, returning the watermark or `null` when unparseable. */
-function parseAckWatermark(value: unknown): number | null {
+/** Parsed fallback ack: watermark plus optional channel index (0 when absent). */
+interface ParsedAck {
+  watermark: number;
+  channel: number;
+}
+
+/** Parse a `200` ack body, returning `null` when unparseable. */
+function parseAck(value: unknown): ParsedAck | null {
   if (typeof value !== "object" || value === null) return null;
   const record = value as Record<string, unknown>;
   if (record.ack !== true) return null;
-  return isValidWatermark(record.watermark) ? record.watermark : null;
+  if (!isValidWatermark(record.watermark)) return null;
+  const channel =
+    typeof record.channel === "number" && Number.isInteger(record.channel) && record.channel >= 0
+      ? record.channel
+      : 0;
+  return { watermark: record.watermark, channel };
 }
 
 /**
@@ -56,7 +80,7 @@ function parseAckWatermark(value: unknown): number | null {
 export class FallbackPath {
   private readonly fallbackUrl: string;
   private readonly sessionId: string;
-  private readonly onAck: (watermark: number) => void;
+  private readonly onAck: (watermark: number, channel?: number) => void;
   private readonly onError: (error: DeliveryError) => void;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly backoffBaseMs: number;
@@ -72,14 +96,14 @@ export class FallbackPath {
    * @param fallbackUrl fallback-ingest base URL (e.g. `https://fallback.example.com`).
    * @param sessionId Live session identifier.
    * @param accessToken Bearer token.
-   * @param onAck Called with the server's ack watermark.
+   * @param onAck Called with the server's ack watermark and channel index.
    * @param onError Called with a classified delivery error.
    */
   public constructor(
     fallbackUrl: string,
     sessionId: string,
     accessToken: string,
-    onAck: (watermark: number) => void,
+    onAck: (watermark: number, channel?: number) => void,
     onError: (error: DeliveryError) => void,
     options: FallbackPathOptions = {},
   ) {
@@ -96,10 +120,10 @@ export class FallbackPath {
 
   /** Deliver one chunk; returns immediately (retries happen in the background). */
   public sendChunk(frame: ArrayBuffer): Promise<void> {
-    const seq = frameSequence(frame);
-    if (this.inFlight.has(seq)) return Promise.resolve();
-    this.inFlight.set(seq, frame);
-    return this.attempt(frame, seq);
+    const key = frameInFlightKey(frame);
+    if (this.inFlight.has(key)) return Promise.resolve();
+    this.inFlight.set(key, frame);
+    return this.attempt(frame, key);
   }
 
   /** Update the access token used for subsequent requests. */
@@ -118,7 +142,7 @@ export class FallbackPath {
     return `${this.fallbackUrl}/v1/fallback-ingest/${this.sessionId}/chunks`;
   }
 
-  private async attempt(frame: ArrayBuffer, seq: number): Promise<void> {
+  private async attempt(frame: ArrayBuffer, key: number): Promise<void> {
     try {
       const response = await fetch(this.buildUrl(), {
         method: "POST",
@@ -130,41 +154,41 @@ export class FallbackPath {
       });
       if (response.status === 401) {
         this.onError(new DeliveryError("fallback access token expired", "fallback", "auth_expired", true));
-        this.scheduleRetry(frame, seq);
+        this.scheduleRetry(frame, key);
         return;
       }
       if (!response.ok) {
         this.onError(
           new DeliveryError(`fallback ingest returned HTTP ${response.status}`, "fallback", "server_error", true),
         );
-        this.scheduleRetry(frame, seq);
+        this.scheduleRetry(frame, key);
         return;
       }
       const body: unknown = await response.json();
-      const watermark = parseAckWatermark(body);
-      if (watermark === null) {
+      const ack = parseAck(body);
+      if (ack === null) {
         this.onError(new DeliveryError("fallback ingest returned an unparseable ack", "fallback", "send_failed", true));
-        this.scheduleRetry(frame, seq);
+        this.scheduleRetry(frame, key);
         return;
       }
-      this.inFlight.delete(seq);
+      this.inFlight.delete(key);
       this.retryDelayMs = this.backoffBaseMs;
-      this.onAck(watermark);
+      this.onAck(ack.watermark, ack.channel);
     } catch {
       this.onError(new DeliveryError("fallback ingest unreachable", "fallback", "send_failed", true));
-      this.scheduleRetry(frame, seq);
+      this.scheduleRetry(frame, key);
     }
   }
 
-  private scheduleRetry(frame: ArrayBuffer, seq: number): void {
-    if (this.retryScheduled.has(seq)) return;
-    this.retryScheduled.add(seq);
+  private scheduleRetry(frame: ArrayBuffer, key: number): void {
+    if (this.retryScheduled.has(key)) return;
+    this.retryScheduled.add(key);
     const delay = this.retryDelayMs;
     this.retryDelayMs = Math.min(this.retryDelayMs * 2, this.backoffMaxMs);
     void this.sleep(delay).then(() => {
-      this.retryScheduled.delete(seq);
-      if (this.closed || !this.inFlight.has(seq)) return;
-      void this.attempt(frame, seq);
+      this.retryScheduled.delete(key);
+      if (this.closed || !this.inFlight.has(key)) return;
+      void this.attempt(frame, key);
     });
   }
 }

@@ -6,10 +6,10 @@
  * callers get a single entry point.
  */
 
-import { AudioCapture, mimeTypeForCodec } from "./capture";
+import { AudioCapture, MultiChannelAudioCapture, mimeTypeForCodec, splitChannels } from "./capture";
 import { DeliveryManager } from "./delivery";
 import { encodeFrame, FRAME_AUDIO, FRAME_EOS } from "./framing";
-import { createStorage } from "./opfs-store";
+import { createStorage, frameKey } from "./opfs-store";
 import type { OPFSStore } from "./opfs-store";
 import { registerServiceWorker, unregisterServiceWorker } from "./sw-register";
 import type {
@@ -19,13 +19,21 @@ import type {
   ReliableAudioRecorderConfig,
 } from "./types";
 
-export { AudioCapture, mimeTypeForCodec } from "./capture";
+export { AudioCapture, mimeTypeForCodec, MultiChannelAudioCapture, splitChannels } from "./capture";
 export type { CaptureOptions } from "./capture";
 export { DeliveryManager } from "./delivery";
 export type { DeliveryConfig, DeliveryManagerOptions } from "./delivery";
-export { encodeFrame, decodeFrame, FRAME_AUDIO, FRAME_EOS, FRAME_HEADER_SIZE } from "./framing";
+export {
+  encodeFrame,
+  decodeFrame,
+  FRAME_AUDIO,
+  FRAME_EOS,
+  FRAME_HAS_CHANNEL,
+  FRAME_HEADER_SIZE,
+  FRAME_HEADER_SIZE_WITH_CHANNEL,
+} from "./framing";
 export type { DecodedFrame } from "./framing";
-export { createStorage } from "./opfs-store";
+export { createStorage, frameKey } from "./opfs-store";
 export type { OPFSStore, StoreState, PendingChunk } from "./opfs-store";
 export { registerServiceWorker, unregisterServiceWorker } from "./sw-register";
 export { DeliveryError } from "./types";
@@ -58,11 +66,13 @@ export class ReliableAudioRecorder {
   private readonly config: ReliableAudioRecorderConfig;
   private readonly store: OPFSStore;
   private capture: AudioCapture | null = null;
+  private multiCapture: MultiChannelAudioCapture | null = null;
   private delivery: DeliveryManager | null = null;
 
-  private nextSeq = 0;
-  private eosSeq: number | null = null;
-  private highestAcked = -1;
+  private channels = 1;
+  private nextSeqByChannel: number[] = [];
+  private eosSeqByChannel: number[] = [];
+  private highestAckedByChannel: number[] = [];
   private totalChunksCaptured = 0;
   private totalChunksAcked = 0;
   private capturing = false;
@@ -83,10 +93,27 @@ export class ReliableAudioRecorder {
 
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     const mimeType = mimeTypeForCodec(this.config.codec ?? "opus");
-    this.capture = new AudioCapture(stream, (blob) => void this.onChunk(blob), {
-      timesliceMs: this.config.timesliceMs ?? 250,
-      mimeType,
-    });
+    const requested = Math.max(1, Math.floor(this.config.channels ?? 1));
+    const streams = requested > 1 ? splitChannels(stream, requested) : [stream];
+    this.channels = streams.length;
+    this.nextSeqByChannel = Array.from({ length: this.channels }, () => 0);
+    this.eosSeqByChannel = Array.from({ length: this.channels }, () => -1);
+    this.highestAckedByChannel = Array.from({ length: this.channels }, () => -1);
+
+    const options = { timesliceMs: this.config.timesliceMs ?? 250, mimeType };
+    if (this.channels > 1) {
+      this.multiCapture = new MultiChannelAudioCapture(
+        streams,
+        (blob, channelIndex) => void this.onChunk(blob, channelIndex),
+        options,
+      );
+    } else {
+      this.capture = new AudioCapture(
+        streams[0],
+        (blob) => void this.onChunk(blob, 0),
+        options,
+      );
+    }
 
     this.delivery = new DeliveryManager(
       {
@@ -99,7 +126,7 @@ export class ReliableAudioRecorder {
         primaryRecoveryIntervalMs: this.config.primaryRecoveryIntervalMs,
         refreshAccessToken: () => this.refreshAccessToken(),
         opfsStore: this.store,
-        onAck: (watermark) => this.onAck(watermark),
+        onAck: (watermark, channel) => this.onAck(watermark, channel ?? 0),
         onPathChanged: (path) => this.config.onPathChanged?.(path),
         onError: (error) => this.config.onError?.(error),
       },
@@ -107,26 +134,47 @@ export class ReliableAudioRecorder {
     );
 
     await this.delivery.start();
-    await this.capture.start();
+    if (this.multiCapture !== null) {
+      await this.multiCapture.start();
+    } else {
+      await this.capture?.start();
+    }
     this.capturing = true;
   }
 
   /**
-   * Stop capture. Resolves once the remaining chunks (including the end-of-stream
-   * marker) are durably queued — not necessarily fully synced; `onSyncComplete`
-   * fires separately when the server has acknowledged everything.
+   * Stop capture. Resolves once the remaining chunks (including the per-channel
+   * end-of-stream markers) are durably queued — not necessarily fully synced;
+   * `onSyncComplete` fires separately when the server has acknowledged every
+   * channel.
    */
   public async stop(): Promise<void> {
     if (!this.capturing) return;
-    const finalBlobs = await this.capture?.stop();
     this.capturing = false;
 
-    if (finalBlobs !== undefined) {
-      for (const blob of finalBlobs) {
-        await this.appendFrame(await blob.arrayBuffer(), FRAME_AUDIO);
+    if (this.multiCapture !== null) {
+      const finalByChannel = await this.multiCapture.stop();
+      for (let channel = 0; channel < finalByChannel.length; channel++) {
+        for (const blob of finalByChannel[channel]) {
+          await this.appendFrame(await blob.arrayBuffer(), FRAME_AUDIO, channel);
+        }
+      }
+    } else {
+      const finalBlobs = await this.capture?.stop();
+      if (finalBlobs !== undefined) {
+        for (const blob of finalBlobs) {
+          await this.appendFrame(await blob.arrayBuffer(), FRAME_AUDIO, 0);
+        }
       }
     }
-    this.eosSeq = await this.appendFrame(new ArrayBuffer(0), FRAME_EOS);
+
+    for (let channel = 0; channel < this.channels; channel++) {
+      this.eosSeqByChannel[channel] = await this.appendFrame(
+        new ArrayBuffer(0),
+        FRAME_EOS,
+        channel,
+      );
+    }
 
     await this.delivery?.stop();
     if (this.synced) await this.store.deleteSession();
@@ -138,7 +186,7 @@ export class ReliableAudioRecorder {
       consecutiveFailures: 0,
       activePath: "primary" as DeliveryPath,
       pendingChunkCount: 0,
-      highestAckedSequence: this.highestAcked,
+      highestAckedSequence: this.highestAckedByChannel[0] ?? -1,
     };
     return {
       capturing: this.capturing,
@@ -154,11 +202,13 @@ export class ReliableAudioRecorder {
   /** Pause capture without pausing delivery of already-captured chunks. */
   public pause(): void {
     this.capture?.pause();
+    this.multiCapture?.pause();
   }
 
   /** Resume capture after a pause. */
   public resume(): void {
     this.capture?.resume();
+    this.multiCapture?.resume();
   }
 
   /**
@@ -171,34 +221,56 @@ export class ReliableAudioRecorder {
       void this.capture.stop();
       this.capture = null;
     }
+    if (this.multiCapture !== null) {
+      void this.multiCapture.stop();
+      this.multiCapture = null;
+    }
     if (this.delivery !== null) {
       void this.delivery.stop();
       this.delivery = null;
     }
   }
 
-  private async onChunk(blob: Blob): Promise<void> {
-    await this.appendFrame(await blob.arrayBuffer(), FRAME_AUDIO);
+  private async onChunk(blob: Blob, channelIndex: number): Promise<void> {
+    await this.appendFrame(await blob.arrayBuffer(), FRAME_AUDIO, channelIndex);
   }
 
-  private async appendFrame(payload: ArrayBuffer, flags: number): Promise<number> {
-    const seq = this.nextSeq;
-    this.nextSeq += 1;
-    await this.store.appendChunk(encodeFrame(seq, payload, flags));
+  private async appendFrame(
+    payload: ArrayBuffer,
+    flags: number,
+    channelIndex: number,
+  ): Promise<number> {
+    const seq = this.nextSeqByChannel[channelIndex] ?? 0;
+    this.nextSeqByChannel[channelIndex] = seq + 1;
+    await this.store.appendChunk(
+      encodeFrame(seq, payload, flags, channelIndex),
+      frameKey(channelIndex, seq),
+    );
     this.totalChunksCaptured += 1;
-    this.config.onChunkQueued?.(seq);
+    this.config.onChunkQueued?.(seq, channelIndex === 0 ? undefined : channelIndex);
     this.delivery?.notifyChunkQueued();
     return seq;
   }
 
-  private onAck(watermark: number): void {
+  private onAck(watermark: number, channel: number): void {
     const highest = watermark - 1;
-    for (let seq = this.highestAcked + 1; seq <= highest; seq++) {
-      this.config.onChunkAcked?.(seq);
+    const previous = this.highestAckedByChannel[channel] ?? -1;
+    for (let seq = previous + 1; seq <= highest; seq++) {
+      this.config.onChunkAcked?.(seq, channel === 0 ? undefined : channel);
+      this.totalChunksAcked += 1;
     }
-    if (highest > this.highestAcked) this.highestAcked = highest;
-    this.totalChunksAcked = watermark;
-    if (this.eosSeq !== null && this.highestAcked >= this.eosSeq) this.syncComplete();
+    if (highest > previous) this.highestAckedByChannel[channel] = highest;
+    this.syncCompleteIfDone();
+  }
+
+  private syncCompleteIfDone(): void {
+    if (this.channels <= 0) return;
+    for (let channel = 0; channel < this.channels; channel++) {
+      const eos = this.eosSeqByChannel[channel] ?? -1;
+      if (eos < 0) return;
+      if ((this.highestAckedByChannel[channel] ?? -1) < eos) return;
+    }
+    this.syncComplete();
   }
 
   private syncComplete(): void {

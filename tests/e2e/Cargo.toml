@@ -40,6 +40,11 @@ path = "live_asr.rs"
 harness = true
 
 [[test]]
+name = "multi_stream"
+path = "multi_stream.rs"
+harness = true
+
+[[test]]
 name = "live_handoff"
 path = "live_handoff.rs"
 harness = true

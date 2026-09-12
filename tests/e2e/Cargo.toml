@@ -69,6 +69,11 @@ name = "tts"
 path = "tts.rs"
 harness = true
 
+[[test]]
+name = "voice_agent"
+path = "voice_agent.rs"
+harness = true
+
 [dependencies]
 tokio = { workspace = true }
 redis = { workspace = true, features = ["tokio-comp", "aio", "streams", "connection-manager"] }
@@ -88,6 +93,7 @@ sqlx = { workspace = true }
 
 # Project crates
 sap-core = { path = "../../crates/sap-core" }
+sap-auth = { path = "../../crates/sap-auth" }
 sap-live-core = { path = "../../crates/sap-live-core" }
 sap-queue = { path = "../../crates/sap-queue" }
 sap-redis = { path = "../../crates/sap-redis" }
@@ -104,3 +110,4 @@ escalate-reconcile-worker = { path = "../../services/escalate-reconcile-worker" 
 speaker-label-worker = { path = "../../services/speaker-label-worker" }
 finalize-worker = { path = "../../services/finalize-worker" }
 tts-gateway = { path = "../../services/tts-gateway" }
+voice-agent-gateway = { path = "../../services/voice-agent-gateway" }

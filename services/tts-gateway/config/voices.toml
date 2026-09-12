@@ -1,0 +1,14 @@
+[[voices]]
+id = "agent-default"
+primary = "aiden"
+fallback = "chatterbox-neutral"
+
+[[voices]]
+id = "agent-warm"
+primary = "serena"
+fallback = "chatterbox-warm"
+
+[[voices]]
+id = "agent-calm"
+primary = "dylan"
+fallback = "chatterbox-calm"

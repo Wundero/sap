@@ -8,6 +8,8 @@ members = [
 ]
 exclude = [
   "services/asr-primary",
+  "services/tts-primary",
+  "services/tts-fallback",
 ]
 
 [workspace.dependencies]

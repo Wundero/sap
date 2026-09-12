@@ -1129,3 +1129,51 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - `cargo fmt --all -- --check` flags only pre-existing drift (`crates/sap-core/src/security.rs`, `tests/e2e/live_handoff.rs`, `tests/integration/*`); no Phase 20 file is unformatted.
 - `docker compose config` + `docker stack config` validate.
 - **Commit granularity deviation**: the plan listed separate LID/voices/route/delivery/cancel commits, but `tts-gateway` is one interlinked lib crate (every module is referenced from `lib.rs`/`routes.rs`), so splitting would leave non-compiling intermediates. Landed as one `feat(tts-gateway)` commit instead.
+
+---
+
+## Phase 21 — Voice Agent / Conversational Mode
+
+### Architecture — wrapping live, not rebuilding
+
+- **`voice-agent-gateway` wraps one live session by acting as an additional WebSocket client of `live-gateway`.** On `POST /v1/conversations` it calls `live-gateway`'s `POST /v1/live-sessions`, stores the returned `session_id` + live `access_token`, then the bridge connects to `ws://live-gateway/v1/live-sessions/{id}/stream?access_token=...`. Because `live-gateway` broadcasts every `LiveEvent` to *all* senders registered for the session (`ConnectionSet`), this single connection receives `turn_start` / `partial_text` / `final_text` / `turn_end` / `correction` for the conversation's audio — **no change to `live-gateway` was required.**
+- **Client audio is forwarded verbatim as binary `ChunkFrame`s.** The voice-agent client-stream accepts the same framing as the live client-stream and passes bytes through unchanged, so framing/channel semantics stay owned by `sap-live-core::chunk`. The bridge separately parses the same bytes for local VAD (barge-in).
+- **Partials are only reachable this way.** There is no Redis tap for `partial_text`/`final_text` (only finalized turns publish to `session:{id}:turns`), so wake matching depends on the bridge's live WS connection rather than a Redis subscription.
+
+### Turn-taking (T3)
+
+- **Reuse, not a new detector.** The `turn_end` forwarded to the admin stream is the live `LiveEvent::TurnEnd`, which `live-gateway` generates from its own VAD (`TurnDetector`, 800 ms silence default). The fallback ASR model's own `TurnEnd` is dropped by `attribute_text`, so there is exactly one turn_end source. No new detection mechanism was added.
+
+### Wake-phrase detection (T2)
+
+- **Fuzzy match is a sliding-window Levenshtein over the normalized text.** Tolerance is a fraction of phrase length (`allowed = ceil(tolerance * phrase_len)`, clamped), matching if the best window distance ≤ `allowed` with `allowed < phrase_len`. Tolerance `0.0` degrades to exact containment, so it is a strictness knob rather than a boolean.
+- **Compute-for-customizability tradeoff accepted (PRD §4.1/§8):** matching runs over the *fast-tier ASR transcript* already produced for normal turns, so an admin can enter arbitrary phrases with zero training. Cost is continuous ASR during `listening_for_wake` and dependence on the turn routing (a fallback-routed turn still yields text). A dedicated keyword-spotter would be cheaper but cannot be zero-shot — this was a deliberate, flagged tradeoff.
+- During `listening_for_wake` the bridge **suppresses all transcript forwarding** (client + admin) and only reacts to a match, per PRD §4.2.
+
+### Barge-in (T5) — deviation: agent-audio correlation gap
+
+- **Phase 20's agent-audio Redis contract has no `tts_request_id`.** `tts-gateway`'s `RedisConversationSink` publishes raw audio bytes to `conversation:{id}:agent_audio` with no envelope and no stream id (documented in Phase 20 discoveries). That is sufficient to *detect* playback but not to know *which* TTS request to cancel.
+- **Added two additive admin commands to close the gap:** `{"type":"agent_audio_started","tts_request_id":"..."}` and `{"type":"agent_audio_ended"}`. The external admin server announces the in-flight TTS request; the bridge records it so `barge_in.auto_cancel=true` can call `POST /v1/tts/stream/{id}/cancel`. The PRD's documented commands (`stop_conversation`, `cancel_agent_audio`) are unchanged; this is a strict superset. Without `agent_audio_started`, barge-in still fires but auto-cancel is skipped (logged).
+- **Playback-active is inferred, not signalled.** `agent_audio_active` is set by `agent_audio_started` (or the first audio payload) and cleared after a 1000 ms no-audio tail or `agent_audio_ended`, because the Redis channel has no end marker. A false-positive barge-in during the tail calls cancel, which returns 404 if the request already ended — treated as a no-op.
+- **Barge-in VAD is the normal earshot detector on forwarded PCM**, interpreting a speech-onset edge during playback as an interruption — the same always-running detection, per PRD §5. `barge_in` is emitted to the admin stream immediately on onset (not at turn end) and is **admin-only** on the wire.
+- **`tts-gateway` cancellation is in-process only** (`CancellationRegistry`, a `watch` map — not Redis-backed). Auto-cancel therefore only works when the cancel POST lands on the same replica that accepted the TTS stream. Swarm currently runs `tts-gateway` at `replicas: 1`; **scaling it will silently break barge-in cancellation** (404 while audio keeps playing). Flagged for a future Redis-backed cancellation registry.
+
+### End-of-thought (T6)
+
+- **Elapsed-since-`turn_end` heuristic, fired once per silence period.** `TurnStart` resets the timer; `TurnEnd` starts it; a tick fires `Signal`/`AutoStop` once after the configurable threshold. Default `signal_only` (PRD §7); `auto_stop` transitions to `stopped`. The semantic-transcript upgrade remains future work as specified.
+
+### State + persistence
+
+- **Conversation state lives in Redis at `conversation:{id}`** (hash field `record` = JSON). `listening_for_wake → conversation_active → stopped`; `stopped` is terminal. Empty `wake_phrases` skips straight to `conversation_active`. Stopping does **not** delete or mutate the underlying `session:{id}` — `stopped` only gates conversation processing; the live session closes normally when the bridge drops its stream and remains submittable.
+- **Conversation-scoped tokens are minted on a `SessionId` wrapping the conversation UUID** via the existing `sap-auth` `mint_tokens`; the wrapped live session's token is kept server-side in the conversation record so the bridge can authenticate to `live-gateway`. In-band `auth_refresh` and `POST /v1/auth/refresh` are reused unchanged.
+
+### Testing
+
+- **E2E harness uses a scripted mock `live-gateway`, not the real one.** An in-process axum mock serves create/stream/submit and forwards test-driven `LiveEvent`s from an `mpsc` channel, so wake/dual-delivery/barge-in/end-of-thought are deterministic and need neither GPU models nor the real VAD. Real Redis (`127.0.0.1:6379`) is the only infrastructure dependency.
+- **Verification:** `cargo test -p voice-agent-gateway` = **63 passed**; `cargo test --test voice_agent -- --test-threads=1` = **8 passed** (one per PRD scenario); clippy `-D warnings` + fmt clean on the new crate and e2e target.
+
+### Conventions / deviations
+
+- **No `[lints]` section added** — no crate in the repo opts into `[workspace.lints]` (`workspace = true`), so adding it would make the new crate the only pedantic/nursery-enforced member. Matched existing convention; the workspace lints at the root remain declared-but-not-inherited (pre-existing repo-wide gap).
+- **Commit granularity deviation:** the plan listed 8 atomic per-task commits, but `lib.rs` couples every module, so per-file commits would produce non-compiling intermediates. Landed as a small number of buildable commits (service, e2e, discoveries) rather than 8 broken ones — same rationale as Phase 20.
+- **Compose/Swarm wiring and API reference docs are intentionally deferred** to Phase 22 (`22-docs-update.md`), which owns the docs pass; plan 21's acceptance criteria do not include deployment wiring.

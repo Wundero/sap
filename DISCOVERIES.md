@@ -1177,3 +1177,33 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - **No `[lints]` section added** — no crate in the repo opts into `[workspace.lints]` (`workspace = true`), so adding it would make the new crate the only pedantic/nursery-enforced member. Matched existing convention; the workspace lints at the root remain declared-but-not-inherited (pre-existing repo-wide gap).
 - **Commit granularity deviation:** the plan listed 8 atomic per-task commits, but `lib.rs` couples every module, so per-file commits would produce non-compiling intermediates. Landed as a small number of buildable commits (service, e2e, discoveries) rather than 8 broken ones — same rationale as Phase 20.
 - **Compose/Swarm wiring and API reference docs are intentionally deferred** to Phase 22 (`22-docs-update.md`), which owns the docs pass; plan 21's acceptance criteria do not include deployment wiring.
+
+---
+
+## Phase 22 — Documentation Update
+
+### Scope / approach
+
+- Docs were rewritten against **implemented code**, not plan intent. Ground truth was collected with 5 parallel exploration passes (async V2 schema, live routes/events, TTS, voice agent, services/config/docker) before any prose was written; each doc-writing task then re-verified names in source. `mode`-not-enum, `speaker_labels` keyed by `user_id`, the 10-byte chunk frame, `keyterms` (not `keyterm_hits`), and the non-rotating refresh token were all confirmed in source.
+
+### Doc-vs-behavior deviations recorded (not silently "fixed")
+
+- **Premade `mode` is a validated string, not an enum.** `crates/sap-core/src/types.rs` holds `mode: Option<String>` checked against `PREMADE_MODES = ["pharmaceutical", "legal"]` at the gateway. Mode bundles are embedded static data in `finalize-worker/src/modes.rs`, not TOML files as the plan allowed.
+- **Keyterm/find-replace matching is literal case-insensitive only; `confidence` is always 1.0.** No fuzzy scoring exists despite plan wording.
+- **In-transcript name replacement never emits `keyterms`** — it only rewrites `Segment.text` (`speaker-label-worker/src/name_replace.rs`).
+- **Multi-channel is never forced by the presence of `channel_speakers`** — it triggers only when the uploaded WAV is genuinely multi-channel (`preprocess-worker/src/handler.rs`).
+- **`speaker_labels` override map is keyed by enrollment `user_id`,** not the UUID `speaker_id` the plan's Task 9 described.
+- **Correction lock key is per-track.** The plan's Task 8 text said `correction:{session}:lock`, but `live-correction-worker/src/main.rs` passes the track key into `acquire_lock`, so the real key is `correction:{session}:{stream}:{channel}:lock`. (The lock helper's parameter is misnamed `session_id`.) Runbook documents the source-verified form and flags the discrepancy.
+
+### Deployment gaps flagged (documented, not wired)
+
+- `docker-stack.yml` lacks `live-gateway`; neither compose nor stack includes `voice-agent-gateway`, `live-correction-worker`, or `fallback-ingest`, and those three have **no Dockerfile**. Docs mark them as implemented-but-unwired.
+- `docker/docker-compose.yml` maps host **8090 for both `dlq-worker` and `live-gateway`** (a port collision), documented as an operational gotcha in `docs/runbook.md` and `docs/deployment.md`.
+- `live.time_alignment` config exists but is a seam: alignment is always receive-time, and `client_timestamp` degrades to it because the frame carries no client timestamp.
+- TTS notes carried forward: `tts-fallback` `checkpoint_for` is unwired; `tts-gateway` `shared_volume_path` is unused; cancellation is in-process only (keep `tts-gateway` at 1 replica until a Redis-backed registry exists); voice-agent `stopped` can be broadcast twice; voice-agent barge-in auto-cancel requires the admin `agent_audio_started` announcement to learn the in-flight `tts_request_id`.
+
+### Verification
+
+- Final tree: README + 13 docs under `docs/` (3 new: `transcription-v2.md`, `tts.md`, `voice-agent.md`; `live-architecture.md`/`live-api.md` fully rewritten off the Phase 11 stubs).
+- Cross-reference check across `README.md` + `docs/*.md` including `../prds/` and `../plans/` links: **no dangling links**.
+- Docs-only change; no Rust/TS source touched, so `cargo clean` was a no-op and no build/test re-run was required.

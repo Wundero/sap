@@ -641,6 +641,7 @@ dependencies = [
  "redis",
  "reqwest",
  "sap-audio",
+ "sap-auth",
  "sap-core",
  "sap-live-core",
  "sap-model",
@@ -656,6 +657,7 @@ dependencies = [
  "transcribe-worker",
  "tts-gateway",
  "uuid",
+ "voice-agent-gateway",
  "wiremock",
 ]
 
@@ -3347,6 +3349,35 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "voice-agent-gateway"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "chrono",
+ "earshot",
+ "figment",
+ "futures-util",
+ "redis",
+ "reqwest",
+ "sap-auth",
+ "sap-core",
+ "sap-live-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 1.0.69",
+ "tokio",
+ "tokio-tungstenite 0.21.0",
+ "tower 0.4.13",
+ "tower-http 0.5.2",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+ "wiremock",
+]
 
 [[package]]
 name = "want"

@@ -1,0 +1,42 @@
+[package]
+name = "voice-agent-gateway"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "voice_agent_gateway"
+path = "src/lib.rs"
+
+[[bin]]
+name = "voice-agent-gateway"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { workspace = true }
+axum = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+redis = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+anyhow = { workspace = true }
+thiserror = { workspace = true }
+tower-http = { workspace = true }
+futures-util = "0.3"
+reqwest = { workspace = true }
+tokio-tungstenite = { workspace = true }
+earshot = { workspace = true }
+figment = { workspace = true }
+sap-core = { path = "../../crates/sap-core" }
+sap-auth = { path = "../../crates/sap-auth" }
+sap-live-core = { path = "../../crates/sap-live-core" }
+
+[dev-dependencies]
+tokio = { workspace = true }
+serde_json = { workspace = true }
+tower = { workspace = true, features = ["util"] }
+tempfile = "3"
+wiremock = { workspace = true }
+futures-util = "0.3"

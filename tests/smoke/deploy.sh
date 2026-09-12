@@ -46,6 +46,9 @@ HOST_ENDPOINTS=(
   "8003:/health:diarization"
   "8004:/health:asr-live-fallback"
   "8005:/health:asr-live-fast-en"
+  "8010:/health:tts-primary"
+  "8011:/health:tts-fallback"
+  "3120:/health:tts-gateway"
   "8090:/health:dlq-worker"
 )
 

@@ -26,7 +26,7 @@ Operational guide for deploying SAP in an environment with **no internet access*
 - Docker 24+ with BuildKit.
 - 50 GB+ free disk (models + image layers + tar archive).
 - `git`, `curl`, `tar`, `md5sum`/`sha256sum`.
-- `huggingface-cli` (only for Qwen3-ASR, see §3).
+- `huggingface-cli` (only for Qwen3-ASR / Qwen3-TTS / Chatterbox, see §3).
 
 ### Airgapped host
 
@@ -46,11 +46,15 @@ Operational guide for deploying SAP in an environment with **no internet access*
 git clone <repo> sap && cd sap
 git checkout <release-tag>
 
-# 2. Download model weights (NOT the Qwen3-ASR, see below)
+# 2. Download model weights (NOT the Qwen3-ASR / TTS models, see below)
 bash scripts/fetch-models.sh
 
 # 3. Download Qwen3-ASR-1.7B from Hugging Face (requires internet)
 huggingface-cli download Qwen/Qwen3-ASR-1.7B --local-dir docker/models/qwen3-asr-1.7b
+
+# 3b. Download TTS models from Hugging Face (requires internet)
+huggingface-cli download Qwen/Qwen3-TTS-1.7B --local-dir docker/models/qwen3-tts-1.7b
+huggingface-cli download ResembleAI/chatterbox-multilingual-v3 --local-dir docker/models/chatterbox-multilingual-v3
 
 # 4. Build all images, tagged with the release version
 for svc in gateway preprocess-worker diarize-worker transcribe-worker \
@@ -64,6 +68,9 @@ docker build -f services/asr-tertiary/Dockerfile  -t sap-asr-tertiary:latest  .
 docker build -f services/diarization/Dockerfile   -t sap-diarization:latest   .
 docker build -f services/asr-live-fallback/Dockerfile -t sap-asr-live-fallback:latest .
 docker build -f services/asr-live-fast-en/Dockerfile  -t sap-asr-live-fast-en:latest .
+docker build -f services/tts-primary/Dockerfile   -t sap-tts-primary:latest   .
+docker build -f services/tts-fallback/Dockerfile  -t sap-tts-fallback:latest  .
+docker build -f services/tts-gateway/Dockerfile   -t sap-tts-gateway:latest   .
 docker build -f admin/Dockerfile                  -t sap-admin:latest        .
 
 # 5. Export all images to a single archive
@@ -83,10 +90,13 @@ docker save -o sap-images.tar \
   sap-diarization:latest \
   sap-asr-live-fallback:latest \
   sap-asr-live-fast-en:latest \
+  sap-tts-primary:latest \
+  sap-tts-fallback:latest \
+  sap-tts-gateway:latest \
   sap-admin:latest
 
 # 6. Verify the archive
-docker images | grep 'sap-' | wc -l   # expect 16
+docker images | grep 'sap-' | wc -l   # expect 19
 sha256sum sap-images.tar > sap-images.tar.sha256
 ```
 

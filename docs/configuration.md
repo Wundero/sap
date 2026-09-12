@@ -36,7 +36,10 @@ Read directly via `std::env::var` (not `SAP_`-prefixed):
 | `WHISPER_MODEL_PATH` | asr-secondary | Whisper ONNX model dir |
 | `PARAKEET_MODEL_PATH` | asr-tertiary | Parakeet-TDT ONNX model dir |
 | `SEGMENTATION_MODEL_PATH` / `EMBEDDING_MODEL_PATH` | diarization | pyannote / 3D-Speaker model dirs |
-| `MODEL_PATH` | asr-primary | Qwen3-ASR weights |
+| `MODEL_PATH` | asr-primary, tts-primary | Qwen3-ASR / Qwen3-TTS weights |
+| `FINETUNE_PATH` | tts-fallback | Chatterbox fine-tune dir |
+| `TTS_PRIMARY_URL` / `TTS_FALLBACK_URL` | tts-gateway | upstream TTS service URLs |
+| `TTS_VOICES_PATH` | tts-gateway | voice catalog TOML path |
 | `DLQ_PORT` | dlq-worker | health/HTTP port (8090) |
 | `LIVE_FALLBACK_MODEL_PATH` | asr-live-fallback | live fallback model dir |
 | `ZIPFORMER_EN_MODEL_PATH` | asr-live-fast-en | English Zipformer model dir |
@@ -51,6 +54,9 @@ The `SapConfig` defaults (`127.0.0.1:8000..8003`) are for **local (non-Docker) d
 | asr-secondary | `http://asr-secondary:8080` |
 | asr-tertiary | `http://asr-tertiary:8080` |
 | diarization | `http://diarization:8080` |
+| tts-primary | `http://tts-primary:8000` |
+| tts-fallback | `http://tts-fallback:8000` |
+| tts-gateway | `http://tts-gateway:3120` |
 
 The dev compose and Swarm stack set these via `SAP_ASR_*_URL` / `SAP_DIARIZATION_URL`.
 

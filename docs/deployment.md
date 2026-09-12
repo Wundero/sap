@@ -29,6 +29,7 @@ Exposed ports:
 | asr-primary / secondary / tertiary | 8000 / 8001 / 8002 |
 | diarization | 8003 |
 | asr-live-fallback / fast-en | 8004 / 8005 |
+| tts-primary / tts-fallback / tts-gateway | 8010 / 8011 / 3120 |
 | dlq-worker | 8090 |
 
 Worker `/health` ports (9101–9107) are internal-only; probe them via
@@ -61,8 +62,9 @@ docker stack deploy -c docker/docker-stack.yml sap
 docker stack rm sap   # teardown
 ```
 
-Deploy constraints: `asr-primary` is pinned to the `gpu=true` node; gateway/admin/infra are
-pinned to the manager; other workers to any worker node.
+Deploy constraints: `asr-primary` and `tts-primary` are pinned to the `gpu=true` node
+(`node.labels.gpu == true`); gateway/admin/infra are pinned to the manager; other workers to
+any worker node.
 
 ## Configuration
 

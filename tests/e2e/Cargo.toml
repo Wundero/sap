@@ -64,6 +64,11 @@ name = "live_full_cycle"
 path = "live_full_cycle.rs"
 harness = true
 
+[[test]]
+name = "tts"
+path = "tts.rs"
+harness = true
+
 [dependencies]
 tokio = { workspace = true }
 redis = { workspace = true, features = ["tokio-comp", "aio", "streams", "connection-manager"] }
@@ -98,3 +103,4 @@ align-merge-worker = { path = "../../services/align-merge-worker" }
 escalate-reconcile-worker = { path = "../../services/escalate-reconcile-worker" }
 speaker-label-worker = { path = "../../services/speaker-label-worker" }
 finalize-worker = { path = "../../services/finalize-worker" }
+tts-gateway = { path = "../../services/tts-gateway" }

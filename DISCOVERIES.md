@@ -1092,3 +1092,40 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - **`ReliableAudioRecorder`**: `channels?: number` config (default 1). >1 splits the capture stream, uses per-channel sequence indices starting at 0, sends a per-channel EOS on `stop()`, and fires `onSyncComplete` only once every channel's EOS is acked. `onChunkQueued`/`onChunkAcked` gain an optional channel arg.
 - **Limitation**: the Phase 17 HTTP `fallback-ingest` ack is a single watermark with no `channel`, so the SDK treats fallback acks as channel 0; multi-channel durable delivery over the fallback path is not supported server-side (documented, out of plan-19 scope).
 - **Process note**: the delegated SDK subagent exceeded its tool-call limit and was cancelled; the orchestrator completed `index.ts` wiring (multi-channel capture + per-channel EOS/sync) and added the channel framing tests in `tests/framing.test.ts`.
+
+## Phase 20 — TTS Streaming Service
+
+### Architecture / contract decisions
+
+- **Standalone 202 + stream resolution**: the PRD's `-> 202 { "tts_request_id" }` followed by streamed audio cannot be one HTTP response. Resolved as: standalone returns `202 Accepted`, `Content-Type: audio/wav`, header `x-tts-request-id: <uuid>`, and the audio as the chunked body. The id arrives in the status line/headers before the body completes. Conversation-attached returns `202 application/json` `{"tts_request_id": ...}` and delivers audio out-of-band. Documented in `routes.rs`; e2e asserts the header.
+- **Conversation client-stream contract is Phase 21 and does not exist yet.** `live-gateway`'s `ConnectionSet` is `Arc<RwLock<HashMap<SessionId, HashMap<StreamId, mpsc::UnboundedSender<LiveEvent>>>>>` — JSON-only; there is **no outbound binary path** on the live client socket (binary is inbound client-audio only). `services/voice-agent-gateway` does not exist. So `tts-gateway/src/conversation.rs` implements an abstract `ClientStreamSink` + `ClientFrame::{Json, AgentAudio}` and a concrete `RedisConversationSink` that `PUBLISH`es raw bytes to `conversation:{conversation_id}:agent_audio`. Unit-tested in isolation (order preservation, interleaving with a JSON frame, mid-stream cancel). **Phase 21 must subscribe to that channel and write `Message::Binary`, or widen `ConnectionSet` to carry a binary variant.**
+- **No agent-audio frame envelope.** PRD only mandates binary-vs-JSON discrimination, so agent audio is raw bytes; the transport (WS opcode Binary/Text) is the discriminator. If Phase 21 needs flags/markers, add them there.
+- **Hard error, no third tier**: uncovered language → 400 `"language not supported by either configured model"` before any upstream call (asserted by e2e: neither mock hit).
+
+### Detection / routing / voices
+
+- **Text LID is a self-contained classifier** (Unicode script ranges + per-language Latin stopword scoring) in `lid.rs` — no new crate, offline-safe, deterministic. Placeholder-quality: replace with a real text-LID model when selected; tests pin the clear cases. `normalize_language` preserves finetune tags (`pt-br`, `es-es`, `pt-pt`, `zh-cmn`, `es-mx-latam`) and strips other region subtags (`en-US`→`en`).
+- **Qwen3-TTS coverage set is a documented placeholder**: `PRIMARY_LANGUAGES = [en, zh, ja, ko, de, fr, ru, pt, es, it]`. Confirm against the actual Qwen3-TTS CustomVoice language list before relying on it. Chatterbox set is taken from PRD §4.2.
+- **Voice catalog is a 3-id placeholder** (`agent-default/warm/calm`), config-driven via figment `Toml::string`/`Toml::file`. Real catalog content remains the PRD §8 open question. `VoiceCatalog::load` falls back to `placeholder()` when the file is absent, so the gateway runs without a mount.
+- **Voice-cloning guard = `#[serde(deny_unknown_fields)]`** on `TtsStreamRequest` (Rust) and `model_config = ConfigDict(extra="forbid")` (Python). Any unknown field, notably `reference_audio`, is rejected at the boundary (4xx/422) before any model call — verified in gateway unit tests, e2e, and per-service smoke tests.
+
+### Model services (Python)
+
+- **Weights are volume-mounted, not baked**, despite `plans/02`/`plans/20` saying "baked into images" — the Dockerfile does not COPY weights (matches the actual `asr-primary` mechanism; flagged as pre-existing doc drift).
+- **`response_format=opus`**: `tts-primary` rejects it with 400 (no encoder in the honest path); `tts-fallback` accepts `ogg` for interface parity but still emits a WAV container. Codec work is outstanding. The gateway always requests `wav`.
+- **`tts-fallback.checkpoint_for()`** (finetune preference, PRD §4.2) is implemented and unit-tested but **not yet wired into `load_model`/`synthesize`** — the Chatterbox engine adapter is a placeholder; the language/checkpoint selection seam is ready.
+- **Python smoke tests were not executed locally**: host Python has no `fastapi`/`pytest` and the environment is offline, so they were validated by `py_compile`/`ast.parse` only. The subagent additionally ran the pure functions (`checkpoint_for`, `wav_header`, `_normalize_language`) against the real source with stubbed fastapi/pydantic modules. Run `pytest services/tts-primary/tests services/tts-fallback/tests` once deps are available.
+
+### Infra
+
+- **Workspace excludes**: `services/tts-primary` and `services/tts-fallback` are Python directories and must stay in root `Cargo.toml` `exclude` or the `services/*` glob breaks `cargo`. `services/tts-gateway` auto-includes.
+- **Ports**: tts-primary host 8010→8000 (GPU), tts-fallback host 8011→8000 (CPU), tts-gateway 3120. Swarm: primary pinned `node.labels.gpu == true` with `generic_resources: NVIDIA-GPU`; gateway mounts external config `sap_voices` (create with `docker config create sap_voices docker/config/voices.toml` before `stack deploy`).
+- `Cargo.lock` only gained `tts-gateway` (no new external crates: `figment`, `async-trait`, `reqwest`, `futures-util`, `wiremock` were already in the lock).
+
+### Verification
+
+- `cargo test --workspace -- --test-threads=1` (with `SHERPA_ONNX_LIB_DIR` + `LD_LIBRARY_PATH`) = **781 passed / 0 failed**, including new `tts-gateway` (36 tests) and `tests/e2e/tts.rs` (6 passed, 1 ignored for Phase 21).
+- `cargo clippy --workspace -- -D warnings` clean; `cargo clippy -p e2e-passthrough --test tts -- -D warnings` clean.
+- `cargo fmt --all -- --check` flags only pre-existing drift (`crates/sap-core/src/security.rs`, `tests/e2e/live_handoff.rs`, `tests/integration/*`); no Phase 20 file is unformatted.
+- `docker compose config` + `docker stack config` validate.
+- **Commit granularity deviation**: the plan listed separate LID/voices/route/delivery/cancel commits, but `tts-gateway` is one interlinked lib crate (every module is referenced from `lib.rs`/`routes.rs`), so splitting would leave non-compiling intermediates. Landed as one `feat(tts-gateway)` commit instead.

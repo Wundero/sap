@@ -1,0 +1,9 @@
+vllm>=0.6.0
+vllm-omni  # best-effort: imported lazily inside load_model(); the service imports fine without it (model load fails loudly)
+fastapi>=0.110
+uvicorn>=0.29
+torch>=2.4
+transformers>=4.44
+soundfile>=0.12
+numpy>=1.26
+pydantic>=2.6

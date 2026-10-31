@@ -1,0 +1,19 @@
+[package]
+name = "sap-usage"
+version = "0.1.0"
+edition = "2024"
+description = "Postgres usage-event recorder: one `usage_events` row per completed run"
+
+[dependencies]
+sqlx = { workspace = true, features = ["chrono", "json", "macros"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+chrono = { workspace = true }
+uuid = { workspace = true }
+tracing = { workspace = true }
+thiserror = { workspace = true }
+sap-core = { path = "../sap-core" }
+sap-otel = { path = "../sap-otel" }
+
+[dev-dependencies]
+tokio = { workspace = true }

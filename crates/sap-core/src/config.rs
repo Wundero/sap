@@ -42,6 +42,77 @@ pub struct SapConfig {
     /// Base URL of the diarization model service.
     #[serde(default = "default_diarization_url")]
     pub diarization_url: String,
+    /// Usage-metrics limits bounding caller-supplied metadata + external ids.
+    #[serde(default)]
+    pub usage: UsageLimits,
+}
+
+/// Usage-metrics limits: bounds on caller-supplied usage metadata and
+/// external identifiers that control flattening, sanitization, and storage.
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
+pub struct UsageLimits {
+    /// Limits applied to the caller-supplied metadata JSON.
+    #[serde(default)]
+    pub metadata: MetadataLimits,
+    /// Limits applied to the caller-supplied external identifier.
+    #[serde(default)]
+    pub external_id: ExternalIdLimits,
+}
+
+/// Limits applied to caller-supplied metadata JSON.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct MetadataLimits {
+    /// Maximum nesting depth before remaining values are pruned/encoded.
+    #[serde(default = "default_metadata_max_depth")]
+    pub max_depth: usize,
+    /// Maximum number of flattened attribute keys.
+    #[serde(default = "default_metadata_max_keys")]
+    pub max_keys: usize,
+    /// Maximum character length of a flattened attribute value.
+    #[serde(default = "default_metadata_max_value_length")]
+    pub max_value_length: usize,
+}
+
+impl Default for MetadataLimits {
+    fn default() -> Self {
+        Self {
+            max_depth: default_metadata_max_depth(),
+            max_keys: default_metadata_max_keys(),
+            max_value_length: default_metadata_max_value_length(),
+        }
+    }
+}
+
+/// Limits applied to the caller-supplied external identifier.
+#[derive(Debug, Clone, Deserialize, PartialEq)]
+pub struct ExternalIdLimits {
+    /// Maximum character length of the external identifier.
+    #[serde(default = "default_external_id_max_length")]
+    pub max_length: usize,
+}
+
+impl Default for ExternalIdLimits {
+    fn default() -> Self {
+        Self {
+            max_length: default_external_id_max_length(),
+        }
+    }
+}
+
+fn default_metadata_max_depth() -> usize {
+    8
+}
+
+fn default_metadata_max_keys() -> usize {
+    64
+}
+
+fn default_metadata_max_value_length() -> usize {
+    1024
+}
+
+fn default_external_id_max_length() -> usize {
+    256
 }
 
 fn default_postgres_url() -> String {
@@ -94,7 +165,7 @@ impl SapConfig {
     pub fn load() -> Result<Self, Box<figment::Error>> {
         Figment::new()
             .merge(Toml::file("sap.toml"))
-            .merge(Env::prefixed("SAP_"))
+            .merge(Env::prefixed("SAP_").split("__"))
             .extract()
             .map_err(Box::new)
     }
@@ -118,6 +189,7 @@ mod tests {
             asr_secondary_url: default_asr_secondary_url(),
             asr_tertiary_url: default_asr_tertiary_url(),
             diarization_url: default_diarization_url(),
+            usage: UsageLimits::default(),
         };
         assert_eq!(cfg.redis_url, "redis://localhost:6379");
         assert_eq!(
@@ -133,6 +205,10 @@ mod tests {
         assert_eq!(cfg.asr_secondary_url, "http://127.0.0.1:8001");
         assert_eq!(cfg.asr_tertiary_url, "http://127.0.0.1:8002");
         assert_eq!(cfg.diarization_url, "http://127.0.0.1:8003");
+        assert_eq!(cfg.usage.metadata.max_depth, 8);
+        assert_eq!(cfg.usage.metadata.max_keys, 64);
+        assert_eq!(cfg.usage.metadata.max_value_length, 1024);
+        assert_eq!(cfg.usage.external_id.max_length, 256);
     }
 
     #[test]
@@ -149,6 +225,7 @@ mod tests {
             asr_secondary_url: "http://10.0.0.6:9001".into(),
             asr_tertiary_url: "http://10.0.0.7:9002".into(),
             diarization_url: "http://10.0.0.8:9003".into(),
+            usage: UsageLimits::default(),
         };
         assert_eq!(cfg.redis_url, "redis://custom:6380");
         assert_eq!(

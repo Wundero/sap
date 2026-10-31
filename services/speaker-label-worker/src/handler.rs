@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use redis::AsyncCommands;
 use redis::aio::ConnectionManager;
@@ -63,6 +64,11 @@ pub struct SpeakerLabelDeps {
     pub config: SpeakerLabelConfig,
 }
 
+/// Model name recorded for embedding-extraction calls (snippet batches and
+/// cluster-centroid computation). The embedding model path is not carried on
+/// [`SpeakerLabelDeps`], so the generic name is used.
+const EMBEDDING_MODEL: &str = "embedding";
+
 /// A candidate speaker embedding for matching.
 struct Candidate {
     label: String,
@@ -72,34 +78,51 @@ struct Candidate {
     embedding: Vec<f32>,
 }
 
+/// Shared read-only environment threaded through the labeling dispatch.
+struct LabelEnv<'a> {
+    conn: &'a ConnectionManager,
+    job_id: &'a str,
+    deps: &'a SpeakerLabelDeps,
+}
+
 /// Process a [`SpeakerLabelMessage`].
+///
+/// Owns the message so accumulated usage (model calls + stage timing) can be
+/// recorded and forwarded to the finalize worker verbatim.
 ///
 /// # Errors
 ///
 /// Returns an error when tier dispatch, matching, or Redis persistence fails.
 pub async fn handle(
     conn: ConnectionManager,
-    msg: &SpeakerLabelMessage,
+    mut msg: SpeakerLabelMessage,
     deps: &SpeakerLabelDeps,
 ) -> anyhow::Result<()> {
+    let stage_started = Instant::now();
     let job_id = msg.job_id.to_string();
     let job_key = format!("job:{job_id}");
 
     let done: Option<String> = conn.clone().hget(&job_key, "speaker_label_done").await?;
     if done.as_deref() == Some("1") {
         info!(job_id = %job_id, "speaker-label already done, forwarding to finalize");
-        forward_to_finalize(&conn, &job_key, msg.job_id).await?;
+        forward_to_finalize(&conn, &job_key, &msg).await?;
+        record_stage(&mut msg, &job_id, stage_started.elapsed());
         return Ok(());
     }
 
     let mut state = JobState::new(conn.clone());
     let mut segments = state.get_segments(&job_id).await?;
 
+    let env = LabelEnv {
+        conn: &conn,
+        job_id: &job_id,
+        deps,
+    };
     let resolved = if msg.channel_speakers.is_some() && segments.iter().any(|s| s.channel.is_some())
     {
-        label_by_channel(msg, &mut segments, &conn, &job_id, deps).await?
+        label_by_channel(&mut msg, &mut segments, &env).await?
     } else {
-        label_top_level(msg, &mut segments, &conn, &job_id, deps).await?
+        label_top_level(&mut msg, &mut segments, &env).await?
     };
 
     if msg.replace_labels_in_transcript {
@@ -114,7 +137,7 @@ pub async fn handle(
         .query_async::<_, i64>(&mut conn.clone())
         .await?;
 
-    forward_to_finalize(&conn, &job_key, msg.job_id).await?;
+    forward_to_finalize(&conn, &job_key, &msg).await?;
 
     cmd("HSETNX")
         .arg(&job_key)
@@ -122,6 +145,8 @@ pub async fn handle(
         .arg("1")
         .query_async::<_, ()>(&mut conn.clone())
         .await?;
+
+    record_stage(&mut msg, &job_id, stage_started.elapsed());
 
     Ok(())
 }
@@ -133,34 +158,25 @@ pub async fn handle(
 /// the matched label for covered user ids. Returns the matched enrolled
 /// speakers for in-transcript name replacement (empty outside `in_cluster`).
 async fn label_top_level(
-    msg: &SpeakerLabelMessage,
+    msg: &mut SpeakerLabelMessage,
     segments: &mut [Segment],
-    conn: &ConnectionManager,
-    job_id: &str,
-    deps: &SpeakerLabelDeps,
+    env: &LabelEnv<'_>,
 ) -> anyhow::Result<Vec<ResolvedSpeaker>> {
-    match &msg.speaker_source {
+    match msg.speaker_source.clone() {
         None => {
             clear_labels(segments, None);
             if msg.num_speakers.is_some() {
-                debug!(job_id = %job_id, "count-only tier: clusters remain unlabeled");
+                debug!(job_id = %env.job_id, "count-only tier: clusters remain unlabeled");
             } else {
-                debug!(job_id = %job_id, "passthrough: cleared speaker labels");
+                debug!(job_id = %env.job_id, "passthrough: cleared speaker labels");
             }
             Ok(Vec::new())
         }
         Some(source) => {
-            let (matches, resolved) = dispatch(
-                source,
-                segments,
-                None,
-                &msg.speaker_labels,
-                conn,
-                job_id,
-                deps,
-            )
-            .await?;
-            write_speaker_matches(conn, job_id, &matches).await?;
+            let speaker_labels = msg.speaker_labels.clone();
+            let (matches, resolved) =
+                dispatch(&source, segments, None, &speaker_labels, env, msg).await?;
+            write_speaker_matches(env.conn, env.job_id, &matches).await?;
             Ok(resolved)
         }
     }
@@ -175,11 +191,9 @@ async fn label_top_level(
 /// input) are treated as "none" tier. Returns the matched enrolled speakers
 /// across all channels for in-transcript name replacement.
 async fn label_by_channel(
-    msg: &SpeakerLabelMessage,
+    msg: &mut SpeakerLabelMessage,
     segments: &mut [Segment],
-    conn: &ConnectionManager,
-    job_id: &str,
-    deps: &SpeakerLabelDeps,
+    env: &LabelEnv<'_>,
 ) -> anyhow::Result<Vec<ResolvedSpeaker>> {
     let channels: BTreeSet<i32> = segments.iter().filter_map(|s| s.channel).collect();
 
@@ -202,20 +216,12 @@ async fn label_by_channel(
         match &eff_source {
             None => {
                 clear_labels(segments, Some(channel));
-                debug!(job_id = %job_id, channel, "channel labeling tier: none/count-only");
+                debug!(job_id = %env.job_id, channel, "channel labeling tier: none/count-only");
             }
             Some(source) => {
                 did_full_label = true;
-                let (matches, resolved) = dispatch(
-                    source,
-                    segments,
-                    Some(channel),
-                    &eff_labels,
-                    conn,
-                    job_id,
-                    deps,
-                )
-                .await?;
+                let (matches, resolved) =
+                    dispatch(source, segments, Some(channel), &eff_labels, env, msg).await?;
                 all_matches.extend(matches);
                 all_resolved.extend(resolved);
             }
@@ -230,7 +236,7 @@ async fn label_by_channel(
     }
 
     if did_full_label {
-        write_speaker_matches(conn, job_id, &all_matches).await?;
+        write_speaker_matches(env.conn, env.job_id, &all_matches).await?;
     }
 
     Ok(all_resolved)
@@ -245,13 +251,12 @@ async fn dispatch(
     segments: &mut [Segment],
     channel: Option<i32>,
     speaker_labels: &Option<HashMap<String, String>>,
-    conn: &ConnectionManager,
-    job_id: &str,
-    deps: &SpeakerLabelDeps,
+    env: &LabelEnv<'_>,
+    msg: &mut SpeakerLabelMessage,
 ) -> anyhow::Result<(Vec<SpeakerMatchRecord>, Vec<ResolvedSpeaker>)> {
     match source {
         SpeakerSource::InCluster { ids, .. } => {
-            let pool = deps.pool.as_ref().ok_or_else(|| {
+            let pool = env.deps.pool.as_ref().ok_or_else(|| {
                 anyhow::anyhow!("in_cluster speaker source requires a postgres pool")
             })?;
             let speaker_ids = parse_ids(ids.as_deref().unwrap_or(&[]))?;
@@ -273,8 +278,8 @@ async fn dispatch(
                 channel,
                 candidates,
                 speaker_labels,
-                job_id,
-                deps,
+                env,
+                msg,
                 true,
             )
             .await
@@ -287,20 +292,23 @@ async fn dispatch(
                 anyhow::anyhow!("external_api speaker source requires api_base_url")
             })?;
             let user_ids = user_ids.clone().unwrap_or_default();
-            let mut cache = sap_redis::cache::Cache::new(conn.clone());
+            let mut cache = sap_redis::cache::Cache::new(env.conn.clone());
             let config = external_api::ExternalApiConfig {
-                default_cache_ttl_seconds: deps.config.external_api_default_cache_ttl,
+                default_cache_ttl_seconds: env.deps.config.external_api_default_cache_ttl,
             };
             let snippets =
                 external_api::fetch_user_snippets(base, &user_ids, &mut cache, &config).await?;
-            let candidates = embed_snippets(snippets, deps.embedding.as_ref()).await?;
+            let audio_bytes = snippets.iter().map(|s| s.audio_bytes.len() as u64).sum();
+            let started = Instant::now();
+            let candidates = embed_snippets(snippets, env.deps.embedding.as_ref()).await?;
+            record_embedding_call(msg, env.job_id, 0.0, audio_bytes, started.elapsed());
             label_with_candidates(
                 segments,
                 channel,
                 candidates,
                 speaker_labels,
-                job_id,
-                deps,
+                env,
+                msg,
                 false,
             )
             .await
@@ -331,19 +339,26 @@ async fn dispatch(
             .await?;
             for failure in &fetched.decode_failures {
                 warn!(
-                    job_id,
+                    job_id = %env.job_id,
                     user_id = %failure,
                     "external_postgres snippet failed to decode as audio"
                 );
             }
-            let candidates = embed_snippets(fetched.snippets, deps.embedding.as_ref()).await?;
+            let audio_bytes = fetched
+                .snippets
+                .iter()
+                .map(|s| s.audio_bytes.len() as u64)
+                .sum();
+            let started = Instant::now();
+            let candidates = embed_snippets(fetched.snippets, env.deps.embedding.as_ref()).await?;
+            record_embedding_call(msg, env.job_id, 0.0, audio_bytes, started.elapsed());
             label_with_candidates(
                 segments,
                 channel,
                 candidates,
                 speaker_labels,
-                job_id,
-                deps,
+                env,
+                msg,
                 false,
             )
             .await
@@ -383,18 +398,23 @@ async fn label_with_candidates(
     channel: Option<i32>,
     candidates: Vec<Candidate>,
     speaker_labels: &Option<HashMap<String, String>>,
-    job_id: &str,
-    deps: &SpeakerLabelDeps,
+    env: &LabelEnv<'_>,
+    msg: &mut SpeakerLabelMessage,
     in_cluster: bool,
 ) -> anyhow::Result<(Vec<SpeakerMatchRecord>, Vec<ResolvedSpeaker>)> {
-    let audio_path = format!("{}/{job_id}/original.wav", deps.config.shared_volume);
+    let audio_path = format!(
+        "{}/{}/original.wav",
+        env.deps.config.shared_volume, env.job_id
+    );
+    let started = Instant::now();
     let centroids = crate::label::compute_cluster_centroids(
         segments,
         channel,
         &audio_path,
-        deps.embedding.as_ref(),
+        env.deps.embedding.as_ref(),
     )
     .await?;
+    record_embedding_call(msg, env.job_id, 0.0, 0, started.elapsed());
 
     let candidate_embeddings: Vec<Vec<f32>> =
         candidates.iter().map(|c| c.embedding.clone()).collect();
@@ -402,7 +422,7 @@ async fn label_with_candidates(
     let matches = sap_core::matching::match_clusters(
         &centroid_vecs,
         &candidate_embeddings,
-        deps.config.similarity_threshold,
+        env.deps.config.similarity_threshold,
     );
 
     let mut labels: HashMap<String, (String, Option<Uuid>, f64)> = HashMap::new();
@@ -450,7 +470,12 @@ async fn label_with_candidates(
     }
 
     let speaker_matches = if in_cluster {
-        build_speaker_matches(segments, &labels, job_id, &deps.config.shared_volume)?
+        build_speaker_matches(
+            segments,
+            &labels,
+            env.job_id,
+            &env.deps.config.shared_volume,
+        )?
     } else {
         Vec::new()
     };
@@ -544,11 +569,12 @@ fn parse_ids(ids: &[String]) -> anyhow::Result<Vec<Uuid>> {
         .collect()
 }
 
-/// Forward the job to the finalize queue with its stored webhook URL.
+/// Forward the job to the finalize queue with its stored webhook URL and the
+/// accumulated usage context/accumulator carried on the message.
 async fn forward_to_finalize(
     conn: &ConnectionManager,
     job_key: &str,
-    job_id: sap_core::types::JobId,
+    msg: &SpeakerLabelMessage,
 ) -> anyhow::Result<()> {
     let mut producer = StreamProducer::new(conn.clone());
     let webhook_url: Option<String> = cmd("HGET")
@@ -560,10 +586,41 @@ async fn forward_to_finalize(
         .enqueue(
             Q_FINALIZE,
             &FinalizeMessage {
-                job_id,
+                job_id: msg.job_id,
                 webhook_url,
+                usage_context: msg.usage_context.clone(),
+                usage: msg.usage.clone(),
             },
         )
         .await?;
     Ok(())
+}
+
+/// Record one embedding-extraction model call in both the message accumulator
+/// and the process-wide usage meter.
+fn record_embedding_call(
+    msg: &mut SpeakerLabelMessage,
+    job_id: &str,
+    audio_seconds: f64,
+    audio_bytes: u64,
+    elapsed: Duration,
+) {
+    msg.usage
+        .record_model(EMBEDDING_MODEL, "", audio_seconds, audio_bytes, elapsed);
+    sap_otel::usage_meter().record_model(
+        job_id,
+        &msg.usage_context,
+        EMBEDDING_MODEL,
+        "",
+        audio_seconds,
+        audio_bytes,
+        elapsed,
+    );
+}
+
+/// Record the `speaker_label` stage duration in both the message accumulator
+/// and the process-wide usage meter.
+fn record_stage(msg: &mut SpeakerLabelMessage, job_id: &str, elapsed: Duration) {
+    msg.usage.record_stage("speaker_label", elapsed);
+    sap_otel::usage_meter().record_stage(job_id, &msg.usage_context, "speaker_label", elapsed);
 }

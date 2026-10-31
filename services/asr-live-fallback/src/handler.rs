@@ -11,6 +11,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use sap_live_core::chunk::{ChunkFrame, parse_frame};
+use tracing::Instrument;
 
 pub mod engine;
 pub mod event;
@@ -49,54 +50,62 @@ pub async fn ws_stream(State(state): State<AppState>, ws: WebSocketUpgrade) -> i
             }
         };
 
-        let mut buf = Vec::new();
-        while let Some(msg) = socket.recv().await {
-            match msg {
-                Ok(Message::Binary(data)) => {
-                    buf.extend_from_slice(&data);
-                    let frames = drain_frames(&mut buf);
-                    for frame in frames {
-                        if frame.is_audio() {
-                            let samples = pcm_i16_to_f32(&frame.payload);
-                            match state.engine.decode_chunk(&mut *stream, &samples, 16_000) {
-                                Ok(events) => {
-                                    if send_events(&mut socket, events).await.is_err() {
-                                        return;
+        let run_id = stream.run_id().to_string();
+        let ctx = sap_otel::UsageContext::default();
+        let span = sap_otel::span("asr_live_fallback.stream", &run_id, &ctx);
+
+        async move {
+            let mut buf = Vec::new();
+            while let Some(msg) = socket.recv().await {
+                match msg {
+                    Ok(Message::Binary(data)) => {
+                        buf.extend_from_slice(&data);
+                        let frames = drain_frames(&mut buf);
+                        for frame in frames {
+                            if frame.is_audio() {
+                                let samples = pcm_i16_to_f32(&frame.payload);
+                                match state.engine.decode_chunk(&mut *stream, &samples, 16_000) {
+                                    Ok(events) => {
+                                        if send_events(&mut socket, events).await.is_err() {
+                                            return;
+                                        }
+                                    }
+                                    Err(err) => {
+                                        tracing::error!(%err, "decode chunk failed");
                                     }
                                 }
-                                Err(err) => {
-                                    tracing::error!(%err, "decode chunk failed");
-                                }
                             }
-                        }
-                        if frame.is_end_of_stream() {
-                            match state.engine.end_stream(&mut *stream) {
-                                Ok(events) => {
-                                    let _ = send_events(&mut socket, events).await;
+                            if frame.is_end_of_stream() {
+                                match state.engine.end_stream(&mut *stream) {
+                                    Ok(events) => {
+                                        let _ = send_events(&mut socket, events).await;
+                                    }
+                                    Err(err) => {
+                                        tracing::error!(%err, "end stream failed");
+                                    }
                                 }
-                                Err(err) => {
-                                    tracing::error!(%err, "end stream failed");
-                                }
+                                let _ = socket.close().await;
+                                return;
                             }
-                            let _ = socket.close().await;
-                            return;
                         }
                     }
-                }
-                Ok(Message::Close(_)) => break,
-                Ok(Message::Ping(payload)) => {
-                    if socket.send(Message::Pong(payload)).await.is_err() {
+                    Ok(Message::Close(_)) => break,
+                    Ok(Message::Ping(payload)) => {
+                        if socket.send(Message::Pong(payload)).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(Message::Pong(_) | Message::Text(_)) => {}
+                    Err(err) => {
+                        tracing::error!(%err, "websocket receive error");
                         break;
                     }
                 }
-                Ok(Message::Pong(_) | Message::Text(_)) => {}
-                Err(err) => {
-                    tracing::error!(%err, "websocket receive error");
-                    break;
-                }
             }
+            let _ = socket.close().await;
         }
-        let _ = socket.close().await;
+        .instrument(span)
+        .await;
     })
 }
 

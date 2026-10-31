@@ -8,6 +8,7 @@ use std::sync::Arc;
 use redis::aio::ConnectionManager;
 use redis::cmd;
 use sap_core::types::{ChannelSpeakers, JobId, Segment, SpeakerCluster, SpeakerSource};
+use sap_core::usage::{UsageAccumulator, UsageContext};
 use sap_queue::messages::{FinalizeMessage, SpeakerLabelMessage};
 use sap_queue::streams::Q_FINALIZE;
 use sap_redis::consumer::StreamConsumer;
@@ -124,12 +125,14 @@ async fn clears_labels_preserves_clusters_and_forwards_webhook() {
         channel_speakers: None,
         speaker_labels: None,
         replace_labels_in_transcript: false,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
     producer
         .enqueue("q:speaker-label", &msg)
         .await
         .expect("enqueue speaker-label message");
-    handler::handle(conn.clone(), &msg, &deps())
+    handler::handle(conn.clone(), msg, &deps())
         .await
         .expect("handler succeeds");
 
@@ -173,8 +176,10 @@ async fn no_webhook_url_means_none_in_finalize_message() {
         channel_speakers: None,
         speaker_labels: None,
         replace_labels_in_transcript: false,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
-    handler::handle(conn.clone(), &msg, &deps())
+    handler::handle(conn.clone(), msg, &deps())
         .await
         .expect("handler succeeds");
 
@@ -335,6 +340,8 @@ async fn per_channel_speakers_resolve_and_override_labels() {
         ]),
         speaker_labels: None,
         replace_labels_in_transcript: false,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     let deps = SpeakerLabelDeps {
@@ -346,7 +353,7 @@ async fn per_channel_speakers_resolve_and_override_labels() {
         },
     };
 
-    handler::handle(conn.clone(), &msg, &deps)
+    handler::handle(conn.clone(), msg, &deps)
         .await
         .expect("handler succeeds");
 
@@ -444,6 +451,8 @@ async fn run_name_replacement(replace: bool) -> Vec<Segment> {
             "Clinician".to_string(),
         )])),
         replace_labels_in_transcript: replace,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     let deps = SpeakerLabelDeps {
@@ -455,7 +464,7 @@ async fn run_name_replacement(replace: bool) -> Vec<Segment> {
         },
     };
 
-    handler::handle(conn.clone(), &msg, &deps)
+    handler::handle(conn.clone(), msg, &deps)
         .await
         .expect("handler succeeds");
 

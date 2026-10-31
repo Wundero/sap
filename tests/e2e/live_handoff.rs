@@ -80,9 +80,8 @@ type Ws =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
 async fn connect_stream(session_id: &str, token: &str) -> anyhow::Result<Ws> {
-    let url = format!(
-        "ws://localhost:8090/v1/live-sessions/{session_id}/stream?access_token={token}"
-    );
+    let url =
+        format!("ws://localhost:8090/v1/live-sessions/{session_id}/stream?access_token={token}");
     let (ws, _) = tokio_tungstenite::connect_async(url).await?;
     Ok(ws)
 }
@@ -167,7 +166,10 @@ handoff_test!(closed_submit_produces_result, {
 
     let result = poll_result(&job_id, Duration::from_secs(300)).await?;
     assert_eq!(result["job_id"].as_str().unwrap(), job_id);
-    assert!(result["segments"].as_array().is_some(), "result has segments");
+    assert!(
+        result["segments"].as_array().is_some(),
+        "result has segments"
+    );
     Ok(())
 });
 
@@ -207,7 +209,10 @@ handoff_test!(idempotent_double_submit_open, {
     close_stream(&mut ws, seq).await;
 
     let result = poll_result(b1["job_id"].as_str().unwrap(), Duration::from_secs(300)).await?;
-    assert_eq!(result["job_id"].as_str().unwrap(), b1["job_id"].as_str().unwrap());
+    assert_eq!(
+        result["job_id"].as_str().unwrap(),
+        b1["job_id"].as_str().unwrap()
+    );
     Ok(())
 });
 
@@ -347,9 +352,7 @@ handoff_test!(webhook_delivery_on_submit, {
     // The webhook should have been delivered by finalize-worker.
     let received_requests = server.received_requests().await.unwrap();
     assert!(
-        received_requests
-            .iter()
-            .any(|r| r.url.path() == "/webhook"),
+        received_requests.iter().any(|r| r.url.path() == "/webhook"),
         "webhook delivered"
     );
     Ok(())

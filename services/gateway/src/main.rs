@@ -2,20 +2,16 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 
 use anyhow::Context;
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::util::SubscriberInitExt;
 
 use gateway::config::GatewayConfig;
 use gateway::routes;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::registry()
-        .with(tracing_subscriber::fmt::layer())
-        .with(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
+    let _guard = sap_otel::init("gateway")?;
 
     let config = GatewayConfig::load()?;
 
@@ -29,6 +25,7 @@ async fn main() -> anyhow::Result<()> {
     let state = Arc::new(routes::AppState {
         conn,
         config: config.clone(),
+        active_runs: Arc::new(AtomicU64::new(0)),
     });
 
     let app = routes::create_router(state);

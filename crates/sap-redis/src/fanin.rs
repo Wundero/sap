@@ -3,6 +3,7 @@
 use redis::aio::ConnectionManager;
 use redis::{RedisResult, cmd};
 use sap_core::types::JobId;
+use sap_core::usage::{UsageAccumulator, UsageContext};
 use sap_queue::messages::AlignMergeMessage;
 
 /// A fan-in gate that triggers a downstream stream exactly once when all
@@ -31,6 +32,8 @@ impl FanInGate {
         &mut self,
         job_id: &str,
         stage: &str,
+        usage_context: &UsageContext,
+        usage: &UsageAccumulator,
         required_stages: &[&str],
         downstream_key: &str,
     ) -> RedisResult<bool> {
@@ -44,6 +47,20 @@ impl FanInGate {
             .arg("1")
             .query_async(&mut self.conn)
             .await?;
+
+        // Persist this stage's usage on first completion only. A redelivery
+        // re-parses the original message (pre-stage usage) and must not clobber
+        // the real per-stage accumulator already stored here.
+        if set == 1 {
+            let usage_field = format!("usage:{stage}");
+            let usage_json = serde_json::to_string(usage).expect("serialize UsageAccumulator");
+            cmd("HSET")
+                .arg(&job_key)
+                .arg(&usage_field)
+                .arg(&usage_json)
+                .query_async::<_, ()>(&mut self.conn)
+                .await?;
+        }
 
         let fields: Vec<String> = required_stages
             .iter()
@@ -59,10 +76,32 @@ impl FanInGate {
         let all_done = results.iter().all(|v| v.as_deref() == Some("1"));
 
         if all_done && set == 1 {
+            // Merge every required stage's usage accumulator into one record.
+            let usage_fields: Vec<String> = required_stages
+                .iter()
+                .map(|s| format!("usage:{s}"))
+                .collect();
+            let usage_results: Vec<Option<String>> = cmd("HMGET")
+                .arg(&job_key)
+                .arg(&usage_fields)
+                .query_async(&mut self.conn)
+                .await?;
+
+            let mut merged = UsageAccumulator::default();
+            for json in usage_results.into_iter().flatten() {
+                if let Ok(acc) = serde_json::from_str::<UsageAccumulator>(&json) {
+                    merged.merge(&acc);
+                }
+            }
+
             let parsed = uuid::Uuid::parse_str(job_id)
                 .map(JobId::from)
                 .unwrap_or_else(|_| JobId::new());
-            let msg = AlignMergeMessage { job_id: parsed };
+            let msg = AlignMergeMessage {
+                job_id: parsed,
+                usage_context: usage_context.clone(),
+                usage: merged,
+            };
             let data = serde_json::to_string(&msg).expect("serialize AlignMergeMessage");
             cmd("XADD")
                 .arg(downstream_key)
@@ -107,6 +146,8 @@ mod tests {
             .check_and_enqueue(
                 &job_id,
                 "preprocess",
+                &UsageContext::default(),
+                &UsageAccumulator::default(),
                 &["preprocess", "diarize", "transcribe"],
                 downstream,
             )
@@ -134,17 +175,38 @@ mod tests {
         let stages = ["preprocess", "diarize", "transcribe"];
 
         let r1 = gate
-            .check_and_enqueue(&job_id, "preprocess", &stages, downstream)
+            .check_and_enqueue(
+                &job_id,
+                "preprocess",
+                &UsageContext::default(),
+                &UsageAccumulator::default(),
+                &stages,
+                downstream,
+            )
             .await
             .unwrap();
         assert!(!r1);
         let r2 = gate
-            .check_and_enqueue(&job_id, "diarize", &stages, downstream)
+            .check_and_enqueue(
+                &job_id,
+                "diarize",
+                &UsageContext::default(),
+                &UsageAccumulator::default(),
+                &stages,
+                downstream,
+            )
             .await
             .unwrap();
         assert!(!r2);
         let r3 = gate
-            .check_and_enqueue(&job_id, "transcribe", &stages, downstream)
+            .check_and_enqueue(
+                &job_id,
+                "transcribe",
+                &UsageContext::default(),
+                &UsageAccumulator::default(),
+                &stages,
+                downstream,
+            )
             .await
             .unwrap();
         assert!(r3, "last stage triggers downstream");
@@ -168,21 +230,49 @@ mod tests {
         let stages = ["preprocess", "diarize", "transcribe"];
 
         // Complete all three stages.
-        gate.check_and_enqueue(&job_id, "preprocess", &stages, downstream)
-            .await
-            .unwrap();
-        gate.check_and_enqueue(&job_id, "diarize", &stages, downstream)
-            .await
-            .unwrap();
+        gate.check_and_enqueue(
+            &job_id,
+            "preprocess",
+            &UsageContext::default(),
+            &UsageAccumulator::default(),
+            &stages,
+            downstream,
+        )
+        .await
+        .unwrap();
+        gate.check_and_enqueue(
+            &job_id,
+            "diarize",
+            &UsageContext::default(),
+            &UsageAccumulator::default(),
+            &stages,
+            downstream,
+        )
+        .await
+        .unwrap();
         let r = gate
-            .check_and_enqueue(&job_id, "transcribe", &stages, downstream)
+            .check_and_enqueue(
+                &job_id,
+                "transcribe",
+                &UsageContext::default(),
+                &UsageAccumulator::default(),
+                &stages,
+                downstream,
+            )
             .await
             .unwrap();
         assert!(r, "first completion of last stage triggers");
 
         // Duplicate the last stage — must NOT trigger again.
         let dup = gate
-            .check_and_enqueue(&job_id, "transcribe", &stages, downstream)
+            .check_and_enqueue(
+                &job_id,
+                "transcribe",
+                &UsageContext::default(),
+                &UsageAccumulator::default(),
+                &stages,
+                downstream,
+            )
             .await
             .unwrap();
         assert!(!dup, "duplicate stage completion is a no-op");

@@ -9,7 +9,7 @@ use handler::{AppState, SherpaLiveEngine, router};
 use sherpa_onnx::{OnlineRecognizerConfig, OnlineTransducerModelConfig};
 
 fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt::init();
+    let _guard = sap_otel::init("asr-live-fast-en")?;
 
     let model_path =
         std::env::var("ZIPFORMER_EN_MODEL_PATH").unwrap_or_else(|_| "/models/zipformer-en".into());

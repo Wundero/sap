@@ -7,6 +7,7 @@
 use redis::aio::ConnectionManager;
 use redis::cmd;
 use sap_core::types::{JobId, Segment, SpeakerCluster};
+use sap_core::usage::{UsageAccumulator, UsageContext};
 use sap_queue::messages::FinalizeMessage;
 use sap_redis::job_state::JobState;
 use sap_redis::pubsub::CompletionBridge;
@@ -91,6 +92,8 @@ async fn test_finalize_idempotent_no_double_webhook() {
     let msg = FinalizeMessage {
         job_id,
         webhook_url: Some(webhook_url),
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     // Subscribe to pub/sub before first handle
@@ -105,7 +108,7 @@ async fn test_finalize_idempotent_no_double_webhook() {
     tokio::time::sleep(Duration::from_millis(200)).await;
 
     // When: first handle() call — should do full work
-    finalize_worker::handler::handle(conn.clone(), REDIS_URL, &msg)
+    finalize_worker::handler::handle(conn.clone(), REDIS_URL, &msg, None)
         .await
         .expect("first handle succeeds");
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -130,7 +133,7 @@ async fn test_finalize_idempotent_no_double_webhook() {
     tokio::time::sleep(Duration::from_millis(200)).await;
 
     // When: second handle() call (redelivery) — should skip work, still pub/sub
-    finalize_worker::handler::handle(conn.clone(), REDIS_URL, &msg)
+    finalize_worker::handler::handle(conn.clone(), REDIS_URL, &msg, None)
         .await
         .expect("second handle succeeds");
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -190,6 +193,8 @@ async fn test_finalize_still_publishes_pubsub_on_redelivery() {
     let msg = FinalizeMessage {
         job_id,
         webhook_url: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     // Subscribe before first handle
@@ -204,7 +209,7 @@ async fn test_finalize_still_publishes_pubsub_on_redelivery() {
     tokio::time::sleep(Duration::from_millis(200)).await;
 
     // When: first handle() — does full work
-    finalize_worker::handler::handle(conn.clone(), REDIS_URL, &msg)
+    finalize_worker::handler::handle(conn.clone(), REDIS_URL, &msg, None)
         .await
         .expect("first handle ok");
 
@@ -228,7 +233,7 @@ async fn test_finalize_still_publishes_pubsub_on_redelivery() {
     tokio::time::sleep(Duration::from_millis(200)).await;
 
     // When: second handle() (redelivery) — skips work, still publishes pub/sub
-    finalize_worker::handler::handle(conn.clone(), REDIS_URL, &msg)
+    finalize_worker::handler::handle(conn.clone(), REDIS_URL, &msg, None)
         .await
         .expect("second handle ok");
 
@@ -284,17 +289,21 @@ async fn test_different_job_runs_normally() {
     let msg_1 = FinalizeMessage {
         job_id: job_id_1,
         webhook_url: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
     let msg_2 = FinalizeMessage {
         job_id: job_id_2,
         webhook_url: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     // When: finalize both jobs
-    finalize_worker::handler::handle(conn.clone(), REDIS_URL, &msg_1)
+    finalize_worker::handler::handle(conn.clone(), REDIS_URL, &msg_1, None)
         .await
         .expect("job 1 succeeds");
-    finalize_worker::handler::handle(conn.clone(), REDIS_URL, &msg_2)
+    finalize_worker::handler::handle(conn.clone(), REDIS_URL, &msg_2, None)
         .await
         .expect("job 2 succeeds");
 

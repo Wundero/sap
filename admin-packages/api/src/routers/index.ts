@@ -7,6 +7,7 @@ import { analyticsRouter } from "./analytics";
 import { configRouter } from "./config";
 import { jobsRouter } from "./jobs";
 import { liveRouter } from "./live";
+import { metricsRouter } from "./metrics";
 
 export const appRouter = router({
   healthCheck: publicProcedure.query(async () => {
@@ -31,6 +32,7 @@ export const appRouter = router({
   analytics: analyticsRouter,
   config: configRouter,
   live: liveRouter,
+  metrics: metricsRouter,
 });
 
 export type AppRouter = typeof appRouter;

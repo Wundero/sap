@@ -12,13 +12,13 @@
 //! but skips all segment processing.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use redis::aio::ConnectionManager;
 use redis::cmd;
 use sap_core::types::{
-    ChannelSpeakers, Hypothesis, JobId, Segment, SpeakerCountRange, SpeakerSource,
-    TranscriptionRequest,
+    ChannelSpeakers, Hypothesis, Segment, SpeakerCountRange, SpeakerSource, TranscriptionRequest,
 };
 use sap_model::asr_secondary::{AsrSecondaryClient, SecondaryTranscriptResult};
 use sap_model::asr_tertiary::AsrTertiaryClient;
@@ -26,15 +26,20 @@ use sap_queue::messages::{EscalateReconcileMessage, SpeakerLabelMessage};
 use sap_queue::streams::Q_SPEAKER_LABEL;
 use sap_redis::job_state::JobState;
 use sap_redis::producer::StreamProducer;
-use tracing::{info, warn};
+use tracing::{Instrument, info, warn};
 
 use crate::gate::{DEFAULT_ESCALATION_THRESHOLD, DEFAULT_SNR_THRESHOLD_DB, should_escalate};
 use crate::qa::DEFAULT_QA_FLAG_THRESHOLD;
 use crate::reconcile::{
     reconcile_confidence_select, reconcile_confidence_select_with_tertiary, reconcile_rover,
 };
+use sap_core::usage::{UsageAccumulator, UsageContext};
 
 /// Process one escalate-reconcile message.
+///
+/// Opens the `escalate_reconcile` span, then records per-model and stage usage
+/// into `msg.usage` and the OTel meter while running the secondary/tertiary
+/// models. The accumulated usage is forwarded to the speaker-label stage.
 ///
 /// # Errors
 ///
@@ -42,13 +47,30 @@ use crate::reconcile::{
 /// downstream message, fails.
 pub async fn process(
     conn: &ConnectionManager,
-    msg: &EscalateReconcileMessage,
+    msg: EscalateReconcileMessage,
+    secondary: &dyn AsrSecondaryClient,
+    tertiary: &dyn AsrTertiaryClient,
+    shared_volume: &str,
+) -> Result<()> {
+    let job_id_str = msg.job_id.to_string();
+    let span = sap_otel::span("escalate_reconcile", &job_id_str, &msg.usage_context);
+    process_inner(conn, msg, secondary, tertiary, shared_volume)
+        .instrument(span)
+        .await
+}
+
+/// The span-instrumented body of [`process`], owning the message so it can
+/// mutate `msg.usage`.
+async fn process_inner(
+    conn: &ConnectionManager,
+    mut msg: EscalateReconcileMessage,
     secondary: &dyn AsrSecondaryClient,
     tertiary: &dyn AsrTertiaryClient,
     shared_volume: &str,
 ) -> Result<()> {
     let job_id = msg.job_id.to_string();
     let job_key = format!("job:{job_id}");
+    let stage_start = Instant::now();
 
     let mut guard_state = JobState::new(conn.clone());
     let request_json: Option<String> = guard_state
@@ -91,9 +113,10 @@ pub async fn process(
             job_id = %job_id,
             "escalate-reconcile already done, replaying speaker-label"
         );
+        record_stage(&mut msg, &job_id, stage_start.elapsed());
         enqueue_speaker_label(
             conn,
-            msg.job_id,
+            &msg,
             speaker_source,
             num_speakers,
             channel_speakers,
@@ -112,6 +135,12 @@ pub async fn process(
 
     let audio_path = format!("{shared_volume}/{job_id}/original.wav");
 
+    let mut recorder = UsageRecorder {
+        job_id: &job_id,
+        ctx: &msg.usage_context,
+        usage: &mut msg.usage,
+    };
+
     let processed = match msg.escalation_width {
         0 => process_width0(segments),
         1 => {
@@ -119,10 +148,10 @@ pub async fn process(
                 segments,
                 secondary,
                 &audio_path,
-                &job_id,
                 escalation_threshold,
                 snr_threshold,
                 qa_flag_threshold,
+                &mut recorder,
             )
             .await?
         }
@@ -135,6 +164,7 @@ pub async fn process(
                 escalation_threshold,
                 snr_threshold,
                 qa_flag_threshold,
+                &mut recorder,
             )
             .await?
         }
@@ -151,9 +181,10 @@ pub async fn process(
         .await
         .context("store processed segments")?;
 
+    record_stage(&mut msg, &job_id, stage_start.elapsed());
     enqueue_speaker_label(
         conn,
-        msg.job_id,
+        &msg,
         speaker_source,
         num_speakers,
         channel_speakers,
@@ -172,6 +203,52 @@ pub async fn process(
     Ok(())
 }
 
+/// Bundles the recording targets threaded into per-segment helpers: the
+/// in-message [`UsageAccumulator`] plus the process-wide OTel meter, keyed by
+/// run id and usage context.
+struct UsageRecorder<'a> {
+    job_id: &'a str,
+    ctx: &'a UsageContext,
+    usage: &'a mut UsageAccumulator,
+}
+
+impl UsageRecorder<'_> {
+    /// Record one secondary/tertiary model call (audio + wall time).
+    fn record_model(
+        &mut self,
+        model: &str,
+        version: &str,
+        audio_seconds: f64,
+        audio_bytes: u64,
+        duration: Duration,
+    ) {
+        self.usage
+            .record_model(model, version, audio_seconds, audio_bytes, duration);
+        sap_otel::usage_meter().record_model(
+            self.job_id,
+            self.ctx,
+            model,
+            version,
+            audio_seconds,
+            audio_bytes,
+            duration,
+        );
+    }
+
+    /// Record one escalation event.
+    fn record_escalation(&mut self) {
+        self.usage.escalations += 1;
+        sap_otel::usage_meter().record_escalations(self.job_id, self.ctx, 1);
+    }
+}
+
+/// Record the total `escalate_reconcile` stage duration into both the
+/// accumulator and the OTel meter.
+fn record_stage(msg: &mut EscalateReconcileMessage, job_id: &str, elapsed: Duration) {
+    msg.usage.record_stage("escalate_reconcile", elapsed);
+    sap_otel::usage_meter().record_stage(job_id, &msg.usage_context, "escalate_reconcile", elapsed);
+}
+
 /// Width 0: clear escalate-reconcile fields on every segment.
 fn process_width0(segments: Vec<Segment>) -> Vec<Segment> {
     segments
@@ -188,10 +265,10 @@ async fn process_width1(
     segments: Vec<Segment>,
     secondary: &dyn AsrSecondaryClient,
     audio_path: &str,
-    job_id: &str,
     escalation_threshold: f64,
     snr_threshold: f64,
     qa_flag_threshold: f64,
+    recorder: &mut UsageRecorder<'_>,
 ) -> Result<Vec<Segment>> {
     let mut out = Vec::with_capacity(segments.len());
     for mut segment in segments {
@@ -201,14 +278,15 @@ async fn process_width1(
             escalation_threshold,
             snr_threshold,
         ) {
-            match transcribe_secondary(secondary, audio_path, &segment).await {
+            recorder.record_escalation();
+            match transcribe_secondary(secondary, audio_path, &segment, recorder).await {
                 Ok(secondary_result) => {
                     segment =
                         reconcile_confidence_select(&segment, &secondary_result, qa_flag_threshold);
                 }
                 Err(err) => {
                     warn!(
-                        job_id = %job_id,
+                        job_id = recorder.job_id,
                         start = segment.start,
                         error = %err,
                         "secondary transcription failed"
@@ -231,6 +309,7 @@ async fn process_width1(
 }
 
 /// Width 2: run secondary + tertiary ASR and reconcile via ROVER voting.
+#[allow(clippy::too_many_arguments)]
 async fn process_width2(
     segments: Vec<Segment>,
     secondary: &dyn AsrSecondaryClient,
@@ -239,6 +318,7 @@ async fn process_width2(
     escalation_threshold: f64,
     snr_threshold: f64,
     qa_flag_threshold: f64,
+    recorder: &mut UsageRecorder<'_>,
 ) -> Result<Vec<Segment>> {
     let mut out = Vec::with_capacity(segments.len());
     for segment in segments {
@@ -248,12 +328,14 @@ async fn process_width2(
             escalation_threshold,
             snr_threshold,
         ) {
+            recorder.record_escalation();
             handle_escalated_segment_width2(
                 &segment,
                 audio_path,
                 secondary,
                 tertiary,
                 qa_flag_threshold,
+                recorder,
             )
             .await
         } else {
@@ -284,6 +366,7 @@ async fn handle_escalated_segment_width2(
     secondary: &dyn AsrSecondaryClient,
     tertiary: &dyn AsrTertiaryClient,
     qa_flag_threshold: f64,
+    recorder: &mut UsageRecorder<'_>,
 ) -> Segment {
     let audio = match slice_segment_audio(audio_path, segment) {
         Ok(audio) => audio,
@@ -301,9 +384,38 @@ async fn handle_escalated_segment_width2(
         }
     };
 
-    let (secondary_result, tertiary_result) = tokio::join!(
-        secondary.transcribe_segment(&audio, &segment.language),
-        tertiary.transcribe_segment(&audio, &segment.language),
+    let audio_seconds = segment.end - segment.start;
+    let audio_bytes = audio.len() as u64;
+
+    let secondary_started = Instant::now();
+    let tertiary_started = Instant::now();
+    let secondary_fut = secondary.transcribe_segment(&audio, &segment.language);
+    let tertiary_fut = tertiary.transcribe_segment(&audio, &segment.language);
+
+    let ((secondary_result, secondary_elapsed), (tertiary_result, tertiary_elapsed)) = tokio::join!(
+        async move {
+            let result = secondary_fut.await;
+            (result, secondary_started.elapsed())
+        },
+        async move {
+            let result = tertiary_fut.await;
+            (result, tertiary_started.elapsed())
+        },
+    );
+
+    recorder.record_model(
+        "whisper-large-v3",
+        "",
+        audio_seconds,
+        audio_bytes,
+        secondary_elapsed,
+    );
+    recorder.record_model(
+        "parakeet-tdt",
+        "",
+        audio_seconds,
+        audio_bytes,
+        tertiary_elapsed,
     );
 
     match (secondary_result, tertiary_result) {
@@ -335,17 +447,27 @@ async fn handle_escalated_segment_width2(
     }
 }
 
-/// Read the original WAV for a job, slice out one segment, and transcribe it.
+/// Read the original WAV for a job, slice out one segment, transcribe it, and
+/// record the model call into the usage accumulator + OTel meter.
 async fn transcribe_secondary(
     client: &dyn AsrSecondaryClient,
     audio_path: &str,
     segment: &Segment,
+    recorder: &mut UsageRecorder<'_>,
 ) -> Result<SecondaryTranscriptResult> {
     let wav_bytes = slice_segment_audio(audio_path, segment)?;
-    client
+    let started = Instant::now();
+    let result = client
         .transcribe_segment(&wav_bytes, &segment.language)
-        .await
-        .map_err(anyhow::Error::msg)
+        .await;
+    recorder.record_model(
+        "whisper-large-v3",
+        "",
+        segment.end - segment.start,
+        wav_bytes.len() as u64,
+        started.elapsed(),
+    );
+    result.map_err(anyhow::Error::msg)
 }
 
 /// Read the original WAV, slice out one segment, and re-encode it as 16-bit mono WAV.
@@ -380,11 +502,11 @@ fn slice_segment_audio(audio_path: &str, segment: &Segment) -> anyhow::Result<Ve
 }
 
 /// Enqueue a [`SpeakerLabelMessage`] carrying the request's speaker source,
-/// speaker-count bounds, per-channel config, label overrides, and the
-/// in-transcript name-replacement flag.
+/// speaker-count bounds, per-channel config, label overrides, the
+/// in-transcript name-replacement flag, and the usage accumulated so far.
 async fn enqueue_speaker_label(
     conn: &ConnectionManager,
-    job_id: JobId,
+    msg: &EscalateReconcileMessage,
     speaker_source: Option<SpeakerSource>,
     num_speakers: Option<SpeakerCountRange>,
     channel_speakers: Option<Vec<ChannelSpeakers>>,
@@ -396,12 +518,14 @@ async fn enqueue_speaker_label(
         .enqueue(
             Q_SPEAKER_LABEL,
             &SpeakerLabelMessage {
-                job_id,
+                job_id: msg.job_id,
                 speaker_source,
                 num_speakers,
                 channel_speakers,
                 speaker_labels,
                 replace_labels_in_transcript,
+                usage_context: msg.usage_context.clone(),
+                usage: msg.usage.clone(),
             },
         )
         .await

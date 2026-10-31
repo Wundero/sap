@@ -10,12 +10,7 @@ use tracing::{error, info};
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "diarize_worker=info".into()),
-        )
-        .init();
+    let _guard = sap_otel::init("diarize-worker")?;
 
     info!("diarize-worker starting");
 

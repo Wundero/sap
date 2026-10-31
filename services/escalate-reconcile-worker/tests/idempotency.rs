@@ -6,6 +6,7 @@
 use redis::aio::ConnectionManager;
 use redis::cmd;
 use sap_core::types::{Hypothesis, JobId, Segment, SpeakerCluster};
+use sap_core::usage::{UsageAccumulator, UsageContext};
 use sap_model::asr_secondary::HttpAsrSecondaryClient;
 use sap_model::asr_tertiary::SherpaOnnxTertiaryClient;
 use sap_queue::messages::{EscalateReconcileMessage, SpeakerLabelMessage};
@@ -97,12 +98,19 @@ async fn test_idempotent_handler_skips_clearing_on_redelivery() {
         escalation_width: 0,
         escalation_threshold: Some(0.05),
         qa_flag_threshold: Some(0.70),
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     // First call: normal processing
-    let result =
-        escalate_reconcile_worker::handler::process(&conn, &msg, &client, &tertiary, shared_volume)
-            .await;
+    let result = escalate_reconcile_worker::handler::process(
+        &conn,
+        msg.clone(),
+        &client,
+        &tertiary,
+        shared_volume,
+    )
+    .await;
     assert!(result.is_ok(), "first call failed: {:?}", result.err());
 
     // Segments cleared
@@ -126,9 +134,14 @@ async fn test_idempotent_handler_skips_clearing_on_redelivery() {
         .expect("append escalated segment for re-delivery");
 
     // Second call: guard fires, skips clearing
-    let result2 =
-        escalate_reconcile_worker::handler::process(&conn, &msg, &client, &tertiary, shared_volume)
-            .await;
+    let result2 = escalate_reconcile_worker::handler::process(
+        &conn,
+        msg.clone(),
+        &client,
+        &tertiary,
+        shared_volume,
+    )
+    .await;
     assert!(result2.is_ok(), "second call failed: {:?}", result2.err());
 
     // Segments NOT re-cleared — second segment keeps escalate fields

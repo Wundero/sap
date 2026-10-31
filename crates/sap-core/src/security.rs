@@ -110,9 +110,7 @@ mod tests {
         assert!(validate_webhook_url("http://10.0.0.1", false).is_err());
         assert!(validate_webhook_url("http://192.168.1.1", false).is_err());
         assert!(validate_webhook_url("http://172.16.0.1", false).is_err());
-        assert!(
-            validate_webhook_url("http://169.254.169.254/latest/meta-data", false).is_err()
-        );
+        assert!(validate_webhook_url("http://169.254.169.254/latest/meta-data", false).is_err());
     }
 
     #[test]

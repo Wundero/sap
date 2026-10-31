@@ -170,6 +170,7 @@ mod tests {
                     turn_count: None,
                 },
                 progressive_offline_quality: false,
+                usage_context: sap_core::usage::UsageContext::default(),
             },
         };
         store.store_session(&record).await.unwrap();

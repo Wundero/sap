@@ -12,6 +12,4 @@ chrono.workspace = true
 figment.workspace = true
 tracing.workspace = true
 url.workspace = true
-
-[dev-dependencies]
 serde_json.workspace = true

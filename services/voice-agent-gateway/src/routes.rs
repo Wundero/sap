@@ -23,7 +23,10 @@ use sap_auth::error::AuthError;
 use sap_auth::middleware::{AuthExtractor, AuthLayer};
 use sap_auth::token::{mint_tokens, refresh_access_token};
 use sap_auth::ws_auth::validate_ws_token;
+use sap_core::usage::UsageContext;
 use sap_live_core::types::SessionId;
+use sap_usage::UsageRecorder;
+use tracing::Instrument;
 
 use crate::bridge::{self, Control};
 use crate::config::VoiceAgentConfig;
@@ -52,6 +55,8 @@ pub struct AppState {
     pub runtimes: Arc<RwLock<HashMap<String, ConversationRuntime>>>,
     /// Monotonic client/admin stream id allocator.
     pub next_client_id: AtomicU64,
+    /// Optional usage-event recorder; `None` disables persistence.
+    pub usage_recorder: Option<Arc<UsageRecorder>>,
 }
 
 /// Per-conversation runtime handles for a live bridge.
@@ -82,6 +87,12 @@ pub struct CreateConversationRequest {
     /// Whether barge-in proactively cancels in-flight TTS.
     #[serde(default)]
     pub barge_in_auto_cancel: Option<bool>,
+    /// Caller-supplied grouping identifier for usage metrics.
+    #[serde(default)]
+    pub external_id: Option<String>,
+    /// Caller-supplied JSON metadata for usage metrics.
+    #[serde(default)]
+    pub metadata: Option<serde_json::Value>,
     /// Live session-creation fields, forwarded verbatim to live-gateway.
     #[serde(flatten)]
     pub session: serde_json::Map<String, serde_json::Value>,
@@ -124,6 +135,13 @@ pub async fn build_state(
         .await
         .context("failed to connect to Redis")?;
     let auth_config = Arc::new(AuthConfig::try_from_env().context("auth config")?);
+    let usage_recorder = std::env::var("DATABASE_URL")
+        .or_else(|_| std::env::var("SAP_POSTGRES_URL"))
+        .ok()
+        .map(|url| Arc::new(UsageRecorder::connect(&url)));
+    if usage_recorder.is_none() {
+        tracing::warn!("DATABASE_URL / SAP_POSTGRES_URL unset; usage events will not be persisted");
+    }
     Ok(Arc::new(AppState {
         config,
         redis: redis.clone(),
@@ -133,6 +151,7 @@ pub async fn build_state(
         hub: Arc::new(ConversationHub::new()),
         runtimes: Arc::new(RwLock::new(HashMap::new())),
         next_client_id: AtomicU64::new(1),
+        usage_recorder,
     }))
 }
 
@@ -180,7 +199,23 @@ pub async fn create_conversation(
     }
 
     let conversation_id = Uuid::new_v4();
+    let usage_ctx = UsageContext {
+        external_id: req.external_id.clone(),
+        metadata: req.metadata.clone(),
+    };
+    let run_id = conversation_id.to_string();
+    let span = sap_otel::span("conversation", &run_id, &usage_ctx);
+    create_conversation_inner(state, req, conversation_id, usage_ctx)
+        .instrument(span)
+        .await
+}
 
+async fn create_conversation_inner(
+    state: Arc<AppState>,
+    req: CreateConversationRequest,
+    conversation_id: Uuid,
+    usage_ctx: UsageContext,
+) -> axum::response::Response {
     let live_url = format!(
         "{}/v1/live-sessions",
         state.config.live_gateway_url.trim_end_matches('/')
@@ -253,6 +288,8 @@ pub async fn create_conversation(
         barge_in_auto_cancel: req
             .barge_in_auto_cancel
             .unwrap_or(state.config.barge_in_auto_cancel_default),
+        external_id: usage_ctx.external_id.clone(),
+        metadata: usage_ctx.metadata.clone(),
         created_at: Utc::now(),
     };
 
@@ -274,6 +311,7 @@ pub async fn create_conversation(
         http: state.http.clone(),
         conversation_id: conversation_id.to_string(),
         record: record.clone(),
+        usage_recorder: state.usage_recorder.clone(),
     };
     let handle = tokio::spawn(bridge::run_bridge(bridge_deps, audio_rx, control_rx));
     state.runtimes.write().await.insert(

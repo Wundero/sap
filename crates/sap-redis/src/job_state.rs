@@ -374,6 +374,8 @@ mod tests {
             speaker_labels: None,
             replace_labels_in_transcript: true,
             channel_speakers: None,
+            external_id: None,
+            metadata: None,
         };
         state
             .set_request_json(&job_id, &request)

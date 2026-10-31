@@ -1,0 +1,19 @@
+[package]
+name = "sap-otel"
+version = "0.1.0"
+edition = "2024"
+description = "OpenTelemetry SDK initialization, tracing subscriber wiring, and usage metric instruments for SAP"
+
+[dependencies]
+opentelemetry = { version = "0.32.0", features = ["trace", "metrics", "logs"] }
+opentelemetry_sdk = { version = "0.32.1", features = ["trace", "metrics", "logs"] }
+opentelemetry-otlp = { version = "0.32.0", features = ["grpc-tonic", "http-proto", "reqwest-blocking-client", "trace", "metrics", "logs"] }
+opentelemetry-appender-tracing = "0.32.0"
+tracing-opentelemetry = "0.33.0"
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+thiserror = { workspace = true }
+sap-core = { path = "../sap-core" }
+
+[dev-dependencies]
+serde_json = { workspace = true }

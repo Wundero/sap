@@ -17,7 +17,6 @@ axum = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }
@@ -28,6 +27,8 @@ figment = { workspace = true }
 async-trait = { workspace = true }
 redis = { workspace = true }
 sap-core = { path = "../../crates/sap-core" }
+sap-otel = { path = "../../crates/sap-otel" }
+sap-usage = { path = "../../crates/sap-usage" }
 
 [dev-dependencies]
 tower = { workspace = true, features = ["util"] }

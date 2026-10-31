@@ -227,6 +227,7 @@ async fn handle_ws_connection(
             }
         }
         state.turn_pipeline.end_session(validated_sid).await;
+        crate::usage::record_session_usage(state.as_ref(), validated_sid).await;
     }
 }
 

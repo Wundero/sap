@@ -1,0 +1,74 @@
+# SAP OTLP collector. Rust services export traces/metrics/logs here over OTLP.
+#
+# The `default` sink below is a blackhole so the collector RUNS out of the box:
+# Vector refuses to start a config with zero sinks. Replace it with a real
+# destination from the commented examples further down (one per signal).
+
+[sources.otel]
+type = "opentelemetry"
+grpc.address = "0.0.0.0:4317"
+http.address = "0.0.0.0:4318"
+
+# --- Normalization -----------------------------------------------------
+# Flatten structured metadata where possible and drop empty external.id.
+
+[transforms.normalize_logs]
+type = "remap"
+inputs = ["otel.logs"]
+source = '''
+  if exists(.attributes.external_id) && .attributes.external_id == "" {
+    del(.attributes.external_id)
+  }
+  .
+'''
+
+[transforms.normalize_metrics]
+type = "remap"
+inputs = ["otel.metrics"]
+source = "."
+
+[transforms.normalize_traces]
+type = "remap"
+inputs = ["otel.traces"]
+source = "."
+
+# --- Sinks (TODO: pick destinations) -----------------------------------
+# Active default: discard all signals until a real destination is uncommented.
+[sinks.default]
+type = "blackhole"
+inputs = ["normalize_logs", "normalize_metrics", "normalize_traces"]
+
+# Logs -> Datadog / Elasticsearch / console
+# [sinks.console_logs]
+# type = "console"
+# inputs = ["normalize_logs"]
+# encoding.codec = "json"
+#
+# [sinks.clickhouse_logs]        # metric/log/trace destination: logs
+# type = "clickhouse"
+# inputs = ["normalize_logs"]
+# endpoint = "http://clickhouse:8123"
+# database = "sap"
+# table = "otel_logs"
+#
+# [sinks.elasticsearch_logs]     # destination: logs
+# type = "elasticsearch"
+# inputs = ["normalize_logs"]
+# endpoints = ["http://elasticsearch:9200"]
+#
+# Metrics -> Prometheus remote_write / Prometheus exporter / Datadog
+# [sinks.prometheus_exporter]
+# type = "prometheus_exporter"
+# inputs = ["normalize_metrics"]
+# address = "0.0.0.0:9090"
+#
+# [sinks.prometheus_remote_write]  # destination: metrics
+# type = "prometheus_remote_write"
+# inputs = ["normalize_metrics"]
+# endpoint = "http://prometheus:9090/api/v1/write"
+#
+# Traces -> console / Datadog APM / ClickHouse
+# [sinks.console_traces]
+# type = "console"
+# inputs = ["normalize_traces"]
+# encoding.codec = "json"

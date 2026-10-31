@@ -18,6 +18,7 @@ pub mod state_machine;
 pub mod timeline;
 pub mod turn_detector;
 pub mod turn_pipeline;
+pub mod usage;
 pub mod ws;
 
 use std::collections::HashMap;
@@ -75,6 +76,8 @@ pub struct AppState {
     pub timeline: Arc<SessionTimeline>,
     /// Live ASR turn pipeline (VAD → LID → routing → relay).
     pub turn_pipeline: Arc<TurnPipeline>,
+    /// Optional usage-event recorder; `None` when no Postgres URL is configured.
+    pub usage_recorder: Option<sap_usage::UsageRecorder>,
 }
 
 /// Load the language identifier from configuration, degrading gracefully.
@@ -117,6 +120,7 @@ fn load_lid(config: &LidConfig) -> Option<Arc<dyn LanguageIdentifier>> {
 pub async fn build_state(
     config: LiveGatewayConfig,
     redis_client: &redis::Client,
+    usage_recorder: Option<sap_usage::UsageRecorder>,
 ) -> anyhow::Result<Arc<AppState>> {
     let conn = redis_client.get_connection_manager().await?;
 
@@ -154,6 +158,7 @@ pub async fn build_state(
         recorder,
         timeline,
         turn_pipeline,
+        usage_recorder,
     }))
 }
 

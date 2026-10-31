@@ -4,6 +4,7 @@
 use redis::aio::ConnectionManager;
 use redis::cmd;
 use sap_core::types::JobId;
+use sap_core::usage::{UsageAccumulator, UsageContext};
 use sap_model::diarization::HttpDiarizationClient;
 use sap_queue::messages::DiarizeMessage;
 use sap_queue::streams::Q_ALIGN_MERGE;
@@ -106,6 +107,8 @@ async fn test_idempotent_handler_skips_diarization_on_redelivery() {
         audio_path: audio_path.clone(),
         num_speakers: None,
         channels: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     // When: process runs first time
@@ -130,6 +133,8 @@ async fn test_idempotent_handler_skips_diarization_on_redelivery() {
         audio_path,
         num_speakers: None,
         channels: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
     diarize_worker::handler::process(msg2, &client, &mut conn)
         .await
@@ -185,6 +190,8 @@ async fn test_fanin_idempotent_on_redelivery() {
         audio_path: audio_path.clone(),
         num_speakers: None,
         channels: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
     diarize_worker::handler::process(msg1, &client, &mut conn)
         .await
@@ -200,6 +207,8 @@ async fn test_fanin_idempotent_on_redelivery() {
         audio_path,
         num_speakers: None,
         channels: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
     diarize_worker::handler::process(msg2, &client, &mut conn)
         .await

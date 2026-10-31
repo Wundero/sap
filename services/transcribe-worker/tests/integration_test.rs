@@ -5,6 +5,7 @@ use async_trait::async_trait;
 use redis::aio::ConnectionManager;
 use redis::{AsyncCommands, cmd};
 use sap_core::types::{JobId, KeytermEntry};
+use sap_core::usage::{UsageAccumulator, UsageContext};
 use sap_model::asr_primary::{AsrPrimaryClient, PrimaryTranscriptResult, Token, VllmAsrClient};
 use sap_queue::messages::{AlignMergeMessage, TranscribeMessage};
 use sap_queue::streams::Q_ALIGN_MERGE;
@@ -182,6 +183,7 @@ impl AsrPrimaryClient for FakeAsr {
                 tokens: vec![],
                 language: "en".into(),
                 confidence: 1.0,
+                usage: None,
             })
         })
     }
@@ -198,6 +200,7 @@ fn result_with(language: &str, text: &str) -> PrimaryTranscriptResult {
         }],
         language: language.into(),
         confidence: 0.9,
+        usage: None,
     }
 }
 
@@ -207,6 +210,8 @@ fn transcribe_msg(job_id: JobId) -> TranscribeMessage {
         audio_path: "/tmp/test.wav".into(),
         keyterms: None,
         prompt: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     }
 }
 
@@ -609,6 +614,8 @@ async fn test_fanin_transcribe_first_then_diarize_triggers_once() {
         .check_and_enqueue(
             &job_id_str,
             "diarize",
+            &UsageContext::default(),
+            &UsageAccumulator::default(),
             &["diarize", "transcribe"],
             Q_ALIGN_MERGE,
         )
@@ -689,6 +696,8 @@ async fn test_prompt_and_grouped_keyterms_reach_the_model_call() {
             KeytermEntry::Plain("AGI".into()),
         ]),
         prompt: Some("A therapy session review.".into()),
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     // When: process the message

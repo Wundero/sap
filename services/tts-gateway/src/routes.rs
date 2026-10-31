@@ -3,6 +3,7 @@
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Path, State};
@@ -14,9 +15,13 @@ use futures_util::{Stream, StreamExt};
 use serde::Deserialize;
 use tower_http::trace::TraceLayer;
 
+use sap_core::usage::{UsageAccumulator, UsageContext, UsageStatus};
+use sap_usage::{EventType, UsageEvent, UsageRecorder};
+use tracing::Instrument;
+
 use crate::cancel::CancellationRegistry;
 use crate::config::TtsGatewayConfig;
-use crate::conversation::{self, RedisConversationSink};
+use crate::conversation::{self, ConversationError, RedisConversationSink};
 use crate::error::GatewayError;
 use crate::lid;
 use crate::route::{self, Tier};
@@ -34,6 +39,8 @@ pub struct AppState {
     pub cancels: Arc<CancellationRegistry>,
     /// Redis connection manager; `None` disables conversation-attached delivery.
     pub redis: Option<redis::aio::ConnectionManager>,
+    /// Optional usage-event recorder; `None` disables persistence.
+    pub usage_recorder: Option<Arc<UsageRecorder>>,
 }
 
 /// Request body for `POST /v1/tts/stream`.
@@ -53,6 +60,12 @@ pub struct TtsStreamRequest {
     /// Optional conversation id for conversation-attached delivery.
     #[serde(default)]
     pub conversation_id: Option<String>,
+    /// Caller-supplied grouping identifier for usage metrics.
+    #[serde(default)]
+    pub external_id: Option<String>,
+    /// Caller-supplied JSON metadata for usage metrics.
+    #[serde(default)]
+    pub metadata: Option<serde_json::Value>,
 }
 
 /// Build the router with all routes, the trace layer, and the shared state.
@@ -75,6 +88,23 @@ async fn tts_stream(
     State(state): State<Arc<AppState>>,
     Json(req): Json<TtsStreamRequest>,
 ) -> Result<Response, GatewayError> {
+    let tts_request_id = uuid::Uuid::new_v4().to_string();
+    let ctx = UsageContext {
+        external_id: req.external_id.clone(),
+        metadata: req.metadata.clone(),
+    };
+    let span = sap_otel::span("tts", &tts_request_id, &ctx);
+    tts_stream_inner(state, req, tts_request_id, ctx)
+        .instrument(span)
+        .await
+}
+
+async fn tts_stream_inner(
+    state: Arc<AppState>,
+    req: TtsStreamRequest,
+    tts_request_id: String,
+    ctx: UsageContext,
+) -> Result<Response, GatewayError> {
     if req.text.trim().is_empty() {
         return Err(GatewayError::BadRequest("text must not be empty".into()));
     }
@@ -96,7 +126,6 @@ async fn tts_stream(
         .resolve(&req.voice, tier)
         .map_err(|e| GatewayError::BadRequest(e.to_string()))?;
 
-    let tts_request_id = uuid::Uuid::new_v4().to_string();
     let cancel = state.cancels.register(&tts_request_id).await;
 
     tracing::info!(%tts_request_id, tier = ?tier, %lang, %preset, "routing TTS synthesis");
@@ -110,9 +139,17 @@ async fn tts_stream(
     };
 
     match req.conversation_id {
-        None => standalone_response(state, tts_request_id, upstream, cancel),
+        None => standalone_response(state, tts_request_id, ctx, upstream, cancel),
         Some(conversation_id) => {
-            conversation_response(state, tts_request_id, conversation_id, upstream, cancel).await
+            conversation_response(
+                state,
+                tts_request_id,
+                ctx,
+                conversation_id,
+                upstream,
+                cancel,
+            )
+            .await
         }
     }
 }
@@ -165,6 +202,7 @@ async fn open_speech_stream(
 fn standalone_response(
     state: Arc<AppState>,
     tts_request_id: String,
+    ctx: UsageContext,
     upstream: Pin<Box<dyn Stream<Item = Result<Bytes, reqwest::Error>> + Send>>,
     cancel: tokio::sync::watch::Receiver<bool>,
 ) -> Result<Response, GatewayError> {
@@ -173,6 +211,10 @@ fn standalone_response(
         cancel,
         registry: state.cancels.clone(),
         id: tts_request_id.clone(),
+        meter: AudioMeter::new(),
+        ctx,
+        recorder: state.usage_recorder.clone(),
+        finished: false,
     });
     let mut response = Response::new(body);
     *response.status_mut() = StatusCode::ACCEPTED;
@@ -190,6 +232,7 @@ fn standalone_response(
 async fn conversation_response(
     state: Arc<AppState>,
     tts_request_id: String,
+    ctx: UsageContext,
     conversation_id: String,
     upstream: Pin<Box<dyn Stream<Item = Result<Bytes, reqwest::Error>> + Send>>,
     cancel: tokio::sync::watch::Receiver<bool>,
@@ -204,22 +247,40 @@ async fn conversation_response(
     let sink = RedisConversationSink::new(conn, &conversation_id);
     let cancels = state.cancels.clone();
     let id = tts_request_id.clone();
+    let recorder = state.usage_recorder.clone();
+    let meter = Arc::new(std::sync::Mutex::new(AudioMeter::new()));
 
     // Convert upstream results into owned byte chunks; skip (and log) upstream
     // errors, stopping delivery once the stream ends or cancellation fires.
-    let chunks = upstream.filter_map(|r| async move {
-        match r {
-            Ok(bytes) => Some(bytes.to_vec()),
-            Err(e) => {
-                tracing::warn!(error = %e, "upstream audio stream error");
-                None
+    let chunks = upstream.filter_map({
+        let meter = Arc::clone(&meter);
+        move |r| {
+            let meter = Arc::clone(&meter);
+            async move {
+                match r {
+                    Ok(bytes) => {
+                        meter.lock().expect("audio meter lock").observe(&bytes);
+                        Some(bytes.to_vec())
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "upstream audio stream error");
+                        None
+                    }
+                }
             }
         }
     });
 
     tokio::spawn(async move {
-        let _ = conversation::deliver_audio(&sink, chunks, cancel).await;
+        let result = conversation::deliver_audio(&sink, chunks, cancel).await;
         cancels.remove(&id).await;
+        let status = match result {
+            Ok(()) => UsageStatus::Completed,
+            Err(ConversationError::Cancelled) => UsageStatus::Cancelled,
+            Err(ConversationError::Send(_)) => UsageStatus::Failed,
+        };
+        let meter = meter.lock().expect("audio meter lock").clone();
+        finalize_tts_usage(&id, &ctx, &meter, status, recorder.as_ref()).await;
     });
 
     Ok((
@@ -254,6 +315,10 @@ pub struct CancellableAudio {
     cancel: tokio::sync::watch::Receiver<bool>,
     registry: Arc<CancellationRegistry>,
     id: String,
+    meter: AudioMeter,
+    ctx: UsageContext,
+    recorder: Option<Arc<UsageRecorder>>,
+    finished: bool,
 }
 
 impl Stream for CancellableAudio {
@@ -264,7 +329,18 @@ impl Stream for CancellableAudio {
         if *this.cancel.borrow() {
             return Poll::Ready(None);
         }
-        this.inner.as_mut().poll_next(cx)
+        match this.inner.as_mut().poll_next(cx) {
+            Poll::Ready(Some(Ok(bytes))) => {
+                this.meter.observe(&bytes);
+                Poll::Ready(Some(Ok(bytes)))
+            }
+            Poll::Ready(Some(Err(error))) => Poll::Ready(Some(Err(error))),
+            Poll::Ready(None) => {
+                this.finished = true;
+                Poll::Ready(None)
+            }
+            Poll::Pending => Poll::Pending,
+        }
     }
 }
 
@@ -272,10 +348,108 @@ impl Drop for CancellableAudio {
     fn drop(&mut self) {
         let registry = self.registry.clone();
         let id = self.id.clone();
+        let ctx = self.ctx.clone();
+        let meter = self.meter.clone();
+        let recorder = self.recorder.clone();
+        let cancelled = *self.cancel.borrow();
+        let finished = self.finished;
         tokio::spawn(async move {
             registry.remove(&id).await;
+            let status = if cancelled || !finished {
+                UsageStatus::Cancelled
+            } else {
+                UsageStatus::Completed
+            };
+            finalize_tts_usage(&id, &ctx, &meter, status, recorder.as_ref()).await;
         });
     }
+}
+
+#[derive(Clone)]
+struct AudioMeter {
+    bytes: u64,
+    byte_rate: Option<u32>,
+    started: Instant,
+}
+
+impl AudioMeter {
+    fn new() -> Self {
+        Self {
+            bytes: 0,
+            byte_rate: None,
+            started: Instant::now(),
+        }
+    }
+
+    fn observe(&mut self, chunk: &[u8]) {
+        self.bytes += u64::try_from(chunk.len()).unwrap_or(u64::MAX);
+        if self.byte_rate.is_none() {
+            self.byte_rate = wav_byte_rate(chunk);
+        }
+    }
+
+    fn audio_seconds(&self) -> f64 {
+        match self.byte_rate {
+            Some(rate) if rate > 0 => self.bytes as f64 / f64::from(rate),
+            _ => 0.0,
+        }
+    }
+
+    fn audio_bytes(&self) -> u64 {
+        self.bytes
+    }
+
+    fn elapsed(&self) -> Duration {
+        self.started.elapsed()
+    }
+}
+
+fn wav_byte_rate(bytes: &[u8]) -> Option<u32> {
+    if bytes.len() >= 28 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
+        Some(u32::from_le_bytes([
+            bytes[24], bytes[25], bytes[26], bytes[27],
+        ]))
+    } else {
+        None
+    }
+}
+
+async fn finalize_tts_usage(
+    tts_request_id: &str,
+    ctx: &UsageContext,
+    meter: &AudioMeter,
+    status: UsageStatus,
+    recorder: Option<&Arc<UsageRecorder>>,
+) {
+    let audio_seconds = meter.audio_seconds();
+    let audio_bytes = meter.audio_bytes();
+    let elapsed = meter.elapsed();
+
+    let otel = sap_otel::usage_meter();
+    otel.record_model(
+        tts_request_id,
+        ctx,
+        "tts",
+        "",
+        audio_seconds,
+        audio_bytes,
+        elapsed,
+    );
+    if status == UsageStatus::Failed {
+        otel.record_failure(tts_request_id, ctx);
+    }
+
+    let Some(recorder) = recorder else {
+        return;
+    };
+    let Ok(run_id) = uuid::Uuid::parse_str(tts_request_id) else {
+        return;
+    };
+    let mut acc = UsageAccumulator::default();
+    acc.record_model("tts", "", audio_seconds, audio_bytes, elapsed);
+    acc.status = status;
+    let event = UsageEvent::from_accumulator(run_id, EventType::Tts, ctx, &acc, elapsed);
+    let _ = recorder.record(&event).await;
 }
 
 #[cfg(test)]
@@ -297,6 +471,7 @@ mod tests {
             voices: Arc::new(VoiceCatalog::placeholder()),
             cancels: Arc::new(CancellationRegistry::new()),
             redis: None,
+            usage_recorder: None,
         })
     }
 

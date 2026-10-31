@@ -1,5 +1,6 @@
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 use axum::extract::{Multipart, Path, State};
 use axum::http::StatusCode;
@@ -10,6 +11,7 @@ use chrono::Utc;
 use redis::aio::ConnectionManager;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
+use tracing::Instrument;
 
 use sap_core::types::{JobId, PREMADE_MODES, TranscriptionRequest};
 use sap_queue::messages::PreprocessMessage;
@@ -19,10 +21,36 @@ use sap_redis::producer::StreamProducer;
 
 use crate::config::GatewayConfig;
 use crate::held_connection;
+use sap_core::usage::{UsageAccumulator, UsageContext};
 
 pub struct AppState {
     pub conn: ConnectionManager,
     pub config: GatewayConfig,
+    pub active_runs: Arc<AtomicU64>,
+}
+
+/// RAII guard tracking one in-flight transcription in the shared active-runs
+/// gauge. Increments the counter on acquire and decrements it (republishing the
+/// gauge) on drop, so every return path releases the slot it claimed.
+struct ActiveRunGuard {
+    active_runs: Arc<AtomicU64>,
+}
+
+impl ActiveRunGuard {
+    fn acquire(active_runs: &Arc<AtomicU64>) -> Self {
+        let n = active_runs.fetch_add(1, Ordering::Relaxed) + 1;
+        sap_otel::usage_meter().set_active_runs(n);
+        Self {
+            active_runs: Arc::clone(active_runs),
+        }
+    }
+}
+
+impl Drop for ActiveRunGuard {
+    fn drop(&mut self) {
+        let n = self.active_runs.fetch_sub(1, Ordering::Relaxed) - 1;
+        sap_otel::usage_meter().set_active_runs(n);
+    }
 }
 
 pub fn create_router(state: Arc<AppState>) -> Router {
@@ -43,6 +71,9 @@ async fn create_transcription(
     State(state): State<Arc<AppState>>,
     mut multipart: Multipart,
 ) -> impl IntoResponse {
+    let _active = ActiveRunGuard::acquire(&state.active_runs);
+    let start = Instant::now();
+
     let mut audio_data: Option<Vec<u8>> = None;
     let mut request_str: Option<String> = None;
 
@@ -106,6 +137,17 @@ async fn create_transcription(
             )
                 .into_response();
         }
+    };
+
+    request.external_id = sap_core::usage::sanitize_external_id(
+        request.external_id.take(),
+        &state.config.usage_limits,
+    );
+    request.metadata =
+        sap_core::usage::sanitize_metadata(request.metadata.take(), &state.config.usage_limits);
+    let usage_context = UsageContext {
+        external_id: request.external_id.clone(),
+        metadata: request.metadata.clone(),
     };
 
     if let Some(range) = &request.num_speakers {
@@ -208,10 +250,17 @@ async fn create_transcription(
             .into_response();
     }
 
+    let span = sap_otel::span("transcription", &job_id_str, &usage_context);
+
     if state.config.max_http_wait_seconds == 0 {
         let mut producer = StreamProducer::new(state.conn.clone());
-        let msg = PreprocessMessage { job_id, audio_path };
-        if let Err(e) = producer.enqueue(Q_PREPROCESS, &msg).await {
+        let msg = PreprocessMessage {
+            job_id,
+            audio_path,
+            usage_context: usage_context.clone(),
+            usage: UsageAccumulator::default(),
+        };
+        if let Err(e) = producer.enqueue(Q_PREPROCESS, &msg).instrument(span).await {
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(serde_json::json!({ "error": format!("failed to enqueue job: {e}") })),
@@ -232,7 +281,12 @@ async fn create_transcription(
 
     let producer_conn = state.conn.clone();
     let redis_url = state.config.redis_url.clone();
-    let msg = PreprocessMessage { job_id, audio_path };
+    let msg = PreprocessMessage {
+        job_id,
+        audio_path,
+        usage_context: usage_context.clone(),
+        usage: UsageAccumulator::default(),
+    };
 
     let enqueue_fn = async move {
         let mut producer = StreamProducer::new(producer_conn);
@@ -240,12 +294,22 @@ async fn create_transcription(
         Ok(())
     };
 
-    match held_connection::subscribe_then_wait(&redis_url, &job_id_str, enqueue_fn, timeout).await {
-        Ok(Some(result)) => (
-            StatusCode::OK,
-            Json(serde_json::to_value(result).expect("serialize TranscriptResult")),
-        )
-            .into_response(),
+    match held_connection::subscribe_then_wait(&redis_url, &job_id_str, enqueue_fn, timeout)
+        .instrument(span)
+        .await
+    {
+        Ok(Some(result)) => {
+            sap_otel::usage_meter().record_pipeline_duration(
+                &job_id_str,
+                &usage_context,
+                start.elapsed(),
+            );
+            (
+                StatusCode::OK,
+                Json(serde_json::to_value(result).expect("serialize TranscriptResult")),
+            )
+                .into_response()
+        }
         _ => (
             StatusCode::ACCEPTED,
             Json(serde_json::json!({

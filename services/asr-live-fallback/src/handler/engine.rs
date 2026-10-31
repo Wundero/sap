@@ -1,5 +1,7 @@
 //! Live recognition engine abstraction and implementations.
 
+use std::time::Instant;
+
 use sherpa_onnx::{OnlineRecognizer, OnlineRecognizerConfig};
 
 use super::event::LiveTextEvent;
@@ -43,7 +45,11 @@ impl LiveEngine for SherpaLiveEngine {
         let recognizer = OnlineRecognizer::create(&self.config)
             .ok_or_else(|| "failed to create OnlineRecognizer".to_string())?;
         let stream = recognizer.create_stream();
-        Ok(Box::new(SherpaLiveStream { stream, recognizer }))
+        Ok(Box::new(SherpaLiveStream {
+            stream,
+            recognizer,
+            run_id: uuid::Uuid::new_v4().to_string(),
+        }))
     }
 
     fn decode_chunk(
@@ -56,7 +62,9 @@ impl LiveEngine for SherpaLiveEngine {
             .as_any_mut()
             .downcast_mut::<SherpaLiveStream>()
             .ok_or_else(|| "stream type mismatch".to_string())?;
+        let run_id = sherpa.run_id.clone();
 
+        let start = Instant::now();
         sherpa.stream.accept_waveform(sample_rate, samples);
         sherpa.recognizer.decode(&sherpa.stream);
 
@@ -78,6 +86,20 @@ impl LiveEngine for SherpaLiveEngine {
                 result.start_time.map(f64::from).unwrap_or(0.0),
             ));
         }
+
+        let elapsed = start.elapsed();
+        let audio_seconds = samples.len() as f64 / f64::from(sample_rate);
+        let audio_bytes = (samples.len() * 2) as u64;
+        sap_otel::usage_meter().record_model(
+            &run_id,
+            &sap_otel::UsageContext::default(),
+            "funasr-mlt-nano",
+            "",
+            audio_seconds,
+            audio_bytes,
+            elapsed,
+        );
+
         Ok(events)
     }
 
@@ -107,7 +129,7 @@ pub struct MockLiveEngine;
 
 impl LiveEngine for MockLiveEngine {
     fn create_stream(&self) -> Result<Box<dyn super::LiveStream>, String> {
-        Ok(Box::new(MockLiveStream))
+        Ok(Box::new(MockLiveStream::new()))
     }
 
     fn decode_chunk(

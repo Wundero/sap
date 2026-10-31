@@ -1,6 +1,7 @@
 //! HTTP routes: authenticated chunk ingestion plus a public health probe.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::Json;
 use axum::Router;
@@ -64,7 +65,14 @@ async fn post_chunk(
         }
     };
 
-    match state.recorder.insert_and_flush(path_sid, frame).await {
+    let run_id = path_sid.to_string();
+    let ctx = sap_otel::UsageContext::default();
+    let start = Instant::now();
+    let result = state.recorder.insert_and_flush(path_sid, frame).await;
+    let elapsed = start.elapsed();
+    sap_otel::usage_meter().record_stage(&run_id, &ctx, "chunk_recording", elapsed);
+
+    match result {
         Ok(watermark) => (
             StatusCode::OK,
             Json(serde_json::json!({ "ack": true, "watermark": watermark })),

@@ -5,6 +5,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use sap_core::usage::UsageContext;
+
 pub use sap_live_core::types::{SessionId, SessionState};
 
 /// Configuration for rolling correction, validated at session creation.
@@ -101,6 +103,10 @@ pub struct SessionConfig {
     pub rolling_correction: RollingCorrectionConfig,
     /// Whether progressive offline-quality delivery is enabled.
     pub progressive_offline_quality: bool,
+    /// Caller-supplied usage grouping context (external_id + metadata), carried
+    /// into the session usage event and the async handoff.
+    #[serde(default)]
+    pub usage_context: UsageContext,
 }
 
 /// Redis hash representation of a live session (key: `session:{session_id}`).

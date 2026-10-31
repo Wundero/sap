@@ -10,7 +10,18 @@ use tracing::{info, warn};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt::init();
+    let _guard = sap_otel::init("finalize-worker")?;
+
+    // Usage-event persistence is optional: only constructed when a database
+    // URL is configured. `connect` panics on a malformed URL, so we gate on the
+    // env var's presence and let its absence degrade to a no-op recorder.
+    let recorder: Option<sap_usage::UsageRecorder> = std::env::var("DATABASE_URL")
+        .or_else(|_| std::env::var("SAP_POSTGRES_URL"))
+        .ok()
+        .map(|url| sap_usage::UsageRecorder::connect(&url));
+    if recorder.is_none() {
+        warn!("DATABASE_URL / SAP_POSTGRES_URL unset; usage events will not be persisted");
+    }
 
     let redis_url =
         std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379".to_string());
@@ -60,7 +71,13 @@ async fn main() -> anyhow::Result<()> {
                                 continue;
                             }
                         };
-                        match finalize_worker::handler::handle(conn.clone(), &redis_url, &msg).await
+                        match finalize_worker::handler::handle(
+                            conn.clone(),
+                            &redis_url,
+                            &msg,
+                            recorder.as_ref(),
+                        )
+                        .await
                         {
                             Ok(()) => {
                                 consumer.ack_message(&entry_id).await?;

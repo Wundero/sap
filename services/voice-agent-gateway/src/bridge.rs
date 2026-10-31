@@ -11,8 +11,10 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
+use sap_core::usage::{UsageAccumulator, UsageContext, UsageStatus};
 use sap_live_core::chunk::{ChunkFrame, parse_frame};
 use sap_live_core::events::LiveEvent;
+use sap_usage::{EventType, UsageEvent, UsageRecorder};
 
 use crate::barge_in::{BargeInDetector, cancel_tts};
 use crate::config::VoiceAgentConfig;
@@ -73,6 +75,8 @@ pub struct BridgeDeps {
     pub conversation_id: String,
     /// Initial conversation record (state, thresholds, live session ref).
     pub record: ConversationRecord,
+    /// Optional usage-event recorder; `None` disables persistence.
+    pub usage_recorder: Option<Arc<UsageRecorder>>,
 }
 
 /// Redis pub/sub channel a conversation's agent audio is published to.
@@ -107,9 +111,38 @@ pub fn pcm16_to_f32(bytes: &[u8]) -> Vec<f32> {
 /// auto-stop, or the live stream ending).
 pub async fn run_bridge(
     deps: BridgeDeps,
+    audio_rx: UnboundedReceiver<Vec<u8>>,
+    control_rx: UnboundedReceiver<Control>,
+) {
+    let conversation_id = deps.conversation_id.clone();
+    let recorder = deps.usage_recorder.clone();
+    let ctx = UsageContext {
+        external_id: deps.record.external_id.clone(),
+        metadata: deps.record.metadata.clone(),
+    };
+    let started = Instant::now();
+    let mut acc = UsageAccumulator::default();
+
+    let status = run_bridge_loop(deps, &ctx, &mut acc, audio_rx, control_rx).await;
+
+    finalize_usage(
+        &conversation_id,
+        &ctx,
+        &mut acc,
+        started.elapsed(),
+        status,
+        recorder.as_ref(),
+    )
+    .await;
+}
+
+async fn run_bridge_loop(
+    deps: BridgeDeps,
+    ctx: &UsageContext,
+    acc: &mut UsageAccumulator,
     mut audio_rx: UnboundedReceiver<Vec<u8>>,
     mut control_rx: UnboundedReceiver<Control>,
-) {
+) -> UsageStatus {
     let url = live_stream_url(
         &deps.config.live_gateway_url,
         &deps.record.session_id,
@@ -118,21 +151,21 @@ pub async fn run_bridge(
 
     let Some(ws_stream) = connect_with_retry(&url).await else {
         tracing::error!(conversation = %deps.conversation_id, "failed to connect to live-gateway");
-        return;
+        return UsageStatus::Failed;
     };
 
     let channel = agent_audio_channel(&deps.conversation_id);
     let Ok(client) = redis::Client::open(deps.config.redis_url.clone()) else {
         tracing::error!(conversation = %deps.conversation_id, "invalid redis url");
-        return;
+        return UsageStatus::Failed;
     };
     let Ok(mut pubsub) = client.get_async_pubsub().await else {
         tracing::error!(conversation = %deps.conversation_id, "redis pubsub connect failed");
-        return;
+        return UsageStatus::Failed;
     };
     if pubsub.subscribe(&channel).await.is_err() {
         tracing::error!(conversation = %deps.conversation_id, "redis subscribe failed");
-        return;
+        return UsageStatus::Failed;
     }
     let mut agent_audio = pubsub.on_message();
 
@@ -182,7 +215,7 @@ pub async fn run_bridge(
                 match ws_msg {
                     Some(Ok(Message::Text(text))) => {
                         if let Ok(event) = serde_json::from_str::<LiveEvent>(&text) {
-                            handle_event(event, &mut wake, &mut eot, &mut deps).await;
+                            handle_event(event, &mut wake, &mut eot, &mut deps, ctx, acc).await;
                         }
                     }
                     Some(Ok(_)) => {}
@@ -250,6 +283,33 @@ pub async fn run_bridge(
         .broadcast_event(&deps.conversation_id, &ConversationEvent::Stopped)
         .await;
     deps.hub.cleanup(&deps.conversation_id).await;
+
+    UsageStatus::Completed
+}
+
+async fn finalize_usage(
+    conversation_id: &str,
+    ctx: &UsageContext,
+    acc: &mut UsageAccumulator,
+    total_duration: Duration,
+    status: UsageStatus,
+    recorder: Option<&Arc<UsageRecorder>>,
+) {
+    acc.status = status.clone();
+    let meter = sap_otel::usage_meter();
+    meter.record_pipeline_duration(conversation_id, ctx, total_duration);
+    if status == UsageStatus::Failed {
+        meter.record_failure(conversation_id, ctx);
+    }
+    let Some(recorder) = recorder else {
+        return;
+    };
+    let Ok(run_id) = uuid::Uuid::parse_str(conversation_id) else {
+        return;
+    };
+    let event =
+        UsageEvent::from_accumulator(run_id, EventType::Conversation, ctx, acc, total_duration);
+    let _ = recorder.record(&event).await;
 }
 
 /// Handle one live event, updating state and forwarding to the dual streams.
@@ -258,6 +318,8 @@ async fn handle_event(
     wake: &mut WakeMatcher,
     eot: &mut EndOfThoughtTracker,
     deps: &mut BridgeDeps,
+    ctx: &UsageContext,
+    acc: &mut UsageAccumulator,
 ) {
     let value = serde_json::to_value(&event).unwrap_or_default();
 
@@ -294,6 +356,8 @@ async fn handle_event(
         LiveEvent::TurnEnd { .. } => {
             eot.on_turn_end();
             if deps.record.state == ConversationState::ConversationActive {
+                acc.turns += 1;
+                sap_otel::usage_meter().record_turn(&deps.conversation_id, ctx);
                 forward(deps, &value).await;
             }
         }

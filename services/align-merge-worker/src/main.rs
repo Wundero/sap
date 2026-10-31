@@ -9,7 +9,7 @@ use tracing::{error, info, warn};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt::init();
+    let _guard = sap_otel::init("align-merge-worker")?;
 
     let redis_url = env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379/".into());
     info!(%redis_url, "align-merge-worker starting");
@@ -68,7 +68,7 @@ async fn main() -> anyhow::Result<()> {
                         info!(job_id = %job_id, "received align-merge message");
 
                         let mut handler_conn = conn.clone();
-                        match handler::handle_merge(&mut handler_conn, &job_id).await {
+                        match handler::handle_merge(&mut handler_conn, msg).await {
                             Ok(()) => {
                                 info!(job_id = %job_id, "merge complete");
                                 consumer.ack_message(&entry.id).await?;
@@ -117,19 +117,16 @@ async fn claim_and_process_pending(consumer: &mut StreamConsumer, conn: &mut Con
         let data: Option<String> = entry.get("data");
         match data {
             Some(raw) => match serde_json::from_str::<AlignMergeMessage>(&raw) {
-                Ok(msg) => {
-                    let job_id = msg.job_id.to_string();
-                    match handler::handle_merge(conn, &job_id).await {
-                        Ok(()) => {
-                            if let Err(e) = consumer.ack_message(&entry.id).await {
-                                error!(id = %entry.id, %e, "ack of claimed message failed");
-                            }
-                        }
-                        Err(e) => {
-                            error!(id = %entry.id, %e, "processing claimed message failed");
+                Ok(msg) => match handler::handle_merge(conn, msg).await {
+                    Ok(()) => {
+                        if let Err(e) = consumer.ack_message(&entry.id).await {
+                            error!(id = %entry.id, %e, "ack of claimed message failed");
                         }
                     }
-                }
+                    Err(e) => {
+                        error!(id = %entry.id, %e, "processing claimed message failed");
+                    }
+                },
                 Err(e) => {
                     error!(id = %entry.id, %e, "claimed message deserialization failed");
                     let _ = consumer.ack_message(&entry.id).await;

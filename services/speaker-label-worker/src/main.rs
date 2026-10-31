@@ -1,15 +1,16 @@
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use redis::aio::ConnectionManager;
 use sap_core::types::{SpeakerSource, TranscriptionRequest};
+use sap_core::usage::UsageContext;
 use sap_queue::messages::{EnrollmentUpdateMessage, SpeakerLabelMessage};
 use sap_queue::streams::{Q_ENROLLMENT_UPDATE, Q_SPEAKER_LABEL};
 use sap_redis::consumer::StreamConsumer;
 use speaker_label_worker::embedding::EmbeddingExtractor;
 use speaker_label_worker::handler::{SpeakerLabelConfig, SpeakerLabelDeps, handle};
 use speaker_label_worker::in_cluster;
-use tracing::{info, warn};
+use tracing::{Instrument, info, warn};
 
 struct WorkerConfig {
     redis_url: String,
@@ -62,7 +63,7 @@ impl WorkerConfig {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt::init();
+    let _guard = sap_otel::init("speaker-label-worker")?;
 
     let config = WorkerConfig::from_env();
     let client = redis::Client::open(config.redis_url.as_str())?;
@@ -151,13 +152,18 @@ async fn speaker_label_loop(
                                 continue;
                             }
                         };
-                        match handle(conn.clone(), &msg, deps.as_ref()).await {
+                        let job_id_str = msg.job_id.to_string();
+                        let span = sap_otel::span("speaker_label", &job_id_str, &msg.usage_context);
+                        match handle(conn.clone(), msg, deps.as_ref())
+                            .instrument(span)
+                            .await
+                        {
                             Ok(()) => {
                                 consumer.ack_message(&entry_id).await?;
-                                info!(job_id = %msg.job_id, "job forwarded to finalize queue");
+                                info!(job_id = %job_id_str, "job forwarded to finalize queue");
                             }
                             Err(error) => {
-                                warn!(job_id = %msg.job_id, %error, "handler failed; leaving message pending");
+                                warn!(job_id = %job_id_str, %error, "handler failed; leaving message pending");
                             }
                         }
                     }
@@ -226,13 +232,15 @@ async fn process_enrollment_update(
     msg: &EnrollmentUpdateMessage,
     deps: &SpeakerLabelDeps,
 ) -> anyhow::Result<()> {
+    let stage_started = Instant::now();
+
     let Some(pool) = deps.pool.as_ref() else {
         warn!(job_id = %msg.job_id, "enrollment update received but no postgres pool configured");
         return Ok(());
     };
 
     let (floor, cap) = enrollment_policy(conn, &msg.job_id.to_string(), &deps.config).await?;
-    in_cluster::apply_enrollment_update(
+    let result = in_cluster::apply_enrollment_update(
         pool,
         deps.embedding.as_ref(),
         floor,
@@ -241,7 +249,16 @@ async fn process_enrollment_update(
         &msg.segment_audio_path,
         msg.confidence,
     )
-    .await
+    .await;
+
+    sap_otel::usage_meter().record_stage(
+        &msg.job_id.to_string(),
+        &UsageContext::default(),
+        "enrollment_update",
+        stage_started.elapsed(),
+    );
+
+    result
 }
 
 async fn enrollment_policy(
@@ -306,14 +323,16 @@ async fn claim_and_process_pending(
                 continue;
             }
         };
-        match handle(conn.clone(), &msg, deps).await {
+        let job_id_str = msg.job_id.to_string();
+        let span = sap_otel::span("speaker_label", &job_id_str, &msg.usage_context);
+        match handle(conn.clone(), msg, deps).instrument(span).await {
             Ok(()) => {
                 if let Err(error) = consumer.ack_message(&entry_id).await {
                     warn!(id = %entry_id, %error, "ack of claimed message failed");
                 }
             }
             Err(error) => {
-                warn!(id = %entry_id, job_id = %msg.job_id, %error, "processing claimed message failed");
+                warn!(id = %entry_id, job_id = %job_id_str, %error, "processing claimed message failed");
             }
         }
     }

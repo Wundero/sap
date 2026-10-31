@@ -1,6 +1,7 @@
 //! WebSocket handlers and live ASR engine abstraction for English Zipformer streaming.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use anyhow::Context;
 use async_trait::async_trait;
@@ -15,12 +16,16 @@ use sap_live_core::chunk::parse_frame;
 use sap_live_core::events::LiveEvent;
 use sherpa_onnx::{OnlineRecognizer, OnlineRecognizerConfig, OnlineStream};
 use tower_http::trace::TraceLayer;
+use tracing::Instrument;
 
 /// A live ASR stream handle.
 ///
 /// Implementations are engine-specific; the trait exists so handlers can be
 /// tested against a mock engine.
-pub trait LiveStream: Send {}
+pub trait LiveStream: Send {
+    /// Stable identifier for this stream, used as the usage-metrics run id.
+    fn run_id(&self) -> &str;
+}
 
 /// Text event produced while decoding a live stream.
 #[derive(Debug, Clone, PartialEq)]
@@ -120,38 +125,46 @@ async fn handle_socket<E: LiveEngine>(mut socket: WebSocket, state: AppState<E>)
         }
     };
 
-    let mut total_samples: usize = 0;
+    let run_id = stream.run_id().to_string();
+    let ctx = sap_otel::UsageContext::default();
+    let span = sap_otel::span("asr_live_fast_en.stream", &run_id, &ctx);
 
-    loop {
-        match socket.recv().await {
-            Some(Ok(Message::Binary(data))) => {
-                if let Err(err) = process_binary_message(
-                    &state,
-                    &mut stream,
-                    &data,
-                    &mut total_samples,
-                    &mut socket,
-                )
-                .await
-                {
-                    tracing::error!(error = %err, "error processing binary message");
+    let work = async move {
+        let mut total_samples: usize = 0;
+
+        loop {
+            match socket.recv().await {
+                Some(Ok(Message::Binary(data))) => {
+                    if let Err(err) = process_binary_message(
+                        &state,
+                        &mut stream,
+                        &data,
+                        &mut total_samples,
+                        &mut socket,
+                    )
+                    .await
+                    {
+                        tracing::error!(error = %err, "error processing binary message");
+                        break;
+                    }
+                }
+                Some(Ok(Message::Close(_))) => {
+                    let _ = state.engine.end_stream(&mut stream).await;
                     break;
                 }
+                Some(Err(err)) => {
+                    tracing::error!(error = %err, "websocket error");
+                    break;
+                }
+                None => break,
+                _ => {}
             }
-            Some(Ok(Message::Close(_))) => {
-                let _ = state.engine.end_stream(&mut stream).await;
-                break;
-            }
-            Some(Err(err)) => {
-                tracing::error!(error = %err, "websocket error");
-                break;
-            }
-            None => break,
-            _ => {}
         }
-    }
 
-    let _ = socket.close().await;
+        let _ = socket.close().await;
+    };
+
+    work.instrument(span).await;
 }
 
 async fn process_binary_message<E: LiveEngine>(
@@ -279,12 +292,18 @@ pub struct SherpaLiveStream {
     stream: OnlineStream,
     /// Audio sample rate expected by the model.
     sample_rate: i32,
+    /// Stable per-stream identifier used as the usage-metrics run id.
+    run_id: String,
 }
 
 #[allow(unsafe_code)]
 unsafe impl Send for SherpaLiveStream {}
 
-impl LiveStream for SherpaLiveStream {}
+impl LiveStream for SherpaLiveStream {
+    fn run_id(&self) -> &str {
+        &self.run_id
+    }
+}
 
 #[async_trait]
 impl LiveEngine for SherpaLiveEngine {
@@ -299,6 +318,7 @@ impl LiveEngine for SherpaLiveEngine {
         Ok(SherpaLiveStream {
             stream,
             sample_rate: self.config.feat_config.sample_rate,
+            run_id: uuid::Uuid::new_v4().to_string(),
         })
     }
 
@@ -307,6 +327,7 @@ impl LiveEngine for SherpaLiveEngine {
         stream: &mut Self::Stream,
         samples: &[f32],
     ) -> anyhow::Result<LiveTextEvent> {
+        let start = Instant::now();
         stream.stream.accept_waveform(stream.sample_rate, samples);
         let recognizer = self
             .recognizer
@@ -317,6 +338,21 @@ impl LiveEngine for SherpaLiveEngine {
             .get_result(&stream.stream)
             .map(|result| result.text)
             .unwrap_or_default();
+        drop(recognizer);
+
+        let elapsed = start.elapsed();
+        let audio_seconds = samples.len() as f64 / f64::from(stream.sample_rate);
+        let audio_bytes = (samples.len() * 2) as u64;
+        sap_otel::usage_meter().record_model(
+            &stream.run_id,
+            &sap_otel::UsageContext::default(),
+            "zipformer-en",
+            "",
+            audio_seconds,
+            audio_bytes,
+            elapsed,
+        );
+
         Ok(LiveTextEvent::Partial { text })
     }
 
@@ -358,9 +394,15 @@ mod tests {
     struct MockLiveStream {
         /// Accumulated fake transcript.
         text: String,
+        /// Stable per-stream identifier.
+        run_id: String,
     }
 
-    impl LiveStream for MockLiveStream {}
+    impl LiveStream for MockLiveStream {
+        fn run_id(&self) -> &str {
+            &self.run_id
+        }
+    }
 
     #[async_trait]
     impl LiveEngine for MockLiveEngine {
@@ -369,6 +411,7 @@ mod tests {
         async fn create_stream(&self) -> anyhow::Result<Self::Stream> {
             Ok(MockLiveStream {
                 text: String::new(),
+                run_id: uuid::Uuid::new_v4().to_string(),
             })
         }
 

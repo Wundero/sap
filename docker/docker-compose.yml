@@ -34,6 +34,22 @@ services:
       retries: 5
     restart: unless-stopped
 
+  vector:
+    image: timberio/vector:0.49.0-debian
+    container_name: sap-vector
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+    volumes:
+      - ./vector/vector.toml:/etc/vector/vector.toml:ro
+    healthcheck:
+      test: ["CMD", "validate", "--skip-healthchecks", "/etc/vector/vector.toml"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+
   admin:
     build:
       context: ..
@@ -216,6 +232,8 @@ services:
       TTS_FALLBACK_URL: http://tts-fallback:8000
       TTS_VOICES_PATH: /etc/sap/voices.toml
       SAP_SHARED_VOLUME_PATH: /data/audio
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://vector:4318
+      OTEL_SERVICE_NAME: tts-gateway
     depends_on:
       redis:
         condition: service_healthy
@@ -243,6 +261,8 @@ services:
     environment:
       LIVE_FALLBACK_MODEL_PATH: /models/funasr-mlt-nano
       PORT: "8080"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://vector:4318
+      OTEL_SERVICE_NAME: asr-live-fallback
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
       interval: 10s
@@ -263,6 +283,8 @@ services:
     environment:
       ZIPFORMER_EN_MODEL_PATH: /models/zipformer-en
       PORT: "8080"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://vector:4318
+      OTEL_SERVICE_NAME: asr-live-fast-en
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
       interval: 10s
@@ -293,6 +315,8 @@ services:
       LIVE__MODEL_ROUTER__FALLBACK_URL: ws://asr-live-fallback:8080/stream
       LIVE__MODEL_ROUTER__FAST_LANGUAGES__EN: ws://asr-live-fast-en:8080/stream
       LIVE__MODEL_ROUTER__MIN_LID_CONFIDENCE: "0.5"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://vector:4318
+      OTEL_SERVICE_NAME: live-gateway
     depends_on:
       redis:
         condition: service_healthy
@@ -321,6 +345,8 @@ services:
       SAP_REDIS_URL: redis://redis:6379
       SAP_SHARED_VOLUME_PATH: /tmp/sap-audio
       PORT: "3000"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://vector:4318
+      OTEL_SERVICE_NAME: gateway
     depends_on:
       redis:
         condition: service_healthy
@@ -344,6 +370,8 @@ services:
       SAP_REDIS_URL: redis://redis:6379
       SAP_SHARED_VOLUME_PATH: /tmp/sap-audio
       HEALTH_PORT: "9101"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://vector:4318
+      OTEL_SERVICE_NAME: preprocess-worker
     depends_on:
       redis:
         condition: service_healthy
@@ -366,6 +394,8 @@ services:
       SAP_REDIS_URL: redis://redis:6379
       SAP_DIARIZATION_URL: http://diarization:8080
       HEALTH_PORT: "9102"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://vector:4318
+      OTEL_SERVICE_NAME: diarize-worker
     depends_on:
       redis:
         condition: service_healthy
@@ -393,6 +423,8 @@ services:
       SAP_ASR_SECONDARY_URL: http://asr-secondary:8080
       SAP_ASR_TERTIARY_URL: http://asr-tertiary:8080
       HEALTH_PORT: "9103"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://vector:4318
+      OTEL_SERVICE_NAME: transcribe-worker
     depends_on:
       redis:
         condition: service_healthy
@@ -414,6 +446,8 @@ services:
     environment:
       REDIS_URL: redis://redis:6379
       HEALTH_PORT: "9104"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://vector:4318
+      OTEL_SERVICE_NAME: align-merge-worker
     depends_on:
       redis:
         condition: service_healthy
@@ -438,6 +472,8 @@ services:
       SAP_ASR_SECONDARY_URL: http://asr-secondary:8080
       SAP_ASR_TERTIARY_URL: http://asr-tertiary:8080
       HEALTH_PORT: "9105"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://vector:4318
+      OTEL_SERVICE_NAME: escalate-reconcile-worker
     depends_on:
       redis:
         condition: service_healthy
@@ -463,6 +499,8 @@ services:
       SHARED_VOLUME_PATH: /tmp/sap-audio
       EMBEDDING_MODEL_PATH: /models/3dspeaker-embedding
       HEALTH_PORT: "9106"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://vector:4318
+      OTEL_SERVICE_NAME: speaker-label-worker
     depends_on:
       redis:
         condition: service_healthy
@@ -484,6 +522,8 @@ services:
     environment:
       REDIS_URL: redis://redis:6379
       HEALTH_PORT: "9107"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://vector:4318
+      OTEL_SERVICE_NAME: finalize-worker
     depends_on:
       redis:
         condition: service_healthy
@@ -504,6 +544,8 @@ services:
       - "8090:8090"
     environment:
       REDIS_URL: redis://redis:6379
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://vector:4318
+      OTEL_SERVICE_NAME: dlq-worker
     depends_on:
       redis:
         condition: service_healthy

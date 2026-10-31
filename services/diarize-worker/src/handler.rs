@@ -1,6 +1,7 @@
 //! Diarize message handler — real diarization via HTTP client with fan-in logic.
 
 use std::collections::HashSet;
+use std::time::Instant;
 
 use anyhow::{Context, Result};
 use redis::AsyncCommands;
@@ -11,7 +12,7 @@ use sap_queue::messages::DiarizeMessage;
 use sap_queue::streams::Q_ALIGN_MERGE;
 use sap_redis::fanin::FanInGate;
 use serde::Serialize;
-use tracing::{debug, info};
+use tracing::{Instrument, debug, info};
 
 /// A diarization turn as persisted to the job hash's `diarization_result`.
 ///
@@ -38,12 +39,13 @@ struct StoredTurn {
 ///    `q:align-merge`.
 /// 5. Mark `diarize_done` for idempotency.
 pub async fn process(
-    msg: DiarizeMessage,
+    mut msg: DiarizeMessage,
     client: &dyn DiarizationClient,
     conn: &mut ConnectionManager,
 ) -> Result<()> {
     let job_id_str = msg.job_id.to_string();
     let job_key = format!("job:{job_id_str}");
+    let stage_start = Instant::now();
 
     // Idempotency guard: check diarize_done
     let done: Option<String> = conn
@@ -57,6 +59,8 @@ pub async fn process(
         gate.check_and_enqueue(
             &job_id_str,
             "diarize",
+            &msg.usage_context,
+            &msg.usage,
             &["diarize", "transcribe"],
             Q_ALIGN_MERGE,
         )
@@ -65,72 +69,106 @@ pub async fn process(
         return Ok(());
     }
 
-    // 1. Diarize: per-channel when `msg.channels` is set, else the single
-    //    top-level audio path (unchanged single-channel behavior).
-    let stored_turns = diarize(&msg, client).await?;
-    info!(job_id = %job_id_str, turns = stored_turns.len(), "diarization complete");
+    let span = sap_otel::span("diarize", &job_id_str, &msg.usage_context);
+    let work = async {
+        // 1. Diarize: per-channel when `msg.channels` is set, else the single
+        //    top-level audio path (unchanged single-channel behavior).
+        let model_start = Instant::now();
+        let (stored_turns, audio_bytes) = diarize(&msg, client).await?;
+        let model_elapsed = model_start.elapsed();
 
-    // 2. Store result (bare turns array) and detected speaker count
-    let turns_json =
-        serde_json::to_string(&stored_turns).context("serialize diarization result")?;
-    cmd("HSET")
-        .arg(&job_key)
-        .arg("diarization_result")
-        .arg(&turns_json)
-        .query_async::<_, i64>(conn)
-        .await
-        .context("HSET diarization_result")?;
+        let audio_seconds = stored_turns.iter().map(|turn| turn.end).fold(0.0, f64::max);
 
-    let speaker_count = unique_speaker_count(&stored_turns);
-    cmd("HSET")
-        .arg(&job_key)
-        .arg("detected_speaker_count")
-        .arg(speaker_count.to_string())
-        .query_async::<_, i64>(conn)
-        .await
-        .context("HSET detected_speaker_count")?;
-    info!(job_id = %job_id_str, speaker_count, "stored diarization result");
-
-    // 3. Fan-in gate check
-    let mut gate = FanInGate::new(conn.clone());
-    let triggered = gate
-        .check_and_enqueue(
+        msg.usage
+            .record_model("diarization", "", audio_seconds, audio_bytes, model_elapsed);
+        sap_otel::usage_meter().record_model(
             &job_id_str,
-            "diarize",
-            &["diarize", "transcribe"],
-            Q_ALIGN_MERGE,
-        )
-        .await
-        .context("fanin check_and_enqueue")?;
+            &msg.usage_context,
+            "diarization",
+            "",
+            audio_seconds,
+            audio_bytes,
+            model_elapsed,
+        );
+        info!(job_id = %job_id_str, turns = stored_turns.len(), "diarization complete");
 
-    if triggered {
-        info!(job_id = %job_id_str, "fan-in triggered: enqueued q:align-merge");
-    } else {
-        debug!(job_id = %job_id_str, "fan-in not yet complete: waiting for transcribe");
-    }
+        // 2. Store result (bare turns array) and detected speaker count
+        let turns_json =
+            serde_json::to_string(&stored_turns).context("serialize diarization result")?;
+        cmd("HSET")
+            .arg(&job_key)
+            .arg("diarization_result")
+            .arg(&turns_json)
+            .query_async::<_, i64>(conn)
+            .await
+            .context("HSET diarization_result")?;
 
-    // 4. Mark diarize done for idempotency guard
-    conn.hset_nx::<_, _, _, u32>(&job_key, "diarize_done", "1")
-        .await
-        .context("hsetnx diarize_done")?;
+        let speaker_count = unique_speaker_count(&stored_turns);
+        cmd("HSET")
+            .arg(&job_key)
+            .arg("detected_speaker_count")
+            .arg(speaker_count.to_string())
+            .query_async::<_, i64>(conn)
+            .await
+            .context("HSET detected_speaker_count")?;
+        info!(job_id = %job_id_str, speaker_count, "stored diarization result");
+
+        // 3. Fan-in gate check
+        let mut gate = FanInGate::new(conn.clone());
+        let triggered = gate
+            .check_and_enqueue(
+                &job_id_str,
+                "diarize",
+                &msg.usage_context,
+                &msg.usage,
+                &["diarize", "transcribe"],
+                Q_ALIGN_MERGE,
+            )
+            .await
+            .context("fanin check_and_enqueue")?;
+
+        if triggered {
+            info!(job_id = %job_id_str, "fan-in triggered: enqueued q:align-merge");
+        } else {
+            debug!(job_id = %job_id_str, "fan-in not yet complete: waiting for transcribe");
+        }
+
+        // 4. Mark diarize done for idempotency guard
+        conn.hset_nx::<_, _, _, u32>(&job_key, "diarize_done", "1")
+            .await
+            .context("hsetnx diarize_done")?;
+
+        Ok::<(), anyhow::Error>(())
+    };
+    work.instrument(span).await?;
+
+    let total_elapsed = stage_start.elapsed();
+    msg.usage.record_stage("diarize", total_elapsed);
+    sap_otel::usage_meter().record_stage(&job_id_str, &msg.usage_context, "diarize", total_elapsed);
 
     Ok(())
 }
 
-/// Run diarization for a message, producing the stored-turn list.
+/// Run diarization for a message, producing the stored-turn list and the total
+/// audio bytes read.
 ///
 /// When `msg.channels` is `Some`, each channel's WAV is diarized independently
 /// and its turns are namespaced `ch{i}_{original}` with `channel = Some(i)`.
 /// When `None`, the single `audio_path` is diarized as today, yielding turns
 /// with `channel = None`. A failure on any channel fails the whole stage.
-async fn diarize(msg: &DiarizeMessage, client: &dyn DiarizationClient) -> Result<Vec<StoredTurn>> {
+async fn diarize(
+    msg: &DiarizeMessage,
+    client: &dyn DiarizationClient,
+) -> Result<(Vec<StoredTurn>, u64)> {
     match &msg.channels {
         Some(channels) => {
             let mut all = Vec::new();
+            let mut total_bytes: u64 = 0;
             for (i, channel) in channels.iter().enumerate() {
                 let audio_bytes = std::fs::read(&channel.audio_path).with_context(|| {
                     format!("failed to read channel audio from {}", channel.audio_path)
                 })?;
+                total_bytes += audio_bytes.len() as u64;
                 let turns = client
                     .diarize(
                         &audio_bytes,
@@ -148,7 +186,7 @@ async fn diarize(msg: &DiarizeMessage, client: &dyn DiarizationClient) -> Result
                     });
                 }
             }
-            Ok(all)
+            Ok((all, total_bytes))
         }
         None => {
             let audio_bytes = std::fs::read(&msg.audio_path)
@@ -162,15 +200,19 @@ async fn diarize(msg: &DiarizeMessage, client: &dyn DiarizationClient) -> Result
                 )
                 .await
                 .map_err(|e| anyhow::anyhow!("diarization failed: {e}"))?;
-            Ok(turns
-                .into_iter()
-                .map(|turn| StoredTurn {
-                    start: turn.start,
-                    end: turn.end,
-                    speaker: turn.speaker,
-                    channel: None,
-                })
-                .collect())
+            let total_bytes = audio_bytes.len() as u64;
+            Ok((
+                turns
+                    .into_iter()
+                    .map(|turn| StoredTurn {
+                        start: turn.start,
+                        end: turn.end,
+                        speaker: turn.speaker,
+                        channel: None,
+                    })
+                    .collect(),
+                total_bytes,
+            ))
         }
     }
 }

@@ -17,6 +17,8 @@ pub struct GatewayConfig {
     /// Allow webhook URLs targeting private/loopback addresses (dev/test only).
     /// Defaults to `false` in production.
     pub allow_private_webhook_urls: bool,
+    /// Usage-metrics limits for sanitizing caller-supplied metadata + external ids.
+    pub usage_limits: sap_core::usage::UsageLimits,
 }
 
 impl GatewayConfig {
@@ -35,12 +37,23 @@ impl GatewayConfig {
         let allow_private_webhook_urls = std::env::var("SAP_ALLOW_PRIVATE_WEBHOOK_URLS")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
+        let usage_limits = sap_core::usage::UsageLimits {
+            metadata: sap_core::usage::MetadataLimits {
+                max_depth: sap.usage.metadata.max_depth,
+                max_keys: sap.usage.metadata.max_keys,
+                max_value_length: sap.usage.metadata.max_value_length,
+            },
+            external_id: sap_core::usage::ExternalIdLimits {
+                max_length: sap.usage.external_id.max_length,
+            },
+        };
         Ok(Self {
             port,
             redis_url: sap.redis_url,
             shared_volume_path: sap.shared_volume_path,
             max_http_wait_seconds: sap.max_http_wait_seconds,
             allow_private_webhook_urls,
+            usage_limits,
         })
     }
 }

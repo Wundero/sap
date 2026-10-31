@@ -20,7 +20,6 @@ redis = { workspace = true }
 uuid = { workspace = true }
 chrono = { workspace = true }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 tower-http = { workspace = true }
@@ -32,6 +31,8 @@ figment = { workspace = true }
 sap-core = { path = "../../crates/sap-core" }
 sap-auth = { path = "../../crates/sap-auth" }
 sap-live-core = { path = "../../crates/sap-live-core" }
+sap-otel = { path = "../../crates/sap-otel" }
+sap-usage = { path = "../../crates/sap-usage" }
 
 [dev-dependencies]
 tokio = { workspace = true }

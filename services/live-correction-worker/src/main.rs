@@ -15,8 +15,7 @@ use anyhow::Context;
 use futures_util::StreamExt;
 use redis::aio::ConnectionManager;
 use tokio::sync::Mutex;
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::util::SubscriberInitExt;
+use tracing::Instrument;
 
 use live_correction_worker::audio_extractor::{build_recording_path, extract_audio_window};
 use live_correction_worker::config::{CorrectionWorkerConfig, load_session_config};
@@ -38,13 +37,7 @@ const TURNS_CHANNEL_PATTERN: &str = "session:*:turns";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::registry()
-        .with(tracing_subscriber::fmt::layer())
-        .with(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+    let _guard = sap_otel::init("live-correction-worker")?;
 
     let config = CorrectionWorkerConfig::load()?;
     tracing::info!(%config.redis_url, "live-correction-worker starting");
@@ -183,65 +176,74 @@ async fn run_correction(
     track_key: String,
     window: TriggeredWindow,
 ) {
-    if !acquire_lock(&mut conn, &track_key).await {
-        tracing::debug!(%track_key, "another worker owns the correction lock; skipping");
-        return;
-    }
+    let ctx = sap_otel::UsageContext::default();
+    let span = sap_otel::span("run_correction", &session_id, &ctx);
 
-    let recording_path = build_recording_path(
-        Path::new(&config.audio_volume_path),
-        &session_id,
-        &window.stream_id,
-        window.channel,
-    );
-    let audio = match extract_audio_window(
-        &recording_path,
-        window.start_ts,
-        window.end_ts,
-        SAMPLE_RATE,
-        CHANNELS,
-    ) {
-        Ok(a) if !a.is_empty() => a,
-        Ok(_) => {
-            tracing::warn!(%session_id, "empty audio window; skipping correction");
+    let work = async move {
+        if !acquire_lock(&mut conn, &track_key).await {
+            tracing::debug!(%track_key, "another worker owns the correction lock; skipping");
             return;
         }
-        Err(e) => {
-            tracing::warn!(%session_id, %e, "audio extraction failed; skipping correction");
+
+        let recording_path = build_recording_path(
+            Path::new(&config.audio_volume_path),
+            &session_id,
+            &window.stream_id,
+            window.channel,
+        );
+        let audio = match extract_audio_window(
+            &recording_path,
+            window.start_ts,
+            window.end_ts,
+            SAMPLE_RATE,
+            CHANNELS,
+        ) {
+            Ok(a) if !a.is_empty() => a,
+            Ok(_) => {
+                tracing::warn!(%session_id, "empty audio window; skipping correction");
+                return;
+            }
+            Err(e) => {
+                tracing::warn!(%session_id, %e, "audio extraction failed; skipping correction");
+                return;
+            }
+        };
+
+        let accurate = match retranscribe_window(&client, &session_id, &audio, CORRECTION_TIMEOUT)
+            .await
+        {
+            Ok(result) => result,
+            Err(e) => {
+                tracing::warn!(%session_id, %e, "asr-primary correction failed; skipping window");
+                return;
+            }
+        };
+
+        let spans = diff_fast_vs_accurate(&window.fast_text, &accurate.text);
+        if spans.is_empty() {
+            tracing::debug!(%session_id, "no corrections for window");
             return;
+        }
+
+        let wire_window = CorrectionWindow {
+            start_ts: window.start_ts,
+            end_ts: window.end_ts,
+        };
+        if let Err(e) = publish_correction(
+            &mut conn,
+            &session_id,
+            &window.stream_id,
+            window.channel,
+            &wire_window,
+            &spans,
+        )
+        .await
+        {
+            tracing::warn!(%session_id, %e, "failed to publish correction");
         }
     };
 
-    let accurate = match retranscribe_window(&client, &audio, CORRECTION_TIMEOUT).await {
-        Ok(result) => result,
-        Err(e) => {
-            tracing::warn!(%session_id, %e, "asr-primary correction failed; skipping window");
-            return;
-        }
-    };
-
-    let spans = diff_fast_vs_accurate(&window.fast_text, &accurate.text);
-    if spans.is_empty() {
-        tracing::debug!(%session_id, "no corrections for window");
-        return;
-    }
-
-    let wire_window = CorrectionWindow {
-        start_ts: window.start_ts,
-        end_ts: window.end_ts,
-    };
-    if let Err(e) = publish_correction(
-        &mut conn,
-        &session_id,
-        &window.stream_id,
-        window.channel,
-        &wire_window,
-        &spans,
-    )
-    .await
-    {
-        tracing::warn!(%session_id, %e, "failed to publish correction");
-    }
+    work.instrument(span).await;
 }
 
 /// Acquire a short-lived per-session distributed lock (`SET NX EX`).

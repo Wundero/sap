@@ -8,18 +8,12 @@ use sap_model::asr_primary::VllmAsrClient;
 use sap_queue::streams::Q_TRANSCRIBE_PRIMARY;
 use sap_redis::consumer::StreamConsumer;
 use std::time::Duration;
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::util::SubscriberInitExt;
-use tracing_subscriber::{EnvFilter, fmt};
 
 mod handler;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::registry()
-        .with(fmt::layer())
-        .with(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
-        .init();
+    let _guard = sap_otel::init("transcribe-worker")?;
 
     tracing::info!("transcribe-worker starting");
 

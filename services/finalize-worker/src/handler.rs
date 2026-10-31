@@ -5,12 +5,14 @@
 use redis::aio::ConnectionManager;
 use redis::cmd;
 use sap_core::types::{JobId, SpeakerSource, TranscriptResult, TranscriptionRequest};
+use sap_core::usage::{UsageAccumulator, UsageContext, UsageStatus};
 use sap_queue::messages::{EnrollmentUpdateMessage, FinalizeMessage, SpeakerMatchRecord};
 use sap_queue::streams::Q_ENROLLMENT_UPDATE;
 use sap_redis::job_state::JobState;
 use sap_redis::producer::StreamProducer;
 use sap_redis::pubsub::CompletionBridge;
-use tracing::{debug, info, warn};
+use std::time::Duration;
+use tracing::{Instrument, debug, info, warn};
 
 /// Default enrollment confidence floor used when the request does not override it.
 const DEFAULT_ENROLLMENT_CONFIDENCE_FLOOR: f64 = 0.95;
@@ -22,15 +24,31 @@ const DEFAULT_ENROLLMENT_CONFIDENCE_FLOOR: f64 = 0.95;
 /// 3. Store result + set status to `"completed"`
 /// 4. Publish via [`CompletionBridge`]
 /// 5. Spawn webhook delivery (fire-and-forget)
+/// 6. Record usage metrics and, when a [`sap_usage::UsageRecorder`] is
+///    supplied, write a `usage_events` row (best-effort)
 ///
 /// # Errors
 ///
 /// Returns an error if segment reads, result storage, or pub/sub publish
-/// fails. Webhook failure is logged but never propagated.
+/// fails. Webhook and usage-write failures are logged but never propagated.
 pub async fn handle(
     conn: ConnectionManager,
     redis_url: &str,
     msg: &FinalizeMessage,
+    recorder: Option<&sap_usage::UsageRecorder>,
+) -> anyhow::Result<()> {
+    let job_id_str = msg.job_id.to_string();
+    let span = sap_otel::span("finalize", &job_id_str, &msg.usage_context);
+    handle_inner(conn, redis_url, msg, recorder)
+        .instrument(span)
+        .await
+}
+
+async fn handle_inner(
+    conn: ConnectionManager,
+    redis_url: &str,
+    msg: &FinalizeMessage,
+    recorder: Option<&sap_usage::UsageRecorder>,
 ) -> anyhow::Result<()> {
     let job_id_str = msg.job_id.to_string();
     let job_key = format!("job:{job_id_str}");
@@ -62,6 +80,32 @@ pub async fn handle(
     }
 
     let mut state = JobState::new(conn.clone());
+
+    // Total run duration: intake `created_at` wall-clock, else summed stages.
+    let created_at: Option<String> = state.hget(&job_id_str, "created_at").await?;
+    let total_duration = total_run_duration(created_at.as_deref(), &msg.usage);
+
+    // Terminal status/error, overridden from the job's own state fields.
+    let job_status: Option<String> = state.hget(&job_id_str, "status").await?;
+    let job_error: Option<String> = state.hget(&job_id_str, "error_message").await?;
+    let mut usage = msg.usage.clone();
+    match job_status.as_deref() {
+        Some("failed") => {
+            usage.status = UsageStatus::Failed;
+            usage.error_message = job_error;
+        }
+        Some("cancelled") => usage.status = UsageStatus::Cancelled,
+        _ => {}
+    }
+
+    let meter = sap_otel::usage_meter();
+    meter.record_pipeline_duration(&job_id_str, &msg.usage_context, total_duration);
+    if usage.escalations > 0 {
+        meter.record_escalations(&job_id_str, &msg.usage_context, usage.escalations);
+    }
+    if usage.status == UsageStatus::Failed {
+        meter.record_failure(&job_id_str, &msg.usage_context);
+    }
 
     let mut segments = state.get_segments(&job_id_str).await?;
     debug!(job_id = %job_id_str, count = segments.len(), "read segments for finalize");
@@ -111,7 +155,31 @@ pub async fn handle(
         }
     });
 
+    if let Some(recorder) = recorder {
+        let run_id = uuid::Uuid::parse_str(&job_id_str)?;
+        let event = sap_usage::UsageEvent::from_accumulator(
+            run_id,
+            sap_usage::EventType::Job,
+            &msg.usage_context,
+            &usage,
+            total_duration,
+        );
+        // `record` already logs a warning and bumps the failure counter on
+        // error; a usage-write failure must never fail the finalize stage.
+        let _ = recorder.record(&event).await;
+    }
+
     Ok(())
+}
+
+fn total_run_duration(created_at: Option<&str>, usage: &UsageAccumulator) -> Duration {
+    if let Some(created) = created_at.and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok()) {
+        let elapsed = chrono::Utc::now().signed_duration_since(created.with_timezone(&chrono::Utc));
+        if let Ok(duration) = elapsed.to_std() {
+            return duration;
+        }
+    }
+    usage.stage_durations.values().copied().sum()
 }
 
 /// Fire-and-forget enqueue of `q:enrollment-update` messages for in-cluster
@@ -168,6 +236,8 @@ async fn fire_enrollment_updates(conn: &ConnectionManager, job_id: &JobId) -> an
                     speaker_id,
                     segment_audio_path,
                     confidence,
+                    usage_context: UsageContext::default(),
+                    usage: UsageAccumulator::default(),
                 },
             )
             .await?;

@@ -365,6 +365,12 @@ pub struct TranscriptionRequest {
     /// Array index equals the channel number.
     #[serde(default)]
     pub channel_speakers: Option<Vec<ChannelSpeakers>>,
+    /// Arbitrary caller-supplied identifier used only for grouping usage records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_id: Option<String>,
+    /// Arbitrary caller-supplied JSON metadata (flattened into OTel attributes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<serde_json::Value>,
 }
 
 /// The lifecycle status of a transcription job.
@@ -544,6 +550,8 @@ mod tests {
                 }),
                 speaker_labels: None,
             }]),
+            external_id: None,
+            metadata: None,
         };
         let json = serde_json::to_string(&req).expect("serialize request");
         let back: TranscriptionRequest = serde_json::from_str(&json).expect("deserialize request");
@@ -589,6 +597,8 @@ mod tests {
         assert!(!back.filter_filler_words);
         assert!(back.replace_labels_in_transcript);
         assert_eq!(back.channel_speakers, None);
+        assert_eq!(back.external_id, None);
+        assert_eq!(back.metadata, None);
     }
 
     #[test]

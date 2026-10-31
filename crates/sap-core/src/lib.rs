@@ -7,3 +7,4 @@ pub mod rover;
 pub mod security;
 pub mod text;
 pub mod types;
+pub mod usage;

@@ -16,6 +16,8 @@ use sap_auth::error::AuthError;
 use sap_auth::middleware::{AuthExtractor, AuthLayer};
 use sap_auth::token::mint_tokens;
 use sap_core::security::validate_webhook_url;
+use sap_core::usage::{UsageContext, sanitize_external_id, sanitize_metadata};
+use tracing::Instrument;
 
 use crate::AppState;
 use crate::handoff::{SubmitForProcessingRequest, SubmitOutcome};
@@ -35,6 +37,12 @@ pub struct CreateSessionRequest {
     /// `rolling_correction.enabled == true`.
     #[serde(default)]
     pub progressive_offline_quality: bool,
+    /// Arbitrary caller-supplied grouping identifier for usage analytics.
+    #[serde(default)]
+    pub external_id: Option<String>,
+    /// Arbitrary caller-supplied JSON metadata for usage analytics.
+    #[serde(default)]
+    pub metadata: Option<serde_json::Value>,
 }
 
 /// Response body for `POST /v1/live-sessions`.
@@ -89,7 +97,7 @@ pub struct RefreshResponse {
 pub async fn create_session(
     State(state): State<Arc<AppState>>,
     Json(req): Json<CreateSessionRequest>,
-) -> impl IntoResponse {
+) -> axum::response::Response {
     if let Err(err) = req.rolling_correction.validate() {
         return (
             StatusCode::BAD_REQUEST,
@@ -109,6 +117,31 @@ pub async fn create_session(
     }
 
     let session_id = SessionId::new();
+
+    let external_id = sanitize_external_id(req.external_id.clone(), &state.config.usage_limits);
+    let metadata = sanitize_metadata(req.metadata.clone(), &state.config.usage_limits);
+    let usage_context = UsageContext {
+        external_id,
+        metadata,
+    };
+    let run_id = session_id.to_string();
+    let span = sap_otel::span("live-session", &run_id, &usage_context);
+
+    create_session_inner(state, req, session_id, usage_context)
+        .instrument(span)
+        .await
+}
+
+async fn create_session_inner(
+    state: Arc<AppState>,
+    req: CreateSessionRequest,
+    session_id: SessionId,
+    usage_context: UsageContext,
+) -> axum::response::Response {
+    state
+        .turn_pipeline
+        .set_session_context(session_id, usage_context.clone())
+        .await;
 
     let mut redis_conn = state.redis.clone();
     let (access_token, refresh_token) =
@@ -132,6 +165,7 @@ pub async fn create_session(
         config: SessionConfig {
             rolling_correction: req.rolling_correction,
             progressive_offline_quality: req.progressive_offline_quality,
+            usage_context,
         },
     };
 
@@ -381,9 +415,10 @@ mod tests {
             shared_volume_root: dir.path().to_string_lossy().to_string(),
             live: crate::config::LiveConfig::default(),
             allow_private_webhook_urls: true,
+            usage_limits: sap_core::usage::UsageLimits::default(),
         };
         let client = redis::Client::open(config.redis_url.as_str()).unwrap();
-        let state = build_state(config, &client).await.unwrap();
+        let state = build_state(config, &client, None).await.unwrap();
         (state, dir)
     }
 
@@ -557,6 +592,7 @@ mod tests {
             config: SessionConfig {
                 rolling_correction: RollingCorrectionConfig::default(),
                 progressive_offline_quality: false,
+                usage_context: UsageContext::default(),
             },
         };
         state.sessions.store_session(&record).await.unwrap();

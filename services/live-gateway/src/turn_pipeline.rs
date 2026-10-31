@@ -9,12 +9,14 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use futures_util::{SinkExt, StreamExt};
 use redis::aio::ConnectionManager;
 use tokio::sync::{RwLock, mpsc};
 use tokio_tungstenite::tungstenite::Message;
 
+use sap_core::usage::UsageContext;
 use sap_live_core::chunk::{FLAG_AUDIO_CHUNK, FLAG_END_OF_STREAM};
 use sap_live_core::events::LiveEvent;
 use sap_live_core::messages::TurnMessage;
@@ -58,6 +60,13 @@ struct TrackState {
     turn_counter: u64,
 }
 
+/// In-memory per-session usage accounting for the live ASR turn pipeline.
+#[derive(Debug, Clone, Default)]
+struct LiveSessionUsage {
+    ctx: UsageContext,
+    turns: u64,
+}
+
 impl TrackState {
     fn new(config: &TurnDetectorConfig) -> Self {
         Self {
@@ -80,6 +89,7 @@ pub struct TurnPipeline {
     connections: ConnectionSet,
     tracks: RwLock<HashMap<TrackKey, TrackState>>,
     redis: ConnectionManager,
+    usage: Arc<RwLock<HashMap<SessionId, LiveSessionUsage>>>,
 }
 
 impl TurnPipeline {
@@ -103,6 +113,7 @@ impl TurnPipeline {
             connections,
             tracks: RwLock::new(HashMap::new()),
             redis,
+            usage: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
@@ -144,6 +155,7 @@ impl TurnPipeline {
                     self.connections.clone(),
                     state.transcript.clone(),
                     self.redis.clone(),
+                    self.usage.clone(),
                     rx,
                 ));
                 let _ = tx.send(TurnInput::Audio(payload.to_vec()));
@@ -219,6 +231,20 @@ impl TurnPipeline {
             router: "ok",
         }
     }
+
+    /// Register (or replace) the usage context for a session.
+    pub async fn set_session_context(&self, session_id: SessionId, ctx: UsageContext) {
+        self.usage.write().await.entry(session_id).or_default().ctx = ctx;
+    }
+
+    /// Remove and return a session's usage accounting, if present.
+    pub async fn take_session_usage(&self, session_id: SessionId) -> Option<(UsageContext, u64)> {
+        self.usage
+            .write()
+            .await
+            .remove(&session_id)
+            .map(|usage| (usage.ctx, usage.turns))
+    }
 }
 
 /// Run one turn to completion: LID → route → connect → stream → finalize.
@@ -236,8 +262,12 @@ async fn run_turn(
     connections: ConnectionSet,
     transcript: Arc<Mutex<TranscriptAccumulator>>,
     mut redis: ConnectionManager,
+    usage: Arc<RwLock<HashMap<SessionId, LiveSessionUsage>>>,
     mut rx: mpsc::UnboundedReceiver<TurnInput>,
 ) {
+    let started = Instant::now();
+    let mut audio_bytes: u64 = 0;
+
     let lid_result: Option<LidResult> = match &lid {
         Some(lid) => lid.identify(&lid_buffer, lid_sample_rate).await,
         None => None,
@@ -277,6 +307,8 @@ async fn run_turn(
             if let Err(error) = publish_turn(&mut redis, &message).await {
                 tracing::warn!(%session_id, %error, "failed to publish turn message");
             }
+            let ctx = record_turn(&usage, session_id).await;
+            sap_otel::usage_meter().record_turn(&session_id.to_string(), &ctx);
             return;
         }
     };
@@ -310,6 +342,7 @@ async fn run_turn(
             input = rx.recv() => {
                 match input {
                     Some(TurnInput::Audio(payload)) => {
+                        audio_bytes = audio_bytes.saturating_add(payload.len() as u64);
                         let frame = frame_bytes(sequence, FLAG_AUDIO_CHUNK, &payload);
                         sequence = sequence.saturating_add(1);
                         if sink.send(Message::Binary(frame)).await.is_err() {
@@ -363,6 +396,7 @@ async fn run_turn(
         }
     }
 
+    let audio_seconds = (end_ts - start_ts).max(0.0);
     let message = TurnMessage {
         session_id: session_id.to_string(),
         stream_id: stream_id.clone(),
@@ -370,7 +404,7 @@ async fn run_turn(
         turn_id,
         start_ts,
         end_ts,
-        duration_seconds: (end_ts - start_ts).max(0.0),
+        duration_seconds: audio_seconds,
         text: final_text.clone().unwrap_or_default(),
     };
     broadcast(
@@ -390,6 +424,18 @@ async fn run_turn(
     if let Err(error) = publish_turn(&mut redis, &message).await {
         tracing::warn!(%session_id, %error, "failed to publish turn message");
     }
+    let ctx = record_turn(&usage, session_id).await;
+    let run_id = session_id.to_string();
+    sap_otel::usage_meter().record_turn(&run_id, &ctx);
+    sap_otel::usage_meter().record_model(
+        &run_id,
+        &ctx,
+        "live-asr",
+        "",
+        audio_seconds,
+        audio_bytes,
+        started.elapsed(),
+    );
     let _ = sink.close().await;
 }
 
@@ -444,6 +490,17 @@ pub(crate) async fn publish_turn(
         .query_async::<_, i64>(conn)
         .await?;
     Ok(())
+}
+
+/// Increment a session's turn count and return its usage context.
+async fn record_turn(
+    usage: &Arc<RwLock<HashMap<SessionId, LiveSessionUsage>>>,
+    session_id: SessionId,
+) -> UsageContext {
+    let mut map = usage.write().await;
+    let entry = map.entry(session_id).or_default();
+    entry.turns = entry.turns.saturating_add(1);
+    entry.ctx.clone()
 }
 
 /// Broadcast an event to every open client connection of a session.

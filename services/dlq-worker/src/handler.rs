@@ -28,6 +28,11 @@ pub async fn handle_dead_letter(
         msg.stage
     );
 
+    sap_otel::usage_meter().record_failure(
+        &msg.job_id.to_string(),
+        &sap_core::usage::UsageContext::default(),
+    );
+
     // Update Redis job hash status
     cmd("HSET")
         .arg(&job_key)

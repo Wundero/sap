@@ -1,5 +1,7 @@
 //! Transcribe handler — primary ASR transcription with fan-in gate logic.
 
+use std::time::Instant;
+
 use anyhow::Result;
 use redis::AsyncCommands;
 use redis::aio::ConnectionManager;
@@ -8,7 +10,7 @@ use sap_model::asr_primary::AsrPrimaryClient;
 use sap_queue::messages::TranscribeMessage;
 use sap_queue::streams::Q_ALIGN_MERGE;
 use sap_redis::fanin::FanInGate;
-use tracing::{error, info, warn};
+use tracing::{Instrument, error, info, warn};
 
 /// A segment that was successfully transcribed, retained for the aggregate result.
 struct SuccessfulSegment {
@@ -31,13 +33,14 @@ struct SuccessfulSegment {
 /// Returns an error only on Redis failure. Per-segment ASR or audio-read
 /// failures are recorded in the job hash and do not fail the whole job.
 pub async fn process(
-    msg: TranscribeMessage,
+    mut msg: TranscribeMessage,
     client: &dyn AsrPrimaryClient,
     conn: &mut ConnectionManager,
     shared_volume: &str,
 ) -> Result<()> {
     let job_key = format!("job:{}", msg.job_id);
     let job_id_str = msg.job_id.to_string();
+    let stage_start = Instant::now();
 
     let done: Option<String> = conn.hget(&job_key, "transcribe_done").await?;
     if done.as_deref() == Some("1") {
@@ -46,6 +49,8 @@ pub async fn process(
             .check_and_enqueue(
                 &job_id_str,
                 "transcribe",
+                &msg.usage_context,
+                &msg.usage,
                 &["diarize", "transcribe"],
                 Q_ALIGN_MERGE,
             )
@@ -53,118 +58,158 @@ pub async fn process(
         return Ok(());
     }
 
-    // Number of preprocessed speech segments (0 when preprocess found none).
-    let segment_count_raw: Option<String> = conn.hget(&job_key, "segment_count").await?;
-    let segment_count: usize = segment_count_raw.and_then(|v| v.parse().ok()).unwrap_or(0);
+    let span = sap_otel::span("transcribe", &job_id_str, &msg.usage_context);
+    let work = async {
+        // Number of preprocessed speech segments (0 when preprocess found none).
+        let segment_count_raw: Option<String> = conn.hget(&job_key, "segment_count").await?;
+        let segment_count: usize = segment_count_raw.and_then(|v| v.parse().ok()).unwrap_or(0);
 
-    let mut successes: Vec<SuccessfulSegment> = Vec::new();
-    let keyterms_opt = expand_keyterms(msg.keyterms.as_deref());
+        let mut successes: Vec<SuccessfulSegment> = Vec::new();
+        let keyterms_opt = expand_keyterms(msg.keyterms.as_deref());
+        let prompt = msg.prompt.clone();
 
-    for n in 0..segment_count {
-        let seg_path = format!("{shared_volume}/{job_id_str}/segments/seg_{n}.wav");
-        let audio_bytes = match std::fs::read(&seg_path) {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                error!(job_id = %job_id_str, segment = n, %err, "failed to read segment audio");
-                store_segment_error(conn, &job_key, n, &err.to_string()).await?;
-                continue;
-            }
-        };
+        for n in 0..segment_count {
+            let seg_path = format!("{shared_volume}/{job_id_str}/segments/seg_{n}.wav");
+            let audio_bytes = match std::fs::read(&seg_path) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    error!(job_id = %job_id_str, segment = n, %err, "failed to read segment audio");
+                    store_segment_error(conn, &job_key, n, &err.to_string()).await?;
+                    continue;
+                }
+            };
 
-        match client
-            .transcribe(&audio_bytes, keyterms_opt.as_deref(), msg.prompt.as_deref())
-            .await
-        {
-            Ok(result) => {
-                let tokens_json = serde_json::to_string(&result.tokens)?;
+            let seg_start = Instant::now();
+            match client
+                .transcribe(&audio_bytes, keyterms_opt.as_deref(), prompt.as_deref())
+                .await
+            {
+                Ok(result) => {
+                    let seg_elapsed = seg_start.elapsed();
+                    if let Some(u) = &result.usage {
+                        msg.usage.record_llm(
+                            "qwen3-asr",
+                            "",
+                            u.input_tokens,
+                            u.input_cached_tokens,
+                            u.output_tokens,
+                            seg_elapsed,
+                        );
+                        sap_otel::usage_meter().record_llm(
+                            &job_id_str,
+                            &msg.usage_context,
+                            u.input_tokens,
+                            u.input_cached_tokens,
+                            u.output_tokens,
+                            seg_elapsed,
+                        );
+                    }
 
-                redis::cmd("HSET")
-                    .arg(&job_key)
-                    .arg(format!("segment:{n}:text"))
-                    .arg(&result.text)
-                    .arg(format!("segment:{n}:language"))
-                    .arg(&result.language)
-                    .arg(format!("segment:{n}:avg_confidence"))
-                    .arg(result.confidence)
-                    .arg(format!("segment:{n}:tokens"))
-                    .arg(&tokens_json)
-                    .query_async::<_, ()>(conn)
-                    .await?;
+                    let tokens_json = serde_json::to_string(&result.tokens)?;
 
-                successes.push(SuccessfulSegment {
-                    segment_id: n,
-                    text: result.text,
-                    language: result.language,
-                    avg_confidence: result.confidence,
-                });
-            }
-            Err(err) => {
-                error!(job_id = %job_id_str, segment = n, %err, "segment transcription failed");
-                store_segment_error(conn, &job_key, n, &err).await?;
+                    redis::cmd("HSET")
+                        .arg(&job_key)
+                        .arg(format!("segment:{n}:text"))
+                        .arg(&result.text)
+                        .arg(format!("segment:{n}:language"))
+                        .arg(&result.language)
+                        .arg(format!("segment:{n}:avg_confidence"))
+                        .arg(result.confidence)
+                        .arg(format!("segment:{n}:tokens"))
+                        .arg(&tokens_json)
+                        .query_async::<_, ()>(conn)
+                        .await?;
+
+                    successes.push(SuccessfulSegment {
+                        segment_id: n,
+                        text: result.text,
+                        language: result.language,
+                        avg_confidence: result.confidence,
+                    });
+                }
+                Err(err) => {
+                    error!(job_id = %job_id_str, segment = n, %err, "segment transcription failed");
+                    store_segment_error(conn, &job_key, n, &err).await?;
+                }
             }
         }
-    }
 
-    // Aggregate result across successfully transcribed segments, in segment order.
-    let mut languages: Vec<String> = Vec::with_capacity(successes.len());
-    let mut segments_json = Vec::with_capacity(successes.len());
-    for seg in successes {
-        languages.push(seg.language.clone());
+        // Aggregate result across successfully transcribed segments, in segment order.
+        let mut languages: Vec<String> = Vec::with_capacity(successes.len());
+        let mut segments_json = Vec::with_capacity(successes.len());
+        for seg in successes {
+            languages.push(seg.language.clone());
 
-        let start =
-            read_f64_field(conn, &job_key, &format!("segment:{}:start", seg.segment_id)).await?;
-        let end =
-            read_f64_field(conn, &job_key, &format!("segment:{}:end", seg.segment_id)).await?;
+            let start =
+                read_f64_field(conn, &job_key, &format!("segment:{}:start", seg.segment_id))
+                    .await?;
+            let end =
+                read_f64_field(conn, &job_key, &format!("segment:{}:end", seg.segment_id)).await?;
 
-        segments_json.push(serde_json::json!({
-            "segment_id": seg.segment_id,
-            "start": start,
-            "end": end,
-            "text": seg.text,
-            "language": seg.language,
-            "avg_confidence": seg.avg_confidence,
-        }));
-    }
+            segments_json.push(serde_json::json!({
+                "segment_id": seg.segment_id,
+                "start": start,
+                "end": end,
+                "text": seg.text,
+                "language": seg.language,
+                "avg_confidence": seg.avg_confidence,
+            }));
+        }
 
-    let aggregate = serde_json::json!({
-        "segments": segments_json,
-        "dominant_language": dominant_language(&languages),
-    });
+        let aggregate = serde_json::json!({
+            "segments": segments_json,
+            "dominant_language": dominant_language(&languages),
+        });
 
-    redis::cmd("HSET")
-        .arg(&job_key)
-        .arg("transcription_result")
-        .arg(serde_json::to_string(&aggregate)?)
-        .query_async::<_, ()>(conn)
-        .await?;
-
-    // Every segment failed: mark the job failed, but still fan in and mark the
-    // stage done so downstream does not stall.
-    if segment_count > 0 && segments_json.is_empty() {
-        warn!(job_id = %job_id_str, "all segments failed transcription, marking job failed");
         redis::cmd("HSET")
             .arg(&job_key)
-            .arg("status")
-            .arg("failed")
+            .arg("transcription_result")
+            .arg(serde_json::to_string(&aggregate)?)
             .query_async::<_, ()>(conn)
             .await?;
-    }
 
-    FanInGate::new(conn.clone())
-        .check_and_enqueue(
-            &job_id_str,
-            "transcribe",
-            &["diarize", "transcribe"],
-            Q_ALIGN_MERGE,
-        )
-        .await?;
+        // Every segment failed: mark the job failed, but still fan in and mark the
+        // stage done so downstream does not stall.
+        if segment_count > 0 && segments_json.is_empty() {
+            warn!(job_id = %job_id_str, "all segments failed transcription, marking job failed");
+            redis::cmd("HSET")
+                .arg(&job_key)
+                .arg("status")
+                .arg("failed")
+                .query_async::<_, ()>(conn)
+                .await?;
+        }
 
-    redis::cmd("HSETNX")
-        .arg(&job_key)
-        .arg("transcribe_done")
-        .arg("1")
-        .query_async::<_, u32>(conn)
-        .await?;
+        FanInGate::new(conn.clone())
+            .check_and_enqueue(
+                &job_id_str,
+                "transcribe",
+                &msg.usage_context,
+                &msg.usage,
+                &["diarize", "transcribe"],
+                Q_ALIGN_MERGE,
+            )
+            .await?;
+
+        redis::cmd("HSETNX")
+            .arg(&job_key)
+            .arg("transcribe_done")
+            .arg("1")
+            .query_async::<_, u32>(conn)
+            .await?;
+
+        Ok::<(), anyhow::Error>(())
+    };
+    work.instrument(span).await?;
+
+    let total_elapsed = stage_start.elapsed();
+    msg.usage.record_stage("transcribe", total_elapsed);
+    sap_otel::usage_meter().record_stage(
+        &job_id_str,
+        &msg.usage_context,
+        "transcribe",
+        total_elapsed,
+    );
 
     Ok(())
 }

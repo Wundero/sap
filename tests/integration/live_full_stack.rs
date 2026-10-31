@@ -42,10 +42,7 @@ macro_rules! live_test {
 live_test!(direct_fast_en_stream_emits_events, {
     let (mut ws, _) = connect_async("ws://localhost:8005/stream").await?;
     let audio = vec![0i16; 1600]; // 100ms of silence
-    let pcm: Vec<u8> = audio
-        .iter()
-        .flat_map(|s| s.to_le_bytes())
-        .collect();
+    let pcm: Vec<u8> = audio.iter().flat_map(|s| s.to_le_bytes()).collect();
     let frame = framed_chunk(0, chunk::FLAG_AUDIO_CHUNK, &pcm);
     ws.send(tokio_tungstenite::tungstenite::Message::Binary(frame))
         .await?;

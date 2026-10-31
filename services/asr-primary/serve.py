@@ -61,6 +61,7 @@ class Usage(BaseModel):
     prompt_tokens: int
     completion_tokens: int
     total_tokens: int
+    prompt_tokens_details: Optional[dict] = None
 
 
 class ChatCompletionResponse(BaseModel):
@@ -156,6 +157,16 @@ async def chat_completions(request: ChatCompletionRequest):
 
         result = outputs[0]
 
+        # Cached-token count: vLLM exposes `num_cached_tokens` on RequestOutput
+        # (v0.6+). Older versions lack it; default to 0 rather than crash.
+        cached_tokens = 0
+        num_cached = getattr(result, "num_cached_tokens", None)
+        if num_cached is not None:
+            try:
+                cached_tokens = int(num_cached)
+            except (TypeError, ValueError):
+                cached_tokens = 0
+
         # Build logprobs
         logprobs_list = None
         if request.logprobs and hasattr(result, 'logprobs') and result.logprobs:
@@ -190,6 +201,7 @@ async def chat_completions(request: ChatCompletionRequest):
                 prompt_tokens=len(result.prompt_token_ids),
                 completion_tokens=len(result.outputs[0].token_ids),
                 total_tokens=len(result.prompt_token_ids) + len(result.outputs[0].token_ids),
+                prompt_tokens_details={"cached_tokens": cached_tokens},
             ),
         )
     except Exception as e:

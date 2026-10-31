@@ -6,8 +6,16 @@ use redis::AsyncCommands;
 use redis::aio::ConnectionManager;
 use redis::cmd;
 use sap_core::types::Segment;
-use sap_queue::messages::EscalateReconcileMessage;
+use sap_queue::messages::{AlignMergeMessage, EscalateReconcileMessage};
 use sap_queue::streams::Q_ESCALATE_RECONCILE;
+
+fn align_msg(job_id: uuid::Uuid) -> AlignMergeMessage {
+    AlignMergeMessage {
+        job_id: sap_core::types::JobId(job_id),
+        usage_context: Default::default(),
+        usage: Default::default(),
+    }
+}
 
 async fn get_test_conn() -> ConnectionManager {
     let client = redis::Client::open("redis://127.0.0.1:6379/").unwrap();
@@ -92,7 +100,7 @@ async fn test_merge_stores_segments_and_enqueues_next_stage() {
         .unwrap();
 
     // When: handler called
-    align_merge_worker::handler::handle_merge(&mut conn, &job_id.to_string())
+    align_merge_worker::handler::handle_merge(&mut conn, align_msg(job_id))
         .await
         .expect("handle_merge should succeed");
 
@@ -188,7 +196,7 @@ async fn test_merge_empty_diarization_no_crash() {
         .unwrap();
 
     // When: handler called with empty data
-    align_merge_worker::handler::handle_merge(&mut conn, &job_id.to_string())
+    align_merge_worker::handler::handle_merge(&mut conn, align_msg(job_id))
         .await
         .expect("handle_merge should not crash on empty data");
 

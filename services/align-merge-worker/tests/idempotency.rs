@@ -5,7 +5,16 @@
 use redis::aio::ConnectionManager;
 use redis::cmd;
 use sap_core::types::Segment;
+use sap_queue::messages::AlignMergeMessage;
 use sap_queue::streams::Q_ESCALATE_RECONCILE;
+
+fn align_msg(job_id: uuid::Uuid) -> AlignMergeMessage {
+    AlignMergeMessage {
+        job_id: sap_core::types::JobId(job_id),
+        usage_context: Default::default(),
+        usage: Default::default(),
+    }
+}
 
 async fn get_test_conn() -> ConnectionManager {
     let client = redis::Client::open("redis://127.0.0.1:6379/").unwrap();
@@ -81,9 +90,7 @@ async fn test_idempotent_handler_skips_merge_on_redelivery() {
 
     seed_job(&mut conn, &job_key).await;
 
-    let job_id_str = job_id.to_string();
-
-    align_merge_worker::handler::handle_merge(&mut conn, &job_id_str)
+    align_merge_worker::handler::handle_merge(&mut conn, align_msg(job_id))
         .await
         .expect("first handle_merge should succeed");
 
@@ -108,7 +115,7 @@ async fn test_idempotent_handler_skips_merge_on_redelivery() {
         "done flag should be set after first call"
     );
 
-    align_merge_worker::handler::handle_merge(&mut conn, &job_id_str)
+    align_merge_worker::handler::handle_merge(&mut conn, align_msg(job_id))
         .await
         .expect("second handle_merge should succeed (idempotent)");
 
@@ -179,8 +186,7 @@ async fn test_different_job_runs_normally() {
         .await
         .unwrap();
 
-    let fresh_id_str = fresh_job.to_string();
-    align_merge_worker::handler::handle_merge(&mut conn, &fresh_id_str)
+    align_merge_worker::handler::handle_merge(&mut conn, align_msg(fresh_job))
         .await
         .expect("fresh job should run full logic");
 

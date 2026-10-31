@@ -4,6 +4,7 @@ use redis::AsyncCommands;
 use redis::aio::ConnectionManager;
 use redis::cmd;
 use sap_core::types::JobId;
+use sap_core::usage::{UsageAccumulator, UsageContext};
 use sap_model::asr_primary::VllmAsrClient;
 use sap_queue::messages::TranscribeMessage;
 use sap_queue::streams::Q_ALIGN_MERGE;
@@ -53,6 +54,8 @@ fn transcribe_msg(job_id: JobId) -> TranscribeMessage {
         audio_path: "/tmp/idem-test.wav".into(),
         keyterms: None,
         prompt: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     }
 }
 

@@ -4,7 +4,7 @@
 //! streamed back to clients as rolling `correction` events. Each re-decode is
 //! bounded by a window timeout so a slow model service never stalls the loop.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use sap_model::asr_primary::{AsrPrimaryClient, PrimaryTranscriptResult, VllmAsrClient};
 
@@ -19,10 +19,28 @@ use sap_model::asr_primary::{AsrPrimaryClient, PrimaryTranscriptResult, VllmAsrC
 /// * The client reports a transport/server error (after its internal retries) → that error.
 pub async fn retranscribe_window(
     client: &VllmAsrClient,
+    run_id: &str,
     audio_bytes: &[u8],
     timeout: Duration,
 ) -> Result<PrimaryTranscriptResult, String> {
-    match tokio::time::timeout(timeout, client.transcribe(audio_bytes, None, None)).await {
+    let ctx = sap_otel::UsageContext::default();
+    let start = Instant::now();
+    let result = tokio::time::timeout(timeout, client.transcribe(audio_bytes, None, None)).await;
+    let elapsed = start.elapsed();
+
+    let meter = sap_otel::usage_meter();
+    meter.record_model(
+        run_id,
+        &ctx,
+        "qwen3-asr",
+        "",
+        0.0,
+        audio_bytes.len() as u64,
+        elapsed,
+    );
+    meter.record_stage(run_id, &ctx, "live_correction", elapsed);
+
+    match result {
         Ok(Ok(result)) => Ok(result),
         Ok(Err(err)) => Err(err),
         Err(_elapsed) => Err(format!(
@@ -67,9 +85,10 @@ mod tests {
             .await;
 
         let client = VllmAsrClient::new(server.uri());
-        let result = retranscribe_window(&client, b"fake audio", Duration::from_secs(5))
-            .await
-            .unwrap();
+        let result =
+            retranscribe_window(&client, "test-run", b"fake audio", Duration::from_secs(5))
+                .await
+                .unwrap();
 
         assert_eq!(result.text, "hello world");
         assert_eq!(result.tokens.len(), 2);
@@ -90,9 +109,14 @@ mod tests {
             .await;
 
         let client = VllmAsrClient::new(server.uri());
-        let error = retranscribe_window(&client, b"fake audio", Duration::from_millis(200))
-            .await
-            .unwrap_err();
+        let error = retranscribe_window(
+            &client,
+            "test-run",
+            b"fake audio",
+            Duration::from_millis(200),
+        )
+        .await
+        .unwrap_err();
 
         assert!(error.contains("timed out"), "unexpected error: {error}");
     }
@@ -107,7 +131,7 @@ mod tests {
             .await;
 
         let client = VllmAsrClient::new(server.uri());
-        let error = retranscribe_window(&client, b"fake audio", Duration::from_secs(5))
+        let error = retranscribe_window(&client, "test-run", b"fake audio", Duration::from_secs(5))
             .await
             .unwrap_err();
 
@@ -129,9 +153,10 @@ mod tests {
             .await;
 
         let client = VllmAsrClient::new(server.uri());
-        let result = retranscribe_window(&client, b"fake audio", Duration::from_secs(5))
-            .await
-            .unwrap();
+        let result =
+            retranscribe_window(&client, "test-run", b"fake audio", Duration::from_secs(5))
+                .await
+                .unwrap();
 
         assert_eq!(result.text, "");
         assert!(result.tokens.is_empty());
@@ -148,9 +173,10 @@ mod tests {
             .await;
 
         let client = VllmAsrClient::new(server.uri());
-        let result = retranscribe_window(&client, b"fake audio", Duration::from_secs(5))
-            .await
-            .unwrap();
+        let result =
+            retranscribe_window(&client, "test-run", b"fake audio", Duration::from_secs(5))
+                .await
+                .unwrap();
 
         assert_eq!(result.language, "en");
     }

@@ -16,18 +16,19 @@ tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
 axum = { workspace = true }
 redis = { workspace = true }
 reqwest = { workspace = true }
 chrono = { workspace = true }
+uuid = { workspace = true }
 sap-core = { path = "../../crates/sap-core" }
 sap-queue = { path = "../../crates/sap-queue" }
 sap-redis = { path = "../../crates/sap-redis" }
+sap-otel = { path = "../../crates/sap-otel" }
+sap-usage = { path = "../../crates/sap-usage" }
 
 [dev-dependencies]
 wiremock = { workspace = true }
-uuid = { workspace = true }
 chrono = { workspace = true }
 

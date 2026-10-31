@@ -12,6 +12,7 @@ import UserMenu from "./user-menu";
 const links: { to: Route; label: string }[] = [
   { to: "/jobs", label: "Jobs" },
   { to: "/analytics", label: "Analytics" },
+  { to: "/metrics", label: "Metrics" },
   { to: "/config", label: "Config" },
   { to: "/live", label: "Live" },
 ];

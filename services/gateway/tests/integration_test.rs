@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use sap_core::types::{JobId, Segment, SpeakerCluster, TranscriptResult};
@@ -34,11 +35,13 @@ async fn start_server(max_wait: u64) -> TestServer {
         shared_volume_path: temp_dir.path().to_str().unwrap().to_string(),
         max_http_wait_seconds: max_wait,
         allow_private_webhook_urls: true,
+        usage_limits: sap_core::usage::UsageLimits::default(),
     };
 
     let state = Arc::new(gateway::routes::AppState {
         conn: conn.clone(),
         config: config.clone(),
+        active_runs: Arc::new(AtomicU64::new(0)),
     });
 
     let router = gateway::routes::create_router(state);
@@ -267,39 +270,28 @@ async fn post_multipart_held_connection_receives_result() {
             .query_async(&mut pub_conn)
             .await;
 
-        if let Ok(redis::Value::Bulk(streams)) = result {
-            if let Some(redis::Value::Bulk(stream_result)) = streams.first() {
-                // stream_result = ["q:preprocess", entries_list]
-                if let Some(redis::Value::Bulk(entries_list)) = stream_result.iter().skip(1).next()
-                {
-                    // entries_list = [entry_item] where entry_item = [id, fields]
-                    if let Some(redis::Value::Bulk(entry_item)) = entries_list.first() {
-                        if let Some(redis::Value::Bulk(fields)) = entry_item.iter().skip(1).next() {
-                            let data_idx = fields
-                                .iter()
-                                .position(|v| matches!(v, redis::Value::Data(d) if d == b"data"));
-                            if let Some(idx) = data_idx {
-                                if let Some(redis::Value::Data(data_bytes)) =
-                                    fields.iter().nth(idx + 1)
-                                {
-                                    let data_str = String::from_utf8_lossy(data_bytes);
-                                    if let Ok(preprocess_msg) =
-                                        serde_json::from_str::<serde_json::Value>(&data_str)
-                                    {
-                                        let job_id = preprocess_msg["job_id"].as_str().unwrap();
-                                        let result = make_result(job_id);
+        // XREAD returns [[stream, [entry]]] where entry = [id, [field, value, ...]].
+        if let Ok(redis::Value::Bulk(streams)) = result
+            && let Some(redis::Value::Bulk(stream_result)) = streams.first()
+            && let Some(redis::Value::Bulk(entries_list)) = stream_result.get(1)
+            && let Some(redis::Value::Bulk(entry_item)) = entries_list.first()
+            && let Some(redis::Value::Bulk(fields)) = entry_item.get(1)
+        {
+            let data_idx = fields
+                .iter()
+                .position(|v| matches!(v, redis::Value::Data(d) if d == b"data"));
+            if let Some(idx) = data_idx
+                && let Some(redis::Value::Data(data_bytes)) = fields.get(idx + 1)
+            {
+                let data_str = String::from_utf8_lossy(data_bytes);
+                if let Ok(preprocess_msg) = serde_json::from_str::<serde_json::Value>(&data_str) {
+                    let job_id = preprocess_msg["job_id"].as_str().unwrap();
+                    let result = make_result(job_id);
 
-                                        let inner_client = redis::Client::open(redis_url).unwrap();
-                                        let inner_conn =
-                                            inner_client.get_connection_manager().await.unwrap();
-                                        let mut bridge =
-                                            CompletionBridge::new(inner_conn, redis_url);
-                                        bridge.publish_completion(job_id, &result).await.unwrap();
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    let inner_client = redis::Client::open(redis_url).unwrap();
+                    let inner_conn = inner_client.get_connection_manager().await.unwrap();
+                    let mut bridge = CompletionBridge::new(inner_conn, redis_url);
+                    bridge.publish_completion(job_id, &result).await.unwrap();
                 }
             }
         }
@@ -331,7 +323,7 @@ async fn get_job_status_returns_202_for_pending() {
 
     let client = reqwest::Client::new();
     let resp = client
-        .post(&format!("{base_url}/v1/transcriptions"))
+        .post(format!("{base_url}/v1/transcriptions"))
         .multipart(multipart_form(make_test_audio_bytes()))
         .send()
         .await
@@ -355,7 +347,7 @@ async fn get_job_status_returns_200_for_completed() {
 
     let client = reqwest::Client::new();
     let resp = client
-        .post(&format!("{base_url}/v1/transcriptions"))
+        .post(format!("{base_url}/v1/transcriptions"))
         .multipart(multipart_form(make_test_audio_bytes()))
         .send()
         .await
@@ -400,7 +392,7 @@ async fn client_disconnect_does_not_cancel_job() {
         .unwrap();
 
     let _ = client
-        .post(&format!("{base_url}/v1/transcriptions"))
+        .post(format!("{base_url}/v1/transcriptions"))
         .multipart(multipart_form(make_test_audio_bytes()))
         .send()
         .await;

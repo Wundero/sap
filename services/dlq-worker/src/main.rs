@@ -3,7 +3,6 @@ use sap_queue::streams::Q_DEAD_LETTER;
 use sap_redis::consumer::StreamConsumer;
 use std::time::Duration;
 use tracing::{error, info};
-use tracing_subscriber::EnvFilter;
 
 const CONSUMER_GROUP: &str = "dlq-monitor";
 const DEFAULT_REDIS_URL: &str = "redis://127.0.0.1:6379/";
@@ -11,11 +10,7 @@ const DEFAULT_PORT: u16 = 8090;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
+    let _guard = sap_otel::init("dlq-worker")?;
 
     info!("dlq-worker starting");
 

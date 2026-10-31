@@ -16,7 +16,6 @@ tokio = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
 axum = { workspace = true }
 redis = { workspace = true }
@@ -24,6 +23,7 @@ sap-core = { path = "../../crates/sap-core" }
 sap-queue = { path = "../../crates/sap-queue" }
 sap-redis = { path = "../../crates/sap-redis" }
 sap-model = { path = "../../crates/sap-model" }
+sap-otel = { path = "../../crates/sap-otel" }
 
 [dev-dependencies]
 tokio = { workspace = true }

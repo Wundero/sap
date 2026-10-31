@@ -86,6 +86,7 @@ async fn start_gateway(primary_uri: String, fallback_uri: String) -> u16 {
         voices: Arc::new(VoiceCatalog::placeholder()),
         cancels: Arc::new(CancellationRegistry::new()),
         redis: None,
+        usage_recorder: None,
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await

@@ -17,6 +17,7 @@ use std::sync::Arc;
 use redis::aio::ConnectionManager;
 use redis::cmd;
 use sap_core::types::{JobId, Segment, SpeakerCluster, SpeakerCountRange, SpeakerSource};
+use sap_core::usage::{UsageAccumulator, UsageContext};
 use sap_queue::messages::{FinalizeMessage, SpeakerLabelMessage};
 use sap_queue::streams::{Q_ENROLLMENT_UPDATE, Q_FINALIZE};
 use sap_redis::consumer::StreamConsumer;
@@ -216,9 +217,11 @@ async fn passthrough_no_config_is_noop() {
         channel_speakers: None,
         speaker_labels: None,
         replace_labels_in_transcript: false,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
     // Failing extractor + no pool proves passthrough never touches either.
-    speaker_label_worker::handler::handle(conn.clone(), &msg, &passthrough_deps(&sv))
+    speaker_label_worker::handler::handle(conn.clone(), msg, &passthrough_deps(&sv))
         .await
         .expect("passthrough handler succeeds");
 
@@ -266,8 +269,10 @@ async fn count_only_leaves_clusters_unlabeled() {
         channel_speakers: None,
         speaker_labels: None,
         replace_labels_in_transcript: false,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
-    speaker_label_worker::handler::handle(conn.clone(), &msg, &passthrough_deps(&sv))
+    speaker_label_worker::handler::handle(conn.clone(), msg, &passthrough_deps(&sv))
         .await
         .expect("count-only handler succeeds");
 
@@ -324,8 +329,10 @@ async fn in_cluster_matches_enrolled_speakers() {
         channel_speakers: None,
         speaker_labels: None,
         replace_labels_in_transcript: false,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
-    speaker_label_worker::handler::handle(conn.clone(), &msg, &deps(Some(pool.clone()), &sv))
+    speaker_label_worker::handler::handle(conn.clone(), msg, &deps(Some(pool.clone()), &sv))
         .await
         .expect("in-cluster handler succeeds");
 
@@ -409,8 +416,10 @@ async fn in_cluster_self_update_grows_samples() {
         channel_speakers: None,
         speaker_labels: None,
         replace_labels_in_transcript: false,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
-    speaker_label_worker::handler::handle(conn.clone(), &msg, &deps(Some(pool.clone()), &sv))
+    speaker_label_worker::handler::handle(conn.clone(), msg, &deps(Some(pool.clone()), &sv))
         .await
         .expect("in-cluster handler succeeds");
 
@@ -418,8 +427,10 @@ async fn in_cluster_self_update_grows_samples() {
     let finalize_msg = FinalizeMessage {
         job_id,
         webhook_url: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
-    finalize_worker::handler::handle(conn.clone(), REDIS_URL, &finalize_msg)
+    finalize_worker::handler::handle(conn.clone(), REDIS_URL, &finalize_msg, None)
         .await
         .expect("finalize succeeds");
 
@@ -518,8 +529,10 @@ async fn external_api_labels_from_mocked_snippets() {
         channel_speakers: None,
         speaker_labels: None,
         replace_labels_in_transcript: false,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
-    speaker_label_worker::handler::handle(conn.clone(), &msg, &deps(None, &sv))
+    speaker_label_worker::handler::handle(conn.clone(), msg, &deps(None, &sv))
         .await
         .expect("external-api handler succeeds");
 
@@ -580,8 +593,10 @@ async fn external_postgres_valid_labels() {
         channel_speakers: None,
         speaker_labels: None,
         replace_labels_in_transcript: false,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
-    speaker_label_worker::handler::handle(conn.clone(), &msg, &deps(None, &sv))
+    speaker_label_worker::handler::handle(conn.clone(), msg, &deps(None, &sv))
         .await
         .expect("external-postgres handler succeeds");
 
@@ -628,8 +643,10 @@ async fn external_postgres_invalid_identifier_rejected() {
         channel_speakers: None,
         speaker_labels: None,
         replace_labels_in_transcript: false,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
-    let err = speaker_label_worker::handler::handle(conn.clone(), &msg, &deps(None, &sv))
+    let err = speaker_label_worker::handler::handle(conn.clone(), msg, &deps(None, &sv))
         .await
         .expect_err("invalid identifier must be rejected");
     assert!(
@@ -682,7 +699,10 @@ async fn below_floor_no_enrollment_update() {
         &FinalizeMessage {
             job_id,
             webhook_url: None,
+            usage_context: UsageContext::default(),
+            usage: UsageAccumulator::default(),
         },
+        None,
     )
     .await
     .expect("finalize succeeds");

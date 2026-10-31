@@ -22,6 +22,7 @@
 //! the submit → synchronous-200 pattern used by `escalation.rs`.
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use redis::aio::ConnectionManager;
@@ -500,13 +501,9 @@ fn spawn_align_merge_worker(redis_url: &str) -> tokio::task::JoinHandle<()> {
                             let Ok(msg) = serde_json::from_str::<AlignMergeMessage>(&data) else {
                                 continue;
                             };
-                            let job_id = msg.job_id.to_string();
                             let mut handler_conn = conn.clone();
-                            match align_merge_worker::handler::handle_merge(
-                                &mut handler_conn,
-                                &job_id,
-                            )
-                            .await
+                            match align_merge_worker::handler::handle_merge(&mut handler_conn, msg)
+                                .await
                             {
                                 Ok(()) => {
                                     let _ = consumer.ack_message(&entry.id).await;
@@ -571,7 +568,7 @@ fn spawn_escalate_reconcile_worker(
                             };
                             match escalate_reconcile_worker::handler::process(
                                 &conn,
-                                &msg,
+                                msg,
                                 &secondary_client,
                                 &tertiary_client,
                                 &sv,
@@ -650,7 +647,7 @@ fn spawn_speaker_label_worker(
                             let Ok(msg) = serde_json::from_str::<SpeakerLabelMessage>(&data) else {
                                 continue;
                             };
-                            match speaker_label_worker::handler::handle(conn.clone(), &msg, &deps)
+                            match speaker_label_worker::handler::handle(conn.clone(), msg, &deps)
                                 .await
                             {
                                 Ok(()) => {
@@ -702,7 +699,9 @@ fn spawn_finalize_worker(redis_url: &str) -> tokio::task::JoinHandle<()> {
                             let Ok(msg) = serde_json::from_str::<FinalizeMessage>(&data) else {
                                 continue;
                             };
-                            match finalize_worker::handler::handle(conn.clone(), &ru, &msg).await {
+                            match finalize_worker::handler::handle(conn.clone(), &ru, &msg, None)
+                                .await
+                            {
                                 Ok(()) => {
                                     let _ = consumer.ack_message(&entry.id).await;
                                 }
@@ -757,7 +756,9 @@ async fn spawn_gateway(shared_volume: &str, max_http_wait_seconds: u64) -> u16 {
             shared_volume_path: shared_volume.to_string(),
             max_http_wait_seconds,
             allow_private_webhook_urls: true,
+            usage_limits: sap_core::usage::UsageLimits::default(),
         },
+        active_runs: Arc::new(AtomicU64::new(0)),
     });
     let router = gateway::routes::create_router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

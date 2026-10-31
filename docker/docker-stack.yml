@@ -5,7 +5,7 @@
 #   docker swarm init
 #   docker node update --label-add gpu=true <gpu-node>       # for GPU nodes
 #   docker node update --label-add role=manager <manager>     # for infra/gateway
-#   mkdir -p /var/lib/sap/{postgres,redis,models} /tmp/sap-audio
+#   mkdir -p /var/lib/sap/{postgres,redis,models} /tmp/sap-audio /srv/sap/vector
 #
 # Deploy:
 #   docker stack deploy -c docker/docker-stack.yml sap
@@ -72,6 +72,35 @@ services:
       timeout: 5s
       retries: 5
       start_period: 5s
+
+  vector:
+    image: timberio/vector:0.49.0-debian
+    ports:
+      - target: 4317
+        published: 4317
+        protocol: tcp
+        mode: host
+      - target: 4318
+        published: 4318
+        protocol: tcp
+        mode: host
+    volumes:
+      - /srv/sap/vector/vector.toml:/etc/vector/vector.toml:ro
+    networks:
+      - sap-net
+    deploy:
+      replicas: 1
+      placement:
+        constraints:
+          - node.role == manager
+      restart_policy:
+        condition: any
+    healthcheck:
+      test: ["CMD", "validate", "--skip-healthchecks", "/etc/vector/vector.toml"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
   # ─── Model Services ───────────────────────────────────────────────
   asr-primary:
@@ -249,6 +278,8 @@ services:
       TTS_FALLBACK_URL: http://tts-fallback:8000
       TTS_VOICES_PATH: /etc/sap/voices.toml
       SAP_SHARED_VOLUME_PATH: /data/audio
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://vector:4318
+      OTEL_SERVICE_NAME: tts-gateway
     deploy:
       replicas: 1
       restart_policy: { condition: on-failure, delay: 5s, max_attempts: 5, window: 30s }
@@ -277,6 +308,8 @@ services:
       SAP_REDIS_URL: redis://redis:6379
       SAP_SHARED_VOLUME_PATH: /tmp/sap-audio
       PORT: "3000"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://vector:4318
+      OTEL_SERVICE_NAME: gateway
     deploy:
       replicas: 1
       restart_policy: { condition: on-failure, delay: 5s, max_attempts: 5, window: 30s }
@@ -302,6 +335,8 @@ services:
       SAP_REDIS_URL: redis://redis:6379
       SAP_SHARED_VOLUME_PATH: /tmp/sap-audio
       HEALTH_PORT: "9101"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://vector:4318
+      OTEL_SERVICE_NAME: preprocess-worker
     deploy: { <<: *sap-worker-deploy }
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9101/health"]
@@ -319,6 +354,8 @@ services:
       SAP_REDIS_URL: redis://redis:6379
       SAP_DIARIZATION_URL: http://diarization:8080
       HEALTH_PORT: "9102"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://vector:4318
+      OTEL_SERVICE_NAME: diarize-worker
     deploy: { <<: *sap-worker-deploy }
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9102/health"]
@@ -339,6 +376,8 @@ services:
       SAP_ASR_SECONDARY_URL: http://asr-secondary:8080
       SAP_ASR_TERTIARY_URL: http://asr-tertiary:8080
       HEALTH_PORT: "9103"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://vector:4318
+      OTEL_SERVICE_NAME: transcribe-worker
     deploy:
       replicas: 2
       restart_policy: { condition: on-failure, delay: 5s, max_attempts: 3, window: 30s }
@@ -358,6 +397,8 @@ services:
     environment:
       REDIS_URL: redis://redis:6379
       HEALTH_PORT: "9104"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://vector:4318
+      OTEL_SERVICE_NAME: align-merge-worker
     deploy: { <<: *sap-worker-deploy }
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9104/health"]
@@ -377,6 +418,8 @@ services:
       SAP_ASR_SECONDARY_URL: http://asr-secondary:8080
       SAP_ASR_TERTIARY_URL: http://asr-tertiary:8080
       HEALTH_PORT: "9105"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://vector:4318
+      OTEL_SERVICE_NAME: escalate-reconcile-worker
     deploy: { <<: *sap-worker-deploy }
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9105/health"]
@@ -397,6 +440,8 @@ services:
       SHARED_VOLUME_PATH: /tmp/sap-audio
       EMBEDDING_MODEL_PATH: /models/3dspeaker-embedding
       HEALTH_PORT: "9106"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://vector:4318
+      OTEL_SERVICE_NAME: speaker-label-worker
     deploy: { <<: *sap-worker-deploy }
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9106/health"]
@@ -411,6 +456,8 @@ services:
     environment:
       REDIS_URL: redis://redis:6379
       HEALTH_PORT: "9107"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://vector:4318
+      OTEL_SERVICE_NAME: finalize-worker
     deploy: { <<: *sap-worker-deploy }
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:9107/health"]
@@ -427,6 +474,8 @@ services:
     environment:
       REDIS_URL: redis://redis:6379
       DLQ_PORT: "8090"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://vector:4318
+      OTEL_SERVICE_NAME: dlq-worker
     deploy:
       replicas: 1
       restart_policy: { condition: on-failure, delay: 5s, max_attempts: 3, window: 30s }
@@ -449,6 +498,8 @@ services:
     environment:
       LIVE_FALLBACK_MODEL_PATH: /models/funasr-mlt-nano
       PORT: "8080"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://vector:4318
+      OTEL_SERVICE_NAME: asr-live-fallback
     deploy:
       replicas: 1
       restart_policy: { condition: on-failure, delay: 10s, max_attempts: 3, window: 60s }
@@ -471,6 +522,8 @@ services:
     environment:
       ZIPFORMER_EN_MODEL_PATH: /models/zipformer-en
       PORT: "8080"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://vector:4318
+      OTEL_SERVICE_NAME: asr-live-fast-en
     deploy:
       replicas: 1
       restart_policy: { condition: on-failure, delay: 10s, max_attempts: 3, window: 60s }

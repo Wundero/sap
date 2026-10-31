@@ -11,17 +11,12 @@ use anyhow::Context;
 use axum::{Router, routing::get};
 use sherpa_onnx::{OnlineParaformerModelConfig, OnlineRecognizer, OnlineRecognizerConfig};
 use tower_http::trace::TraceLayer;
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::util::SubscriberInitExt;
 
 use asr_live_fallback::handler::{AppState, SherpaLiveEngine, health, ws_stream};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::registry()
-        .with(tracing_subscriber::fmt::layer())
-        .with(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
+    let _guard = sap_otel::init("asr-live-fallback")?;
 
     let model_path = env::var("LIVE_FALLBACK_MODEL_PATH")
         .unwrap_or_else(|_| "/models/funasr-mlt-nano".to_string());

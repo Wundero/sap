@@ -62,6 +62,12 @@ pub struct ConversationRecord {
     pub end_of_thought_silence_threshold_seconds: f64,
     /// Whether barge-in proactively cancels in-flight TTS.
     pub barge_in_auto_cancel: bool,
+    /// Caller-supplied grouping identifier for usage metrics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_id: Option<String>,
+    /// Caller-supplied JSON metadata for usage metrics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<serde_json::Value>,
     /// Server-side creation timestamp.
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
@@ -345,6 +351,8 @@ mod tests {
             end_of_thought_mode: EndOfThoughtMode::SignalOnly,
             end_of_thought_silence_threshold_seconds: 8.0,
             barge_in_auto_cancel: true,
+            external_id: None,
+            metadata: None,
             created_at: chrono::Utc::now(),
         }
     }

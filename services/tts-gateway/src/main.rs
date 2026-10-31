@@ -7,8 +7,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::util::SubscriberInitExt;
 
 use tts_gateway::cancel::CancellationRegistry;
 use tts_gateway::config::TtsGatewayConfig;
@@ -17,10 +15,7 @@ use tts_gateway::voices::VoiceCatalog;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::registry()
-        .with(tracing_subscriber::fmt::layer())
-        .with(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
+    let _guard = sap_otel::init("tts-gateway")?;
 
     let config = TtsGatewayConfig::load()?;
 
@@ -48,12 +43,21 @@ async fn main() -> anyhow::Result<()> {
         }
     };
 
+    let usage_recorder = std::env::var("DATABASE_URL")
+        .or_else(|_| std::env::var("SAP_POSTGRES_URL"))
+        .ok()
+        .map(|url| Arc::new(sap_usage::UsageRecorder::connect(&url)));
+    if usage_recorder.is_none() {
+        tracing::warn!("DATABASE_URL / SAP_POSTGRES_URL unset; usage events will not be persisted");
+    }
+
     let state = Arc::new(AppState {
         config: config.clone(),
         http,
         voices: Arc::new(voices),
         cancels: Arc::new(CancellationRegistry::new()),
         redis,
+        usage_recorder,
     });
 
     let app = routes::create_router(state);

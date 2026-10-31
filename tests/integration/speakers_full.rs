@@ -11,7 +11,7 @@
 //! ```
 
 use anyhow::{Context, Result};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 const GATEWAY: &str = "http://localhost:3000";
 
@@ -23,7 +23,10 @@ async fn submit(request: Value) -> Result<Value> {
             "audio",
             reqwest::multipart::Part::bytes(audio).file_name("audio.wav"),
         )
-        .part("request", reqwest::multipart::Part::text(request.to_string()));
+        .part(
+            "request",
+            reqwest::multipart::Part::text(request.to_string()),
+        );
     let resp = client
         .post(format!("{GATEWAY}/v1/transcriptions"))
         .multipart(form)

@@ -240,6 +240,7 @@ async fn setup() -> Harness {
         hub: Arc::new(ConversationHub::new()),
         runtimes: Arc::new(RwLock::new(HashMap::new())),
         next_client_id: AtomicU64::new(1),
+        usage_recorder: None,
     });
     let app = create_router(state.clone());
     tokio::spawn(async move {

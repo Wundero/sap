@@ -2,7 +2,7 @@
 //! vars, and `PORT`.
 
 use figment::Figment;
-use figment::providers::Env;
+use figment::providers::{Env, Format, Toml};
 use sap_core::config::SapConfig;
 use serde::Deserialize;
 
@@ -105,6 +105,8 @@ pub struct LiveGatewayConfig {
     pub live: LiveConfig,
     /// Allow webhook URLs resolving to private/loopback addresses (SSRF guard).
     pub allow_private_webhook_urls: bool,
+    /// Usage-metrics limits bounding caller-supplied external_id + metadata.
+    pub usage_limits: sap_core::usage::UsageLimits,
 }
 
 impl LiveGatewayConfig {
@@ -128,12 +130,18 @@ impl LiveGatewayConfig {
         let allow_private_webhook_urls = std::env::var("SAP_ALLOW_PRIVATE_WEBHOOK_URLS")
             .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
+        let usage_limits = Figment::new()
+            .merge(Toml::file("sap.toml"))
+            .merge(Env::prefixed("SAP_").split("__"))
+            .extract_inner::<sap_core::usage::UsageLimits>("usage")
+            .unwrap_or_default();
         Ok(Self {
             port,
             redis_url: sap.redis_url,
             shared_volume_root: sap.shared_volume_path,
             live,
             allow_private_webhook_urls,
+            usage_limits,
         })
     }
 }

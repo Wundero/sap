@@ -15,7 +15,6 @@ path = "src/main.rs"
 tokio = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
 anyhow = { workspace = true }
 axum = { workspace = true }
 redis = { workspace = true }
@@ -25,6 +24,7 @@ futures-util = "0.3"
 sap-core = { path = "../../crates/sap-core" }
 sap-queue = { path = "../../crates/sap-queue" }
 sap-redis = { path = "../../crates/sap-redis" }
+sap-otel = { path = "../../crates/sap-otel" }
 
 [dev-dependencies]
 reqwest = { workspace = true, features = ["multipart"] }

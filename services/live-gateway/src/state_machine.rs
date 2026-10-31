@@ -250,6 +250,7 @@ mod tests {
             config: SessionConfig {
                 rolling_correction: RollingCorrectionConfig::default(),
                 progressive_offline_quality: false,
+                usage_context: sap_core::usage::UsageContext::default(),
             },
         };
         store.store_session(&record).await.unwrap();

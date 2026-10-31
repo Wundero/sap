@@ -62,7 +62,9 @@ jobs:
           sudo apt-get update && sudo apt-get install -y postgresql-client
           psql -h localhost -U sap -d sap \
             -f migrations/001_pgvector.sql \
-            -f migrations/002_sap_schema.sql
+            -f migrations/002_sap_schema.sql \
+            -f migrations/004_candidate_names.sql \
+            -f migrations/005_usage_events.sql
         env:
           PGPASSWORD: sap_test
 

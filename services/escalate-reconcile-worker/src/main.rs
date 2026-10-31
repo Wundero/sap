@@ -15,18 +15,13 @@ use sap_queue::streams::Q_ESCALATE_RECONCILE;
 use sap_redis::consumer::StreamConsumer;
 use std::time::Duration;
 use tracing::{error, info, warn};
-use tracing_subscriber::EnvFilter;
 
 /// Redis consumer-group name for this worker.
 const GROUP: &str = "escalate-reconcile";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
-        )
-        .init();
+    let _guard = sap_otel::init("escalate-reconcile-worker")?;
 
     let config = SapConfig::load().context("load sap config")?;
 
@@ -86,10 +81,11 @@ async fn main() -> anyhow::Result<()> {
                 };
                 let msg: EscalateReconcileMessage =
                     serde_json::from_str(&data).context("parse escalate-reconcile message")?;
+                let job_id = msg.job_id;
 
                 match handler::process(
                     &conn,
-                    &msg,
+                    msg,
                     &asr_secondary,
                     &asr_tertiary,
                     &config.shared_volume_path,
@@ -101,7 +97,7 @@ async fn main() -> anyhow::Result<()> {
                     }
                     Err(err) => {
                         tracing::error!(
-                            job_id = %msg.job_id,
+                            job_id = %job_id,
                             error = %err,
                             "handler failed; message left pending"
                         );
@@ -154,8 +150,9 @@ async fn claim_and_process_pending(
                 continue;
             }
         };
+        let job_id = msg.job_id;
 
-        match handler::process(conn, &msg, asr_secondary, tertiary, shared_volume).await {
+        match handler::process(conn, msg, asr_secondary, tertiary, shared_volume).await {
             Ok(()) => {
                 if let Err(err) = consumer.ack_message(&entry.id).await {
                     error!(id = %entry.id, error = %err, "ack of claimed message failed");
@@ -164,7 +161,7 @@ async fn claim_and_process_pending(
             Err(err) => {
                 error!(
                     id = %entry.id,
-                    job_id = %msg.job_id,
+                    job_id = %job_id,
                     error = %err,
                     "processing claimed message failed; leaving pending"
                 );

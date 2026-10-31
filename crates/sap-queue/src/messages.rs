@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use sap_core::types::{ChannelSpeakers, JobId, KeytermEntry, SpeakerCountRange, SpeakerSource};
+use sap_core::usage::{UsageAccumulator, UsageContext};
 use serde::{Deserialize, Serialize};
 
 /// Serde default for opt-out booleans that default to `true` (mirrors
@@ -11,13 +12,19 @@ const fn default_true() -> bool {
     true
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PreprocessMessage {
     pub job_id: JobId,
     pub audio_path: String,
+    /// Caller-supplied grouping context (external id + JSON metadata).
+    #[serde(default)]
+    pub usage_context: UsageContext,
+    /// Accumulated usage carried through the pipeline.
+    #[serde(default)]
+    pub usage: UsageAccumulator,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct DiarizeMessage {
     pub job_id: JobId,
     pub audio_path: String,
@@ -27,6 +34,12 @@ pub struct DiarizeMessage {
     /// single-channel audio (the pre-existing behavior).
     #[serde(default)]
     pub channels: Option<Vec<DiarizeChannel>>,
+    /// Caller-supplied grouping context (external id + JSON metadata).
+    #[serde(default)]
+    pub usage_context: UsageContext,
+    /// Accumulated usage carried through the pipeline.
+    #[serde(default)]
+    pub usage: UsageAccumulator,
 }
 
 /// One channel's diarization target within a [`DiarizeMessage`] (§13.3).
@@ -53,11 +66,23 @@ pub struct TranscribeMessage {
     /// content item. Never sent to secondary/tertiary models.
     #[serde(default)]
     pub prompt: Option<String>,
+    /// Caller-supplied grouping context (external id + JSON metadata).
+    #[serde(default)]
+    pub usage_context: UsageContext,
+    /// Accumulated usage carried through the pipeline.
+    #[serde(default)]
+    pub usage: UsageAccumulator,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct AlignMergeMessage {
     pub job_id: JobId,
+    /// Caller-supplied grouping context (external id + JSON metadata).
+    #[serde(default)]
+    pub usage_context: UsageContext,
+    /// Accumulated usage carried through the pipeline.
+    #[serde(default)]
+    pub usage: UsageAccumulator,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -66,6 +91,12 @@ pub struct EscalateReconcileMessage {
     pub escalation_width: u8,
     pub escalation_threshold: Option<f64>,
     pub qa_flag_threshold: Option<f64>,
+    /// Caller-supplied grouping context (external id + JSON metadata).
+    #[serde(default)]
+    pub usage_context: UsageContext,
+    /// Accumulated usage carried through the pipeline.
+    #[serde(default)]
+    pub usage: UsageAccumulator,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -92,12 +123,24 @@ pub struct SpeakerLabelMessage {
     /// spoken names untouched while labeling still happens.
     #[serde(default = "default_true")]
     pub replace_labels_in_transcript: bool,
+    /// Caller-supplied grouping context (external id + JSON metadata).
+    #[serde(default)]
+    pub usage_context: UsageContext,
+    /// Accumulated usage carried through the pipeline.
+    #[serde(default)]
+    pub usage: UsageAccumulator,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct FinalizeMessage {
     pub job_id: JobId,
     pub webhook_url: Option<String>,
+    /// Caller-supplied grouping context (external id + JSON metadata).
+    #[serde(default)]
+    pub usage_context: UsageContext,
+    /// Accumulated usage carried through the pipeline.
+    #[serde(default)]
+    pub usage: UsageAccumulator,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -106,6 +149,12 @@ pub struct EnrollmentUpdateMessage {
     pub speaker_id: uuid::Uuid,
     pub segment_audio_path: String,
     pub confidence: f64,
+    /// Caller-supplied grouping context (external id + JSON metadata).
+    #[serde(default)]
+    pub usage_context: UsageContext,
+    /// Accumulated usage carried through the pipeline.
+    #[serde(default)]
+    pub usage: UsageAccumulator,
 }
 
 /// Per-cluster speaker match metadata written to the job hash by the
@@ -133,6 +182,8 @@ mod tests {
         let msg = PreprocessMessage {
             job_id: JobId::new(),
             audio_path: "/tmp/test.wav".into(),
+            usage_context: UsageContext::default(),
+            usage: UsageAccumulator::default(),
         };
         let json = serde_json::to_string(&msg).unwrap();
         let back: PreprocessMessage = serde_json::from_str(&json).unwrap();
@@ -149,6 +200,8 @@ mod tests {
                 max: Some(2),
             }),
             channels: None,
+            usage_context: UsageContext::default(),
+            usage: UsageAccumulator::default(),
         };
         let json = serde_json::to_string(&msg).unwrap();
         let back: DiarizeMessage = serde_json::from_str(&json).unwrap();
@@ -162,6 +215,8 @@ mod tests {
             audio_path: "/tmp/test.wav".into(),
             num_speakers: None,
             channels: None,
+            usage_context: UsageContext::default(),
+            usage: UsageAccumulator::default(),
         };
         let json = serde_json::to_string(&msg).unwrap();
         let back: DiarizeMessage = serde_json::from_str(&json).unwrap();
@@ -187,6 +242,8 @@ mod tests {
                     num_speakers: None,
                 },
             ]),
+            usage_context: UsageContext::default(),
+            usage: UsageAccumulator::default(),
         };
         let json = serde_json::to_string(&msg).unwrap();
         let back: DiarizeMessage = serde_json::from_str(&json).unwrap();
@@ -214,6 +271,8 @@ mod tests {
                 KeytermEntry::Plain("decision".into()),
             ]),
             prompt: Some("A project planning session.".into()),
+            usage_context: UsageContext::default(),
+            usage: UsageAccumulator::default(),
         };
         let json = serde_json::to_string(&msg).unwrap();
         let back: TranscribeMessage = serde_json::from_str(&json).unwrap();
@@ -232,6 +291,8 @@ mod tests {
                 KeytermEntry::Plain("AGI".into()),
             ]),
             prompt: None,
+            usage_context: UsageContext::default(),
+            usage: UsageAccumulator::default(),
         };
         let json = serde_json::to_string(&msg).unwrap();
         let back: TranscribeMessage = serde_json::from_str(&json).unwrap();
@@ -261,6 +322,8 @@ mod tests {
     fn align_merge_message_roundtrip() {
         let msg = AlignMergeMessage {
             job_id: JobId::new(),
+            usage_context: UsageContext::default(),
+            usage: UsageAccumulator::default(),
         };
         let json = serde_json::to_string(&msg).unwrap();
         let back: AlignMergeMessage = serde_json::from_str(&json).unwrap();
@@ -274,6 +337,8 @@ mod tests {
             escalation_width: 3,
             escalation_threshold: Some(0.8),
             qa_flag_threshold: Some(0.95),
+            usage_context: UsageContext::default(),
+            usage: UsageAccumulator::default(),
         };
         let json = serde_json::to_string(&msg).unwrap();
         let back: EscalateReconcileMessage = serde_json::from_str(&json).unwrap();
@@ -312,6 +377,8 @@ mod tests {
             channel_speakers: None,
             speaker_labels: None,
             replace_labels_in_transcript: true,
+            usage_context: UsageContext::default(),
+            usage: UsageAccumulator::default(),
         };
         let json = serde_json::to_string(&msg).unwrap();
         let back: SpeakerLabelMessage = serde_json::from_str(&json).unwrap();
@@ -330,6 +397,8 @@ mod tests {
             channel_speakers: None,
             speaker_labels: None,
             replace_labels_in_transcript: false,
+            usage_context: UsageContext::default(),
+            usage: UsageAccumulator::default(),
         };
         let json = serde_json::to_string(&msg).unwrap();
         let back: SpeakerLabelMessage = serde_json::from_str(&json).unwrap();
@@ -373,6 +442,8 @@ mod tests {
                 "Default".to_string(),
             )])),
             replace_labels_in_transcript: true,
+            usage_context: UsageContext::default(),
+            usage: UsageAccumulator::default(),
         };
         let json = serde_json::to_string(&msg).unwrap();
         let back: SpeakerLabelMessage = serde_json::from_str(&json).unwrap();
@@ -400,6 +471,8 @@ mod tests {
         let msg = FinalizeMessage {
             job_id: JobId::new(),
             webhook_url: Some("https://hooks.example.com/callback".into()),
+            usage_context: UsageContext::default(),
+            usage: UsageAccumulator::default(),
         };
         let json = serde_json::to_string(&msg).unwrap();
         let back: FinalizeMessage = serde_json::from_str(&json).unwrap();
@@ -411,6 +484,8 @@ mod tests {
         let msg = FinalizeMessage {
             job_id: JobId::new(),
             webhook_url: None,
+            usage_context: UsageContext::default(),
+            usage: UsageAccumulator::default(),
         };
         let json = serde_json::to_string(&msg).unwrap();
         let back: FinalizeMessage = serde_json::from_str(&json).unwrap();
@@ -424,9 +499,42 @@ mod tests {
             speaker_id: uuid::Uuid::new_v4(),
             segment_audio_path: "/tmp/segment.wav".into(),
             confidence: 0.92,
+            usage_context: UsageContext::default(),
+            usage: UsageAccumulator::default(),
         };
         let json = serde_json::to_string(&msg).unwrap();
         let back: EnrollmentUpdateMessage = serde_json::from_str(&json).unwrap();
         assert_eq!(msg, back);
+    }
+
+    #[test]
+    fn preprocess_message_usage_context_and_usage_roundtrip() {
+        let msg = PreprocessMessage {
+            job_id: JobId::new(),
+            audio_path: "/tmp/test.wav".into(),
+            usage_context: UsageContext {
+                external_id: Some("cust-42".into()),
+                metadata: Some(serde_json::json!({ "tier": "pro", "region": "us-east" })),
+            },
+            usage: UsageAccumulator {
+                input_tokens: 123,
+                output_tokens: 456,
+                ..UsageAccumulator::default()
+            },
+        };
+        let json = serde_json::to_string(&msg).unwrap();
+        let back: PreprocessMessage = serde_json::from_str(&json).unwrap();
+        assert_eq!(msg, back);
+    }
+
+    #[test]
+    fn preprocess_message_missing_usage_fields_default() {
+        let json = serde_json::json!({
+            "job_id": JobId::new(),
+            "audio_path": "/tmp/test.wav",
+        });
+        let back: PreprocessMessage = serde_json::from_value(json).unwrap();
+        assert_eq!(back.usage_context, UsageContext::default());
+        assert_eq!(back.usage, UsageAccumulator::default());
     }
 }

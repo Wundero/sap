@@ -12,6 +12,7 @@ use chrono::Utc;
 use redis::aio::ConnectionManager;
 use redis::cmd;
 use sap_core::types::{JobId, Segment, SpeakerCluster};
+use sap_core::usage::{UsageAccumulator, UsageContext};
 use sap_queue::messages::FinalizeMessage;
 use sap_redis::job_state::JobState;
 use sap_redis::pubsub::CompletionBridge;
@@ -97,6 +98,8 @@ async fn finalize_with_webhook_and_pubsub() {
     let msg = FinalizeMessage {
         job_id,
         webhook_url: Some(webhook_url),
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     // Subscribe to pub/sub BEFORE handler publishes
@@ -112,7 +115,7 @@ async fn finalize_with_webhook_and_pubsub() {
 
     // When: finalize handler runs
     let before = Utc::now();
-    finalize_worker::handler::handle(conn.clone(), REDIS_URL, &msg)
+    finalize_worker::handler::handle(conn.clone(), REDIS_URL, &msg, None)
         .await
         .expect("handler succeeds");
     let after = Utc::now();
@@ -189,6 +192,8 @@ async fn no_webhook_skips_delivery_and_still_completes() {
     let msg = FinalizeMessage {
         job_id,
         webhook_url: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     // Subscribe to pub/sub BEFORE handler
@@ -203,7 +208,7 @@ async fn no_webhook_skips_delivery_and_still_completes() {
     tokio::time::sleep(Duration::from_millis(200)).await;
 
     // When
-    finalize_worker::handler::handle(conn.clone(), REDIS_URL, &msg)
+    finalize_worker::handler::handle(conn.clone(), REDIS_URL, &msg, None)
         .await
         .expect("handler succeeds");
 
@@ -255,6 +260,8 @@ async fn webhook_failure_does_not_block_completion() {
     let msg = FinalizeMessage {
         job_id,
         webhook_url: Some(webhook_url),
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     // Subscribe to pub/sub
@@ -269,7 +276,7 @@ async fn webhook_failure_does_not_block_completion() {
     tokio::time::sleep(Duration::from_millis(200)).await;
 
     // When: handler runs with failing webhook
-    finalize_worker::handler::handle(conn.clone(), REDIS_URL, &msg)
+    finalize_worker::handler::handle(conn.clone(), REDIS_URL, &msg, None)
         .await
         .expect("handler succeeds despite webhook failure");
 
@@ -325,10 +332,12 @@ async fn result_assembly_includes_dominant_language_and_duration() {
     let msg = FinalizeMessage {
         job_id,
         webhook_url: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     // When
-    finalize_worker::handler::handle(conn.clone(), REDIS_URL, &msg)
+    finalize_worker::handler::handle(conn.clone(), REDIS_URL, &msg, None)
         .await
         .expect("handler succeeds");
 
@@ -366,10 +375,12 @@ async fn empty_segments_produces_zero_duration_and_no_dominant_language() {
     let msg = FinalizeMessage {
         job_id,
         webhook_url: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     // When
-    finalize_worker::handler::handle(conn.clone(), REDIS_URL, &msg)
+    finalize_worker::handler::handle(conn.clone(), REDIS_URL, &msg, None)
         .await
         .expect("handler succeeds");
 
@@ -419,10 +430,12 @@ async fn postprocess_pipeline_mode_find_replace_keyterms_filler() {
     let msg = FinalizeMessage {
         job_id,
         webhook_url: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     // When: the finalize handler runs
-    finalize_worker::handler::handle(conn.clone(), REDIS_URL, &msg)
+    finalize_worker::handler::handle(conn.clone(), REDIS_URL, &msg, None)
         .await
         .expect("handler succeeds");
 

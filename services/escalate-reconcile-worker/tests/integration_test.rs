@@ -8,6 +8,7 @@ use std::path::Path;
 use redis::aio::ConnectionManager;
 use redis::cmd;
 use sap_core::types::{Hypothesis, JobId, Segment, SpeakerCluster, TranscriptionRequest};
+use sap_core::usage::{UsageAccumulator, UsageContext};
 use sap_model::asr_secondary::HttpAsrSecondaryClient;
 use sap_model::asr_tertiary::SherpaOnnxTertiaryClient;
 use sap_queue::messages::{EscalateReconcileMessage, SpeakerLabelMessage};
@@ -83,6 +84,8 @@ fn request_with(
         speaker_labels: None,
         replace_labels_in_transcript: true,
         channel_speakers: None,
+        external_id: None,
+        metadata: None,
     }
 }
 
@@ -212,11 +215,13 @@ async fn width_zero_passthrough_clears_escalate_fields() {
         escalation_width: 0,
         escalation_threshold: None,
         qa_flag_threshold: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     process_call(
         &conn,
-        &msg,
+        msg,
         &client,
         &SherpaOnnxTertiaryClient::new("http://127.0.0.1:9".into()),
         &shared_volume,
@@ -273,10 +278,12 @@ async fn width_one_all_escalate_populates_hypotheses() {
         escalation_width: 1,
         escalation_threshold: None,
         qa_flag_threshold: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
     process_call(
         &conn,
-        &msg,
+        msg,
         &client,
         &SherpaOnnxTertiaryClient::new("http://127.0.0.1:9".into()),
         &shared_volume,
@@ -296,6 +303,16 @@ async fn width_one_all_escalate_populates_hypotheses() {
         assert_eq!(hyps[0].model, "asr-primary");
         assert_eq!(hyps[1].model, "asr-secondary");
     }
+
+    let data = read_one(&mut conn, Q_SPEAKER_LABEL, "w1_usage")
+        .await
+        .expect("label msg");
+    let label: SpeakerLabelMessage = serde_json::from_str(&data).expect("deserialize");
+    assert_eq!(label.usage.escalations, 2, "two segments escalated");
+    assert_eq!(
+        label.usage.model_calls["whisper-large-v3"].calls, 2,
+        "two secondary model calls recorded"
+    );
 
     cleanup(&mut conn, &job_id).await;
 }
@@ -324,10 +341,12 @@ async fn width_one_none_escalate_clears_fields() {
         escalation_width: 1,
         escalation_threshold: None,
         qa_flag_threshold: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
     process_call(
         &conn,
-        &msg,
+        msg,
         &client,
         &SherpaOnnxTertiaryClient::new("http://127.0.0.1:9".into()),
         &shared_volume,
@@ -374,10 +393,12 @@ async fn width_one_partial_escalates_only_low_confidence() {
         escalation_width: 1,
         escalation_threshold: None,
         qa_flag_threshold: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
     process_call(
         &conn,
-        &msg,
+        msg,
         &client,
         &SherpaOnnxTertiaryClient::new("http://127.0.0.1:9".into()),
         &shared_volume,
@@ -429,10 +450,12 @@ async fn width_one_snr_below_threshold_escalates() {
         escalation_width: 1,
         escalation_threshold: None,
         qa_flag_threshold: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
     process_call(
         &conn,
-        &msg,
+        msg,
         &client,
         &SherpaOnnxTertiaryClient::new("http://127.0.0.1:9".into()),
         &shared_volume,
@@ -480,10 +503,12 @@ async fn width_one_secondary_503_marks_failed() {
         escalation_width: 1,
         escalation_threshold: None,
         qa_flag_threshold: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
     process_call(
         &conn,
-        &msg,
+        msg,
         &client,
         &SherpaOnnxTertiaryClient::new("http://127.0.0.1:9".into()),
         &shared_volume,
@@ -543,10 +568,12 @@ async fn width_one_sends_language_header() {
         escalation_width: 1,
         escalation_threshold: None,
         qa_flag_threshold: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
     process_call(
         &conn,
-        &msg,
+        msg,
         &client,
         &SherpaOnnxTertiaryClient::new("http://127.0.0.1:9".into()),
         &shared_volume,
@@ -593,10 +620,12 @@ async fn width_one_secondary_wins_confidence_select() {
         escalation_width: 1,
         escalation_threshold: None,
         qa_flag_threshold: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
     process_call(
         &conn,
-        &msg,
+        msg,
         &client,
         &SherpaOnnxTertiaryClient::new("http://127.0.0.1:9".into()),
         &shared_volume,
@@ -620,7 +649,7 @@ async fn width_one_secondary_wins_confidence_select() {
 /// Invoke the handler and panic on error with a descriptive message.
 async fn process_call(
     conn: &ConnectionManager,
-    msg: &EscalateReconcileMessage,
+    msg: EscalateReconcileMessage,
     client: &HttpAsrSecondaryClient,
     tertiary: &SherpaOnnxTertiaryClient,
     shared_volume: &str,
@@ -664,8 +693,10 @@ async fn test_width2_both_succeed() {
         escalation_width: 2,
         escalation_threshold: None,
         qa_flag_threshold: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
-    process_call(&conn, &msg, &client, &tertiary, &shared_volume).await;
+    process_call(&conn, msg, &client, &tertiary, &shared_volume).await;
 
     let mut job_state = JobState::new(conn.clone());
     let stored = job_state
@@ -714,8 +745,10 @@ async fn test_width2_tertiary_fails_gracefully() {
         escalation_width: 2,
         escalation_threshold: None,
         qa_flag_threshold: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
-    process_call(&conn, &msg, &client, &tertiary, &shared_volume).await;
+    process_call(&conn, msg, &client, &tertiary, &shared_volume).await;
 
     let mut job_state = JobState::new(conn.clone());
     let stored = job_state
@@ -765,8 +798,10 @@ async fn test_width2_secondary_fails_gracefully() {
         escalation_width: 2,
         escalation_threshold: None,
         qa_flag_threshold: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
-    process_call(&conn, &msg, &client, &tertiary, &shared_volume).await;
+    process_call(&conn, msg, &client, &tertiary, &shared_volume).await;
 
     let mut job_state = JobState::new(conn.clone());
     let stored = job_state
@@ -819,8 +854,10 @@ async fn test_width2_both_fail() {
         escalation_width: 2,
         escalation_threshold: None,
         qa_flag_threshold: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
-    process_call(&conn, &msg, &client, &tertiary, &shared_volume).await;
+    process_call(&conn, msg, &client, &tertiary, &shared_volume).await;
 
     let mut job_state = JobState::new(conn.clone());
     let stored = job_state
@@ -891,8 +928,10 @@ async fn test_width2_parallel_calls() {
         escalation_width: 2,
         escalation_threshold: None,
         qa_flag_threshold: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
-    process_call(&conn, &msg, &client, &tertiary, &shared_volume).await;
+    process_call(&conn, msg, &client, &tertiary, &shared_volume).await;
 
     let mut job_state = JobState::new(conn.clone());
     let stored = job_state
@@ -963,8 +1002,10 @@ async fn test_width2_language_hint_passed() {
         escalation_width: 2,
         escalation_threshold: None,
         qa_flag_threshold: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
-    process_call(&conn, &msg, &client, &tertiary, &shared_volume).await;
+    process_call(&conn, msg, &client, &tertiary, &shared_volume).await;
 
     let mut job_state = JobState::new(conn.clone());
     let stored = job_state
@@ -1003,8 +1044,10 @@ async fn test_width2_non_escalated_passthrough() {
         escalation_width: 2,
         escalation_threshold: None,
         qa_flag_threshold: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
-    process_call(&conn, &msg, &client, &tertiary, &shared_volume).await;
+    process_call(&conn, msg, &client, &tertiary, &shared_volume).await;
 
     let mut job_state = JobState::new(conn.clone());
     let stored = job_state
@@ -1058,8 +1101,10 @@ async fn test_width2_mixed_segments() {
         escalation_width: 2,
         escalation_threshold: None,
         qa_flag_threshold: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
-    process_call(&conn, &msg, &client, &tertiary, &shared_volume).await;
+    process_call(&conn, msg, &client, &tertiary, &shared_volume).await;
 
     let mut job_state = JobState::new(conn.clone());
     let stored = job_state

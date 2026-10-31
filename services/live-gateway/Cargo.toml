@@ -43,6 +43,8 @@ sap-auth = { path = "../../crates/sap-auth" }
 sap-redis = { path = "../../crates/sap-redis" }
 sap-queue = { path = "../../crates/sap-queue" }
 sap-audio = { path = "../../crates/sap-audio" }
+sap-otel = { path = "../../crates/sap-otel" }
+sap-usage = { path = "../../crates/sap-usage" }
 
 [dev-dependencies]
 reqwest = { workspace = true, features = ["json"] }

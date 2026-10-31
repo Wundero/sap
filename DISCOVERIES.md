@@ -1207,3 +1207,55 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - Final tree: README + 13 docs under `docs/` (3 new: `transcription-v2.md`, `tts.md`, `voice-agent.md`; `live-architecture.md`/`live-api.md` fully rewritten off the Phase 11 stubs).
 - Cross-reference check across `README.md` + `docs/*.md` including `../prds/` and `../plans/` links: **no dangling links**.
 - Docs-only change; no Rust/TS source touched, so `cargo clean` was a no-op and no build/test re-run was required.
+
+### Phase 23 — Task 11: Vector sidecar + compose/stack OTEL wiring
+
+- Vector image `timberio/vector:latest-debian` = vector **0.58.0**; pinned `timberio/vector:0.49.0-debian` (vector 0.49.0) pulled OK and used for validate + service pins.
+- Image ENTRYPOINT = `/usr/bin/vector` → healthcheck must NOT repeat `vector` (`vector vector validate` → exit 2). Used `["CMD", "validate", "--skip-healthchecks", "/etc/vector/vector.toml"]`. Deviation from plan text (`vector top` / literal `vector validate`) — documented in commit msg.
+- Vector refuses configs with **zero sinks** — `vector validate` AND runtime both exit 78 (`Configuration error: No sinks defined in the config`). Task mandates all sinks commented, so shipped config cannot boot vector until an operator uncomments a sink. Syntax proven via temp copy with all sinks uncommented: exit 0, `Validated`.
+- Healthcheck stays `unhealthy` until a sink is uncommented (validate exits 78) — intentional per task spec.
+
+### Phase 23 — Task 2: sap-otel crate (OTel SDK init + usage instruments)
+
+- **`[lints] workspace = true` cannot be combined with per-lint overrides in cargo 1.97.** Adding `[lints.clippy] cargo = "allow"` alongside `workspace = true` fails manifest parse with `cannot override workspace.lints in lints`. The `cargo` lint group (`cargo = "warn"` in workspace lints) fires workspace-wide manifest lints (`cargo_common_metadata` on every pre-existing member lacking license/repository metadata, plus `multiple_crate_versions` from the pinned OTel dep tree pulling thiserror 2.0.20 / syn 3.0.3 / r-efi 6.0.0) that no single crate can fix. Resolution: keep `[lints] workspace = true` and suppress the group via a crate-level `#![allow(clippy::cargo)]` in `lib.rs` (works; keeps all/pedantic/nursery/missing_docs/unsafe_code enforced). `sap-usage` (Task 3) hit the same wall and mirrors this.
+- **`tracing` span names must be `'static`.** `span(name: &str, …)` cannot use the runtime name as the span name (`info_span!(name, …)` fails with E0435). The span is named `sap.usage` and the requested name is recorded as the `name` field.
+- **`serde_json` is a dev-dependency only** (used in tests via `json!`). Keeping it in `[dependencies]` triggers `unused_crate_dependencies`; moved to `[dev-dependencies]`.
+- **Observable gauge callback outlives its handle.** `SdkMeter::create_observable_gauge` registers the callback with the meter's pipes (`pipes.register_callback(…)`); the returned `ObservableGauge` holds no state. Discarding `.build()` is safe — the callback lives as long as the meter provider. `set_active_runs` stores into a shared `Arc<AtomicU64>` the callback reads.
+- **`Resource::builder()` runs the env detector**, so `OTEL_SERVICE_NAME`/`OTEL_RESOURCE_ATTRIBUTES` are honoured; `init` resolves `OTEL_SERVICE_NAME` over its `service_name` arg explicitly (with_service_name overrides the env-detected value).
+- **`opentelemetry-semantic-conventions` intentionally omitted** (would be unused → `unused_crate_dependencies`).
+- **Metric attribute keys are dotted (`run.id`, `external.id`, `model.name`, `model.version`, `stage.name`)**, but `tracing` field names cannot contain `.` — spans/logs use `run_id`/`external_id`. Dotted form only on metric/span attributes via `span_attrs`.
+
+### Phase 23 — Task 12 (admin usage schema + metrics tRPC router)
+
+- Drizzle raw `sql<>` select values bypass pg-types column mapping: `sum(bigint)` and
+  `count(*) filter (...)` come back as strings, `date_trunc` comes back as raw string.
+  Cast aggregates to `::float8`/`::int` and `.mapWith((v) => new Date(String(v)))` on
+  date_trunc. Drizzle's own `count()`/`countDistinct()` helpers already map to number.
+- Drizzle renders the same `sql` object differently in select-map (unqualified column
+  refs) vs GROUP BY/ORDER BY (qualified refs) → Postgres `42803` error. Use positional
+  `groupBy(sql\`1\`).orderBy(sql\`1\`)` for date_trunc buckets (same trick analytics.ts uses).
+- `bun test` in `admin/` requires `DATABASE_URL` + `BETTER_AUTH_SECRET` env (env package
+  throws otherwise). Also picks up `tests/e2e/*.spec.ts` playwright specs, which fail with
+  a pre-existing @playwright/test version conflict — run router tests explicitly:
+  `bun test tests/routers.test.ts tests/metrics.test.ts`.
+- Outlier math: `mean + k*stddev_samp` only flags a lone outlier when `1/(n+1) + k/sqrt(n+1) < 1`;
+  test data uses 15 near-empty runs + 1 big run (cutoff ≈ 814 at k=3).
+
+### Phase 23 — Task 9 (live-gateway usage metrics)
+
+- **Two distinct `UsageLimits` types.** `sap_core::config::UsageLimits` (what `SapConfig.usage`
+  deserializes) and `sap_core::usage::UsageLimits` (what `sanitize_external_id`/`sanitize_metadata`
+  take) are structurally identical but separate types. `sap-core` is out of scope, so
+  `LiveGatewayConfig` loads `sap_core::usage::UsageLimits` directly via
+  `Figment::extract_inner::<UsageLimits>("usage")` (merged `sap.toml` + `SAP__*` env, same source
+  as `SapConfig`).
+- **Usage event is written once, from the ws close path** (last stream disconnect). It covers both
+  plain close (Open→Closed) and auto-fire handoff (Awaiting→Submitted). The HTTP submit path is
+  deliberately NOT a write point: `Closed` is only reachable via ws close, so a later submit would
+  duplicate the event. `record_session_usage` is idempotent-safe (no-ops without a recorder) and
+  never fails the close.
+- **Turn count is best-effort.** Turn tasks finish asynchronously after `end_session`, so
+  `take_session_usage` may undercount the last in-flight turn(s) at close time.
+- **`sap_otel::span` + `.instrument()`** requires the handler to return a concrete
+  `axum::response::Response` (not `impl IntoResponse`), else the opaque type diverges from the
+  early-validation returns. Split `create_session` into a span-instrumenting wrapper + inner helper.

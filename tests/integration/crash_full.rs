@@ -71,9 +71,6 @@ crash_test!(dead_letter_after_four_failures, {
     // Force a stage to fail repeatedly; after max_delivery_count the message
     // lands on q:dead-letter and the job is marked failed.
     let mut conn = redis_conn().await;
-    let _: Option<String> = conn
-        .xlen::<_, u64>("q:dead-letter")
-        .await
-        .map(|_| None)?;
+    let _: Option<String> = conn.xlen::<_, u64>("q:dead-letter").await.map(|_| None)?;
     Ok(())
 });

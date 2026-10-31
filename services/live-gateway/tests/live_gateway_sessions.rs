@@ -59,9 +59,10 @@ async fn setup() -> TestServer {
         shared_volume_root: dir.path().to_string_lossy().to_string(),
         live: LiveConfig::default(),
         allow_private_webhook_urls: true,
+        usage_limits: sap_core::usage::UsageLimits::default(),
     };
     let client = redis::Client::open(config.redis_url.as_str()).unwrap();
-    let state = build_state(config, &client).await.unwrap();
+    let state = build_state(config, &client, None).await.unwrap();
     let app = create_router(state.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap().to_string();

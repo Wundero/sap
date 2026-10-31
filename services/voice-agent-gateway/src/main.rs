@@ -3,18 +3,13 @@
 use std::net::SocketAddr;
 
 use anyhow::Context;
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::util::SubscriberInitExt;
 
 use voice_agent_gateway::config::VoiceAgentConfig;
 use voice_agent_gateway::{build_state, create_router};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::registry()
-        .with(tracing_subscriber::fmt::layer())
-        .with(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
+    let _guard = sap_otel::init("voice-agent-gateway")?;
 
     let config = VoiceAgentConfig::load()?;
     let port = config.port;

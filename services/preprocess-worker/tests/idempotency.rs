@@ -2,6 +2,7 @@ use redis::aio::ConnectionManager;
 use redis::cmd;
 use sap_audio::io;
 use sap_core::types::{JobId, KeytermEntry, SpeakerCountRange};
+use sap_core::usage::{UsageAccumulator, UsageContext};
 use sap_queue::messages::{DiarizeMessage, PreprocessMessage, TranscribeMessage};
 use sap_queue::streams::{Q_DIARIZE, Q_TRANSCRIBE_PRIMARY};
 use sap_redis::producer::StreamProducer;
@@ -92,6 +93,8 @@ async fn test_idempotent_handler_skips_work_on_redelivery() {
     let msg = PreprocessMessage {
         job_id,
         audio_path: audio_path.clone(),
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     let mut conn = redis_conn().await;
@@ -244,6 +247,8 @@ async fn test_different_job_runs_normally() {
     let msg_a = PreprocessMessage {
         job_id: job_a,
         audio_path: path_a,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     let mut conn = redis_conn().await;
@@ -275,6 +280,8 @@ async fn test_different_job_runs_normally() {
     let msg_b = PreprocessMessage {
         job_id: job_b,
         audio_path: path_b,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     // When: process job B → succeeds normally (not short-circuited by A's done flag)

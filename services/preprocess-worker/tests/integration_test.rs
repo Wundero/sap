@@ -4,6 +4,7 @@ use redis::cmd;
 use redis::streams::{StreamReadOptions, StreamReadReply};
 use sap_audio::io;
 use sap_core::types::{JobId, KeytermEntry, SpeakerCountRange, TranscriptionRequest};
+use sap_core::usage::{UsageAccumulator, UsageContext};
 use sap_queue::messages::{DiarizeMessage, PreprocessMessage, TranscribeMessage};
 use sap_queue::streams::{Q_DIARIZE, Q_PREPROCESS, Q_TRANSCRIBE_PRIMARY};
 use sap_redis::producer::StreamProducer;
@@ -91,6 +92,8 @@ async fn handler_detects_speech_writes_segments_and_fans_out() {
     let msg = PreprocessMessage {
         job_id,
         audio_path: audio_path.clone(),
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     // Redis connections
@@ -220,6 +223,8 @@ async fn handler_silence_produces_zero_segments_still_fans_out() {
     let msg = PreprocessMessage {
         job_id,
         audio_path: audio_path.clone(),
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     let mut conn = redis_conn().await;
@@ -368,6 +373,8 @@ async fn handler_stores_segment_metadata_and_propagates_request_hints() {
         speaker_labels: None,
         replace_labels_in_transcript: true,
         channel_speakers: None,
+        external_id: None,
+        metadata: None,
     };
     let _: () = cmd("HSET")
         .arg(&job_key)
@@ -380,6 +387,8 @@ async fn handler_stores_segment_metadata_and_propagates_request_hints() {
     let msg = PreprocessMessage {
         job_id,
         audio_path: audio_path.clone(),
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
     let mut producer = StreamProducer::new(conn.clone());
 
@@ -500,6 +509,8 @@ async fn stereo_audio_splits_into_per_channel_diarize_targets() {
     let msg = PreprocessMessage {
         job_id,
         audio_path: audio_path.clone(),
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     let mut conn = redis_conn().await;

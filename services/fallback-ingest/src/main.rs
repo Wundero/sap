@@ -10,11 +10,7 @@ use fallback_ingest::{AppState, create_router};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
-        .init();
+    let _guard = sap_otel::init("fallback-ingest")?;
 
     let port = std::env::var("PORT")
         .unwrap_or_else(|_| "3200".to_string())

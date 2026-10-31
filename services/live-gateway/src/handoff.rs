@@ -23,6 +23,7 @@ use crate::recorder::RecordingManifest;
 use crate::session::{SessionId, SessionState};
 use crate::session_store::SessionStore;
 use crate::state_machine::{SessionStateMachine, TransitionOutcome};
+use sap_core::usage::{UsageAccumulator, UsageContext};
 
 /// The sample rate (Hz) of live session audio. Fixed by `docs/live-api.md`.
 const LIVE_SAMPLE_RATE: u32 = 16_000;
@@ -178,7 +179,8 @@ pub async fn handle_submit_for_processing(
             }
 
             let job_id = JobId::new();
-            let transcription = to_transcription_request(&request, &wav_path);
+            let transcription =
+                to_transcription_request(&request, &wav_path, &record.config.usage_context);
             let manifest = existing_manifest_path(shared_volume_root, session_id).await;
             write_job_record(
                 conn,
@@ -224,7 +226,15 @@ pub async fn auto_fire_on_close(
         anyhow::bail!("session {session_id} recording missing at close, cannot auto-fire");
     };
 
-    let transcription = to_transcription_request(&config.request, &wav_path);
+    let usage_context = SessionStore::new(conn.clone())
+        .load_session(&session_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|record| record.config.usage_context)
+        .unwrap_or_default();
+
+    let transcription = to_transcription_request(&config.request, &wav_path, &usage_context);
     let manifest = existing_manifest_path(shared_volume_root, session_id).await;
     write_job_record(
         conn,
@@ -251,6 +261,7 @@ pub async fn auto_fire_on_close(
 fn to_transcription_request(
     request: &SubmitForProcessingRequest,
     audio_path: &Path,
+    usage_context: &UsageContext,
 ) -> TranscriptionRequest {
     TranscriptionRequest {
         audio_path: audio_path.to_string_lossy().to_string(),
@@ -278,6 +289,8 @@ fn to_transcription_request(
         speaker_labels: None,
         replace_labels_in_transcript: true,
         channel_speakers: None,
+        external_id: usage_context.external_id.clone(),
+        metadata: usage_context.metadata.clone(),
     }
 }
 
@@ -538,6 +551,8 @@ async fn enqueue_preprocess(
     let msg = PreprocessMessage {
         job_id,
         audio_path: wav_path.to_string_lossy().to_string(),
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
     producer.enqueue(Q_PREPROCESS, &msg).await?;
     Ok(())
@@ -575,6 +590,7 @@ mod tests {
                 config: SessionConfig {
                     rolling_correction: RollingCorrectionConfig::default(),
                     progressive_offline_quality: false,
+                    usage_context: UsageContext::default(),
                 },
             })
             .await
@@ -749,7 +765,12 @@ mod tests {
                 enrollment_sample_cap: None,
             }),
         };
-        let tr = to_transcription_request(&req, Path::new("/data/audio/recording.wav"));
+        let usage_context = UsageContext {
+            external_id: Some("ext-1".to_string()),
+            metadata: Some(serde_json::json!({ "tenant": "acme" })),
+        };
+        let tr =
+            to_transcription_request(&req, Path::new("/data/audio/recording.wav"), &usage_context);
         assert_eq!(tr.audio_path, "/data/audio/recording.wav");
         assert_eq!(
             tr.num_speakers,
@@ -769,6 +790,8 @@ mod tests {
         assert_eq!(tr.snr_threshold, Some(10.0));
         assert_eq!(tr.qa_flag_threshold, Some(0.9));
         assert!(tr.speaker_source.is_some());
+        assert_eq!(tr.external_id, Some("ext-1".to_string()));
+        assert_eq!(tr.metadata, Some(serde_json::json!({ "tenant": "acme" })));
     }
 
     // --- Task 1: submit-for-processing endpoint tests ---

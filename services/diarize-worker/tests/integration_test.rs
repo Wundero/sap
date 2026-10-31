@@ -6,6 +6,7 @@
 use redis::aio::ConnectionManager;
 use redis::cmd;
 use sap_core::types::{JobId, SpeakerCountRange};
+use sap_core::usage::{UsageAccumulator, UsageContext};
 use sap_model::diarization::HttpDiarizationClient;
 use sap_queue::messages::{DiarizeChannel, DiarizeMessage};
 use sap_queue::streams::Q_ALIGN_MERGE;
@@ -132,6 +133,8 @@ async fn process_stores_turns_sets_flags_and_triggers_fanin() {
             max: Some(2),
         }),
         channels: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     diarize_worker::handler::process(msg, &client, &mut conn)
@@ -191,6 +194,8 @@ async fn single_speaker_detected_count_is_one() {
         audio_path,
         num_speakers: None,
         channels: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     diarize_worker::handler::process(msg, &client, &mut conn)
@@ -223,6 +228,8 @@ async fn three_speakers_detected_count_is_three() {
         audio_path,
         num_speakers: None,
         channels: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     diarize_worker::handler::process(msg, &client, &mut conn)
@@ -264,6 +271,8 @@ async fn num_speakers_range_passed_as_min_and_max_headers() {
             max: Some(2),
         }),
         channels: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     diarize_worker::handler::process(msg, &client, &mut conn)
@@ -303,6 +312,8 @@ async fn min_only_range_passes_only_min_header() {
             max: None,
         }),
         channels: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     diarize_worker::handler::process(msg, &client, &mut conn)
@@ -342,6 +353,8 @@ async fn max_only_range_passes_only_max_header() {
             max: Some(4),
         }),
         channels: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     diarize_worker::handler::process(msg, &client, &mut conn)
@@ -380,6 +393,8 @@ async fn no_range_passes_no_speaker_headers() {
         audio_path,
         num_speakers: None,
         channels: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     diarize_worker::handler::process(msg, &client, &mut conn)
@@ -413,6 +428,8 @@ async fn service_error_fails_job_without_completing() {
         audio_path,
         num_speakers: None,
         channels: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     // Then: job fails, nothing completed
@@ -447,6 +464,8 @@ async fn fanin_diarize_first_then_transcribe_enqueues_once() {
         audio_path,
         num_speakers: None,
         channels: None,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
     diarize_worker::handler::process(msg, &client, &mut conn)
         .await
@@ -462,6 +481,8 @@ async fn fanin_diarize_first_then_transcribe_enqueues_once() {
         .check_and_enqueue(
             &job_id_str,
             "transcribe",
+            &UsageContext::default(),
+            &UsageAccumulator::default(),
             &["diarize", "transcribe"],
             Q_ALIGN_MERGE,
         )
@@ -520,6 +541,8 @@ async fn multi_channel_message_diarizes_each_channel_independently() {
                 }),
             },
         ]),
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
 
     diarize_worker::handler::process(msg, &client, &mut conn)

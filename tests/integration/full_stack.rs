@@ -22,8 +22,14 @@ async fn submit_and_poll(audio_path: &str, request: &Value) -> Result<Value> {
 
     let audio = tokio::fs::read(audio_path).await?;
     let form = reqwest::multipart::Form::new()
-        .part("audio", reqwest::multipart::Part::bytes(audio).file_name("audio.wav"))
-        .part("request", reqwest::multipart::Part::text(request.to_string()));
+        .part(
+            "audio",
+            reqwest::multipart::Part::bytes(audio).file_name("audio.wav"),
+        )
+        .part(
+            "request",
+            reqwest::multipart::Part::text(request.to_string()),
+        );
 
     let resp = client
         .post(format!("{GATEWAY}/v1/transcriptions"))
@@ -144,7 +150,9 @@ full_stack_test!(scenario_10_timeout_returns_202, {
 full_stack_test!(scenario_11_get_job_status, {
     let client = reqwest::Client::new();
     let status = client
-        .get(format!("{GATEWAY}/v1/transcriptions/00000000-0000-0000-0000-000000000000"))
+        .get(format!(
+            "{GATEWAY}/v1/transcriptions/00000000-0000-0000-0000-000000000000"
+        ))
         .send()
         .await?;
     let code = status.status();

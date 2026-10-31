@@ -151,6 +151,8 @@ fn transcription_request_defaults_null_fields() {
         speaker_labels: None,
         replace_labels_in_transcript: true,
         channel_speakers: None,
+        external_id: None,
+        metadata: None,
     };
     let v = serde_json::to_value(&req).unwrap();
     let obj = v.as_object().unwrap();

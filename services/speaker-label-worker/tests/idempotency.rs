@@ -8,6 +8,7 @@ use std::sync::Arc;
 use redis::aio::ConnectionManager;
 use redis::cmd;
 use sap_core::types::{JobId, Segment, SpeakerCluster};
+use sap_core::usage::{UsageAccumulator, UsageContext};
 use sap_queue::messages::{FinalizeMessage, SpeakerLabelMessage};
 use sap_queue::streams::Q_FINALIZE;
 use sap_redis::consumer::StreamConsumer;
@@ -141,8 +142,10 @@ async fn test_idempotent_handler_skips_label_clearing_on_redelivery() {
         channel_speakers: None,
         speaker_labels: None,
         replace_labels_in_transcript: false,
+        usage_context: UsageContext::default(),
+        usage: UsageAccumulator::default(),
     };
-    handler::handle(conn.clone(), &msg, &deps())
+    handler::handle(conn.clone(), msg.clone(), &deps())
         .await
         .expect("first handle succeeds");
 
@@ -175,7 +178,7 @@ async fn test_idempotent_handler_skips_label_clearing_on_redelivery() {
     // ------------------------------------------------------------------
     reseed_segments(&mut conn, &job_key, "Charlie", "Diana").await;
 
-    handler::handle(conn.clone(), &msg, &deps())
+    handler::handle(conn.clone(), msg, &deps())
         .await
         .expect("second handle succeeds (idempotent)");
 

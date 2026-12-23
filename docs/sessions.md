@@ -95,7 +95,7 @@ and `channel_index`, plus `transcript` as the first entry for single-stream clie
 - Assembly requires each stream/channel sequence to start at zero; gaps fail the attempt.
 - Provisional processing re-transcribes all accumulated audio at most once per second,
   so long sessions incur growing cost and latency. Incremental windows are future work.
-- Draft ranges are still stored before decoded-audio validation and are not used as hints
-  by the final transcription pass yet.
+- Draft ranges are now validated against the decoded duration of committed audio and its
+  stream/channel, but they are still not used as hints by the final transcription pass.
 - `ffmpeg` must be installed wherever the API role processes live audio.
 - There is no authentication or per-session quota yet.

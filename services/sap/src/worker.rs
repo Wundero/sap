@@ -72,6 +72,10 @@ impl WorkHandler for TranscriptionHandler {
                 .map_err(|error| HandlerError::new(error.to_string()))?;
             let candidates: Vec<SpeakerCandidate> = speakers
                 .into_iter()
+                .filter(|entry| {
+                    policy.speaker_ids.is_empty()
+                        || policy.speaker_ids.contains(&entry.speaker.external_id)
+                })
                 .map(|entry| SpeakerCandidate {
                     external_id: entry.speaker.external_id,
                     display_name: entry.speaker.display_name,
@@ -271,7 +275,11 @@ mod tests {
 
     static TEST_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
 
-    async fn test_store() -> (tokio::sync::MutexGuard<'static, ()>, Store) {
+    async fn test_store() -> (
+        tokio::sync::MutexGuard<'static, ()>,
+        Store,
+        sqlx::pool::PoolConnection<sqlx::Postgres>,
+    ) {
         let guard = TEST_LOCK
             .get_or_init(|| tokio::sync::Mutex::new(()))
             .lock()
@@ -279,11 +287,16 @@ mod tests {
         let url = std::env::var("TEST_DATABASE_URL")
             .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
         let store = Store::connect(&url).await.unwrap();
+        let mut db_lock = store.pool().acquire().await.unwrap();
+        sqlx::query("SELECT pg_advisory_lock(424242)")
+            .execute(&mut *db_lock)
+            .await
+            .unwrap();
         sqlx::query("TRUNCATE audio_objects, jobs, work_items, sessions CASCADE")
             .execute(store.pool())
             .await
             .unwrap();
-        (guard, store)
+        (guard, store, db_lock)
     }
 
     #[tokio::test]
@@ -299,7 +312,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let (_guard, store) = test_store().await;
+        let (_guard, store, _db_lock) = test_store().await;
         let root = std::env::temp_dir().join(format!("sap-server-test-{}", uuid::Uuid::new_v4()));
         let local = Arc::new(LocalAudioStore::new(&root));
         let audio_stores = AudioStoreRegistry::new(
@@ -359,7 +372,7 @@ mod tests {
 
     #[tokio::test]
     async fn assembly_concatenates_chunks_verifies_sequence_and_queues_transcription() {
-        let (_guard, store) = test_store().await;
+        let (_guard, store, _db_lock) = test_store().await;
         let root = std::env::temp_dir().join(format!("sap-assembly-test-{}", uuid::Uuid::new_v4()));
         let local = Arc::new(LocalAudioStore::new(&root));
         let stores: std::collections::HashMap<String, Arc<dyn AudioStore>> =

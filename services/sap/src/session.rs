@@ -5,7 +5,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
 use sap_domain::{DraftAnnotation, DraftMode, SessionId, Transcript, TranscriptStatus};
-use sap_processing::{AudioInput, TranscribePolicy, decode_to_wav};
+use sap_processing::{AudioInput, TranscribePolicy, audio_duration_ms, decode_to_wav};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -183,16 +183,22 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, session_id: Sessi
             }
             Message::Text(text) => match serde_json::from_str::<ClientMessage>(&text) {
                 Ok(ClientMessage::Draft { draft }) => {
-                    match state.store.add_draft(session_id, &draft).await {
+                    let validation = validate_draft(&state, &record, &draft).await;
+                    let result = match validation {
+                        Ok(()) => state
+                            .store
+                            .add_draft(session_id, &draft)
+                            .await
+                            .map_err(|error| error.to_string()),
+                        Err(error) => Err(error),
+                    };
+                    match result {
                         Ok(()) => {
                             let _ = send(&mut socket, json!({"type": "draft_ack"})).await;
                         }
                         Err(error) => {
-                            let _ = send(
-                                &mut socket,
-                                json!({"type": "error", "message": error.to_string()}),
-                            )
-                            .await;
+                            let _ =
+                                send(&mut socket, json!({"type": "error", "message": error})).await;
                         }
                     }
                 }
@@ -258,6 +264,51 @@ pub(crate) async fn publish_live(
         .await
         .map_err(|error| error.to_string())?;
     Ok(transcript)
+}
+
+pub(crate) async fn validate_draft(
+    state: &AppState,
+    record: &sap_store::SessionRecord,
+    draft: &DraftAnnotation,
+) -> Result<(), String> {
+    let chunks = state
+        .store
+        .list_session_chunks(record.id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let matching: Vec<_> = chunks
+        .into_iter()
+        .filter(|chunk| {
+            chunk.stream_id == draft.stream_id && chunk.channel_index == draft.channel_index
+        })
+        .collect();
+    if matching.is_empty() {
+        return Err("draft references audio with no committed chunks".into());
+    }
+    let store = state
+        .audio_stores
+        .get(&record.destination)
+        .ok_or_else(|| "destination unavailable".to_owned())?;
+    let mut audio = Vec::new();
+    for chunk in matching {
+        let mut reader = store
+            .get(&chunk.object_key)
+            .await
+            .map_err(|error| error.to_string())?;
+        tokio::io::AsyncReadExt::read_to_end(&mut reader, &mut audio)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    let duration = audio_duration_ms(&audio, &record.media_type)
+        .await
+        .map_err(|error| error.to_string())?;
+    if draft.end_ms > duration {
+        return Err(format!(
+            "draft ends at {} ms but committed audio is {duration} ms",
+            draft.end_ms
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) async fn load_session_audio(

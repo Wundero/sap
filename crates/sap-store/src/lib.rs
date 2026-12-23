@@ -1498,7 +1498,11 @@ mod tests {
 
     static TEST_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
-    async fn store() -> (tokio::sync::MutexGuard<'static, ()>, Store) {
+    async fn store() -> (
+        tokio::sync::MutexGuard<'static, ()>,
+        Store,
+        sqlx::pool::PoolConnection<Postgres>,
+    ) {
         let guard = TEST_LOCK
             .get_or_init(|| tokio::sync::Mutex::new(()))
             .lock()
@@ -1508,11 +1512,16 @@ mod tests {
         let store = Store::connect(&url)
             .await
             .expect("connect to test database");
+        let mut db_lock = store.pool().acquire().await.unwrap();
+        sqlx::query("SELECT pg_advisory_lock(424242)")
+            .execute(&mut *db_lock)
+            .await
+            .unwrap();
         sqlx::query("TRUNCATE audio_objects, jobs, work_items, sessions CASCADE")
             .execute(store.pool())
             .await
             .expect("clear test tables");
-        (guard, store)
+        (guard, store, db_lock)
     }
 
     async fn queued_job(store: &Store) -> JobId {
@@ -1532,7 +1541,7 @@ mod tests {
 
     #[tokio::test]
     async fn claim_is_exclusive_and_expired_leases_are_fenced() {
-        let (_guard, store) = store().await;
+        let (_guard, store, _db_lock) = store().await;
         let job_id = queued_job(&store).await;
 
         let first = store
@@ -1577,7 +1586,7 @@ mod tests {
 
     #[tokio::test]
     async fn failed_attempts_retry_then_fail_the_job() {
-        let (_guard, store) = store().await;
+        let (_guard, store, _db_lock) = store().await;
         let job_id = queued_job(&store).await;
 
         for attempt in 1..=3 {
@@ -1616,7 +1625,7 @@ mod tests {
 
     #[tokio::test]
     async fn client_drafts_require_opt_in_and_closed_sessions_reject_input() {
-        let (_guard, store) = store().await;
+        let (_guard, store, _db_lock) = store().await;
         let server_session = store
             .create_session(
                 "local",
@@ -1676,7 +1685,7 @@ mod tests {
 
     #[tokio::test]
     async fn retention_prunes_only_finished_old_jobs() {
-        let (_guard, store) = store().await;
+        let (_guard, store, _db_lock) = store().await;
         let job = queued_job(&store).await;
         let claim = store
             .claim("worker", &[WorkKind::Transcribe], Duration::from_secs(30))

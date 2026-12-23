@@ -15,6 +15,11 @@ async fn stream_stores_chunk_and_opt_in_draft_then_closes_session() {
     let url = std::env::var("TEST_DATABASE_URL")
         .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
     let store = Store::connect(&url).await.unwrap();
+    let mut db_lock = store.pool().acquire().await.unwrap();
+    sqlx::query("SELECT pg_advisory_lock(424242)")
+        .execute(&mut *db_lock)
+        .await
+        .unwrap();
     let root = std::env::temp_dir().join(format!("sap-session-test-{}", uuid::Uuid::new_v4()));
     let local = Arc::new(LocalAudioStore::new(&root));
     let stores: HashMap<String, Arc<dyn AudioStore>> =
@@ -48,7 +53,8 @@ async fn stream_stores_chunk_and_opt_in_draft_then_closes_session() {
     frame.extend_from_slice(&0_u16.to_be_bytes());
     frame.extend_from_slice(&0_u16.to_be_bytes());
     frame.extend_from_slice(&0_u64.to_be_bytes());
-    frame.extend_from_slice(b"opus-bytes");
+    let wav = wav_bytes();
+    frame.extend_from_slice(&wav);
     socket.send(Message::Binary(frame)).await.unwrap();
     let ack = next_json(&mut socket).await;
     assert_eq!(ack["type"], "chunk_ack");
@@ -69,7 +75,8 @@ async fn stream_stores_chunk_and_opt_in_draft_then_closes_session() {
         ))
         .await
         .unwrap();
-    assert_eq!(next_json(&mut socket).await["type"], "draft_ack");
+    let draft_ack = next_json(&mut socket).await;
+    assert_eq!(draft_ack["type"], "draft_ack", "{draft_ack}");
 
     socket
         .send(Message::Text(json!({"type": "close"}).to_string()))
@@ -79,7 +86,7 @@ async fn stream_stores_chunk_and_opt_in_draft_then_closes_session() {
 
     let chunks = store.list_session_chunks(session).await.unwrap();
     assert_eq!(chunks.len(), 1);
-    assert_eq!(chunks[0].size_bytes, 10);
+    assert_eq!(chunks[0].size_bytes, wav.len() as i64);
     assert!(local.head(&chunks[0].object_key).await.is_ok());
     assert_eq!(
         store.get_session(session).await.unwrap().unwrap().status,
@@ -105,4 +112,23 @@ async fn next_json(
             return serde_json::from_str(&text).unwrap();
         }
     }
+}
+
+fn wav_bytes() -> Vec<u8> {
+    let data_len: u32 = 16000;
+    let mut bytes = Vec::with_capacity(44 + data_len as usize);
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16_u32.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes());
+    bytes.extend_from_slice(&16000_u32.to_le_bytes());
+    bytes.extend_from_slice(&32000_u32.to_le_bytes());
+    bytes.extend_from_slice(&2_u16.to_le_bytes());
+    bytes.extend_from_slice(&16_u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_len.to_le_bytes());
+    bytes.resize(44 + data_len as usize, 0);
+    bytes
 }

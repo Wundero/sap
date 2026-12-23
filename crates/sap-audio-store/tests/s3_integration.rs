@@ -32,7 +32,10 @@ async fn s3_roundtrip_streams_small_and_multipart_objects() {
         let mut reader: &[u8] = &data;
         let metadata = store.put(&key, &mut reader).await.expect("put");
         assert_eq!(metadata.size, data.len() as u64);
-        assert_eq!(store.head(&key).await.expect("head").size, data.len() as u64);
+        assert_eq!(
+            store.head(&key).await.expect("head").size,
+            data.len() as u64
+        );
 
         let mut stream = store.get(&key).await.expect("get");
         let mut roundtrip = Vec::new();

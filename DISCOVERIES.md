@@ -1297,3 +1297,10 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - Finished jobs and their transcripts/audio metadata can be pruned after configured retention; blob deletion follows successful metadata removal.
 - Legacy Redis workers, gateways, queue/state crates, old compose/config files, old migrations, plans, PRDs, and obsolete docs were removed. New server and model services remain in the workspace.
 - Wake matching is substring-based, end-of-thought is silence-based, LLM calls are non-streaming, and there is no auth/quota yet. These are implementation limits, not hidden compatibility paths.
+
+### Unified platform — draft range validation and final cleanup
+
+- Client drafts are now decoded against the committed audio duration for their stream/channel and rejected when their range exceeds it. Drafts remain annotations and are not used as final-pass hints.
+- Speaker matching policies may restrict matching to `speaker_ids`.
+- Postgres-backed tests use a shared advisory lock so concurrently running test binaries do not truncate or claim each other's rows.
+- `TranscribePolicy.speaker_ids` needs `#[serde(default)]`; older job policies omit it.

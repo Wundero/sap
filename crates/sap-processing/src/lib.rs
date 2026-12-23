@@ -25,6 +25,9 @@ pub struct TranscribePolicy {
     pub stream_id: Option<u16>,
     /// Session channel identifier for session-derived work.
     pub channel_index: Option<u16>,
+    /// Optional restriction to these caller-owned speaker identities.
+    #[serde(default)]
+    pub speaker_ids: Vec<String>,
 }
 
 /// Audio input for a processing operation.
@@ -329,6 +332,18 @@ impl Embedder for HttpEmbedder {
 
 /// Decodes encoded audio to mono 16 kHz WAV bytes using `ffmpeg`.
 pub async fn decode_to_wav(bytes: &[u8], _media_type: &str) -> Result<Vec<u8>, TranscribeError> {
+    run_ffmpeg(bytes, "wav").await
+}
+
+/// Decodes encoded audio and returns its duration in milliseconds.
+pub async fn audio_duration_ms(bytes: &[u8], _media_type: &str) -> Result<u64, TranscribeError> {
+    let pcm = run_ffmpeg(bytes, "s16le").await?;
+    // Mono 16 kHz signed 16-bit PCM: two bytes per sample.
+    let samples = u64::try_from(pcm.len() / 2).unwrap_or(0);
+    Ok(samples * 1000 / 16_000)
+}
+
+async fn run_ffmpeg(bytes: &[u8], format: &str) -> Result<Vec<u8>, TranscribeError> {
     use std::process::Stdio;
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -346,8 +361,10 @@ pub async fn decode_to_wav(bytes: &[u8], _media_type: &str) -> Result<Vec<u8>, T
             "1",
             "-ar",
             "16000",
+            "-c:a",
+            "pcm_s16le",
             "-f",
-            "wav",
+            format,
             "pipe:1",
         ])
         .stdin(Stdio::piped())

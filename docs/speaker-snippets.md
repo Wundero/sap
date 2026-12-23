@@ -54,7 +54,8 @@ When a worker has an embedding service configured and diarization produced speak
 clusters, it groups each cluster's utterance intervals from the WAV audio, extracts a
 cluster embedding, and compares it to the centroid of each speaker's sample embeddings.
 A match at or above cosine similarity `0.7` fills the speaker's `external_id` and display
-name. The threshold is currently fixed.
+name. The threshold is currently fixed. A job policy may set `speaker_ids` to restrict
+matching to those caller-owned identities.
 
 ## Current limits
 

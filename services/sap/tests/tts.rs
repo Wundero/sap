@@ -12,6 +12,11 @@ async fn app(primary: Option<String>, fallback: Option<String>) -> (Store, axum:
     let url = std::env::var("TEST_DATABASE_URL")
         .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
     let store = Store::connect(&url).await.unwrap();
+    let mut db_lock = store.pool().acquire().await.unwrap();
+    sqlx::query("SELECT pg_advisory_lock(424242)")
+        .execute(&mut *db_lock)
+        .await
+        .unwrap();
     let stores = std::collections::HashMap::new();
     let app = api::router(api::AppState {
         store: store.clone(),

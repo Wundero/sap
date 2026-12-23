@@ -431,6 +431,14 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         sqlx::query(
+            "UPDATE transcripts t SET status = 'superseded', updated_at = now() \
+             FROM jobs j WHERE j.id = $1 AND t.session_id = j.session_id \
+             AND t.status = 'provisional'",
+        )
+        .bind(claim.job_id.0)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
             "UPDATE jobs SET status = 'succeeded', updated_at = now() \
              WHERE id = $1 AND NOT EXISTS ( \
                  SELECT 1 FROM work_items WHERE job_id = $1 \
@@ -612,6 +620,66 @@ impl Store {
         .fetch_one(&self.pool)
         .await?;
         Ok(exists)
+    }
+
+    /// Stores a provisional transcript from live processing, superseding the previous one.
+    pub async fn publish_provisional_transcript(
+        &self,
+        session_id: SessionId,
+        transcript: &Transcript,
+    ) -> Result<TranscriptId, StoreError> {
+        let content = serde_json::to_value(transcript)
+            .map_err(|error| StoreError::InvalidData(format!("invalid transcript: {error}")))?;
+        let mut tx = self.pool.begin().await?;
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM sessions WHERE id = $1 FOR SHARE")
+                .bind(session_id.0)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or_else(|| StoreError::InvalidData("session not found".into()))?;
+        if status != "open" {
+            return Err(StoreError::Validation("session is closed".into()));
+        }
+        sqlx::query(
+            "UPDATE transcripts SET status = 'superseded', updated_at = now() \
+             WHERE session_id = $1 AND status = 'provisional' AND job_id IS NULL",
+        )
+        .bind(session_id.0)
+        .execute(&mut *tx)
+        .await?;
+        let id = TranscriptId::new();
+        sqlx::query(
+            "INSERT INTO transcripts (id, session_id, status, content) \
+             VALUES ($1, $2, 'provisional', $3)",
+        )
+        .bind(id.0)
+        .bind(session_id.0)
+        .bind(&content)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(id)
+    }
+
+    /// Returns the latest provisional transcript for an open session.
+    pub async fn get_session_provisional_transcript(
+        &self,
+        session_id: SessionId,
+    ) -> Result<Option<Transcript>, StoreError> {
+        let content: Option<Value> = sqlx::query_scalar(
+            "SELECT content FROM transcripts WHERE session_id = $1 \
+             AND status = 'provisional' ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(session_id.0)
+        .fetch_optional(&self.pool)
+        .await?;
+        content
+            .map(|value| {
+                serde_json::from_value(value).map_err(|error| {
+                    StoreError::InvalidData(format!("invalid transcript: {error}"))
+                })
+            })
+            .transpose()
     }
 
     /// Returns the latest final transcript produced by a session's job.

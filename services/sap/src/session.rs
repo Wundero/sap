@@ -1,8 +1,11 @@
+use std::time::{Duration, Instant};
+
 use axum::Json;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
-use sap_domain::{DraftAnnotation, DraftMode, SessionId};
+use sap_domain::{DraftAnnotation, DraftMode, SessionId, Transcript, TranscriptStatus};
+use sap_processing::{AudioInput, TranscribePolicy, decode_to_wav};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -89,11 +92,13 @@ pub(crate) async fn get_transcript(
         .await?
         .ok_or_else(|| ApiError::NotFound("session not found".into()))?;
     let transcript = state.store.get_session_transcript(id).await?;
+    let provisional = state.store.get_session_provisional_transcript(id).await?;
     Ok(Json(json!({
         "session_id": id,
         "status": record.status,
         "final_job_id": record.final_job_id,
         "transcript": transcript,
+        "provisional": provisional,
     })))
 }
 
@@ -120,6 +125,18 @@ pub(crate) async fn attach_stream(
 }
 
 async fn handle_socket(mut socket: WebSocket, state: AppState, session_id: SessionId) {
+    let Some(record) = state.store.get_session(session_id).await.ok().flatten() else {
+        return;
+    };
+    let server_live = record.draft_mode == DraftMode::Server && state.live_transcriber.is_some();
+    let mut audio = if server_live {
+        load_session_audio(&state, &record)
+            .await
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    let mut last_live: Option<Instant> = None;
     loop {
         let message = match socket.recv().await {
             Some(Ok(message)) => message,
@@ -132,8 +149,30 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, session_id: Sessi
                     if error.0 {
                         break;
                     }
-                } else if let Some(ack) = chunk_ack(&bytes) {
-                    let _ = send(&mut socket, ack).await;
+                } else {
+                    if let Some(ack) = chunk_ack(&bytes) {
+                        let _ = send(&mut socket, ack).await;
+                    }
+                    if server_live {
+                        audio.extend_from_slice(&bytes[12..]);
+                        let due = last_live
+                            .is_none_or(|instant| instant.elapsed() >= Duration::from_secs(1));
+                        if due {
+                            match publish_live(&state, &record, &audio).await {
+                                Ok(transcript) => {
+                                    last_live = Some(Instant::now());
+                                    let _ = send(
+                                        &mut socket,
+                                        json!({"type": "transcript", "transcript": transcript}),
+                                    )
+                                    .await;
+                                }
+                                Err(error) => {
+                                    tracing::debug!(%error, "live provisional transcription deferred");
+                                }
+                            }
+                        }
+                    }
                 }
             }
             Message::Text(text) => match serde_json::from_str::<ClientMessage>(&text) {
@@ -180,6 +219,65 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, session_id: Sessi
 
 async fn send(socket: &mut WebSocket, value: Value) -> Result<(), axum::Error> {
     socket.send(Message::Text(value.to_string())).await
+}
+
+async fn publish_live(
+    state: &AppState,
+    record: &sap_store::SessionRecord,
+    audio: &[u8],
+) -> Result<Transcript, String> {
+    let transcriber = state
+        .live_transcriber
+        .as_ref()
+        .ok_or_else(|| "live transcriber unavailable".to_owned())?;
+    let wav = decode_to_wav(audio, &record.media_type)
+        .await
+        .map_err(|error| error.to_string())?;
+    let policy: TranscribePolicy =
+        serde_json::from_value(record.policy.clone()).unwrap_or_default();
+    let mut transcript = transcriber
+        .transcribe(
+            AudioInput {
+                bytes: &wav,
+                media_type: "audio/wav",
+            },
+            &policy,
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    transcript.status = TranscriptStatus::Provisional;
+    state
+        .store
+        .publish_provisional_transcript(record.id, &transcript)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(transcript)
+}
+
+async fn load_session_audio(
+    state: &AppState,
+    record: &sap_store::SessionRecord,
+) -> Result<Vec<u8>, String> {
+    let chunks = state
+        .store
+        .list_session_chunks(record.id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let store = state
+        .audio_stores
+        .get(&record.destination)
+        .ok_or_else(|| "destination unavailable".to_owned())?;
+    let mut audio = Vec::new();
+    for chunk in chunks {
+        let mut reader = store
+            .get(&chunk.object_key)
+            .await
+            .map_err(|error| error.to_string())?;
+        tokio::io::AsyncReadExt::read_to_end(&mut reader, &mut audio)
+            .await
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(audio)
 }
 
 fn chunk_ack(bytes: &[u8]) -> Option<Value> {

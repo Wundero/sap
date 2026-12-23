@@ -1,0 +1,131 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures_util::{SinkExt, StreamExt};
+use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
+use sap_domain::{DraftMode, Transcript, TranscriptStatus, Utterance};
+use sap_processing::{AudioInput, TranscribeError, TranscribePolicy, Transcriber};
+use sap_server::api;
+use sap_store::Store;
+use serde_json::json;
+use tokio_tungstenite::tungstenite::Message;
+
+struct FakeLiveTranscriber;
+
+#[async_trait]
+impl Transcriber for FakeLiveTranscriber {
+    async fn transcribe(
+        &self,
+        _audio: AudioInput<'_>,
+        _policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        Ok(Transcript {
+            status: TranscriptStatus::Final,
+            language: Some("en".into()),
+            utterances: vec![Utterance {
+                id: uuid::Uuid::new_v4(),
+                start_ms: 0,
+                end_ms: 100,
+                text: "live".into(),
+                speaker: None,
+                words: Vec::new(),
+            }],
+        })
+    }
+}
+
+#[tokio::test]
+async fn server_mode_publishes_provisional_transcript_over_websocket() {
+    let url = std::env::var("TEST_DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
+    let store = Store::connect(&url).await.unwrap();
+    let root = std::env::temp_dir().join(format!("sap-live-test-{}", uuid::Uuid::new_v4()));
+    let local = Arc::new(LocalAudioStore::new(&root));
+    let stores: HashMap<String, Arc<dyn AudioStore>> =
+        HashMap::from([("local".to_owned(), local.clone() as Arc<dyn AudioStore>)]);
+    let session = store
+        .create_session("local", DraftMode::Server, "audio/wav", json!({}))
+        .await
+        .unwrap();
+    let app = api::router(api::AppState {
+        store: store.clone(),
+        audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        embedder: None,
+        live_transcriber: Some(Arc::new(FakeLiveTranscriber)),
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (mut socket, _) =
+        tokio_tungstenite::connect_async(format!("ws://{address}/v1/sessions/{session}/stream"))
+            .await
+            .unwrap();
+
+    let wav = wav_bytes();
+    let mut frame = Vec::new();
+    frame.extend_from_slice(&0_u16.to_be_bytes());
+    frame.extend_from_slice(&0_u16.to_be_bytes());
+    frame.extend_from_slice(&0_u64.to_be_bytes());
+    frame.extend_from_slice(&wav);
+    socket.send(Message::Binary(frame)).await.unwrap();
+
+    let mut transcript = None;
+    while transcript.is_none() {
+        let message = next_json(&mut socket).await;
+        if message["type"] == "transcript" {
+            transcript = Some(message["transcript"].clone());
+        }
+    }
+    assert_eq!(transcript.as_ref().unwrap()["status"], "provisional");
+    assert_eq!(
+        transcript.as_ref().unwrap()["utterances"][0]["text"],
+        "live"
+    );
+
+    let stored = store
+        .get_session_provisional_transcript(session)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.status, TranscriptStatus::Provisional);
+    server.abort();
+    let _ = tokio::fs::remove_dir_all(root).await;
+}
+
+async fn next_json(
+    socket: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+) -> serde_json::Value {
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(5), socket.next())
+            .await
+            .expect("message timeout")
+            .expect("socket ended")
+            .expect("socket error");
+        if let Message::Text(text) = message {
+            return serde_json::from_str(&text).unwrap();
+        }
+    }
+}
+
+fn wav_bytes() -> Vec<u8> {
+    let data_len: u32 = 16000; // 0.5s mono 16-bit at 16kHz
+    let mut bytes = Vec::with_capacity(44 + data_len as usize);
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16_u32.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes());
+    bytes.extend_from_slice(&16000_u32.to_le_bytes());
+    bytes.extend_from_slice(&32000_u32.to_le_bytes());
+    bytes.extend_from_slice(&2_u16.to_le_bytes());
+    bytes.extend_from_slice(&16_u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_len.to_le_bytes());
+    bytes.resize(44 + data_len as usize, 0);
+    bytes
+}

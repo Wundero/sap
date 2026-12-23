@@ -323,6 +323,71 @@ impl Embedder for HttpEmbedder {
     }
 }
 
+/// Decodes encoded audio to mono 16 kHz WAV bytes using `ffmpeg`.
+pub async fn decode_to_wav(bytes: &[u8], _media_type: &str) -> Result<Vec<u8>, TranscribeError> {
+    use std::process::Stdio;
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::process::Command;
+
+    let mut child = Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-i",
+            "pipe:0",
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-f",
+            "wav",
+            "pipe:1",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| TranscribeError::new(format!("cannot start ffmpeg: {error}")))?;
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let input = bytes.to_vec();
+    let writer = tokio::spawn(async move {
+        let _ = stdin.write_all(&input).await;
+        let _ = stdin.shutdown().await;
+    });
+    let mut stdout = child.stdout.take().expect("piped stdout");
+    let reader = tokio::spawn(async move {
+        let mut output = Vec::new();
+        let _ = stdout.read_to_end(&mut output).await;
+        output
+    });
+    let mut stderr = child.stderr.take().expect("piped stderr");
+    let errors = tokio::spawn(async move {
+        let mut text = String::new();
+        let _ = stderr.read_to_string(&mut text).await;
+        text
+    });
+    let _ = writer.await;
+    let output = reader.await.unwrap_or_default();
+    let errors = errors.await.unwrap_or_default();
+    let status = child
+        .wait()
+        .await
+        .map_err(|error| TranscribeError::new(format!("ffmpeg wait failed: {error}")))?;
+    if !status.success() {
+        return Err(TranscribeError::new(format!(
+            "ffmpeg decode failed: {}",
+            errors.trim()
+        )));
+    }
+    if output.is_empty() {
+        return Err(TranscribeError::new("ffmpeg produced no audio"));
+    }
+    Ok(output)
+}
+
 /// Client for the existing sherpa-onnx secondary ASR HTTP service.
 pub struct SecondaryHttpTranscriber {
     client: reqwest::Client,

@@ -10,7 +10,7 @@ use axum::{Json, Router};
 use futures_util::TryStreamExt;
 use sap_audio_store::AudioStoreRegistry;
 use sap_domain::{AudioObject, AudioObjectId, JobId};
-use sap_processing::Embedder;
+use sap_processing::{Embedder, Transcriber};
 use sap_store::Store;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -22,6 +22,7 @@ pub struct AppState {
     pub store: Store,
     pub audio_stores: AudioStoreRegistry,
     pub embedder: Option<Arc<dyn Embedder>>,
+    pub live_transcriber: Option<Arc<dyn Transcriber>>,
 }
 
 pub fn router(state: AppState) -> Router {

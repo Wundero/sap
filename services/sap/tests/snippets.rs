@@ -32,6 +32,7 @@ async fn speaker_sample_api_stores_computes_and_deletes_sample() {
         store: store.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: Some(Arc::new(FakeEmbedder)),
+        live_transcriber: None,
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

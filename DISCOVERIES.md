@@ -1276,3 +1276,10 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - `GET /v1/sessions/{id}/transcript` returns the latest final transcript joined through the session's job, or null while it is unavailable.
 - `GET /v1/sessions/{id}` now exposes `final_job_id`; WebSocket close replies with the scheduled job id.
 - The assembly worker test now runs assembly, transcription, and session transcript retrieval end to end with a mock ASR service.
+
+### Unified platform — provisional live transcripts
+
+- Server-mode sessions now publish provisional transcripts over the WebSocket and persist them in Postgres. Client-draft sessions skip server live ASR.
+- Encoded accumulated audio is decoded through the `ffmpeg` binary to 16 kHz mono WAV before live ASR. Reconnects reconstruct the accumulated audio from stored chunks.
+- Live updates are throttled to one publish per second per connection, but still retranscribe all accumulated audio; this is a correctness-first implementation with a known O(n²) cost for long sessions.
+- Final transcript publication marks the session's provisional transcripts superseded. Draft annotations remain unused by final processing and are still not validated against decoded duration.

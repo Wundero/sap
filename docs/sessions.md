@@ -24,8 +24,24 @@ destination, so a connection may be replaced by another API process.
 `GET /v1/sessions/{id}` returns the destination, draft mode, status, and final job id once
 the session has been closed with audio.
 
-`GET /v1/sessions/{id}/transcript` returns the session status, final job id, and the latest
-final transcript produced by that job (or `null` while it is unavailable).
+`GET /v1/sessions/{id}/transcript` returns the session status, final job id, latest final
+transcript, and latest provisional transcript. Either transcript is `null` while unavailable.
+
+## Provisional transcripts
+
+For `draft_mode = "server"`, the WebSocket accumulates committed chunks and, at most once
+per second, decodes the accumulated audio with `ffmpeg` to 16 kHz mono WAV, runs the
+configured ASR, and publishes a provisional transcript. It is stored in Postgres and sent
+as:
+
+```json
+{"type": "transcript", "transcript": { "status": "provisional", "...": "..." }}
+```
+
+A reconnect reconstructs the audio from stored chunks. Closing schedules the final job;
+when its final transcript is stored, prior provisional transcripts for the session are
+marked `superseded`. In `draft_mode = "client"`, the server does not generate live
+transcripts; clients supply their own display and opt-in draft annotations.
 
 ## WebSocket
 
@@ -75,6 +91,9 @@ implemented.
 
 - Assembly currently accepts only one `(stream_id, channel_index)` combination with
   contiguous sequences starting at zero.
-- Draft ranges are still stored before decoded-audio validation and are not used by the
-  final transcription pass yet.
+- Provisional processing re-transcribes all accumulated audio at most once per second,
+  so long sessions incur growing cost and latency. Incremental windows are future work.
+- Draft ranges are still stored before decoded-audio validation and are not used as hints
+  by the final transcription pass yet.
+- `ffmpeg` must be installed wherever the API role processes live audio.
 - There is no authentication or per-session quota yet.

@@ -18,12 +18,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .embedding_url
         .clone()
         .map(|url| Arc::new(HttpEmbedder::new(url)) as Arc<dyn Embedder>);
+    let live_transcriber: Option<Arc<dyn Transcriber>> = config
+        .asr_url
+        .clone()
+        .map(|url| Arc::new(SecondaryHttpTranscriber::new(url)) as Arc<dyn Transcriber>);
 
     if config.api {
         let state = api::AppState {
             store: store.clone(),
             audio_stores: config.audio_stores.clone(),
             embedder: embedder.clone(),
+            live_transcriber: live_transcriber.clone(),
         };
         let bind = config.bind;
         let app = api::router(state);

@@ -14,12 +14,18 @@ pub(crate) struct CreateSession {
     destination: Option<String>,
     #[serde(default = "default_draft_mode")]
     draft_mode: DraftMode,
+    #[serde(default = "default_media_type")]
+    media_type: String,
     #[serde(default)]
     policy: Value,
 }
 
 fn default_draft_mode() -> DraftMode {
     DraftMode::Server
+}
+
+fn default_media_type() -> String {
+    "audio/webm".into()
 }
 
 pub(crate) async fn create_session(
@@ -41,7 +47,12 @@ pub(crate) async fn create_session(
     };
     let id = state
         .store
-        .create_session(&destination, request.draft_mode, policy)
+        .create_session(
+            &destination,
+            request.draft_mode,
+            &request.media_type,
+            policy,
+        )
         .await?;
     Ok(Json(json!({
         "id": id,

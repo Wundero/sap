@@ -36,8 +36,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let audio_stores = config.audio_stores.clone();
             let transcriber = transcriber.clone();
             let worker_id = format!("{}-{index}", config.worker_id);
+            let assembly_store = store.clone();
+            let assembly_destinations = audio_stores.clone();
             tokio::spawn(async move {
                 worker::run(store, audio_stores, transcriber, worker_id).await;
+            });
+            tokio::spawn(async move {
+                worker::run_session_assembly(
+                    assembly_store,
+                    assembly_destinations,
+                    format!("assembly-{index}"),
+                )
+                .await;
             });
         }
     }

@@ -39,10 +39,14 @@ pub struct SessionRecord {
     pub destination: String,
     /// Who may supply provisional transcript text.
     pub draft_mode: DraftMode,
+    /// Media type of the concatenated session audio.
+    pub media_type: String,
     /// Processing policy carried to final processing.
     pub policy: Value,
     /// Current session lifecycle.
     pub status: SessionStatus,
+    /// Assembly/transcription job created on close.
+    pub final_job_id: Option<JobId>,
 }
 
 /// One stored audio chunk belonging to a session.
@@ -390,16 +394,19 @@ impl Store {
         &self,
         destination: &str,
         draft_mode: DraftMode,
+        media_type: &str,
         policy: Value,
     ) -> Result<SessionId, StoreError> {
         let id = SessionId::new();
         sqlx::query(
-            "INSERT INTO sessions (id, destination, draft_mode, policy, status) \
-             VALUES ($1, $2, $3, $4, 'open')",
+            "INSERT INTO sessions \
+             (id, destination, draft_mode, media_type, policy, status) \
+             VALUES ($1, $2, $3, $4, $5, 'open')",
         )
         .bind(id.0)
         .bind(destination)
         .bind(draft_mode.as_str())
+        .bind(media_type)
         .bind(policy)
         .execute(&self.pool)
         .await?;
@@ -409,7 +416,8 @@ impl Store {
     /// Returns a durable session by identifier.
     pub async fn get_session(&self, id: SessionId) -> Result<Option<SessionRecord>, StoreError> {
         let row = sqlx::query(
-            "SELECT id, destination, draft_mode, policy, status FROM sessions WHERE id = $1",
+            "SELECT id, destination, draft_mode, media_type, policy, status, final_job_id \
+             FROM sessions WHERE id = $1",
         )
         .bind(id.0)
         .fetch_optional(&self.pool)
@@ -441,6 +449,8 @@ impl Store {
                     )));
                 }
             },
+            media_type: row.try_get("media_type")?,
+            final_job_id: row.try_get::<Option<Uuid>, _>("final_job_id")?.map(JobId),
         }))
     }
 
@@ -592,16 +602,123 @@ impl Store {
             .collect()
     }
 
-    /// Closes a session so it accepts no more input.
-    pub async fn close_session(&self, session_id: SessionId) -> Result<bool, StoreError> {
-        let result = sqlx::query(
-            "UPDATE sessions SET status = 'closed', closed_at = now() \
-             WHERE id = $1 AND status = 'open'",
+    /// Closes a session and schedules assembly when committed audio exists.
+    ///
+    /// Returns the final job identifier, or `None` when the session has no chunks.
+    pub async fn close_session(&self, session_id: SessionId) -> Result<Option<JobId>, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let row = sqlx::query(
+            "SELECT status, final_job_id, policy FROM sessions WHERE id = $1 FOR UPDATE",
         )
         .bind(session_id.0)
-        .execute(&self.pool)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| StoreError::InvalidData("session not found".into()))?;
+        let existing: Option<Uuid> = row.try_get("final_job_id")?;
+        if let Some(job_id) = existing {
+            tx.commit().await?;
+            return Ok(Some(JobId(job_id)));
+        }
+        let status: String = row.try_get("status")?;
+        if status == "open" {
+            sqlx::query("UPDATE sessions SET status = 'closed', closed_at = now() WHERE id = $1")
+                .bind(session_id.0)
+                .execute(&mut *tx)
+                .await?;
+        }
+        let has_chunks = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM session_chunks WHERE session_id = $1)",
+        )
+        .bind(session_id.0)
+        .fetch_one(&mut *tx)
         .await?;
-        Ok(result.rows_affected() == 1)
+        if !has_chunks {
+            tx.commit().await?;
+            return Ok(None);
+        }
+        let policy: Value = row.try_get("policy")?;
+        let job_id = JobId::new();
+        sqlx::query(
+            "INSERT INTO jobs (id, session_id, policy, status) VALUES ($1, $2, $3, 'queued')",
+        )
+        .bind(job_id.0)
+        .bind(session_id.0)
+        .bind(&policy)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO work_items (id, job_id, kind, input, status, max_attempts) \
+             VALUES ($1, $2, 'assemble_session', $3, 'pending', 3)",
+        )
+        .bind(WorkId::new().0)
+        .bind(job_id.0)
+        .bind(serde_json::json!({"session_id": session_id}))
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query("UPDATE sessions SET final_job_id = $1 WHERE id = $2")
+            .bind(job_id.0)
+            .bind(session_id.0)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(Some(job_id))
+    }
+
+    /// Records assembled audio and schedules transcription within the same job.
+    pub async fn complete_assembly(
+        &self,
+        claim: &Claim,
+        audio: &AudioObject,
+    ) -> Result<AudioObjectId, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let completed = sqlx::query(
+            "UPDATE work_items \
+             SET status = 'succeeded', result = $1, lease_owner = NULL, \
+                 lease_expires_at = NULL, last_error = NULL, updated_at = now() \
+             WHERE id = $2 AND kind = 'assemble_session' AND status = 'leased' \
+               AND lease_owner = $3 AND fencing_token = $4 AND lease_expires_at > now()",
+        )
+        .bind(serde_json::json!({"audio_id": audio.id}))
+        .bind(claim.work_id.0)
+        .bind(&claim.owner)
+        .bind(claim.fencing_token)
+        .execute(&mut *tx)
+        .await?;
+        if completed.rows_affected() != 1 {
+            return Err(StoreError::LeaseLost);
+        }
+        let audio_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO audio_objects \
+             (id, destination, object_key, media_type, size_bytes) \
+             VALUES ($1, $2, $3, $4, $5) \
+             ON CONFLICT (destination, object_key) DO UPDATE \
+             SET size_bytes = EXCLUDED.size_bytes, media_type = EXCLUDED.media_type \
+             RETURNING id",
+        )
+        .bind(audio.id.0)
+        .bind(&audio.destination)
+        .bind(&audio.object_key)
+        .bind(&audio.media_type)
+        .bind(audio.size_bytes)
+        .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE jobs SET audio_id = $1, status = 'running', updated_at = now() WHERE id = $2",
+        )
+        .bind(audio_id)
+        .bind(claim.job_id.0)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO work_items (id, job_id, kind, input, status, max_attempts) \
+             SELECT $1, id, 'transcribe', policy, 'pending', 3 FROM jobs WHERE id = $2",
+        )
+        .bind(WorkId::new().0)
+        .bind(claim.job_id.0)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(AudioObjectId(audio_id))
     }
 }
 
@@ -625,6 +742,7 @@ async fn fail_job_if_inactive(
 fn parse_kind(value: &str) -> Result<WorkKind, StoreError> {
     match value {
         "transcribe" => Ok(WorkKind::Transcribe),
+        "assemble_session" => Ok(WorkKind::AssembleSession),
         other => Err(StoreError::InvalidData(format!(
             "unknown work kind: {other}"
         ))),
@@ -771,7 +889,12 @@ mod tests {
     async fn client_drafts_require_opt_in_and_closed_sessions_reject_input() {
         let (_guard, store) = store().await;
         let server_session = store
-            .create_session("local", DraftMode::Server, serde_json::json!({}))
+            .create_session(
+                "local",
+                DraftMode::Server,
+                "audio/wav",
+                serde_json::json!({}),
+            )
             .await
             .unwrap();
         let draft = DraftAnnotation {
@@ -787,7 +910,12 @@ mod tests {
         ));
 
         let session = store
-            .create_session("local", DraftMode::Client, serde_json::json!({}))
+            .create_session(
+                "local",
+                DraftMode::Client,
+                "audio/wav",
+                serde_json::json!({}),
+            )
             .await
             .unwrap();
         store.add_draft(session, &draft).await.unwrap();
@@ -808,7 +936,7 @@ mod tests {
                 .await
                 .unwrap()
         );
-        assert!(store.close_session(session).await.unwrap());
+        assert!(store.close_session(session).await.unwrap().is_some());
         assert!(matches!(
             store
                 .add_session_chunk(session, 0, 0, 1, "chunk-1", 10)

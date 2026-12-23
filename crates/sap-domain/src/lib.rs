@@ -61,6 +61,8 @@ id_type!(
 pub enum WorkKind {
     /// Produce a transcript for an audio object.
     Transcribe,
+    /// Assemble a closed session's chunks into one audio object.
+    AssembleSession,
 }
 
 impl WorkKind {
@@ -69,6 +71,7 @@ impl WorkKind {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Transcribe => "transcribe",
+            Self::AssembleSession => "assemble_session",
         }
     }
 }

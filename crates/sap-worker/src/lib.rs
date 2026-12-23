@@ -23,12 +23,21 @@ impl HandlerError {
     }
 }
 
+/// How a handler finished a claimed work item.
+#[derive(Debug, Clone)]
+pub enum HandlerOutcome {
+    /// Return a result for the worker runtime to record as completion.
+    Complete(Value),
+    /// The handler atomically recorded completion and any successor work itself.
+    Committed,
+}
+
 /// Executes claimed work. Implementations must make repeated attempts safe.
 #[async_trait]
 #[allow(clippy::double_must_use)]
 pub trait WorkHandler: Send + Sync {
-    /// Runs one claimed operation and returns its durable result.
-    async fn handle(&self, claim: &Claim) -> Result<Value, HandlerError>;
+    /// Runs one claimed operation and reports whether completion is already recorded.
+    async fn handle(&self, claim: &Claim) -> Result<HandlerOutcome, HandlerError>;
 }
 
 /// Errors that stop a worker before it can record an outcome.
@@ -78,10 +87,11 @@ pub async fn run_once<H: WorkHandler>(
     };
     let outcome = execute_with_renewal(store, handler, &claim, options).await;
     match outcome {
-        Ok(result) => {
+        Ok(HandlerOutcome::Complete(result)) => {
             store.complete(&claim, result).await?;
             Ok(true)
         }
+        Ok(HandlerOutcome::Committed) => Ok(true),
         Err(ExecutionError::Store(error)) => Err(WorkerError::Store(error)),
         Err(ExecutionError::LeaseLost) => Err(WorkerError::LeaseLost),
         Err(ExecutionError::Handler(error)) => {
@@ -104,7 +114,7 @@ async fn execute_with_renewal<H: WorkHandler>(
     handler: &H,
     claim: &Claim,
     options: &WorkerOptions,
-) -> Result<Value, ExecutionError> {
+) -> Result<HandlerOutcome, ExecutionError> {
     let work = handler.handle(claim);
     tokio::pin!(work);
     let renew_every = options.renewal_interval();
@@ -139,10 +149,10 @@ mod tests {
 
     #[async_trait]
     impl WorkHandler for SlowHandler {
-        async fn handle(&self, _claim: &Claim) -> Result<Value, HandlerError> {
+        async fn handle(&self, _claim: &Claim) -> Result<HandlerOutcome, HandlerError> {
             tokio::time::sleep(Duration::from_millis(80)).await;
             self.ran.store(true, Ordering::SeqCst);
-            Ok(json!({"text": "done"}))
+            Ok(HandlerOutcome::Complete(json!({"text": "done"})))
         }
     }
 

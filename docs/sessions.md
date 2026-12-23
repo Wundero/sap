@@ -59,11 +59,18 @@ agent or tool calls.
 
 This closes the session and replies `closed`.
 
+## Closing and final processing
+
+Closing a session creates one job. Its first work item assembles the chunks in sequence
+order into `sessions/{session}/final` in the session destination, then atomically records
+the resulting audio object and queues transcription in the same job. A sequence gap or a
+multi-stream/multi-channel session fails assembly for now; multi-stream assembly is not
+implemented.
+
 ## Current limits
 
-- Chunks are stored but final audio assembly and scheduling of the final processing pass
-  are not implemented yet.
-- Sequence gaps are not checked yet; assembly must reject them when added.
+- Assembly currently accepts only one `(stream_id, channel_index)` combination with
+  contiguous sequences starting at zero.
+- Draft ranges are still stored before decoded-audio validation and are not used by the
+  final transcription pass yet.
 - There is no authentication or per-session quota yet.
-- Draft ranges are not checked against decoded audio duration until audio assembly and
-  decoding exist.

@@ -1,14 +1,18 @@
+use std::pin::Pin;
 use std::sync::Arc;
+
+use futures_util::Stream;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use sap_audio_store::AudioStoreRegistry;
-use sap_domain::WorkKind;
+use sap_domain::{AudioObject, AudioObjectId, SessionId, SessionStatus, WorkKind};
 use sap_processing::{AudioInput, TranscribePolicy, Transcriber};
 use sap_store::{Claim, Store};
-use sap_worker::{HandlerError, WorkHandler, WorkerOptions, run_once};
-use serde_json::Value;
+use sap_worker::{HandlerError, HandlerOutcome, WorkHandler, WorkerOptions, run_once};
+use serde::Deserialize;
 use tokio::io::AsyncReadExt;
+use tokio_util::io::StreamReader;
 
 struct TranscriptionHandler {
     store: Store,
@@ -18,7 +22,7 @@ struct TranscriptionHandler {
 
 #[async_trait]
 impl WorkHandler for TranscriptionHandler {
-    async fn handle(&self, claim: &Claim) -> Result<Value, HandlerError> {
+    async fn handle(&self, claim: &Claim) -> Result<HandlerOutcome, HandlerError> {
         let snapshot = self
             .store
             .get_job(claim.job_id)
@@ -57,6 +61,7 @@ impl WorkHandler for TranscriptionHandler {
             .await
             .map_err(|error| HandlerError::new(error.to_string()))?;
         serde_json::to_value(transcript)
+            .map(HandlerOutcome::Complete)
             .map_err(|error| HandlerError::new(format!("invalid transcript: {error}")))
     }
 }
@@ -90,15 +95,159 @@ pub async fn run(
     }
 }
 
+struct AssembleSessionHandler {
+    store: Store,
+    audio_stores: AudioStoreRegistry,
+}
+
+#[derive(Deserialize)]
+struct AssemblyInput {
+    session_id: SessionId,
+}
+
+#[async_trait]
+impl WorkHandler for AssembleSessionHandler {
+    async fn handle(&self, claim: &Claim) -> Result<HandlerOutcome, HandlerError> {
+        let input: AssemblyInput = serde_json::from_value(claim.input.clone())
+            .map_err(|error| HandlerError::new(format!("invalid assembly input: {error}")))?;
+        let session = self
+            .store
+            .get_session(input.session_id)
+            .await
+            .map_err(|error| HandlerError::new(error.to_string()))?
+            .ok_or_else(|| HandlerError::new("session disappeared"))?;
+        if session.status != SessionStatus::Closed {
+            return Err(HandlerError::new("session is not closed"));
+        }
+        let chunks = self
+            .store
+            .list_session_chunks(input.session_id)
+            .await
+            .map_err(|error| HandlerError::new(error.to_string()))?;
+        if chunks.is_empty() {
+            return Err(HandlerError::new("session has no audio chunks"));
+        }
+        let stream_id = chunks[0].stream_id;
+        let channel_index = chunks[0].channel_index;
+        if chunks
+            .iter()
+            .any(|chunk| chunk.stream_id != stream_id || chunk.channel_index != channel_index)
+        {
+            return Err(HandlerError::new(
+                "multi-stream/multi-channel assembly is not implemented",
+            ));
+        }
+        for (expected, chunk) in chunks.iter().enumerate() {
+            if chunk.sequence_index != expected as u64 {
+                return Err(HandlerError::new(format!(
+                    "chunk sequence gap: expected {expected}, found {}",
+                    chunk.sequence_index
+                )));
+            }
+        }
+        let audio_store = self
+            .audio_stores
+            .get(&session.destination)
+            .ok_or_else(|| HandlerError::new("session destination is unavailable"))?;
+        let keys: Vec<String> = chunks
+            .iter()
+            .map(|chunk| chunk.object_key.clone())
+            .collect();
+        let source_store = audio_store.clone();
+        let stream: Pin<Box<dyn Stream<Item = Result<bytes::Bytes, std::io::Error>> + Send>> =
+            Box::pin(async_stream::try_stream! {
+                for key in keys {
+                    let mut reader = source_store
+                        .get(&key)
+                        .await
+                        .map_err(|error| std::io::Error::other(error.to_string()))?;
+                    let mut buffer = vec![0_u8; 64 * 1024];
+                    loop {
+                        let read = reader.read(&mut buffer).await?;
+                        if read == 0 {
+                            break;
+                        }
+                        yield bytes::Bytes::copy_from_slice(&buffer[..read]);
+                    }
+                }
+            });
+        let mut reader = StreamReader::new(stream);
+        let key = format!("sessions/{}/final", input.session_id);
+        let stored = audio_store
+            .put(&key, &mut reader)
+            .await
+            .map_err(|error| HandlerError::new(error.to_string()))?;
+        let size_bytes = i64::try_from(stored.size)
+            .map_err(|_| HandlerError::new("assembled audio is too large"))?;
+        let audio = AudioObject {
+            id: AudioObjectId::new(),
+            destination: session.destination,
+            object_key: key,
+            media_type: session.media_type,
+            size_bytes,
+        };
+        self.store
+            .complete_assembly(claim, &audio)
+            .await
+            .map_err(|error| HandlerError::new(error.to_string()))?;
+        Ok(HandlerOutcome::Committed)
+    }
+}
+
+pub async fn run_session_assembly(
+    store: Store,
+    audio_stores: AudioStoreRegistry,
+    worker_id: String,
+) {
+    let handler = AssembleSessionHandler {
+        store,
+        audio_stores,
+    };
+    let options = WorkerOptions {
+        worker_id,
+        kinds: vec![WorkKind::AssembleSession],
+        lease: Duration::from_secs(60),
+        retry_delay: Duration::from_secs(5),
+    };
+    loop {
+        match run_once(&handler.store, &handler, &options).await {
+            Ok(true) => {}
+            Ok(false) => tokio::time::sleep(Duration::from_millis(250)).await,
+            Err(error) => {
+                tracing::error!(%error, "assembly worker iteration failed");
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use sap_audio_store::{AudioStore, LocalAudioStore};
+    use sap_domain::DraftMode;
     use sap_domain::{AudioObject, AudioObjectId};
     use sap_processing::SecondaryHttpTranscriber;
     use sap_store::Store;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    static TEST_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+
+    async fn test_store() -> (tokio::sync::MutexGuard<'static, ()>, Store) {
+        let guard = TEST_LOCK
+            .get_or_init(|| tokio::sync::Mutex::new(()))
+            .lock()
+            .await;
+        let url = std::env::var("TEST_DATABASE_URL")
+            .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
+        let store = Store::connect(&url).await.unwrap();
+        sqlx::query("TRUNCATE audio_objects, jobs, work_items, sessions CASCADE")
+            .execute(store.pool())
+            .await
+            .unwrap();
+        (guard, store)
+    }
 
     #[tokio::test]
     async fn worker_stores_final_transcript_for_queued_job() {
@@ -113,9 +262,7 @@ mod tests {
             .mount(&server)
             .await;
 
-        let url = std::env::var("TEST_DATABASE_URL")
-            .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
-        let store = Store::connect(&url).await.unwrap();
+        let (_guard, store) = test_store().await;
         let root = std::env::temp_dir().join(format!("sap-server-test-{}", uuid::Uuid::new_v4()));
         let local = Arc::new(LocalAudioStore::new(&root));
         let audio_stores = AudioStoreRegistry::new(
@@ -161,6 +308,70 @@ mod tests {
         let snapshot = store.get_job(job).await.unwrap().unwrap();
         assert_eq!(snapshot.job.status, sap_domain::JobStatus::Succeeded);
         assert_eq!(snapshot.result.unwrap()["utterances"][0]["text"], "hello");
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn assembly_concatenates_chunks_verifies_sequence_and_queues_transcription() {
+        let (_guard, store) = test_store().await;
+        let root = std::env::temp_dir().join(format!("sap-assembly-test-{}", uuid::Uuid::new_v4()));
+        let local = Arc::new(LocalAudioStore::new(&root));
+        let stores: std::collections::HashMap<String, Arc<dyn AudioStore>> =
+            std::collections::HashMap::from([(
+                "local".to_owned(),
+                local.clone() as Arc<dyn AudioStore>,
+            )]);
+        let registry = AudioStoreRegistry::new("local", stores).unwrap();
+        let session = store
+            .create_session(
+                "local",
+                DraftMode::Client,
+                "audio/wav",
+                serde_json::json!({"language": "en"}),
+            )
+            .await
+            .unwrap();
+        for (sequence, payload) in [(0_u64, b"hello ".as_slice()), (1_u64, b"world".as_slice())] {
+            let key = format!("sessions/{session}/chunks/0/0/{sequence:020}");
+            let mut reader: &[u8] = payload;
+            local.put(&key, &mut reader).await.unwrap();
+            store
+                .add_session_chunk(session, 0, 0, sequence, &key, payload.len() as i64)
+                .await
+                .unwrap();
+        }
+        let job = store.close_session(session).await.unwrap().unwrap();
+
+        let handler = AssembleSessionHandler {
+            store: store.clone(),
+            audio_stores: registry,
+        };
+        let options = WorkerOptions {
+            worker_id: "assembly-test".into(),
+            kinds: vec![WorkKind::AssembleSession],
+            lease: Duration::from_secs(10),
+            retry_delay: Duration::ZERO,
+        };
+        assert!(run_once(&store, &handler, &options).await.unwrap());
+
+        let snapshot = store.get_job(job).await.unwrap().unwrap();
+        assert!(!snapshot.job.audio_id.0.is_nil());
+        assert_eq!(snapshot.job.status, sap_domain::JobStatus::Running);
+        let mut reader = local
+            .get(&format!("sessions/{session}/final"))
+            .await
+            .unwrap();
+        let mut bytes = Vec::new();
+        reader.read_to_end(&mut bytes).await.unwrap();
+        assert_eq!(bytes, b"hello world");
+        let pending: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM work_items WHERE job_id = $1 AND kind = 'transcribe' AND status = 'pending'",
+        )
+        .bind(job.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(pending, 1);
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 }

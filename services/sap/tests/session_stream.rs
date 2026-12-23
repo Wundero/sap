@@ -21,7 +21,7 @@ async fn stream_stores_chunk_and_opt_in_draft_then_closes_session() {
         HashMap::from([("local".to_owned(), local.clone() as Arc<dyn AudioStore>)]);
     let audio_stores = AudioStoreRegistry::new("local", stores).unwrap();
     let session = store
-        .create_session("local", DraftMode::Client, json!({}))
+        .create_session("local", DraftMode::Client, "audio/wav", json!({}))
         .await
         .unwrap();
 

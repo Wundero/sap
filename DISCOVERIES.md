@@ -1237,3 +1237,10 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - Draft submission is rejected unless the session explicitly selects `draft_mode = "client"`. Text length and range ordering are validated before insert.
 - Axum 0.7 route parameters use `:name`, not `{name}`. The new routes use `:job_id` and `:session_id`.
 - Session audio assembly, sequence-gap checks, and scheduling the final pass are not implemented yet; the WebSocket currently stores accepted input and closes the session.
+
+### Unified platform — session assembly and S3 test environment
+
+- `docker/platform-compose.yml` provides the new platform's Postgres and SeaweedFS services. SeaweedFS is pinned to `4.59`; its `mini` mode accepts `S3_BUCKET`, `AWS_ACCESS_KEY_ID`, and `AWS_SECRET_ACCESS_KEY` directly and creates the bucket on startup.
+- The S3 integration test covers both a small PUT and a 9 MiB multipart upload against SeaweedFS. It skips without `TEST_S3_ENDPOINT` unless `REQUIRE_S3_TESTS=1` is set.
+- Closing a session with chunks creates one job whose assembly work transitions to transcription inside the same job. `WorkHandler` can return `Committed` when it has atomically recorded completion and successor work, so the worker runtime does not complete the lease a second time.
+- Assembly currently rejects multiple `(stream_id, channel_index)` combinations and requires contiguous sequences from zero. Multi-stream assembly remains future work.

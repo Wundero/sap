@@ -1,0 +1,32 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: sap
+      POSTGRES_USER: sap
+      POSTGRES_PASSWORD: sap
+    ports:
+      - "5432:5432"
+    volumes:
+      - platform_pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sap -d sap"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  s3:
+    image: chrislusf/seaweedfs:4.59
+    command: mini -dir=/data
+    environment:
+      AWS_ACCESS_KEY_ID: admin
+      AWS_SECRET_ACCESS_KEY: secret
+      S3_BUCKET: my-bucket
+    ports:
+      - "8333:8333"
+    volumes:
+      - platform_s3_data:/data
+
+volumes:
+  platform_pg_data:
+  platform_s3_data:

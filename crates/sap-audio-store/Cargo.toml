@@ -1,0 +1,10 @@
+[package]
+name = "sap-audio-store"
+version = "0.1.0"
+edition = "2024"
+description = "Audio object storage contract and local filesystem implementation"
+
+[dependencies]
+async-trait.workspace = true
+thiserror.workspace = true
+tokio.workspace = true

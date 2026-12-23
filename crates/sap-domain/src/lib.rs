@@ -1,0 +1,124 @@
+//! Shared domain types for the speech platform.
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+macro_rules! id_type {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        #[serde(transparent)]
+        pub struct $name(pub Uuid);
+
+        impl $name {
+            /// Creates a new random identifier.
+            #[must_use]
+            pub fn new() -> Self {
+                Self(Uuid::new_v4())
+            }
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self::new()
+            }
+        }
+
+        impl std::fmt::Display for $name {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                self.0.fmt(f)
+            }
+        }
+    };
+}
+
+id_type!(
+    /// Identifies an immutable audio object.
+    AudioObjectId
+);
+id_type!(
+    /// Identifies a durable processing request.
+    JobId
+);
+id_type!(
+    /// Identifies one claimable unit of work.
+    WorkId
+);
+id_type!(
+    /// Identifies a caller-owned speaker.
+    SpeakerId
+);
+
+/// The kind of operation a worker can claim.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkKind {
+    /// Produce a transcript for an audio object.
+    Transcribe,
+}
+
+impl WorkKind {
+    /// Returns the value stored in Postgres.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Transcribe => "transcribe",
+        }
+    }
+}
+
+/// Lifecycle of a durable job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobStatus {
+    /// Waiting for work to complete.
+    Queued,
+    /// At least one work item is executing.
+    Running,
+    /// All work completed successfully.
+    Succeeded,
+    /// Work exhausted its attempts.
+    Failed,
+}
+
+/// Lifecycle of a claimable work item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkStatus {
+    /// Available to claim.
+    Pending,
+    /// Leased by a worker.
+    Leased,
+    /// Completed successfully.
+    Succeeded,
+    /// Exhausted attempts.
+    Failed,
+}
+
+/// Metadata for immutable audio bytes in a configured destination.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AudioObject {
+    /// Platform identifier.
+    pub id: AudioObjectId,
+    /// Named destination configured by the sysadmin.
+    pub destination: String,
+    /// Key within that destination.
+    pub object_key: String,
+    /// Media type of the raw bytes.
+    pub media_type: String,
+    /// Size in bytes.
+    pub size_bytes: i64,
+}
+
+/// A durable processing request and its current lifecycle state.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Job {
+    /// Platform identifier.
+    pub id: JobId,
+    /// Audio being processed.
+    pub audio_id: AudioObjectId,
+    /// Caller-selected processing policy.
+    pub policy: serde_json::Value,
+    /// Current lifecycle state.
+    pub status: JobStatus,
+}

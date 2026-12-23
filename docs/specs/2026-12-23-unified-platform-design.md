@@ -1,0 +1,225 @@
+# Unified speech platform design
+
+## Intent
+
+Replace the current collection of independently deployed speech services with one
+self-hosted platform. Postgres is the only authoritative store, audio bytes live in
+configured object storage, and live and asynchronous transcription run the same
+processing code.
+
+The product is v0. Existing HTTP and WebSocket contracts, database tables, and service
+boundaries carry no compatibility obligation.
+
+## Goals
+
+- One API for asynchronous transcription, live transcription, speaker snippets,
+  streaming TTS, and conversational voice agents.
+- Live transcription whose final result is produced by the same processing path as
+  asynchronous transcription.
+- A client may supply on-device transcript drafts instead of receiving server-generated
+  live transcripts. Drafts are untrusted and never become final output.
+- One deployment artefact with selectable API and worker roles. The roles can run on one
+  host or scale independently across hosts.
+- All durable state in Postgres. No Redis, embedded database, or second SQL dialect.
+- Audio stored through named destinations configured by a sysadmin, initially local
+  filesystem (including EBS/EFS mounts) and S3-compatible storage.
+- Speaker snippets can be created through an API. The caller owns consent, tenancy, and
+  authorization of speaker identities.
+- Concurrent asynchronous processing driven by workers, not by a multi-file batch API.
+
+## Non-goals
+
+- An SDK for transcription control, results, snippets, or on-device transcription in
+  this work. The SDK's current capture guarantees remain separate, and future client
+  capabilities are recorded in `docs/sdk-gaps.md`.
+- Server-side management of speaker consent, tenant isolation, or snippet ownership.
+- Multiple database engines beneath a generic SQL interface.
+- A single-node embedded deployment mode.
+- Preserving the existing pipeline stages, schemas, admin dashboard, or service
+  boundaries.
+
+## Runtime shape
+
+One Rust binary has two roles:
+
+- `api`: public HTTP and WebSocket connections, live sessions, TTS streams, agent turns,
+  and enqueueing durable work.
+- `worker`: claims and executes durable work.
+
+Configuration may enable either or both roles. A local process normally enables both.
+Production scales them independently. Model-serving processes remain separate because
+they own GPU runtimes and are shared by both roles.
+
+A WebSocket is attached to one API process for its lifetime. Durable session state is in
+Postgres, so a reconnect may attach to another process. Connection-local buffering and
+decoder state are discarded on disconnect and rebuilt from acknowledged input.
+
+There is no scheduler process. Work rows become claimable at their `available_at` time.
+Completing a work item and inserting any successors happens in one transaction.
+
+## Domain model
+
+The domain is defined once and used by storage, processing, and the API.
+
+- **Audio destination**: named storage configuration managed by a sysadmin. One is the
+  default. A job or session may name an allowed destination.
+- **Audio object**: immutable bytes with a destination, key, media type, duration, and
+  checksum. Uploads may be completed progressively, but published audio is immutable.
+- **Speaker**: a caller-owned external identifier plus an optional display name.
+- **Speaker sample**: a short audio object and its embedding, belonging to a speaker.
+- **Job**: a request to process published audio under a policy. Policy includes model
+  quality, language, diarization bounds, speaker matching, and optional destination.
+- **Work item**: one claimable operation for a job, including its input span and stage.
+  Attempts, leases, and a fencing token belong here.
+- **Transcript**: the canonical result for an audio scope. It contains utterances,
+  segments, words, time ranges, language, and model provenance.
+- **Utterance**: a contiguous spoken unit with a time range, optional speaker, and text.
+  Live and async produce the same structure.
+- **Session**: a durable live interaction, optionally with several audio streams and
+  channels. It owns turns, draft inputs, and a link to final processing.
+- **Agent turn**: a request/response exchange belonging to a session, with references to
+  input utterances, model output, and synthesized audio.
+
+Final and provisional results are the same transcript structure with explicit status
+and provenance. Revision replaces a final result or marks a provisional result stale; it
+does not introduce a second transcript format.
+
+## Processing
+
+A processing library operates on an audio object plus a time range and produces domain
+results. It owns audio decoding, voice activity, diarization, model invocation,
+reconciliation, speaker matching, and formatting. Callers select a policy; they do not
+implement separate processing paths.
+
+Live processing runs directly in the API role for latency. Asynchronous processing runs
+in workers. Both invoke the same operations and model clients. Accurate whole-file
+processing can use context unavailable to a live turn and publish a final transcript
+that replaces the provisional live version.
+
+TTS and agents share model clients, audio storage, sessions, and transcripts. They are
+not forced through transcription jobs: their streaming path is immediate, while their
+durable session and turn records are written to Postgres. Generated audio is stored only
+when a feature needs it after the stream ends.
+
+Workers may process different jobs concurrently. Concurrency limits belong to worker
+capability and model capacity, not to a batch API.
+
+## Client-provided drafts
+
+A session opts into client drafts and states whether drafts replace server live
+transcription. The client sends draft ranges with text and optional timing information
+over the session protocol. A range must refer to uploaded audio and is validated against
+that audio's duration and channel before storage.
+
+A draft is an annotation, not a transcript:
+
+- It is labelled with its client source and remains untrusted.
+- It may be shown to the user and retained as context for the final pass.
+- It cannot set a final transcript, speaker identity, language, or job state.
+- It cannot be passed to an agent or tool-calling path as instructions. Such paths read
+  final server-produced transcripts, or wait for them.
+- Final processing decodes the audio itself. A draft can be a bounded decoding hint,
+  but final text and timings come from the server's models.
+
+If a client sends drafts but does not upload the referenced audio, they remain unusable
+and the session cannot produce a final transcript. The final pass is scheduled only when
+committed audio exists.
+
+This makes client drafting a policy on a session, not another transcription pipeline.
+
+## Persistence and work
+
+Postgres stores all durable records. Audio bytes, embeddings' source files, and large
+model artefacts are not stored in it; transcripts and bounded metadata are.
+
+Work claiming uses a transaction that selects an available item, locks it without
+blocking other claims, assigns a time-limited lease, and increments its fencing token.
+A worker renews its lease while active. Every write made on behalf of a lease includes
+the token, so a worker that lost its lease cannot overwrite newer work. Expired items
+become claimable again. Attempts record failures and retry times; exhausted items become
+terminal failures.
+
+Operations that call external models are at-least-once and must be idempotent at their
+result boundary. Workers write a result and complete their work item transactionally
+where the result is local; model outputs are stored with operation identity so a retry
+does not create duplicate segments.
+
+Postgres notifications may wake idle workers, but correctness uses polling. Notifications
+are not durable state.
+
+Completed work and job history follow a retention policy so queue and result tables do
+not grow without bound. Active work is never removed by history retention.
+
+## Audio storage
+
+An audio-store interface offers streaming reads and writes, deletion, existence and
+metadata lookup, and temporary local files for tools that require paths. It does not
+expose provider-specific signed URLs as core operations. The first implementations are
+local filesystem and S3-compatible object storage.
+
+Postgres records the destination name and key. Workers resolve the destination from
+configuration; keys are never interpreted as arbitrary filesystem paths. Inputs and
+outputs may use different destinations under one job policy.
+
+Retention is explicit. Platform deletion removes recorded objects; bucket lifecycle rules
+may remove them earlier, so readers must handle missing objects as a normal failure.
+Uploads are not published as audio objects until their required bytes are complete.
+
+## Speaker snippets
+
+The minimal API creates a speaker using a caller-supplied external identity, adds samples
+from uploaded or existing audio ranges, lists samples, and deletes a speaker or sample.
+Sample creation computes and stores an embedding and retains the audio through the audio
+store. Transcription requests may reference speakers by external identity.
+
+The platform does not decide who may use an identity or whether consent exists. A
+deployment can restrict the endpoint, and callers are responsible for mapping identities
+to the right people. Rich enrollment workflows and client-side management are deferred.
+
+## Source layout
+
+The workspace is organised by responsibility, not deployable feature:
+
+- domain types and policy definitions;
+- Postgres repositories, migrations, and work claiming;
+- the audio-store contract and its filesystem/S3 implementations;
+- model-service clients;
+- the shared processing library;
+- session/realtime protocol and engines for transcription, TTS, and agents;
+- the HTTP/WebSocket API;
+- worker handlers;
+- the binary that selects roles.
+
+A crate may contain several related modules; a crate is not a deployment unit. The
+existing per-stage worker services, gateways, Redis crates, queue abstractions, and
+shared-volume helpers are removed as their behaviour is absorbed. Model-serving
+processes stay outside this workspace where they already own separate runtimes.
+
+Reusable pieces should be extracted rather than copied: audio decoding, model clients,
+reconciliation algorithms, and tested protocol logic. Existing application services are
+primarily a source of behaviour and tests, not code to move wholesale.
+
+## Delivery order
+
+1. Define the domain, Postgres schema, work claiming, and audio store; prove crash and
+   lease recovery without models.
+2. Build one asynchronous transcription path through the shared processing library and
+   worker role. This establishes the canonical transcript and final-result semantics.
+3. Put the API role over that path and add audio upload, jobs, and results.
+4. Add live sessions that produce provisional results through the same processing
+   library and enqueue a final pass on closed audio.
+5. Add client-draft input to sessions, then speaker snippet APIs and matching.
+6. Move TTS and agents onto the API role and shared session/audio/model contracts.
+7. Remove the old services, Redis dependencies, shared-volume code, and obsolete tests
+   only when each replacement has coverage.
+
+## Open design details
+
+These are implementation-level decisions for the plans that follow: exact table and
+index shapes, claim-query locking, retention defaults, destination selection policy,
+model capability declarations, and how much live decoder state a reconnect can rebuild.
+They must not reopen the choices above without a concrete constraint.
+
+The untrusted-draft boundary is deliberate: drafts may help final transcription but do
+not feed agent decisions. Allowing that later requires a separate decision about prompt
+injection and tool authorization, not merely a new session option.

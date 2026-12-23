@@ -1207,3 +1207,12 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - Final tree: README + 13 docs under `docs/` (3 new: `transcription-v2.md`, `tts.md`, `voice-agent.md`; `live-architecture.md`/`live-api.md` fully rewritten off the Phase 11 stubs).
 - Cross-reference check across `README.md` + `docs/*.md` including `../prds/` and `../plans/` links: **no dangling links**.
 - Docs-only change; no Rust/TS source touched, so `cargo clean` was a no-op and no build/test re-run was required.
+
+### Unified platform foundation — Postgres work queue and audio store
+
+- New target documents live in `docs/specs/`; they are the source of truth for the restructuring, not the old phase plans.
+- Work claiming uses one SQL transaction with `FOR UPDATE SKIP LOCKED`; expired leases are immediately reclaimable and completion/failure require the lease owner, fencing token, and an unexpired lease.
+- Expired work that already exhausted its attempts is marked failed during a later claim attempt. This lazy reaping avoids a separate scheduler process.
+- Store tests require Postgres via `TEST_DATABASE_URL` (default `postgres://sap:sap@localhost:5432/sap_test`) and serialize against a shared test database.
+- `sap-audio-store` writes via a sibling temporary file and atomic rename. It deliberately has no S3 implementation yet; the trait is the boundary.
+- Existing formatting debt elsewhere in the workspace fails `cargo fmt --all -- --check`; format only touched packages until old code is removed.

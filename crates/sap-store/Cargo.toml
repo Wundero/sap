@@ -1,0 +1,14 @@
+[package]
+name = "sap-store"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+sap-domain = { path = "../sap-domain" }
+serde_json.workspace = true
+sqlx = { workspace = true, features = ["json", "migrate"] }
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

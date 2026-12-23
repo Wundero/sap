@@ -254,6 +254,60 @@ fn best_speaker(start_ms: u64, end_ms: u64, turns: &[DiarizationTurn]) -> Option
     best.map(|(_, speaker)| speaker.to_owned())
 }
 
+/// Computes a fixed-dimension speaker embedding from audio.
+#[async_trait]
+#[allow(clippy::double_must_use)]
+pub trait Embedder: Send + Sync {
+    /// Returns the embedding for the supplied audio.
+    async fn embed(&self, audio: AudioInput<'_>) -> Result<Vec<f32>, TranscribeError>;
+}
+
+/// HTTP client for a speaker embedding service exposing `POST /embed`.
+pub struct HttpEmbedder {
+    client: reqwest::Client,
+    base_url: String,
+}
+
+impl HttpEmbedder {
+    /// Creates a client targeting `/embed`.
+    #[must_use]
+    pub fn new(base_url: impl Into<String>) -> Self {
+        Self {
+            client: reqwest::Client::new(),
+            base_url: base_url.into().trim_end_matches('/').to_owned(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct EmbedResponse {
+    embedding: Vec<f32>,
+}
+
+#[async_trait]
+impl Embedder for HttpEmbedder {
+    async fn embed(&self, audio: AudioInput<'_>) -> Result<Vec<f32>, TranscribeError> {
+        let response = self
+            .client
+            .post(format!("{}/embed", self.base_url))
+            .header("Content-Type", audio.media_type)
+            .body(audio.bytes.to_vec())
+            .send()
+            .await
+            .map_err(|error| TranscribeError::new(format!("embedding request failed: {error}")))?;
+        if !response.status().is_success() {
+            return Err(TranscribeError::new(format!(
+                "embedding service returned {}",
+                response.status()
+            )));
+        }
+        let parsed: EmbedResponse = response.json().await.map_err(|error| {
+            TranscribeError::new(format!("invalid embedding response: {error}"))
+        })?;
+        Ok(parsed.embedding)
+    }
+}
+
 /// Client for the existing sherpa-onnx secondary ASR HTTP service.
 pub struct SecondaryHttpTranscriber {
     client: reqwest::Client,
@@ -489,5 +543,26 @@ mod tests {
         }];
         assign_speakers(&mut utterances, &turns);
         assert_eq!(utterances[0].speaker.as_ref().unwrap().id, "b");
+    }
+
+    #[tokio::test]
+    async fn embedding_client_posts_audio_and_parses_vector() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/embed"))
+            .and(header("Content-Type", "audio/wav"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "embedding": [0.1, 0.2, 0.3]
+            })))
+            .mount(&server)
+            .await;
+        let values = HttpEmbedder::new(server.uri())
+            .embed(AudioInput {
+                bytes: b"audio",
+                media_type: "audio/wav",
+            })
+            .await
+            .unwrap();
+        assert_eq!(values, vec![0.1, 0.2, 0.3]);
     }
 }

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use sap_domain::{
     AudioObject, AudioObjectId, DraftAnnotation, DraftMode, JobId, JobStatus, SessionId,
-    SessionStatus, WorkId, WorkKind,
+    SessionStatus, SpeakerId, SpeakerSampleId, WorkId, WorkKind,
 };
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -30,6 +30,29 @@ pub enum StoreError {
     Validation(String),
 }
 
+/// A caller-owned speaker identity.
+#[derive(Debug, Clone)]
+pub struct SpeakerRecord {
+    /// Platform identifier.
+    pub id: SpeakerId,
+    /// Identifier owned by the calling system.
+    pub external_id: String,
+    /// Optional display name.
+    pub display_name: Option<String>,
+}
+
+/// A stored speaker sample and its retained audio object.
+#[derive(Debug, Clone)]
+pub struct SpeakerSampleRecord {
+    /// Sample identifier.
+    pub id: SpeakerSampleId,
+    /// Speaker that owns the sample.
+    pub speaker_id: SpeakerId,
+    /// Retained audio object.
+    pub audio: AudioObject,
+    /// Embedding computed from the sample audio.
+    pub embedding: Vec<f32>,
+}
 /// A durable live session.
 #[derive(Debug, Clone)]
 pub struct SessionRecord {
@@ -719,6 +742,198 @@ impl Store {
         .await?;
         tx.commit().await?;
         Ok(AudioObjectId(audio_id))
+    }
+
+    /// Creates a speaker identity supplied by the caller.
+    pub async fn create_speaker(
+        &self,
+        external_id: &str,
+        display_name: Option<&str>,
+    ) -> Result<SpeakerId, StoreError> {
+        if external_id.trim().is_empty() {
+            return Err(StoreError::Validation(
+                "external_id must not be empty".into(),
+            ));
+        }
+        let id = SpeakerId::new();
+        sqlx::query("INSERT INTO speakers (id, external_id, display_name) VALUES ($1, $2, $3)")
+            .bind(id.0)
+            .bind(external_id)
+            .bind(display_name)
+            .execute(&self.pool)
+            .await?;
+        Ok(id)
+    }
+
+    /// Returns a speaker by platform identifier.
+    pub async fn get_speaker(&self, id: SpeakerId) -> Result<Option<SpeakerRecord>, StoreError> {
+        let row = sqlx::query("SELECT id, external_id, display_name FROM speakers WHERE id = $1")
+            .bind(id.0)
+            .fetch_optional(&self.pool)
+            .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        Ok(Some(SpeakerRecord {
+            id: SpeakerId(row.try_get("id")?),
+            external_id: row.try_get("external_id")?,
+            display_name: row.try_get("display_name")?,
+        }))
+    }
+
+    /// Stores a speaker sample's audio metadata and embedding atomically.
+    pub async fn add_speaker_sample(
+        &self,
+        speaker_id: SpeakerId,
+        audio: &AudioObject,
+        embedding: &[f32],
+    ) -> Result<SpeakerSampleId, StoreError> {
+        if embedding.is_empty() || embedding.len() > 4096 {
+            return Err(StoreError::Validation(
+                "embedding must contain between 1 and 4096 values".into(),
+            ));
+        }
+        if embedding.iter().any(|value| !value.is_finite()) {
+            return Err(StoreError::Validation(
+                "embedding must contain finite values".into(),
+            ));
+        }
+        let embedding: Vec<f64> = embedding.iter().map(|value| f64::from(*value)).collect();
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "INSERT INTO audio_objects \
+             (id, destination, object_key, media_type, size_bytes) \
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(audio.id.0)
+        .bind(&audio.destination)
+        .bind(&audio.object_key)
+        .bind(&audio.media_type)
+        .bind(audio.size_bytes)
+        .execute(&mut *tx)
+        .await?;
+        let sample_id = SpeakerSampleId::new();
+        sqlx::query(
+            "INSERT INTO speaker_samples (id, speaker_id, audio_id, embedding) \
+             VALUES ($1, $2, $3, $4)",
+        )
+        .bind(sample_id.0)
+        .bind(speaker_id.0)
+        .bind(audio.id.0)
+        .bind(&embedding)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(sample_id)
+    }
+
+    /// Lists a speaker's samples and retained audio metadata.
+    pub async fn list_speaker_samples(
+        &self,
+        speaker_id: SpeakerId,
+    ) -> Result<Vec<SpeakerSampleRecord>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT s.id, s.speaker_id, s.embedding, a.id AS audio_id, \
+                    a.destination, a.object_key, a.media_type, a.size_bytes \
+             FROM speaker_samples s JOIN audio_objects a ON a.id = s.audio_id \
+             WHERE s.speaker_id = $1 ORDER BY s.created_at",
+        )
+        .bind(speaker_id.0)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                let embedding: Vec<f64> = row.try_get("embedding")?;
+                Ok(SpeakerSampleRecord {
+                    id: SpeakerSampleId(row.try_get("id")?),
+                    speaker_id: SpeakerId(row.try_get("speaker_id")?),
+                    audio: AudioObject {
+                        id: AudioObjectId(row.try_get("audio_id")?),
+                        destination: row.try_get("destination")?,
+                        object_key: row.try_get("object_key")?,
+                        media_type: row.try_get("media_type")?,
+                        size_bytes: row.try_get("size_bytes")?,
+                    },
+                    embedding: embedding.into_iter().map(|value| value as f32).collect(),
+                })
+            })
+            .collect()
+    }
+
+    /// Removes one sample and returns the audio object whose bytes should be deleted.
+    pub async fn delete_speaker_sample(
+        &self,
+        speaker_id: SpeakerId,
+        sample_id: SpeakerSampleId,
+    ) -> Result<Option<AudioObject>, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let audio_id: Option<Uuid> = sqlx::query_scalar(
+            "DELETE FROM speaker_samples WHERE id = $1 AND speaker_id = $2 RETURNING audio_id",
+        )
+        .bind(sample_id.0)
+        .bind(speaker_id.0)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(audio_id) = audio_id else {
+            tx.commit().await?;
+            return Ok(None);
+        };
+        let row = sqlx::query(
+            "DELETE FROM audio_objects WHERE id = $1 \
+             RETURNING id, destination, object_key, media_type, size_bytes",
+        )
+        .bind(audio_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let audio = AudioObject {
+            id: AudioObjectId(row.try_get("id")?),
+            destination: row.try_get("destination")?,
+            object_key: row.try_get("object_key")?,
+            media_type: row.try_get("media_type")?,
+            size_bytes: row.try_get("size_bytes")?,
+        };
+        tx.commit().await?;
+        Ok(Some(audio))
+    }
+
+    /// Deletes a speaker and returns the audio objects whose bytes should be deleted.
+    pub async fn delete_speaker(
+        &self,
+        speaker_id: SpeakerId,
+    ) -> Result<Vec<AudioObject>, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let rows = sqlx::query(
+            "SELECT a.id, a.destination, a.object_key, a.media_type, a.size_bytes \
+             FROM speaker_samples s JOIN audio_objects a ON a.id = s.audio_id \
+             WHERE s.speaker_id = $1 FOR UPDATE OF a",
+        )
+        .bind(speaker_id.0)
+        .fetch_all(&mut *tx)
+        .await?;
+        let objects: Vec<AudioObject> = rows
+            .into_iter()
+            .map(|row| {
+                Ok(AudioObject {
+                    id: AudioObjectId(row.try_get("id")?),
+                    destination: row.try_get("destination")?,
+                    object_key: row.try_get("object_key")?,
+                    media_type: row.try_get("media_type")?,
+                    size_bytes: row.try_get("size_bytes")?,
+                })
+            })
+            .collect::<Result<_, StoreError>>()?;
+        sqlx::query("DELETE FROM speakers WHERE id = $1")
+            .bind(speaker_id.0)
+            .execute(&mut *tx)
+            .await?;
+        for object in &objects {
+            sqlx::query("DELETE FROM audio_objects WHERE id = $1")
+                .bind(object.id.0)
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(objects)
     }
 }
 

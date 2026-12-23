@@ -54,6 +54,10 @@ id_type!(
     /// Identifies a caller-owned speaker.
     SpeakerId
 );
+id_type!(
+    /// Identifies one speaker audio sample.
+    SpeakerSampleId
+);
 
 /// The kind of operation a worker can claim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

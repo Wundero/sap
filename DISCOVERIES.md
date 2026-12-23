@@ -1250,3 +1250,10 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - `sap-processing` now supports an optional diarizer after transcription. It calls the existing `/diarize` HTTP service and assigns speakers to words by maximum time overlap, splitting an utterance when the speaker changes.
 - Diarization is configured per worker with `SAP_DIARIZATION_URL` or `worker.diarization_url`; without it, results remain speakerless.
 - Diarization failure fails the transcription attempt and follows normal job retry. The service currently requires WAV input, so encoded session formats still need decoding/preprocessing before production use.
+
+### Unified platform — speaker snippet API
+
+- Speaker samples retain audio in the configured destination and store embeddings as a `double precision[]` in Postgres for now; no pgvector matching is wired yet.
+- The API calls a new `POST /embed` service contract configured by `SAP_EMBEDDING_URL` / `embedding.url`. No model service implements that endpoint yet, so sample creation returns 503 without one.
+- Sample uploads are bounded to 10 MiB and held in memory for embedding; this is intended for short snippets, not long recordings.
+- Snippet deletion removes database records first and then attempts blob deletion; an orphaned object can remain if blob deletion fails.

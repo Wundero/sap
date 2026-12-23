@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use sap_processing::{HttpDiarizer, ProcessingPipeline, SecondaryHttpTranscriber, Transcriber};
+use sap_processing::{
+    Embedder, HttpDiarizer, HttpEmbedder, ProcessingPipeline, SecondaryHttpTranscriber, Transcriber,
+};
 use sap_server::api;
 use sap_server::config::Config;
 use sap_server::worker;
@@ -13,9 +15,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let store = Store::connect(&config.database_url).await?;
 
     if config.api {
+        let embedder: Option<Arc<dyn Embedder>> = config
+            .embedding_url
+            .clone()
+            .map(|url| Arc::new(HttpEmbedder::new(url)) as Arc<dyn Embedder>);
         let state = api::AppState {
             store: store.clone(),
             audio_stores: config.audio_stores.clone(),
+            embedder,
         };
         let bind = config.bind;
         let app = api::router(state);

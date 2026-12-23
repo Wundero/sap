@@ -14,6 +14,7 @@ pub struct Config {
     pub worker: bool,
     pub asr_url: Option<String>,
     pub diarization_url: Option<String>,
+    pub embedding_url: Option<String>,
     pub worker_id: String,
     pub worker_concurrency: usize,
 }
@@ -28,6 +29,8 @@ struct FileConfig {
     audio: AudioConfig,
     #[serde(default)]
     worker: WorkerConfig,
+    #[serde(default)]
+    embedding: EmbeddingConfig,
 }
 
 #[derive(Default, Deserialize)]
@@ -65,6 +68,11 @@ enum DestinationConfig {
 }
 
 #[derive(Default, Deserialize)]
+struct EmbeddingConfig {
+    url: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
 struct WorkerConfig {
     asr_url: Option<String>,
     diarization_url: Option<String>,
@@ -95,6 +103,9 @@ impl Config {
         if !api && !worker {
             return Err("roles must include api and/or worker".into());
         }
+        let embedding_url = std::env::var("SAP_EMBEDDING_URL")
+            .ok()
+            .or(file.embedding.url);
         let worker_concurrency = env_parse("SAP_WORKER_CONCURRENCY")?
             .or(file.worker.concurrency)
             .unwrap_or(1);
@@ -116,6 +127,7 @@ impl Config {
             worker,
             asr_url,
             diarization_url,
+            embedding_url,
             worker_id: std::env::var("SAP_WORKER_ID")
                 .ok()
                 .or(file.worker.id)

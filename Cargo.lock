@@ -2661,6 +2661,7 @@ dependencies = [
  "axum",
  "bytes",
  "futures-util",
+ "reqwest 0.12.28",
  "sap-audio-store",
  "sap-domain",
  "sap-processing",

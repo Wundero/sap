@@ -1,14 +1,16 @@
 use std::io;
+use std::sync::Arc;
 
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use futures_util::TryStreamExt;
 use sap_audio_store::AudioStoreRegistry;
 use sap_domain::{AudioObject, AudioObjectId, JobId};
+use sap_processing::Embedder;
 use sap_store::Store;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -19,6 +21,7 @@ use uuid::Uuid;
 pub struct AppState {
     pub store: Store,
     pub audio_stores: AudioStoreRegistry,
+    pub embedder: Option<Arc<dyn Embedder>>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -32,6 +35,19 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/sessions/:session_id/stream",
             get(crate::session::attach_stream),
+        )
+        .route("/v1/speakers", post(crate::snippets::create_speaker))
+        .route(
+            "/v1/speakers/:speaker_id",
+            get(crate::snippets::get_speaker).delete(crate::snippets::delete_speaker),
+        )
+        .route(
+            "/v1/speakers/:speaker_id/samples",
+            post(crate::snippets::add_sample),
+        )
+        .route(
+            "/v1/speakers/:speaker_id/samples/:sample_id",
+            delete(crate::snippets::delete_sample),
         )
         .with_state(state)
 }
@@ -130,6 +146,7 @@ async fn get_job(
 pub(crate) enum ApiError {
     BadRequest(String),
     NotFound(String),
+    Unavailable(String),
     Internal(String),
 }
 
@@ -144,6 +161,7 @@ impl IntoResponse for ApiError {
         let (status, message) = match self {
             Self::BadRequest(message) => (StatusCode::BAD_REQUEST, message),
             Self::NotFound(message) => (StatusCode::NOT_FOUND, message),
+            Self::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message),
             Self::Internal(message) => {
                 tracing::error!(%message, "API request failed");
                 (

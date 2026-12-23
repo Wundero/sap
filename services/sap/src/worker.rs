@@ -91,9 +91,11 @@ impl WorkHandler for TranscriptionHandler {
             .await
             .map_err(|error| HandlerError::new(error.to_string()))?;
         }
-        serde_json::to_value(transcript)
-            .map(HandlerOutcome::Complete)
-            .map_err(|error| HandlerError::new(format!("invalid transcript: {error}")))
+        self.store
+            .complete_transcription(claim, &transcript)
+            .await
+            .map_err(|error| HandlerError::new(error.to_string()))?;
+        Ok(HandlerOutcome::Committed)
     }
 }
 
@@ -342,6 +344,14 @@ mod tests {
         let snapshot = store.get_job(job).await.unwrap().unwrap();
         assert_eq!(snapshot.job.status, sap_domain::JobStatus::Succeeded);
         assert_eq!(snapshot.result.unwrap()["utterances"][0]["text"], "hello");
+        let final_transcripts: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM transcripts WHERE job_id = $1 AND status = 'final'",
+        )
+        .bind(job.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(final_transcripts, 1);
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 

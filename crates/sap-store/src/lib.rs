@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use sap_domain::{
     AudioObject, AudioObjectId, DraftAnnotation, DraftMode, JobId, JobStatus, SessionId,
-    SessionStatus, SpeakerId, SpeakerSampleId, WorkId, WorkKind,
+    SessionStatus, SpeakerId, SpeakerSampleId, Transcript, TranscriptId, WorkId, WorkKind,
 };
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -243,14 +243,22 @@ impl Store {
             return Ok(None);
         };
         let status_text: String = row.try_get("status")?;
+        let job_id = JobId(row.try_get("id")?);
+        let transcript: Option<Value> = sqlx::query_scalar(
+            "SELECT content FROM transcripts WHERE job_id = $1 AND status = 'final' \
+             ORDER BY created_at DESC LIMIT 1",
+        )
+        .bind(job_id.0)
+        .fetch_optional(&self.pool)
+        .await?;
         Ok(Some(JobSnapshot {
             job: sap_domain::Job {
-                id: JobId(row.try_get("id")?),
+                id: job_id,
                 audio_id: AudioObjectId(row.try_get("audio_id")?),
                 policy: row.try_get("policy")?,
                 status: parse_job_status(&status_text)?,
             },
-            result: row.try_get("result")?,
+            result: transcript.or(row.try_get("result")?),
             last_error: row.try_get("last_error")?,
         }))
     }
@@ -377,6 +385,63 @@ impl Store {
         .await?;
         tx.commit().await?;
         Ok(())
+    }
+
+    /// Stores a canonical final transcript and completes the transcription work item.
+    pub async fn complete_transcription(
+        &self,
+        claim: &Claim,
+        transcript: &Transcript,
+    ) -> Result<TranscriptId, StoreError> {
+        let content = serde_json::to_value(transcript)
+            .map_err(|error| StoreError::InvalidData(format!("invalid transcript: {error}")))?;
+        let transcript_id = TranscriptId::new();
+        let mut tx = self.pool.begin().await?;
+        let completed = sqlx::query(
+            "UPDATE work_items \
+             SET status = 'succeeded', result = $1, lease_owner = NULL, \
+                 lease_expires_at = NULL, last_error = NULL, updated_at = now() \
+             WHERE id = $2 AND kind = 'transcribe' AND status = 'leased' \
+               AND lease_owner = $3 AND fencing_token = $4 AND lease_expires_at > now()",
+        )
+        .bind(serde_json::json!({"transcript_id": transcript_id}))
+        .bind(claim.work_id.0)
+        .bind(&claim.owner)
+        .bind(claim.fencing_token)
+        .execute(&mut *tx)
+        .await?;
+        if completed.rows_affected() != 1 {
+            return Err(StoreError::LeaseLost);
+        }
+        sqlx::query(
+            "UPDATE transcripts SET status = 'superseded', updated_at = now() \
+             WHERE job_id = $1 AND status = 'final'",
+        )
+        .bind(claim.job_id.0)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO transcripts (id, job_id, session_id, audio_id, status, content) \
+             SELECT $1, j.id, j.session_id, j.audio_id, $2, $3 FROM jobs j WHERE j.id = $4",
+        )
+        .bind(transcript_id.0)
+        .bind(transcript.status.as_str())
+        .bind(&content)
+        .bind(claim.job_id.0)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE jobs SET status = 'succeeded', updated_at = now() \
+             WHERE id = $1 AND NOT EXISTS ( \
+                 SELECT 1 FROM work_items WHERE job_id = $1 \
+                 AND status IN ('pending', 'leased') \
+             )",
+        )
+        .bind(claim.job_id.0)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(transcript_id)
     }
 
     /// Records a failed attempt, either scheduling a retry or failing the work.

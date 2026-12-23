@@ -15,6 +15,18 @@ pub enum TranscriptStatus {
     Superseded,
 }
 
+impl TranscriptStatus {
+    /// Returns the value stored in Postgres.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Provisional => "provisional",
+            Self::Final => "final",
+            Self::Superseded => "superseded",
+        }
+    }
+}
+
 /// A recognized word with its time range.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Word {

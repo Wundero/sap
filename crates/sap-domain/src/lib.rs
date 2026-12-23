@@ -58,6 +58,10 @@ id_type!(
     /// Identifies one speaker audio sample.
     SpeakerSampleId
 );
+id_type!(
+    /// Identifies a stored transcript.
+    TranscriptId
+);
 
 /// The kind of operation a worker can claim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

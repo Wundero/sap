@@ -1264,3 +1264,9 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - Async transcription workers now optionally match diarization speakers against snippet candidate centroids. Cluster audio is sliced from WAV utterance intervals, embedded, and compared by cosine similarity with a fixed `0.7` threshold; matches fill `external_id` and display name.
 - Matching is WAV-only and async-only for now. It does not learn or update snippets from accepted matches.
 - The diarization migration test binary still requires the native sherpa-onnx/onnxruntime libraries at link time in this environment; library/bin checks pass, but its tests were not executed here.
+
+### Unified platform — canonical transcript records
+
+- Transcripts now live in a `transcripts` table instead of only inside a work item's result JSON. Work results reference the transcript id; job reads return the latest final transcript content.
+- A partial unique index enforces one final transcript per job. Replacing it marks the prior final row superseded in the same transaction.
+- The schema permits session-scoped and provisional transcripts, but live provisional writes and replacement by the session's final job are still unimplemented.

@@ -614,6 +614,28 @@ impl Store {
         Ok(exists)
     }
 
+    /// Returns the latest final transcript produced by a session's job.
+    pub async fn get_session_transcript(
+        &self,
+        session_id: SessionId,
+    ) -> Result<Option<Transcript>, StoreError> {
+        let content: Option<Value> = sqlx::query_scalar(
+            "SELECT t.content FROM transcripts t JOIN jobs j ON j.id = t.job_id \
+             WHERE j.session_id = $1 AND t.status = 'final' \
+             ORDER BY t.created_at DESC LIMIT 1",
+        )
+        .bind(session_id.0)
+        .fetch_optional(&self.pool)
+        .await?;
+        content
+            .map(|value| {
+                serde_json::from_value(value).map_err(|error| {
+                    StoreError::InvalidData(format!("invalid transcript: {error}"))
+                })
+            })
+            .transpose()
+    }
+
     /// Records an untrusted client draft when the session opted into client drafts.
     pub async fn add_draft(
         &self,

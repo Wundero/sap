@@ -386,9 +386,10 @@ mod tests {
         }
         let job = store.close_session(session).await.unwrap().unwrap();
 
+        let registry_for_assembly = registry.clone();
         let handler = AssembleSessionHandler {
             store: store.clone(),
-            audio_stores: registry,
+            audio_stores: registry_for_assembly,
         };
         let options = WorkerOptions {
             worker_id: "assembly-test".into(),
@@ -416,6 +417,38 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(pending, 1);
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/asr"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "text": "hello world", "language": "en", "tokens": []
+            })))
+            .mount(&server)
+            .await;
+        let transcriber = TranscriptionHandler {
+            store: store.clone(),
+            audio_stores: registry,
+            transcriber: Arc::new(SecondaryHttpTranscriber::new(server.uri())),
+            embedder: None,
+        };
+        let transcribe_options = WorkerOptions {
+            worker_id: "transcribe-test".into(),
+            kinds: vec![WorkKind::Transcribe],
+            lease: Duration::from_secs(10),
+            retry_delay: Duration::ZERO,
+        };
+        assert!(
+            run_once(&store, &transcriber, &transcribe_options)
+                .await
+                .unwrap()
+        );
+        let transcript = store
+            .get_session_transcript(session)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(transcript.utterances[0].text, "hello world");
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 }

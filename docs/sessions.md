@@ -21,7 +21,11 @@ destination, so a connection may be replaced by another API process.
   the server accepts draft annotations.
 - The response includes `id` and the relative `stream_url`.
 
-`GET /v1/sessions/{id}` returns the destination, draft mode, and open/closed status.
+`GET /v1/sessions/{id}` returns the destination, draft mode, status, and final job id once
+the session has been closed with audio.
+
+`GET /v1/sessions/{id}/transcript` returns the session status, final job id, and the latest
+final transcript produced by that job (or `null` while it is unavailable).
 
 ## WebSocket
 

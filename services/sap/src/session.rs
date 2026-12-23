@@ -74,6 +74,26 @@ pub(crate) async fn get_session(
         "destination": record.destination,
         "draft_mode": record.draft_mode,
         "status": record.status,
+        "final_job_id": record.final_job_id,
+    })))
+}
+
+pub(crate) async fn get_transcript(
+    State(state): State<AppState>,
+    Path(session_id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let id = SessionId(session_id);
+    let record = state
+        .store
+        .get_session(id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("session not found".into()))?;
+    let transcript = state.store.get_session_transcript(id).await?;
+    Ok(Json(json!({
+        "session_id": id,
+        "status": record.status,
+        "final_job_id": record.final_job_id,
+        "transcript": transcript,
     })))
 }
 

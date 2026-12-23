@@ -1270,3 +1270,9 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - Transcripts now live in a `transcripts` table instead of only inside a work item's result JSON. Work results reference the transcript id; job reads return the latest final transcript content.
 - A partial unique index enforces one final transcript per job. Replacing it marks the prior final row superseded in the same transaction.
 - The schema permits session-scoped and provisional transcripts, but live provisional writes and replacement by the session's final job are still unimplemented.
+
+### Unified platform — session final transcript retrieval
+
+- `GET /v1/sessions/{id}/transcript` returns the latest final transcript joined through the session's job, or null while it is unavailable.
+- `GET /v1/sessions/{id}` now exposes `final_job_id`; WebSocket close replies with the scheduled job id.
+- The assembly worker test now runs assembly, transcription, and session transcript retrieval end to end with a mock ASR service.

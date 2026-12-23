@@ -36,6 +36,10 @@ pub fn router(state: AppState) -> Router {
             "/v1/sessions/:session_id/stream",
             get(crate::session::attach_stream),
         )
+        .route(
+            "/v1/sessions/:session_id/transcript",
+            get(crate::session::get_transcript),
+        )
         .route("/v1/speakers", post(crate::snippets::create_speaker))
         .route(
             "/v1/speakers/:speaker_id",

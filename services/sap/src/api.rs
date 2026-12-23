@@ -1,0 +1,138 @@
+use std::io;
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use futures_util::TryStreamExt;
+use sap_audio_store::AudioStore;
+use sap_domain::{AudioObject, AudioObjectId, JobId};
+use sap_store::Store;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio_util::io::StreamReader;
+use uuid::Uuid;
+
+#[derive(Clone)]
+pub struct AppState {
+    pub store: Store,
+    pub audio_store: Arc<dyn AudioStore>,
+}
+
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/v1/audio", post(upload_audio))
+        .route("/v1/jobs", post(create_job))
+        .route("/v1/jobs/{job_id}", get(get_job))
+        .with_state(state)
+}
+
+async fn health() -> &'static str {
+    "ok"
+}
+
+async fn upload_audio(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Json<Value>, ApiError> {
+    let media_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("application/octet-stream")
+        .to_owned();
+    let id = AudioObjectId::new();
+    let key = id.to_string();
+    let stream = body
+        .into_data_stream()
+        .map_err(|error| io::Error::other(error.to_string()));
+    let mut reader = StreamReader::new(stream);
+    let stored = state
+        .audio_store
+        .put(&key, &mut reader)
+        .await
+        .map_err(|error| ApiError::Internal(error.to_string()))?;
+    let size_bytes = i64::try_from(stored.size)
+        .map_err(|_| ApiError::Internal("audio object is too large".into()))?;
+    let audio = AudioObject {
+        id,
+        destination: "local".into(),
+        object_key: key,
+        media_type,
+        size_bytes,
+    };
+    state.store.create_audio(&audio).await?;
+    Ok(Json(json!({"id": id, "size_bytes": size_bytes})))
+}
+
+#[derive(Deserialize)]
+struct CreateJob {
+    audio_id: AudioObjectId,
+    #[serde(default)]
+    policy: Value,
+}
+
+async fn create_job(
+    State(state): State<AppState>,
+    Json(request): Json<CreateJob>,
+) -> Result<Json<Value>, ApiError> {
+    if state.store.get_audio(request.audio_id).await?.is_none() {
+        return Err(ApiError::NotFound("audio object not found".into()));
+    }
+    let policy = if request.policy.is_null() {
+        json!({})
+    } else {
+        request.policy
+    };
+    let id = state.store.create_job(request.audio_id, policy).await?;
+    Ok(Json(json!({"id": id})))
+}
+
+async fn get_job(
+    State(state): State<AppState>,
+    Path(job_id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let snapshot = state
+        .store
+        .get_job(JobId(job_id))
+        .await?
+        .ok_or_else(|| ApiError::NotFound("job not found".into()))?;
+    Ok(Json(json!({
+        "id": snapshot.job.id,
+        "audio_id": snapshot.job.audio_id,
+        "status": snapshot.job.status,
+        "result": snapshot.result,
+        "error": snapshot.last_error,
+    })))
+}
+
+enum ApiError {
+    NotFound(String),
+    Internal(String),
+}
+
+impl From<sap_store::StoreError> for ApiError {
+    fn from(error: sap_store::StoreError) -> Self {
+        Self::Internal(error.to_string())
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, message) = match self {
+            Self::NotFound(message) => (StatusCode::NOT_FOUND, message),
+            Self::Internal(message) => {
+                tracing::error!(%message, "API request failed");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal server error".to_owned(),
+                )
+            }
+        };
+        (status, Json(json!({"error": message}))).into_response()
+    }
+}

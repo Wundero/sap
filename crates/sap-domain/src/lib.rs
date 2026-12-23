@@ -1,5 +1,9 @@
 //! Shared domain types for the speech platform.
 
+mod transcript;
+
+pub use transcript::{Speaker, Transcript, TranscriptStatus, Utterance, Word};
+
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 

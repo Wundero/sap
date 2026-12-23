@@ -2,9 +2,16 @@
 name = "sap-audio-store"
 version = "0.1.0"
 edition = "2024"
-description = "Audio object storage contract and local filesystem implementation"
+description = "Audio object storage contract, local filesystem implementation, and optional S3-compatible store"
+
+[features]
+default = []
+s3 = ["dep:bytes", "dep:futures-core", "dep:object_store"]
 
 [dependencies]
 async-trait.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+bytes = { version = "1", optional = true }
+futures-core = { version = "0.3", optional = true }
+object_store = { version = "0.14", default-features = false, features = ["aws"], optional = true }

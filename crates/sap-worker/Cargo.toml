@@ -1,0 +1,16 @@
+[package]
+name = "sap-worker"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+async-trait.workspace = true
+sap-domain = { path = "../sap-domain" }
+sap-store = { path = "../sap-store" }
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+sqlx.workspace = true
+uuid.workspace = true

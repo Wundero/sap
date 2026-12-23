@@ -12,6 +12,31 @@ confidence-based escalation. Live transcription streams audio over WebSocket wit
 multi-stream and multi-channel support. TTS and the voice agent sit on top of the same
 runtime for real-time speech in and speech out.
 
+## Unified platform (in progress)
+
+The repository is being rebuilt around the design in
+[docs/specs/2026-12-23-unified-platform-design.md](docs/specs/2026-12-23-unified-platform-design.md).
+The legacy services below are still present until their replacements have coverage.
+
+The new entry point is `services/sap` (`sap-server` binary). It can run `api` and/or
+`worker` roles against Postgres:
+
+```bash
+DATABASE_URL=postgres://sap:sap@localhost:5432/sap \
+SAP_ROLES=api,worker \
+SAP_ASR_URL=http://localhost:8081 \
+cargo run -p sap-server
+```
+
+Upload an audio file, create a job, and read its result:
+
+```bash
+curl -X POST http://localhost:8080/v1/audio -H 'Content-Type: audio/wav' --data-binary @audio.wav
+curl -X POST http://localhost:8080/v1/jobs -H 'Content-Type: application/json' \
+  -d '{"audio_id":"<id>","policy":{"language":"en"}}'
+curl http://localhost:8080/v1/jobs/<job_id>
+```
+
 ## Quick start
 
 ```bash

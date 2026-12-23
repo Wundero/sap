@@ -1,0 +1,66 @@
+//! Canonical transcript values shared by live, asynchronous, and agent processing.
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// Whether a transcript is still a live estimate or an authoritative result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TranscriptStatus {
+    /// Produced from partial context and subject to replacement.
+    Provisional,
+    /// Produced by the final processing pass.
+    Final,
+    /// Was provisional and has been replaced by a newer result.
+    Superseded,
+}
+
+/// A recognized word with its time range.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Word {
+    /// Start offset in milliseconds from the start of the audio object.
+    pub start_ms: u64,
+    /// End offset in milliseconds.
+    pub end_ms: u64,
+    /// Recognized text, including leading whitespace when supplied by the model.
+    pub text: String,
+    /// Optional model confidence.
+    pub confidence: Option<f32>,
+}
+
+/// How a speaker is identified in a transcript.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Speaker {
+    /// Cluster or identity label, stable within this transcript.
+    pub id: String,
+    /// Optional display name resolved from a known speaker.
+    pub name: Option<String>,
+}
+
+/// One contiguous spoken unit.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Utterance {
+    /// Stable identifier used to revise this unit without replacing the transcript.
+    pub id: Uuid,
+    /// Start offset in milliseconds.
+    pub start_ms: u64,
+    /// End offset in milliseconds.
+    pub end_ms: u64,
+    /// Transcript text for this unit.
+    pub text: String,
+    /// Speaker assigned to this unit, when known.
+    pub speaker: Option<Speaker>,
+    /// Words belonging to this unit.
+    pub words: Vec<Word>,
+}
+
+/// A complete transcript for an audio object or session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Transcript {
+    /// Lifecycle of this result.
+    pub status: TranscriptStatus,
+    /// Detected or requested language.
+    pub language: Option<String>,
+    /// Ordered spoken units.
+    pub utterances: Vec<Utterance>,
+}

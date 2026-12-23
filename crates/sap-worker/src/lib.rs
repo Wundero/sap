@@ -1,0 +1,199 @@
+//! Worker execution with lease renewal for claimed work.
+
+use std::time::Duration;
+
+use async_trait::async_trait;
+use sap_domain::WorkKind;
+use sap_store::{Claim, Store, StoreError};
+use serde_json::Value;
+
+/// A failure reported by a work handler.
+#[derive(Debug, Clone)]
+pub struct HandlerError {
+    /// Text recorded on the failed attempt.
+    pub message: String,
+}
+
+impl HandlerError {
+    /// Creates a handler failure from a displayable message.
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+}
+
+/// Executes claimed work. Implementations must make repeated attempts safe.
+#[async_trait]
+#[allow(clippy::double_must_use)]
+pub trait WorkHandler: Send + Sync {
+    /// Runs one claimed operation and returns its durable result.
+    async fn handle(&self, claim: &Claim) -> Result<Value, HandlerError>;
+}
+
+/// Errors that stop a worker before it can record an outcome.
+#[derive(Debug, thiserror::Error)]
+pub enum WorkerError {
+    /// A store operation failed.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    /// The worker no longer owns the active lease.
+    #[error("work lease was lost during execution")]
+    LeaseLost,
+}
+
+/// Configuration for one worker execution loop.
+#[derive(Debug, Clone)]
+pub struct WorkerOptions {
+    /// Stable worker identifier recorded on leases.
+    pub worker_id: String,
+    /// Work kinds this worker is willing to claim.
+    pub kinds: Vec<WorkKind>,
+    /// Duration of each lease.
+    pub lease: Duration,
+    /// Delay before retrying a handler failure.
+    pub retry_delay: Duration,
+}
+
+impl WorkerOptions {
+    fn renewal_interval(&self) -> Duration {
+        (self.lease / 3).max(Duration::from_millis(1))
+    }
+}
+
+/// Claims and executes one available work item, if any.
+///
+/// Returns `true` when an item was claimed and an outcome was recorded, including a
+/// handler failure scheduled for retry. Returns `false` when no work was available.
+pub async fn run_once<H: WorkHandler>(
+    store: &Store,
+    handler: &H,
+    options: &WorkerOptions,
+) -> Result<bool, WorkerError> {
+    let Some(claim) = store
+        .claim(&options.worker_id, &options.kinds, options.lease)
+        .await?
+    else {
+        return Ok(false);
+    };
+    let outcome = execute_with_renewal(store, handler, &claim, options).await;
+    match outcome {
+        Ok(result) => {
+            store.complete(&claim, result).await?;
+            Ok(true)
+        }
+        Err(ExecutionError::Store(error)) => Err(WorkerError::Store(error)),
+        Err(ExecutionError::LeaseLost) => Err(WorkerError::LeaseLost),
+        Err(ExecutionError::Handler(error)) => {
+            store
+                .fail(&claim, &error.message, options.retry_delay)
+                .await?;
+            Ok(true)
+        }
+    }
+}
+
+enum ExecutionError {
+    Store(StoreError),
+    LeaseLost,
+    Handler(HandlerError),
+}
+
+async fn execute_with_renewal<H: WorkHandler>(
+    store: &Store,
+    handler: &H,
+    claim: &Claim,
+    options: &WorkerOptions,
+) -> Result<Value, ExecutionError> {
+    let work = handler.handle(claim);
+    tokio::pin!(work);
+    let renew_every = options.renewal_interval();
+    loop {
+        tokio::select! {
+            result = &mut work => return result.map_err(ExecutionError::Handler),
+            () = tokio::time::sleep(renew_every) => {
+                let renewed = store.renew(claim, options.lease).await
+                    .map_err(ExecutionError::Store)?;
+                if !renewed {
+                    return Err(ExecutionError::LeaseLost);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use sap_domain::{AudioObject, AudioObjectId, WorkKind};
+    use sap_store::Store;
+    use serde_json::json;
+
+    use super::*;
+
+    struct SlowHandler {
+        ran: Arc<AtomicBool>,
+    }
+
+    #[async_trait]
+    impl WorkHandler for SlowHandler {
+        async fn handle(&self, _claim: &Claim) -> Result<Value, HandlerError> {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            self.ran.store(true, Ordering::SeqCst);
+            Ok(json!({"text": "done"}))
+        }
+    }
+
+    #[tokio::test]
+    async fn long_handler_keeps_its_lease_renewed() {
+        let url = std::env::var("TEST_DATABASE_URL")
+            .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
+        let store = Store::connect(&url).await.unwrap();
+        sqlx::query("TRUNCATE audio_objects, jobs, work_items CASCADE")
+            .execute(store.pool())
+            .await
+            .unwrap();
+
+        let audio = AudioObject {
+            id: AudioObjectId::new(),
+            destination: "local".into(),
+            object_key: format!("{}.wav", uuid::Uuid::new_v4()),
+            media_type: "audio/wav".into(),
+            size_bytes: 1,
+        };
+        store.create_audio(&audio).await.unwrap();
+        let job = store.create_job(audio.id, json!({})).await.unwrap();
+
+        let ran = Arc::new(AtomicBool::new(false));
+        let handler = SlowHandler { ran: ran.clone() };
+        let options = WorkerOptions {
+            worker_id: "worker-a".into(),
+            kinds: vec![WorkKind::Transcribe],
+            lease: Duration::from_millis(30),
+            retry_delay: Duration::ZERO,
+        };
+
+        let worker_store = store.clone();
+        let worker = tokio::spawn(async move { run_once(&worker_store, &handler, &options).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            store
+                .claim("worker-b", &[WorkKind::Transcribe], Duration::from_secs(1))
+                .await
+                .unwrap()
+                .is_none(),
+            "renewed lease must remain exclusive"
+        );
+        assert!(worker.await.unwrap().unwrap());
+        assert!(ran.load(Ordering::SeqCst));
+
+        let result: Value = sqlx::query_scalar("SELECT result FROM work_items WHERE job_id = $1")
+            .bind(job.0)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        assert_eq!(result, json!({"text": "done"}));
+    }
+}

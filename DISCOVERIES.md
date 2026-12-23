@@ -1216,3 +1216,10 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - Store tests require Postgres via `TEST_DATABASE_URL` (default `postgres://sap:sap@localhost:5432/sap_test`) and serialize against a shared test database.
 - `sap-audio-store` writes via a sibling temporary file and atomic rename. It deliberately has no S3 implementation yet; the trait is the boundary.
 - Existing formatting debt elsewhere in the workspace fails `cargo fmt --all -- --check`; format only touched packages until old code is removed.
+
+### Unified platform foundation — roles and first transcription slice
+
+- `services/sap` is the new role-based binary. `api` and `worker` can run together or separately; local audio is the default destination and the sherpa-onnx secondary ASR HTTP service is the first transcriber.
+- Worker claim execution renews leases while the handler runs and stops recording an outcome if renewal loses ownership. Handler failures become retryable attempts, not worker crashes.
+- The first slice reads the complete audio object into memory before calling the existing ASR service. Streaming model input and ranged processing remain required before large-file production use.
+- `sap-audio-store` has an S3-compatible implementation behind its default-off `s3` feature. The new server does not wire named destination configuration yet.

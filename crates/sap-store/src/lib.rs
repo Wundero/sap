@@ -52,6 +52,17 @@ pub enum FailureOutcome {
     Failed,
 }
 
+/// A job and the outcome currently available for it.
+#[derive(Debug, Clone)]
+pub struct JobSnapshot {
+    /// Durable job record.
+    pub job: sap_domain::Job,
+    /// Successful result, when available.
+    pub result: Option<Value>,
+    /// Most recent failure message, if any.
+    pub last_error: Option<String>,
+}
+
 /// Handle to the platform's Postgres database.
 #[derive(Clone)]
 pub struct Store {
@@ -88,6 +99,30 @@ impl Store {
         Ok(())
     }
 
+    /// Returns metadata for an audio object.
+    pub async fn get_audio(
+        &self,
+        audio_id: AudioObjectId,
+    ) -> Result<Option<AudioObject>, StoreError> {
+        let row = sqlx::query(
+            "SELECT id, destination, object_key, media_type, size_bytes \
+             FROM audio_objects WHERE id = $1",
+        )
+        .bind(audio_id.0)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        Ok(Some(AudioObject {
+            id: AudioObjectId(row.try_get("id")?),
+            destination: row.try_get("destination")?,
+            object_key: row.try_get("object_key")?,
+            media_type: row.try_get("media_type")?,
+            size_bytes: row.try_get("size_bytes")?,
+        }))
+    }
+
     /// Creates a job and its first pending work item atomically.
     pub async fn create_job(
         &self,
@@ -116,6 +151,36 @@ impl Store {
         .await?;
         tx.commit().await?;
         Ok(job_id)
+    }
+
+    /// Returns a job with its current result or latest error.
+    pub async fn get_job(&self, job_id: JobId) -> Result<Option<JobSnapshot>, StoreError> {
+        let row = sqlx::query(
+            "SELECT j.id, j.audio_id, j.policy, j.status, w.result, w.last_error \
+             FROM jobs j \
+             LEFT JOIN LATERAL ( \
+                 SELECT result, last_error FROM work_items \
+                 WHERE job_id = j.id ORDER BY created_at DESC LIMIT 1 \
+             ) w ON true \
+             WHERE j.id = $1",
+        )
+        .bind(job_id.0)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let status_text: String = row.try_get("status")?;
+        Ok(Some(JobSnapshot {
+            job: sap_domain::Job {
+                id: JobId(row.try_get("id")?),
+                audio_id: AudioObjectId(row.try_get("audio_id")?),
+                policy: row.try_get("policy")?,
+                status: parse_job_status(&status_text)?,
+            },
+            result: row.try_get("result")?,
+            last_error: row.try_get("last_error")?,
+        }))
     }
 
     /// Claims one available or expired work item without blocking other workers.
@@ -403,12 +468,9 @@ mod tests {
             .complete(&second, serde_json::json!({"text": "ok"}))
             .await
             .unwrap();
-        let status: String = sqlx::query_scalar("SELECT status FROM jobs WHERE id = $1")
-            .bind(job_id.0)
-            .fetch_one(store.pool())
-            .await
-            .unwrap();
-        assert_eq!(status, "succeeded");
+        let snapshot = store.get_job(job_id).await.unwrap().unwrap();
+        assert_eq!(snapshot.job.status, JobStatus::Succeeded);
+        assert_eq!(snapshot.result, Some(serde_json::json!({"text": "ok"})));
     }
 
     #[tokio::test]

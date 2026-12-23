@@ -1,10 +1,17 @@
-//! Audio object storage contract and local filesystem implementation.
+//! Audio object storage contract, local filesystem implementation, and an optional
+//! S3-compatible implementation.
 //!
 //! Objects are immutable byte streams identified by a key. Keys are logical names,
 //! never arbitrary filesystem paths.
 
 use std::io;
 use std::path::PathBuf;
+
+#[cfg(feature = "s3")]
+mod s3;
+
+#[cfg(feature = "s3")]
+pub use s3::{S3AudioStore, S3Credentials};
 
 use async_trait::async_trait;
 use tokio::io::AsyncRead;
@@ -33,6 +40,9 @@ pub enum AudioStoreError {
     /// An underlying I/O error occurred.
     #[error("audio store I/O error: {0}")]
     Io(#[from] io::Error),
+    /// The store configuration is invalid.
+    #[error("invalid audio store configuration: {0}")]
+    InvalidConfig(String),
 }
 
 /// An asynchronous object store for immutable audio bytes.
@@ -76,26 +86,39 @@ impl LocalAudioStore {
     }
 
     fn resolve(&self, key: &str) -> Result<PathBuf, AudioStoreError> {
-        let invalid = || AudioStoreError::InvalidKey(key.to_owned());
-        if key.is_empty() || key.contains('\0') || key.contains('\\') {
-            return Err(invalid());
-        }
+        validate_key(key)?;
         let relative = std::path::Path::new(key);
-        if relative.is_absolute() {
-            return Err(invalid());
-        }
         let mut path = self.root.clone();
         for component in relative.components() {
-            match component {
-                std::path::Component::Normal(part) => path.push(part),
-                _ => return Err(invalid()),
+            if let std::path::Component::Normal(part) = component {
+                path.push(part);
             }
-        }
-        if path == self.root {
-            return Err(invalid());
         }
         Ok(path)
     }
+}
+
+/// Validates a logical object key shared by all store implementations.
+fn validate_key(key: &str) -> Result<(), AudioStoreError> {
+    let invalid = || AudioStoreError::InvalidKey(key.to_owned());
+    if key.is_empty() || key.contains('\0') || key.contains('\\') {
+        return Err(invalid());
+    }
+    let relative = std::path::Path::new(key);
+    if relative.is_absolute() {
+        return Err(invalid());
+    }
+    let mut has_normal = false;
+    for component in relative.components() {
+        match component {
+            std::path::Component::Normal(_) => has_normal = true,
+            _ => return Err(invalid()),
+        }
+    }
+    if !has_normal {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 fn io_error(key: &str, err: io::Error) -> AudioStoreError {

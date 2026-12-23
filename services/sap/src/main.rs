@@ -1,11 +1,9 @@
-mod api;
-mod config;
-mod worker;
-
 use std::sync::Arc;
 
-use config::Config;
 use sap_processing::SecondaryHttpTranscriber;
+use sap_server::api;
+use sap_server::config::Config;
+use sap_server::worker;
 use sap_store::Store;
 
 #[tokio::main]

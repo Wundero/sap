@@ -1230,3 +1230,10 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - Uploads select a destination with `POST /v1/audio?destination=...`, defaulting to the configured default. Audio metadata stores the name, and workers resolve it from their own registry.
 - S3 support is enabled in the server build but no live S3 endpoint has been exercised; constructor and key-validation tests only.
 - Credentials are direct config values for now; external secret references are deferred.
+
+### Unified platform — sessions and client drafts
+
+- Sessions and their chunks/drafts live in Postgres; chunk bytes live under the session prefix in the session's audio destination so another API process can continue.
+- Draft submission is rejected unless the session explicitly selects `draft_mode = "client"`. Text length and range ordering are validated before insert.
+- Axum 0.7 route parameters use `:name`, not `{name}`. The new routes use `:job_id` and `:session_id`.
+- Session audio assembly, sequence-gap checks, and scheduling the final pass are not implemented yet; the WebSocket currently stores accepted input and closes the session.

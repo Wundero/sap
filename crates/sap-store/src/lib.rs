@@ -2,7 +2,10 @@
 
 use std::time::Duration;
 
-use sap_domain::{AudioObject, AudioObjectId, JobId, JobStatus, WorkId, WorkKind};
+use sap_domain::{
+    AudioObject, AudioObjectId, DraftAnnotation, DraftMode, JobId, JobStatus, SessionId,
+    SessionStatus, WorkId, WorkKind,
+};
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -22,6 +25,39 @@ pub enum StoreError {
     /// Stored data did not match the domain model.
     #[error("invalid stored value: {0}")]
     InvalidData(String),
+    /// The caller supplied an invalid value.
+    #[error("validation error: {0}")]
+    Validation(String),
+}
+
+/// A durable live session.
+#[derive(Debug, Clone)]
+pub struct SessionRecord {
+    /// Session identifier.
+    pub id: SessionId,
+    /// Audio destination for chunks.
+    pub destination: String,
+    /// Who may supply provisional transcript text.
+    pub draft_mode: DraftMode,
+    /// Processing policy carried to final processing.
+    pub policy: Value,
+    /// Current session lifecycle.
+    pub status: SessionStatus,
+}
+
+/// One stored audio chunk belonging to a session.
+#[derive(Debug, Clone)]
+pub struct SessionChunk {
+    /// Stream identifier.
+    pub stream_id: u16,
+    /// Channel identifier.
+    pub channel_index: u16,
+    /// Client-assigned order.
+    pub sequence_index: u64,
+    /// Object key in the session's destination.
+    pub object_key: String,
+    /// Payload size in bytes.
+    pub size_bytes: i64,
 }
 
 /// A work item claimed by one worker for a limited time.
@@ -348,6 +384,225 @@ impl Store {
         tx.commit().await?;
         Ok(outcome)
     }
+
+    /// Creates an open session targeting a configured destination.
+    pub async fn create_session(
+        &self,
+        destination: &str,
+        draft_mode: DraftMode,
+        policy: Value,
+    ) -> Result<SessionId, StoreError> {
+        let id = SessionId::new();
+        sqlx::query(
+            "INSERT INTO sessions (id, destination, draft_mode, policy, status) \
+             VALUES ($1, $2, $3, $4, 'open')",
+        )
+        .bind(id.0)
+        .bind(destination)
+        .bind(draft_mode.as_str())
+        .bind(policy)
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// Returns a durable session by identifier.
+    pub async fn get_session(&self, id: SessionId) -> Result<Option<SessionRecord>, StoreError> {
+        let row = sqlx::query(
+            "SELECT id, destination, draft_mode, policy, status FROM sessions WHERE id = $1",
+        )
+        .bind(id.0)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let draft_mode: String = row.try_get("draft_mode")?;
+        let status: String = row.try_get("status")?;
+        Ok(Some(SessionRecord {
+            id: SessionId(row.try_get("id")?),
+            destination: row.try_get("destination")?,
+            draft_mode: match draft_mode.as_str() {
+                "server" => DraftMode::Server,
+                "client" => DraftMode::Client,
+                other => {
+                    return Err(StoreError::InvalidData(format!(
+                        "unknown draft mode: {other}"
+                    )));
+                }
+            },
+            policy: row.try_get("policy")?,
+            status: match status.as_str() {
+                "open" => SessionStatus::Open,
+                "closed" => SessionStatus::Closed,
+                other => {
+                    return Err(StoreError::InvalidData(format!(
+                        "unknown session status: {other}"
+                    )));
+                }
+            },
+        }))
+    }
+
+    /// Records a stored audio chunk. Returns false when the sequence was already recorded.
+    pub async fn add_session_chunk(
+        &self,
+        session_id: SessionId,
+        stream_id: u16,
+        channel_index: u16,
+        sequence_index: u64,
+        object_key: &str,
+        size_bytes: i64,
+    ) -> Result<bool, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let status =
+            sqlx::query_scalar::<_, String>("SELECT status FROM sessions WHERE id = $1 FOR SHARE")
+                .bind(session_id.0)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or_else(|| StoreError::InvalidData("session not found".into()))?;
+        if status != "open" {
+            return Err(StoreError::Validation("session is closed".into()));
+        }
+        let result = sqlx::query(
+            "INSERT INTO session_chunks \
+             (session_id, stream_id, channel_index, sequence_index, object_key, size_bytes) \
+             VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
+        )
+        .bind(session_id.0)
+        .bind(i32::from(stream_id))
+        .bind(i32::from(channel_index))
+        .bind(
+            i64::try_from(sequence_index)
+                .map_err(|_| StoreError::Validation("sequence too large".into()))?,
+        )
+        .bind(object_key)
+        .bind(size_bytes)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// Returns whether a chunk sequence has already been recorded.
+    pub async fn has_session_chunk(
+        &self,
+        session_id: SessionId,
+        stream_id: u16,
+        channel_index: u16,
+        sequence_index: u64,
+    ) -> Result<bool, StoreError> {
+        let sequence = i64::try_from(sequence_index)
+            .map_err(|_| StoreError::Validation("sequence too large".into()))?;
+        let exists = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (SELECT 1 FROM session_chunks WHERE session_id = $1 \
+             AND stream_id = $2 AND channel_index = $3 AND sequence_index = $4)",
+        )
+        .bind(session_id.0)
+        .bind(i32::from(stream_id))
+        .bind(i32::from(channel_index))
+        .bind(sequence)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(exists)
+    }
+
+    /// Records an untrusted client draft when the session opted into client drafts.
+    pub async fn add_draft(
+        &self,
+        session_id: SessionId,
+        draft: &DraftAnnotation,
+    ) -> Result<(), StoreError> {
+        if draft.end_ms < draft.start_ms {
+            return Err(StoreError::Validation(
+                "draft end_ms precedes start_ms".into(),
+            ));
+        }
+        if draft.text.chars().count() > 4096 {
+            return Err(StoreError::Validation(
+                "draft text exceeds 4096 characters".into(),
+            ));
+        }
+        let mut tx = self.pool.begin().await?;
+        let row = sqlx::query("SELECT status, draft_mode FROM sessions WHERE id = $1 FOR SHARE")
+            .bind(session_id.0)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| StoreError::InvalidData("session not found".into()))?;
+        let status: String = row.try_get("status")?;
+        let mode: String = row.try_get("draft_mode")?;
+        if status != "open" {
+            return Err(StoreError::Validation("session is closed".into()));
+        }
+        if mode != "client" {
+            return Err(StoreError::Validation(
+                "session did not opt into client drafts".into(),
+            ));
+        }
+        sqlx::query(
+            "INSERT INTO session_drafts \
+             (id, session_id, stream_id, channel_index, start_ms, end_ms, text) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(Uuid::new_v4())
+        .bind(session_id.0)
+        .bind(i32::from(draft.stream_id))
+        .bind(i32::from(draft.channel_index))
+        .bind(
+            i64::try_from(draft.start_ms)
+                .map_err(|_| StoreError::Validation("start_ms too large".into()))?,
+        )
+        .bind(
+            i64::try_from(draft.end_ms)
+                .map_err(|_| StoreError::Validation("end_ms too large".into()))?,
+        )
+        .bind(&draft.text)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Lists chunks in replay order.
+    pub async fn list_session_chunks(
+        &self,
+        session_id: SessionId,
+    ) -> Result<Vec<SessionChunk>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT stream_id, channel_index, sequence_index, object_key, size_bytes \
+             FROM session_chunks WHERE session_id = $1 \
+             ORDER BY stream_id, channel_index, sequence_index",
+        )
+        .bind(session_id.0)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(SessionChunk {
+                    stream_id: u16::try_from(row.try_get::<i32, _>("stream_id")?)
+                        .map_err(|_| StoreError::InvalidData("invalid stream id".into()))?,
+                    channel_index: u16::try_from(row.try_get::<i32, _>("channel_index")?)
+                        .map_err(|_| StoreError::InvalidData("invalid channel".into()))?,
+                    sequence_index: u64::try_from(row.try_get::<i64, _>("sequence_index")?)
+                        .map_err(|_| StoreError::InvalidData("invalid sequence".into()))?,
+                    object_key: row.try_get("object_key")?,
+                    size_bytes: row.try_get("size_bytes")?,
+                })
+            })
+            .collect()
+    }
+
+    /// Closes a session so it accepts no more input.
+    pub async fn close_session(&self, session_id: SessionId) -> Result<bool, StoreError> {
+        let result = sqlx::query(
+            "UPDATE sessions SET status = 'closed', closed_at = now() \
+             WHERE id = $1 AND status = 'open'",
+        )
+        .bind(session_id.0)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
 }
 
 async fn fail_job_if_inactive(
@@ -406,7 +661,7 @@ mod tests {
         let store = Store::connect(&url)
             .await
             .expect("connect to test database");
-        sqlx::query("TRUNCATE audio_objects, jobs, work_items CASCADE")
+        sqlx::query("TRUNCATE audio_objects, jobs, work_items, sessions CASCADE")
             .execute(store.pool())
             .await
             .expect("clear test tables");
@@ -510,5 +765,55 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn client_drafts_require_opt_in_and_closed_sessions_reject_input() {
+        let (_guard, store) = store().await;
+        let server_session = store
+            .create_session("local", DraftMode::Server, serde_json::json!({}))
+            .await
+            .unwrap();
+        let draft = DraftAnnotation {
+            stream_id: 0,
+            channel_index: 0,
+            start_ms: 0,
+            end_ms: 1000,
+            text: "untrusted".into(),
+        };
+        assert!(matches!(
+            store.add_draft(server_session, &draft).await,
+            Err(StoreError::Validation(_))
+        ));
+
+        let session = store
+            .create_session("local", DraftMode::Client, serde_json::json!({}))
+            .await
+            .unwrap();
+        store.add_draft(session, &draft).await.unwrap();
+        let mut invalid = draft.clone();
+        invalid.start_ms = 2000;
+        invalid.end_ms = 10;
+        assert!(matches!(
+            store.add_draft(session, &invalid).await,
+            Err(StoreError::Validation(_))
+        ));
+        store
+            .add_session_chunk(session, 0, 0, 0, "chunk-0", 10)
+            .await
+            .unwrap();
+        assert!(
+            !store
+                .add_session_chunk(session, 0, 0, 0, "chunk-0", 10)
+                .await
+                .unwrap()
+        );
+        assert!(store.close_session(session).await.unwrap());
+        assert!(matches!(
+            store
+                .add_session_chunk(session, 0, 0, 1, "chunk-1", 10)
+                .await,
+            Err(StoreError::Validation(_))
+        ));
     }
 }

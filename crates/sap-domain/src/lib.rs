@@ -1,7 +1,9 @@
 //! Shared domain types for the speech platform.
 
+mod session;
 mod transcript;
 
+pub use session::{DraftAnnotation, DraftMode, SessionId, SessionStatus};
 pub use transcript::{Speaker, Transcript, TranscriptStatus, Utterance, Word};
 
 use serde::{Deserialize, Serialize};

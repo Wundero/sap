@@ -26,7 +26,13 @@ pub fn router(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/v1/audio", post(upload_audio))
         .route("/v1/jobs", post(create_job))
-        .route("/v1/jobs/{job_id}", get(get_job))
+        .route("/v1/jobs/:job_id", get(get_job))
+        .route("/v1/sessions", post(crate::session::create_session))
+        .route("/v1/sessions/:session_id", get(crate::session::get_session))
+        .route(
+            "/v1/sessions/:session_id/stream",
+            get(crate::session::attach_stream),
+        )
         .with_state(state)
 }
 
@@ -121,7 +127,7 @@ async fn get_job(
     })))
 }
 
-enum ApiError {
+pub(crate) enum ApiError {
     BadRequest(String),
     NotFound(String),
     Internal(String),

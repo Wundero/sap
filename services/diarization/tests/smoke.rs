@@ -35,9 +35,19 @@ fn make_test_wav() -> Vec<u8> {
     buf
 }
 
+struct MockEmbedder;
+
+#[async_trait::async_trait]
+impl SpeakerEmbedder for MockEmbedder {
+    async fn embed(&self, _samples: &[f32], _sample_rate: u32) -> Result<Vec<f32>, String> {
+        Ok(vec![0.5])
+    }
+}
+
 fn test_app() -> Router {
     let state = AppState {
         diarizer: Arc::new(MockDiarizer),
+        embedder: Arc::new(MockEmbedder),
     };
     Router::new()
         .route("/health", get(health))

@@ -37,6 +37,63 @@ pub struct DiarizeResponse {
 pub struct AppState {
     /// The diarizer implementation used by request handlers.
     pub diarizer: Arc<dyn Diarizer>,
+    /// Speaker embedding extractor used for snippet enrollment.
+    pub embedder: Arc<dyn SpeakerEmbedder>,
+}
+
+/// Extracts a fixed-dimension speaker embedding from mono `f32` samples.
+#[async_trait]
+pub trait SpeakerEmbedder: Send + Sync {
+    /// Returns the embedding for the supplied samples.
+    async fn embed(&self, samples: &[f32], sample_rate: u32) -> Result<Vec<f32>, String>;
+}
+
+/// sherpa-onnx 3D-Speaker embedding extractor.
+pub struct SherpaEmbedder {
+    model_path: String,
+}
+
+impl SherpaEmbedder {
+    /// Creates an extractor using the model at `model_path`.
+    #[must_use]
+    pub fn new(model_path: String) -> Self {
+        Self { model_path }
+    }
+}
+
+#[async_trait]
+impl SpeakerEmbedder for SherpaEmbedder {
+    async fn embed(&self, samples: &[f32], sample_rate: u32) -> Result<Vec<f32>, String> {
+        let model_path = self.model_path.clone();
+        let samples = samples.to_vec();
+        tokio::task::spawn_blocking(move || extract_embedding(&model_path, &samples, sample_rate))
+            .await
+            .map_err(|error| format!("embedding task failed: {error}"))?
+    }
+}
+
+fn extract_embedding(
+    model_path: &str,
+    samples: &[f32],
+    sample_rate: u32,
+) -> Result<Vec<f32>, String> {
+    let config = sherpa_onnx::SpeakerEmbeddingExtractorConfig {
+        model: Some(model_path.to_owned()),
+        ..Default::default()
+    };
+    let extractor = sherpa_onnx::SpeakerEmbeddingExtractor::create(&config)
+        .ok_or_else(|| "failed to create speaker embedding extractor".to_owned())?;
+    let stream = extractor
+        .create_stream()
+        .ok_or_else(|| "failed to create embedding stream".to_owned())?;
+    stream.accept_waveform(sample_rate as i32, samples);
+    stream.input_finished();
+    if !extractor.is_ready(&stream) {
+        return Err("embedding stream not ready".to_owned());
+    }
+    extractor
+        .compute(&stream)
+        .ok_or_else(|| "embedding computation failed".to_owned())
 }
 
 /// Abstraction over speaker diarization engines.
@@ -205,6 +262,31 @@ pub async fn health() -> (StatusCode, &'static str) {
     (StatusCode::OK, "ok")
 }
 
+/// Response body returned by `POST /embed`.
+#[derive(Debug, Clone, Serialize)]
+pub struct EmbedResponse {
+    /// Speaker embedding vector.
+    pub embedding: Vec<f32>,
+}
+
+/// Extract a speaker embedding from WAV audio.
+#[tracing::instrument(skip(state, body))]
+pub async fn embed(
+    State(state): State<AppState>,
+    body: Bytes,
+) -> Result<Json<EmbedResponse>, (StatusCode, String)> {
+    let (samples, sample_rate) =
+        decode_wav(&body).map_err(|error| (StatusCode::BAD_REQUEST, error))?;
+    let sample_rate = u32::try_from(sample_rate)
+        .map_err(|_| (StatusCode::BAD_REQUEST, "invalid sample rate".to_owned()))?;
+    let embedding = state
+        .embedder
+        .embed(&samples, sample_rate)
+        .await
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(EmbedResponse { embedding }))
+}
+
 /// Diarize handler.
 #[tracing::instrument(skip(state, headers, body))]
 pub async fn diarize(
@@ -257,6 +339,31 @@ mod tests {
         buf
     }
 
+    struct MockEmbedder;
+
+    #[async_trait]
+    impl SpeakerEmbedder for MockEmbedder {
+        async fn embed(&self, _samples: &[f32], _sample_rate: u32) -> Result<Vec<f32>, String> {
+            Ok(vec![0.5, 0.25, 0.125])
+        }
+    }
+
+    fn state(diarizer: Arc<dyn Diarizer>) -> AppState {
+        AppState {
+            diarizer,
+            embedder: Arc::new(MockEmbedder),
+        }
+    }
+
+    #[tokio::test]
+    async fn embed_returns_vector_from_mock() {
+        let state = state(Arc::new(MockDiarizer));
+        let response = embed(State(state), Bytes::from(make_test_wav()))
+            .await
+            .unwrap();
+        assert_eq!(response.0.embedding, vec![0.5, 0.25, 0.125]);
+    }
+
     #[test]
     fn decode_wav_returns_samples_and_rate() {
         let wav = make_test_wav();
@@ -267,9 +374,7 @@ mod tests {
 
     #[tokio::test]
     async fn diarize_with_mock_returns_turns() {
-        let state = AppState {
-            diarizer: Arc::new(MockDiarizer),
-        };
+        let state = state(Arc::new(MockDiarizer));
         let wav = make_test_wav();
         let response = diarize(State(state), HeaderMap::new(), Bytes::from(wav))
             .await
@@ -301,9 +406,7 @@ mod tests {
         let recorder = Arc::new(RecordingDiarizer {
             seen: std::sync::Mutex::new(None),
         });
-        let state = AppState {
-            diarizer: recorder.clone(),
-        };
+        let state = state(recorder.clone());
         let mut headers = HeaderMap::new();
         headers.insert("X-Min-Speakers", "2".parse().unwrap());
         headers.insert("X-Max-Speakers", "4".parse().unwrap());
@@ -317,9 +420,7 @@ mod tests {
         let recorder = Arc::new(RecordingDiarizer {
             seen: std::sync::Mutex::new(None),
         });
-        let state = AppState {
-            diarizer: recorder.clone(),
-        };
+        let state = state(recorder.clone());
         let wav = make_test_wav();
         let _ = diarize(State(state), HeaderMap::new(), Bytes::from(wav)).await;
         assert_eq!(*recorder.seen.lock().unwrap(), Some((None, None)));

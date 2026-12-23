@@ -1257,3 +1257,10 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - The API calls a new `POST /embed` service contract configured by `SAP_EMBEDDING_URL` / `embedding.url`. No model service implements that endpoint yet, so sample creation returns 503 without one.
 - Sample uploads are bounded to 10 MiB and held in memory for embedding; this is intended for short snippets, not long recordings.
 - Snippet deletion removes database records first and then attempts blob deletion; an orphaned object can remain if blob deletion fails.
+
+### Unified platform — speaker embedding endpoint and snippet matching
+
+- The diarization model service now exposes `POST /embed`, returning a 3D-Speaker embedding for WAV audio. It constructs a fresh extractor per request, matching the existing diarization pattern because the sherpa extractor is not safe to share across concurrent calls.
+- Async transcription workers now optionally match diarization speakers against snippet candidate centroids. Cluster audio is sliced from WAV utterance intervals, embedded, and compared by cosine similarity with a fixed `0.7` threshold; matches fill `external_id` and display name.
+- Matching is WAV-only and async-only for now. It does not learn or update snippets from accepted matches.
+- The diarization migration test binary still requires the native sherpa-onnx/onnxruntime libraries at link time in this environment; library/bin checks pass, but its tests were not executed here.

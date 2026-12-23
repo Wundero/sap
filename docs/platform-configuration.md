@@ -12,7 +12,7 @@ roles = ["api", "worker"]
 url = "postgres://sap:sap@postgres:5432/sap"
 
 [embedding]
-url = "http://embedding:8083" # optional speaker snippet embeddings
+url = "http://diarization:8082" # optional; provides /embed and /diarize
 
 [worker]
 asr_url = "http://asr-secondary:8081"

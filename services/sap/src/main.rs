@@ -14,15 +14,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = Config::load()?;
     let store = Store::connect(&config.database_url).await?;
 
+    let embedder: Option<Arc<dyn Embedder>> = config
+        .embedding_url
+        .clone()
+        .map(|url| Arc::new(HttpEmbedder::new(url)) as Arc<dyn Embedder>);
+
     if config.api {
-        let embedder: Option<Arc<dyn Embedder>> = config
-            .embedding_url
-            .clone()
-            .map(|url| Arc::new(HttpEmbedder::new(url)) as Arc<dyn Embedder>);
         let state = api::AppState {
             store: store.clone(),
             audio_stores: config.audio_stores.clone(),
-            embedder,
+            embedder: embedder.clone(),
         };
         let bind = config.bind;
         let app = api::router(state);
@@ -48,11 +49,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let store = store.clone();
             let audio_stores = config.audio_stores.clone();
             let transcriber = transcriber.clone();
+            let embedder = embedder.clone();
             let worker_id = format!("{}-{index}", config.worker_id);
             let assembly_store = store.clone();
             let assembly_destinations = audio_stores.clone();
             tokio::spawn(async move {
-                worker::run(store, audio_stores, transcriber, worker_id).await;
+                worker::run(store, audio_stores, transcriber, embedder, worker_id).await;
             });
             tokio::spawn(async move {
                 worker::run_session_assembly(

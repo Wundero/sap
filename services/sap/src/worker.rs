@@ -7,7 +7,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use sap_audio_store::AudioStoreRegistry;
 use sap_domain::{AudioObject, AudioObjectId, SessionId, SessionStatus, WorkKind};
-use sap_processing::{AudioInput, TranscribePolicy, Transcriber};
+use sap_processing::{
+    AudioInput, DEFAULT_MATCH_THRESHOLD, Embedder, SpeakerCandidate, TranscribePolicy, Transcriber,
+    match_speakers,
+};
 use sap_store::{Claim, Store};
 use sap_worker::{HandlerError, HandlerOutcome, WorkHandler, WorkerOptions, run_once};
 use serde::Deserialize;
@@ -18,6 +21,7 @@ struct TranscriptionHandler {
     store: Store,
     audio_stores: AudioStoreRegistry,
     transcriber: Arc<dyn Transcriber>,
+    embedder: Option<Arc<dyn Embedder>>,
 }
 
 #[async_trait]
@@ -49,7 +53,7 @@ impl WorkHandler for TranscriptionHandler {
             .map_err(|error| HandlerError::new(error.to_string()))?;
         let policy: TranscribePolicy = serde_json::from_value(claim.input.clone())
             .map_err(|error| HandlerError::new(format!("invalid policy: {error}")))?;
-        let transcript = self
+        let mut transcript = self
             .transcriber
             .transcribe(
                 AudioInput {
@@ -60,6 +64,33 @@ impl WorkHandler for TranscriptionHandler {
             )
             .await
             .map_err(|error| HandlerError::new(error.to_string()))?;
+        if let Some(embedder) = &self.embedder {
+            let speakers = self
+                .store
+                .list_speakers_with_embeddings()
+                .await
+                .map_err(|error| HandlerError::new(error.to_string()))?;
+            let candidates: Vec<SpeakerCandidate> = speakers
+                .into_iter()
+                .map(|entry| SpeakerCandidate {
+                    external_id: entry.speaker.external_id,
+                    display_name: entry.speaker.display_name,
+                    embeddings: entry.embeddings,
+                })
+                .collect();
+            match_speakers(
+                AudioInput {
+                    bytes: &bytes,
+                    media_type: &audio.media_type,
+                },
+                &mut transcript,
+                &candidates,
+                embedder.as_ref(),
+                DEFAULT_MATCH_THRESHOLD,
+            )
+            .await
+            .map_err(|error| HandlerError::new(error.to_string()))?;
+        }
         serde_json::to_value(transcript)
             .map(HandlerOutcome::Complete)
             .map_err(|error| HandlerError::new(format!("invalid transcript: {error}")))
@@ -70,12 +101,14 @@ pub async fn run(
     store: Store,
     audio_stores: AudioStoreRegistry,
     transcriber: Arc<dyn Transcriber>,
+    embedder: Option<Arc<dyn Embedder>>,
     worker_id: String,
 ) {
     let handler = TranscriptionHandler {
         store,
         audio_stores,
         transcriber,
+        embedder,
     };
     let options = WorkerOptions {
         worker_id,
@@ -296,6 +329,7 @@ mod tests {
             store: store.clone(),
             audio_stores,
             transcriber: Arc::new(SecondaryHttpTranscriber::new(server.uri())),
+            embedder: None,
         };
         let options = WorkerOptions {
             worker_id: "test-worker".into(),

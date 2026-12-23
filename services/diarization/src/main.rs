@@ -5,7 +5,7 @@ use axum::{
     Router,
     routing::{get, post},
 };
-use diarization::handler::{AppState, SherpaDiarizer, diarize, health};
+use diarization::handler::{AppState, SherpaDiarizer, SherpaEmbedder, diarize, embed, health};
 use sherpa_onnx::{
     FastClusteringConfig, OfflineSpeakerDiarizationConfig, OfflineSpeakerSegmentationModelConfig,
     OfflineSpeakerSegmentationPyannoteModelConfig, SpeakerEmbeddingExtractorConfig,
@@ -48,11 +48,13 @@ async fn main() -> anyhow::Result<()> {
     let diarizer = SherpaDiarizer::new(config);
     let state = AppState {
         diarizer: Arc::new(diarizer),
+        embedder: Arc::new(SherpaEmbedder::new(format!("{emb_path}/model.onnx"))),
     };
 
     let app = Router::new()
         .route("/health", get(health))
         .route("/diarize", post(diarize))
+        .route("/embed", post(embed))
         .layer(TraceLayer::new_for_http())
         .with_state(state);
 

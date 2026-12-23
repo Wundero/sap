@@ -1,5 +1,11 @@
 //! Shared speech processing operations used by live and asynchronous callers.
 
+mod speaker_match;
+
+pub use speaker_match::{
+    DEFAULT_MATCH_THRESHOLD, SpeakerCandidate, cosine_similarity, match_speakers,
+};
+
 use std::io::Cursor;
 
 use async_trait::async_trait;
@@ -193,6 +199,7 @@ fn assign_speakers(utterances: &mut Vec<Utterance>, turns: &[DiarizationTurn]) {
             if let Some(speaker) = best_speaker(utterance.start_ms, utterance.end_ms, turns) {
                 utterance.speaker = Some(Speaker {
                     id: speaker,
+                    external_id: None,
                     name: None,
                 });
             }
@@ -208,9 +215,13 @@ fn assign_speakers(utterances: &mut Vec<Utterance>, turns: &[DiarizationTurn]) {
             }
         }
         if groups.len() == 1 {
-            utterance.speaker = groups
-                .pop()
-                .and_then(|(speaker, _)| speaker.map(|id| Speaker { id, name: None }));
+            utterance.speaker = groups.pop().and_then(|(speaker, _)| {
+                speaker.map(|id| Speaker {
+                    id,
+                    external_id: None,
+                    name: None,
+                })
+            });
             result.push(utterance);
             continue;
         }
@@ -225,7 +236,11 @@ fn assign_speakers(utterances: &mut Vec<Utterance>, turns: &[DiarizationTurn]) {
                 start_ms,
                 end_ms,
                 text,
-                speaker: speaker.map(|id| Speaker { id, name: None }),
+                speaker: speaker.map(|id| Speaker {
+                    id,
+                    external_id: None,
+                    name: None,
+                }),
                 words,
             });
         }

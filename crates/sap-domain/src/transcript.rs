@@ -33,6 +33,8 @@ pub struct Word {
 pub struct Speaker {
     /// Cluster or identity label, stable within this transcript.
     pub id: String,
+    /// Optional caller-owned external identity resolved from snippets.
+    pub external_id: Option<String>,
     /// Optional display name resolved from a known speaker.
     pub name: Option<String>,
 }

@@ -1,0 +1,311 @@
+//! Resolve diarization clusters against enrolled speaker snippet embeddings.
+
+use std::collections::HashMap;
+use std::io::Cursor;
+
+use sap_domain::{Transcript, Utterance};
+
+use crate::{AudioInput, Embedder, TranscribeError};
+
+/// One enrolled speaker and its sample embeddings.
+#[derive(Debug, Clone)]
+pub struct SpeakerCandidate {
+    /// Caller-owned speaker identifier.
+    pub external_id: String,
+    /// Optional display name.
+    pub display_name: Option<String>,
+    /// Embeddings from the speaker's retained samples.
+    pub embeddings: Vec<Vec<f32>>,
+}
+
+/// Default minimum cosine similarity for accepting a speaker match.
+pub const DEFAULT_MATCH_THRESHOLD: f32 = 0.7;
+
+/// Labels matching diarization speakers in `transcript` from snippet candidates.
+///
+/// Non-WAV input and transcripts without diarization speakers are left unchanged.
+pub async fn match_speakers(
+    audio: AudioInput<'_>,
+    transcript: &mut Transcript,
+    candidates: &[SpeakerCandidate],
+    embedder: &dyn Embedder,
+    threshold: f32,
+) -> Result<(), TranscribeError> {
+    if candidates.is_empty() || !has_speakers(transcript) {
+        return Ok(());
+    }
+    let Ok((samples, sample_rate)) = decode_mono_wav(audio.bytes) else {
+        return Ok(());
+    };
+    let intervals = speaker_intervals(&transcript.utterances);
+    let mut cluster_embeddings = HashMap::new();
+    for (speaker_id, ranges) in intervals {
+        let clip = collect_ranges(&samples, sample_rate, &ranges);
+        if clip.is_empty() {
+            continue;
+        }
+        let bytes = encode_wav(&clip, sample_rate)?;
+        let embedding = embedder
+            .embed(AudioInput {
+                bytes: &bytes,
+                media_type: "audio/wav",
+            })
+            .await?;
+        cluster_embeddings.insert(speaker_id, embedding);
+    }
+    for utterance in &mut transcript.utterances {
+        let Some(speaker) = &mut utterance.speaker else {
+            continue;
+        };
+        let Some(embedding) = cluster_embeddings.get(&speaker.id) else {
+            continue;
+        };
+        if let Some(candidate) = best_candidate(embedding, candidates, threshold) {
+            speaker.external_id = Some(candidate.external_id.clone());
+            speaker.name = candidate.display_name.clone();
+        }
+    }
+    Ok(())
+}
+
+/// Computes cosine similarity, treating zero vectors as no similarity.
+#[must_use]
+pub fn cosine_similarity(left: &[f32], right: &[f32]) -> f32 {
+    if left.len() != right.len() {
+        return 0.0;
+    }
+    let mut dot = 0.0;
+    let mut left_norm = 0.0;
+    let mut right_norm = 0.0;
+    for (a, b) in left.iter().zip(right) {
+        dot += a * b;
+        left_norm += a * a;
+        right_norm += b * b;
+    }
+    if left_norm == 0.0 || right_norm == 0.0 {
+        return 0.0;
+    }
+    dot / (left_norm.sqrt() * right_norm.sqrt())
+}
+
+fn has_speakers(transcript: &Transcript) -> bool {
+    transcript
+        .utterances
+        .iter()
+        .any(|utterance| utterance.speaker.is_some())
+}
+
+fn speaker_intervals(utterances: &[Utterance]) -> HashMap<String, Vec<(u64, u64)>> {
+    let mut ranges: HashMap<String, Vec<(u64, u64)>> = HashMap::new();
+    for utterance in utterances {
+        if let Some(speaker) = &utterance.speaker {
+            ranges
+                .entry(speaker.id.clone())
+                .or_default()
+                .push((utterance.start_ms, utterance.end_ms));
+        }
+    }
+    ranges
+}
+
+fn collect_ranges(samples: &[f32], sample_rate: u32, ranges: &[(u64, u64)]) -> Vec<f32> {
+    let rate = u64::from(sample_rate);
+    let mut output = Vec::new();
+    for &(start_ms, end_ms) in ranges {
+        let start = (start_ms * rate / 1000) as usize;
+        let end = ((end_ms * rate / 1000) as usize).min(samples.len());
+        if start < end {
+            output.extend_from_slice(&samples[start..end]);
+        }
+    }
+    output
+}
+
+fn encode_wav(samples: &[f32], sample_rate: u32) -> Result<Vec<u8>, TranscribeError> {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut bytes = Vec::new();
+    let mut writer = hound::WavWriter::new(Cursor::new(&mut bytes), spec)
+        .map_err(|error| TranscribeError(format!("cannot encode speaker clip: {error}")))?;
+    for sample in samples {
+        let value = (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16;
+        writer
+            .write_sample(value)
+            .map_err(|error| TranscribeError(format!("cannot encode speaker clip: {error}")))?;
+    }
+    writer
+        .finalize()
+        .map_err(|error| TranscribeError(format!("cannot encode speaker clip: {error}")))?;
+    Ok(bytes)
+}
+
+fn decode_mono_wav(bytes: &[u8]) -> Result<(Vec<f32>, u32), ()> {
+    let mut reader = hound::WavReader::new(Cursor::new(bytes)).map_err(|_| ())?;
+    let spec = reader.spec();
+    let channels = usize::from(spec.channels);
+    if channels == 0 {
+        return Err(());
+    }
+    let samples: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Int => reader
+            .samples::<i16>()
+            .map(|sample| sample.map(|value| f32::from(value) / f32::from(i16::MAX)))
+            .collect::<Result<_, _>>()
+            .map_err(|_| ())?,
+        hound::SampleFormat::Float => reader
+            .samples::<f32>()
+            .collect::<Result<_, _>>()
+            .map_err(|_| ())?,
+    };
+    let mono = if channels > 1 {
+        samples
+            .chunks(channels)
+            .map(|chunk| chunk.iter().sum::<f32>() / channels as f32)
+            .collect()
+    } else {
+        samples
+    };
+    Ok((mono, spec.sample_rate))
+}
+
+fn best_candidate<'a>(
+    embedding: &[f32],
+    candidates: &'a [SpeakerCandidate],
+    threshold: f32,
+) -> Option<&'a SpeakerCandidate> {
+    let mut best: Option<(f32, &SpeakerCandidate)> = None;
+    for candidate in candidates {
+        if candidate.embeddings.is_empty() {
+            continue;
+        }
+        let centroid = centroid(&candidate.embeddings);
+        let similarity = cosine_similarity(embedding, &centroid);
+        if similarity >= threshold && best.is_none_or(|(score, _)| similarity > score) {
+            best = Some((similarity, candidate));
+        }
+    }
+    best.map(|(_, candidate)| candidate)
+}
+
+fn centroid(embeddings: &[Vec<f32>]) -> Vec<f32> {
+    let Some(first) = embeddings.first() else {
+        return Vec::new();
+    };
+    let mut sum = vec![0.0_f32; first.len()];
+    let mut count = 0_usize;
+    for embedding in embeddings {
+        if embedding.len() != sum.len() {
+            continue;
+        }
+        for (total, value) in sum.iter_mut().zip(embedding) {
+            *total += value;
+        }
+        count += 1;
+    }
+    if count > 0 {
+        for value in &mut sum {
+            *value /= count as f32;
+        }
+    }
+    sum
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct ConstantEmbedder(Vec<f32>);
+
+    #[async_trait::async_trait]
+    impl Embedder for ConstantEmbedder {
+        async fn embed(&self, _audio: AudioInput<'_>) -> Result<Vec<f32>, TranscribeError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn cosine_and_threshold_choose_best_candidate() {
+        assert!((cosine_similarity(&[1.0, 0.0], &[1.0, 0.0]) - 1.0).abs() < 1e-6);
+        assert_eq!(cosine_similarity(&[0.0, 0.0], &[1.0, 0.0]), 0.0);
+        let candidates = vec![
+            SpeakerCandidate {
+                external_id: "a".into(),
+                display_name: Some("A".into()),
+                embeddings: vec![vec![1.0, 0.0]],
+            },
+            SpeakerCandidate {
+                external_id: "b".into(),
+                display_name: Some("B".into()),
+                embeddings: vec![vec![0.0, 1.0]],
+            },
+        ];
+        assert_eq!(
+            best_candidate(&[0.9, 0.1], &candidates, 0.7)
+                .unwrap()
+                .external_id,
+            "a"
+        );
+        assert!(best_candidate(&[0.0, 0.0], &candidates, 0.7).is_none());
+    }
+
+    #[tokio::test]
+    async fn matching_sets_external_identity_and_display_name() {
+        let wav = wav_bytes();
+        let mut transcript = Transcript {
+            status: sap_domain::TranscriptStatus::Final,
+            language: None,
+            utterances: vec![Utterance {
+                id: uuid::Uuid::new_v4(),
+                start_ms: 0,
+                end_ms: 1000,
+                text: "hello".into(),
+                speaker: Some(sap_domain::Speaker {
+                    id: "speaker_00".into(),
+                    external_id: None,
+                    name: None,
+                }),
+                words: Vec::new(),
+            }],
+        };
+        let candidates = vec![SpeakerCandidate {
+            external_id: "customer-1".into(),
+            display_name: Some("Alex".into()),
+            embeddings: vec![vec![1.0, 0.0]],
+        }];
+        match_speakers(
+            AudioInput {
+                bytes: &wav,
+                media_type: "audio/wav",
+            },
+            &mut transcript,
+            &candidates,
+            &ConstantEmbedder(vec![1.0, 0.0]),
+            DEFAULT_MATCH_THRESHOLD,
+        )
+        .await
+        .unwrap();
+        let speaker = transcript.utterances[0].speaker.as_ref().unwrap();
+        assert_eq!(speaker.external_id.as_deref(), Some("customer-1"));
+        assert_eq!(speaker.name.as_deref(), Some("Alex"));
+    }
+
+    fn wav_bytes() -> Vec<u8> {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut bytes = Vec::new();
+        let mut writer = hound::WavWriter::new(Cursor::new(&mut bytes), spec).unwrap();
+        for index in 0..16_000 {
+            writer.write_sample((index % 100) as i16).unwrap();
+        }
+        writer.finalize().unwrap();
+        bytes
+    }
+}

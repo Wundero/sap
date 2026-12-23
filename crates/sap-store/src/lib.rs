@@ -53,6 +53,15 @@ pub struct SpeakerSampleRecord {
     /// Embedding computed from the sample audio.
     pub embedding: Vec<f32>,
 }
+/// A speaker and all sample embeddings used for matching.
+#[derive(Debug, Clone)]
+pub struct SpeakerWithEmbeddings {
+    /// Speaker identity.
+    pub speaker: SpeakerRecord,
+    /// Sample embeddings.
+    pub embeddings: Vec<Vec<f32>>,
+}
+
 /// A durable live session.
 #[derive(Debug, Clone)]
 pub struct SessionRecord {
@@ -858,6 +867,35 @@ impl Store {
                 })
             })
             .collect()
+    }
+
+    /// Lists every speaker with its sample embeddings for matching.
+    pub async fn list_speakers_with_embeddings(
+        &self,
+    ) -> Result<Vec<SpeakerWithEmbeddings>, StoreError> {
+        let rows =
+            sqlx::query("SELECT id, external_id, display_name FROM speakers ORDER BY created_at")
+                .fetch_all(&self.pool)
+                .await?;
+        let mut output = Vec::with_capacity(rows.len());
+        for row in rows {
+            let speaker = SpeakerRecord {
+                id: SpeakerId(row.try_get("id")?),
+                external_id: row.try_get("external_id")?,
+                display_name: row.try_get("display_name")?,
+            };
+            let embeddings = self
+                .list_speaker_samples(speaker.id)
+                .await?
+                .into_iter()
+                .map(|sample| sample.embedding)
+                .collect();
+            output.push(SpeakerWithEmbeddings {
+                speaker,
+                embeddings,
+            });
+        }
+        Ok(output)
     }
 
     /// Removes one sample and returns the audio object whose bytes should be deleted.

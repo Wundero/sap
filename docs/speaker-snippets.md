@@ -35,8 +35,8 @@ Samples are limited to 10 MiB. The server stores the audio in the audio destinat
 the configured embedding service (`SAP_EMBEDDING_URL` or `embedding.url`), and records the
 embedding and audio metadata in Postgres. The embedding service contract is
 `POST /embed` with raw audio bytes and an `audio/*` content type, returning
-`{"embedding": [ ... ]}`. Without a configured embedding service this endpoint returns
-`503`.
+`{"embedding": [ ... ]}`. The diarization service now exposes this endpoint using its
+3D-Speaker model. Without a configured embedding service sample creation returns `503`.
 
 Delete one sample or the entire speaker:
 
@@ -48,10 +48,18 @@ DELETE /v1/speakers/{speaker_id}
 Audio bytes are deleted from their destination after the corresponding database record
 is removed. A failed blob deletion can leave an unreferenced object for lifecycle cleanup.
 
+## Matching during transcription
+
+When a worker has an embedding service configured and diarization produced speaker
+clusters, it groups each cluster's utterance intervals from the WAV audio, extracts a
+cluster embedding, and compares it to the centroid of each speaker's sample embeddings.
+A match at or above cosine similarity `0.7` fills the speaker's `external_id` and display
+name. The threshold is currently fixed.
+
 ## Current limits
 
-- Transcription does not yet match diarization clusters against stored speaker samples.
-- Embeddings are stored as a float array in Postgres; moving to pgvector and adding
-  similarity matching is future work.
-- The embedding service endpoint itself is a new contract and is not yet implemented by a
-  model service in this repository.
+- Matching currently supports WAV audio only and runs in the asynchronous worker;
+  provisional live transcripts do not match snippets yet.
+- Embeddings are stored as a float array in Postgres; moving to pgvector and approximate
+  similarity search is future work.
+- The match threshold is hardcoded at `0.7` rather than configurable per job.

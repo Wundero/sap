@@ -81,16 +81,18 @@ This closes the session and replies `closed`.
 
 ## Closing and final processing
 
-Closing a session creates one job. Its first work item assembles the chunks in sequence
-order into `sessions/{session}/final` in the session destination, then atomically records
-the resulting audio object and queues transcription in the same job. A sequence gap or a
-multi-stream/multi-channel session fails assembly for now; multi-stream assembly is not
-implemented.
+Closing a session creates one job per `(stream_id, channel_index)` that has audio. Each
+job assembles its chunks in sequence order into
+`sessions/{session}/streams/{stream}/{channel}/final`, records the resulting audio object,
+and queues transcription in the same job. Every stream/channel must have contiguous
+sequences starting at zero.
+
+`GET /v1/sessions/{id}/transcript` returns `transcripts` entries tagged with `stream_id`
+and `channel_index`, plus `transcript` as the first entry for single-stream clients.
 
 ## Current limits
 
-- Assembly currently accepts only one `(stream_id, channel_index)` combination with
-  contiguous sequences starting at zero.
+- Assembly requires each stream/channel sequence to start at zero; gaps fail the attempt.
 - Provisional processing re-transcribes all accumulated audio at most once per second,
   so long sessions incur growing cost and latency. Incremental windows are future work.
 - Draft ranges are still stored before decoded-audio validation and are not used as hints

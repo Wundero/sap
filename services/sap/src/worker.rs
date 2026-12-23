@@ -138,6 +138,10 @@ struct AssembleSessionHandler {
 #[derive(Deserialize)]
 struct AssemblyInput {
     session_id: SessionId,
+    #[serde(default)]
+    stream_id: u16,
+    #[serde(default)]
+    channel_index: u16,
 }
 
 #[async_trait]
@@ -154,23 +158,18 @@ impl WorkHandler for AssembleSessionHandler {
         if session.status != SessionStatus::Closed {
             return Err(HandlerError::new("session is not closed"));
         }
-        let chunks = self
+        let chunks: Vec<_> = self
             .store
             .list_session_chunks(input.session_id)
             .await
-            .map_err(|error| HandlerError::new(error.to_string()))?;
+            .map_err(|error| HandlerError::new(error.to_string()))?
+            .into_iter()
+            .filter(|chunk| {
+                chunk.stream_id == input.stream_id && chunk.channel_index == input.channel_index
+            })
+            .collect();
         if chunks.is_empty() {
-            return Err(HandlerError::new("session has no audio chunks"));
-        }
-        let stream_id = chunks[0].stream_id;
-        let channel_index = chunks[0].channel_index;
-        if chunks
-            .iter()
-            .any(|chunk| chunk.stream_id != stream_id || chunk.channel_index != channel_index)
-        {
-            return Err(HandlerError::new(
-                "multi-stream/multi-channel assembly is not implemented",
-            ));
+            return Err(HandlerError::new("session stream has no audio chunks"));
         }
         for (expected, chunk) in chunks.iter().enumerate() {
             if chunk.sequence_index != expected as u64 {
@@ -207,7 +206,10 @@ impl WorkHandler for AssembleSessionHandler {
                 }
             });
         let mut reader = StreamReader::new(stream);
-        let key = format!("sessions/{}/final", input.session_id);
+        let key = format!(
+            "sessions/{}/streams/{}/{}/final",
+            input.session_id, input.stream_id, input.channel_index
+        );
         let stored = audio_store
             .put(&key, &mut reader)
             .await
@@ -384,7 +386,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let job = store.close_session(session).await.unwrap().unwrap();
+        let job = store.close_session(session).await.unwrap()[0];
 
         let registry_for_assembly = registry.clone();
         let handler = AssembleSessionHandler {
@@ -403,7 +405,7 @@ mod tests {
         assert!(!snapshot.job.audio_id.0.is_nil());
         assert_eq!(snapshot.job.status, sap_domain::JobStatus::Running);
         let mut reader = local
-            .get(&format!("sessions/{session}/final"))
+            .get(&format!("sessions/{session}/streams/0/0/final"))
             .await
             .unwrap();
         let mut bytes = Vec::new();

@@ -3,8 +3,10 @@ use std::sync::Arc;
 use sap_processing::{
     Embedder, HttpDiarizer, HttpEmbedder, ProcessingPipeline, SecondaryHttpTranscriber, Transcriber,
 };
+use sap_server::agent::AgentService;
 use sap_server::api;
 use sap_server::config::Config;
+use sap_server::retention;
 use sap_server::tts::TtsService;
 use sap_server::worker;
 use sap_store::Store;
@@ -31,6 +33,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ))
     });
 
+    let agent = config.llm_url.clone().map(|url| {
+        Arc::new(AgentService::new(
+            url,
+            config.llm_model.clone(),
+            config.llm_api_key.clone(),
+            config.llm_system_prompt.clone(),
+        ))
+    });
     if config.api {
         let state = api::AppState {
             store: store.clone(),
@@ -38,6 +48,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             embedder: embedder.clone(),
             live_transcriber: live_transcriber.clone(),
             tts: tts.clone(),
+            agent: agent.clone(),
         };
         let bind = config.bind;
         let app = api::router(state);
@@ -79,6 +90,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .await;
             });
         }
+    }
+
+    if config.retention_seconds > 0 {
+        let store = store.clone();
+        let audio_stores = config.audio_stores.clone();
+        let retention = std::time::Duration::from_secs(config.retention_seconds);
+        tokio::spawn(async move {
+            retention::run(store, audio_stores, retention).await;
+        });
     }
 
     tokio::signal::ctrl_c().await?;

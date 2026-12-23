@@ -1,109 +1,49 @@
 # AGENTS.md — SAP Monorepo
 
-Instructions for AI coding agents (OpenCode, OMO, Claude Code, etc.) working in this repository.
-
----
-
 ## After Every Large Unit of Work
 
-When completing a significant task (multi-file implementation, a plan phase, a feature), **always** do these three things before declaring done:
+1. Run formatting, tests, and clippy for touched packages.
+2. Record non-obvious findings in `DISCOVERIES.md`.
+3. Commit atomically with Conventional Commits and push.
 
-### 1. Clean build artifacts
+Do not run workspace-wide `cargo fmt --check` blindly: legacy model-service and admin code
+may have formatting debt. Format touched packages.
+
+## Architecture
+
+The unified platform design is `docs/specs/2026-12-23-unified-platform-design.md`.
+
+- `crates/sap-domain` — canonical domain types.
+- `crates/sap-store` — Postgres schema, repositories, work claiming, and embedded migrations.
+- `crates/sap-worker` — worker runtime with lease renewal.
+- `crates/sap-audio-store` — local and S3-compatible audio destinations.
+- `crates/sap-processing` — shared ASR, diarization, embedding, speaker matching, and media decoding.
+- `services/sap` — API and worker roles in one binary.
+- `services/asr-secondary`, `services/diarization`, `services/asr-tertiary` — model services.
+- `services/asr-primary`, `services/tts-primary`, `services/tts-fallback` — separately built Python model services.
+
+Postgres is the only authoritative datastore. There is no Redis. Audio bytes live in
+configured destinations, never in Postgres.
+
+## Tests and infrastructure
 
 ```bash
-cargo clean
+docker compose -f docker/platform-compose.yml up -d
+TEST_DATABASE_URL=postgres://sap:sap@localhost:5432/sap cargo test -p sap-store -p sap-worker
+TEST_DATABASE_URL=postgres://sap:sap@localhost:5432/sap cargo test -p sap-server
+cargo test -p sap-processing -p sap-audio-store
+TEST_S3_ENDPOINT=http://localhost:8333 REQUIRE_S3_TESTS=1 \
+  cargo test -p sap-audio-store --features s3 --test s3_integration
 ```
 
-Removes `target/` directory. Keeps the repo lean. Build artifacts are reproducible.
+`services/asr-secondary` and `services/diarization` require native `sherpa-onnx` and
+`onnxruntime` libraries to link their tests. `cargo check` works without them.
 
-### 2. Write notes in DISCOVERIES.md
-
-Document anything non-obvious encountered during implementation:
-- API quirks or version-specific behavior
-- Deviations from the plan spec and why
-- Dependency issues and workarounds
-- Test isolation tricks
-- Any decisions a future maintainer would need to understand
-
-Format: `### Phase XX — Task Name` with bulleted findings. Append to existing file.
-
-### 3. Commit and push changes
-
-```bash
-git add -A
-git commit -m "<conventional commit message>"
-git push
-```
-
-Atomic commits. One logical change per commit. Use [Conventional Commits](https://www.conventionalcommits.org/) format.
-
----
-
-## Repository Structure
-
-```
-sap/
-├── crates/          # Shared Rust libraries (sap-core, sap-queue, sap-redis, etc.)
-├── services/        # Binary service crates (gateway, workers, ASR services)
-├── admin/           # Next.js admin dashboard (Phase 09)
-├── admin-packages/  # Shared admin UI/config/db packages
-├── packages/        # Shared JS/TS packages (sap-client-sdk)
-├── migrations/      # Postgres SQL migrations
-├── docker/          # Docker Compose, configs, model storage
-├── plans/           # Phase implementation plans
-├── docs/            # Architecture, API, deployment docs
-├── scripts/         # Utility scripts
-```
-
----
-
-## Key Technical Details
-
-- **Language**: Rust edition 2024 (crates + services), TypeScript (admin, packages)
-- **Build**: Cargo workspace (`crates/*`, `services/*`), Bun workspace (`services/*`, `admin`, `packages/*`)
-- **Orchestration**: Turborepo for task running
-- **Infra**: Redis 7 (streams), Postgres 16 + pgvector
-- **Testing**: `cargo test --workspace` for Rust, `bun test` for JS/TS
-- **Linting**: `cargo clippy --workspace -- -D warnings`, `oxlint` for JS/TS
-
-### Workspace Lints
+## Workspace lints
 
 - `unsafe_code = "deny"`
-- `missing_docs = "warn"` — all public items need doc comments
-- `unused_crate_dependencies = "warn"` — only include deps your crate actually uses
-- Clippy: `all = "warn"`, `pedantic = "warn"`, `nursery = "warn"`, `cargo = "warn"`
+- `missing_docs = "warn"`
+- `unused_crate_dependencies = "warn"`
+- clippy `all`, `pedantic`, `nursery`, `cargo` warnings
 
-### Running Tests
-
-```bash
-# All Rust tests
-cargo test --workspace
-
-# Specific crate
-cargo test -p sap-core
-
-# Redis-dependent tests (need docker compose up -d first)
-cargo test -p sap-redis -- --test-threads=1
-
-# All JS tests
-bun run test
-```
-
-### Running Infrastructure
-
-```bash
-docker compose -f docker/docker-compose.yml up -d   # Start Redis + Postgres
-docker compose -f docker/docker-compose.yml down     # Stop
-```
-
----
-
-## Plan Files
-
-Implementation plans live in `plans/`. Each plan specifies tasks, dependencies, verification steps, and commit strategy. When implementing a plan:
-
-1. Read the full plan first
-2. Follow the dependency graph exactly
-3. Parallelize independent tasks
-4. Gate at each wave boundary (all tests pass, clippy clean, fmt clean)
-5. Commit atomically per task
+Run clippy with `-D warnings` for packages you change.

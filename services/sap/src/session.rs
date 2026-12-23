@@ -91,13 +91,19 @@ pub(crate) async fn get_transcript(
         .get_session(id)
         .await?
         .ok_or_else(|| ApiError::NotFound("session not found".into()))?;
-    let transcript = state.store.get_session_transcript(id).await?;
+    let transcripts = state.store.get_session_transcripts(id).await?;
     let provisional = state.store.get_session_provisional_transcript(id).await?;
+    let transcript = transcripts.first().map(|entry| entry.transcript.clone());
     Ok(Json(json!({
         "session_id": id,
         "status": record.status,
         "final_job_id": record.final_job_id,
         "transcript": transcript,
+        "transcripts": transcripts.into_iter().map(|entry| json!({
+            "stream_id": entry.stream_id,
+            "channel_index": entry.channel_index,
+            "transcript": entry.transcript,
+        })).collect::<Vec<_>>(),
         "provisional": provisional,
     })))
 }
@@ -217,11 +223,11 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, session_id: Sessi
     }
 }
 
-async fn send(socket: &mut WebSocket, value: Value) -> Result<(), axum::Error> {
+pub(crate) async fn send(socket: &mut WebSocket, value: Value) -> Result<(), axum::Error> {
     socket.send(Message::Text(value.to_string())).await
 }
 
-async fn publish_live(
+pub(crate) async fn publish_live(
     state: &AppState,
     record: &sap_store::SessionRecord,
     audio: &[u8],
@@ -254,7 +260,7 @@ async fn publish_live(
     Ok(transcript)
 }
 
-async fn load_session_audio(
+pub(crate) async fn load_session_audio(
     state: &AppState,
     record: &sap_store::SessionRecord,
 ) -> Result<Vec<u8>, String> {
@@ -280,7 +286,7 @@ async fn load_session_audio(
     Ok(audio)
 }
 
-fn chunk_ack(bytes: &[u8]) -> Option<Value> {
+pub(crate) fn chunk_ack(bytes: &[u8]) -> Option<Value> {
     (bytes.len() >= 12).then(|| {
         json!({
             "type": "chunk_ack",
@@ -292,7 +298,7 @@ fn chunk_ack(bytes: &[u8]) -> Option<Value> {
 }
 
 /// Returns `(fatal, message)`.
-async fn handle_chunk(
+pub(crate) async fn handle_chunk(
     state: &AppState,
     session_id: SessionId,
     bytes: &[u8],

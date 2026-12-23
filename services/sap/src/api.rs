@@ -24,6 +24,7 @@ pub struct AppState {
     pub embedder: Option<Arc<dyn Embedder>>,
     pub live_transcriber: Option<Arc<dyn Transcriber>>,
     pub tts: Option<Arc<crate::tts::TtsService>>,
+    pub agent: Option<Arc<crate::agent::AgentService>>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -59,6 +60,30 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/tts/stream/:request_id/cancel",
             post(crate::tts::cancel_tts),
+        )
+        .route(
+            "/v1/conversations",
+            post(crate::conversations::create_conversation),
+        )
+        .route(
+            "/v1/conversations/:conversation_id",
+            get(crate::conversations::get_conversation),
+        )
+        .route(
+            "/v1/conversations/:conversation_id/stop",
+            post(crate::conversations::stop_conversation),
+        )
+        .route(
+            "/v1/conversations/:conversation_id/stream",
+            get(crate::conversations::attach_stream),
+        )
+        .route(
+            "/v1/conversations/:conversation_id/turns",
+            post(crate::conversations::create_turn),
+        )
+        .route(
+            "/v1/conversations/:conversation_id/turns/:turn_id/audio",
+            post(crate::conversations::turn_audio),
         )
         .with_state(state)
 }
@@ -158,6 +183,7 @@ pub(crate) enum ApiError {
     BadRequest(String),
     NotFound(String),
     Unavailable(String),
+    Upstream(String),
     Internal(String),
 }
 
@@ -173,6 +199,7 @@ impl IntoResponse for ApiError {
             Self::BadRequest(message) => (StatusCode::BAD_REQUEST, message),
             Self::NotFound(message) => (StatusCode::NOT_FOUND, message),
             Self::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message),
+            Self::Upstream(message) => (StatusCode::BAD_GATEWAY, message),
             Self::Internal(message) => {
                 tracing::error!(%message, "API request failed");
                 (

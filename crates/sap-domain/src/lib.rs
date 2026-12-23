@@ -3,7 +3,7 @@
 mod session;
 mod transcript;
 
-pub use session::{DraftAnnotation, DraftMode, SessionId, SessionStatus};
+pub use session::{ConversationState, DraftAnnotation, DraftMode, SessionId, SessionStatus};
 pub use transcript::{Speaker, Transcript, TranscriptStatus, Utterance, Word};
 
 use serde::{Deserialize, Serialize};
@@ -61,6 +61,14 @@ id_type!(
 id_type!(
     /// Identifies a stored transcript.
     TranscriptId
+);
+id_type!(
+    /// Identifies a durable conversation.
+    ConversationId
+);
+id_type!(
+    /// Identifies one conversation turn.
+    TurnId
 );
 
 /// The kind of operation a worker can claim.

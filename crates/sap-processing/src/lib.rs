@@ -21,6 +21,10 @@ pub struct TranscribePolicy {
     pub min_speakers: Option<u32>,
     /// Optional upper bound on distinct speakers.
     pub max_speakers: Option<u32>,
+    /// Session stream identifier for session-derived work.
+    pub stream_id: Option<u16>,
+    /// Session channel identifier for session-derived work.
+    pub channel_index: Option<u16>,
 }
 
 /// Audio input for a processing operation.

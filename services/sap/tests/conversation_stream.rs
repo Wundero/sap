@@ -1,0 +1,164 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use futures_util::{SinkExt, StreamExt};
+use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
+use sap_domain::{Transcript, TranscriptStatus, Utterance};
+use sap_processing::{AudioInput, TranscribeError, TranscribePolicy, Transcriber};
+use sap_server::agent::AgentService;
+use sap_server::api;
+use sap_server::tts::TtsService;
+use sap_store::Store;
+use tokio_tungstenite::tungstenite::Message;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+struct FakeLive;
+
+#[async_trait]
+impl Transcriber for FakeLive {
+    async fn transcribe(
+        &self,
+        _audio: AudioInput<'_>,
+        _policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        Ok(Transcript {
+            status: TranscriptStatus::Final,
+            language: Some("en".into()),
+            utterances: vec![Utterance {
+                id: uuid::Uuid::new_v4(),
+                start_ms: 0,
+                end_ms: 100,
+                text: "hey there".into(),
+                speaker: None,
+                words: Vec::new(),
+            }],
+        })
+    }
+}
+
+#[tokio::test]
+async fn conversation_ws_wakes_answers_and_streams_audio() {
+    let url = std::env::var("TEST_DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
+    let store = Store::connect(&url).await.unwrap();
+    let root = std::env::temp_dir().join(format!("sap-conv-ws-{}", uuid::Uuid::new_v4()));
+    let local = Arc::new(LocalAudioStore::new(&root));
+    let stores: HashMap<String, Arc<dyn AudioStore>> =
+        HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
+    let llm = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "choices": [{"message": {"content": "Hello back"}}]
+        })))
+        .mount(&llm)
+        .await;
+    let tts = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/audio/speech"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"spoken".to_vec()))
+        .mount(&tts)
+        .await;
+    let app = api::router(api::AppState {
+        store: store.clone(),
+        audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        embedder: None,
+        live_transcriber: Some(Arc::new(FakeLive)),
+        tts: Some(Arc::new(TtsService::new(
+            Some(tts.uri()),
+            None,
+            "default".into(),
+        ))),
+        agent: Some(Arc::new(AgentService::new(
+            llm.uri(),
+            "test".into(),
+            None,
+            "system".into(),
+        ))),
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = reqwest::Client::new();
+    let conversation: serde_json::Value = client
+        .post(format!("http://{address}/v1/conversations"))
+        .json(&serde_json::json!({
+            "wake_phrases": ["hey"],
+            "end_of_thought_silence_ms": 200,
+            "language": "en"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = conversation["id"].as_str().unwrap();
+    let (mut socket, _) =
+        tokio_tungstenite::connect_async(format!("ws://{address}/v1/conversations/{id}/stream"))
+            .await
+            .unwrap();
+    let mut frame = Vec::new();
+    frame.extend_from_slice(&0_u16.to_be_bytes());
+    frame.extend_from_slice(&0_u16.to_be_bytes());
+    frame.extend_from_slice(&0_u64.to_be_bytes());
+    frame.extend_from_slice(&wav_bytes());
+    socket.send(Message::Binary(frame)).await.unwrap();
+
+    let mut saw_wake = false;
+    let mut saw_assistant = false;
+    let mut saw_audio = false;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while std::time::Instant::now() < deadline && !(saw_wake && saw_assistant && saw_audio) {
+        let message = tokio::time::timeout(Duration::from_millis(500), socket.next())
+            .await
+            .ok()
+            .flatten()
+            .and_then(Result::ok);
+        match message {
+            Some(Message::Text(text)) => {
+                let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+                match value["type"].as_str() {
+                    Some("wake_detected") => saw_wake = true,
+                    Some("assistant_text") => {
+                        assert_eq!(value["text"], "Hello back");
+                        saw_assistant = true;
+                    }
+                    _ => {}
+                }
+            }
+            Some(Message::Binary(bytes)) => {
+                assert_eq!(bytes.as_slice(), b"spoken");
+                saw_audio = true;
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_wake && saw_assistant && saw_audio);
+    server.abort();
+    let _ = tokio::fs::remove_dir_all(root).await;
+}
+
+fn wav_bytes() -> Vec<u8> {
+    let data_len: u32 = 16000;
+    let mut bytes = Vec::with_capacity(44 + data_len as usize);
+    bytes.extend_from_slice(b"RIFF");
+    bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
+    bytes.extend_from_slice(b"WAVEfmt ");
+    bytes.extend_from_slice(&16_u32.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes());
+    bytes.extend_from_slice(&1_u16.to_le_bytes());
+    bytes.extend_from_slice(&16000_u32.to_le_bytes());
+    bytes.extend_from_slice(&32000_u32.to_le_bytes());
+    bytes.extend_from_slice(&2_u16.to_le_bytes());
+    bytes.extend_from_slice(&16_u16.to_le_bytes());
+    bytes.extend_from_slice(b"data");
+    bytes.extend_from_slice(&data_len.to_le_bytes());
+    bytes.resize(44 + data_len as usize, 0);
+    bytes
+}

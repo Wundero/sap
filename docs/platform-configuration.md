@@ -14,6 +14,15 @@ url = "postgres://sap:sap@postgres:5432/sap"
 [embedding]
 url = "http://diarization:8082" # optional; provides /embed and /diarize
 
+[agent]
+llm_url = "http://llm:8000" # optional conversational replies
+model = "default"
+# api_key = "..."
+system_prompt = "You are a concise, helpful voice assistant."
+
+[retention]
+seconds = 2592000 # optional finished-job retention; 0/omitted disables pruning
+
 [tts]
 primary_url = "http://tts-primary:8000" # optional
 fallback_url = "http://tts-fallback:8001" # optional
@@ -56,6 +65,10 @@ secret_access_key = "..."
 - `SAP_EMBEDDING_URL` or `embedding.url` enables speaker snippet embedding computation.
 - `SAP_TTS_PRIMARY_URL`, `SAP_TTS_FALLBACK_URL`, and `SAP_TTS_DEFAULT_VOICE` configure
   streaming TTS.
+- `SAP_LLM_URL`, `SAP_LLM_MODEL`, `SAP_LLM_API_KEY`, and `SAP_LLM_SYSTEM_PROMPT` configure
+  conversation replies.
+- `SAP_RETENTION_SECONDS` enables periodic pruning of finished jobs, result transcript
+  rows, and unreferenced audio objects older than the interval.
 - Uploads select a destination with `POST /v1/audio?destination=archive`. Omission uses
   the default. The destination name and object key are stored with the audio metadata;
   workers resolve the same name from their own configuration.

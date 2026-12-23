@@ -1289,3 +1289,11 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - TTS now uses the common API process with primary/fallback upstream URLs, language detection, and Postgres-backed cancellation checked per forwarded audio chunk.
 - Voice ids currently pass through to whichever tier handles the request; mapped preset catalogs are not implemented.
 - Fallback is only attempted on failure to open the upstream stream; a mid-stream failure is not retried.
+
+### Unified platform — conversations, multi-stream assembly, retention, legacy removal
+
+- Conversations now persist active/stopped state and user/assistant turns, call an OpenAI-compatible LLM, and synthesize spoken replies. The conversation WebSocket detects configured wake phrases in provisional text, uses silence-based end-of-thought, cancels TTS on barge-in, and streams audio bytes as binary frames.
+- Closed sessions create one assembly/transcription job per `(stream_id, channel_index)`; transcripts store stream/channel columns and session transcript responses include an array of results.
+- Finished jobs and their transcripts/audio metadata can be pruned after configured retention; blob deletion follows successful metadata removal.
+- Legacy Redis workers, gateways, queue/state crates, old compose/config files, old migrations, plans, PRDs, and obsolete docs were removed. New server and model services remain in the workspace.
+- Wake matching is substring-based, end-of-thought is silence-based, LLM calls are non-streaming, and there is no auth/quota yet. These are implementation limits, not hidden compatibility paths.

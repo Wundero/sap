@@ -84,3 +84,24 @@ pub struct DraftAnnotation {
     /// Draft text. Never authoritative and never passed to agent tools.
     pub text: String,
 }
+
+/// Lifecycle of a conversational agent session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversationState {
+    /// Accepting turns and audio.
+    Active,
+    /// Terminal; no further turns are accepted.
+    Stopped,
+}
+
+impl ConversationState {
+    /// Returns the value stored in Postgres.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Stopped => "stopped",
+        }
+    }
+}

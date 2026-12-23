@@ -1,0 +1,393 @@
+use std::time::{Duration, Instant};
+
+use axum::Json;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use futures_util::StreamExt;
+use sap_domain::{ConversationId, DraftMode, TurnId};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::api::{ApiError, AppState};
+use crate::tts::TtsError;
+
+#[derive(Deserialize)]
+pub(crate) struct CreateConversation {
+    #[serde(default)]
+    destination: Option<String>,
+    #[serde(default = "default_media_type")]
+    media_type: String,
+    #[serde(default)]
+    policy: Value,
+    #[serde(default)]
+    voice: Option<String>,
+    #[serde(default)]
+    language: Option<String>,
+    #[serde(default)]
+    wake_phrases: Vec<String>,
+    #[serde(default)]
+    end_of_thought_silence_ms: Option<u64>,
+}
+
+fn default_media_type() -> String {
+    "audio/webm".into()
+}
+
+pub(crate) async fn create_conversation(
+    State(state): State<AppState>,
+    Json(request): Json<CreateConversation>,
+) -> Result<Json<Value>, ApiError> {
+    let destination = request
+        .destination
+        .unwrap_or_else(|| state.audio_stores.default_name().to_owned());
+    if !state.audio_stores.contains(&destination) {
+        return Err(ApiError::BadRequest(format!(
+            "unknown destination '{destination}'"
+        )));
+    }
+    let policy = if request.policy.is_null() {
+        json!({})
+    } else {
+        request.policy
+    };
+    let session_id = state
+        .store
+        .create_session(&destination, DraftMode::Server, &request.media_type, policy)
+        .await?;
+    let config = json!({
+        "voice": request.voice,
+        "language": request.language,
+        "wake_phrases": request.wake_phrases,
+        "end_of_thought_silence_ms": request.end_of_thought_silence_ms.unwrap_or(1000),
+    });
+    let id = state.store.create_conversation(session_id, config).await?;
+    Ok(Json(json!({
+        "id": id,
+        "session_id": session_id,
+        "stream_url": format!("/v1/conversations/{id}/stream"),
+        "session_stream_url": format!("/v1/sessions/{session_id}/stream"),
+        "stop_url": format!("/v1/conversations/{id}/stop"),
+    })))
+}
+
+pub(crate) async fn get_conversation(
+    State(state): State<AppState>,
+    Path(conversation_id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let record = state
+        .store
+        .get_conversation(ConversationId(conversation_id))
+        .await?
+        .ok_or_else(|| ApiError::NotFound("conversation not found".into()))?;
+    Ok(Json(json!({
+        "id": record.id,
+        "session_id": record.session_id,
+        "state": record.state,
+        "config": record.config,
+    })))
+}
+
+pub(crate) async fn stop_conversation(
+    State(state): State<AppState>,
+    Path(conversation_id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    let id = ConversationId(conversation_id);
+    if state.store.get_conversation(id).await?.is_none() {
+        return Err(ApiError::NotFound("conversation not found".into()));
+    }
+    state.store.stop_conversation(id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct CreateTurn {
+    text: String,
+}
+
+pub(crate) async fn create_turn(
+    State(state): State<AppState>,
+    Path(conversation_id): Path<Uuid>,
+    Json(request): Json<CreateTurn>,
+) -> Result<Json<Value>, ApiError> {
+    if request.text.trim().is_empty() {
+        return Err(ApiError::BadRequest("text must not be empty".into()));
+    }
+    let conversation = state
+        .store
+        .get_conversation(ConversationId(conversation_id))
+        .await?
+        .ok_or_else(|| ApiError::NotFound("conversation not found".into()))?;
+    if conversation.state != sap_domain::ConversationState::Active {
+        return Err(ApiError::BadRequest("conversation is stopped".into()));
+    }
+    let agent = state
+        .agent
+        .as_ref()
+        .ok_or_else(|| ApiError::Unavailable("LLM is not configured".into()))?;
+    let reply = agent
+        .answer(&request.text)
+        .await
+        .map_err(ApiError::Upstream)?;
+    let turn_id = state
+        .store
+        .add_turn(conversation.id, &request.text, &reply)
+        .await?;
+    Ok(Json(json!({
+        "turn_id": turn_id,
+        "reply": reply,
+        "audio_url": format!("/v1/conversations/{conversation_id}/turns/{turn_id}/audio"),
+    })))
+}
+
+pub(crate) async fn turn_audio(
+    State(state): State<AppState>,
+    Path((conversation_id, turn_id)): Path<(Uuid, Uuid)>,
+) -> Result<axum::response::Response, ApiError> {
+    let conversation = state
+        .store
+        .get_conversation(ConversationId(conversation_id))
+        .await?
+        .ok_or_else(|| ApiError::NotFound("conversation not found".into()))?;
+    let turn = state
+        .store
+        .get_turn(conversation.id, TurnId(turn_id))
+        .await?
+        .ok_or_else(|| ApiError::NotFound("turn not found".into()))?;
+    let tts = state
+        .tts
+        .as_ref()
+        .ok_or_else(|| ApiError::Unavailable("TTS is not configured".into()))?;
+    let voice = conversation.config.get("voice").and_then(Value::as_str);
+    let language = conversation.config.get("language").and_then(Value::as_str);
+    let result = tts
+        .start(&state.store, &turn.assistant_text, language, voice)
+        .await
+        .map_err(|error| match error {
+            TtsError::BadRequest(message) | TtsError::Unavailable(message) => {
+                ApiError::BadRequest(message)
+            }
+            TtsError::Store(error) => ApiError::from(error),
+        })?;
+    Ok(crate::tts::tts_response(result))
+}
+
+pub(crate) async fn attach_stream(
+    State(state): State<AppState>,
+    Path(conversation_id): Path<Uuid>,
+    upgrade: WebSocketUpgrade,
+) -> Result<Response, ApiError> {
+    let conversation = state
+        .store
+        .get_conversation(ConversationId(conversation_id))
+        .await?
+        .ok_or_else(|| ApiError::NotFound("conversation not found".into()))?;
+    Ok(upgrade
+        .on_upgrade(move |socket| handle_conversation_socket(socket, state, conversation))
+        .into_response())
+}
+
+async fn handle_conversation_socket(
+    mut socket: WebSocket,
+    state: AppState,
+    conversation: sap_store::ConversationRecord,
+) {
+    let Ok(Some(session)) = state.store.get_session(conversation.session_id).await else {
+        return;
+    };
+    let wake_phrases: Vec<String> = conversation
+        .config
+        .get("wake_phrases")
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|value| value.to_lowercase())
+                .filter(|value| !value.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    let silence_ms = conversation
+        .config
+        .get("end_of_thought_silence_ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(1000);
+    let mut active = wake_phrases.is_empty();
+    let mut audio = crate::session::load_session_audio(&state, &session)
+        .await
+        .unwrap_or_default();
+    let mut last_audio = Instant::now();
+    let mut last_transcript = None;
+    let mut last_live: Option<Instant> = None;
+    let mut pending: Option<Message> = None;
+
+    loop {
+        let message = if let Some(message) = pending.take() {
+            Some(message)
+        } else {
+            match tokio::time::timeout(Duration::from_millis(100), socket.recv()).await {
+                Ok(Some(Ok(message))) => Some(message),
+                Ok(Some(Err(_))) | Ok(None) => break,
+                Err(_) => None,
+            }
+        };
+        match message {
+            Some(Message::Binary(bytes)) => {
+                if let Err(error) = crate::session::handle_chunk(&state, session.id, &bytes).await {
+                    let _ = crate::session::send(
+                        &mut socket,
+                        json!({"type": "error", "message": error.1}),
+                    )
+                    .await;
+                    if error.0 {
+                        break;
+                    }
+                    continue;
+                }
+                if let Some(ack) = crate::session::chunk_ack(&bytes) {
+                    let _ = crate::session::send(&mut socket, ack).await;
+                }
+                audio.extend_from_slice(&bytes[12..]);
+                last_audio = Instant::now();
+                let due =
+                    last_live.is_none_or(|instant| instant.elapsed() >= Duration::from_millis(500));
+                if due
+                    && let Ok(transcript) =
+                        crate::session::publish_live(&state, &session, &audio).await
+                {
+                    last_live = Some(Instant::now());
+                    let text = transcript_text(&transcript);
+                    let _ = crate::session::send(
+                        &mut socket,
+                        json!({"type": "transcript", "transcript": transcript}),
+                    )
+                    .await;
+                    if !active {
+                        let lower = text.to_lowercase();
+                        if let Some(matched) = wake_phrases
+                            .iter()
+                            .find(|phrase| lower.contains(phrase.as_str()))
+                        {
+                            active = true;
+                            let _ = crate::session::send(
+                                &mut socket,
+                                json!({"type": "wake_detected", "matched_phrase": matched}),
+                            )
+                            .await;
+                        }
+                    }
+                    last_transcript = (!text.trim().is_empty()).then_some(text);
+                }
+            }
+            Some(Message::Text(text)) => {
+                if let Ok(control) = serde_json::from_str::<Control>(&text) {
+                    match control {
+                        Control::Stop => {
+                            let _ = state.store.stop_conversation(conversation.id).await;
+                            let _ =
+                                crate::session::send(&mut socket, json!({"type": "stopped"})).await;
+                            break;
+                        }
+                    }
+                }
+            }
+            Some(Message::Close(_)) => break,
+            _ => {
+                if active
+                    && last_audio.elapsed() >= Duration::from_millis(silence_ms)
+                    && let Some(text) = last_transcript.take()
+                {
+                    pending = run_agent_turn(&mut socket, &state, &conversation, &text).await;
+                    last_audio = Instant::now();
+                }
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum Control {
+    Stop,
+}
+
+fn transcript_text(transcript: &sap_domain::Transcript) -> String {
+    transcript
+        .utterances
+        .iter()
+        .map(|utterance| utterance.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+async fn run_agent_turn(
+    socket: &mut WebSocket,
+    state: &AppState,
+    conversation: &sap_store::ConversationRecord,
+    text: &str,
+) -> Option<Message> {
+    let Some(agent) = &state.agent else {
+        let _ = crate::session::send(
+            socket,
+            json!({"type": "error", "message": "LLM is not configured"}),
+        )
+        .await;
+        return None;
+    };
+    let reply = match agent.answer(text).await {
+        Ok(reply) => reply,
+        Err(error) => {
+            let _ = crate::session::send(socket, json!({"type": "error", "message": error})).await;
+            return None;
+        }
+    };
+    if let Err(error) = state.store.add_turn(conversation.id, text, &reply).await {
+        let _ = crate::session::send(
+            socket,
+            json!({"type": "error", "message": error.to_string()}),
+        )
+        .await;
+        return None;
+    }
+    let _ = crate::session::send(socket, json!({"type": "assistant_text", "text": reply})).await;
+    let Some(tts) = &state.tts else {
+        return None;
+    };
+    let language = conversation.config.get("language").and_then(Value::as_str);
+    let voice = conversation.config.get("voice").and_then(Value::as_str);
+    let Ok(mut audio) = tts.start(&state.store, &reply, language, voice).await else {
+        return None;
+    };
+    let _ = crate::session::send(
+        socket,
+        json!({"type": "tts_start", "request_id": audio.request_id}),
+    )
+    .await;
+    loop {
+        tokio::select! {
+            chunk = audio.stream.next() => match chunk {
+                Some(Ok(bytes)) => {
+                    if socket.send(Message::Binary(bytes.to_vec())).await.is_err() {
+                        return Some(Message::Close(None));
+                    }
+                }
+                Some(Err(_)) | None => break,
+            },
+            message = socket.recv() => match message {
+                Some(Ok(Message::Binary(bytes))) => {
+                    let _ = state.store.cancel_tts_request(audio.request_id).await;
+                    let _ = crate::session::send(socket, json!({"type": "barge_in"})).await;
+                    return Some(Message::Binary(bytes));
+                }
+                Some(Ok(Message::Close(frame))) => return Some(Message::Close(frame)),
+                Some(Err(_)) | None => return Some(Message::Close(None)),
+                _ => {}
+            }
+        }
+    }
+    let _ = crate::session::send(socket, json!({"type": "tts_end"})).await;
+    None
+}

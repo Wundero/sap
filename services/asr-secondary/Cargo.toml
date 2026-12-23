@@ -24,7 +24,6 @@ tower-http = { workspace = true }
 sherpa-onnx = { workspace = true }
 hound = { workspace = true }
 async-trait = { workspace = true }
-sap-core = { path = "../../crates/sap-core" }
 
 [dev-dependencies]
 tokio-test = { workspace = true }

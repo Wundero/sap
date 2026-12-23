@@ -18,6 +18,11 @@ pub struct Config {
     pub tts_primary_url: Option<String>,
     pub tts_fallback_url: Option<String>,
     pub tts_default_voice: String,
+    pub llm_url: Option<String>,
+    pub llm_model: String,
+    pub llm_api_key: Option<String>,
+    pub llm_system_prompt: String,
+    pub retention_seconds: u64,
     pub worker_id: String,
     pub worker_concurrency: usize,
 }
@@ -36,6 +41,10 @@ struct FileConfig {
     embedding: EmbeddingConfig,
     #[serde(default)]
     tts: TtsConfig,
+    #[serde(default)]
+    agent: AgentConfig,
+    #[serde(default)]
+    retention: RetentionConfig,
 }
 
 #[derive(Default, Deserialize)]
@@ -85,6 +94,19 @@ struct TtsConfig {
 }
 
 #[derive(Default, Deserialize)]
+struct AgentConfig {
+    llm_url: Option<String>,
+    model: Option<String>,
+    api_key: Option<String>,
+    system_prompt: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct RetentionConfig {
+    seconds: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
 struct WorkerConfig {
     asr_url: Option<String>,
     diarization_url: Option<String>,
@@ -128,6 +150,19 @@ impl Config {
             .ok()
             .or(file.tts.default_voice)
             .unwrap_or_else(|| "default".into());
+        let llm_url = std::env::var("SAP_LLM_URL").ok().or(file.agent.llm_url);
+        let llm_model = std::env::var("SAP_LLM_MODEL")
+            .ok()
+            .or(file.agent.model)
+            .unwrap_or_else(|| "default".into());
+        let llm_api_key = std::env::var("SAP_LLM_API_KEY").ok().or(file.agent.api_key);
+        let llm_system_prompt = std::env::var("SAP_LLM_SYSTEM_PROMPT")
+            .ok()
+            .or(file.agent.system_prompt)
+            .unwrap_or_else(|| "You are a concise, helpful voice assistant.".into());
+        let retention_seconds = env_parse("SAP_RETENTION_SECONDS")?
+            .or(file.retention.seconds)
+            .unwrap_or(0);
         let worker_concurrency = env_parse("SAP_WORKER_CONCURRENCY")?
             .or(file.worker.concurrency)
             .unwrap_or(1);
@@ -153,6 +188,11 @@ impl Config {
             tts_primary_url,
             tts_fallback_url,
             tts_default_voice,
+            llm_url,
+            llm_model,
+            llm_api_key,
+            llm_system_prompt,
+            retention_seconds,
             worker_id: std::env::var("SAP_WORKER_ID")
                 .ok()
                 .or(file.worker.id)

@@ -1,8 +1,0 @@
-{
-  "name": "dlq-worker",
-  "private": true,
-  "scripts": {
-    "build": "cargo build --release",
-    "test": "cargo test"
-  }
-}

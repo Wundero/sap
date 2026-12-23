@@ -20,7 +20,7 @@ const FINETUNE_LANGUAGES: &[&str] = &["es-mx-latam", "pt-br", "es-es", "pt-pt", 
 /// # Examples
 ///
 /// ```
-/// use tts_gateway::lid::normalize_language;
+/// use sap_server::lid::normalize_language;
 /// assert_eq!(normalize_language("en-US"), "en");
 /// assert_eq!(normalize_language("pt-BR"), "pt-br");
 /// assert_eq!(normalize_language("ES-MX-LATAM"), "es-mx-latam");

@@ -1,0 +1,112 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
+use sap_server::agent::AgentService;
+use sap_server::api;
+use sap_server::tts::TtsService;
+use sap_store::Store;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+#[tokio::test]
+async fn conversation_turn_gets_answer_and_streams_spoken_reply() {
+    let url = std::env::var("TEST_DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
+    let store = Store::connect(&url).await.unwrap();
+    let root = std::env::temp_dir().join(format!("sap-conv-test-{}", uuid::Uuid::new_v4()));
+    let local = Arc::new(LocalAudioStore::new(&root));
+    let stores: HashMap<String, Arc<dyn AudioStore>> =
+        HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
+    let llm = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "choices": [{"message": {"content": "Hi there"}}]
+        })))
+        .mount(&llm)
+        .await;
+    let tts = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/audio/speech"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"reply-audio".to_vec()))
+        .mount(&tts)
+        .await;
+
+    let app = api::router(api::AppState {
+        store: store.clone(),
+        audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        embedder: None,
+        live_transcriber: None,
+        tts: Some(Arc::new(TtsService::new(
+            Some(tts.uri()),
+            None,
+            "default".into(),
+        ))),
+        agent: Some(Arc::new(AgentService::new(
+            llm.uri(),
+            "test-model".into(),
+            None,
+            "system".into(),
+        ))),
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = reqwest::Client::new();
+
+    let conversation: serde_json::Value = client
+        .post(format!("http://{address}/v1/conversations"))
+        .json(&serde_json::json!({"voice": "v1", "language": "en"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let id = conversation["id"].as_str().unwrap();
+
+    let turn: serde_json::Value = client
+        .post(format!("http://{address}/v1/conversations/{id}/turns"))
+        .json(&serde_json::json!({"text": "Hello"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(turn["reply"], "Hi there");
+    let audio = client
+        .post(format!(
+            "http://{address}{}",
+            turn["audio_url"].as_str().unwrap()
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(audio.status(), reqwest::StatusCode::ACCEPTED);
+    assert_eq!(audio.bytes().await.unwrap().as_ref(), b"reply-audio");
+
+    assert_eq!(
+        client
+            .post(format!("http://{address}/v1/conversations/{id}/stop"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        reqwest::StatusCode::NO_CONTENT
+    );
+    let rejected = client
+        .post(format!("http://{address}/v1/conversations/{id}/turns"))
+        .json(&serde_json::json!({"text": "Again"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rejected.status(), reqwest::StatusCode::BAD_REQUEST);
+    server.abort();
+    let _ = tokio::fs::remove_dir_all(root).await;
+}

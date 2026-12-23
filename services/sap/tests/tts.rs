@@ -31,6 +31,7 @@ async fn app(primary: Option<String>, fallback: Option<String>) -> (Store, axum:
             fallback,
             "default".into(),
         ))),
+        agent: None,
     });
     (store, app)
 }

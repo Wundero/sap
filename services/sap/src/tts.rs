@@ -1,3 +1,5 @@
+use std::pin::Pin;
+
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, State};
@@ -5,9 +7,9 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
+use sap_store::Store;
 use serde::Deserialize;
 use serde_json::json;
-use std::pin::Pin;
 use uuid::Uuid;
 
 use crate::api::{ApiError, AppState};
@@ -24,6 +26,23 @@ pub struct TtsService {
     primary_url: Option<String>,
     fallback_url: Option<String>,
     default_voice: String,
+}
+
+pub struct TtsStream {
+    pub request_id: Uuid,
+    pub stream: Pin<Box<dyn Stream<Item = Result<Bytes, std::io::Error>> + Send>>,
+}
+
+pub enum TtsError {
+    BadRequest(String),
+    Unavailable(String),
+    Store(sap_store::StoreError),
+}
+
+impl From<sap_store::StoreError> for TtsError {
+    fn from(error: sap_store::StoreError) -> Self {
+        Self::Store(error)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -89,70 +108,101 @@ impl TtsService {
         }
         Ok(response)
     }
+
+    /// Starts a cancellable streaming synthesis request.
+    pub async fn start(
+        &self,
+        store: &Store,
+        text: &str,
+        language: Option<&str>,
+        voice: Option<&str>,
+    ) -> Result<TtsStream, TtsError> {
+        if text.trim().is_empty() {
+            return Err(TtsError::BadRequest("text must not be empty".into()));
+        }
+        if text.chars().count() > 10_000 {
+            return Err(TtsError::BadRequest("text exceeds 10000 characters".into()));
+        }
+        let language = lid::resolve_language(text, language)
+            .ok_or_else(|| TtsError::BadRequest("could not determine language".into()))?;
+        let url = self
+            .tier_url(&language)
+            .ok_or_else(|| TtsError::BadRequest(format!("language not supported: {language}")))?
+            .to_owned();
+        let voice = voice
+            .map(str::to_owned)
+            .unwrap_or_else(|| self.default_voice.clone());
+        let id = Uuid::new_v4();
+        store.create_tts_request(id).await?;
+        let upstream = match self.open_upstream(&url, text, &language, &voice).await {
+            Ok(response) => response,
+            Err(primary_error) => {
+                let fallback = self
+                    .fallback_url
+                    .as_deref()
+                    .filter(|fallback| *fallback != url)
+                    .ok_or_else(|| TtsError::BadRequest(primary_error.clone()))?;
+                self.open_upstream(fallback, text, &language, &voice)
+                    .await
+                    .map_err(TtsError::BadRequest)?
+            }
+        };
+        let store = store.clone();
+        let stream: Pin<Box<dyn Stream<Item = Result<Bytes, std::io::Error>> + Send>> =
+            Box::pin(async_stream::try_stream! {
+                let mut upstream = Box::pin(upstream.bytes_stream());
+                while let Some(chunk) = upstream.next().await {
+                    if store.is_tts_request_cancelled(id).await.unwrap_or(true) {
+                        break;
+                    }
+                    let chunk: Bytes = chunk.map_err(std::io::Error::other)?;
+                    yield chunk;
+                }
+            });
+        Ok(TtsStream {
+            request_id: id,
+            stream,
+        })
+    }
 }
 
 pub(crate) async fn tts_stream(
     State(state): State<AppState>,
     Json(request): Json<TtsRequest>,
 ) -> Result<Response, ApiError> {
-    if request.text.trim().is_empty() {
-        return Err(ApiError::BadRequest("text must not be empty".into()));
-    }
-    if request.text.chars().count() > 10_000 {
-        return Err(ApiError::BadRequest("text exceeds 10000 characters".into()));
-    }
     let tts = state
         .tts
         .as_ref()
         .ok_or_else(|| ApiError::Unavailable("TTS is not configured".into()))?;
-    let language = lid::resolve_language(&request.text, request.language.as_deref())
-        .ok_or_else(|| ApiError::BadRequest("could not determine language".into()))?;
-    let url = tts
-        .tier_url(&language)
-        .ok_or_else(|| ApiError::BadRequest(format!("language not supported: {language}")))?
-        .to_owned();
-    let voice = request.voice.unwrap_or_else(|| tts.default_voice.clone());
-    let id = Uuid::new_v4();
-    state.store.create_tts_request(id).await?;
-
-    let upstream = match tts
-        .open_upstream(&url, &request.text, &language, &voice)
+    let result = tts
+        .start(
+            &state.store,
+            &request.text,
+            request.language.as_deref(),
+            request.voice.as_deref(),
+        )
         .await
-    {
-        Ok(response) => response,
-        Err(primary_error) => {
-            let fallback = tts
-                .fallback_url
-                .as_deref()
-                .filter(|fallback| *fallback != url)
-                .ok_or_else(|| ApiError::BadRequest(primary_error.clone()))?;
-            tts.open_upstream(fallback, &request.text, &language, &voice)
-                .await
-                .map_err(ApiError::BadRequest)?
-        }
-    };
-    let store = state.store.clone();
-    let stream: Pin<Box<dyn Stream<Item = Result<Bytes, std::io::Error>> + Send>> =
-        Box::pin(async_stream::try_stream! {
-            let mut upstream = Box::pin(upstream.bytes_stream());
-            while let Some(chunk) = upstream.next().await {
-                if store.is_tts_request_cancelled(id).await.unwrap_or(true) {
-                    break;
-                }
-                let chunk: Bytes = chunk.map_err(std::io::Error::other)?;
-                yield chunk;
+        .map_err(|error| match error {
+            TtsError::BadRequest(message) | TtsError::Unavailable(message) => {
+                ApiError::BadRequest(message)
             }
-        });
-    let mut response = Response::new(Body::from_stream(stream));
+            TtsError::Store(error) => ApiError::from(error),
+        })?;
+    Ok(tts_response(result))
+}
+
+pub(crate) fn tts_response(result: TtsStream) -> Response {
+    let mut response = Response::new(Body::from_stream(result.stream));
     *response.status_mut() = StatusCode::ACCEPTED;
     response
         .headers_mut()
         .insert(header::CONTENT_TYPE, HeaderValue::from_static("audio/wav"));
     response.headers_mut().insert(
         "x-tts-request-id",
-        HeaderValue::from_str(&id.to_string()).expect("uuid is a valid header value"),
+        HeaderValue::from_str(&result.request_id.to_string())
+            .expect("uuid is a valid header value"),
     );
-    Ok(response)
+    response
 }
 
 pub(crate) async fn cancel_tts(

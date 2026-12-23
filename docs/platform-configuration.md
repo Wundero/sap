@@ -14,6 +14,11 @@ url = "postgres://sap:sap@postgres:5432/sap"
 [embedding]
 url = "http://diarization:8082" # optional; provides /embed and /diarize
 
+[tts]
+primary_url = "http://tts-primary:8000" # optional
+fallback_url = "http://tts-fallback:8001" # optional
+default_voice = "default"
+
 [worker]
 asr_url = "http://asr-secondary:8081"
 diarization_url = "http://diarization:8082" # optional
@@ -49,6 +54,8 @@ secret_access_key = "..."
 - The S3 destination uses path-style requests and accepts a custom endpoint, so it works
   with MinIO and other S3-compatible services.
 - `SAP_EMBEDDING_URL` or `embedding.url` enables speaker snippet embedding computation.
+- `SAP_TTS_PRIMARY_URL`, `SAP_TTS_FALLBACK_URL`, and `SAP_TTS_DEFAULT_VOICE` configure
+  streaming TTS.
 - Uploads select a destination with `POST /v1/audio?destination=archive`. Omission uses
   the default. The destination name and object key are stored with the audio metadata;
   workers resolve the same name from their own configuration.

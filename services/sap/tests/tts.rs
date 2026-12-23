@@ -1,0 +1,113 @@
+use std::sync::Arc;
+
+use sap_audio_store::AudioStoreRegistry;
+use sap_server::api;
+use sap_server::tts::TtsService;
+use sap_store::Store;
+use serde_json::Value;
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+async fn app(primary: Option<String>, fallback: Option<String>) -> (Store, axum::Router) {
+    let url = std::env::var("TEST_DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
+    let store = Store::connect(&url).await.unwrap();
+    let stores = std::collections::HashMap::new();
+    let app = api::router(api::AppState {
+        store: store.clone(),
+        audio_stores: AudioStoreRegistry::new("local", stores).unwrap_or_else(|_| {
+            let local: Arc<dyn sap_audio_store::AudioStore> =
+                Arc::new(sap_audio_store::LocalAudioStore::new("/tmp/sap-tts-test"));
+            AudioStoreRegistry::new(
+                "local",
+                std::collections::HashMap::from([("local".to_owned(), local)]),
+            )
+            .unwrap()
+        }),
+        embedder: None,
+        live_transcriber: None,
+        tts: Some(Arc::new(TtsService::new(
+            primary,
+            fallback,
+            "default".into(),
+        ))),
+    });
+    (store, app)
+}
+
+#[tokio::test]
+async fn streams_from_primary_and_records_request_id() {
+    let upstream = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/audio/speech"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"primary-audio".to_vec()))
+        .mount(&upstream)
+        .await;
+    let (_store, app) = app(Some(upstream.uri()), None).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let response = reqwest::Client::new()
+        .post(format!("http://{address}/v1/tts/stream"))
+        .json(&serde_json::json!({"text": "hello there", "voice": "v1"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::ACCEPTED);
+    let id = response.headers()["x-tts-request-id"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(!id.is_empty());
+    assert_eq!(response.bytes().await.unwrap().as_ref(), b"primary-audio");
+
+    let cancelled = reqwest::Client::new()
+        .post(format!("http://{address}/v1/tts/stream/{id}/cancel"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cancelled.status(), reqwest::StatusCode::NO_CONTENT);
+    server.abort();
+}
+
+#[tokio::test]
+async fn falls_back_when_primary_fails_and_rejects_unknown_cancel() {
+    let primary = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/audio/speech"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&primary)
+        .await;
+    let fallback = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/audio/speech"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"fallback-audio".to_vec()))
+        .mount(&fallback)
+        .await;
+    let (_store, app) = app(Some(primary.uri()), Some(fallback.uri())).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let response = reqwest::Client::new()
+        .post(format!("http://{address}/v1/tts/stream"))
+        .json(&serde_json::json!({"text": "hello there"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::ACCEPTED);
+    assert_eq!(response.bytes().await.unwrap().as_ref(), b"fallback-audio");
+
+    let bad = reqwest::Client::new()
+        .post(format!(
+            "http://{address}/v1/tts/stream/{}/cancel",
+            uuid::Uuid::new_v4()
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad.status(), reqwest::StatusCode::NOT_FOUND);
+    let _: Value = serde_json::json!({});
+    server.abort();
+}

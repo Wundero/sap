@@ -5,6 +5,7 @@ use sap_processing::{
 };
 use sap_server::api;
 use sap_server::config::Config;
+use sap_server::tts::TtsService;
 use sap_server::worker;
 use sap_store::Store;
 
@@ -22,6 +23,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .asr_url
         .clone()
         .map(|url| Arc::new(SecondaryHttpTranscriber::new(url)) as Arc<dyn Transcriber>);
+    let tts = (config.tts_primary_url.is_some() || config.tts_fallback_url.is_some()).then(|| {
+        Arc::new(TtsService::new(
+            config.tts_primary_url.clone(),
+            config.tts_fallback_url.clone(),
+            config.tts_default_voice.clone(),
+        ))
+    });
 
     if config.api {
         let state = api::AppState {
@@ -29,6 +37,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             audio_stores: config.audio_stores.clone(),
             embedder: embedder.clone(),
             live_transcriber: live_transcriber.clone(),
+            tts: tts.clone(),
         };
         let bind = config.bind;
         let app = api::router(state);

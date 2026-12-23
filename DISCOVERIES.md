@@ -1283,3 +1283,9 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - Encoded accumulated audio is decoded through the `ffmpeg` binary to 16 kHz mono WAV before live ASR. Reconnects reconstruct the accumulated audio from stored chunks.
 - Live updates are throttled to one publish per second per connection, but still retranscribe all accumulated audio; this is a correctness-first implementation with a known O(n²) cost for long sessions.
 - Final transcript publication marks the session's provisional transcripts superseded. Draft annotations remain unused by final processing and are still not validated against decoded duration.
+
+### Unified platform — streaming TTS in the API role
+
+- TTS now uses the common API process with primary/fallback upstream URLs, language detection, and Postgres-backed cancellation checked per forwarded audio chunk.
+- Voice ids currently pass through to whichever tier handles the request; mapped preset catalogs are not implemented.
+- Fallback is only attempted on failure to open the upstream stream; a mid-stream failure is not retried.

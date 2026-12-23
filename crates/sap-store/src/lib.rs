@@ -908,6 +908,34 @@ impl Store {
         Ok(AudioObjectId(audio_id))
     }
 
+    /// Records a streaming TTS request before synthesis begins.
+    pub async fn create_tts_request(&self, id: Uuid) -> Result<(), StoreError> {
+        sqlx::query("INSERT INTO tts_requests (id) VALUES ($1)")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Requests cancellation of a streaming TTS request.
+    pub async fn cancel_tts_request(&self, id: Uuid) -> Result<bool, StoreError> {
+        let result = sqlx::query("UPDATE tts_requests SET cancelled = true WHERE id = $1")
+            .bind(id)
+            .execute(&self.pool)
+            .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// Returns whether a streaming TTS request has been cancelled.
+    pub async fn is_tts_request_cancelled(&self, id: Uuid) -> Result<bool, StoreError> {
+        let cancelled: Option<bool> =
+            sqlx::query_scalar("SELECT cancelled FROM tts_requests WHERE id = $1")
+                .bind(id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(cancelled.unwrap_or(true))
+    }
+
     /// Creates a speaker identity supplied by the caller.
     pub async fn create_speaker(
         &self,

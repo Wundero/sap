@@ -15,6 +15,9 @@ pub struct Config {
     pub asr_url: Option<String>,
     pub diarization_url: Option<String>,
     pub embedding_url: Option<String>,
+    pub tts_primary_url: Option<String>,
+    pub tts_fallback_url: Option<String>,
+    pub tts_default_voice: String,
     pub worker_id: String,
     pub worker_concurrency: usize,
 }
@@ -31,6 +34,8 @@ struct FileConfig {
     worker: WorkerConfig,
     #[serde(default)]
     embedding: EmbeddingConfig,
+    #[serde(default)]
+    tts: TtsConfig,
 }
 
 #[derive(Default, Deserialize)]
@@ -73,6 +78,13 @@ struct EmbeddingConfig {
 }
 
 #[derive(Default, Deserialize)]
+struct TtsConfig {
+    primary_url: Option<String>,
+    fallback_url: Option<String>,
+    default_voice: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
 struct WorkerConfig {
     asr_url: Option<String>,
     diarization_url: Option<String>,
@@ -106,6 +118,16 @@ impl Config {
         let embedding_url = std::env::var("SAP_EMBEDDING_URL")
             .ok()
             .or(file.embedding.url);
+        let tts_primary_url = std::env::var("SAP_TTS_PRIMARY_URL")
+            .ok()
+            .or(file.tts.primary_url);
+        let tts_fallback_url = std::env::var("SAP_TTS_FALLBACK_URL")
+            .ok()
+            .or(file.tts.fallback_url);
+        let tts_default_voice = std::env::var("SAP_TTS_DEFAULT_VOICE")
+            .ok()
+            .or(file.tts.default_voice)
+            .unwrap_or_else(|| "default".into());
         let worker_concurrency = env_parse("SAP_WORKER_CONCURRENCY")?
             .or(file.worker.concurrency)
             .unwrap_or(1);
@@ -128,6 +150,9 @@ impl Config {
             asr_url,
             diarization_url,
             embedding_url,
+            tts_primary_url,
+            tts_fallback_url,
+            tts_default_voice,
             worker_id: std::env::var("SAP_WORKER_ID")
                 .ok()
                 .or(file.worker.id)

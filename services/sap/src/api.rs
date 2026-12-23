@@ -23,6 +23,7 @@ pub struct AppState {
     pub audio_stores: AudioStoreRegistry,
     pub embedder: Option<Arc<dyn Embedder>>,
     pub live_transcriber: Option<Arc<dyn Transcriber>>,
+    pub tts: Option<Arc<crate::tts::TtsService>>,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -53,6 +54,11 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/speakers/:speaker_id/samples/:sample_id",
             delete(crate::snippets::delete_sample),
+        )
+        .route("/v1/tts/stream", post(crate::tts::tts_stream))
+        .route(
+            "/v1/tts/stream/:request_id/cancel",
+            post(crate::tts::cancel_tts),
         )
         .with_state(state)
 }

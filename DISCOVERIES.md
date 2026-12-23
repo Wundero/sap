@@ -1244,3 +1244,9 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - The S3 integration test covers both a small PUT and a 9 MiB multipart upload against SeaweedFS. It skips without `TEST_S3_ENDPOINT` unless `REQUIRE_S3_TESTS=1` is set.
 - Closing a session with chunks creates one job whose assembly work transitions to transcription inside the same job. `WorkHandler` can return `Committed` when it has atomically recorded completion and successor work, so the worker runtime does not complete the lease a second time.
 - Assembly currently rejects multiple `(stream_id, channel_index)` combinations and requires contiguous sequences from zero. Multi-stream assembly remains future work.
+
+### Unified platform — optional diarization stage
+
+- `sap-processing` now supports an optional diarizer after transcription. It calls the existing `/diarize` HTTP service and assigns speakers to words by maximum time overlap, splitting an utterance when the speaker changes.
+- Diarization is configured per worker with `SAP_DIARIZATION_URL` or `worker.diarization_url`; without it, results remain speakerless.
+- Diarization failure fails the transcription attempt and follows normal job retry. The service currently requires WAV input, so encoded session formats still need decoding/preprocessing before production use.

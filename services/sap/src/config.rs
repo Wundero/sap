@@ -13,6 +13,7 @@ pub struct Config {
     pub api: bool,
     pub worker: bool,
     pub asr_url: Option<String>,
+    pub diarization_url: Option<String>,
     pub worker_id: String,
     pub worker_concurrency: usize,
 }
@@ -66,6 +67,7 @@ enum DestinationConfig {
 #[derive(Default, Deserialize)]
 struct WorkerConfig {
     asr_url: Option<String>,
+    diarization_url: Option<String>,
     id: Option<String>,
     concurrency: Option<usize>,
 }
@@ -100,6 +102,9 @@ impl Config {
             return Err("worker concurrency must be at least 1".into());
         }
         let asr_url = std::env::var("SAP_ASR_URL").ok().or(file.worker.asr_url);
+        let diarization_url = std::env::var("SAP_DIARIZATION_URL")
+            .ok()
+            .or(file.worker.diarization_url);
         if worker && asr_url.is_none() {
             return Err("worker role requires SAP_ASR_URL or worker.asr_url".into());
         }
@@ -110,6 +115,7 @@ impl Config {
             api,
             worker,
             asr_url,
+            diarization_url,
             worker_id: std::env::var("SAP_WORKER_ID")
                 .ok()
                 .or(file.worker.id)

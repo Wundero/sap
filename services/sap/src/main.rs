@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use sap_processing::SecondaryHttpTranscriber;
+use sap_processing::{HttpDiarizer, ProcessingPipeline, SecondaryHttpTranscriber, Transcriber};
 use sap_server::api;
 use sap_server::config::Config;
 use sap_server::worker;
@@ -30,7 +30,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     if config.worker {
         let asr_url = config.asr_url.ok_or("worker role requires SAP_ASR_URL")?;
-        let transcriber = Arc::new(SecondaryHttpTranscriber::new(asr_url));
+        let transcriber: Arc<dyn Transcriber> = match config.diarization_url {
+            Some(diarization_url) => Arc::new(ProcessingPipeline::new(
+                Box::new(SecondaryHttpTranscriber::new(asr_url)),
+                Some(Box::new(HttpDiarizer::new(diarization_url))),
+            )),
+            None => Arc::new(SecondaryHttpTranscriber::new(asr_url)),
+        };
         for index in 0..config.worker_concurrency {
             let store = store.clone();
             let audio_stores = config.audio_stores.clone();

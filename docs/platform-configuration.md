@@ -13,6 +13,7 @@ url = "postgres://sap:sap@postgres:5432/sap"
 
 [worker]
 asr_url = "http://asr-secondary:8081"
+diarization_url = "http://diarization:8082" # optional
 concurrency = 2
 
 [audio]
@@ -38,8 +39,10 @@ secret_access_key = "..."
   named `local` rooted at `SAP_AUDIO_DIR` (default `./data/audio`).
 - `SAP_DEFAULT_DESTINATION` overrides `audio.default_destination` and requires that the
   name exists.
-- `SAP_BIND`, `SAP_ROLES`, `SAP_WORKER_CONCURRENCY`, `SAP_WORKER_ID`, and `SAP_ASR_URL`
-  override the matching file values. `DATABASE_URL` overrides `database.url`.
+- `SAP_BIND`, `SAP_ROLES`, `SAP_WORKER_CONCURRENCY`, `SAP_WORKER_ID`, `SAP_ASR_URL`, and
+  `SAP_DIARIZATION_URL` override the matching file values. `DATABASE_URL` overrides
+  `database.url`. When diarization is configured, the shared processing pipeline assigns
+  speakers by overlapping transcript words with diarization turns.
 - The S3 destination uses path-style requests and accepts a custom endpoint, so it works
   with MinIO and other S3-compatible services.
 - Uploads select a destination with `POST /v1/audio?destination=archive`. Omission uses

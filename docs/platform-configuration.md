@@ -1,0 +1,50 @@
+# Unified platform configuration
+
+`sap-server` reads environment variables and, when `SAP_CONFIG` points to a TOML file, that
+file. Environment variables override file values.
+
+```toml
+[server]
+bind = "0.0.0.0:8080"
+roles = ["api", "worker"]
+
+[database]
+url = "postgres://sap:sap@postgres:5432/sap"
+
+[worker]
+asr_url = "http://asr-secondary:8081"
+concurrency = 2
+
+[audio]
+default_destination = "local"
+
+[audio.destinations.local]
+type = "local"
+root = "/var/lib/sap/audio"
+
+[audio.destinations.archive]
+type = "s3"
+endpoint = "https://s3.us-east-1.amazonaws.com"
+bucket = "speech-archive"
+region = "us-east-1"
+access_key_id = "..."
+secret_access_key = "..."
+# session_token = "..."
+```
+
+- `roles` is `api`, `worker`, or both. A local process can run both; production can deploy
+  the same binary twice.
+- `SAP_CONFIG` selects the file. Without a file, the default is one local destination
+  named `local` rooted at `SAP_AUDIO_DIR` (default `./data/audio`).
+- `SAP_DEFAULT_DESTINATION` overrides `audio.default_destination` and requires that the
+  name exists.
+- `SAP_BIND`, `SAP_ROLES`, `SAP_WORKER_CONCURRENCY`, `SAP_WORKER_ID`, and `SAP_ASR_URL`
+  override the matching file values. `DATABASE_URL` overrides `database.url`.
+- The S3 destination uses path-style requests and accepts a custom endpoint, so it works
+  with MinIO and other S3-compatible services.
+- Uploads select a destination with `POST /v1/audio?destination=archive`. Omission uses
+  the default. The destination name and object key are stored with the audio metadata;
+  workers resolve the same name from their own configuration.
+
+Credentials currently live in the configuration file; protect its permissions. Secret
+references through an external secret manager are future work.

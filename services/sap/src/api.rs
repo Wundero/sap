@@ -1,14 +1,13 @@
 use std::io;
-use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::TryStreamExt;
-use sap_audio_store::AudioStore;
+use sap_audio_store::AudioStoreRegistry;
 use sap_domain::{AudioObject, AudioObjectId, JobId};
 use sap_store::Store;
 use serde::Deserialize;
@@ -19,7 +18,7 @@ use uuid::Uuid;
 #[derive(Clone)]
 pub struct AppState {
     pub store: Store,
-    pub audio_store: Arc<dyn AudioStore>,
+    pub audio_stores: AudioStoreRegistry,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -35,11 +34,24 @@ async fn health() -> &'static str {
     "ok"
 }
 
+#[derive(Deserialize)]
+struct UploadQuery {
+    destination: Option<String>,
+}
+
 async fn upload_audio(
     State(state): State<AppState>,
+    Query(query): Query<UploadQuery>,
     headers: HeaderMap,
     body: Body,
 ) -> Result<Json<Value>, ApiError> {
+    let destination = query
+        .destination
+        .unwrap_or_else(|| state.audio_stores.default_name().to_owned());
+    let audio_store = state
+        .audio_stores
+        .get(&destination)
+        .ok_or_else(|| ApiError::BadRequest(format!("unknown destination '{destination}'")))?;
     let media_type = headers
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
@@ -51,8 +63,7 @@ async fn upload_audio(
         .into_data_stream()
         .map_err(|error| io::Error::other(error.to_string()));
     let mut reader = StreamReader::new(stream);
-    let stored = state
-        .audio_store
+    let stored = audio_store
         .put(&key, &mut reader)
         .await
         .map_err(|error| ApiError::Internal(error.to_string()))?;
@@ -60,7 +71,7 @@ async fn upload_audio(
         .map_err(|_| ApiError::Internal("audio object is too large".into()))?;
     let audio = AudioObject {
         id,
-        destination: "local".into(),
+        destination,
         object_key: key,
         media_type,
         size_bytes,
@@ -111,6 +122,7 @@ async fn get_job(
 }
 
 enum ApiError {
+    BadRequest(String),
     NotFound(String),
     Internal(String),
 }
@@ -124,6 +136,7 @@ impl From<sap_store::StoreError> for ApiError {
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, message) = match self {
+            Self::BadRequest(message) => (StatusCode::BAD_REQUEST, message),
             Self::NotFound(message) => (StatusCode::NOT_FOUND, message),
             Self::Internal(message) => {
                 tracing::error!(%message, "API request failed");

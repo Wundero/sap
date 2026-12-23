@@ -7,8 +7,11 @@
 use std::io;
 use std::path::PathBuf;
 
+mod registry;
 #[cfg(feature = "s3")]
 mod s3;
+
+pub use registry::AudioStoreRegistry;
 
 #[cfg(feature = "s3")]
 pub use s3::{S3AudioStore, S3Credentials};

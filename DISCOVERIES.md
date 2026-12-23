@@ -1223,3 +1223,10 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - Worker claim execution renews leases while the handler runs and stops recording an outcome if renewal loses ownership. Handler failures become retryable attempts, not worker crashes.
 - The first slice reads the complete audio object into memory before calling the existing ASR service. Streaming model input and ranged processing remain required before large-file production use.
 - `sap-audio-store` has an S3-compatible implementation behind its default-off `s3` feature. The new server does not wire named destination configuration yet.
+
+### Unified platform — named audio destinations
+
+- `sap-server` now loads optional TOML configuration (`SAP_CONFIG`) and builds a named audio-store registry; environment variables retain precedence for common server settings.
+- Uploads select a destination with `POST /v1/audio?destination=...`, defaulting to the configured default. Audio metadata stores the name, and workers resolve it from their own registry.
+- S3 support is enabled in the server build but no live S3 endpoint has been exercised; constructor and key-validation tests only.
+- Credentials are direct config values for now; external secret references are deferred.

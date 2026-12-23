@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use sap_audio_store::AudioStore;
+use sap_audio_store::AudioStoreRegistry;
 use sap_domain::WorkKind;
 use sap_processing::{AudioInput, TranscribePolicy, Transcriber};
 use sap_store::{Claim, Store};
@@ -12,7 +12,7 @@ use tokio::io::AsyncReadExt;
 
 struct TranscriptionHandler {
     store: Store,
-    audio_store: Arc<dyn AudioStore>,
+    audio_stores: AudioStoreRegistry,
     transcriber: Arc<dyn Transcriber>,
 }
 
@@ -31,14 +31,10 @@ impl WorkHandler for TranscriptionHandler {
             .await
             .map_err(|error| HandlerError::new(error.to_string()))?
             .ok_or_else(|| HandlerError::new("audio object disappeared"))?;
-        if audio.destination != "local" {
-            return Err(HandlerError::new(format!(
-                "unsupported destination {}",
-                audio.destination
-            )));
-        }
-        let mut reader = self
-            .audio_store
+        let audio_store = self.audio_stores.get(&audio.destination).ok_or_else(|| {
+            HandlerError::new(format!("unknown destination {}", audio.destination))
+        })?;
+        let mut reader = audio_store
             .get(&audio.object_key)
             .await
             .map_err(|error| HandlerError::new(error.to_string()))?;
@@ -67,13 +63,13 @@ impl WorkHandler for TranscriptionHandler {
 
 pub async fn run(
     store: Store,
-    audio_store: Arc<dyn AudioStore>,
+    audio_stores: AudioStoreRegistry,
     transcriber: Arc<dyn Transcriber>,
     worker_id: String,
 ) {
     let handler = TranscriptionHandler {
         store,
-        audio_store,
+        audio_stores,
         transcriber,
     };
     let options = WorkerOptions {
@@ -97,7 +93,7 @@ pub async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sap_audio_store::LocalAudioStore;
+    use sap_audio_store::{AudioStore, LocalAudioStore};
     use sap_domain::{AudioObject, AudioObjectId};
     use sap_processing::SecondaryHttpTranscriber;
     use sap_store::Store;
@@ -122,7 +118,14 @@ mod tests {
         let store = Store::connect(&url).await.unwrap();
         let root = std::env::temp_dir().join(format!("sap-server-test-{}", uuid::Uuid::new_v4()));
         let local = Arc::new(LocalAudioStore::new(&root));
-        let audio_store: Arc<dyn AudioStore> = local.clone();
+        let audio_stores = AudioStoreRegistry::new(
+            "local",
+            std::collections::HashMap::from([(
+                "local".to_owned(),
+                local.clone() as Arc<dyn sap_audio_store::AudioStore>,
+            )]),
+        )
+        .unwrap();
         let id = AudioObjectId::new();
         let key = id.to_string();
         let mut bytes: &[u8] = b"audio";
@@ -144,7 +147,7 @@ mod tests {
 
         let handler = TranscriptionHandler {
             store: store.clone(),
-            audio_store,
+            audio_stores,
             transcriber: Arc::new(SecondaryHttpTranscriber::new(server.uri())),
         };
         let options = WorkerOptions {

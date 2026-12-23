@@ -1,0 +1,224 @@
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
+use serde::Deserialize;
+
+pub struct Config {
+    pub database_url: String,
+    pub bind: SocketAddr,
+    pub audio_stores: AudioStoreRegistry,
+    pub api: bool,
+    pub worker: bool,
+    pub asr_url: Option<String>,
+    pub worker_id: String,
+    pub worker_concurrency: usize,
+}
+
+#[derive(Default, Deserialize)]
+struct FileConfig {
+    #[serde(default)]
+    server: ServerConfig,
+    #[serde(default)]
+    database: DatabaseConfig,
+    #[serde(default)]
+    audio: AudioConfig,
+    #[serde(default)]
+    worker: WorkerConfig,
+}
+
+#[derive(Default, Deserialize)]
+struct ServerConfig {
+    bind: Option<String>,
+    roles: Option<Vec<String>>,
+}
+
+#[derive(Default, Deserialize)]
+struct DatabaseConfig {
+    url: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct AudioConfig {
+    default_destination: Option<String>,
+    #[serde(default)]
+    destinations: HashMap<String, DestinationConfig>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum DestinationConfig {
+    Local {
+        root: PathBuf,
+    },
+    S3 {
+        endpoint: String,
+        bucket: String,
+        region: String,
+        access_key_id: String,
+        secret_access_key: String,
+        session_token: Option<String>,
+    },
+}
+
+#[derive(Default, Deserialize)]
+struct WorkerConfig {
+    asr_url: Option<String>,
+    id: Option<String>,
+    concurrency: Option<usize>,
+}
+
+impl Config {
+    pub fn load() -> Result<Self, String> {
+        let file = load_file()?;
+        let database_url = std::env::var("DATABASE_URL")
+            .ok()
+            .or(file.database.url)
+            .ok_or("DATABASE_URL or database.url is required")?;
+        let bind = std::env::var("SAP_BIND")
+            .ok()
+            .or(file.server.bind)
+            .unwrap_or_else(|| "0.0.0.0:8080".into())
+            .parse()
+            .map_err(|error| format!("invalid bind address: {error}"))?;
+        let roles = std::env::var("SAP_ROLES")
+            .ok()
+            .map(|roles| roles.split(',').map(str::trim).map(str::to_owned).collect())
+            .or(file.server.roles)
+            .unwrap_or_else(|| vec!["api".into(), "worker".into()]);
+        let api = roles.iter().any(|role| role == "api");
+        let worker = roles.iter().any(|role| role == "worker");
+        if !api && !worker {
+            return Err("roles must include api and/or worker".into());
+        }
+        let worker_concurrency = env_parse("SAP_WORKER_CONCURRENCY")?
+            .or(file.worker.concurrency)
+            .unwrap_or(1);
+        if worker_concurrency == 0 {
+            return Err("worker concurrency must be at least 1".into());
+        }
+        let asr_url = std::env::var("SAP_ASR_URL").ok().or(file.worker.asr_url);
+        if worker && asr_url.is_none() {
+            return Err("worker role requires SAP_ASR_URL or worker.asr_url".into());
+        }
+        Ok(Self {
+            database_url,
+            bind,
+            audio_stores: build_stores(file.audio)?,
+            api,
+            worker,
+            asr_url,
+            worker_id: std::env::var("SAP_WORKER_ID")
+                .ok()
+                .or(file.worker.id)
+                .unwrap_or_else(|| format!("worker-{}", std::process::id())),
+            worker_concurrency,
+        })
+    }
+}
+
+fn env_parse<T: std::str::FromStr>(name: &str) -> Result<Option<T>, String> {
+    std::env::var(name)
+        .ok()
+        .map(|value| {
+            value
+                .parse()
+                .map_err(|_| format!("invalid {name} value: {value}"))
+        })
+        .transpose()
+}
+
+fn load_file() -> Result<FileConfig, String> {
+    let path = std::env::var("SAP_CONFIG")
+        .ok()
+        .map(PathBuf::from)
+        .filter(|path| path.exists());
+    let Some(path) = path else {
+        return Ok(FileConfig::default());
+    };
+    load_toml(&path)
+}
+
+fn load_toml(path: &Path) -> Result<FileConfig, String> {
+    let contents =
+        std::fs::read_to_string(path).map_err(|error| format!("read config: {error}"))?;
+    toml::from_str(&contents).map_err(|error| format!("parse config: {error}"))
+}
+
+fn build_stores(audio: AudioConfig) -> Result<AudioStoreRegistry, String> {
+    let mut stores: HashMap<String, Arc<dyn AudioStore>> = HashMap::new();
+    let mut destinations = audio.destinations;
+    if destinations.is_empty() {
+        let root = std::env::var("SAP_AUDIO_DIR")
+            .unwrap_or_else(|_| "./data/audio".into())
+            .into();
+        destinations.insert("local".into(), DestinationConfig::Local { root });
+    }
+    for (name, destination) in destinations {
+        let store: Arc<dyn AudioStore> = match destination {
+            DestinationConfig::Local { root } => Arc::new(LocalAudioStore::new(root)),
+            DestinationConfig::S3 {
+                endpoint,
+                bucket,
+                region,
+                access_key_id,
+                secret_access_key,
+                session_token,
+            } => {
+                let mut credentials =
+                    sap_audio_store::S3Credentials::new(access_key_id, secret_access_key);
+                if let Some(token) = session_token {
+                    credentials = credentials.with_session_token(token);
+                }
+                Arc::new(
+                    sap_audio_store::S3AudioStore::new(endpoint, bucket, region, credentials)
+                        .map_err(|error| format!("destination '{name}': {error}"))?,
+                )
+            }
+        };
+        stores.insert(name, store);
+    }
+    let default = std::env::var("SAP_DEFAULT_DESTINATION")
+        .ok()
+        .or(audio.default_destination)
+        .unwrap_or_else(|| {
+            if stores.contains_key("local") {
+                "local".into()
+            } else {
+                stores.keys().next().cloned().unwrap_or_default()
+            }
+        });
+    AudioStoreRegistry::new(default, stores).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_named_destinations_and_default() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [audio]
+            default_destination = "archive"
+            [audio.destinations.local]
+            type = "local"
+            root = "/tmp/audio"
+            [audio.destinations.archive]
+            type = "s3"
+            endpoint = "https://s3.example.com"
+            bucket = "speech"
+            region = "us-east-1"
+            access_key_id = "id"
+            secret_access_key = "secret"
+            "#,
+        )
+        .unwrap();
+        let registry = build_stores(config.audio).unwrap();
+        assert_eq!(registry.default_name(), "archive");
+        assert!(registry.contains("local"));
+        assert!(registry.contains("archive"));
+    }
+}

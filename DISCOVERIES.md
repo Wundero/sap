@@ -1347,12 +1347,6 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - Audio stores can expose signed GET URLs; S3 implements them. Workers automatically use model `/asr/source` when signed URL exists, all configured models support sources, and no diarizer/embedding comparison needs local bytes.
 - ONNX ASR services expose `/asr/source` for storage URL/range fetches while keeping legacy `/asr`.
 
-### Python model services on uv
-
-- `vllm-qwen3-asr`, `vllm-qwen3-tts`, and `torch-chatterbox` now each have a `pyproject.toml`, `uv.lock`, `.python-version`, and local `.venv`; `requirements.txt` files are removed.
-- Model/GPU dependencies (vLLM, vLLM-Omni, Torch, Chatterbox) live in the `model` optional extra. Default `uv sync` installs only the HTTP-layer dependencies plus the `dev` group, so smoke tests run without GPUs or model weights; Dockerfiles install `--extra model`.
-- All 31 Python smoke tests pass via `uv run --frozen pytest`, and each service starts under `uv run uvicorn serve:app` and returns `{"status":"ok","model_loaded":false}` on `/health`. Full model inference still requires GPU hardware and weights.
-
 ### Recordings API and client SDK foundation
 
 - **Recording lifecycle composition**: recordings link to the durable session rather than duplicating audio/job/transcript state. Status is derived from session openness, session-assembly jobs, and final transcripts; `recording_events` is a monotonically increasing durable cursor used for reconnect replay.
@@ -1376,3 +1370,44 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - **Fallback orchestration**: provider/load/capture errors and local lag beyond `maxLocalLagMs` stop PCM/local transcription and send `server_transcription` on the primary recording socket. Server JSON events are surfaced through DeliveryManager/PrimaryPath to the controller.
 - **Success cleanup**: `RecordingUploader.finalize` deletes its durable local session after the server finalize succeeds; `RecordingsClient.delete` clears matching local storage; live sync relies on `ReliableAudioRecorder`'s existing sync-complete deletion and the controller refuses to finalize if sync did not complete.
 - **Model runtime gaps**: real adapter APIs and pinned model manifests are intentionally left for a follow-up documented in `docs/model-loader-gaps.md`; custom providers and automatic server fallback are production-safe paths today.
+
+### Python model services on uv
+
+- `vllm-qwen3-asr`, `vllm-qwen3-tts`, and `torch-chatterbox` now each have a `pyproject.toml`, `uv.lock`, `.python-version`, and local `.venv`; `requirements.txt` files are removed.
+- Model/GPU dependencies (vLLM, vLLM-Omni, Torch, Chatterbox) live in the `model` optional extra. Default `uv sync` installs only the HTTP-layer dependencies plus the `dev` group, so smoke tests run without GPUs or model weights; Dockerfiles install `--extra model`.
+- All 31 Python smoke tests pass via `uv run --frozen pytest`, and each service starts under `uv run uvicorn serve:app` and returns `{"status":"ok","model_loaded":false}` on `/health`. Full model inference still requires GPU hardware and weights.
+
+
+---
+
+## Recordings SDK hardening (PR #3 review fixes)
+
+- **Chunk object keys must be unique per write attempt**: deterministic
+  `sessions/{session}/chunks/{stream}/{channel}/{sequence}` keys let a losing concurrent
+  writer overwrite the winning chunk's bytes before its DB insert loses `ON CONFLICT DO
+  NOTHING`. Chunks now use a UUID-suffixed key and delete their object on insert conflict
+  or store error; the store row is the only publish point.
+- **Finalize must hold the session row lock across verification**: checksum/size checks in
+  a separate transaction from `close_session` let a late chunk commit after verification.
+  `Store::finalize_session_with` locks the session `FOR UPDATE`, verifies committed chunks
+  inside that transaction, and closes/schedules assembly atomically; chunk inserts block
+  on the `FOR SHARE` check and fail once closed.
+- **One current final transcript per session part**: added partial unique index
+  `transcripts_one_final_session_part` on `(session_id, COALESCE(stream_id,0),
+  COALESCE(channel_index,0)) WHERE status='final'`, plus session row locking in
+  `complete_transcription` and deterministic `created_at DESC, id DESC` history ordering.
+  Retries are rejected with `409` while any session job is queued/running.
+- **Recording status events are emitted in job transactions**: `complete_assembly`,
+  `complete_transcription`, and `fail`/expired-lease job failure derive the recording
+  status from durable state and append a `status` event when it changes.
+- **Retention treats recordings as atomic units**: recording-linked session jobs are only
+  pruned when every job in the session is eligible, at which point the recording/session
+  are deleted with their audio/chunk objects. Jobs for sessions without a recording keep
+  the prior per-job pruning behavior.
+- **`/v1/audio` links uploaded audio to a recording session**: `audio_objects.session_id`
+  records the upload's session so the legacy upload + `POST /v1/jobs` flow attaches the
+  created job to its published recording rather than leaving an unlinked job.
+- **SDK transport seam**: `SdkTransport.fetch` is exposed so fallback HTTP uses
+  the transport's injected fetch and `getHeaders`; WebSocket ticket handshakes remain
+  deferred until the auth pass defines `/v1/live-tickets` (the current server has no auth
+  enforcement and accepts query `access_token`).

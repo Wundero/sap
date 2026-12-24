@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { RecordingsClient, SdkTransport } from "@sap/client-sdk";
-import { SapClientProvider, useRecording } from "../../src/index";
+import { SapClientProvider, useLocalTranscription, useRecording } from "../../src/index";
 
 function RecordingView({ id }: { id: string }) {
   const { snapshot } = useRecording(id);
@@ -33,8 +33,54 @@ function App({ client }: { client: RecordingsClient }) {
   );
 }
 
+const localProvider = {
+  async *transcribe() {
+    yield { text: "local", startMs: 0, endMs: 1 };
+  },
+  close() {
+    const target = window as unknown as Record<string, unknown>;
+    target.__localCloses = Number(target.__localCloses ?? 0) + 1;
+  },
+};
+
+function LocalProbe() {
+  const [tick, setTick] = useState(0);
+  const sessions = useRef(new Set<object>());
+  const { session } = useLocalTranscription(
+    { language: "en", provider: localProvider },
+    () => {
+      const target = window as unknown as Record<string, unknown>;
+      target.__localDraftCalls = Number(target.__localDraftCalls ?? 0) + 1;
+    },
+  );
+  sessions.current.add(session);
+  const target = window as unknown as Record<string, unknown>;
+  target.__localSessionCount = sessions.current.size;
+  target.__localRenderCount = Number(target.__localRenderCount ?? 0) + 1;
+  useEffect(() => {
+    target.__localSession = session;
+    const timer = setInterval(() => setTick((value) => value + 1), 10);
+    return () => clearInterval(timer);
+  }, [session, target]);
+  return <span id="local">{tick}</span>;
+}
+
+function LocalHost() {
+  const [show, setShow] = useState(true);
+  useEffect(() => {
+    const target = window as unknown as Record<string, unknown>;
+    target.__unmountLocal = () => setShow(false);
+  }, []);
+  return show ? <LocalProbe /> : <span id="local">gone</span>;
+}
+
 const client = new RecordingsClient(
   new SdkTransport({ baseUrl: window.location.origin }),
 );
 const root = createRoot(document.getElementById("root")!);
-root.render(<App client={client} />);
+root.render(
+  <SapClientProvider client={client}>
+    <App client={client} />
+    <LocalHost />
+  </SapClientProvider>,
+);

@@ -152,20 +152,51 @@ export function useLocalTranscription(
   options: LocalProviderOptions = {},
   onDraft?: (update: LocalTranscriptUpdate) => void | Promise<void>,
 ): UseLocalTranscriptionResult {
+  const onDraftRef = useRef(onDraft);
+  onDraftRef.current = onDraft;
+  const {
+    modelId,
+    language,
+    profile,
+    provider,
+    registry,
+    assets,
+    loadOptions,
+    hasWebGpu,
+  } = options;
   const session = useMemo(
-    () => new LocalTranscriptionSession(options, onDraft),
-    [options, onDraft],
+    () =>
+      new LocalTranscriptionSession(
+        {
+          modelId,
+          language,
+          profile,
+          provider,
+          registry,
+          assets,
+          loadOptions,
+          hasWebGpu,
+        },
+        (update) => onDraftRef.current?.(update),
+      ),
+    [modelId, language, profile, provider, registry, assets, loadOptions, hasWebGpu],
   );
   const [updates, setUpdates] = useState<LocalTranscriptUpdate[]>([]);
-  useEffect(() => session.subscribe((update) => {
-    setUpdates((previous) => {
-      const index = previous.findIndex((entry) => entry.draftId === update.draftId);
-      if (index === -1) return [...previous, update];
-      const next = previous.slice();
-      next[index] = update;
-      return next;
+  useEffect(() => {
+    const unsubscribe = session.subscribe((update) => {
+      setUpdates((previous) => {
+        const index = previous.findIndex((entry) => entry.draftId === update.draftId);
+        if (index === -1) return [...previous, update];
+        const next = previous.slice();
+        next[index] = update;
+        return next;
+      });
     });
-  }), [session]);
+    return () => {
+      unsubscribe();
+      void session.close();
+    };
+  }, [session]);
   const load = useCallback(async () => {
     await session.load();
   }, [session]);

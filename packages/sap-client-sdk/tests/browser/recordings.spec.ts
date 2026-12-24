@@ -307,6 +307,35 @@ test.describe("recordings end-to-end (browser)", () => {
     await expect(page.locator("#status")).toHaveText("ready");
   });
 
+  test("React useLocalTranscription reuses one session and closes it on unmount", async ({
+    page,
+  }) => {
+    await page.goto("/react.html");
+    await page.waitForFunction(
+      () => Number((window as any).__localRenderCount ?? 0) >= 3,
+    );
+    const before = await page.evaluate(async () => {
+      const target = window as any;
+      await target.__localSession.load();
+      return {
+        sessionCount: target.__localSessionCount as number,
+        renders: target.__localRenderCount as number,
+      };
+    });
+    expect(before.renders).toBeGreaterThanOrEqual(3);
+    expect(before.sessionCount).toBe(1);
+    await page.evaluate(() => {
+      (window as any).__unmountLocal();
+    });
+    await page.waitForFunction(() => (window as any).__localCloses === 1);
+    const after = await page.evaluate(() => ({
+      closes: (window as any).__localCloses as number,
+      sessionCount: (window as any).__localSessionCount as number,
+    }));
+    expect(after.closes).toBe(1);
+    expect(after.sessionCount).toBe(1);
+  });
+
   test("local transcription provider gates drafts on committed audio and uses proxy assets", async ({
     page,
   }) => {

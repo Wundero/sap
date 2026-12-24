@@ -3,17 +3,71 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use sap_domain::Transcript;
+use sap_domain::{Transcript, Word};
 use sap_processing::{AudioInput, TranscribeError, TranscribePolicy, Transcriber};
 use serde::{Deserialize, Serialize};
 
+/// Saved word-level hypothesis for one chunk or consensus output.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CapturedTranscript {
+    /// Chunk index within the item, used to align models when re-voting.
+    #[serde(default)]
+    pub index: usize,
+    /// Detected or requested language.
+    #[serde(default)]
+    pub language: Option<String>,
+    /// Recognized text for this chunk.
+    #[serde(default)]
+    pub text: String,
+    /// Word-level hypothesis with timing and confidence.
+    #[serde(default)]
+    pub words: Vec<Word>,
+}
+
+impl CapturedTranscript {
+    pub(crate) fn from_transcript(index: usize, transcript: &Transcript) -> Self {
+        let text = transcript
+            .utterances
+            .iter()
+            .map(|utterance| utterance.text.trim())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let mut words: Vec<Word> = transcript
+            .utterances
+            .iter()
+            .flat_map(|utterance| utterance.words.iter().cloned())
+            .collect();
+        if words.is_empty() && !text.is_empty() {
+            words = text
+                .split_whitespace()
+                .map(|word| Word {
+                    start_ms: 0,
+                    end_ms: 0,
+                    text: word.to_owned(),
+                    confidence: None,
+                })
+                .collect();
+        }
+        Self {
+            index,
+            language: transcript.language.clone(),
+            text,
+            words,
+        }
+    }
+}
+
 /// Saved output or failure for one system on one item.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SystemResult {
     /// Complete recognized text, or a partial transcript when an error occurred.
     pub transcript: Option<String>,
     /// Why this system failed, if it did.
     pub error: Option<String>,
+    /// Saved chunk hypotheses used to re-vote with changed weights.
+    #[serde(default)]
+    pub chunks: Vec<CapturedTranscript>,
 }
 
 impl SystemResult {
@@ -26,8 +80,9 @@ impl SystemResult {
 
 #[derive(Debug, Default)]
 struct CaptureState {
-    chunks: Vec<String>,
+    chunks: Vec<CapturedTranscript>,
     error: Option<String>,
+    next_index: usize,
 }
 
 /// Shared accumulator for one transcriber's calls.
@@ -41,25 +96,21 @@ impl Capture {
         let mut state = self.state.lock().expect("capture lock poisoned");
         state.chunks.clear();
         state.error = None;
+        state.next_index = 0;
     }
 
     fn success(&self, transcript: &Transcript) {
-        let text = transcript
-            .utterances
-            .iter()
-            .map(|utterance| utterance.text.trim())
-            .filter(|text| !text.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
-        self.state
-            .lock()
-            .expect("capture lock poisoned")
+        let mut state = self.state.lock().expect("capture lock poisoned");
+        let index = state.next_index;
+        state.next_index += 1;
+        state
             .chunks
-            .push(text);
+            .push(CapturedTranscript::from_transcript(index, transcript));
     }
 
     fn failure(&self, message: &str) {
         let mut state = self.state.lock().expect("capture lock poisoned");
+        state.next_index += 1;
         if state.error.is_none() {
             state.error = Some(message.to_owned());
         }
@@ -67,16 +118,23 @@ impl Capture {
 
     pub(crate) fn result(&self) -> SystemResult {
         let state = self.state.lock().expect("capture lock poisoned");
-        let transcript =
-            (!state.chunks.is_empty() || state.error.is_none()).then(|| state.chunks.join(" "));
+        let transcript = (!state.chunks.is_empty()).then(|| {
+            state
+                .chunks
+                .iter()
+                .map(|chunk| chunk.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
         SystemResult {
             transcript,
             error: state.error.clone(),
+            chunks: state.chunks.clone(),
         }
     }
 }
 
-/// Wraps a transcriber and retains each successful chunk's text.
+/// Wraps a transcriber and retains each successful chunk's text and words.
 pub(crate) struct RecordingTranscriber {
     inner: Box<dyn Transcriber>,
     capture: Capture,

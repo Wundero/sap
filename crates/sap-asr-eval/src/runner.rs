@@ -3,13 +3,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use sap_domain::{Transcript, TranscriptStatus, Utterance};
 use sap_processing::{
     AudioInput, ChunkedTranscriber, MultiModelTranscriber, PrimaryHttpTranscriber,
-    SecondaryHttpTranscriber, TertiaryHttpTranscriber, TranscribePolicy, Transcriber,
+    SecondaryHttpTranscriber, TertiaryHttpTranscriber, TranscribePolicy, Transcriber, rover_vote,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::capture::{Capture, RecordingTranscriber, SystemResult};
+use crate::capture::{Capture, CapturedTranscript, RecordingTranscriber, SystemResult};
 use crate::manifest::Corpus;
 
 /// Production model service family.
@@ -274,6 +275,149 @@ pub async fn run_with_transcribers(
     })
 }
 
+/// Recomputes consensus from saved word-level hypotheses with new voting weights.
+pub fn rescore_with_config(
+    run: &RunRecord,
+    config: &RunnerConfig,
+) -> Result<RunRecord, RescoreError> {
+    config.validate()?;
+    let run_names: BTreeSet<&str> = run.models.iter().map(|model| model.name.as_str()).collect();
+    let config_names: BTreeSet<&str> = config
+        .models
+        .iter()
+        .map(|model| model.name.as_str())
+        .collect();
+    if let Some(name) = config_names.difference(&run_names).next() {
+        return Err(RescoreError::UnknownModel((*name).to_owned()));
+    }
+    if let Some(name) = run_names.difference(&config_names).next() {
+        return Err(RescoreError::MissingModel((*name).to_owned()));
+    }
+    let weights: BTreeMap<&str, f32> = config
+        .models
+        .iter()
+        .map(|model| (model.name.as_str(), model.weight))
+        .collect();
+    let mut rescored = run.clone();
+    for spec in &mut rescored.models {
+        spec.weight = weights[spec.name.as_str()];
+    }
+
+    let item_ids: BTreeSet<String> = run
+        .systems
+        .values()
+        .flat_map(|items| items.keys().cloned())
+        .collect();
+    let mut consensus_results = BTreeMap::new();
+    for item_id in item_ids {
+        let mut chunks_by_index: BTreeMap<usize, Vec<(Transcript, f32)>> = BTreeMap::new();
+        for spec in &rescored.models {
+            let Some(result) = run
+                .systems
+                .get(&spec.name)
+                .and_then(|systems| systems.get(&item_id))
+            else {
+                continue;
+            };
+            if result.chunks.is_empty() {
+                if result.transcript.is_some() {
+                    return Err(RescoreError::MissingHypotheses {
+                        item: item_id,
+                        system: spec.name.clone(),
+                    });
+                }
+                continue;
+            }
+            for chunk in &result.chunks {
+                chunks_by_index
+                    .entry(chunk.index)
+                    .or_default()
+                    .push((transcript_from_chunk(chunk), spec.weight));
+            }
+        }
+
+        let consensus = if chunks_by_index.is_empty() {
+            SystemResult {
+                transcript: None,
+                error: Some("no usable model hypotheses".into()),
+                chunks: Vec::new(),
+            }
+        } else {
+            let mut texts = Vec::new();
+            let mut words = Vec::new();
+            let mut language = None;
+            let mut failure = None;
+            for hypotheses in chunks_by_index.into_values() {
+                let mut voted = if hypotheses.len() == 1 {
+                    hypotheses.into_iter().next().expect("single hypothesis").0
+                } else {
+                    match rover_vote(hypotheses) {
+                        Ok(transcript) => transcript,
+                        Err(error) => {
+                            failure = Some(error.to_string());
+                            break;
+                        }
+                    }
+                };
+                if language.is_none() {
+                    language = voted.language.take();
+                }
+                let chunk = CapturedTranscript::from_transcript(0, &voted);
+                if !chunk.text.is_empty() {
+                    texts.push(chunk.text);
+                }
+                words.extend(chunk.words);
+            }
+            if let Some(error) = failure {
+                SystemResult {
+                    transcript: None,
+                    error: Some(error),
+                    chunks: Vec::new(),
+                }
+            } else {
+                let text = texts.join(" ");
+                SystemResult {
+                    transcript: Some(text.clone()),
+                    error: None,
+                    chunks: vec![CapturedTranscript {
+                        index: 0,
+                        language,
+                        text,
+                        words,
+                    }],
+                }
+            }
+        };
+        consensus_results.insert(item_id, consensus);
+    }
+    rescored
+        .systems
+        .insert("consensus".into(), consensus_results);
+    Ok(rescored)
+}
+
+fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
+    let start_ms = chunk.words.first().map_or(0, |word| word.start_ms);
+    let end_ms = chunk.words.last().map_or(0, |word| word.end_ms);
+    let utterances = if chunk.words.is_empty() && chunk.text.trim().is_empty() {
+        Vec::new()
+    } else {
+        vec![Utterance {
+            id: uuid::Uuid::new_v4(),
+            start_ms,
+            end_ms,
+            text: chunk.text.clone(),
+            speaker: None,
+            words: chunk.words.clone(),
+        }]
+    };
+    Transcript {
+        status: TranscriptStatus::Final,
+        language: chunk.language.clone(),
+        utterances,
+    }
+}
+
 fn unique_language(item: &crate::manifest::Item) -> Option<String> {
     let languages: BTreeSet<&str> = item
         .reference
@@ -299,6 +443,29 @@ fn media_type(path: &str) -> &'static str {
         "m4a" | "mp4" => "audio/mp4",
         _ => "application/octet-stream",
     }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum RescoreError {
+    /// The runner configuration is invalid.
+    #[error(transparent)]
+    Config(#[from] RunConfigError),
+    /// Configuration names a model that the saved run does not contain.
+    #[error("configuration model {0:?} is not present in the saved run")]
+    UnknownModel(String),
+    /// The saved run contains a model missing from the configuration.
+    #[error("saved run model {0:?} is missing from the configuration")]
+    MissingModel(String),
+    /// A saved result has no word-level hypotheses to re-vote.
+    #[error(
+        "saved run has no word-level hypotheses for item {item:?} system {system:?}; rerun the corpus to capture them"
+    )]
+    MissingHypotheses {
+        /// Item identifier.
+        item: String,
+        /// Model system name.
+        system: String,
+    },
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -433,6 +600,16 @@ mod tests {
         }
     }
 
+    fn model_config(name: &str, weight: f32) -> ModelConfig {
+        ModelConfig {
+            name: name.into(),
+            kind: ModelKind::Secondary,
+            version: "test-1".into(),
+            url: "http://example.test".into(),
+            weight,
+        }
+    }
+
     fn write_audio(path: &Path) {
         let spec = hound::WavSpec {
             channels: 1,
@@ -520,6 +697,102 @@ mod tests {
         assert!(record.systems["first"]["one"].error.is_some());
         assert!(record.systems["consensus"]["one"].error.is_some());
         assert!(!record.systems["consensus"]["one"].is_usable());
+    }
+
+    #[tokio::test]
+    async fn rescore_revotes_saved_hypotheses_with_changed_weights() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("one.wav");
+        write_audio(&path);
+        let models: Vec<(ModelSpec, Box<dyn Transcriber>)> = vec![
+            (
+                spec("first", 1.0),
+                Box::new(Fixed {
+                    text: "hello".into(),
+                    fail: false,
+                }),
+            ),
+            (
+                spec("second", 1.0),
+                Box::new(Fixed {
+                    text: "world".into(),
+                    fail: false,
+                }),
+            ),
+        ];
+        let record = run_with_transcribers(
+            &corpus(),
+            directory.path(),
+            1_000,
+            serde_json::Value::Null,
+            models,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            record.systems["consensus"]["one"].transcript.as_deref(),
+            Some("hello hello")
+        );
+        assert!(
+            record.systems["first"]["one"]
+                .chunks
+                .iter()
+                .all(|chunk| !chunk.words.is_empty())
+        );
+
+        let saved = serde_json::to_string(&record).unwrap();
+        let loaded: RunRecord = serde_json::from_str(&saved).unwrap();
+        let config = RunnerConfig {
+            window_ms: 1_000,
+            settings: serde_json::Value::Null,
+            models: vec![model_config("first", 1.0), model_config("second", 2.0)],
+        };
+        let rescored = rescore_with_config(&loaded, &config).unwrap();
+        assert_eq!(
+            rescored.systems["consensus"]["one"].transcript.as_deref(),
+            Some("world world")
+        );
+        assert_eq!(rescored.models[1].weight, 2.0);
+    }
+
+    #[tokio::test]
+    async fn decoder_failure_does_not_record_models_as_usable() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("one.wav"), b"not a wav file").unwrap();
+        let models: Vec<(ModelSpec, Box<dyn Transcriber>)> = vec![
+            (
+                spec("first", 1.0),
+                Box::new(Fixed {
+                    text: "hello".into(),
+                    fail: false,
+                }),
+            ),
+            (
+                spec("second", 1.0),
+                Box::new(Fixed {
+                    text: "hello".into(),
+                    fail: false,
+                }),
+            ),
+        ];
+        let record = run_with_transcribers(
+            &corpus(),
+            directory.path(),
+            1_000,
+            serde_json::Value::Null,
+            models,
+        )
+        .await
+        .unwrap();
+        for name in ["first", "second"] {
+            let result = &record.systems[name]["one"];
+            assert!(result.transcript.is_none(), "{name}");
+            assert!(result.error.is_none(), "{name}");
+            assert!(!result.is_usable(), "{name}");
+        }
+        let consensus = &record.systems["consensus"]["one"];
+        assert!(consensus.error.is_some());
+        assert!(!consensus.is_usable());
     }
 
     #[test]

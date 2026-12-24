@@ -58,6 +58,9 @@ pub struct GroupReport {
     pub interval: Option<Interval>,
     /// Comparison with the same system in the baseline run.
     pub baseline: Option<Comparison>,
+    /// Comparisons with every individual model in this run (consensus only).
+    #[serde(default)]
+    pub individual_models: Vec<Comparison>,
     /// Comparison with the best individual model in this run (consensus only).
     pub best_model: Option<Comparison>,
 }
@@ -260,9 +263,32 @@ pub fn report_split(
                     seed ^ 0x9e37_79b9_7f4a_7c15,
                 )
             });
+            let individual_models = if name == "consensus" {
+                names
+                    .iter()
+                    .filter(|model| model.as_str() != "consensus")
+                    .enumerate()
+                    .filter_map(|(model_index, model)| {
+                        let other = &current[model.as_str()];
+                        compare(
+                            &evidence.contributions,
+                            &other.contributions,
+                            group,
+                            model.clone(),
+                            tolerance,
+                            seed ^ 0x517c_c1b7_2722_0a95
+                                ^ u64::try_from(model_index)
+                                    .unwrap_or(0)
+                                    .wrapping_mul(0x9e37_79b9_7f4a_7c15),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
             let best_model = (name == "consensus")
                 .then(|| {
-                    names
+                    let best_name = names
                         .iter()
                         .filter(|model| model.as_str() != "consensus")
                         .filter_map(|model| {
@@ -271,16 +297,11 @@ pub fn report_split(
                             Some((model.as_str(), other_counts.wer()?))
                         })
                         .min_by(|left, right| left.1.total_cmp(&right.1))
-                        .and_then(|(model, _)| {
-                            compare(
-                                &evidence.contributions,
-                                &current[model].contributions,
-                                group,
-                                model.to_owned(),
-                                tolerance,
-                                seed ^ 0x517c_c1b7_2722_0a95,
-                            )
-                        })
+                        .map(|(model, _)| model.to_owned())?;
+                    individual_models
+                        .iter()
+                        .find(|comparison| comparison.other_system == best_name)
+                        .cloned()
                 })
                 .flatten();
             groups.push(GroupReport {
@@ -292,6 +313,7 @@ pub fn report_split(
                 interval: session_counts(sessions)
                     .and_then(|entries| bootstrap_wer(&entries, BOOTSTRAP_ITERATIONS, seed)),
                 baseline: baseline_comparison,
+                individual_models,
                 best_model,
             });
         }
@@ -517,6 +539,12 @@ impl Report {
                     system.missing_items
                 ));
             }
+            if system.unscoreable_items > 0 {
+                output.push_str(&format!(
+                    "  {} item(s) unscoreable (empty reference)\n",
+                    system.unscoreable_items
+                ));
+            }
             if system.groups.is_empty() {
                 output.push_str("  no scored groups\n");
             }
@@ -539,6 +567,9 @@ impl Report {
                 }
                 output.push('\n');
                 render_comparison(&mut output, "vs baseline", group.baseline.as_ref());
+                for comparison in &group.individual_models {
+                    render_comparison(&mut output, "vs individual model", Some(comparison));
+                }
                 render_comparison(
                     &mut output,
                     "vs best individual model",
@@ -628,6 +659,7 @@ mod tests {
         SystemResult {
             transcript: Some(text.into()),
             error: None,
+            chunks: Vec::new(),
         }
     }
 
@@ -715,7 +747,17 @@ mod tests {
         assert_eq!(consensus.wer, 0.5);
         let baseline_comparison = consensus.baseline.as_ref().unwrap();
         assert_eq!(baseline_comparison.change, Change::Regressed);
+        assert_eq!(consensus.individual_models.len(), 2);
+        assert_eq!(
+            consensus
+                .individual_models
+                .iter()
+                .map(|comparison| comparison.other_system.as_str())
+                .collect::<Vec<_>>(),
+            vec!["one", "two"]
+        );
         assert!(consensus.best_model.is_some());
+        assert!(report.systems[0].groups[0].individual_models.is_empty());
     }
 
     #[test]
@@ -782,6 +824,18 @@ mod tests {
         let run = run(&corpus, "hello", "hello");
         let text = report(&corpus, &run, None, 0.0).unwrap().render_text();
         assert!(text.contains("meetings/en: 50.00%"));
+        assert!(text.contains("vs individual model"));
         assert!(text.contains("vs best individual model"));
+    }
+
+    #[test]
+    fn rendering_flags_unscoreable_items() {
+        let mut corpus = corpus();
+        corpus.items[0].reference.segments[0].text = "!!!".into();
+        let run = run(&corpus, "hello world", "hello world");
+        let report = report(&corpus, &run, None, 0.0).unwrap();
+        assert_eq!(report.systems[0].unscoreable_items, 1);
+        let text = report.render_text();
+        assert!(text.contains("1 item(s) unscoreable"));
     }
 }

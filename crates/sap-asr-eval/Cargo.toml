@@ -16,8 +16,8 @@ thiserror.workspace = true
 tokio.workspace = true
 unicode-normalization = "0.1"
 url.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 hound.workspace = true
 tempfile = "3"
-uuid.workspace = true

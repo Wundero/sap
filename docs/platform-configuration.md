@@ -28,14 +28,14 @@ system_prompt = "You are a concise, helpful voice assistant."
 seconds = 2592000 # optional finished-job retention; 0/omitted disables pruning
 
 [tts]
-primary_url = "http://tts-primary:8000" # optional
-fallback_url = "http://tts-fallback:8001" # optional
+primary_url = "http://vllm-qwen3-tts:8000" # optional
+fallback_url = "http://torch-chatterbox:8001" # optional
 default_voice = "default"
 
 [worker]
-asr_url = "http://asr-secondary:8081" # Whisper, weight 0.8
-asr_primary_url = "http://asr-primary:8000" # Qwen3-ASR, weight 1.5
-asr_tertiary_url = "http://asr-tertiary:8084" # Parakeet, weight 1.0
+asr_url = "http://onnx-whisper:8081" # Whisper, weight 0.8
+asr_primary_url = "http://vllm-qwen3-asr:8000" # Qwen3-ASR, weight 1.5
+asr_tertiary_url = "http://onnx-parakeet:8084" # Parakeet, weight 1.0
 diarization_url = "http://diarization:8082" # optional
 concurrency = 2
 
@@ -76,6 +76,7 @@ secret_access_key = "..."
 - `SAP_WAKE_BACKEND=text|acoustic` and `SAP_WAKE_MODEL_PATH` configure wake detection.
 - `SAP_LLM_URL`, `SAP_LLM_MODEL`, `SAP_LLM_API_KEY`, and `SAP_LLM_SYSTEM_PROMPT` configure
   conversation replies.
+- `SAP_WORKER_QUEUES` selects queue partitions (comma-separated).
 - `SAP_RETENTION_SECONDS` enables periodic pruning of finished jobs, result transcript
   rows, and unreferenced audio objects older than the interval.
 - Uploads select a destination with `POST /v1/audio?destination=archive`. Omission uses

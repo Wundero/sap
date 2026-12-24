@@ -233,30 +233,49 @@ impl Store {
         }))
     }
 
-    /// Creates a job and its first pending work item atomically.
+    /// Creates a job in the default queue and priority.
     pub async fn create_job(
         &self,
         audio_id: AudioObjectId,
         policy: Value,
     ) -> Result<JobId, StoreError> {
+        self.create_job_in(audio_id, policy, "default", 0).await
+    }
+
+    /// Creates a job and its first pending work item in a queue/priority class.
+    pub async fn create_job_in(
+        &self,
+        audio_id: AudioObjectId,
+        policy: Value,
+        queue: &str,
+        priority: i16,
+    ) -> Result<JobId, StoreError> {
+        validate_queue(queue)?;
+        validate_priority(priority)?;
         let mut tx = self.pool.begin().await?;
         let job_id = JobId::new();
         sqlx::query(
-            "INSERT INTO jobs (id, audio_id, policy, status) VALUES ($1, $2, $3, 'queued')",
+            "INSERT INTO jobs (id, audio_id, policy, status, queue, priority) \
+             VALUES ($1, $2, $3, 'queued', $4, $5)",
         )
         .bind(job_id.0)
         .bind(audio_id.0)
         .bind(&policy)
+        .bind(queue)
+        .bind(priority)
         .execute(&mut *tx)
         .await?;
         sqlx::query(
-            "INSERT INTO work_items (id, job_id, kind, input, status, max_attempts) \
-             VALUES ($1, $2, $3, $4, 'pending', 3)",
+            "INSERT INTO work_items \
+             (id, job_id, kind, input, status, max_attempts, queue, priority) \
+             VALUES ($1, $2, $3, $4, 'pending', 3, $5, $6)",
         )
         .bind(WorkId::new().0)
         .bind(job_id.0)
         .bind(WorkKind::Transcribe.as_str())
         .bind(&policy)
+        .bind(queue)
+        .bind(priority)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -301,11 +320,23 @@ impl Store {
         }))
     }
 
-    /// Claims one available or expired work item without blocking other workers.
+    /// Claims one available or expired work item from the default queue.
     pub async fn claim(
         &self,
         worker: &str,
         kinds: &[WorkKind],
+        lease: Duration,
+    ) -> Result<Option<Claim>, StoreError> {
+        self.claim_from(worker, kinds, &["default".to_owned()], lease)
+            .await
+    }
+
+    /// Claims the highest-priority available work item from configured queues.
+    pub async fn claim_from(
+        &self,
+        worker: &str,
+        kinds: &[WorkKind],
+        queues: &[String],
         lease: Duration,
     ) -> Result<Option<Claim>, StoreError> {
         let kind_names: Vec<&str> = kinds.iter().map(|kind| kind.as_str()).collect();
@@ -331,8 +362,8 @@ impl Store {
                  SELECT id FROM work_items \
                  WHERE ((status = 'pending' AND available_at <= now()) \
                      OR (status = 'leased' AND lease_expires_at <= now())) \
-                   AND attempts < max_attempts AND kind = ANY($1) \
-                 ORDER BY available_at, created_at \
+                   AND attempts < max_attempts AND kind = ANY($1) AND queue = ANY($4) \
+                 ORDER BY priority DESC, available_at, created_at \
                  FOR UPDATE SKIP LOCKED LIMIT 1 \
              ) \
              UPDATE work_items w \
@@ -346,6 +377,7 @@ impl Store {
         .bind(&kind_names)
         .bind(worker)
         .bind(lease_ms)
+        .bind(queues)
         .fetch_optional(&mut *tx)
         .await?;
 
@@ -772,6 +804,25 @@ impl Store {
             .map(|entry| entry.transcript))
     }
 
+    /// Deletes assembled chunk metadata and returns their object keys for cleanup.
+    pub async fn delete_session_chunks(
+        &self,
+        session_id: SessionId,
+        stream_id: u16,
+        channel_index: u16,
+    ) -> Result<Vec<String>, StoreError> {
+        let keys = sqlx::query_scalar::<_, String>(
+            "DELETE FROM session_chunks WHERE session_id = $1 AND stream_id = $2 \
+             AND channel_index = $3 RETURNING object_key",
+        )
+        .bind(session_id.0)
+        .bind(i32::from(stream_id))
+        .bind(i32::from(channel_index))
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(keys)
+    }
+
     /// Records an untrusted client draft when the session opted into client drafts.
     pub async fn add_draft(
         &self,
@@ -902,22 +953,34 @@ impl Store {
             return Ok(Vec::new());
         }
         let policy: Value = row.try_get("policy")?;
+        let queue = policy
+            .get("queue")
+            .and_then(Value::as_str)
+            .unwrap_or("default")
+            .to_owned();
+        let priority = i16::try_from(policy.get("priority").and_then(Value::as_i64).unwrap_or(0))
+            .unwrap_or(0)
+            .clamp(0, 2);
         let mut job_ids = Vec::with_capacity(combos.len());
         for combo in combos {
             let stream_id: i32 = combo.try_get("stream_id")?;
             let channel_index: i32 = combo.try_get("channel_index")?;
             let job_id = JobId::new();
             sqlx::query(
-                "INSERT INTO jobs (id, session_id, policy, status) VALUES ($1, $2, $3, 'queued')",
+                "INSERT INTO jobs (id, session_id, policy, status, queue, priority) \
+                 VALUES ($1, $2, $3, 'queued', $4, $5)",
             )
             .bind(job_id.0)
             .bind(session_id.0)
             .bind(&policy)
+            .bind(&queue)
+            .bind(priority)
             .execute(&mut *tx)
             .await?;
             sqlx::query(
-                "INSERT INTO work_items (id, job_id, kind, input, status, max_attempts) \
-                 VALUES ($1, $2, 'assemble_session', $3, 'pending', 3)",
+                "INSERT INTO work_items \
+                 (id, job_id, kind, input, status, max_attempts, queue, priority) \
+                 VALUES ($1, $2, 'assemble_session', $3, 'pending', 3, $4, $5)",
             )
             .bind(WorkId::new().0)
             .bind(job_id.0)
@@ -926,6 +989,8 @@ impl Store {
                 "stream_id": stream_id,
                 "channel_index": channel_index,
             }))
+            .bind(&queue)
+            .bind(priority)
             .execute(&mut *tx)
             .await?;
             sqlx::query(
@@ -1005,10 +1070,11 @@ impl Store {
             .and_then(Value::as_i64)
             .unwrap_or(0);
         sqlx::query(
-            "INSERT INTO work_items (id, job_id, kind, input, status, max_attempts) \
+            "INSERT INTO work_items \
+             (id, job_id, kind, input, status, max_attempts, queue, priority) \
              SELECT $1, id, 'transcribe', \
                     policy || jsonb_build_object('stream_id', $3::bigint, 'channel_index', $4::bigint), \
-                    'pending', 3 \
+                    'pending', 3, queue, priority \
              FROM jobs WHERE id = $2",
         )
         .bind(WorkId::new().0)
@@ -1210,13 +1276,24 @@ impl Store {
         Ok(())
     }
 
-    /// Requests cancellation of a streaming TTS request.
+    /// Requests cancellation of a streaming TTS request and broadcasts it via NOTIFY.
     pub async fn cancel_tts_request(&self, id: Uuid) -> Result<bool, StoreError> {
-        let result = sqlx::query("UPDATE tts_requests SET cancelled = true WHERE id = $1")
-            .bind(id)
-            .execute(&self.pool)
-            .await?;
-        Ok(result.rows_affected() == 1)
+        let mut tx = self.pool.begin().await?;
+        let found = sqlx::query_scalar::<_, bool>(
+            "UPDATE tts_requests SET cancelled = true WHERE id = $1 RETURNING true",
+        )
+        .bind(id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .is_some();
+        if found {
+            sqlx::query("SELECT pg_notify('tts_cancel', $1)")
+                .bind(id.to_string())
+                .execute(&mut *tx)
+                .await?;
+        }
+        tx.commit().await?;
+        Ok(found)
     }
 
     /// Returns whether a streaming TTS request has been cancelled.
@@ -1468,6 +1545,24 @@ async fn fail_job_if_inactive(
     Ok(())
 }
 
+fn validate_queue(queue: &str) -> Result<(), StoreError> {
+    if queue.trim().is_empty() || queue.len() > 64 || queue.chars().any(char::is_whitespace) {
+        return Err(StoreError::Validation(
+            "queue must be 1-64 non-whitespace characters".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_priority(priority: i16) -> Result<(), StoreError> {
+    if !(0..=2).contains(&priority) {
+        return Err(StoreError::Validation(
+            "priority must be 0 (normal), 1 (high), or 2 (urgent)".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn parse_kind(value: &str) -> Result<WorkKind, StoreError> {
     match value {
         "transcribe" => Ok(WorkKind::Transcribe),
@@ -1706,5 +1801,75 @@ mod tests {
         assert_eq!(objects.len(), 1);
         assert!(store.get_job(job).await.unwrap().is_none());
         assert!(store.get_job(pending_job).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn claim_respects_queue_partition_and_priority() {
+        let (_guard, store, _db_lock) = store().await;
+        let audio = AudioObject {
+            id: AudioObjectId::new(),
+            destination: "local".into(),
+            object_key: format!("{}.wav", Uuid::new_v4()),
+            media_type: "audio/wav".into(),
+            size_bytes: 4,
+        };
+        store.create_audio(&audio).await.unwrap();
+        let normal = store
+            .create_job_in(audio.id, serde_json::json!({}), "default", 0)
+            .await
+            .unwrap();
+        let urgent = store
+            .create_job_in(audio.id, serde_json::json!({}), "default", 2)
+            .await
+            .unwrap();
+        let premium = store
+            .create_job_in(audio.id, serde_json::json!({}), "premium", 0)
+            .await
+            .unwrap();
+        let first = store
+            .claim_from(
+                "worker",
+                &[WorkKind::Transcribe],
+                &["default".into()],
+                Duration::from_secs(30),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.job_id, urgent);
+        let second = store
+            .claim_from(
+                "worker",
+                &[WorkKind::Transcribe],
+                &["default".into()],
+                Duration::from_secs(30),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(second.job_id, normal);
+        assert!(
+            store
+                .claim_from(
+                    "worker",
+                    &[WorkKind::Transcribe],
+                    &["default".into()],
+                    Duration::from_secs(30),
+                )
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let third = store
+            .claim_from(
+                "worker",
+                &[WorkKind::Transcribe],
+                &["premium".into()],
+                Duration::from_secs(30),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(third.job_id, premium);
     }
 }

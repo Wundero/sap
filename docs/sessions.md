@@ -95,6 +95,8 @@ and `channel_index`, plus `transcript` as the first entry for single-stream clie
 ## Current limits
 
 - Assembly requires each stream/channel sequence to start at zero; gaps fail the attempt.
+- After assembly, chunk objects and metadata are deleted because the assembled audio object
+  is the retained source.
 - Each live connection uses a persistent streaming `ffmpeg` decoder to produce new PCM
   without re-decoding the accumulated container. If the streaming decoder fails, the
   implementation falls back to full decode. Reconnects replay stored audio once.

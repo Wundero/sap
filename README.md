@@ -71,15 +71,16 @@ the path of the process handling real-time audio.
 | [TTS](docs/tts-unified.md) | Streaming synthesis and cancellation |
 | [Conversations](docs/conversations.md) | Agent turns and voice WebSocket |
 | [ASR pipeline](docs/asr-pipeline.md) | Qwen3/Parakeet/Whisper models, weights, ROVER |
-| [Auth and quotas](docs/auth-and-quotas.md) | Credential, tenancy, and quota design |
+| [Auth and quotas](docs/auth-and-quotas.md) | Credential, tenancy, quota, rates, breakers |
+| [Queues and retention](docs/queues-and-retention.md) | Partitions, priorities, NOTIFY, retention |
 | [SDK gaps](docs/sdk-gaps.md) | Future client capabilities |
 
 ## Repository layout
 
 ```
 crates/      sap-domain, sap-store, sap-worker, sap-audio-store, sap-processing, sap-audio
-services/    sap (API+worker binary), asr-secondary, asr-tertiary, diarization,
-             plus separately built model services (asr-primary, tts-primary, tts-fallback)
+services/    sap (API+worker binary), onnx-whisper, onnx-parakeet, onnx-diarization,
+             plus separately built model services (vllm-qwen3-asr, vllm-qwen3-tts, torch-chatterbox)
 packages/    sap-client-sdk (reliable browser capture)
 docker/      platform-compose.yml with Postgres and SeaweedFS
 docs/        unified platform documentation

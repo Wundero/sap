@@ -1,0 +1,10 @@
+{
+  "name": "@sap/onnx-diarization",
+  "private": true,
+  "scripts": {
+    "build": "cargo build -p onnx-diarization",
+    "test": "cargo test -p onnx-diarization",
+    "typecheck": "cargo check -p onnx-diarization",
+    "lint": "cargo clippy -p onnx-diarization"
+  }
+}

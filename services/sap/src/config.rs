@@ -32,6 +32,7 @@ pub struct Config {
     pub retention_seconds: u64,
     pub worker_id: String,
     pub worker_concurrency: usize,
+    pub worker_queues: Vec<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -132,6 +133,7 @@ struct WorkerConfig {
     diarization_url: Option<String>,
     id: Option<String>,
     concurrency: Option<usize>,
+    queues: Option<Vec<String>>,
 }
 
 impl Config {
@@ -187,6 +189,11 @@ impl Config {
         let wake_model_path = std::env::var("SAP_WAKE_MODEL_PATH")
             .ok()
             .or(file.wake.model_path);
+        let worker_queues = std::env::var("SAP_WORKER_QUEUES")
+            .ok()
+            .map(|value| value.split(',').map(str::trim).map(str::to_owned).collect())
+            .or(file.worker.queues)
+            .unwrap_or_else(|| vec!["default".into()]);
         let retention_seconds = env_parse("SAP_RETENTION_SECONDS")?
             .or(file.retention.seconds)
             .unwrap_or(0);
@@ -250,6 +257,7 @@ impl Config {
                 .or(file.worker.id)
                 .unwrap_or_else(|| format!("worker-{}", std::process::id())),
             worker_concurrency,
+            worker_queues,
         })
     }
 }

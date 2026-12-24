@@ -182,3 +182,49 @@ for a hard policy denial where retry cannot help.
 - Retry does not double-charge.
 - OIDC issuer/audience/expiry validation and JWKS rotation.
 - Storage byte accounting on upload/delete/retention.
+
+## Rate limits
+
+Quotas cap aggregate consumption; rate limits cap request velocity. Implement both.
+
+- Limits are configured per tenant, with optional principal overrides, for dimensions such
+  as HTTP requests/minute, job submissions/minute, TTS requests/minute, conversation turns
+  per minute, WebSocket connects/minute, and failed auth attempts per IP/credential.
+- API enforcement uses a Postgres-backed fixed/sliding window table for correctness across
+  API instances. A local in-memory token bucket may front it for cheap rejection, but the
+  database check remains authoritative.
+- WebSocket message rate limits apply to audio chunks, draft messages, and control frames;
+  violating sustained limits closes the connection with a policy close code.
+- Return `429` with `Retry-After` and a stable `rate_limited` error body. Do not reveal
+  another tenant's usage or limits.
+- Authentication failures are rate-limited by source and credential id, with exponential
+  backoff, to slow brute force attempts.
+
+## Model-level circuit breakers
+
+Each model service call (primary/secondary/tertiary ASR, diarization, embeddings, TTS
+primary/fallback, LLM) has a logical breaker keyed by `(service, endpoint, model)`.
+
+States:
+
+- `closed` — normal calls flow; track rolling failures and latency.
+- `open` — after a configured failure threshold/window, fail fast without calling the
+  upstream until a cooldown expires.
+- `half_open` — allow a small number of probe requests; close on success, reopen on
+  failure.
+
+Behavior:
+
+- Open breakers return a retryable model-unavailable error; HTTP APIs may return `503`
+  and workers schedule a retry with backoff rather than burning all attempts immediately.
+- For ROVER multi-ASR, an open model breaker omits that model for the attempt; if all
+  models are open/failing, the transcription attempt fails retryably.
+- TTS primary breaker failure triggers fallback immediately; fallback open returns `503`.
+- LLM breaker prevents conversation turns from blocking indefinitely and returns a clear
+  retryable error to the stream.
+- Breaker state can be process-local for fast decisions, with health/metrics shared through
+  Postgres only if consistent multi-host state is required. Correctness does not depend on
+  breaker state; it only prevents wasted calls.
+- Expose counters for requests, failures, rejected calls, state transitions, and latency;
+  alert on sustained open states.
+- Avoid charging quota for calls rejected by an open breaker.

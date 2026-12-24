@@ -10,6 +10,7 @@ use futures_util::{Stream, StreamExt};
 use sap_store::Store;
 use serde::Deserialize;
 use serde_json::json;
+use tokio::sync::broadcast;
 use uuid::Uuid;
 
 use crate::api::{ApiError, AppState};
@@ -26,6 +27,7 @@ pub struct TtsService {
     primary_url: Option<String>,
     fallback_url: Option<String>,
     default_voice: String,
+    cancel_tx: broadcast::Sender<Uuid>,
 }
 
 pub struct TtsStream {
@@ -61,12 +63,19 @@ impl TtsService {
         fallback_url: Option<String>,
         default_voice: String,
     ) -> Self {
+        let (cancel_tx, _) = broadcast::channel(256);
         Self {
             client: reqwest::Client::new(),
             primary_url,
             fallback_url,
             default_voice,
+            cancel_tx,
         }
+    }
+
+    /// Returns the sender fed by Postgres TTS cancellation notifications.
+    pub fn cancel_sender(&self) -> broadcast::Sender<Uuid> {
+        self.cancel_tx.clone()
     }
 
     fn tier_url(&self, language: &str) -> Option<&str> {
@@ -147,16 +156,27 @@ impl TtsService {
                     .map_err(TtsError::BadRequest)?
             }
         };
-        let store = store.clone();
+        let mut cancel_rx = self.cancel_tx.subscribe();
         let stream: Pin<Box<dyn Stream<Item = Result<Bytes, std::io::Error>> + Send>> =
             Box::pin(async_stream::try_stream! {
                 let mut upstream = Box::pin(upstream.bytes_stream());
-                while let Some(chunk) = upstream.next().await {
-                    if store.is_tts_request_cancelled(id).await.unwrap_or(true) {
-                        break;
+                loop {
+                    tokio::select! {
+                        cancelled = cancel_rx.recv() => {
+                            match cancelled {
+                                Ok(cancelled_id) if cancelled_id == id => break,
+                                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
+                                Err(broadcast::error::RecvError::Closed) => break,
+                            }
+                        }
+                        chunk = upstream.next() => {
+                            let Some(chunk) = chunk else { break; };
+                            match chunk {
+                                Ok(chunk) => yield chunk,
+                                Err(_) => break,
+                            }
+                        }
                     }
-                    let chunk: Bytes = chunk.map_err(std::io::Error::other)?;
-                    yield chunk;
                 }
             });
         Ok(TtsStream {
@@ -213,5 +233,26 @@ pub(crate) async fn cancel_tts(
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::NotFound("TTS request not found".into()))
+    }
+}
+
+/// Listens for Postgres cancellation notifications and fans them out in-process.
+pub async fn listen_cancellations(database_url: String, sender: broadcast::Sender<Uuid>) {
+    loop {
+        match sqlx::postgres::PgListener::connect(&database_url).await {
+            Ok(mut listener) => {
+                if let Err(error) = listener.listen("tts_cancel").await {
+                    tracing::error!(%error, "TTS cancellation listen failed");
+                } else {
+                    while let Ok(notification) = listener.recv().await {
+                        if let Ok(id) = notification.payload().parse::<Uuid>() {
+                            let _ = sender.send(id);
+                        }
+                    }
+                }
+            }
+            Err(error) => tracing::error!(%error, "TTS cancellation listener connect failed"),
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
     }
 }

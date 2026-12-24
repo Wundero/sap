@@ -116,6 +116,7 @@ pub async fn run(
     audio_stores: AudioStoreRegistry,
     transcriber: Arc<dyn Transcriber>,
     embedder: Option<Arc<dyn Embedder>>,
+    queues: Vec<String>,
     worker_id: String,
 ) {
     let handler = TranscriptionHandler {
@@ -128,6 +129,7 @@ pub async fn run(
         worker_id,
         kinds: vec![WorkKind::Transcribe],
         lease: Duration::from_secs(60),
+        queues,
         retry_delay: Duration::from_secs(5),
     };
     loop {
@@ -239,6 +241,20 @@ impl WorkHandler for AssembleSessionHandler {
             .complete_assembly(claim, &audio)
             .await
             .map_err(|error| HandlerError::new(error.to_string()))?;
+        match self
+            .store
+            .delete_session_chunks(input.session_id, input.stream_id, input.channel_index)
+            .await
+        {
+            Ok(keys) => {
+                for key in keys {
+                    if let Err(error) = audio_store.delete(&key).await {
+                        tracing::warn!(%error, "failed to delete assembled chunk object");
+                    }
+                }
+            }
+            Err(error) => tracing::warn!(%error, "failed to clear assembled session chunks"),
+        }
         Ok(HandlerOutcome::Committed)
     }
 }
@@ -246,6 +262,7 @@ impl WorkHandler for AssembleSessionHandler {
 pub async fn run_session_assembly(
     store: Store,
     audio_stores: AudioStoreRegistry,
+    queues: Vec<String>,
     worker_id: String,
 ) {
     let handler = AssembleSessionHandler {
@@ -256,6 +273,7 @@ pub async fn run_session_assembly(
         worker_id,
         kinds: vec![WorkKind::AssembleSession],
         lease: Duration::from_secs(60),
+        queues,
         retry_delay: Duration::from_secs(5),
     };
     loop {
@@ -360,6 +378,7 @@ mod tests {
             worker_id: "test-worker".into(),
             kinds: vec![WorkKind::Transcribe],
             lease: Duration::from_secs(10),
+            queues: vec!["default".into()],
             retry_delay: Duration::ZERO,
         };
         assert!(run_once(&store, &handler, &options).await.unwrap());
@@ -418,6 +437,7 @@ mod tests {
             worker_id: "assembly-test".into(),
             kinds: vec![WorkKind::AssembleSession],
             lease: Duration::from_secs(10),
+            queues: vec!["default".into()],
             retry_delay: Duration::ZERO,
         };
         assert!(run_once(&store, &handler, &options).await.unwrap());
@@ -459,6 +479,7 @@ mod tests {
             worker_id: "transcribe-test".into(),
             kinds: vec![WorkKind::Transcribe],
             lease: Duration::from_secs(10),
+            queues: vec!["default".into()],
             retry_delay: Duration::ZERO,
         };
         assert!(

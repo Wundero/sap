@@ -63,7 +63,7 @@ jobs:
           TEST_S3_ENDPOINT: http://localhost:8333
           REQUIRE_S3_TESTS: "1"
       - name: Check model services
-        run: cargo check -p asr-secondary -p asr-tertiary -p diarization
+        run: cargo check -p onnx-whisper -p onnx-parakeet -p onnx-diarization
 
   sdk:
     name: Client SDK (test + lint)

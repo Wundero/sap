@@ -13,7 +13,7 @@ mkdir -p "$MODELS_DIR"
 
 # --- Async model services ---
 
-# 1. Whisper large-v3 (asr-secondary)
+# 1. Whisper large-v3 (onnx-whisper)
 WHISPER_DIR="$MODELS_DIR/whisper-large-v3"
 if [ ! -d "$WHISPER_DIR" ]; then
     echo "Downloading Whisper large-v3 ONNX..."
@@ -30,7 +30,7 @@ else
     echo "Whisper large-v3 already present at $WHISPER_DIR"
 fi
 
-# 2. Parakeet-TDT 0.6B INT8 (asr-tertiary)
+# 2. Parakeet-TDT 0.6B INT8 (onnx-parakeet)
 PARAKEET_DIR="$MODELS_DIR/parakeet-tdt"
 if [ ! -d "$PARAKEET_DIR" ]; then
     echo "Downloading Parakeet-TDT 0.6B INT8 ONNX..."
@@ -132,7 +132,7 @@ else
     echo "LID model already present at $LID_DIR"
 fi
 
-# --- Qwen3-ASR (asr-primary) ---
+# --- Qwen3-ASR (vllm-qwen3-asr) ---
 QWEN_DIR="$MODELS_DIR/qwen3-asr-1.7b"
 echo ""
 echo "NOTE: Qwen3-ASR-1.7B must be downloaded from Hugging Face."
@@ -143,13 +143,13 @@ echo "  NEVER download at runtime — models must be baked into Docker images."
 # --- TTS model services (Phase 20) ---
 TTS_QWEN_DIR="$MODELS_DIR/qwen3-tts-1.7b"
 echo ""
-echo "NOTE: Qwen3-TTS-1.7B (tts-primary) must be downloaded from Hugging Face."
+echo "NOTE: Qwen3-TTS-1.7B (vllm-qwen3-tts) must be downloaded from Hugging Face."
 echo "  huggingface-cli download Qwen/Qwen3-TTS-1.7B --local-dir $TTS_QWEN_DIR"
 echo "  This step requires an internet-connected machine with huggingface-cli installed."
 
 CHATTERBOX_DIR="$MODELS_DIR/chatterbox-multilingual-v3"
 echo ""
-echo "NOTE: Chatterbox-Multilingual-V3 (tts-fallback) must be downloaded from Hugging Face."
+echo "NOTE: Chatterbox-Multilingual-V3 (torch-chatterbox) must be downloaded from Hugging Face."
 echo "  huggingface-cli download ResembleAI/chatterbox-multilingual-v3 --local-dir $CHATTERBOX_DIR"
 echo "  Fine-tuned presets are staged under $MODELS_DIR/chatterbox-finetunes (populated at build time)."
 echo "  NEVER download at runtime — models must be baked into Docker images."

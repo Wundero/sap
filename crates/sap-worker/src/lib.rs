@@ -60,6 +60,8 @@ pub struct WorkerOptions {
     pub kinds: Vec<WorkKind>,
     /// Duration of each lease.
     pub lease: Duration,
+    /// Queue partitions this worker is willing to claim.
+    pub queues: Vec<String>,
     /// Delay before retrying a handler failure.
     pub retry_delay: Duration,
 }
@@ -79,8 +81,13 @@ pub async fn run_once<H: WorkHandler>(
     handler: &H,
     options: &WorkerOptions,
 ) -> Result<bool, WorkerError> {
+    let queues = if options.queues.is_empty() {
+        vec!["default".to_owned()]
+    } else {
+        options.queues.clone()
+    };
     let Some(claim) = store
-        .claim(&options.worker_id, &options.kinds, options.lease)
+        .claim_from(&options.worker_id, &options.kinds, &queues, options.lease)
         .await?
     else {
         return Ok(false);
@@ -187,6 +194,7 @@ mod tests {
             worker_id: "worker-a".into(),
             kinds: vec![WorkKind::Transcribe],
             lease: Duration::from_millis(30),
+            queues: vec!["default".into()],
             retry_delay: Duration::ZERO,
         };
 

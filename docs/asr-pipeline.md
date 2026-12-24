@@ -7,9 +7,9 @@ with weighted ROVER voting.
 
 | Model | Service | Default weight | Role |
 |---|---|---:|---|
-| Qwen3-ASR | `services/asr-primary` | `1.5` | Highest quality primary |
-| Parakeet-TDT | `services/asr-tertiary` | `1.0` | Mid-weight tertiary |
-| Whisper large-v3 | `services/asr-secondary` | `0.8` | Fast/lowest-weight secondary |
+| Qwen3-ASR | `services/vllm-qwen3-asr` | `1.5` | Highest quality primary |
+| Parakeet-TDT | `services/onnx-parakeet` | `1.0` | Mid-weight tertiary |
+| Whisper large-v3 | `services/onnx-whisper` | `0.8` | Fast/lowest-weight secondary |
 
 Configure URLs with `SAP_ASR_PRIMARY_URL`, `SAP_ASR_TERTIARY_URL`, and `SAP_ASR_URL`
 (secondary). Weights use `SAP_ASR_PRIMARY_WEIGHT`, `SAP_ASR_TERTIARY_WEIGHT`, and

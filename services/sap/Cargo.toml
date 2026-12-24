@@ -21,6 +21,7 @@ sap-domain = { path = "../../crates/sap-domain" }
 sap-processing = { path = "../../crates/sap-processing" }
 sap-store = { path = "../../crates/sap-store" }
 sap-wake = { path = "../../crates/sap-wake" }
+sqlx.workspace = true
 sap-worker = { path = "../../crates/sap-worker" }
 reqwest.workspace = true
 serde.workspace = true
@@ -35,4 +36,3 @@ uuid.workspace = true
 [dev-dependencies]
 wiremock.workspace = true
 tokio-tungstenite.workspace = true
-sqlx.workspace = true

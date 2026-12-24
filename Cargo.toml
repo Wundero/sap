@@ -5,9 +5,9 @@ members = [
   "services/*",
 ]
 exclude = [
-  "services/asr-primary",
-  "services/tts-primary",
-  "services/tts-fallback",
+  "services/vllm-qwen3-asr",
+  "services/vllm-qwen3-tts",
+  "services/torch-chatterbox",
 ]
 
 [workspace.dependencies]

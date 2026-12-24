@@ -19,8 +19,8 @@ The unified platform design is `docs/specs/2026-12-23-unified-platform-design.md
 - `crates/sap-audio-store` — local and S3-compatible audio destinations.
 - `crates/sap-processing` — shared ASR, diarization, embedding, speaker matching, and media decoding.
 - `services/sap` — API and worker roles in one binary.
-- `services/asr-secondary`, `services/diarization`, `services/asr-tertiary` — model services.
-- `services/asr-primary`, `services/tts-primary`, `services/tts-fallback` — separately built Python model services.
+- `services/onnx-whisper`, `services/onnx-diarization`, `services/onnx-parakeet` — model services.
+- `services/vllm-qwen3-asr`, `services/vllm-qwen3-tts`, `services/torch-chatterbox` — separately built Python model services.
 
 Postgres is the only authoritative datastore. There is no Redis. Audio bytes live in
 configured destinations, never in Postgres.
@@ -36,7 +36,7 @@ TEST_S3_ENDPOINT=http://localhost:8333 REQUIRE_S3_TESTS=1 \
   cargo test -p sap-audio-store --features s3 --test s3_integration
 ```
 
-`services/asr-secondary` and `services/diarization` require native `sherpa-onnx` and
+`services/onnx-whisper` and `services/onnx-diarization` require native `sherpa-onnx` and
 `onnxruntime` libraries to link their tests. `cargo check` works without them.
 
 ## Workspace lints

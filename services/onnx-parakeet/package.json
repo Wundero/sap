@@ -1,0 +1,10 @@
+{
+  "name": "@sap/onnx-parakeet",
+  "private": true,
+  "scripts": {
+    "build": "cargo build -p onnx-parakeet",
+    "test": "cargo test -p onnx-parakeet",
+    "typecheck": "cargo check -p onnx-parakeet",
+    "lint": "cargo clippy -p onnx-parakeet"
+  }
+}

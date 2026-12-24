@@ -73,6 +73,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             config.llm_system_prompt.clone(),
         ))
     });
+    if let Some(sender) = tts.as_ref().map(|service| service.cancel_sender()) {
+        let database_url = config.database_url.clone();
+        tokio::spawn(async move {
+            sap_server::tts::listen_cancellations(database_url, sender).await;
+        });
+    }
     if config.api {
         let state = api::AppState {
             store: store.clone(),
@@ -132,15 +138,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let transcriber = transcriber.clone();
             let embedder = embedder.clone();
             let worker_id = format!("{}-{index}", config.worker_id);
+            let queues = config.worker_queues.clone();
             let assembly_store = store.clone();
             let assembly_destinations = audio_stores.clone();
             tokio::spawn(async move {
-                worker::run(store, audio_stores, transcriber, embedder, worker_id).await;
+                worker::run(
+                    store,
+                    audio_stores,
+                    transcriber,
+                    embedder,
+                    queues,
+                    worker_id,
+                )
+                .await;
             });
+            let assembly_queues = config.worker_queues.clone();
             tokio::spawn(async move {
                 worker::run_session_assembly(
                     assembly_store,
                     assembly_destinations,
+                    assembly_queues,
                     format!("assembly-{index}"),
                 )
                 .await;

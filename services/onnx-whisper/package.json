@@ -1,0 +1,10 @@
+{
+  "name": "@sap/onnx-whisper",
+  "private": true,
+  "scripts": {
+    "build": "cargo build -p onnx-whisper",
+    "test": "cargo test -p onnx-whisper",
+    "typecheck": "cargo check -p onnx-whisper",
+    "lint": "cargo clippy -p onnx-whisper"
+  }
+}

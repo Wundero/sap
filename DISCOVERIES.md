@@ -1320,3 +1320,12 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - Live sessions now use a persistent streaming ffmpeg PCM decoder to avoid re-decoding accumulated container audio; full decode remains a fallback and reconnect replay.
 - Added Qwen3 primary and Parakeet tertiary HTTP clients, concurrent multi-model transcription, and weighted word-level ROVER reconciliation. Default weights: primary 1.5, tertiary 1.0, Whisper secondary 0.8.
 - Primary timestamps are approximated across audio duration because Qwen3-ASR emits no token timestamps.
+
+### Queues, priority, cancellation, retention, and runtime-based service names
+
+- Work items have `queue` partitions and priorities 0/1/2; claims order by priority then availability and can subscribe to a queue set via worker config.
+- Jobs accept optional queue/priority; session jobs derive them from policy and successor work inherits its job values.
+- TTS cancellation now uses Postgres LISTEN/NOTIFY fanned out through an in-process broadcast channel; streams no longer query the database per chunk.
+- Assembled session chunk metadata and blobs are deleted after assembly; final audio remains an audio object subject to destination lifecycle/retention.
+- Added rate-limit and model-circuit-breaker design sections to auth/quota docs.
+- Renamed model services by runtime/model: `vllm-qwen3-asr`, `vllm-qwen3-tts`, `torch-chatterbox`, `onnx-whisper`, `onnx-parakeet`, `onnx-diarization`.

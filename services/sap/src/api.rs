@@ -144,6 +144,10 @@ struct CreateJob {
     audio_id: AudioObjectId,
     #[serde(default)]
     policy: Value,
+    #[serde(default)]
+    queue: Option<String>,
+    #[serde(default)]
+    priority: Option<i16>,
 }
 
 async fn create_job(
@@ -158,8 +162,19 @@ async fn create_job(
     } else {
         request.policy
     };
-    let id = state.store.create_job(request.audio_id, policy).await?;
-    Ok(Json(json!({"id": id})))
+    let queue = request.queue.unwrap_or_else(|| "default".into());
+    let priority = request.priority.unwrap_or(0);
+    let id = state
+        .store
+        .create_job_in(request.audio_id, policy, &queue, priority)
+        .await
+        .map_err(|error| match error {
+            sap_store::StoreError::Validation(message) => ApiError::BadRequest(message),
+            other => ApiError::from(other),
+        })?;
+    Ok(Json(
+        json!({"id": id, "queue": queue, "priority": priority}),
+    ))
 }
 
 async fn get_job(

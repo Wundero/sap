@@ -8,8 +8,8 @@ Postgres so cancellation works across API instances.
 
 ```toml
 [tts]
-primary_url = "http://tts-primary:8000"
-fallback_url = "http://tts-fallback:8001"
+primary_url = "http://vllm-qwen3-tts:8000"
+fallback_url = "http://torch-chatterbox:8001"
 default_voice = "default"
 ```
 
@@ -29,15 +29,14 @@ Accepted` with `x-tts-request-id` and `audio/wav` streamed as a chunked body. Th
 tier is used when it supports the language and is configured; a failed primary request
 falls back when the fallback tier supports the language.
 
-`POST /v1/tts/stream/{request_id}/cancel` marks the request cancelled in Postgres. Active
-streams check that flag before forwarding subsequent chunks, so cancellation works when
-the cancel request reaches another API instance.
+`POST /v1/tts/stream/{request_id}/cancel` marks the request cancelled in Postgres. Cancellation also emits a Postgres `NOTIFY` on `tts_cancel`; a listener in each API process
+fans it into a broadcast channel, and active streams select on that channel between audio
+chunks. This avoids a database query per chunk while remaining multi-host correct.
 
 ## Current limits
 
 - Voice identifiers are passed through to the selected model tier; per-tier preset
   catalogs are not implemented yet.
-- Database cancellation is checked per upstream chunk, adding a Postgres query per chunk.
 - Fallback is attempted when opening the upstream stream fails; a stream that fails after
   partial audio has been sent is not retried.
 - Conversation-attached delivery is not wired into this endpoint yet.

@@ -47,6 +47,17 @@ pub(crate) async fn create_session(
 ) -> Result<Response, ApiError> {
     caller.require(Action::LiveUse)?;
     let owner = caller.owner()?;
+    let key = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
+    let fingerprint = crate::idempotency::fingerprint(&body);
+    crate::idempotency::precheck(
+        &state.store,
+        owner,
+        "sessions.create",
+        key.as_deref(),
+        &fingerprint,
+    )
+    .await?;
     let request: CreateSession = crate::idempotency::parse_json(&headers, &body)
         .map_err(|message| ApiError::BadRequest(message.into()))?;
     let destination = request
@@ -69,9 +80,7 @@ pub(crate) async fn create_session(
     } else {
         request.policy
     };
-    let Some(key) = crate::idempotency::key(&headers)
-        .map_err(|message| ApiError::BadRequest(message.into()))?
-    else {
+    let Some(key) = key else {
         let reservation = crate::quotas::Reservation::create(
             &state,
             owner,
@@ -111,7 +120,6 @@ pub(crate) async fn create_session(
 
     let id = SessionId::new();
     let recording_id = sap_domain::RecordingId::new();
-    let fingerprint = crate::idempotency::fingerprint(&body);
     let reservation_id = Uuid::new_v4();
     let result = state
         .store

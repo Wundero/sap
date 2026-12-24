@@ -152,6 +152,17 @@ async fn job_creation_replays_one_result_and_rejects_key_reuse() {
     .await;
     assert_eq!(mismatch.status(), 409);
 
+    let malformed = client
+        .post(format!("{base}/v1/jobs"))
+        .bearer_auth(&secret)
+        .header("idempotency-key", "same-key")
+        .header("content-type", "application/json")
+        .body("{not-json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(malformed.status(), 409);
+
     let no_key_a: Value = post_job(&client, &base, &secret, None, &body)
         .await
         .json()
@@ -1202,4 +1213,392 @@ async fn idempotent_mutations_reserve_quota_once_and_link_grants_on_replay() {
     .await
     .unwrap();
     assert_eq!(ticket_count, 1);
+}
+
+#[tokio::test]
+async fn confidential_idempotent_responses_are_encrypted_at_rest_and_replayed() {
+    let (store, secret, owner, _audio_id, base) = setup().await;
+    let client = reqwest::Client::new();
+    let endpoint_body = json!({
+        "url": "https://example.com/encrypted",
+        "event_types": ["job.created"]
+    });
+    let created: Value = client
+        .post(format!("{base}/v1/webhook-endpoints"))
+        .bearer_auth(&secret)
+        .header("idempotency-key", "encrypted-hook")
+        .json(&endpoint_body)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let secret_value = created["secret"].as_str().unwrap();
+    let stored: Vec<u8> = sqlx::query_scalar(
+        "SELECT response_body FROM idempotency_records \
+         WHERE app_id = $1 AND operation = 'webhooks.create_endpoint' AND key = 'encrypted-hook'",
+    )
+    .bind(owner.app_id.0)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert!(stored.starts_with(b"sap-idem-v1:"));
+    assert!(
+        !stored
+            .windows(secret_value.len())
+            .any(|window| window == secret_value.as_bytes()),
+        "stored idempotency response must not contain the plaintext secret"
+    );
+    let replay: Value = client
+        .post(format!("{base}/v1/webhook-endpoints"))
+        .bearer_auth(&secret)
+        .header("idempotency-key", "encrypted-hook")
+        .json(&endpoint_body)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(replay, created);
+
+    let speaker: Value = client
+        .post(format!("{base}/v1/speakers"))
+        .bearer_auth(&secret)
+        .json(&json!({"external_id": uuid::Uuid::new_v4().to_string()}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let speaker_id = speaker["id"].as_str().unwrap();
+    let grant_body = json!({"user_ref": "encrypted-user"});
+    let grant: Value = client
+        .post(format!("{base}/v1/speakers/{speaker_id}/grants"))
+        .bearer_auth(&secret)
+        .header("idempotency-key", "encrypted-grant")
+        .json(&grant_body)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let token = grant["token"].as_str().unwrap();
+    let stored: Vec<u8> = sqlx::query_scalar(
+        "SELECT response_body FROM idempotency_records \
+         WHERE app_id = $1 AND operation = 'speakers.grants.create' AND key = 'encrypted-grant'",
+    )
+    .bind(owner.app_id.0)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert!(stored.starts_with(b"sap-idem-v1:"));
+    assert!(
+        !stored
+            .windows(token.len())
+            .any(|window| window == token.as_bytes()),
+        "stored idempotency response must not contain the plaintext token"
+    );
+    let replay: Value = client
+        .post(format!("{base}/v1/speakers/{speaker_id}/grants"))
+        .bearer_auth(&secret)
+        .header("idempotency-key", "encrypted-grant")
+        .json(&grant_body)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(replay, grant);
+}
+
+#[tokio::test]
+async fn confidential_idempotency_requires_a_key_and_rolls_back() {
+    let (_keyed_store, _secret, owner, _audio_id, _base) = setup().await;
+    let url = std::env::var("TEST_DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
+    let unkeyed = Store::connect_with_webhook_key(&url, None).await.unwrap();
+    let result = unkeyed
+        .idempotent(owner, "confidential.test", "no-key", b"body", |_| {
+            Box::pin(async { Ok((200, br#"{"token":"secret"}"#.to_vec())) })
+        })
+        .await;
+    assert!(matches!(
+        result,
+        Err(sap_store::StoreError::Configuration(_))
+    ));
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM idempotency_records WHERE app_id = $1 AND key = 'no-key'",
+    )
+    .bind(owner.app_id.0)
+    .fetch_one(unkeyed.pool())
+    .await
+    .unwrap();
+    assert_eq!(count, 0);
+
+    let called = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let first = unkeyed
+        .idempotent(owner, "public.test", "public-key", b"body", |_| {
+            Box::pin(async { Ok((200, br#"{"ok":true}"#.to_vec())) })
+        })
+        .await
+        .unwrap();
+    assert_eq!(first.body, br#"{"ok":true}"#);
+    let called_flag = called.clone();
+    let replay = unkeyed
+        .idempotent(owner, "public.test", "public-key", b"body", move |_| {
+            Box::pin(async move {
+                called_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok((200, Vec::new()))
+            })
+        })
+        .await
+        .unwrap();
+    assert!(replay.replayed);
+    assert_eq!(replay.body, br#"{"ok":true}"#);
+    assert!(!called.load(std::sync::atomic::Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn malformed_and_invalid_different_inputs_conflict_with_existing_key() {
+    let (_store, secret, _owner, _audio_id, base) = setup().await;
+    let client = reqwest::Client::new();
+    let created = client
+        .post(format!("{base}/v1/sessions"))
+        .bearer_auth(&secret)
+        .header("idempotency-key", "session-conflict")
+        .json(&json!({"destination": "local"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), 200);
+    let malformed = client
+        .post(format!("{base}/v1/sessions"))
+        .bearer_auth(&secret)
+        .header("idempotency-key", "session-conflict")
+        .header("content-type", "application/json")
+        .body("{")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(malformed.status(), 409);
+    let semantically_invalid = client
+        .post(format!("{base}/v1/sessions"))
+        .bearer_auth(&secret)
+        .header("idempotency-key", "session-conflict")
+        .json(&json!({"destination": "missing-destination"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(semantically_invalid.status(), 409);
+}
+
+#[tokio::test]
+async fn newer_grant_and_tts_routes_are_idempotent() {
+    let (store, secret, owner, _audio_id, base) = setup().await;
+    let client = reqwest::Client::new();
+
+    let speaker: Value = client
+        .post(format!("{base}/v1/speakers"))
+        .bearer_auth(&secret)
+        .json(&json!({"external_id": uuid::Uuid::new_v4().to_string()}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let speaker_id = speaker["id"].as_str().unwrap();
+    let grant_body = json!({"user_ref": "user-grant"});
+    let speaker_grant = |key: &str| {
+        client
+            .post(format!("{base}/v1/speakers/{speaker_id}/grants"))
+            .bearer_auth(&secret)
+            .header("idempotency-key", key)
+            .json(&grant_body)
+            .send()
+    };
+    let first: Value = speaker_grant("speaker-grant-key")
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let replay: Value = speaker_grant("speaker-grant-key")
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(replay, first);
+    let grants: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM resource_grants WHERE tenant_id = $1 AND app_id = $2",
+    )
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(grants, 1);
+
+    let tts_body = json!({"grant": {"user_ref": "tts-user"}});
+    let create_tts = || {
+        client
+            .post(format!("{base}/v1/tts/requests"))
+            .bearer_auth(&secret)
+            .header("idempotency-key", "tts-create-key")
+            .json(&tts_body)
+            .send()
+    };
+    let first: Value = create_tts()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let replay: Value = create_tts()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(replay, first);
+    let tts_id = first["id"].as_str().unwrap();
+    let tts_count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM tts_requests WHERE tenant_id = $1 AND app_id = $2",
+    )
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(tts_count, 1);
+    let tts_grant = |key: &str| {
+        client
+            .post(format!("{base}/v1/tts/requests/{tts_id}/grants"))
+            .bearer_auth(&secret)
+            .header("idempotency-key", key)
+            .json(&json!({"user_ref": "tts-delegate"}))
+            .send()
+    };
+    let first: Value = tts_grant("tts-grant-key")
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let replay: Value = tts_grant("tts-grant-key")
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(replay, first);
+
+    let conversation: Value = client
+        .post(format!("{base}/v1/conversations"))
+        .bearer_auth(&secret)
+        .json(&json!({"destination": "local"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let conversation_id = conversation["id"].as_str().unwrap();
+    let conv_grant = |key: &str| {
+        client
+            .post(format!("{base}/v1/conversations/{conversation_id}/grants"))
+            .bearer_auth(&secret)
+            .header("idempotency-key", key)
+            .json(&json!({"user_ref": "conv-delegate"}))
+            .send()
+    };
+    let first: Value = conv_grant("conv-grant-key")
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let replay: Value = conv_grant("conv-grant-key")
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(replay, first);
+    let grant_id = first["id"].as_str().unwrap();
+    let revoke = |key: &str| {
+        client
+            .delete(format!("{base}/v1/grants/{grant_id}"))
+            .bearer_auth(&secret)
+            .header("idempotency-key", key)
+            .send()
+    };
+    let first: Value = revoke("revoke-key").await.unwrap().json().await.unwrap();
+    assert_eq!(first["revoked"], true);
+    let replay: Value = revoke("revoke-key").await.unwrap().json().await.unwrap();
+    assert_eq!(replay, first);
+}
+
+#[tokio::test]
+async fn idempotency_prune_removes_expired_and_stale_pending_records() {
+    let (store, _secret, owner, _audio_id, _base) = setup().await;
+    for key in ["expired", "active"] {
+        store
+            .idempotent(owner, "prune.test", key, b"body", |_| {
+                Box::pin(async { Ok((200, b"{}".to_vec())) })
+            })
+            .await
+            .unwrap();
+    }
+    let token = uuid::Uuid::new_v4();
+    store
+        .claim_idempotent(owner, "prune.test", "stale-pending", b"body", token)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE idempotency_records SET expires_at = now() - interval '1 second' \
+         WHERE app_id = $1 AND operation = 'prune.test' AND key = 'expired'",
+    )
+    .bind(owner.app_id.0)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE idempotency_records SET claim_expires_at = now() - interval '1 second' \
+         WHERE app_id = $1 AND operation = 'prune.test' AND key = 'stale-pending'",
+    )
+    .bind(owner.app_id.0)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let removed = store.prune_expired_idempotency().await.unwrap();
+    assert_eq!(removed, 2);
+    let remaining: Vec<String> = sqlx::query_scalar(
+        "SELECT key FROM idempotency_records WHERE app_id = $1 AND operation = 'prune.test'",
+    )
+    .bind(owner.app_id.0)
+    .fetch_all(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(remaining, vec!["active".to_owned()]);
 }

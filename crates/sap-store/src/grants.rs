@@ -289,16 +289,10 @@ impl Store {
         owner: ResourceOwner,
         id: Uuid,
     ) -> Result<bool, StoreError> {
-        let result = sqlx::query(
-            "UPDATE resource_grants SET revoked_at = now() \
-             WHERE id = $1 AND tenant_id = $2 AND app_id = $3 AND revoked_at IS NULL",
-        )
-        .bind(id)
-        .bind(owner.tenant_id.0)
-        .bind(owner.app_id.0)
-        .execute(&self.pool)
-        .await?;
-        Ok(result.rows_affected() == 1)
+        let mut tx = self.pool.begin().await?;
+        let revoked = revoke_resource_grant_tx(&mut tx, owner, id).await?;
+        tx.commit().await?;
+        Ok(revoked)
     }
 
     /// Issues a short-lived ticket for an active app-owned grant.
@@ -482,6 +476,24 @@ impl Store {
         tx.commit().await?;
         Ok(Some(consumed))
     }
+}
+
+/// Revokes a grant inside an existing transaction.
+pub async fn revoke_resource_grant_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: ResourceOwner,
+    id: Uuid,
+) -> Result<bool, StoreError> {
+    let result = sqlx::query(
+        "UPDATE resource_grants SET revoked_at = now() \
+         WHERE id = $1 AND tenant_id = $2 AND app_id = $3 AND revoked_at IS NULL",
+    )
+    .bind(id)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .execute(&mut **tx)
+    .await?;
+    Ok(result.rows_affected() == 1)
 }
 
 fn grant_from_row(row: &sqlx::postgres::PgRow) -> Result<GrantPrincipal, StoreError> {

@@ -49,13 +49,24 @@ pub(crate) async fn create_recording(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
+    let key = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
+    let fingerprint = crate::idempotency::fingerprint(&body);
+    let owner = caller.owner()?;
+    crate::idempotency::precheck(
+        &state.store,
+        owner,
+        "recordings.create",
+        key.as_deref(),
+        &fingerprint,
+    )
+    .await?;
     let request: CreateRecording = crate::idempotency::parse_json(&headers, &body)
         .map_err(|message| ApiError::BadRequest(message.into()))?;
     caller.require(match request.source {
         RecordingSource::Upload => Action::AudioWrite,
         RecordingSource::Live => Action::LiveUse,
     })?;
-    let owner = caller.owner()?;
     if request.source == RecordingSource::Upload && request.expected_size_bytes.is_none() {
         return Err(ApiError::BadRequest(
             "upload recordings must declare expected_size_bytes".into(),
@@ -114,9 +125,7 @@ pub(crate) async fn create_recording(
     let grant_user_ref = prepared_grant
         .as_ref()
         .map(|grant| grant.user_ref().to_owned());
-    let Some(key) = crate::idempotency::key(&headers)
-        .map_err(|message| ApiError::BadRequest(message.into()))?
-    else {
+    let Some(key) = key else {
         let live_reservation = if request.source == RecordingSource::Live {
             Some(
                 crate::quotas::Reservation::create(
@@ -204,7 +213,6 @@ pub(crate) async fn create_recording(
 
     let session_id = SessionId::new();
     let recording_id = RecordingId::new();
-    let fingerprint = crate::idempotency::fingerprint(&body);
     let source = request.source;
     let title = request.title;
     let expected_size_bytes = request.expected_size_bytes;
@@ -342,15 +350,24 @@ pub(crate) async fn create_grant(
     if caller.grant().is_some() {
         return Err(ApiError::Forbidden);
     }
+    let key = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
+    let fingerprint = crate::idempotency::fingerprint_path(&id.to_string(), &body);
+    let owner = caller.owner()?;
+    crate::idempotency::precheck(
+        &state.store,
+        owner,
+        "recordings.grants.create",
+        key.as_deref(),
+        &fingerprint,
+    )
+    .await?;
     let request: crate::grants::NewGrant = crate::idempotency::parse_json(&headers, &body)
         .map_err(|message| ApiError::BadRequest(message.into()))?;
-    let owner = caller.owner()?;
     let recording_id = RecordingId(id);
     let record = require_recording(&state, owner, recording_id).await?;
     let prepared = crate::grants::prepare_recording_grant(&caller, record.source, &request)?;
-    let Some(key) = crate::idempotency::key(&headers)
-        .map_err(|message| ApiError::BadRequest(message.into()))?
-    else {
+    let Some(key) = key else {
         let created = state
             .store
             .create_resource_grant(
@@ -380,7 +397,6 @@ pub(crate) async fn create_grant(
         .into_response());
     };
     let session_id = record.session_id;
-    let fingerprint = crate::idempotency::fingerprint_path(&id.to_string(), &body);
     let result = state
         .store
         .idempotent(
@@ -737,6 +753,17 @@ pub(crate) async fn transcribe_again(
 ) -> Result<Response, ApiError> {
     caller.require(Action::AudioWrite)?;
     let owner = caller.owner()?;
+    let key = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
+    let fingerprint = crate::idempotency::fingerprint_path(&id.to_string(), &body);
+    crate::idempotency::precheck(
+        &state.store,
+        owner,
+        "recordings.transcribe_again",
+        key.as_deref(),
+        &fingerprint,
+    )
+    .await?;
     let request: RetryRequest = crate::idempotency::parse_json(&headers, &body)
         .map_err(|message| ApiError::BadRequest(message.into()))?;
     let record = require_recording(&state, owner, RecordingId(id)).await?;
@@ -747,9 +774,7 @@ pub(crate) async fn transcribe_again(
         ));
     }
     let policy = request.policy.unwrap_or(session.policy);
-    let Some(key) = crate::idempotency::key(&headers)
-        .map_err(|message| ApiError::BadRequest(message.into()))?
-    else {
+    let Some(key) = key else {
         let jobs = state
             .store
             .create_session_transcription_jobs(owner, record.session_id, &policy)
@@ -757,7 +782,6 @@ pub(crate) async fn transcribe_again(
             .map_err(map_transcribe_error)?;
         return Ok(Json(json!({"job_ids": jobs})).into_response());
     };
-    let fingerprint = crate::idempotency::fingerprint_path(&id.to_string(), &body);
     let result = state
         .store
         .idempotent(

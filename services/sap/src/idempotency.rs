@@ -1,6 +1,7 @@
 use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
+use sap_domain::ResourceOwner;
 use sha2::{Digest, Sha256};
 
 use crate::api::ApiError;
@@ -61,4 +62,20 @@ pub(crate) fn json_response(status: u16, body: Vec<u8>) -> Result<Response, ApiE
         HeaderValue::from_static("application/json"),
     );
     Ok(response)
+}
+
+/// Rejects a conflicting reused key before request parsing and semantic validation.
+pub(crate) async fn precheck(
+    store: &sap_store::Store,
+    owner: ResourceOwner,
+    operation: &str,
+    key: Option<&str>,
+    fingerprint: &[u8],
+) -> Result<(), ApiError> {
+    if let Some(key) = key {
+        store
+            .check_idempotent_conflict(owner, operation, key, fingerprint)
+            .await?;
+    }
+    Ok(())
 }

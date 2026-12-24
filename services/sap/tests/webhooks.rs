@@ -21,7 +21,7 @@ use sqlx::Row;
 use tokio_rustls::TlsAcceptor;
 
 use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
-use sap_domain::{ApiKeyId, AppId, AudioObject, AudioObjectId, ResourceOwner, TenantId};
+use sap_domain::{ApiKeyId, AppId, AudioObject, AudioObjectId, DraftMode, ResourceOwner, TenantId};
 use sap_server::api;
 use sap_server::auth::{AuthMode, AuthService, all_scopes, generate_api_key, hash_credential};
 use sap_server::webhooks::{WebhookResponse, WebhookTransport, process_once_with_transport};
@@ -633,4 +633,252 @@ async fn worker_delivers_signed_retries_and_updates_delivery_state() {
         assert_eq!(event["data"]["audio_id"], json!(audio_id));
         assert!(event["data"]["job_id"].as_str().is_some());
     }
+}
+
+#[tokio::test]
+async fn session_assembly_and_retranscription_jobs_emit_job_created_events() {
+    let (store, _secret, owner, _base) = setup().await;
+    let session = store
+        .create_session(owner, "local", DraftMode::Server, "audio/wav", json!({}))
+        .await
+        .unwrap();
+    store
+        .add_session_chunk(owner, session, 0, 0, 0, "chunk-old", 1)
+        .await
+        .unwrap();
+    let assembly_job = store.close_session(owner, session).await.unwrap()[0];
+    let assembly_event: Option<Value> = sqlx::query_scalar(
+        "SELECT data FROM webhook_events \
+         WHERE tenant_id = $1 AND app_id = $2 AND event_type = 'job.created' \
+           AND data->>'job_id' = $3",
+    )
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .bind(assembly_job.0.to_string())
+    .fetch_optional(store.pool())
+    .await
+    .unwrap();
+    let assembly_event = assembly_event.expect("assembly job.created event");
+    assert!(assembly_event["audio_id"].is_null());
+
+    let assembled = AudioObjectId::new();
+    store
+        .create_audio(
+            owner,
+            &AudioObject {
+                id: assembled,
+                destination: "local".into(),
+                object_key: format!("assembled-{}", uuid::Uuid::new_v4()),
+                media_type: "audio/wav".into(),
+                size_bytes: 1,
+            },
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE jobs SET audio_id = $1, status = 'succeeded' WHERE id = $2")
+        .bind(assembled.0)
+        .bind(assembly_job.0)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE work_items SET status = 'succeeded' WHERE job_id = $1")
+        .bind(assembly_job.0)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    let transcription_jobs = store
+        .create_session_transcription_jobs(owner, session, &json!({}))
+        .await
+        .unwrap();
+    assert_eq!(transcription_jobs.len(), 1);
+    let transcription_event: Option<Value> = sqlx::query_scalar(
+        "SELECT data FROM webhook_events \
+         WHERE tenant_id = $1 AND app_id = $2 AND event_type = 'job.created' \
+           AND data->>'job_id' = $3",
+    )
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .bind(transcription_jobs[0].0.to_string())
+    .fetch_optional(store.pool())
+    .await
+    .unwrap();
+    let transcription_event = transcription_event.expect("transcription job.created event");
+    assert_eq!(
+        transcription_event["audio_id"],
+        json!(assembled.0.to_string())
+    );
+}
+
+#[tokio::test]
+async fn canceled_job_events_are_not_advertised() {
+    let (_store, secret, _owner, _base) = setup().await;
+    let response = reqwest::Client::new()
+        .post(format!("{_base}/v1/webhook-endpoints"))
+        .bearer_auth(&secret)
+        .json(&json!({
+            "url": "https://example.com/canceled",
+            "event_types": ["job.canceled"]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
+}
+
+#[tokio::test]
+async fn webhook_retry_window_is_time_based_and_retry_after_is_clamped() {
+    let (store, _secret, owner, _base) = setup().await;
+    let endpoint_id = uuid::Uuid::new_v4();
+    let webhook_secret = format!("sapwhsec_{}", uuid::Uuid::new_v4().simple());
+    store
+        .create_webhook_endpoint(
+            owner,
+            endpoint_id,
+            "https://example.com/window",
+            &["job.created".to_owned()],
+            &webhook_secret,
+        )
+        .await
+        .unwrap();
+    let event_id = uuid::Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO webhook_events (id, tenant_id, app_id, event_type, data) \
+         VALUES ($1, $2, $3, 'job.created', '{}'::jsonb)",
+    )
+    .bind(event_id)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let delivery_id = uuid::Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO webhook_deliveries (id, event_id, endpoint_id, attempts) \
+         VALUES ($1, $2, $3, 12)",
+    )
+    .bind(delivery_id)
+    .bind(event_id)
+    .bind(endpoint_id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    store
+        .fail_webhook_delivery(
+            delivery_id,
+            Some(503),
+            "receiver unavailable",
+            Some(Duration::from_secs(10 * 24 * 60 * 60)),
+        )
+        .await
+        .unwrap();
+    let row = sqlx::query(
+        "SELECT status, next_attempt_at <= now() + interval '72 hours' AS within_window, \
+                next_attempt_at > now() + interval '71 hours' AS clamped \
+         FROM webhook_deliveries WHERE id = $1",
+    )
+    .bind(delivery_id)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(row.get::<String, _>("status"), "pending");
+    assert!(row.get::<bool, _>("within_window"));
+    assert!(row.get::<bool, _>("clamped"));
+
+    sqlx::query(
+        "UPDATE webhook_deliveries SET created_at = now() - interval '73 hours' WHERE id = $1",
+    )
+    .bind(delivery_id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    store
+        .fail_webhook_delivery(delivery_id, Some(503), "receiver unavailable", None)
+        .await
+        .unwrap();
+    let status: String = sqlx::query_scalar("SELECT status FROM webhook_deliveries WHERE id = $1")
+        .bind(delivery_id)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(status, "failed");
+}
+
+#[tokio::test]
+async fn webhook_history_prune_keeps_recent_and_pending_deliveries() {
+    let (store, _secret, owner, _base) = setup().await;
+    let endpoint_id = uuid::Uuid::new_v4();
+    let webhook_secret = format!("sapwhsec_{}", uuid::Uuid::new_v4().simple());
+    store
+        .create_webhook_endpoint(
+            owner,
+            endpoint_id,
+            "https://example.com/prune",
+            &["job.created".to_owned()],
+            &webhook_secret,
+        )
+        .await
+        .unwrap();
+    let old_event = uuid::Uuid::new_v4();
+    let old_pending_event = uuid::Uuid::new_v4();
+    let recent_event = uuid::Uuid::new_v4();
+    for (id, old) in [
+        (old_event, true),
+        (old_pending_event, true),
+        (recent_event, false),
+    ] {
+        sqlx::query(
+            "INSERT INTO webhook_events (id, tenant_id, app_id, event_type, data, created_at) \
+             VALUES ($1, $2, $3, 'job.created', '{}'::jsonb, \
+                     now() - CASE WHEN $4 THEN interval '2 days' ELSE interval '0 seconds' END)",
+        )
+        .bind(id)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .bind(old)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    }
+    let old_delivery = uuid::Uuid::new_v4();
+    let old_pending_delivery = uuid::Uuid::new_v4();
+    let recent_delivery = uuid::Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO webhook_deliveries (id, event_id, endpoint_id, status, created_at) VALUES \
+         ($1, $2, $3, 'succeeded', now() - interval '2 days'), \
+         ($4, $5, $3, 'pending', now() - interval '2 days'), \
+         ($6, $7, $3, 'succeeded', now())",
+    )
+    .bind(old_delivery)
+    .bind(old_event)
+    .bind(endpoint_id)
+    .bind(old_pending_delivery)
+    .bind(old_pending_event)
+    .bind(recent_delivery)
+    .bind(recent_event)
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let removed = store
+        .prune_webhook_history(Duration::from_secs(24 * 60 * 60))
+        .await
+        .unwrap();
+    assert!(removed >= 2);
+    let events: Vec<uuid::Uuid> =
+        sqlx::query_scalar("SELECT id FROM webhook_events WHERE app_id = $1")
+            .bind(owner.app_id.0)
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+    assert!(events.contains(&old_pending_event));
+    assert!(events.contains(&recent_event));
+    assert!(!events.contains(&old_event));
+    let deliveries: Vec<uuid::Uuid> =
+        sqlx::query_scalar("SELECT id FROM webhook_deliveries WHERE endpoint_id = $1")
+            .bind(endpoint_id)
+            .fetch_all(store.pool())
+            .await
+            .unwrap();
+    assert!(deliveries.contains(&old_pending_delivery));
+    assert!(deliveries.contains(&recent_delivery));
+    assert!(!deliveries.contains(&old_delivery));
 }

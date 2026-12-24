@@ -6,7 +6,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use sap_domain::{RecordingId, RecordingSource, ResourceKind, ResourceOwner};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use uuid::Uuid;
 
 use crate::api::{ApiError, AppState};
@@ -143,16 +143,6 @@ pub(crate) async fn insert_tts_grant(
     insert_prepared_grant(state, prepared, ResourceKind::TtsRequest, request_id).await
 }
 
-pub(crate) async fn issue_tts_grant(
-    state: &AppState,
-    caller: &Caller,
-    request_id: Uuid,
-    request: &NewGrant,
-) -> Result<(Uuid, String), ApiError> {
-    let prepared = prepare_tts_grant(caller, request)?;
-    insert_tts_grant(state, prepared, request_id).await
-}
-
 fn prepare_grant(
     caller: &Caller,
     action: Action,
@@ -246,17 +236,45 @@ pub(crate) async fn revoke_grant(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
     Path(grant_id): Path<Uuid>,
-) -> Result<Json<Value>, ApiError> {
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
     caller.require(Action::GrantsManage)?;
     if caller.role == Role::Viewer {
         return Err(ApiError::Forbidden);
     }
     let owner = caller.owner()?;
-    let revoked = state.store.revoke_resource_grant(owner, grant_id).await?;
-    if !revoked {
-        return Err(ApiError::NotFound("grant not found".into()));
-    }
-    Ok(Json(json!({"revoked": true})))
+    let key = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
+    let fingerprint = crate::idempotency::fingerprint_path(&format!("/v1/grants/{grant_id}"), b"");
+    crate::idempotency::precheck(
+        &state.store,
+        owner,
+        "grants.revoke",
+        key.as_deref(),
+        &fingerprint,
+    )
+    .await?;
+    let Some(key) = key else {
+        let revoked = state.store.revoke_resource_grant(owner, grant_id).await?;
+        if !revoked {
+            return Err(ApiError::NotFound("grant not found".into()));
+        }
+        return Ok(Json(json!({"revoked": true})).into_response());
+    };
+    let result = state
+        .store
+        .idempotent(owner, "grants.revoke", &key, &fingerprint, |tx| {
+            Box::pin(async move {
+                if !sap_store::revoke_resource_grant_tx(tx, owner, grant_id).await? {
+                    return Err(sap_store::StoreError::NotFound("grant not found".into()));
+                }
+                let body = serde_json::to_vec(&json!({"revoked": true}))
+                    .map_err(|error| sap_store::StoreError::InvalidData(error.to_string()))?;
+                Ok((StatusCode::OK.as_u16(), body))
+            })
+        })
+        .await?;
+    crate::idempotency::json_response(result.status, result.body)
 }
 
 #[derive(Deserialize)]
@@ -273,9 +291,20 @@ pub(crate) async fn create_live_ticket(
     headers: HeaderMap,
     body: bytes::Bytes,
 ) -> Result<Response, ApiError> {
+    let owner = caller.owner()?;
+    let key = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
+    let fingerprint = crate::idempotency::fingerprint(&body);
+    crate::idempotency::precheck(
+        &state.store,
+        owner,
+        "live_tickets.create",
+        key.as_deref(),
+        &fingerprint,
+    )
+    .await?;
     let request: CreateTicket = crate::idempotency::parse_json(&headers, &body)
         .map_err(|message| ApiError::BadRequest(message.into()))?;
-    let owner = caller.owner()?;
     let (action, path, operation) = match (request.resource_kind, request.operation.as_str()) {
         (ResourceKind::Recording, "stream") => {
             let record = state
@@ -349,9 +378,7 @@ pub(crate) async fn create_live_ticket(
         "url": url,
         "expires_in_seconds": TICKET_TTL_SECONDS,
     });
-    let Some(key) = crate::idempotency::key(&headers)
-        .map_err(|message| ApiError::BadRequest(message.into()))?
-    else {
+    let Some(key) = key else {
         let created = if let Some(grant) = caller.grant() {
             state
                 .store
@@ -399,7 +426,6 @@ pub(crate) async fn create_live_ticket(
     let resource_kind = request.resource_kind;
     let resource_id = request.resource_id;
     let operation = operation.to_owned();
-    let fingerprint = crate::idempotency::fingerprint(&body);
     let result = state
         .store
         .idempotent(owner, "live_tickets.create", &key, &fingerprint, |tx| {

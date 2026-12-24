@@ -30,6 +30,17 @@ pub(crate) async fn create_speaker(
 ) -> Result<Response, ApiError> {
     caller.require(Action::SnippetsWrite)?;
     let owner = caller.owner()?;
+    let key = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
+    let fingerprint = crate::idempotency::fingerprint(&body);
+    crate::idempotency::precheck(
+        &state.store,
+        owner,
+        "speakers.create",
+        key.as_deref(),
+        &fingerprint,
+    )
+    .await?;
     let request: CreateSpeaker = crate::idempotency::parse_json(&headers, &body)
         .map_err(|message| ApiError::BadRequest(message.into()))?;
     let prepared_grant = request
@@ -37,9 +48,7 @@ pub(crate) async fn create_speaker(
         .as_ref()
         .map(|grant| crate::grants::prepare_speaker_grant(&caller, grant))
         .transpose()?;
-    let Some(key) = crate::idempotency::key(&headers)
-        .map_err(|message| ApiError::BadRequest(message.into()))?
-    else {
+    let Some(key) = key else {
         let id = state
             .store
             .create_speaker(owner, &request.external_id, request.display_name.as_deref())
@@ -70,7 +79,6 @@ pub(crate) async fn create_speaker(
         return Ok(Json(body).into_response());
     };
     let id = SpeakerId::new();
-    let fingerprint = crate::idempotency::fingerprint(&body);
     let result = state
         .store
         .idempotent(owner, "speakers.create", &key, &fingerprint, |tx| {
@@ -131,12 +139,28 @@ pub(crate) async fn create_speaker_grant(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
     Path(speaker_id): Path<Uuid>,
-    Json(request): Json<crate::grants::NewGrant>,
-) -> Result<Json<Value>, ApiError> {
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
     if caller.grant().is_some() {
         return Err(ApiError::Forbidden);
     }
+    let key = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
+    let fingerprint =
+        crate::idempotency::fingerprint_path(&format!("/v1/speakers/{speaker_id}/grants"), &body);
     let owner = caller.owner()?;
+    crate::idempotency::precheck(
+        &state.store,
+        owner,
+        "speakers.grants.create",
+        key.as_deref(),
+        &fingerprint,
+    )
+    .await?;
+    let request: crate::grants::NewGrant = crate::idempotency::parse_json(&headers, &body)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
+    let prepared = crate::grants::prepare_speaker_grant(&caller, &request)?;
     if state
         .store
         .get_speaker(owner, SpeakerId(speaker_id))
@@ -145,11 +169,45 @@ pub(crate) async fn create_speaker_grant(
     {
         return Err(ApiError::NotFound("speaker not found".into()));
     }
-    let (grant_id, token) =
-        crate::grants::issue_speaker_grant(&state, &caller, speaker_id, &request).await?;
-    Ok(Json(
-        json!({"id": grant_id, "token": token, "user_ref": request.user_ref}),
-    ))
+    let Some(key) = key else {
+        let (grant_id, token) =
+            crate::grants::insert_speaker_grant(&state, prepared, speaker_id).await?;
+        return Ok(
+            Json(json!({"id": grant_id, "token": token, "user_ref": request.user_ref}))
+                .into_response(),
+        );
+    };
+    let result = state
+        .store
+        .idempotent(owner, "speakers.grants.create", &key, &fingerprint, |tx| {
+            Box::pin(async move {
+                let created = sap_store::create_resource_grant_tx(
+                    tx,
+                    prepared.id,
+                    prepared.owner,
+                    ResourceKind::Speaker,
+                    speaker_id,
+                    &prepared.user_ref,
+                    &prepared.role,
+                    &prepared.scopes,
+                    &prepared.secret_hash,
+                    prepared.ttl_seconds,
+                )
+                .await?;
+                if !created {
+                    return Err(sap_store::StoreError::NotFound("speaker not found".into()));
+                }
+                let body = serde_json::to_vec(&json!({
+                    "id": prepared.id,
+                    "token": prepared.token,
+                    "user_ref": prepared.user_ref,
+                }))
+                .map_err(|error| sap_store::StoreError::InvalidData(error.to_string()))?;
+                Ok((StatusCode::OK.as_u16(), body))
+            })
+        })
+        .await?;
+    crate::idempotency::json_response(result.status, result.body)
 }
 
 pub(crate) async fn get_speaker(

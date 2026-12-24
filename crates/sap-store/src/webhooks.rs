@@ -15,7 +15,6 @@ pub const EVENT_TYPES: &[&str] = &[
     "job.started",
     "job.succeeded",
     "job.failed",
-    "job.canceled",
     "session.closed",
     "transcript.ready",
 ];
@@ -534,6 +533,8 @@ impl Store {
     }
 
     /// Records a failed delivery attempt and schedules another attempt.
+    ///
+    /// Retries are bounded by a 72-hour window from delivery creation.
     pub async fn fail_webhook_delivery(
         &self,
         delivery_id: Uuid,
@@ -541,27 +542,39 @@ impl Store {
         error: &str,
         retry_after: Option<Duration>,
     ) -> Result<(), StoreError> {
-        let attempts: Option<i32> =
-            sqlx::query_scalar("SELECT attempts FROM webhook_deliveries WHERE id = $1")
-                .bind(delivery_id)
-                .fetch_optional(&self.pool)
-                .await?;
-        let Some(attempts) = attempts else {
+        let row = sqlx::query(
+            "SELECT attempts, \
+                    GREATEST(EXTRACT(EPOCH FROM \
+                        (created_at + interval '72 hours' - now()))::bigint, 0) \
+                        AS remaining_seconds \
+             FROM webhook_deliveries WHERE id = $1",
+        )
+        .bind(delivery_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some(row) = row else {
             return Ok(());
         };
-        let failed = attempts >= 12;
-        let delay = retry_after.unwrap_or_else(|| {
-            let seconds = 30_u64
-                .saturating_mul(1_u64 << u32::try_from(attempts - 1).unwrap_or(0))
-                .min(21_600);
-            Duration::from_secs(seconds)
-        });
+        let attempts: i32 = row.try_get("attempts")?;
+        let remaining = row.try_get::<i64, _>("remaining_seconds")?.max(0);
+        let failed = remaining == 0;
+        let remaining = Duration::from_secs(
+            u64::try_from(remaining)
+                .map_err(|_| StoreError::InvalidData("invalid remaining window".into()))?,
+        );
+        let backoff = Duration::from_secs(
+            30_u64
+                .saturating_mul(1_u64 << u32::try_from(attempts.saturating_sub(1)).unwrap_or(0))
+                .min(21_600),
+        );
+        let delay = retry_after.unwrap_or(backoff).min(remaining);
         let seconds = i64::try_from(delay.as_secs()).unwrap_or(21_600);
         sqlx::query(
             "UPDATE webhook_deliveries \
              SET status = CASE WHEN $2 THEN 'failed' ELSE 'pending' END, \
                  last_status = $3, last_error = $4, \
-                 next_attempt_at = now() + ($5 * interval '1 second') \
+                 next_attempt_at = CASE WHEN $2 THEN next_attempt_at \
+                     ELSE now() + ($5 * interval '1 second') END \
              WHERE id = $1",
         )
         .bind(delivery_id)
@@ -572,6 +585,36 @@ impl Store {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// Deletes terminal webhook deliveries and unreferenced events older than `retention`.
+    pub async fn prune_webhook_history(&self, retention: Duration) -> Result<u64, StoreError> {
+        let seconds = i64::try_from(retention.as_secs())
+            .map_err(|_| StoreError::Validation("webhook retention is too long".into()))?;
+        let mut tx = self.pool.begin().await?;
+        let deliveries = sqlx::query(
+            "DELETE FROM webhook_deliveries \
+             WHERE status <> 'pending' \
+               AND created_at < now() - ($1 * interval '1 second')",
+        )
+        .bind(seconds)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        let events = sqlx::query(
+            "DELETE FROM webhook_events e \
+             WHERE e.created_at < now() - ($1 * interval '1 second') \
+               AND NOT EXISTS ( \
+                   SELECT 1 FROM webhook_deliveries d \
+                   WHERE d.event_id = e.id AND d.status = 'pending' \
+               )",
+        )
+        .bind(seconds)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        tx.commit().await?;
+        Ok(deliveries + events)
     }
 }
 

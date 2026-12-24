@@ -54,6 +54,17 @@ pub(crate) async fn create_conversation(
 ) -> Result<Response, ApiError> {
     caller.require(Action::ConversationUse)?;
     let owner = caller.owner()?;
+    let key = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
+    let fingerprint = crate::idempotency::fingerprint(&body);
+    crate::idempotency::precheck(
+        &state.store,
+        owner,
+        "conversations.create",
+        key.as_deref(),
+        &fingerprint,
+    )
+    .await?;
     let request: CreateConversation = crate::idempotency::parse_json(&headers, &body)
         .map_err(|message| ApiError::BadRequest(message.into()))?;
     let destination = request
@@ -90,9 +101,7 @@ pub(crate) async fn create_conversation(
         .as_ref()
         .map(|grant| crate::grants::prepare_conversation_grant(&caller, grant))
         .transpose()?;
-    let Some(key) = crate::idempotency::key(&headers)
-        .map_err(|message| ApiError::BadRequest(message.into()))?
-    else {
+    let Some(key) = key else {
         let reservation = crate::quotas::Reservation::create(
             &state,
             owner,
@@ -162,7 +171,6 @@ pub(crate) async fn create_conversation(
     };
     let session_id = sap_domain::SessionId::new();
     let id = ConversationId::new();
-    let fingerprint = crate::idempotency::fingerprint(&body);
     let media_type = request.media_type.clone();
     let reservation_id = Uuid::new_v4();
     let result = state
@@ -246,30 +254,96 @@ pub(crate) async fn create_conversation_grant(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
     Path(conversation_id): Path<Uuid>,
-    Json(request): Json<crate::grants::NewGrant>,
-) -> Result<Json<Value>, ApiError> {
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
     if caller.grant().is_some() {
         return Err(ApiError::Forbidden);
     }
+    let key = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
+    let fingerprint = crate::idempotency::fingerprint_path(
+        &format!("/v1/conversations/{conversation_id}/grants"),
+        &body,
+    );
     let owner = caller.owner()?;
+    crate::idempotency::precheck(
+        &state.store,
+        owner,
+        "conversations.grants.create",
+        key.as_deref(),
+        &fingerprint,
+    )
+    .await?;
+    let request: crate::grants::NewGrant = crate::idempotency::parse_json(&headers, &body)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
+    let prepared = crate::grants::prepare_conversation_grant(&caller, &request)?;
     let id = ConversationId(conversation_id);
     let conversation = state
         .store
         .get_conversation(owner, id)
         .await?
         .ok_or_else(|| ApiError::NotFound("conversation not found".into()))?;
-    let prepared = crate::grants::prepare_conversation_grant(&caller, &request)?;
     state
         .store
         .set_session_user_ref(owner, conversation.session_id, &request.user_ref)
         .await?;
-    let (grant_id, token) =
-        crate::grants::insert_conversation_grant(&state, prepared, conversation_id).await?;
-    Ok(Json(json!({
-        "id": grant_id,
-        "token": token,
-        "user_ref": request.user_ref,
-    })))
+    let Some(key) = key else {
+        let (grant_id, token) =
+            crate::grants::insert_conversation_grant(&state, prepared, conversation_id).await?;
+        return Ok(Json(json!({
+            "id": grant_id,
+            "token": token,
+            "user_ref": request.user_ref,
+        }))
+        .into_response());
+    };
+    let result = state
+        .store
+        .idempotent(
+            owner,
+            "conversations.grants.create",
+            &key,
+            &fingerprint,
+            |tx| {
+                Box::pin(async move {
+                    let created = sap_store::create_resource_grant_tx(
+                        tx,
+                        prepared.id,
+                        prepared.owner,
+                        ResourceKind::Conversation,
+                        conversation_id,
+                        &prepared.user_ref,
+                        &prepared.role,
+                        &prepared.scopes,
+                        &prepared.secret_hash,
+                        prepared.ttl_seconds,
+                    )
+                    .await?;
+                    if !created {
+                        return Err(sap_store::StoreError::NotFound(
+                            "conversation not found".into(),
+                        ));
+                    }
+                    sap_store::set_session_user_ref_tx(
+                        tx,
+                        owner,
+                        conversation.session_id,
+                        &prepared.user_ref,
+                    )
+                    .await?;
+                    let body = serde_json::to_vec(&json!({
+                        "id": prepared.id,
+                        "token": prepared.token,
+                        "user_ref": prepared.user_ref,
+                    }))
+                    .map_err(|error| sap_store::StoreError::InvalidData(error.to_string()))?;
+                    Ok((StatusCode::OK.as_u16(), body))
+                })
+            },
+        )
+        .await?;
+    crate::idempotency::json_response(result.status, result.body)
 }
 
 pub(crate) async fn get_conversation(
@@ -309,24 +383,29 @@ pub(crate) async fn stop_conversation(
     )?;
     let owner = caller.owner()?;
     let id = ConversationId(conversation_id);
-    let Some(key) = crate::idempotency::key(&headers)
-        .map_err(|message| ApiError::BadRequest(message.into()))?
-    else {
-        if state.store.get_conversation(owner, id).await?.is_none() {
-            return Err(ApiError::NotFound("conversation not found".into()));
-        }
-        state.store.stop_conversation(owner, id).await?;
-        return Ok(StatusCode::NO_CONTENT.into_response());
-    };
+    let key = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
+    let fingerprint = crate::idempotency::fingerprint_path(
+        &format!("/v1/conversations/{conversation_id}/stop"),
+        b"",
+    );
+    crate::idempotency::precheck(
+        &state.store,
+        owner,
+        "conversations.stop",
+        key.as_deref(),
+        &fingerprint,
+    )
+    .await?;
     let conversation = state
         .store
         .get_conversation(owner, id)
         .await?
         .ok_or_else(|| ApiError::NotFound("conversation not found".into()))?;
-    let fingerprint = crate::idempotency::fingerprint_path(
-        &format!("/v1/conversations/{conversation_id}/stop"),
-        b"",
-    );
+    let Some(key) = key else {
+        state.store.stop_conversation(owner, id).await?;
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    };
     let result = state
         .store
         .idempotent(owner, "conversations.stop", &key, &fingerprint, |tx| {
@@ -355,6 +434,47 @@ pub(crate) async fn stop_conversation(
     Ok(response)
 }
 
+struct ClaimRenewal(Option<tokio::task::JoinHandle<()>>);
+
+impl ClaimRenewal {
+    fn spawn(
+        store: sap_store::Store,
+        owner: ResourceOwner,
+        operation: &'static str,
+        key: String,
+        claim_token: Uuid,
+        interval: Duration,
+    ) -> Self {
+        let handle = tokio::spawn(async move {
+            let mut ticker = tokio::time::interval(interval);
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                match store
+                    .renew_idempotent_claim(owner, operation, &key, claim_token)
+                    .await
+                {
+                    Ok(true) => {}
+                    Ok(false) => break,
+                    Err(error) => {
+                        tracing::warn!(%error, "failed to renew turn idempotency claim");
+                        break;
+                    }
+                }
+            }
+        });
+        Self(Some(handle))
+    }
+}
+
+impl Drop for ClaimRenewal {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
 #[derive(Deserialize)]
 pub(crate) struct CreateTurn {
     text: String,
@@ -373,6 +493,17 @@ pub(crate) async fn create_turn(
         conversation_id,
     )?;
     let owner = caller.owner()?;
+    let key = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
+    let fingerprint = crate::idempotency::fingerprint_path(&conversation_id.to_string(), &body);
+    crate::idempotency::precheck(
+        &state.store,
+        owner,
+        "conversation_turns.create",
+        key.as_deref(),
+        &fingerprint,
+    )
+    .await?;
     let request: CreateTurn = crate::idempotency::parse_json(&headers, &body)
         .map_err(|message| ApiError::BadRequest(message.into()))?;
     if request.text.trim().is_empty() {
@@ -384,9 +515,7 @@ pub(crate) async fn create_turn(
         .await?
         .ok_or_else(|| ApiError::NotFound("conversation not found".into()))?;
     let user_ref = caller.grant().map(|grant| grant.user_ref.clone());
-    let Some(key) = crate::idempotency::key(&headers)
-        .map_err(|message| ApiError::BadRequest(message.into()))?
-    else {
+    let Some(key) = key else {
         if conversation.state != sap_domain::ConversationState::Active {
             return Err(ApiError::BadRequest("conversation is stopped".into()));
         }
@@ -416,7 +545,6 @@ pub(crate) async fn create_turn(
     };
 
     const OPERATION: &str = "conversation_turns.create";
-    let fingerprint = crate::idempotency::fingerprint_path(&conversation_id.to_string(), &body);
     let claim_token = Uuid::new_v4();
     loop {
         match state
@@ -479,28 +607,16 @@ pub(crate) async fn create_turn(
                         return Err(error);
                     }
                 };
-                let renew_store = state.store.clone();
-                let renew_key = key.clone();
-                let renewal = tokio::spawn(async move {
-                    let mut ticker = tokio::time::interval(Duration::from_secs(60));
-                    ticker.tick().await;
-                    loop {
-                        ticker.tick().await;
-                        match renew_store
-                            .renew_idempotent_claim(owner, OPERATION, &renew_key, claim_token)
-                            .await
-                        {
-                            Ok(true) => {}
-                            Ok(false) => break,
-                            Err(error) => {
-                                tracing::warn!(%error, "failed to renew turn idempotency claim");
-                                break;
-                            }
-                        }
-                    }
-                });
+                let renewal = ClaimRenewal::spawn(
+                    state.store.clone(),
+                    owner,
+                    OPERATION,
+                    key.clone(),
+                    claim_token,
+                    Duration::from_secs(60),
+                );
                 let answer = agent.answer(&request.text).await;
-                renewal.abort();
+                drop(renewal);
                 let reply = match answer {
                     Ok(reply) => reply,
                     Err(error) => {
@@ -1104,4 +1220,128 @@ async fn run_agent_turn(
     let _ = crate::session::send(socket, json!({"type": "assistant_text", "text": reply})).await;
     let _ = crate::session::send(socket, json!({"type": "tts_end"})).await;
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use sap_domain::{AppId, ResourceOwner, TenantId};
+    use sap_store::Store;
+
+    use super::ClaimRenewal;
+
+    #[tokio::test]
+    async fn dropping_renewal_guard_stops_renewing_and_lets_claim_expire() {
+        let url = std::env::var("TEST_DATABASE_URL")
+            .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
+        let store = Store::connect(&url).await.unwrap();
+        let mut lock = store.pool().acquire().await.unwrap();
+        sqlx::query("SELECT pg_advisory_lock(424247)")
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let tenant = TenantId::new();
+        store
+            .create_tenant(tenant, &format!("renew-tenant-{suffix}"))
+            .await
+            .unwrap();
+        let app = AppId::new();
+        store
+            .create_app(app, tenant, &format!("renew-app-{suffix}"))
+            .await
+            .unwrap();
+        let owner = ResourceOwner {
+            tenant_id: tenant,
+            app_id: app,
+        };
+        let token = uuid::Uuid::new_v4();
+        assert_eq!(
+            store
+                .claim_idempotent(owner, "renew.test", "key", b"body", token)
+                .await
+                .unwrap(),
+            sap_store::IdempotentClaim::Claimed
+        );
+        let initial: f64 = sqlx::query_scalar(
+            "SELECT extract(epoch FROM claim_expires_at)::float8 FROM idempotency_records \
+             WHERE tenant_id = $1 AND app_id = $2 AND operation = 'renew.test' AND key = 'key'",
+        )
+        .bind(tenant.0)
+        .bind(app.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+
+        let renewal_store = store.clone();
+        let holder = tokio::spawn(async move {
+            let _guard = ClaimRenewal::spawn(
+                renewal_store,
+                owner,
+                "renew.test",
+                "key".into(),
+                token,
+                Duration::from_millis(10),
+            );
+            std::future::pending::<()>().await;
+        });
+        let mut renewed = false;
+        for _ in 0..50 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            let current: f64 = sqlx::query_scalar(
+                "SELECT extract(epoch FROM claim_expires_at)::float8 FROM idempotency_records \
+                 WHERE tenant_id = $1 AND app_id = $2 AND operation = 'renew.test' AND key = 'key'",
+            )
+            .bind(tenant.0)
+            .bind(app.0)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+            if current > initial {
+                renewed = true;
+                break;
+            }
+        }
+        assert!(renewed, "renewal task should extend the claim");
+        holder.abort();
+        let _ = holder.await;
+
+        let after_drop: f64 = sqlx::query_scalar(
+            "SELECT extract(epoch FROM claim_expires_at)::float8 FROM idempotency_records \
+             WHERE tenant_id = $1 AND app_id = $2 AND operation = 'renew.test' AND key = 'key'",
+        )
+        .bind(tenant.0)
+        .bind(app.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let still: f64 = sqlx::query_scalar(
+            "SELECT extract(epoch FROM claim_expires_at)::float8 FROM idempotency_records \
+             WHERE tenant_id = $1 AND app_id = $2 AND operation = 'renew.test' AND key = 'key'",
+        )
+        .bind(tenant.0)
+        .bind(app.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(after_drop, still, "dropping the handler must stop renewal");
+        sqlx::query(
+            "UPDATE idempotency_records SET claim_expires_at = now() - interval '1 second' \
+             WHERE tenant_id = $1 AND app_id = $2 AND operation = 'renew.test' AND key = 'key'",
+        )
+        .bind(tenant.0)
+        .bind(app.0)
+        .execute(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            store
+                .claim_idempotent(owner, "renew.test", "key", b"body", uuid::Uuid::new_v4())
+                .await
+                .unwrap(),
+            sap_store::IdempotentClaim::Claimed
+        );
+    }
 }

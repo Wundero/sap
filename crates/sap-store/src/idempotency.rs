@@ -1,6 +1,8 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::{Aes256Gcm, Nonce};
 use sap_domain::ResourceOwner;
 use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
@@ -10,6 +12,7 @@ use crate::{Store, StoreError};
 const RETENTION: &str = "24 hours";
 // Pending external-call claims use a renewable lease. Callers renew it while work is alive.
 const PENDING_STALE_AFTER: &str = "5 minutes";
+const RESPONSE_PREFIX: &[u8] = b"sap-idem-v1:";
 
 /// Result of trying to claim an idempotency key before an external call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,7 +55,120 @@ pub struct IdempotentResponse {
     pub replayed: bool,
 }
 
+fn contains_confidential_field(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(map) => map.iter().any(|(key, child)| {
+            matches!(key.as_str(), "secret" | "token" | "ticket")
+                || contains_confidential_field(child)
+        }),
+        serde_json::Value::Array(items) => items.iter().any(contains_confidential_field),
+        _ => false,
+    }
+}
+
+fn body_is_confidential(body: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .is_ok_and(|value| contains_confidential_field(&value))
+}
+
 impl Store {
+    fn encrypt_idempotent_response(&self, body: &[u8]) -> Result<Vec<u8>, StoreError> {
+        let Some(key) = self.webhook_key else {
+            if body_is_confidential(body) {
+                return Err(StoreError::Configuration(
+                    "SAP_WEBHOOK_ENCRYPTION_KEY is required to store confidential idempotent responses"
+                        .into(),
+                ));
+            }
+            return Ok(body.to_vec());
+        };
+        let cipher = Aes256Gcm::new_from_slice(&key)
+            .map_err(|error| StoreError::Configuration(error.to_string()))?;
+        let nonce_uuid = Uuid::new_v4();
+        let nonce = Nonce::from_slice(&nonce_uuid.as_bytes()[..12]);
+        let encrypted = cipher
+            .encrypt(nonce, body)
+            .map_err(|_| StoreError::InvalidData("failed to encrypt idempotent response".into()))?;
+        let mut stored = Vec::with_capacity(RESPONSE_PREFIX.len() + 12 + encrypted.len());
+        stored.extend_from_slice(RESPONSE_PREFIX);
+        stored.extend_from_slice(&nonce_uuid.as_bytes()[..12]);
+        stored.extend_from_slice(&encrypted);
+        Ok(stored)
+    }
+
+    fn decrypt_idempotent_response(&self, stored: &[u8]) -> Result<Vec<u8>, StoreError> {
+        let Some(ciphertext) = stored.strip_prefix(RESPONSE_PREFIX) else {
+            if self.webhook_key.is_none() && body_is_confidential(stored) {
+                return Err(StoreError::Configuration(
+                    "SAP_WEBHOOK_ENCRYPTION_KEY is required to replay confidential idempotent responses"
+                        .into(),
+                ));
+            }
+            return Ok(stored.to_vec());
+        };
+        let Some(key) = self.webhook_key else {
+            return Err(StoreError::Configuration(
+                "SAP_WEBHOOK_ENCRYPTION_KEY is required to replay confidential idempotent responses"
+                    .into(),
+            ));
+        };
+        if ciphertext.len() < 12 {
+            return Err(StoreError::InvalidData(
+                "invalid encrypted idempotent response".into(),
+            ));
+        }
+        let cipher = Aes256Gcm::new_from_slice(&key)
+            .map_err(|error| StoreError::Configuration(error.to_string()))?;
+        let plain = cipher
+            .decrypt(Nonce::from_slice(&ciphertext[..12]), &ciphertext[12..])
+            .map_err(|_| StoreError::InvalidData("failed to decrypt idempotent response".into()))?;
+        Ok(plain)
+    }
+
+    /// Rejects a reused key with different request bytes before request validation.
+    ///
+    /// A key reused with different request bytes always conflicts, even when the new
+    /// payload would otherwise fail semantic validation. Replay still occurs only after
+    /// the handler authenticates and validates the matching request.
+    pub async fn check_idempotent_conflict(
+        &self,
+        owner: ResourceOwner,
+        operation: &str,
+        key: &str,
+        fingerprint: &[u8],
+    ) -> Result<(), StoreError> {
+        validate_claim(operation, key, fingerprint)?;
+        let stored_hash: Option<Vec<u8>> = sqlx::query_scalar(
+            "SELECT request_hash FROM idempotency_records \
+             WHERE tenant_id = $1 AND app_id = $2 AND operation = $3 AND key = $4 \
+               AND (expires_at IS NULL OR expires_at > now())",
+        )
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .bind(operation)
+        .bind(key)
+        .fetch_optional(&self.pool)
+        .await?;
+        if stored_hash.is_some_and(|stored| stored != fingerprint) {
+            return Err(StoreError::Conflict(
+                "idempotency key was already used with different input".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Deletes expired completed records and abandoned pending claims.
+    pub async fn prune_expired_idempotency(&self) -> Result<u64, StoreError> {
+        let result = sqlx::query(
+            "DELETE FROM idempotency_records \
+             WHERE (expires_at IS NOT NULL AND expires_at <= now()) \
+                OR (response_status IS NULL AND claim_expires_at <= now())",
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected())
+    }
+
     /// Runs a mutation and its idempotency record in one transaction.
     ///
     /// The key is visible only after commit, so concurrent requests with the same
@@ -106,6 +222,7 @@ impl Store {
 
             if inserted {
                 let (status, body) = run(&mut tx).await?;
+                let stored_body = self.encrypt_idempotent_response(&body)?;
                 let status = i16::try_from(status).map_err(|_| {
                     StoreError::Validation("response status must fit in a small integer".into())
                 })?;
@@ -120,7 +237,7 @@ impl Store {
                 .bind(operation)
                 .bind(key)
                 .bind(status)
-                .bind(&body)
+                .bind(&stored_body)
                 .bind(RETENTION)
                 .execute(&mut *tx)
                 .await?;
@@ -161,6 +278,7 @@ impl Store {
                     "idempotency key is still being processed".into(),
                 ));
             };
+            let body = self.decrypt_idempotent_response(&body)?;
             tx.commit().await?;
             return Ok(IdempotentResponse {
                 status: u16::try_from(status).unwrap_or(500),
@@ -251,6 +369,7 @@ impl Store {
             let status: Option<i16> = row.try_get("response_status")?;
             let body: Option<Vec<u8>> = row.try_get("response_body")?;
             if let (Some(status), Some(body)) = (status, body) {
+                let body = self.decrypt_idempotent_response(&body)?;
                 tx.commit().await?;
                 return Ok(IdempotentClaim::Replay(IdempotentResponse {
                     status: u16::try_from(status).unwrap_or(500),
@@ -318,6 +437,7 @@ impl Store {
             ));
         }
         let (status, body) = run(&mut tx).await?;
+        let stored_body = self.encrypt_idempotent_response(&body)?;
         let status = i16::try_from(status).map_err(|_| {
             StoreError::Validation("response status must fit in a small integer".into())
         })?;
@@ -333,7 +453,7 @@ impl Store {
         .bind(operation)
         .bind(key)
         .bind(status)
-        .bind(&body)
+        .bind(&stored_body)
         .bind(RETENTION)
         .bind(claim_token)
         .execute(&mut *tx)

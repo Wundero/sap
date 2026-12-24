@@ -10,7 +10,7 @@ mod webhooks;
 pub use auth::{ApiKeyPrincipal, OidcPrincipal};
 pub use grants::{
     ConsumedTicket, GrantPrincipal, create_resource_grant_tx, issue_live_ticket_tx,
-    issue_principal_live_ticket_tx,
+    issue_principal_live_ticket_tx, revoke_resource_grant_tx,
 };
 pub use idempotency::{IdempotentClaim, IdempotentResponse};
 pub use quotas::{QuotaRequest, RateLimitDecision, reserve_quota_in_tx};
@@ -2700,6 +2700,13 @@ async fn enqueue_session_assembly(
         .bind(owner.app_id.0)
         .execute(&mut **tx)
         .await?;
+        webhooks::emit_webhook_event_tx(
+            tx,
+            owner,
+            "job.created",
+            serde_json::json!({"job_id": job_id, "audio_id": null}),
+        )
+        .await?;
         job_ids.push(job_id);
     }
     sqlx::query(
@@ -3228,6 +3235,21 @@ pub async fn create_job_in_tx(
     )
     .await?;
     Ok(job_id)
+}
+
+/// Records a pre-created TTS request inside an existing transaction.
+pub async fn create_tts_request_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: ResourceOwner,
+    id: Uuid,
+) -> Result<(), StoreError> {
+    sqlx::query("INSERT INTO tts_requests (id, tenant_id, app_id) VALUES ($1, $2, $3)")
+        .bind(id)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .execute(&mut **tx)
+        .await?;
+    Ok(())
 }
 
 fn validate_queue(queue: &str) -> Result<(), StoreError> {

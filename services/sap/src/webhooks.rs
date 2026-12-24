@@ -38,14 +38,23 @@ pub(crate) async fn create_endpoint(
 ) -> Result<Response, ApiError> {
     caller.require(Action::WebhooksManage)?;
     let owner = caller.owner()?;
+    let key = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
+    let fingerprint = crate::idempotency::fingerprint(&body);
+    crate::idempotency::precheck(
+        &state.store,
+        owner,
+        "webhooks.create_endpoint",
+        key.as_deref(),
+        &fingerprint,
+    )
+    .await?;
     let request: CreateEndpoint = crate::idempotency::parse_json(&headers, &body)
         .map_err(|message| ApiError::BadRequest(message.into()))?;
     validate_endpoint_url(&request.url)?;
     let id = Uuid::new_v4();
     let secret = new_secret();
-    let Some(key) = crate::idempotency::key(&headers)
-        .map_err(|message| ApiError::BadRequest(message.into()))?
-    else {
+    let Some(key) = key else {
         let endpoint = state
             .store
             .create_webhook_endpoint(owner, id, &request.url, &request.event_types, &secret)
@@ -64,7 +73,6 @@ pub(crate) async fn create_endpoint(
     };
 
     let encrypted = state.store.encrypt_webhook_secret(&secret)?;
-    let fingerprint = crate::idempotency::fingerprint(&body);
     let result = state
         .store
         .idempotent(
@@ -152,12 +160,22 @@ pub(crate) async fn verify_endpoint(
 ) -> Result<Response, ApiError> {
     caller.require(Action::WebhooksManage)?;
     let owner = caller.owner()?;
+    let key = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
+    let fingerprint =
+        crate::idempotency::fingerprint_path(&format!("/v1/webhook-endpoints/{id}/verify"), b"");
+    crate::idempotency::precheck(
+        &state.store,
+        owner,
+        "webhooks.verify_endpoint",
+        key.as_deref(),
+        &fingerprint,
+    )
+    .await?;
     let challenge = Uuid::new_v4().simple().to_string();
     let dns_token = format!("sap-verify-{}", Uuid::new_v4().simple());
     let required = dns_verification_required();
-    let Some(key) = crate::idempotency::key(&headers)
-        .map_err(|message| ApiError::BadRequest(message.into()))?
-    else {
+    let Some(key) = key else {
         let Some(url) = state
             .store
             .verify_webhook_endpoint(owner, id, &challenge, &dns_token)
@@ -170,8 +188,6 @@ pub(crate) async fn verify_endpoint(
         let body = verification_body(&url, &dns_token, required)?;
         return crate::idempotency::json_response(StatusCode::ACCEPTED.as_u16(), body);
     };
-    let fingerprint =
-        crate::idempotency::fingerprint_path(&format!("/v1/webhook-endpoints/{id}/verify"), b"");
     let result = state
         .store
         .idempotent(
@@ -228,10 +244,22 @@ pub(crate) async fn rotate_secret(
 ) -> Result<Response, ApiError> {
     caller.require(Action::WebhooksManage)?;
     let owner = caller.owner()?;
+    let key = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
+    let fingerprint = crate::idempotency::fingerprint_path(
+        &format!("/v1/webhook-endpoints/{id}/rotate-secret"),
+        b"",
+    );
+    crate::idempotency::precheck(
+        &state.store,
+        owner,
+        "webhooks.rotate_secret",
+        key.as_deref(),
+        &fingerprint,
+    )
+    .await?;
     let secret = new_secret();
-    let Some(key) = crate::idempotency::key(&headers)
-        .map_err(|message| ApiError::BadRequest(message.into()))?
-    else {
+    let Some(key) = key else {
         if state
             .store
             .rotate_webhook_secret(owner, id, &secret)
@@ -245,10 +273,6 @@ pub(crate) async fn rotate_secret(
         return Err(ApiError::NotFound("webhook endpoint not found".into()));
     };
     let encrypted = state.store.encrypt_webhook_secret(&secret)?;
-    let fingerprint = crate::idempotency::fingerprint_path(
-        &format!("/v1/webhook-endpoints/{id}/rotate-secret"),
-        b"",
-    );
     let result = state
         .store
         .idempotent(owner, "webhooks.rotate_secret", &key, &fingerprint, |tx| {
@@ -305,9 +329,21 @@ pub(crate) async fn redeliver(
 ) -> Result<Response, ApiError> {
     caller.require(Action::WebhooksManage)?;
     let owner = caller.owner()?;
-    let Some(key) = crate::idempotency::key(&headers)
-        .map_err(|message| ApiError::BadRequest(message.into()))?
-    else {
+    let key = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
+    let fingerprint = crate::idempotency::fingerprint_path(
+        &format!("/v1/webhook-deliveries/{id}/redeliver"),
+        b"",
+    );
+    crate::idempotency::precheck(
+        &state.store,
+        owner,
+        "webhooks.redeliver",
+        key.as_deref(),
+        &fingerprint,
+    )
+    .await?;
+    let Some(key) = key else {
         if let Some(new_id) = state.store.redeliver_webhook(owner, id).await? {
             return Ok((StatusCode::ACCEPTED, Json(json!({"id": new_id}))).into_response());
         }
@@ -315,10 +351,6 @@ pub(crate) async fn redeliver(
             "delivery or active endpoint not found".into(),
         ));
     };
-    let fingerprint = crate::idempotency::fingerprint_path(
-        &format!("/v1/webhook-deliveries/{id}/redeliver"),
-        b"",
-    );
     let result = state
         .store
         .idempotent(owner, "webhooks.redeliver", &key, &fingerprint, |tx| {
@@ -395,14 +427,21 @@ fn is_public_v6(ip: Ipv6Addr) -> bool {
     if let Some(mapped) = ip.to_ipv4_mapped() {
         return is_public_v4(mapped);
     }
-    let first = ip.segments()[0];
+    let segments = ip.segments();
+    let first = segments[0];
+    let nat64 = first == 0x0064 && segments[1] == 0xff9b && segments[2] == 0 && segments[3] == 0;
+    let six_to_four = first == 0x2002;
+    let teredo = first == 0x2001 && segments[1] == 0x0000;
     !(ip.is_loopback()
         || ip.is_unspecified()
         || ip.is_multicast()
         || (first & 0xfe00) == 0xfc00
         || (first & 0xffc0) == 0xfe80
-        || (first == 0x2001 && ip.segments()[1] == 0x0db8)
-        || first == 0)
+        || (first == 0x2001 && segments[1] == 0x0db8)
+        || first == 0
+        || nat64
+        || six_to_four
+        || teredo)
 }
 
 /// Response returned by a webhook transport.
@@ -476,6 +515,7 @@ async fn post_json(
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(10))
+        .no_proxy()
         .resolve(host, address)
         .build()
         .map_err(|error| error.to_string())?;
@@ -758,5 +798,29 @@ pub async fn run_worker(store: Store) {
         if !process_once(&store, &transport).await {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_public;
+
+    #[test]
+    fn rejects_embedded_and_transition_ipv6_ranges() {
+        for address in [
+            "64:ff9b::192.0.2.1",
+            "2002:c000:0201::1",
+            "2001:0000:4136:e378:8000:63bf:3fff:fdd2",
+            "::127.0.0.1",
+            "::ffff:127.0.0.1",
+            "::1",
+            "fe80::1",
+            "fc00::1",
+        ] {
+            let ip: std::net::IpAddr = address.parse().unwrap();
+            assert!(!is_public(ip), "{address} must be rejected");
+        }
+        let public: std::net::IpAddr = "2606:4700:4700::1111".parse().unwrap();
+        assert!(is_public(public));
     }
 }

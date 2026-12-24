@@ -42,6 +42,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     });
+    let cleanup_store = store.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+        loop {
+            tick.tick().await;
+            if let Err(error) = cleanup_store.prune_expired_idempotency().await {
+                tracing::warn!(%error, "idempotency cleanup failed");
+            }
+            if let Err(error) = cleanup_store
+                .prune_webhook_history(std::time::Duration::from_secs(7 * 24 * 60 * 60))
+                .await
+            {
+                tracing::warn!(%error, "webhook history cleanup failed");
+            }
+        }
+    });
     let auth = AuthService::new(store.clone(), config.auth_mode);
     let auth = match config.oidc.clone() {
         Some(config) => auth.with_oidc(config),

@@ -730,6 +730,13 @@ pub async fn create_session_transcription_jobs_tx(
         .bind(owner.app_id.0)
         .execute(&mut **tx)
         .await?;
+        crate::webhooks::emit_webhook_event_tx(
+            tx,
+            owner,
+            "job.created",
+            serde_json::json!({"job_id": job_id, "audio_id": audio_id}),
+        )
+        .await?;
         jobs.push(job_id);
     }
     if let Some(first) = jobs.first() {

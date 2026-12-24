@@ -13,6 +13,11 @@ pub struct Config {
     pub api: bool,
     pub worker: bool,
     pub asr_url: Option<String>,
+    pub asr_primary_url: Option<String>,
+    pub asr_tertiary_url: Option<String>,
+    pub asr_primary_weight: f32,
+    pub asr_secondary_weight: f32,
+    pub asr_tertiary_weight: f32,
     pub diarization_url: Option<String>,
     pub embedding_url: Option<String>,
     pub tts_primary_url: Option<String>,
@@ -22,6 +27,8 @@ pub struct Config {
     pub llm_model: String,
     pub llm_api_key: Option<String>,
     pub llm_system_prompt: String,
+    pub wake_backend: String,
+    pub wake_model_path: Option<String>,
     pub retention_seconds: u64,
     pub worker_id: String,
     pub worker_concurrency: usize,
@@ -43,6 +50,8 @@ struct FileConfig {
     tts: TtsConfig,
     #[serde(default)]
     agent: AgentConfig,
+    #[serde(default)]
+    wake: WakeConfig,
     #[serde(default)]
     retention: RetentionConfig,
 }
@@ -102,6 +111,12 @@ struct AgentConfig {
 }
 
 #[derive(Default, Deserialize)]
+struct WakeConfig {
+    backend: Option<String>,
+    model_path: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
 struct RetentionConfig {
     seconds: Option<u64>,
 }
@@ -109,6 +124,11 @@ struct RetentionConfig {
 #[derive(Default, Deserialize)]
 struct WorkerConfig {
     asr_url: Option<String>,
+    asr_primary_url: Option<String>,
+    asr_tertiary_url: Option<String>,
+    asr_primary_weight: Option<f32>,
+    asr_secondary_weight: Option<f32>,
+    asr_tertiary_weight: Option<f32>,
     diarization_url: Option<String>,
     id: Option<String>,
     concurrency: Option<usize>,
@@ -160,6 +180,13 @@ impl Config {
             .ok()
             .or(file.agent.system_prompt)
             .unwrap_or_else(|| "You are a concise, helpful voice assistant.".into());
+        let wake_backend = std::env::var("SAP_WAKE_BACKEND")
+            .ok()
+            .or(file.wake.backend)
+            .unwrap_or_else(|| "text".into());
+        let wake_model_path = std::env::var("SAP_WAKE_MODEL_PATH")
+            .ok()
+            .or(file.wake.model_path);
         let retention_seconds = env_parse("SAP_RETENTION_SECONDS")?
             .or(file.retention.seconds)
             .unwrap_or(0);
@@ -170,11 +197,29 @@ impl Config {
             return Err("worker concurrency must be at least 1".into());
         }
         let asr_url = std::env::var("SAP_ASR_URL").ok().or(file.worker.asr_url);
+        let asr_primary_url = std::env::var("SAP_ASR_PRIMARY_URL")
+            .ok()
+            .or(file.worker.asr_primary_url);
+        let asr_tertiary_url = std::env::var("SAP_ASR_TERTIARY_URL")
+            .ok()
+            .or(file.worker.asr_tertiary_url);
+        let asr_primary_weight = env_parse("SAP_ASR_PRIMARY_WEIGHT")?
+            .or(file.worker.asr_primary_weight)
+            .unwrap_or(1.5);
+        let asr_secondary_weight = env_parse("SAP_ASR_SECONDARY_WEIGHT")?
+            .or(file.worker.asr_secondary_weight)
+            .unwrap_or(0.8);
+        let asr_tertiary_weight = env_parse("SAP_ASR_TERTIARY_WEIGHT")?
+            .or(file.worker.asr_tertiary_weight)
+            .unwrap_or(1.0);
         let diarization_url = std::env::var("SAP_DIARIZATION_URL")
             .ok()
             .or(file.worker.diarization_url);
-        if worker && asr_url.is_none() {
-            return Err("worker role requires SAP_ASR_URL or worker.asr_url".into());
+        if worker && asr_url.is_none() && asr_primary_url.is_none() && asr_tertiary_url.is_none() {
+            return Err(
+                "worker role requires at least one of SAP_ASR_URL, SAP_ASR_PRIMARY_URL, or SAP_ASR_TERTIARY_URL"
+                    .into(),
+            );
         }
         Ok(Self {
             database_url,
@@ -183,6 +228,11 @@ impl Config {
             api,
             worker,
             asr_url,
+            asr_primary_url,
+            asr_tertiary_url,
+            asr_primary_weight,
+            asr_secondary_weight,
+            asr_tertiary_weight,
             diarization_url,
             embedding_url,
             tts_primary_url,
@@ -192,6 +242,8 @@ impl Config {
             llm_model,
             llm_api_key,
             llm_system_prompt,
+            wake_backend,
+            wake_model_path,
             retention_seconds,
             worker_id: std::env::var("SAP_WORKER_ID")
                 .ok()

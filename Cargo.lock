@@ -2065,6 +2065,8 @@ name = "sap-processing"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
+ "futures-util",
  "hound",
  "reqwest 0.12.28",
  "sap-domain",
@@ -2090,6 +2092,7 @@ dependencies = [
  "sap-domain",
  "sap-processing",
  "sap-store",
+ "sap-wake",
  "sap-worker",
  "serde",
  "serde_json",
@@ -2114,6 +2117,13 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "sap-wake"
+version = "0.1.0"
+dependencies = [
+ "sherpa-onnx",
 ]
 
 [[package]]

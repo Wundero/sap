@@ -1,0 +1,11 @@
+[package]
+name = "sap-wake"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+default = []
+sherpa = ["dep:sherpa-onnx"]
+
+[dependencies]
+sherpa-onnx = { workspace = true, optional = true }

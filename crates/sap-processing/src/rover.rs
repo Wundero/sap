@@ -1,0 +1,311 @@
+//! Word-level ROVER voting across multiple ASR hypotheses.
+
+use sap_domain::{Transcript, TranscriptStatus, Utterance, Word};
+
+use crate::TranscribeError;
+
+struct Vote {
+    text: String,
+    normalized: String,
+    weight: f32,
+    confidence: f32,
+    start_ms: u64,
+    end_ms: u64,
+}
+
+struct Slot {
+    votes: Vec<Vote>,
+}
+
+impl Slot {
+    fn matches(&self, normalized: &str) -> bool {
+        self.votes.iter().any(|vote| vote.normalized == normalized)
+    }
+
+    fn add(&mut self, vote: Vote) {
+        self.votes.push(vote);
+    }
+
+    fn winner(&self) -> Vote {
+        let mut totals: Vec<(String, f32, f32)> = Vec::new();
+        for vote in &self.votes {
+            if let Some((_, weight, confidence)) = totals
+                .iter_mut()
+                .find(|(normalized, _, _)| normalized == &vote.normalized)
+            {
+                *weight += vote.weight;
+                *confidence += vote.confidence * vote.weight;
+            } else {
+                totals.push((
+                    vote.normalized.clone(),
+                    vote.weight,
+                    vote.confidence * vote.weight,
+                ));
+            }
+        }
+        let (normalized, total_weight, weighted_confidence) = totals
+            .into_iter()
+            .fold(
+                None,
+                |best: Option<(String, f32, f32)>, current| match best {
+                    Some(best)
+                        if best.1 > current.1 || (best.1 == current.1 && best.2 >= current.2) =>
+                    {
+                        Some(best)
+                    }
+                    _ => Some(current),
+                },
+            )
+            .expect("slot has votes");
+        let representative = self
+            .votes
+            .iter()
+            .filter(|vote| vote.normalized == normalized)
+            .max_by(|a, b| {
+                a.weight
+                    .partial_cmp(&b.weight)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| {
+                        a.confidence
+                            .partial_cmp(&b.confidence)
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+            })
+            .expect("winner has representative");
+        Vote {
+            text: representative.text.clone(),
+            normalized,
+            weight: total_weight,
+            confidence: weighted_confidence / total_weight.max(f32::EPSILON),
+            start_ms: representative.start_ms,
+            end_ms: representative.end_ms,
+        }
+    }
+}
+
+/// Merges transcripts with weighted word voting. Higher weights break ties toward
+/// the preferred model (for example primary ASR over Whisper).
+pub fn rover_vote(hypotheses: Vec<(Transcript, f32)>) -> Result<Transcript, TranscribeError> {
+    let mut inputs = hypotheses
+        .into_iter()
+        .filter(|(transcript, _)| !words(transcript).is_empty())
+        .collect::<Vec<_>>();
+    if inputs.is_empty() {
+        return Err(TranscribeError::new(
+            "no ASR hypothesis contained recognized words",
+        ));
+    }
+    let language = inputs
+        .iter()
+        .find_map(|(transcript, _)| transcript.language.clone());
+    let (first, first_weight) = inputs.remove(0);
+    let mut slots: Vec<Slot> = words(&first)
+        .into_iter()
+        .map(|word| Slot {
+            votes: vec![vote_from_word(&word, first_weight)],
+        })
+        .collect();
+    for (transcript, weight) in inputs {
+        let words = words(&transcript);
+        let normalized: Vec<String> = words.iter().map(|word| normalize(&word.text)).collect();
+        let alignment = align(&slots, &normalized);
+        let mut merged = Vec::with_capacity(slots.len().max(words.len()));
+        let mut existing = 0_usize;
+        let mut incoming = 0_usize;
+        for (old_index, new_index) in alignment {
+            match (old_index, new_index) {
+                (Some(old), Some(new)) => {
+                    while existing < old {
+                        merged.push(std::mem::replace(
+                            &mut slots[existing],
+                            Slot { votes: Vec::new() },
+                        ));
+                        existing += 1;
+                    }
+                    let mut slot = std::mem::replace(&mut slots[old], Slot { votes: Vec::new() });
+                    slot.add(vote_from_word(&words[new], weight));
+                    merged.push(slot);
+                    existing = old + 1;
+                    incoming = new + 1;
+                }
+                (None, Some(new)) => {
+                    merged.push(Slot {
+                        votes: vec![vote_from_word(&words[new], weight)],
+                    });
+                    incoming = new + 1;
+                }
+                (Some(old), None) => {
+                    merged.push(std::mem::replace(
+                        &mut slots[old],
+                        Slot { votes: Vec::new() },
+                    ));
+                    existing = old + 1;
+                }
+                (None, None) => {}
+            }
+        }
+        while existing < slots.len() {
+            merged.push(std::mem::replace(
+                &mut slots[existing],
+                Slot { votes: Vec::new() },
+            ));
+            existing += 1;
+        }
+        let _ = incoming;
+        slots = merged;
+    }
+    let words_out: Vec<Word> = slots
+        .iter()
+        .map(|slot| {
+            let winner = slot.winner();
+            Word {
+                start_ms: winner.start_ms,
+                end_ms: winner.end_ms,
+                text: winner.text.trim().to_owned(),
+                confidence: Some(winner.confidence),
+            }
+        })
+        .collect();
+    let text = words_out
+        .iter()
+        .map(|word| word.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let start_ms = words_out.first().map_or(0, |word| word.start_ms);
+    let end_ms = words_out.last().map_or(0, |word| word.end_ms);
+    Ok(Transcript {
+        status: TranscriptStatus::Final,
+        language,
+        utterances: vec![Utterance {
+            id: uuid::Uuid::new_v4(),
+            start_ms,
+            end_ms,
+            text,
+            speaker: None,
+            words: words_out,
+        }],
+    })
+}
+
+fn words(transcript: &Transcript) -> Vec<Word> {
+    transcript
+        .utterances
+        .iter()
+        .flat_map(|utterance| utterance.words.iter().cloned())
+        .collect()
+}
+
+fn vote_from_word(word: &Word, weight: f32) -> Vote {
+    Vote {
+        text: word.text.clone(),
+        normalized: normalize(&word.text),
+        weight,
+        confidence: word.confidence.unwrap_or(1.0),
+        start_ms: word.start_ms,
+        end_ms: word.end_ms,
+    }
+}
+
+fn normalize(text: &str) -> String {
+    text.chars()
+        .filter(|character| character.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn align(slots: &[Slot], incoming: &[String]) -> Vec<(Option<usize>, Option<usize>)> {
+    let n = slots.len();
+    let m = incoming.len();
+    let mut dp = vec![vec![0_usize; m + 1]; n + 1];
+    for (i, row) in dp.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, value) in dp[0].iter_mut().enumerate() {
+        *value = j;
+    }
+    for i in 1..=n {
+        for j in 1..=m {
+            let substitution =
+                dp[i - 1][j - 1] + usize::from(!slots[i - 1].matches(&incoming[j - 1]));
+            dp[i][j] = substitution.min(dp[i - 1][j] + 1).min(dp[i][j - 1] + 1);
+        }
+    }
+    let mut result = Vec::new();
+    let (mut i, mut j) = (n, m);
+    while i > 0 || j > 0 {
+        if i > 0
+            && j > 0
+            && dp[i][j] == dp[i - 1][j - 1] + usize::from(!slots[i - 1].matches(&incoming[j - 1]))
+        {
+            result.push((Some(i - 1), Some(j - 1)));
+            i -= 1;
+            j -= 1;
+        } else if i > 0 && dp[i][j] == dp[i - 1][j] + 1 {
+            result.push((Some(i - 1), None));
+            i -= 1;
+        } else {
+            result.push((None, Some(j - 1)));
+            j -= 1;
+        }
+    }
+    result.reverse();
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hypothesis(words: &[&str], weight: f32) -> (Transcript, f32) {
+        let words: Vec<Word> = words
+            .iter()
+            .enumerate()
+            .map(|(index, word)| Word {
+                start_ms: index as u64 * 100,
+                end_ms: (index + 1) as u64 * 100,
+                text: (*word).to_owned(),
+                confidence: Some(0.9),
+            })
+            .collect();
+        (
+            Transcript {
+                status: TranscriptStatus::Final,
+                language: Some("en".into()),
+                utterances: vec![Utterance {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: words.len() as u64 * 100,
+                    text: words
+                        .iter()
+                        .map(|word| word.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    speaker: None,
+                    words,
+                }],
+            },
+            weight,
+        )
+    }
+
+    #[test]
+    fn majority_vote_corrects_one_hypothesis() {
+        let merged = rover_vote(vec![
+            hypothesis(&["hello", "word"], 1.0),
+            hypothesis(&["hello", "world"], 1.0),
+            hypothesis(&["hello", "world"], 0.8),
+        ])
+        .unwrap();
+        assert_eq!(merged.utterances[0].text, "hello world");
+    }
+
+    #[test]
+    fn higher_weight_breaks_a_tie() {
+        let merged = rover_vote(vec![
+            hypothesis(&["hello", "word"], 2.0),
+            hypothesis(&["hello", "world"], 1.0),
+        ])
+        .unwrap();
+        assert_eq!(merged.utterances[0].text, "hello word");
+    }
+}

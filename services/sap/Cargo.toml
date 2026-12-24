@@ -3,6 +3,9 @@ name = "sap-server"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+acoustic-wake = ["sap-wake/sherpa"]
+
 [[bin]]
 name = "sap"
 path = "src/main.rs"
@@ -17,6 +20,7 @@ sap-audio-store = { path = "../../crates/sap-audio-store", features = ["s3"] }
 sap-domain = { path = "../../crates/sap-domain" }
 sap-processing = { path = "../../crates/sap-processing" }
 sap-store = { path = "../../crates/sap-store" }
+sap-wake = { path = "../../crates/sap-wake" }
 sap-worker = { path = "../../crates/sap-worker" }
 reqwest.workspace = true
 serde.workspace = true

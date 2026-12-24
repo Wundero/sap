@@ -54,8 +54,8 @@ When a worker has an embedding service configured and diarization produced speak
 clusters, it groups each cluster's utterance intervals from the WAV audio, extracts a
 cluster embedding, and compares it to the centroid of each speaker's sample embeddings.
 A match at or above cosine similarity `0.7` fills the speaker's `external_id` and display
-name. The threshold is currently fixed. A job policy may set `speaker_ids` to restrict
-matching to those caller-owned identities.
+name. A job policy may override this with `speaker_match_threshold` (0.0–1.0) and restrict
+matching with `speaker_ids`.
 
 ## Current limits
 
@@ -63,4 +63,3 @@ matching to those caller-owned identities.
   provisional live transcripts do not match snippets yet.
 - Embeddings are stored as a float array in Postgres; moving to pgvector and approximate
   similarity search is future work.
-- The match threshold is hardcoded at `0.7` rather than configurable per job.

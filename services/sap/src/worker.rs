@@ -82,6 +82,14 @@ impl WorkHandler for TranscriptionHandler {
                     embeddings: entry.embeddings,
                 })
                 .collect();
+            let threshold = policy
+                .speaker_match_threshold
+                .unwrap_or(DEFAULT_MATCH_THRESHOLD);
+            if !(0.0..=1.0).contains(&threshold) {
+                return Err(HandlerError::new(
+                    "speaker_match_threshold must be between 0 and 1",
+                ));
+            }
             match_speakers(
                 AudioInput {
                     bytes: &bytes,
@@ -90,7 +98,7 @@ impl WorkHandler for TranscriptionHandler {
                 &mut transcript,
                 &candidates,
                 embedder.as_ref(),
-                DEFAULT_MATCH_THRESHOLD,
+                threshold,
             )
             .await
             .map_err(|error| HandlerError::new(error.to_string()))?;

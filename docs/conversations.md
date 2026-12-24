@@ -54,8 +54,10 @@ frames as a session stream. Text messages `{"type":"stop"}` stop the conversatio
 
 ## Current limits
 
-- Wake matching is text edit-distance over custom phrases, not a dedicated acoustic wake
-  model.
+- The default wake backend uses text edit-distance over custom phrases. Setting
+  `wake_backend = "acoustic"` uses a dedicated sherpa-onnx streaming keyword-spotting
+  model (`SAP_WAKE_MODEL_PATH`) when the server is built with the `acoustic-wake` feature;
+  otherwise it falls back to text matching.
 - Completion cues are lightweight linguistic heuristics rather than a learned semantic
   endpointing model; the maximum-silence fallback still guarantees turn completion.
 - Only one client stream is provided; the legacy separate admin stream is not ported.

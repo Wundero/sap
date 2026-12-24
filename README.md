@@ -70,6 +70,8 @@ the path of the process handling real-time audio.
 | [Speaker snippets](docs/speaker-snippets.md) | Enrollment API and matching |
 | [TTS](docs/tts-unified.md) | Streaming synthesis and cancellation |
 | [Conversations](docs/conversations.md) | Agent turns and voice WebSocket |
+| [ASR pipeline](docs/asr-pipeline.md) | Qwen3/Parakeet/Whisper models, weights, ROVER |
+| [Auth and quotas](docs/auth-and-quotas.md) | Credential, tenancy, and quota design |
 | [SDK gaps](docs/sdk-gaps.md) | Future client capabilities |
 
 ## Repository layout

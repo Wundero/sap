@@ -1311,3 +1311,12 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - Turn-taking requires transcript stability plus a completion cue; maximum silence is only a fallback, not the primary detector.
 - Live provisional transcription now decodes PCM and sends only the new 500 ms+ segment to ASR, offsets timestamps, and appends to the accumulated provisional transcript. Decoding still reads the accumulated container each window.
 - Removed legacy `admin/`, `admin-packages/`, old CI Redis setup, and old admin workspaces. CI now provisions Postgres and SeaweedFS for platform tests.
+
+### v1 follow-ups — auth design, acoustic wake, streaming decode, multi-ASR ROVER
+
+- Added detailed auth/tenant/quota design in `docs/auth-and-quotas.md`.
+- Added `speaker_match_threshold` to job policy; worker validates 0..=1 and passes it to snippet matching.
+- Added `sap-wake` acoustic abstraction with a sherpa-onnx streaming keyword-spotter backend behind the `sherpa` feature and server `acoustic-wake` feature. Text fuzzy matching remains the default cheap backend.
+- Live sessions now use a persistent streaming ffmpeg PCM decoder to avoid re-decoding accumulated container audio; full decode remains a fallback and reconnect replay.
+- Added Qwen3 primary and Parakeet tertiary HTTP clients, concurrent multi-model transcription, and weighted word-level ROVER reconciliation. Default weights: primary 1.5, tertiary 1.0, Whisper secondary 0.8.
+- Primary timestamps are approximated across audio duration because Qwen3-ASR emits no token timestamps.

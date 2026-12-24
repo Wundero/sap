@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use sap_processing::{
-    Embedder, HttpDiarizer, HttpEmbedder, ProcessingPipeline, SecondaryHttpTranscriber, Transcriber,
+    Embedder, HttpDiarizer, HttpEmbedder, MultiModelTranscriber, PrimaryHttpTranscriber,
+    ProcessingPipeline, SecondaryHttpTranscriber, TertiaryHttpTranscriber, Transcriber,
 };
 use sap_server::agent::AgentService;
 use sap_server::api;
@@ -24,7 +25,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let live_transcriber: Option<Arc<dyn Transcriber>> = config
         .asr_url
         .clone()
-        .map(|url| Arc::new(SecondaryHttpTranscriber::new(url)) as Arc<dyn Transcriber>);
+        .map(|url| Arc::new(SecondaryHttpTranscriber::new(url)) as Arc<dyn Transcriber>)
+        .or_else(|| {
+            config
+                .asr_primary_url
+                .clone()
+                .map(|url| Arc::new(PrimaryHttpTranscriber::new(url)) as Arc<dyn Transcriber>)
+        })
+        .or_else(|| {
+            config
+                .asr_tertiary_url
+                .clone()
+                .map(|url| Arc::new(TertiaryHttpTranscriber::new(url)) as Arc<dyn Transcriber>)
+        });
     let tts = (config.tts_primary_url.is_some() || config.tts_fallback_url.is_some()).then(|| {
         Arc::new(TtsService::new(
             config.tts_primary_url.clone(),
@@ -33,6 +46,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ))
     });
 
+    let acoustic_wake: Option<Arc<dyn sap_wake::AcousticWakeBackend>> =
+        match config.wake_backend.as_str() {
+            "text" => None,
+            "acoustic" => {
+                #[cfg(feature = "acoustic-wake")]
+                {
+                    let path = config
+                        .wake_model_path
+                        .clone()
+                        .ok_or("SAP_WAKE_MODEL_PATH is required for acoustic wake")?;
+                    Some(Arc::new(sap_wake::SherpaWakeBackend::new(path)))
+                }
+                #[cfg(not(feature = "acoustic-wake"))]
+                {
+                    return Err("server was built without the acoustic-wake feature".into());
+                }
+            }
+            other => return Err(format!("unknown wake backend: {other}").into()),
+        };
     let agent = config.llm_url.clone().map(|url| {
         Arc::new(AgentService::new(
             url,
@@ -49,6 +81,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             live_transcriber: live_transcriber.clone(),
             tts: tts.clone(),
             agent: agent.clone(),
+            acoustic_wake: acoustic_wake.clone(),
         };
         let bind = config.bind;
         let app = api::router(state);
@@ -62,13 +95,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     if config.worker {
-        let asr_url = config.asr_url.ok_or("worker role requires SAP_ASR_URL")?;
-        let transcriber: Arc<dyn Transcriber> = match config.diarization_url {
+        let mut models: Vec<(Box<dyn Transcriber>, f32)> = Vec::new();
+        if let Some(url) = config.asr_primary_url.clone() {
+            models.push((
+                Box::new(PrimaryHttpTranscriber::new(url)),
+                config.asr_primary_weight,
+            ));
+        }
+        if let Some(url) = config.asr_tertiary_url.clone() {
+            models.push((
+                Box::new(TertiaryHttpTranscriber::new(url)),
+                config.asr_tertiary_weight,
+            ));
+        }
+        if let Some(url) = config.asr_url.clone() {
+            models.push((
+                Box::new(SecondaryHttpTranscriber::new(url)),
+                config.asr_secondary_weight,
+            ));
+        }
+        let base: Box<dyn Transcriber> = if models.len() == 1 {
+            models.remove(0).0
+        } else {
+            Box::new(MultiModelTranscriber::new(models))
+        };
+        let transcriber: Arc<dyn Transcriber> = match config.diarization_url.clone() {
             Some(diarization_url) => Arc::new(ProcessingPipeline::new(
-                Box::new(SecondaryHttpTranscriber::new(asr_url)),
+                base,
                 Some(Box::new(HttpDiarizer::new(diarization_url))),
             )),
-            None => Arc::new(SecondaryHttpTranscriber::new(asr_url)),
+            None => Arc::from(base),
         };
         for index in 0..config.worker_concurrency {
             let store = store.clone();

@@ -32,6 +32,8 @@ pub(crate) struct CreateConversation {
     end_of_thought_silence_ms: Option<u64>,
     #[serde(default)]
     wake_phrase_tolerance: Option<f64>,
+    #[serde(default)]
+    wake_backend: Option<String>,
 }
 
 fn default_media_type() -> String {
@@ -65,6 +67,7 @@ pub(crate) async fn create_conversation(
         "wake_phrases": request.wake_phrases,
         "end_of_thought_silence_ms": request.end_of_thought_silence_ms.unwrap_or(1000),
         "wake_phrase_tolerance": request.wake_phrase_tolerance.unwrap_or(0.3),
+        "wake_backend": request.wake_backend.unwrap_or_else(|| "text".into()),
     });
     let id = state.store.create_conversation(session_id, config).await?;
     Ok(Json(json!({
@@ -219,6 +222,20 @@ async fn handle_conversation_socket(
         .and_then(Value::as_f64)
         .unwrap_or(0.3);
     let wake_matcher = crate::wake::WakeMatcher::new(&wake_phrases, wake_tolerance);
+    let wake_backend = conversation
+        .config
+        .get("wake_backend")
+        .and_then(Value::as_str)
+        .unwrap_or("text");
+    let mut acoustic_wake: Option<Box<dyn sap_wake::AcousticWakeSession>> =
+        if wake_backend == "acoustic" && !wake_phrases.is_empty() {
+            state
+                .acoustic_wake
+                .as_ref()
+                .and_then(|backend| backend.start(&wake_phrases).ok())
+        } else {
+            None
+        };
     let silence_ms = conversation
         .config
         .get("end_of_thought_silence_ms")
@@ -262,14 +279,14 @@ async fn handle_conversation_socket(
                     let _ = crate::session::send(&mut socket, ack).await;
                 }
                 if let Some(live) = &mut live {
-                    live.push(&bytes[12..]);
+                    live.push(&bytes[12..]).await;
                 }
                 last_audio = Instant::now();
                 let due =
                     last_live.is_none_or(|instant| instant.elapsed() >= Duration::from_millis(500));
                 if due
                     && let Some(live) = &mut live
-                    && let Ok(Some(transcript)) = live.publish(&state).await
+                    && let Ok(Some((transcript, new_pcm))) = live.publish(&state).await
                 {
                     last_live = Some(Instant::now());
                     let text = transcript_text(&transcript);
@@ -278,7 +295,13 @@ async fn handle_conversation_socket(
                         json!({"type": "transcript", "transcript": transcript}),
                     )
                     .await;
-                    if !active && let Some(matched) = wake_matcher.matches(&text) {
+                    let acoustic_match = acoustic_wake
+                        .as_mut()
+                        .and_then(|wake| wake.accept(&new_pcm).ok().flatten());
+                    if !active
+                        && let Some(matched) = acoustic_match
+                            .or_else(|| wake_matcher.matches(&text).map(str::to_owned))
+                    {
                         active = true;
                         let _ = crate::session::send(
                             &mut socket,

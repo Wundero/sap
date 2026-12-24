@@ -14,6 +14,10 @@ url = "postgres://sap:sap@postgres:5432/sap"
 [embedding]
 url = "http://diarization:8082" # optional; provides /embed and /diarize
 
+[wake]
+backend = "text" # or "acoustic" (requires build feature acoustic-wake and model_path)
+# model_path = "/models/kws"
+
 [agent]
 llm_url = "http://llm:8000" # optional conversational replies
 model = "default"
@@ -29,7 +33,9 @@ fallback_url = "http://tts-fallback:8001" # optional
 default_voice = "default"
 
 [worker]
-asr_url = "http://asr-secondary:8081"
+asr_url = "http://asr-secondary:8081" # Whisper, weight 0.8
+asr_primary_url = "http://asr-primary:8000" # Qwen3-ASR, weight 1.5
+asr_tertiary_url = "http://asr-tertiary:8084" # Parakeet, weight 1.0
 diarization_url = "http://diarization:8082" # optional
 concurrency = 2
 
@@ -65,6 +71,9 @@ secret_access_key = "..."
 - `SAP_EMBEDDING_URL` or `embedding.url` enables speaker snippet embedding computation.
 - `SAP_TTS_PRIMARY_URL`, `SAP_TTS_FALLBACK_URL`, and `SAP_TTS_DEFAULT_VOICE` configure
   streaming TTS.
+- `SAP_ASR_PRIMARY_URL`, `SAP_ASR_TERTIARY_URL`, `SAP_ASR_PRIMARY_WEIGHT`,
+  `SAP_ASR_TERTIARY_WEIGHT`, and `SAP_ASR_SECONDARY_WEIGHT` configure multi-model ROVER.
+- `SAP_WAKE_BACKEND=text|acoustic` and `SAP_WAKE_MODEL_PATH` configure wake detection.
 - `SAP_LLM_URL`, `SAP_LLM_MODEL`, `SAP_LLM_API_KEY`, and `SAP_LLM_SYSTEM_PROMPT` configure
   conversation replies.
 - `SAP_RETENTION_SECONDS` enables periodic pruning of finished jobs, result transcript

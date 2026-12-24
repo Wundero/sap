@@ -95,8 +95,9 @@ and `channel_index`, plus `transcript` as the first entry for single-stream clie
 ## Current limits
 
 - Assembly requires each stream/channel sequence to start at zero; gaps fail the attempt.
-- ASR runs only on new windows, but decoding currently still runs `ffmpeg` over the
-  accumulated container on each publish. Long sessions still incur growing decode cost.
+- Each live connection uses a persistent streaming `ffmpeg` decoder to produce new PCM
+  without re-decoding the accumulated container. If the streaming decoder fails, the
+  implementation falls back to full decode. Reconnects replay stored audio once.
 - Draft ranges are now validated against the decoded duration of committed audio and its
   stream/channel, but they are still not used as hints by the final transcription pass.
 - `ffmpeg` must be installed wherever the API role processes live audio.

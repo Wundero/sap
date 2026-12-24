@@ -1,5 +1,9 @@
 //! Shared speech processing operations used by live and asynchronous callers.
 
+mod rover;
+
+pub use rover::rover_vote;
+
 mod speaker_match;
 
 pub use speaker_match::{
@@ -11,6 +15,7 @@ use std::io::Cursor;
 use async_trait::async_trait;
 use sap_domain::{Speaker, Transcript, TranscriptStatus, Utterance, Word};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 /// Caller-selected processing options.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -28,6 +33,8 @@ pub struct TranscribePolicy {
     /// Optional restriction to these caller-owned speaker identities.
     #[serde(default)]
     pub speaker_ids: Vec<String>,
+    /// Minimum cosine similarity for matching a speaker snippet, in `0.0..=1.0`.
+    pub speaker_match_threshold: Option<f32>,
 }
 
 /// Audio input for a processing operation.
@@ -49,6 +56,55 @@ pub trait Transcriber: Send + Sync {
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError>;
+}
+
+/// Runs several transcribers concurrently and merges successes with ROVER voting.
+pub struct MultiModelTranscriber {
+    models: Vec<(Box<dyn Transcriber>, f32)>,
+}
+
+impl MultiModelTranscriber {
+    /// Creates a multi-model transcriber with model voting weights.
+    #[must_use]
+    pub fn new(models: Vec<(Box<dyn Transcriber>, f32)>) -> Self {
+        Self { models }
+    }
+}
+
+#[async_trait]
+impl Transcriber for MultiModelTranscriber {
+    async fn transcribe(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        if self.models.is_empty() {
+            return Err(TranscribeError::new("no ASR models are configured"));
+        }
+        let futures = self
+            .models
+            .iter()
+            .map(|(model, _)| model.transcribe(audio, policy));
+        let results = futures_util::future::join_all(futures).await;
+        let mut hypotheses = Vec::new();
+        let mut errors = Vec::new();
+        for (result, (_, weight)) in results.into_iter().zip(&self.models) {
+            match result {
+                Ok(transcript) => hypotheses.push((transcript, *weight)),
+                Err(error) => errors.push(error.to_string()),
+            }
+        }
+        if hypotheses.is_empty() {
+            return Err(TranscribeError::new(format!(
+                "all ASR models failed: {}",
+                errors.join("; ")
+            )));
+        }
+        if hypotheses.len() == 1 {
+            return Ok(hypotheses.remove(0).0);
+        }
+        rover_vote(hypotheses)
+    }
 }
 
 /// A transcription failure that a worker may retry.
@@ -442,6 +498,289 @@ pub fn pcm16k_to_wav(samples: &[i16]) -> Result<Vec<u8>, TranscribeError> {
     Ok(bytes)
 }
 
+/// Persistent ffmpeg process that incrementally decodes pushed audio bytes to mono 16 kHz PCM.
+pub struct StreamingAudioDecoder {
+    stdin: tokio::process::ChildStdin,
+    receiver: tokio::sync::mpsc::UnboundedReceiver<Vec<i16>>,
+    child: tokio::process::Child,
+    reader: tokio::task::JoinHandle<()>,
+}
+
+impl StreamingAudioDecoder {
+    /// Starts a streaming decoder process.
+    pub fn new() -> Result<Self, TranscribeError> {
+        use std::process::Stdio;
+
+        use tokio::io::AsyncReadExt;
+        use tokio::process::Command;
+
+        let mut child = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-probesize",
+                "32",
+                "-analyzeduration",
+                "0",
+                "-i",
+                "pipe:0",
+                "-vn",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-c:a",
+                "pcm_s16le",
+                "-f",
+                "s16le",
+                "pipe:1",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| {
+                TranscribeError::new(format!("cannot start streaming decoder: {error}"))
+            })?;
+        let stdin = child.stdin.take().expect("piped stdin");
+        let mut stdout = child.stdout.take().expect("piped stdout");
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let reader = tokio::spawn(async move {
+            let mut leftover: Option<u8> = None;
+            let mut buffer = vec![0_u8; 32 * 1024];
+            while let Ok(read) = stdout.read(&mut buffer).await {
+                if read == 0 {
+                    break;
+                }
+                let mut bytes = Vec::with_capacity(read + usize::from(leftover.is_some()));
+                if let Some(byte) = leftover.take() {
+                    bytes.push(byte);
+                }
+                bytes.extend_from_slice(&buffer[..read]);
+                let chunks = bytes.as_chunks::<2>();
+                let samples: Vec<i16> = chunks
+                    .0
+                    .iter()
+                    .map(|pair| i16::from_le_bytes(*pair))
+                    .collect();
+                leftover = chunks.1.first().copied();
+                if !samples.is_empty() && sender.send(samples).is_err() {
+                    break;
+                }
+            }
+        });
+        Ok(Self {
+            stdin,
+            receiver,
+            child,
+            reader,
+        })
+    }
+
+    /// Pushes encoded audio bytes into the decoder.
+    pub async fn push(&mut self, bytes: &[u8]) -> Result<(), TranscribeError> {
+        use tokio::io::AsyncWriteExt;
+
+        self.stdin.write_all(bytes).await.map_err(|error| {
+            TranscribeError::new(format!("streaming decoder write failed: {error}"))
+        })?;
+        self.stdin.flush().await.map_err(|error| {
+            TranscribeError::new(format!("streaming decoder flush failed: {error}"))
+        })
+    }
+
+    /// Collects PCM produced so far, waiting briefly for available output.
+    pub async fn drain(&mut self, wait: std::time::Duration) -> Vec<i16> {
+        let mut output = Vec::new();
+        let mut wait = wait;
+        while let Ok(Some(samples)) = tokio::time::timeout(wait, self.receiver.recv()).await {
+            output.extend(samples);
+            wait = std::time::Duration::from_millis(5);
+        }
+        output
+    }
+}
+
+impl Drop for StreamingAudioDecoder {
+    fn drop(&mut self) {
+        let _ = self.child.start_kill();
+        self.reader.abort();
+    }
+}
+
+/// Client for the Qwen3-ASR primary service (OpenAI-compatible chat completions).
+pub struct PrimaryHttpTranscriber {
+    client: reqwest::Client,
+    base_url: String,
+}
+
+impl PrimaryHttpTranscriber {
+    /// Creates a client targeting `/v1/chat/completions`.
+    #[must_use]
+    pub fn new(base_url: impl Into<String>) -> Self {
+        Self {
+            client: reqwest::Client::new(),
+            base_url: base_url.into().trim_end_matches('/').to_owned(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct ChatResponse {
+    choices: Vec<ChatChoice>,
+}
+
+#[derive(Deserialize)]
+struct ChatChoice {
+    message: ChatMessage,
+    #[serde(default)]
+    logprobs: Vec<LogprobEntry>,
+}
+
+#[derive(Deserialize)]
+struct ChatMessage {
+    content: serde_json::Value,
+}
+
+#[derive(Deserialize)]
+struct LogprobEntry {
+    logprob: f64,
+}
+
+#[async_trait]
+impl Transcriber for PrimaryHttpTranscriber {
+    async fn transcribe(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        use base64::Engine as _;
+
+        let audio_b64 = base64::engine::general_purpose::STANDARD.encode(audio.bytes);
+        let mut content = vec![
+            json!({"type": "audio", "audio": audio_b64}),
+            json!({"type": "text", "text": "Transcribe the audio."}),
+        ];
+        if let Some(language) = &policy.language {
+            content.push(json!({
+                "type": "text",
+                "text": format!("The language is {language}.")
+            }));
+        }
+        let response = self
+            .client
+            .post(format!("{}/v1/chat/completions", self.base_url))
+            .json(&json!({
+                "model": "qwen3-asr",
+                "messages": [{"role": "user", "content": content}],
+                "logprobs": true,
+                "top_logprobs": 1,
+                "max_tokens": 1024,
+                "temperature": 0.0,
+            }))
+            .send()
+            .await
+            .map_err(|error| TranscribeError::new(format!("primary ASR failed: {error}")))?;
+        if !response.status().is_success() {
+            return Err(TranscribeError::new(format!(
+                "primary ASR returned {}",
+                response.status()
+            )));
+        }
+        let parsed: ChatResponse = response
+            .json()
+            .await
+            .map_err(|error| TranscribeError::new(format!("invalid primary response: {error}")))?;
+        let choice = parsed
+            .choices
+            .into_iter()
+            .next()
+            .ok_or_else(|| TranscribeError::new("primary ASR returned no choices"))?;
+        let text = match &choice.message.content {
+            serde_json::Value::String(text) => text.clone(),
+            serde_json::Value::Array(items) => items
+                .iter()
+                .filter_map(|item| item.get("text").and_then(serde_json::Value::as_str))
+                .collect::<Vec<_>>()
+                .join(""),
+            _ => String::new(),
+        };
+        let confidence = if choice.logprobs.is_empty() {
+            1.0
+        } else {
+            choice
+                .logprobs
+                .iter()
+                .map(|entry| entry.logprob.exp())
+                .sum::<f64>()
+                / choice.logprobs.len() as f64
+        };
+        let duration_ms = audio_duration_ms(audio.bytes, audio.media_type)
+            .await
+            .unwrap_or(1000);
+        let tokens: Vec<&str> = text.split_whitespace().collect();
+        let step = if tokens.is_empty() {
+            0
+        } else {
+            duration_ms / tokens.len() as u64
+        };
+        let words = tokens
+            .iter()
+            .enumerate()
+            .map(|(index, token)| Word {
+                start_ms: index as u64 * step,
+                end_ms: (index as u64 + 1) * step,
+                text: if index == 0 {
+                    (*token).to_owned()
+                } else {
+                    format!(" {token}")
+                },
+                confidence: Some(confidence as f32),
+            })
+            .collect::<Vec<_>>();
+        let utterance_end = words.last().map_or(duration_ms, |word| word.end_ms);
+        Ok(Transcript {
+            status: TranscriptStatus::Final,
+            language: policy.language.clone().or_else(|| Some("en".into())),
+            utterances: vec![Utterance {
+                id: uuid::Uuid::new_v4(),
+                start_ms: 0,
+                end_ms: utterance_end,
+                text,
+                speaker: None,
+                words,
+            }],
+        })
+    }
+}
+
+/// Client for the Parakeet-TDT tertiary ASR service.
+pub struct TertiaryHttpTranscriber {
+    inner: SecondaryHttpTranscriber,
+}
+
+impl TertiaryHttpTranscriber {
+    /// Creates a client targeting `/asr`.
+    #[must_use]
+    pub fn new(base_url: impl Into<String>) -> Self {
+        Self {
+            inner: SecondaryHttpTranscriber::new(base_url),
+        }
+    }
+}
+
+#[async_trait]
+impl Transcriber for TertiaryHttpTranscriber {
+    async fn transcribe(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        self.inner.transcribe(audio, policy).await
+    }
+}
+
 /// Client for the existing sherpa-onnx secondary ASR HTTP service.
 pub struct SecondaryHttpTranscriber {
     client: reqwest::Client,
@@ -698,5 +1037,32 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(values, vec![0.1, 0.2, 0.3]);
+    }
+
+    #[tokio::test]
+    async fn primary_client_parses_chat_completion_to_timed_words() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{
+                    "message": {"content": "hello world"},
+                    "logprobs": [{"logprob": -0.1}, {"logprob": -0.2}]
+                }]
+            })))
+            .mount(&server)
+            .await;
+        let transcript = PrimaryHttpTranscriber::new(server.uri())
+            .transcribe(
+                AudioInput {
+                    bytes: b"not wav",
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(transcript.utterances[0].text, "hello world");
+        assert_eq!(transcript.utterances[0].words.len(), 2);
     }
 }

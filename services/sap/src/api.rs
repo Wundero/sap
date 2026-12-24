@@ -25,6 +25,7 @@ pub struct AppState {
     pub live_transcriber: Option<Arc<dyn Transcriber>>,
     pub tts: Option<Arc<crate::tts::TtsService>>,
     pub agent: Option<Arc<crate::agent::AgentService>>,
+    pub acoustic_wake: Option<Arc<dyn sap_wake::AcousticWakeBackend>>,
 }
 
 pub fn router(state: AppState) -> Router {

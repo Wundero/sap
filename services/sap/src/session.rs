@@ -6,7 +6,8 @@ use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
 use sap_domain::{DraftAnnotation, DraftMode, SessionId, Transcript, TranscriptStatus};
 use sap_processing::{
-    AudioInput, TranscribePolicy, audio_duration_ms, decode_pcm16k, pcm16k_to_wav,
+    AudioInput, StreamingAudioDecoder, TranscribePolicy, audio_duration_ms, decode_pcm16k,
+    pcm16k_to_wav,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -160,12 +161,12 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, session_id: Sessi
                         let _ = send(&mut socket, ack).await;
                     }
                     if let Some(live) = &mut live {
-                        live.push(&bytes[12..]);
+                        live.push(&bytes[12..]).await;
                         let due = last_live
                             .is_none_or(|instant| instant.elapsed() >= Duration::from_millis(500));
                         if due {
                             match live.publish(&state).await {
-                                Ok(Some(transcript)) => {
+                                Ok(Some((transcript, _))) => {
                                     last_live = Some(Instant::now());
                                     let _ = send(
                                         &mut socket,
@@ -237,6 +238,8 @@ pub(crate) async fn send(socket: &mut WebSocket, value: Value) -> Result<(), axu
 pub(crate) struct LiveSession {
     record: sap_store::SessionRecord,
     audio: Vec<u8>,
+    pcm: Vec<i16>,
+    decoder: Option<StreamingAudioDecoder>,
     processed_ms: u64,
     transcript: Transcript,
 }
@@ -247,9 +250,26 @@ impl LiveSession {
         record: sap_store::SessionRecord,
     ) -> Result<Self, String> {
         let audio = load_session_audio(state, &record).await.unwrap_or_default();
+        let mut decoder = StreamingAudioDecoder::new().ok();
+        let mut pcm = Vec::new();
+        let mut decoder_failed = false;
+        if let Some(decoder) = &mut decoder
+            && !audio.is_empty()
+        {
+            if decoder.push(&audio).await.is_err() {
+                decoder_failed = true;
+            } else {
+                pcm.extend(decoder.drain(Duration::from_millis(100)).await);
+            }
+        }
+        if decoder_failed {
+            decoder = None;
+        }
         Ok(Self {
             record,
             audio,
+            pcm,
+            decoder,
             processed_ms: 0,
             transcript: Transcript {
                 status: TranscriptStatus::Provisional,
@@ -259,27 +279,42 @@ impl LiveSession {
         })
     }
 
-    pub(crate) fn push(&mut self, bytes: &[u8]) {
+    pub(crate) async fn push(&mut self, bytes: &[u8]) {
         self.audio.extend_from_slice(bytes);
+        if let Some(decoder) = &mut self.decoder
+            && decoder.push(bytes).await.is_err()
+        {
+            self.decoder = None;
+        }
     }
 
-    pub(crate) async fn publish(&mut self, state: &AppState) -> Result<Option<Transcript>, String> {
+    pub(crate) async fn publish(
+        &mut self,
+        state: &AppState,
+    ) -> Result<Option<(Transcript, Vec<i16>)>, String> {
         let Some(transcriber) = state.live_transcriber.as_ref() else {
             return Ok(None);
         };
-        let pcm = decode_pcm16k(&self.audio, &self.record.media_type)
-            .await
-            .map_err(|error| error.to_string())?;
-        let total_ms = u64::try_from(pcm.len() * 1000 / 16_000).unwrap_or(0);
+        if let Some(decoder) = &mut self.decoder {
+            self.pcm
+                .extend(decoder.drain(Duration::from_millis(100)).await);
+        }
+        if self.pcm.is_empty() && !self.audio.is_empty() {
+            self.pcm = decode_pcm16k(&self.audio, &self.record.media_type)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        let total_ms = u64::try_from(self.pcm.len() * 1000 / 16_000).unwrap_or(0);
         let new_ms = total_ms.saturating_sub(self.processed_ms);
         if total_ms < 500 || (self.processed_ms > 0 && new_ms < 500) {
             return Ok(None);
         }
         let start = usize::try_from(self.processed_ms * 16).unwrap_or(usize::MAX);
-        if start >= pcm.len() {
+        if start >= self.pcm.len() {
             return Ok(None);
         }
-        let wav = pcm16k_to_wav(&pcm[start..]).map_err(|error| error.to_string())?;
+        let new_pcm = self.pcm[start..].to_vec();
+        let wav = pcm16k_to_wav(&new_pcm).map_err(|error| error.to_string())?;
         let policy: TranscribePolicy =
             serde_json::from_value(self.record.policy.clone()).unwrap_or_default();
         let window = transcriber
@@ -311,7 +346,7 @@ impl LiveSession {
             .publish_provisional_transcript(self.record.id, &self.transcript)
             .await
             .map_err(|error| error.to_string())?;
-        Ok(Some(self.transcript.clone()))
+        Ok(Some((self.transcript.clone(), new_pcm)))
     }
 }
 

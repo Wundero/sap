@@ -30,35 +30,38 @@ this repository's CI actually executes — see [CI coverage](#ci-coverage).
 The `OPFSStore` interface is identical across all backends; only the durability
 guarantee differs.
 
-## Capture approach (Playwright suite)
+## Playwright test suites
 
-Chromium headless has no real microphone. The Playwright suite (`tests/browser/`)
-captures audio through a **fake stream** built from an `AudioContext` oscillator
-routed into a `MediaStreamAudioDestinationNode` (`fixtures/harness.js`). This is
-deterministic — it needs no device enumeration and no permission prompt, and it
-produces real (non-silent) audio that `MediaRecorder` records.
+`tests/browser/recordings.spec.ts` is the end-to-end recordings suite and runs
+on **Chromium, Firefox, and WebKit**. It exercises the real browser SDK against
+an in-memory recordings mock server:
 
-The recorder lifecycle tests stub `navigator.mediaDevices.getUserMedia` to
-return the same fake stream, so `ReliableAudioRecorder.start()` runs
-permission-free. The Chromium project also declares
-`--use-fake-device-for-media-stream` / `--use-fake-ui-for-media-stream` launch
-flags and grants the `microphone` permission, so a real
-`getUserMedia({ audio: true })` would succeed if a future test needs it.
+- checksummed uploads through the browser's durable store and audio retrieval;
+- HTTP fallback when the WebSocket endpoint is unreachable;
+- interrupted-upload resume after a page reload;
+- durable chunk-store persistence across reload;
+- observation of provisional, final, and replaced transcript events;
+- draft revision upsert and stale-revision rejection;
+- local provider committed-audio gating and same-origin model proxy assets.
+
+Legacy capture/delivery specs (`capture.spec.ts`, `delivery.spec.ts`) and
+`opfs.spec.ts` run on Chromium only. Chromium headless has no real microphone,
+so the harness captures audio through a fake `AudioContext` oscillator stream.
+WebKit headless lacks `MediaRecorder`, and Safari's `navigator.storage.persist`
+is not exposed in the same way in headless CI, so those legacy specs are not
+meaningful there.
+
+```bash
+cd packages/sap-client-sdk
+bun run test:browser                    # all configured browser projects
+bunx playwright test --project=chromium # Chromium-only
+```
 
 ## CI coverage
 
-Only **Chromium** actually runs in this repository's CI: it is the only engine
-with installed browser binaries. The `firefox` and `webkit` Playwright projects
-are declared in `playwright.config.ts` and the matrix above documents their
-expected behaviour, but they are **not executed here** — Firefox/WebKit browser
-downloads are intentionally skipped (air-gapped environment).
-
-```bash
-# What CI runs:
-cd packages/sap-client-sdk
-bun run build
-bunx playwright test --project=chromium
-```
+CI installs Chromium, Firefox, and WebKit and runs the recordings suite on all
+three. The legacy capture/delivery matrix remains Chromium-only through the
+project `testMatch` configuration.
 
 ## Codec caveats
 

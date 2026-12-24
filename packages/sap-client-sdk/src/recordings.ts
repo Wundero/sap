@@ -235,6 +235,7 @@ export class RecordingsClient {
       bytes,
       checksumSha256: checksum,
       chunkSizeBytes: options.chunkSizeBytes,
+      fallbackFailureThreshold: options.fallbackFailureThreshold,
       storage: options.storage,
       signal: options.signal,
       onProgress: options.onProgress,
@@ -323,18 +324,34 @@ export class RecordingObserver {
     const url = await this.client.sdkTransport.webSocketUrl(
       `/v1/recordings/${encodeURIComponent(this.id)}/events/stream?after=${this.state.cursor}`,
     );
+    if (this.closed) return;
     const socket = this.client.sdkTransport.openWebSocket(url);
     this.socket = socket;
-    socket.onopen = () => this.update({ connected: true, error: null });
-    socket.onmessage = (event) => this.onMessage(event.data);
-    socket.onerror = () => this.update({ error: "recording event connection failed" });
-    socket.onclose = () => {
-      if (this.socket === socket) this.socket = null;
-      this.update({ connected: false });
-      if (!this.closed) {
-        this.reconnectTimer = setTimeout(() => void this.openSocket(), 1000);
-      }
-    };
+    await new Promise<void>((resolve, reject) => {
+      let opened = false;
+      socket.onopen = () => {
+        opened = true;
+        this.update({ connected: true, error: null });
+        resolve();
+      };
+      socket.onmessage = (event) => this.onMessage(event.data);
+      socket.onerror = () => {
+        this.update({ error: "recording event connection failed" });
+        if (!opened) reject(new Error("recording event connection failed"));
+      };
+      socket.onclose = () => {
+        if (this.socket === socket) this.socket = null;
+        this.update({ connected: false });
+        if (!opened) reject(new Error("recording event connection closed"));
+        if (!this.closed) {
+          this.reconnectTimer = setTimeout(() => {
+            void this.openSocket().catch(() => {
+              // onclose schedules the next reconnect attempt.
+            });
+          }, 1000);
+        }
+      };
+    });
   }
 
   private onMessage(data: unknown): void {
@@ -385,6 +402,7 @@ export interface RecordingUploaderOptions {
   bytes?: Uint8Array;
   checksumSha256?: string;
   chunkSizeBytes?: number;
+  fallbackFailureThreshold?: number;
   storage?: OPFSStore;
   signal?: AbortSignal;
   onProgress?: (state: RecordingUploadState) => void;
@@ -399,6 +417,7 @@ export interface RecordingUploadOptions {
   draftMode?: "server" | "client";
   checksumSha256?: string;
   chunkSizeBytes?: number;
+  fallbackFailureThreshold?: number;
   storage?: OPFSStore;
   signal?: AbortSignal;
   onProgress?: (state: RecordingUploadState) => void;
@@ -458,33 +477,24 @@ export class RecordingUploader {
     this.update({ status: "uploading", totalBytes: bytes.byteLength, checksumSha256: checksum });
     await this.storage.init(this.recordingId);
     const persisted = await this.storage.getState();
-    const pending = persisted.pendingChunks.length;
-    if (pending === 0) {
-      const startSequence = Math.max(0, persisted.highestAckedSequence + 1);
-      const startOffset = startSequence * this.chunkSize;
-      if (startOffset < bytes.byteLength) {
-        let sequence = startSequence;
-        for (let offset = startOffset; offset < bytes.byteLength; offset += this.chunkSize) {
-          const payload = bytes.slice(offset, Math.min(offset + this.chunkSize, bytes.byteLength));
-          const frame = encodeFrame(sequence, payload.buffer.slice(0), FRAME_AUDIO, 0);
-          await this.storage.appendChunk(frame, frameKey(0, sequence));
-          sequence += 1;
-        }
-        this.lastSequence = sequence - 1;
-      } else {
-        this.lastSequence = persisted.highestAckedSequence;
-      }
-    } else {
-      const state = await this.storage.getState();
-      const maxPending = state.pendingChunks.reduce((max, chunk) => Math.max(max, chunk.seq), 0);
-      this.lastSequence = Math.max(this.lastSequence, state.highestAckedSequence, maxPending);
+    const totalChunks = Math.ceil(bytes.byteLength / this.chunkSize);
+    const present = new Set<number>(persisted.pendingChunks.map((chunk) => chunk.seq));
+    for (let seq = 0; seq <= persisted.highestAckedSequence; seq++) present.add(seq);
+    for (let sequence = 0; sequence < totalChunks; sequence++) {
+      if (present.has(sequence)) continue;
+      const offset = sequence * this.chunkSize;
+      const payload = bytes.slice(offset, Math.min(offset + this.chunkSize, bytes.byteLength));
+      const frame = encodeFrame(sequence, payload.buffer.slice(0), FRAME_AUDIO, 0);
+      await this.storage.appendChunk(frame, frameKey(0, sequence));
     }
+    this.lastSequence = Math.max(persisted.highestAckedSequence, totalChunks - 1);
     const token = (await this.client.sdkTransport.config.credentials?.getAccessToken?.()) ?? "";
     const config: DeliveryConfig = {
       sessionId: this.recordingId,
       accessToken: token,
       primaryUrl: this.client.sdkTransport.webSocketBaseUrl,
       fallbackUrl: this.client.sdkTransport.baseUrl,
+      fallbackFailureThreshold: this.options.fallbackFailureThreshold,
       opfsStore: this.storage,
       refreshAccessToken: this.client.sdkTransport.config.credentials?.refresh
         ? async () => (await this.client.sdkTransport.config.credentials!.refresh!()) ?? ""

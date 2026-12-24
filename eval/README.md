@@ -17,10 +17,10 @@ directory:
 
 ```bash
 python3 eval/tools/acquire_pilot.py \
-  --spec eval/acquisition/pilot-v1.json --data-dir /srv/sap-eval
+  --spec eval/acquisition/pilot-v2.json --data-dir /srv/sap-eval
 
-target/debug/sap-asr-eval validate --corpus eval/corpus/pilot-v1.json
-target/debug/sap-asr-eval fetch --corpus eval/corpus/pilot-v1.json --data-dir /srv/sap-eval
+target/debug/sap-asr-eval validate --corpus eval/corpus/pilot-v2.json
+target/debug/sap-asr-eval fetch --corpus eval/corpus/pilot-v2.json --data-dir /srv/sap-eval
 ```
 
 Point [models.example.json](models.example.json) at the running model services, then run and
@@ -28,11 +28,11 @@ report:
 
 ```bash
 target/debug/sap-asr-eval run \
-  --corpus eval/corpus/pilot-v1.json --data-dir /srv/sap-eval \
+  --corpus eval/corpus/pilot-v2.json --data-dir /srv/sap-eval \
   --models eval/models.example.json --output /srv/sap-eval/runs/current.json
 
 target/debug/sap-asr-eval report \
-  --corpus eval/corpus/pilot-v1.json --run /srv/sap-eval/runs/current.json \
+  --corpus eval/corpus/pilot-v2.json --run /srv/sap-eval/runs/current.json \
   --baseline /srv/sap-eval/runs/baseline.json
 ```
 
@@ -50,6 +50,38 @@ not fail an item when consensus succeeds. A failed consensus does fail the item.
 Run files contain item-level hypotheses. Do not share them for restricted corpora. The text
 and JSON reports contain only aggregate counts and scores.
 
+## Local Docker acceptance
+
+The ASR profile builds the ONNX Whisper and Parakeet services and mounts weights from
+`docker/models`. Fetch weights first with `scripts/fetch-models.sh`, then:
+
+```bash
+docker compose -f docker/platform-compose.yml --profile asr up -d --build \
+  onnx-whisper onnx-parakeet
+
+cargo run -q -p sap-asr-eval -- run \
+  --corpus eval/corpus/pilot-v2.json --data-dir /srv/sap-eval \
+  --models eval/models.docker.json --output /srv/sap-eval/runs/local.json
+
+cargo run -q -p sap-asr-eval -- report \
+  --corpus eval/corpus/pilot-v2.json --run /srv/sap-eval/runs/local.json \
+  --json > /srv/sap-eval/runs/local-report.json
+
+python3 eval/tools/check_local_acceptance.py \
+  --corpus eval/corpus/pilot-v2.json \
+  --run /srv/sap-eval/runs/local.json \
+  --report /srv/sap-eval/runs/local-report.json
+```
+
+The check uses [acceptance.json](acceptance.json): every natural pilot item must have a
+consensus result, English/French/Spanish misc and English meeting WER must stay under their
+thresholds, and consensus must not trail the best individual model by more than two
+percentage points. It also prints consensus transcripts beside their references.
+
+The composed mixed-language recording is excluded from that threshold. A single request is
+currently assigned one language by the Whisper and Parakeet services, so the mixed group is
+reported separately as a known system limitation.
+
 ## Manifest
 
 A manifest is immutable once used as a baseline. Change the version whenever an item,
@@ -58,7 +90,7 @@ reference, split, or audio changes.
 ```json
 {
   "schema": 1,
-  "version": "pilot-1",
+  "version": "pilot-2",
   "items": [
     {
       "id": "meeting-en-001",
@@ -124,7 +156,7 @@ profile changes the intended comparison, and bump `NORMALIZATION_VERSION` when r
 
 ## Corpus sourcing status
 
-The checked-in `pilot-v1` corpus has 14 short items and exists to exercise acquisition,
+The checked-in `pilot-v2` corpus has 14 short items and exists to exercise acquisition,
 scoring, and model wiring. It is too small to decide whether one model is better.
 
 | Domain | Acquired pilot | Terms | Notes |

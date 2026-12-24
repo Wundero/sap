@@ -1,0 +1,10 @@
+{
+  "corpus_version": "pilot-2",
+  "max_wer": {
+    "meetings/en": 0.25,
+    "misc/en": 0.15,
+    "misc/es": 0.10,
+    "misc/fr": 0.10
+  },
+  "max_consensus_gap_to_best": 0.02
+}

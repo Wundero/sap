@@ -1,0 +1,22 @@
+{
+  "window_ms": 30000,
+  "settings": {
+    "deployment": "docker/platform-compose.yml --profile asr"
+  },
+  "models": [
+    {
+      "name": "parakeet",
+      "kind": "tertiary",
+      "version": "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+      "url": "http://localhost:8084",
+      "weight": 1.0
+    },
+    {
+      "name": "whisper",
+      "kind": "secondary",
+      "version": "sherpa-onnx-whisper-large-v3-int8",
+      "url": "http://localhost:8081",
+      "weight": 0.8
+    }
+  ]
+}

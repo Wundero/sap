@@ -27,6 +27,26 @@ services:
     volumes:
       - platform_s3_data:/data
 
+  onnx-whisper:
+    profiles: ["asr"]
+    build:
+      context: ..
+      dockerfile: services/onnx-whisper/Dockerfile
+    ports:
+      - "8081:8080"
+    volumes:
+      - ./models/whisper-large-v3:/models/whisper-large-v3:ro
+
+  onnx-parakeet:
+    profiles: ["asr"]
+    build:
+      context: ..
+      dockerfile: services/onnx-parakeet/Dockerfile
+    ports:
+      - "8084:8080"
+    volumes:
+      - ./models/parakeet-tdt:/models/parakeet-tdt:ro
+
 volumes:
   platform_pg_data:
   platform_s3_data:

@@ -1,9 +1,19 @@
 {
-  "corpus_version": "pilot-1",
-  "manifest_path": "eval/corpus/pilot-v1.json",
+  "corpus_version": "pilot-2",
+  "manifest_path": "eval/corpus/pilot-v2.json",
   "coverage": {
-    "domains": ["meetings", "classrooms", "therapy", "misc"],
-    "languages": ["en", "fr", "es"]
+    "domains": [
+      "meetings",
+      "classrooms",
+      "therapy",
+      "misc",
+      "mixed"
+    ],
+    "languages": [
+      "en",
+      "fr",
+      "es"
+    ]
   },
   "fleurs": [
     {
@@ -56,7 +66,11 @@
     {
       "id": "mixed-en-fr-es-001",
       "session": "mixed-pilot-001",
-      "languages": ["en", "fr", "es"]
+      "languages": [
+        "en",
+        "fr",
+        "es"
+      ]
     }
   ],
   "licenses": {

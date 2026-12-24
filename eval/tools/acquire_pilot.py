@@ -266,7 +266,7 @@ def acquire_composed(spec, fleurs_items, license_info, data_dir):
     source_ids = [item["id"] for item in chosen]
     item = {
         "id": item_id,
-        "domain": "misc",
+        "domain": "mixed",
         "session": spec["session"],
         "split": "test",
         "origin": "composed",

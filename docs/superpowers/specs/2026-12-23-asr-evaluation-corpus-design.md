@@ -74,3 +74,19 @@ configuration, and split handling do not depend on the set of corpora or languag
 Restricted audio, transcripts, hypotheses, and item-level scores stay out of git and run
 outputs shared by others. Reports intended for sharing contain only aggregate counts and
 scores.
+
+## Acceptance
+
+The mechanism is not complete until an actual local Docker run succeeds. The acceptance
+run starts the ASR profile, runs the pilot through individual models and consensus, and
+checks natural single-language groups before considering a mixed composed recording.
+
+- Every human-referenced pilot item must have a usable consensus result.
+- `meetings/en`, `misc/en`, `misc/es`, and `misc/fr` must meet the thresholds in
+  `eval/acceptance.json`.
+- Consensus must not trail the best individual model in those groups by more than the
+  configured gap.
+- The run must print consensus transcripts that are substantively the reference text.
+- A composed mixed-language recording is reported separately; failure there is visible but
+  does not replace the natural single-language accuracy check.
+

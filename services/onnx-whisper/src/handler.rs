@@ -167,7 +167,6 @@ mod tests {
     }
 }
 
-
 /// Request to fetch a bounded audio range from a storage HTTP URL.
 #[derive(Debug, Deserialize)]
 pub struct SourceRequest {

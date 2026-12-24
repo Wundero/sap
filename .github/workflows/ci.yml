@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
 
 env:
   CARGO_TERM_COLOR: always
@@ -105,3 +104,20 @@ jobs:
         run: bunx playwright install --with-deps chromium firefox webkit
       - name: Browser end-to-end tests
         run: bun run test:browser
+
+  client-sdk-react:
+    name: Client SDK React (test + lint)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v1
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - run: bun run --cwd packages/sap-client-sdk build
+      - run: bun run test
+        working-directory: packages/sap-client-sdk-react
+      - run: bun run typecheck
+        working-directory: packages/sap-client-sdk-react
+      - run: bun run lint
+        working-directory: packages/sap-client-sdk-react

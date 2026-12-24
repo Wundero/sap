@@ -42,8 +42,28 @@ impl WorkHandler for TranscriptionHandler {
         let audio_store = self.audio_stores.get(&audio.destination).ok_or_else(|| {
             HandlerError::new(format!("unknown destination {}", audio.destination))
         })?;
-        let policy: TranscribePolicy = serde_json::from_value(claim.input.clone())
+        let mut policy: TranscribePolicy = serde_json::from_value(claim.input.clone())
             .map_err(|error| HandlerError::new(format!("invalid policy: {error}")))?;
+        if policy.draft_hints {
+            policy.hints.clear();
+            if let Ok(Some(session_id)) = self.store.get_job_session_id(claim.job_id).await
+                && let Ok(drafts) = self.store.list_drafts(session_id).await
+            {
+                let mut total = 0_usize;
+                for draft in drafts {
+                    let text = draft.text.trim();
+                    if text.is_empty() {
+                        continue;
+                    }
+                    let bounded: String = text.chars().take(512).collect();
+                    if total + bounded.chars().count() > 2048 {
+                        break;
+                    }
+                    total += bounded.chars().count();
+                    policy.hints.push(bounded);
+                }
+            }
+        }
         let source_url = if self.embedder.is_none() && self.transcriber.supports_source() {
             audio_store
                 .signed_get_url(&audio.object_key)

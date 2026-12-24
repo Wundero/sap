@@ -38,6 +38,7 @@ async fn stream_stores_chunk_and_opt_in_draft_then_closes_session() {
         tts: None,
         agent: None,
         acoustic_wake: None,
+        models: None,
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -49,13 +50,10 @@ async fn stream_stores_chunk_and_opt_in_draft_then_closes_session() {
         tokio_tungstenite::connect_async(format!("ws://{address}/v1/sessions/{session}/stream"))
             .await
             .unwrap();
+    assert_eq!(next_json(&mut socket).await["type"], "snapshot");
 
-    let mut frame = Vec::new();
-    frame.extend_from_slice(&0_u16.to_be_bytes());
-    frame.extend_from_slice(&0_u16.to_be_bytes());
-    frame.extend_from_slice(&0_u64.to_be_bytes());
     let wav = wav_bytes();
-    frame.extend_from_slice(&wav);
+    let frame = sap_server::upload::encode_chunk(0, 0, 0, &wav);
     socket.send(Message::Binary(frame)).await.unwrap();
     let ack = next_json(&mut socket).await;
     assert_eq!(ack["type"], "chunk_ack");

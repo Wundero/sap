@@ -62,6 +62,7 @@ async fn server_mode_publishes_provisional_transcript_over_websocket() {
         tts: None,
         agent: None,
         acoustic_wake: None,
+        models: None,
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -72,11 +73,7 @@ async fn server_mode_publishes_provisional_transcript_over_websocket() {
             .unwrap();
 
     let wav = wav_bytes();
-    let mut frame = Vec::new();
-    frame.extend_from_slice(&0_u16.to_be_bytes());
-    frame.extend_from_slice(&0_u16.to_be_bytes());
-    frame.extend_from_slice(&0_u64.to_be_bytes());
-    frame.extend_from_slice(&wav);
+    let frame = sap_server::upload::encode_chunk(0, 0, 0, &wav);
     socket.send(Message::Binary(frame)).await.unwrap();
 
     let mut transcript = None;

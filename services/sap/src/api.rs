@@ -26,11 +26,17 @@ pub struct AppState {
     pub tts: Option<Arc<crate::tts::TtsService>>,
     pub agent: Option<Arc<crate::agent::AgentService>>,
     pub acoustic_wake: Option<Arc<dyn sap_wake::AcousticWakeBackend>>,
+    pub models: Option<Arc<crate::models::ModelStore>>,
 }
 
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
+        .route("/v1/models", get(crate::models::manifest))
+        .route(
+            "/v1/models/:model_id/files/:file_name",
+            get(crate::models::serve_file),
+        )
         .route("/v1/audio", post(upload_audio))
         .route("/v1/jobs", post(create_job))
         .route("/v1/jobs/:job_id", get(get_job))
@@ -43,6 +49,50 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/sessions/:session_id/transcript",
             get(crate::session::get_transcript),
+        )
+        .route(
+            "/v1/recordings",
+            post(crate::recordings::create_recording).get(crate::recordings::list_recordings),
+        )
+        .route(
+            "/v1/recordings/:recording_id",
+            get(crate::recordings::get_recording).delete(crate::recordings::delete_recording),
+        )
+        .route(
+            "/v1/recordings/:recording_id/transcript",
+            get(crate::recordings::get_transcript),
+        )
+        .route(
+            "/v1/recordings/:recording_id/transcript/revisions",
+            get(crate::recordings::get_revisions),
+        )
+        .route(
+            "/v1/recordings/:recording_id/audio",
+            get(crate::recordings::get_audio),
+        )
+        .route(
+            "/v1/recordings/:recording_id/transcriptions",
+            post(crate::recordings::transcribe_again),
+        )
+        .route(
+            "/v1/recordings/:recording_id/events",
+            get(crate::recordings::get_events),
+        )
+        .route(
+            "/v1/recordings/:recording_id/events/stream",
+            get(crate::recording_stream::attach_events_stream),
+        )
+        .route(
+            "/v1/recordings/:recording_id/stream",
+            get(crate::recording_stream::attach_recording_stream),
+        )
+        .route(
+            "/v1/recordings/:recording_id/chunks",
+            post(crate::recordings::upload_http_chunk),
+        )
+        .route(
+            "/v1/recordings/:recording_id/finalize",
+            post(crate::recordings::finalize_http),
         )
         .route("/v1/speakers", post(crate::snippets::create_speaker))
         .route(
@@ -195,6 +245,7 @@ async fn get_job(
     })))
 }
 
+#[derive(Debug)]
 pub(crate) enum ApiError {
     BadRequest(String),
     NotFound(String),

@@ -81,6 +81,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     if config.api {
+        let models = sap_server::models::ModelStore::from_env().map(Arc::new);
         let state = api::AppState {
             store: store.clone(),
             audio_stores: config.audio_stores.clone(),
@@ -89,6 +90,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tts: tts.clone(),
             agent: agent.clone(),
             acoustic_wake: acoustic_wake.clone(),
+            models,
         };
         let bind = config.bind;
         let app = api::router(state);

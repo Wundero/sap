@@ -1,0 +1,675 @@
+//! Recording identity, listing, deletion, and durable event queries.
+
+use super::{SessionChunk, Store, StoreError};
+use sap_domain::{
+    AudioObject, AudioObjectId, DraftAnnotation, RecordingId, RecordingSource, SessionId,
+};
+use serde_json::Value;
+use sqlx::Row;
+use uuid::Uuid;
+
+/// A recording row without derived session/transcript state.
+#[derive(Debug, Clone)]
+pub struct RecordingRecord {
+    /// Recording identifier.
+    pub id: RecordingId,
+    /// Internal durable input session.
+    pub session_id: SessionId,
+    /// Origin of the recording.
+    pub source: RecordingSource,
+    /// Optional caller-facing title or filename.
+    pub title: Option<String>,
+    /// Declared total size for an uploaded file.
+    pub expected_size_bytes: Option<i64>,
+    /// Declared SHA-256 hex digest for an uploaded file.
+    pub checksum_sha256: Option<String>,
+    /// Creation timestamp in RFC 3339 form.
+    pub created_at: String,
+}
+
+/// One durable recording event.
+#[derive(Debug, Clone)]
+pub struct RecordingEventRecord {
+    /// Monotonic event cursor.
+    pub id: i64,
+    /// Event discriminator.
+    pub event_type: String,
+    /// Event payload.
+    pub payload: Value,
+}
+
+/// Objects that must be removed from audio stores after a recording is deleted.
+#[derive(Debug, Clone, Default)]
+pub struct RecordingDeletion {
+    /// Retained audio objects.
+    pub audio: Vec<AudioObject>,
+    /// Staged input chunks by destination.
+    pub chunk_keys: Vec<(String, String)>,
+}
+
+/// One part of an upload and its contiguous acknowledgement progress.
+#[derive(Debug, Clone)]
+pub struct UploadPartProgress {
+    /// Stream identifier.
+    pub stream_id: u16,
+    /// Channel identifier.
+    pub channel_index: u16,
+    /// Number of contiguous chunks starting at sequence zero.
+    pub acked_chunks: u64,
+    /// Next sequence the client should send.
+    pub next_sequence: u64,
+    /// Total acknowledged payload bytes.
+    pub bytes_acked: i64,
+}
+
+impl Store {
+    /// Creates a recording linked to an already-created session.
+    pub async fn create_recording(
+        &self,
+        session_id: SessionId,
+        source: RecordingSource,
+        title: Option<&str>,
+        expected_size_bytes: Option<i64>,
+        checksum_sha256: Option<&str>,
+    ) -> Result<RecordingId, StoreError> {
+        let id = RecordingId::new();
+        sqlx::query(
+            "INSERT INTO recordings \
+             (id, session_id, source, title, expected_size_bytes, checksum_sha256) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(id.0)
+        .bind(session_id.0)
+        .bind(source.as_str())
+        .bind(title)
+        .bind(expected_size_bytes)
+        .bind(checksum_sha256)
+        .execute(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// Returns a recording by identifier.
+    pub async fn get_recording(
+        &self,
+        id: RecordingId,
+    ) -> Result<Option<RecordingRecord>, StoreError> {
+        let row = sqlx::query(
+            "SELECT id, session_id, source, title, expected_size_bytes, checksum_sha256, \
+                    created_at::text AS created_at \
+             FROM recordings WHERE id = $1",
+        )
+        .bind(id.0)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(recording_from_row).transpose()
+    }
+
+    /// Returns the recording linked to a session.
+    pub async fn get_recording_by_session(
+        &self,
+        session_id: SessionId,
+    ) -> Result<Option<RecordingRecord>, StoreError> {
+        let row = sqlx::query(
+            "SELECT id, session_id, source, title, expected_size_bytes, checksum_sha256, \
+                    created_at::text AS created_at \
+             FROM recordings WHERE session_id = $1",
+        )
+        .bind(session_id.0)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(recording_from_row).transpose()
+    }
+
+    /// Ensures a session has a recording, returning the existing one if present.
+    pub async fn ensure_recording(
+        &self,
+        session_id: SessionId,
+        source: RecordingSource,
+    ) -> Result<RecordingId, StoreError> {
+        if let Some(recording) = self.get_recording_by_session(session_id).await? {
+            return Ok(recording.id);
+        }
+        self.create_recording(session_id, source, None, None, None)
+            .await
+    }
+
+    /// Lists recordings newest first using the previous page's last id as cursor.
+    pub async fn list_recordings(
+        &self,
+        limit: i64,
+        cursor: Option<RecordingId>,
+    ) -> Result<Vec<RecordingRecord>, StoreError> {
+        let limit = limit.clamp(1, 100);
+        let rows = if let Some(cursor) = cursor {
+            sqlx::query(
+                "SELECT r.id, r.session_id, r.source, r.title, r.expected_size_bytes, \
+                        r.checksum_sha256, r.created_at::text AS created_at \
+                 FROM recordings r \
+                 WHERE (r.created_at, r.id) < \
+                       (SELECT created_at, id FROM recordings WHERE id = $2) \
+                 ORDER BY r.created_at DESC, r.id DESC LIMIT $1",
+            )
+            .bind(limit)
+            .bind(cursor.0)
+            .fetch_all(&self.pool)
+            .await?
+        } else {
+            sqlx::query(
+                "SELECT r.id, r.session_id, r.source, r.title, r.expected_size_bytes, \
+                        r.checksum_sha256, r.created_at::text AS created_at \
+                 FROM recordings r ORDER BY r.created_at DESC, r.id DESC LIMIT $1",
+            )
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await?
+        };
+        rows.into_iter().map(recording_from_row).collect()
+    }
+
+    /// Records a final whole-file checksum for an upload recording.
+    pub async fn set_recording_checksum(
+        &self,
+        id: RecordingId,
+        checksum_sha256: &str,
+    ) -> Result<(), StoreError> {
+        sqlx::query("UPDATE recordings SET checksum_sha256 = $2, updated_at = now() WHERE id = $1")
+            .bind(id.0)
+            .bind(checksum_sha256)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Schedules a new transcription run for every assembled part of a closed session.
+    pub async fn create_session_transcription_jobs(
+        &self,
+        session_id: SessionId,
+        policy: &Value,
+    ) -> Result<Vec<sap_domain::JobId>, StoreError> {
+        use sap_domain::{JobId, WorkId, WorkKind};
+        let mut tx = self.pool.begin().await?;
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM sessions WHERE id = $1 FOR UPDATE")
+                .bind(session_id.0)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or_else(|| StoreError::InvalidData("session not found".into()))?;
+        if status != "closed" {
+            return Err(StoreError::Validation(
+                "recording input is still open".into(),
+            ));
+        }
+        let rows = sqlx::query(
+            "SELECT sj.stream_id, sj.channel_index, j.audio_id \
+             FROM session_jobs sj JOIN jobs j ON j.id = sj.job_id \
+             WHERE sj.session_id = $1 ORDER BY sj.stream_id, sj.channel_index",
+        )
+        .bind(session_id.0)
+        .fetch_all(&mut *tx)
+        .await?;
+        if rows.is_empty() {
+            return Err(StoreError::Validation(
+                "recording has no assembled audio".into(),
+            ));
+        }
+        let queue = policy
+            .get("queue")
+            .and_then(Value::as_str)
+            .unwrap_or("default")
+            .to_owned();
+        let priority = i16::try_from(policy.get("priority").and_then(Value::as_i64).unwrap_or(0))
+            .unwrap_or(0)
+            .clamp(0, 2);
+        let mut jobs = Vec::with_capacity(rows.len());
+        for row in rows {
+            let audio_id: Option<Uuid> = row.try_get("audio_id")?;
+            let audio_id = audio_id.ok_or_else(|| {
+                StoreError::Validation("recording has not finished assembling audio".into())
+            })?;
+            let stream_id: i32 = row.try_get("stream_id")?;
+            let channel_index: i32 = row.try_get("channel_index")?;
+            let job_id = JobId::new();
+            sqlx::query(
+                "INSERT INTO jobs (id, session_id, audio_id, policy, status, queue, priority) \
+                 VALUES ($1, $2, $3, $4, 'queued', $5, $6)",
+            )
+            .bind(job_id.0)
+            .bind(session_id.0)
+            .bind(audio_id)
+            .bind(policy)
+            .bind(&queue)
+            .bind(priority)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "INSERT INTO work_items \
+                 (id, job_id, kind, input, status, max_attempts, queue, priority) \
+                 VALUES ($1, $2, $3, $4::jsonb || jsonb_build_object( \
+                    'stream_id', $5::bigint, 'channel_index', $6::bigint), \
+                    'pending', 3, $7, $8)",
+            )
+            .bind(WorkId::new().0)
+            .bind(job_id.0)
+            .bind(WorkKind::Transcribe.as_str())
+            .bind(policy)
+            .bind(i64::from(stream_id))
+            .bind(i64::from(channel_index))
+            .bind(&queue)
+            .bind(priority)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "UPDATE session_jobs SET job_id = $1 WHERE session_id = $2 \
+                 AND stream_id = $3 AND channel_index = $4",
+            )
+            .bind(job_id.0)
+            .bind(session_id.0)
+            .bind(stream_id)
+            .bind(channel_index)
+            .execute(&mut *tx)
+            .await?;
+            jobs.push(job_id);
+        }
+        if let Some(first) = jobs.first() {
+            sqlx::query("UPDATE sessions SET final_job_id = $1 WHERE id = $2")
+                .bind(first.0)
+                .bind(session_id.0)
+                .execute(&mut *tx)
+                .await?;
+        }
+        sqlx::query(
+            "INSERT INTO recording_events (recording_id, event_type, payload) \
+             SELECT r.id, 'status', '{\"status\":\"processing\"}'::jsonb \
+             FROM recordings r WHERE r.session_id = $1",
+        )
+        .bind(session_id.0)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(jobs)
+    }
+
+    /// Appends a durable event to a recording.
+    pub async fn append_recording_event(
+        &self,
+        recording_id: RecordingId,
+        event_type: &str,
+        payload: &Value,
+    ) -> Result<i64, StoreError> {
+        let id = sqlx::query_scalar::<_, i64>(
+            "INSERT INTO recording_events (recording_id, event_type, payload) \
+             VALUES ($1, $2, $3) RETURNING id",
+        )
+        .bind(recording_id.0)
+        .bind(event_type)
+        .bind(payload)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// Appends an event for the recording linked to a session, when one exists.
+    pub async fn append_session_recording_event(
+        &self,
+        session_id: SessionId,
+        event_type: &str,
+        payload: &Value,
+    ) -> Result<Option<i64>, StoreError> {
+        let recording = self.get_recording_by_session(session_id).await?;
+        match recording {
+            Some(recording) => self
+                .append_recording_event(recording.id, event_type, payload)
+                .await
+                .map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Lists durable events after a cursor.
+    pub async fn list_recording_events(
+        &self,
+        recording_id: RecordingId,
+        after: i64,
+        limit: i64,
+    ) -> Result<Vec<RecordingEventRecord>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT id, event_type, payload FROM recording_events \
+             WHERE recording_id = $1 AND id > $2 ORDER BY id LIMIT $3",
+        )
+        .bind(recording_id.0)
+        .bind(after)
+        .bind(limit.clamp(1, 500))
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(RecordingEventRecord {
+                    id: row.try_get("id")?,
+                    event_type: row.try_get("event_type")?,
+                    payload: row.try_get("payload")?,
+                })
+            })
+            .collect()
+    }
+
+    /// Returns the latest event cursor for a recording, or zero.
+    pub async fn latest_recording_event_id(
+        &self,
+        recording_id: RecordingId,
+    ) -> Result<i64, StoreError> {
+        let id = sqlx::query_scalar::<_, i64>(
+            "SELECT COALESCE(MAX(id), 0) FROM recording_events WHERE recording_id = $1",
+        )
+        .bind(recording_id.0)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(id)
+    }
+
+    /// Upserts a draft by stable id/revision, or inserts a legacy draft.
+    /// Returns false when a stale revision was ignored.
+    pub async fn upsert_draft(
+        &self,
+        session_id: SessionId,
+        draft: &DraftAnnotation,
+    ) -> Result<bool, StoreError> {
+        if draft.end_ms < draft.start_ms {
+            return Err(StoreError::Validation(
+                "draft end_ms precedes start_ms".into(),
+            ));
+        }
+        if draft.text.chars().count() > 4096 {
+            return Err(StoreError::Validation(
+                "draft text exceeds 4096 characters".into(),
+            ));
+        }
+        let draft_id = draft.draft_id.unwrap_or_else(Uuid::new_v4);
+        let revision = i64::try_from(draft.revision.unwrap_or(1))
+            .map_err(|_| StoreError::Validation("draft revision is too large".into()))?;
+        if revision <= 0 {
+            return Err(StoreError::Validation(
+                "draft revision must be positive".into(),
+            ));
+        }
+        let mut tx = self.pool.begin().await?;
+        let row = sqlx::query("SELECT status, draft_mode FROM sessions WHERE id = $1 FOR SHARE")
+            .bind(session_id.0)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| StoreError::InvalidData("session not found".into()))?;
+        let status: String = row.try_get("status")?;
+        let mode: String = row.try_get("draft_mode")?;
+        if status != "open" {
+            return Err(StoreError::Validation("session is closed".into()));
+        }
+        if mode != "client" {
+            return Err(StoreError::Validation(
+                "session did not opt into client drafts".into(),
+            ));
+        }
+        let affected = if draft.draft_id.is_some() {
+            sqlx::query(
+                "INSERT INTO session_drafts \
+                 (id, session_id, draft_id, revision, stream_id, channel_index, start_ms, end_ms, text) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+                 ON CONFLICT (session_id, draft_id) WHERE draft_id IS NOT NULL \
+                 DO UPDATE SET revision = EXCLUDED.revision, stream_id = EXCLUDED.stream_id, \
+                     channel_index = EXCLUDED.channel_index, start_ms = EXCLUDED.start_ms, \
+                     end_ms = EXCLUDED.end_ms, text = EXCLUDED.text, received_at = now() \
+                 WHERE EXCLUDED.revision > session_drafts.revision",
+            )
+            .bind(Uuid::new_v4())
+            .bind(session_id.0)
+            .bind(draft_id)
+            .bind(revision)
+            .bind(i32::from(draft.stream_id))
+            .bind(i32::from(draft.channel_index))
+            .bind(
+                i64::try_from(draft.start_ms)
+                    .map_err(|_| StoreError::Validation("start_ms too large".into()))?,
+            )
+            .bind(
+                i64::try_from(draft.end_ms)
+                    .map_err(|_| StoreError::Validation("end_ms too large".into()))?,
+            )
+            .bind(&draft.text)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+        } else {
+            sqlx::query(
+                "INSERT INTO session_drafts \
+                 (id, session_id, draft_id, revision, stream_id, channel_index, start_ms, end_ms, text) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+            )
+            .bind(Uuid::new_v4())
+            .bind(session_id.0)
+            .bind(draft_id)
+            .bind(revision)
+            .bind(i32::from(draft.stream_id))
+            .bind(i32::from(draft.channel_index))
+            .bind(
+                i64::try_from(draft.start_ms)
+                    .map_err(|_| StoreError::Validation("start_ms too large".into()))?,
+            )
+            .bind(
+                i64::try_from(draft.end_ms)
+                    .map_err(|_| StoreError::Validation("end_ms too large".into()))?,
+            )
+            .bind(&draft.text)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected()
+        };
+        tx.commit().await?;
+        Ok(affected > 0)
+    }
+
+    /// Lists current drafts for a session.
+    pub async fn list_drafts(
+        &self,
+        session_id: SessionId,
+    ) -> Result<Vec<DraftAnnotation>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT draft_id, revision, stream_id, channel_index, start_ms, end_ms, text \
+             FROM session_drafts WHERE session_id = $1 ORDER BY received_at, id",
+        )
+        .bind(session_id.0)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(DraftAnnotation {
+                    draft_id: row.try_get("draft_id")?,
+                    revision: Some(
+                        u64::try_from(row.try_get::<i64, _>("revision")?).map_err(|_| {
+                            StoreError::InvalidData("invalid draft revision".into())
+                        })?,
+                    ),
+                    stream_id: u16::try_from(row.try_get::<i32, _>("stream_id")?)
+                        .map_err(|_| StoreError::InvalidData("invalid draft stream".into()))?,
+                    channel_index: u16::try_from(row.try_get::<i32, _>("channel_index")?)
+                        .map_err(|_| StoreError::InvalidData("invalid draft channel".into()))?,
+                    start_ms: u64::try_from(row.try_get::<i64, _>("start_ms")?)
+                        .map_err(|_| StoreError::InvalidData("invalid draft start".into()))?,
+                    end_ms: u64::try_from(row.try_get::<i64, _>("end_ms")?)
+                        .map_err(|_| StoreError::InvalidData("invalid draft end".into()))?,
+                    text: row.try_get("text")?,
+                })
+            })
+            .collect()
+    }
+
+    /// Returns contiguous upload progress for all parts that have chunks.
+    pub async fn upload_progress(
+        &self,
+        session_id: SessionId,
+    ) -> Result<Vec<UploadPartProgress>, StoreError> {
+        let chunks = self.list_session_chunks(session_id).await?;
+        Ok(progress_from_chunks(&chunks))
+    }
+
+    /// Deletes a recording and its session-owned data, returning store objects to remove.
+    pub async fn delete_recording(
+        &self,
+        id: RecordingId,
+    ) -> Result<Option<RecordingDeletion>, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let row = sqlx::query("SELECT session_id FROM recordings WHERE id = $1 FOR UPDATE")
+            .bind(id.0)
+            .fetch_optional(&mut *tx)
+            .await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let session_id: Uuid = row.try_get("session_id")?;
+        let destination: String =
+            sqlx::query_scalar("SELECT destination FROM sessions WHERE id = $1")
+                .bind(session_id)
+                .fetch_one(&mut *tx)
+                .await?;
+        let chunk_keys: Vec<String> =
+            sqlx::query_scalar("SELECT object_key FROM session_chunks WHERE session_id = $1")
+                .bind(session_id)
+                .fetch_all(&mut *tx)
+                .await?;
+        let audio_rows = sqlx::query(
+            "SELECT DISTINCT a.id, a.destination, a.object_key, a.media_type, a.size_bytes \
+             FROM audio_objects a JOIN jobs j ON j.audio_id = a.id WHERE j.session_id = $1",
+        )
+        .bind(session_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let mut audio = Vec::new();
+        for audio_row in audio_rows {
+            audio.push(AudioObject {
+                id: AudioObjectId(audio_row.try_get("id")?),
+                destination: audio_row.try_get("destination")?,
+                object_key: audio_row.try_get("object_key")?,
+                media_type: audio_row.try_get("media_type")?,
+                size_bytes: audio_row.try_get("size_bytes")?,
+            });
+        }
+        let job_ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM jobs WHERE session_id = $1")
+            .bind(session_id)
+            .fetch_all(&mut *tx)
+            .await?;
+        if !job_ids.is_empty() {
+            sqlx::query("DELETE FROM transcripts WHERE job_id = ANY($1)")
+                .bind(&job_ids)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("DELETE FROM jobs WHERE id = ANY($1)")
+                .bind(&job_ids)
+                .execute(&mut *tx)
+                .await?;
+        }
+        sqlx::query("DELETE FROM transcripts WHERE session_id = $1")
+            .bind(session_id)
+            .execute(&mut *tx)
+            .await?;
+        for object in &audio {
+            sqlx::query("DELETE FROM audio_objects WHERE id = $1")
+                .bind(object.id.0)
+                .execute(&mut *tx)
+                .await?;
+        }
+        sqlx::query("DELETE FROM recordings WHERE id = $1")
+            .bind(id.0)
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("DELETE FROM sessions WHERE id = $1")
+            .bind(session_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(Some(RecordingDeletion {
+            audio,
+            chunk_keys: chunk_keys
+                .into_iter()
+                .map(|key| (destination.clone(), key))
+                .collect(),
+        }))
+    }
+
+    /// Returns final transcript rows (including superseded finals) for a session.
+    pub async fn list_final_transcript_history(
+        &self,
+        session_id: SessionId,
+    ) -> Result<Vec<(Option<u16>, Option<u16>, String, Value, String)>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT t.stream_id, t.channel_index, t.status, t.content, t.created_at::text \
+             FROM transcripts t JOIN jobs j ON j.id = t.job_id \
+             WHERE j.session_id = $1 AND t.status IN ('final', 'superseded') \
+             ORDER BY t.stream_id NULLS FIRST, t.channel_index NULLS FIRST, t.created_at DESC",
+        )
+        .bind(session_id.0)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok((
+                    row.try_get::<Option<i32>, _>("stream_id")?
+                        .and_then(|value| u16::try_from(value).ok()),
+                    row.try_get::<Option<i32>, _>("channel_index")?
+                        .and_then(|value| u16::try_from(value).ok()),
+                    row.try_get("status")?,
+                    row.try_get("content")?,
+                    row.try_get("created_at")?,
+                ))
+            })
+            .collect()
+    }
+}
+
+fn recording_from_row(row: sqlx::postgres::PgRow) -> Result<RecordingRecord, StoreError> {
+    let source: String = row.try_get("source")?;
+    Ok(RecordingRecord {
+        id: RecordingId(row.try_get("id")?),
+        session_id: SessionId(row.try_get("session_id")?),
+        source: match source.as_str() {
+            "live" => RecordingSource::Live,
+            "upload" => RecordingSource::Upload,
+            other => {
+                return Err(StoreError::InvalidData(format!(
+                    "unknown recording source: {other}"
+                )));
+            }
+        },
+        title: row.try_get("title")?,
+        expected_size_bytes: row.try_get("expected_size_bytes")?,
+        checksum_sha256: row.try_get("checksum_sha256")?,
+        created_at: row.try_get("created_at")?,
+    })
+}
+
+/// Computes contiguous progress from sequence-ordered chunks.
+#[must_use]
+pub fn progress_from_chunks(chunks: &[SessionChunk]) -> Vec<UploadPartProgress> {
+    let mut parts: Vec<UploadPartProgress> = Vec::new();
+    for chunk in chunks {
+        let position = match parts.iter().position(|part| {
+            part.stream_id == chunk.stream_id && part.channel_index == chunk.channel_index
+        }) {
+            Some(position) => position,
+            None => {
+                parts.push(UploadPartProgress {
+                    stream_id: chunk.stream_id,
+                    channel_index: chunk.channel_index,
+                    acked_chunks: 0,
+                    next_sequence: 0,
+                    bytes_acked: 0,
+                });
+                parts.len() - 1
+            }
+        };
+        let part = &mut parts[position];
+        if chunk.sequence_index == part.acked_chunks {
+            part.acked_chunks += 1;
+            part.next_sequence = part.acked_chunks;
+            part.bytes_acked += chunk.size_bytes;
+        }
+    }
+    parts
+}

@@ -1,5 +1,12 @@
 //! Postgres persistence and transactional work claiming.
 
+mod recordings;
+
+pub use recordings::{
+    RecordingDeletion, RecordingEventRecord, RecordingRecord, UploadPartProgress,
+    progress_from_chunks,
+};
+
 use std::time::Duration;
 
 use sap_domain::{
@@ -132,6 +139,8 @@ pub struct SessionChunk {
     pub object_key: String,
     /// Payload size in bytes.
     pub size_bytes: i64,
+    /// Hex-encoded SHA-256 of the payload, when supplied by a checked upload.
+    pub checksum_sha256: Option<String>,
 }
 
 /// A work item claimed by one worker for a limited time.
@@ -280,6 +289,15 @@ impl Store {
         .await?;
         tx.commit().await?;
         Ok(job_id)
+    }
+
+    /// Returns the session linked to a job, when the job belongs to a session.
+    pub async fn get_job_session_id(&self, job_id: JobId) -> Result<Option<SessionId>, StoreError> {
+        let id = sqlx::query_scalar::<_, Option<Uuid>>("SELECT session_id FROM jobs WHERE id = $1")
+            .bind(job_id.0)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(id.flatten().map(SessionId))
     }
 
     /// Returns a job with its current result or latest error.
@@ -493,6 +511,18 @@ impl Store {
         let stream_id = claim.input.get("stream_id").and_then(Value::as_i64);
         let channel_index = claim.input.get("channel_index").and_then(Value::as_i64);
         sqlx::query(
+            "UPDATE transcripts SET status = 'superseded', updated_at = now() \
+             WHERE status = 'final' AND job_id <> $1 \
+               AND session_id = (SELECT session_id FROM jobs WHERE id = $1) \
+               AND stream_id IS NOT DISTINCT FROM $2 \
+               AND channel_index IS NOT DISTINCT FROM $3",
+        )
+        .bind(claim.job_id.0)
+        .bind(stream_id)
+        .bind(channel_index)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
             "INSERT INTO transcripts \
              (id, job_id, session_id, audio_id, status, content, stream_id, channel_index) \
              SELECT $1, j.id, j.session_id, j.audio_id, $2, $3, $5, $6 \
@@ -522,6 +552,21 @@ impl Store {
              )",
         )
         .bind(claim.job_id.0)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO recording_events (recording_id, event_type, payload) \
+             SELECT r.id, 'transcript', jsonb_build_object( \
+                 'status', $2::text, 'transcript', $3::jsonb, \
+                 'stream_id', $4::bigint, 'channel_index', $5::bigint) \
+             FROM recordings r JOIN jobs j ON j.session_id = r.session_id \
+             WHERE j.id = $1",
+        )
+        .bind(claim.job_id.0)
+        .bind(transcript.status.as_str())
+        .bind(&content)
+        .bind(stream_id)
+        .bind(channel_index)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -675,6 +720,86 @@ impl Store {
         Ok(result.rows_affected() == 1)
     }
 
+    /// Records a stored audio chunk with a payload checksum.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn add_session_chunk_checked(
+        &self,
+        session_id: SessionId,
+        stream_id: u16,
+        channel_index: u16,
+        sequence_index: u64,
+        object_key: &str,
+        size_bytes: i64,
+        checksum_sha256: Option<&str>,
+    ) -> Result<bool, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let status =
+            sqlx::query_scalar::<_, String>("SELECT status FROM sessions WHERE id = $1 FOR SHARE")
+                .bind(session_id.0)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or_else(|| StoreError::InvalidData("session not found".into()))?;
+        if status != "open" {
+            return Err(StoreError::Validation("session is closed".into()));
+        }
+        let result = sqlx::query(
+            "INSERT INTO session_chunks \
+             (session_id, stream_id, channel_index, sequence_index, object_key, size_bytes, checksum_sha256) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING",
+        )
+        .bind(session_id.0)
+        .bind(i32::from(stream_id))
+        .bind(i32::from(channel_index))
+        .bind(
+            i64::try_from(sequence_index)
+                .map_err(|_| StoreError::Validation("sequence too large".into()))?,
+        )
+        .bind(object_key)
+        .bind(size_bytes)
+        .bind(checksum_sha256)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// Returns one stored chunk when present.
+    pub async fn get_session_chunk(
+        &self,
+        session_id: SessionId,
+        stream_id: u16,
+        channel_index: u16,
+        sequence_index: u64,
+    ) -> Result<Option<SessionChunk>, StoreError> {
+        let sequence = i64::try_from(sequence_index)
+            .map_err(|_| StoreError::Validation("sequence too large".into()))?;
+        let row = sqlx::query(
+            "SELECT stream_id, channel_index, sequence_index, object_key, size_bytes, checksum_sha256 \
+             FROM session_chunks WHERE session_id = $1 AND stream_id = $2 \
+               AND channel_index = $3 AND sequence_index = $4",
+        )
+        .bind(session_id.0)
+        .bind(i32::from(stream_id))
+        .bind(i32::from(channel_index))
+        .bind(sequence)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(|row| {
+            Ok(SessionChunk {
+                stream_id: u16::try_from(row.try_get::<i32, _>("stream_id")?)
+                    .map_err(|_| StoreError::InvalidData("invalid stream id".into()))?,
+                channel_index: u16::try_from(row.try_get::<i32, _>("channel_index")?)
+                    .map_err(|_| StoreError::InvalidData("invalid channel".into()))?,
+                sequence_index: u64::try_from(row.try_get::<i64, _>("sequence_index")?)
+                    .map_err(|_| StoreError::InvalidData("invalid sequence".into()))?,
+                object_key: row.try_get("object_key")?,
+                size_bytes: row.try_get("size_bytes")?,
+                checksum_sha256: row.try_get("checksum_sha256")?,
+            })
+        })
+        .transpose()
+    }
+
     /// Returns whether a chunk sequence has already been recorded.
     pub async fn has_session_chunk(
         &self,
@@ -729,6 +854,16 @@ impl Store {
              VALUES ($1, $2, 'provisional', $3)",
         )
         .bind(id.0)
+        .bind(session_id.0)
+        .bind(&content)
+        .execute(&mut *tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO recording_events (recording_id, event_type, payload) \
+             SELECT r.id, 'transcript', jsonb_build_object( \
+                 'status', 'provisional', 'transcript', $2::jsonb) \
+             FROM recordings r WHERE r.session_id = $1",
+        )
         .bind(session_id.0)
         .bind(&content)
         .execute(&mut *tx)
@@ -885,7 +1020,7 @@ impl Store {
         session_id: SessionId,
     ) -> Result<Vec<SessionChunk>, StoreError> {
         let rows = sqlx::query(
-            "SELECT stream_id, channel_index, sequence_index, object_key, size_bytes \
+            "SELECT stream_id, channel_index, sequence_index, object_key, size_bytes, checksum_sha256 \
              FROM session_chunks WHERE session_id = $1 \
              ORDER BY stream_id, channel_index, sequence_index",
         )
@@ -903,6 +1038,7 @@ impl Store {
                         .map_err(|_| StoreError::InvalidData("invalid sequence".into()))?,
                     object_key: row.try_get("object_key")?,
                     size_bytes: row.try_get("size_bytes")?,
+                    checksum_sha256: row.try_get("checksum_sha256")?,
                 })
             })
             .collect()
@@ -940,6 +1076,14 @@ impl Store {
                 .bind(session_id.0)
                 .execute(&mut *tx)
                 .await?;
+            sqlx::query(
+                "INSERT INTO recording_events (recording_id, event_type, payload) \
+                 SELECT r.id, 'status', '{\"status\":\"processing\"}'::jsonb \
+                 FROM recordings r WHERE r.session_id = $1",
+            )
+            .bind(session_id.0)
+            .execute(&mut *tx)
+            .await?;
         }
         let combos = sqlx::query(
             "SELECT DISTINCT stream_id, channel_index FROM session_chunks \
@@ -1731,6 +1875,8 @@ mod tests {
             .await
             .unwrap();
         let draft = DraftAnnotation {
+            draft_id: None,
+            revision: None,
             stream_id: 0,
             channel_index: 0,
             start_ms: 0,

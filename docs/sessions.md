@@ -50,15 +50,16 @@ transcripts; clients supply their own display and opt-in draft annotations.
 Connect to `/v1/sessions/{id}/stream`. The connection is the live input path, not a
 durable session lifetime: disconnecting does not close the session.
 
-Binary messages carry one audio chunk:
+Binary messages carry one checked audio chunk:
 
 ```
-[stream_id: u16 big-endian][channel_index: u16][sequence_index: u64][encoded audio bytes]
+[stream_id: u16][channel_index: u16][sequence_index: u64]
+[payload_length: u32][sha256: 32 bytes][encoded audio bytes]
 ```
 
-The server stores each accepted chunk under the session prefix in its configured
-destination, records its key and size in Postgres, and replies with `chunk_ack`.
-Repeating an already stored sequence is acknowledged without writing again.
+All integers are big-endian. The server validates the SHA-256 digest, requires the next contiguous sequence (duplicates with identical content are acknowledged idempotently; conflicting content and gaps are rejected), stores the chunk in the configured destination, and replies with `chunk_ack` carrying `watermark` and `bytes_acked`. The same parser and storage path serves `POST /v1/recordings/{id}/chunks` as the HTTP fallback.
+
+A new connection receives `{"type":"snapshot","recording":...}` containing current upload progress and the next sequence to send. The `/v1/sessions/{id}/stream` endpoint delegates to the recording stream and creates a linked recording if needed.
 
 Text messages are JSON objects:
 
@@ -70,10 +71,7 @@ Text messages are JSON objects:
 }}
 ```
 
-The server replies `draft_ack`, or an error if the session is closed or did not opt into
-client drafts. Drafts are untrusted annotations: text is bounded at 4096 characters and
-ranges must be ordered, but it is never a final transcript and must never be passed to
-agent or tool calls.
+Draft messages may include a stable `draft_id` and monotonically increasing `revision`; only newer revisions replace stored content. The server replies `draft_ack` with `applied`, or an error if the session is closed or did not opt into client drafts. Drafts are untrusted annotations: text is bounded at 4096 characters and ranges must be validated against committed audio, but they are never final transcripts and must never be passed to agent or tool calls. With policy `draft_hints: true`, final processing may pass bounded drafts to ASR backends that accept hints; invalid or unsupported hints never fail the job.
 
 ```json
 {"type": "close"}

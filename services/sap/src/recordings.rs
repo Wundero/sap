@@ -1,0 +1,761 @@
+//! App-facing recordings API composed from sessions, audio, jobs, and transcripts.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use axum::Json;
+use axum::body::Body;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::Response;
+use sap_domain::{
+    DraftMode, JobId, RecordingId, RecordingPartStatus, RecordingSource, SessionId, SessionStatus,
+    derive_recording_status,
+};
+use sap_store::{RecordingRecord, SessionRecord};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+use crate::api::{ApiError, AppState};
+use crate::upload::{parse_chunk, store_chunk};
+
+/// Creates a recording and its internal input session.
+#[derive(Debug, Deserialize)]
+pub(crate) struct CreateRecording {
+    source: RecordingSource,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    destination: Option<String>,
+    #[serde(default)]
+    media_type: Option<String>,
+    #[serde(default)]
+    policy: Value,
+    #[serde(default)]
+    draft_mode: Option<DraftMode>,
+    #[serde(default)]
+    expected_size_bytes: Option<i64>,
+    #[serde(default)]
+    checksum_sha256: Option<String>,
+}
+
+pub(crate) async fn create_recording(
+    State(state): State<AppState>,
+    Json(request): Json<CreateRecording>,
+) -> Result<Json<Value>, ApiError> {
+    if request.source == RecordingSource::Upload && request.expected_size_bytes.is_none() {
+        return Err(ApiError::BadRequest(
+            "upload recordings must declare expected_size_bytes".into(),
+        ));
+    }
+    if let Some(size) = request.expected_size_bytes
+        && size < 0
+    {
+        return Err(ApiError::BadRequest(
+            "expected_size_bytes must be non-negative".into(),
+        ));
+    }
+    if let Some(checksum) = &request.checksum_sha256
+        && !is_sha256_hex(checksum)
+    {
+        return Err(ApiError::BadRequest(
+            "checksum_sha256 must be a 64-character hex digest".into(),
+        ));
+    }
+    let destination = request
+        .destination
+        .unwrap_or_else(|| state.audio_stores.default_name().to_owned());
+    if !state.audio_stores.contains(&destination) {
+        return Err(ApiError::BadRequest(format!(
+            "unknown destination '{destination}'"
+        )));
+    }
+    let media_type = request
+        .media_type
+        .unwrap_or_else(|| "audio/webm".to_owned());
+    let policy = if request.policy.is_null() {
+        json!({})
+    } else {
+        request.policy
+    };
+    let draft_mode = request.draft_mode.unwrap_or(match request.source {
+        RecordingSource::Live => DraftMode::Server,
+        RecordingSource::Upload => DraftMode::Server,
+    });
+    let session_id = state
+        .store
+        .create_session(&destination, draft_mode, &media_type, policy)
+        .await?;
+    let recording_id = state
+        .store
+        .create_recording(
+            session_id,
+            request.source,
+            request.title.as_deref(),
+            request.expected_size_bytes,
+            request.checksum_sha256.as_deref(),
+        )
+        .await?;
+    let record = state
+        .store
+        .get_recording(recording_id)
+        .await?
+        .ok_or_else(|| ApiError::Internal("recording disappeared".into()))?;
+    Ok(Json(snapshot(&state, &record).await?))
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct ListQuery {
+    #[serde(default)]
+    limit: Option<i64>,
+    #[serde(default)]
+    cursor: Option<Uuid>,
+}
+
+pub(crate) async fn list_recordings(
+    State(state): State<AppState>,
+    Query(query): Query<ListQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let limit = query.limit.unwrap_or(20).clamp(1, 100);
+    let records = state
+        .store
+        .list_recordings(limit, query.cursor.map(RecordingId))
+        .await?;
+    let mut items = Vec::with_capacity(records.len());
+    for record in &records {
+        let full = snapshot(&state, record).await?;
+        items.push(json!({
+            "id": full["id"],
+            "source": full["source"],
+            "title": full["title"],
+            "status": full["status"],
+            "created_at": full["created_at"],
+            "parts": full["parts"].as_array().map(|parts| parts.iter().map(|part| json!({
+                "stream_id": part["stream_id"],
+                "channel_index": part["channel_index"],
+                "status": part["status"],
+            })).collect::<Vec<_>>()),
+            "event_cursor": full["event_cursor"],
+        }));
+    }
+    let next_cursor = (records.len() as i64 == limit)
+        .then(|| records.last().map(|record| record.id.0))
+        .flatten();
+    Ok(Json(json!({"items": items, "next_cursor": next_cursor})))
+}
+
+pub(crate) async fn get_recording(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let record = require_recording(&state, RecordingId(id)).await?;
+    Ok(Json(snapshot(&state, &record).await?))
+}
+
+pub(crate) async fn delete_recording(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, ApiError> {
+    let deletion = state.store.delete_recording(RecordingId(id)).await?;
+    if let Some(deletion) = deletion {
+        for audio in deletion.audio {
+            if let Some(store) = state.audio_stores.get(&audio.destination) {
+                let _ = store.delete(&audio.object_key).await;
+            }
+        }
+        for (destination, key) in deletion.chunk_keys {
+            if let Some(store) = state.audio_stores.get(&destination) {
+                let _ = store.delete(&key).await;
+            }
+        }
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) async fn get_transcript(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<Value>, ApiError> {
+    let record = require_recording(&state, RecordingId(id)).await?;
+    let snapshot = snapshot(&state, &record).await?;
+    Ok(Json(json!({
+        "recording_id": record.id,
+        "status": snapshot["status"],
+        "parts": snapshot["parts"].as_array().map(|parts| parts.iter().map(|part| json!({
+            "stream_id": part["stream_id"],
+            "channel_index": part["channel_index"],
+            "status": part["status"],
+            "revision": part["revision"],
+            "transcript": part["transcript"],
+        })).collect::<Vec<_>>()),
+        "provisional": snapshot["provisional"],
+        "drafts": snapshot["drafts"],
+    })))
+}
+
+pub(crate) async fn get_revisions(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<RevisionQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let record = require_recording(&state, RecordingId(id)).await?;
+    let history = state
+        .store
+        .list_final_transcript_history(record.session_id)
+        .await?;
+    let mut totals: BTreeMap<(u16, u16), usize> = BTreeMap::new();
+    for (stream, channel, _, _, _) in &history {
+        *totals
+            .entry((stream.unwrap_or(0), channel.unwrap_or(0)))
+            .or_default() += 1;
+    }
+    let mut seen: BTreeMap<(u16, u16), usize> = BTreeMap::new();
+    let mut revisions = Vec::with_capacity(history.len());
+    for (stream, channel, status, content, created_at) in history {
+        let key = (stream.unwrap_or(0), channel.unwrap_or(0));
+        if let Some(filter_stream) = query.stream_id
+            && filter_stream != key.0
+        {
+            continue;
+        }
+        if let Some(filter_channel) = query.channel_index
+            && filter_channel != key.1
+        {
+            continue;
+        }
+        let index = seen.entry(key).or_default();
+        let total = totals.get(&key).copied().unwrap_or(1);
+        let revision = total.saturating_sub(*index);
+        *index += 1;
+        revisions.push(json!({
+            "stream_id": key.0,
+            "channel_index": key.1,
+            "revision": revision,
+            "status": status,
+            "transcript": content,
+            "created_at": created_at,
+        }));
+    }
+    Ok(Json(json!({"revisions": revisions})))
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct RevisionQuery {
+    #[serde(default)]
+    stream_id: Option<u16>,
+    #[serde(default)]
+    channel_index: Option<u16>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct AudioQuery {
+    #[serde(default)]
+    stream_id: Option<u16>,
+    #[serde(default)]
+    channel_index: Option<u16>,
+}
+
+pub(crate) async fn get_audio(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<AudioQuery>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let record = require_recording(&state, RecordingId(id)).await?;
+    let snapshot = snapshot(&state, &record).await?;
+    let audio_id = snapshot["parts"]
+        .as_array()
+        .and_then(|parts| {
+            parts
+                .iter()
+                .find(|part| {
+                    query
+                        .stream_id
+                        .is_none_or(|value| part["stream_id"].as_u64() == Some(u64::from(value)))
+                        && query.channel_index.is_none_or(|value| {
+                            part["channel_index"].as_u64() == Some(u64::from(value))
+                        })
+                })
+                .and_then(|part| part["audio_id"].as_str())
+        })
+        .ok_or_else(|| ApiError::NotFound("recording audio not available".into()))?
+        .parse::<Uuid>()
+        .map_err(|_| ApiError::Internal("invalid audio id".into()))?;
+    let audio = state
+        .store
+        .get_audio(sap_domain::AudioObjectId(audio_id))
+        .await?
+        .ok_or_else(|| ApiError::NotFound("recording audio not available".into()))?;
+    let store = state
+        .audio_stores
+        .get(&audio.destination)
+        .ok_or_else(|| ApiError::Unavailable("destination unavailable".into()))?;
+    let mut reader = store
+        .get(&audio.object_key)
+        .await
+        .map_err(|error| ApiError::Internal(error.to_string()))?;
+    let range = parse_range(
+        headers
+            .get(header::RANGE)
+            .and_then(|value| value.to_str().ok()),
+        audio.size_bytes,
+    )?;
+    let size = u64::try_from(audio.size_bytes).unwrap_or(0);
+    let (start, end) = range.unwrap_or((0, size.saturating_sub(1)));
+    let status = if range.is_some() {
+        StatusCode::PARTIAL_CONTENT
+    } else {
+        StatusCode::OK
+    };
+    let length = if audio.size_bytes == 0 {
+        0
+    } else {
+        end.saturating_sub(start) + 1
+    };
+    let body_stream: std::pin::Pin<
+        Box<dyn futures_util::Stream<Item = Result<bytes::Bytes, std::io::Error>> + Send>,
+    > = Box::pin(async_stream::try_stream! {
+        if start > 0 {
+            let mut remaining = start;
+            let mut discard = vec![0_u8; 64 * 1024];
+            while remaining > 0 {
+                let want = usize::try_from(remaining.min(64 * 1024)).unwrap_or(64 * 1024);
+                let read = tokio::io::AsyncReadExt::read(&mut reader, &mut discard[..want]).await?;
+                if read == 0 {
+                    break;
+                }
+                remaining -= read as u64;
+            }
+        }
+        let mut remaining = length;
+        let mut buffer = vec![0_u8; 64 * 1024];
+        while remaining > 0 {
+            let want = usize::try_from(remaining.min(64 * 1024)).unwrap_or(64 * 1024);
+            let read = tokio::io::AsyncReadExt::read(&mut reader, &mut buffer[..want]).await?;
+            if read == 0 {
+                break;
+            }
+            remaining -= read as u64;
+            yield bytes::Bytes::copy_from_slice(&buffer[..read]);
+        }
+    });
+    let mut response = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, audio.media_type)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, length);
+    if range.is_some() {
+        response = response.header(
+            header::CONTENT_RANGE,
+            format!("bytes {start}-{end}/{}", audio.size_bytes),
+        );
+    }
+    response
+        .body(Body::from_stream(body_stream))
+        .map_err(|error| ApiError::Internal(error.to_string()))
+}
+
+fn parse_range(value: Option<&str>, size: i64) -> Result<Option<(u64, u64)>, ApiError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let Some(spec) = value.strip_prefix("bytes=") else {
+        return Err(ApiError::BadRequest("unsupported range unit".into()));
+    };
+    let Some((start, end)) = spec.split_once('-') else {
+        return Err(ApiError::BadRequest("invalid byte range".into()));
+    };
+    let size = u64::try_from(size).unwrap_or(0);
+    if size == 0 {
+        return Err(ApiError::BadRequest("empty audio has no byte range".into()));
+    }
+    let start = if start.is_empty() {
+        let suffix = end
+            .parse::<u64>()
+            .map_err(|_| ApiError::BadRequest("invalid byte range".into()))?;
+        size.saturating_sub(suffix)
+    } else {
+        start
+            .parse::<u64>()
+            .map_err(|_| ApiError::BadRequest("invalid byte range".into()))?
+    };
+    let end = if end.is_empty() {
+        size - 1
+    } else {
+        end.parse::<u64>()
+            .map_err(|_| ApiError::BadRequest("invalid byte range".into()))?
+    };
+    if start >= size || end < start {
+        return Err(ApiError::BadRequest(
+            "byte range is outside the audio".into(),
+        ));
+    }
+    Ok(Some((start, end.min(size - 1))))
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct RetryRequest {
+    #[serde(default)]
+    policy: Option<Value>,
+}
+
+pub(crate) async fn transcribe_again(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(request): Json<RetryRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let record = require_recording(&state, RecordingId(id)).await?;
+    let session = require_session(&state, record.session_id).await?;
+    if session.status == SessionStatus::Open {
+        return Err(ApiError::BadRequest(
+            "cannot reprocess an open recording".into(),
+        ));
+    }
+    let policy = request.policy.unwrap_or(session.policy);
+    let jobs = state
+        .store
+        .create_session_transcription_jobs(record.session_id, &policy)
+        .await
+        .map_err(|error| match error {
+            sap_store::StoreError::Validation(message) => ApiError::BadRequest(message),
+            other => ApiError::from(other),
+        })?;
+    Ok(Json(json!({"job_ids": jobs})))
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct EventsQuery {
+    #[serde(default)]
+    after: Option<i64>,
+    #[serde(default)]
+    limit: Option<i64>,
+}
+
+pub(crate) async fn get_events(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<EventsQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let record = require_recording(&state, RecordingId(id)).await?;
+    let after = query.after.unwrap_or(0);
+    let events = state
+        .store
+        .list_recording_events(record.id, after, query.limit.unwrap_or(100))
+        .await?;
+    let cursor = events.last().map(|event| event.id).unwrap_or(after);
+    Ok(Json(json!({
+        "event_cursor": cursor,
+        "events": events.into_iter().map(|event| json!({
+            "id": event.id,
+            "type": event.event_type,
+            "data": event.payload,
+        })).collect::<Vec<_>>(),
+    })))
+}
+
+pub(crate) async fn upload_http_chunk(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    body: bytes::Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let record = require_recording(&state, RecordingId(id)).await?;
+    let chunk = parse_chunk(&body).map_err(|error| {
+        if error.fatal {
+            ApiError::NotFound(error.message)
+        } else {
+            ApiError::BadRequest(format!("{}: {}", error.code, error.message))
+        }
+    })?;
+    let ack = store_chunk(&state, record.session_id, &chunk)
+        .await
+        .map_err(|error| {
+            if error.fatal {
+                ApiError::Unavailable(error.message)
+            } else {
+                ApiError::BadRequest(format!("{}: {}", error.code, error.message))
+            }
+        })?;
+    Ok(Json(ack))
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub(crate) struct FinalizeRequest {
+    #[serde(default)]
+    checksum_sha256: Option<String>,
+}
+
+pub(crate) async fn finalize_http(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+    Json(request): Json<FinalizeRequest>,
+) -> Result<Json<Value>, ApiError> {
+    let record = require_recording(&state, RecordingId(id)).await?;
+    let jobs = finalize_recording(&state, &record, request.checksum_sha256.as_deref())
+        .await
+        .map_err(ApiError::BadRequest)?;
+    Ok(Json(json!({"job_ids": jobs})))
+}
+
+/// Verifies upload size/checksum and closes the recording input session.
+pub(crate) async fn finalize_recording(
+    state: &AppState,
+    record: &RecordingRecord,
+    final_checksum: Option<&str>,
+) -> Result<Vec<JobId>, String> {
+    let session = require_session(state, record.session_id)
+        .await
+        .map_err(|_| "session not found".to_owned())?;
+    if session.status == SessionStatus::Closed {
+        return state
+            .store
+            .close_session(record.session_id)
+            .await
+            .map_err(|error| error.to_string());
+    }
+    if let Some(checksum) = final_checksum
+        && !is_sha256_hex(checksum)
+    {
+        return Err("checksum_sha256 must be a 64-character hex digest".into());
+    }
+    let chunks = state
+        .store
+        .list_session_chunks(record.session_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    if chunks.is_empty() {
+        return Err("recording has no committed audio".into());
+    }
+    let total_size: i64 = chunks.iter().map(|chunk| chunk.size_bytes).sum();
+    if let Some(expected) = record.expected_size_bytes
+        && expected != total_size
+    {
+        return Err(format!(
+            "uploaded size {total_size} does not match declared size {expected}"
+        ));
+    }
+    let checksum = final_checksum.or(record.checksum_sha256.as_deref());
+    if let Some(expected) = checksum {
+        let actual = checksum_for_chunks(state, record.session_id).await?;
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err(format!(
+                "uploaded checksum {actual} does not match declared checksum {expected}"
+            ));
+        }
+        if record.checksum_sha256.is_none() {
+            state
+                .store
+                .set_recording_checksum(record.id, &actual)
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    state
+        .store
+        .close_session(record.session_id)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+async fn checksum_for_chunks(state: &AppState, session_id: SessionId) -> Result<String, String> {
+    let session = require_session(state, session_id)
+        .await
+        .map_err(|_| "session not found".to_owned())?;
+    let store = state
+        .audio_stores
+        .get(&session.destination)
+        .ok_or_else(|| "destination unavailable".to_owned())?;
+    let chunks = state
+        .store
+        .list_session_chunks(session_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let mut hasher = Sha256::new();
+    for chunk in chunks {
+        let mut reader = store
+            .get(&chunk.object_key)
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut buffer = vec![0_u8; 64 * 1024];
+        loop {
+            let read = tokio::io::AsyncReadExt::read(&mut reader, &mut buffer)
+                .await
+                .map_err(|error| error.to_string())?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+        }
+    }
+    Ok(hex_digest(&hasher.finalize()))
+}
+
+fn hex_digest(bytes: &[u8]) -> String {
+    let mut encoded = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write;
+        let _ = write!(encoded, "{byte:02x}");
+    }
+    encoded
+}
+
+fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+async fn require_recording(state: &AppState, id: RecordingId) -> Result<RecordingRecord, ApiError> {
+    state
+        .store
+        .get_recording(id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("recording not found".into()))
+}
+
+async fn require_session(state: &AppState, id: SessionId) -> Result<SessionRecord, ApiError> {
+    state
+        .store
+        .get_session(id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("session not found".into()))
+}
+
+/// Builds the full recording state snapshot shared by REST and WebSocket clients.
+pub(crate) async fn snapshot(
+    state: &AppState,
+    record: &RecordingRecord,
+) -> Result<Value, ApiError> {
+    let session = require_session(state, record.session_id).await?;
+    let progress = state.store.upload_progress(record.session_id).await?;
+    let job_rows = sqlx::query(
+        "SELECT sj.stream_id, sj.channel_index, j.id, j.status, j.audio_id \
+         FROM session_jobs sj JOIN jobs j ON j.id = sj.job_id \
+         WHERE sj.session_id = $1 ORDER BY sj.stream_id, sj.channel_index",
+    )
+    .bind(record.session_id.0)
+    .fetch_all(state.store.pool())
+    .await
+    .map_err(sap_store::StoreError::Database)?;
+    struct JobPart {
+        id: Uuid,
+        status: String,
+        audio_id: Option<Uuid>,
+    }
+    let mut jobs: BTreeMap<(u16, u16), JobPart> = BTreeMap::new();
+    for row in &job_rows {
+        use sqlx::Row;
+        let stream = u16::try_from(row.try_get::<i32, _>("stream_id").unwrap_or(0)).unwrap_or(0);
+        let channel =
+            u16::try_from(row.try_get::<i32, _>("channel_index").unwrap_or(0)).unwrap_or(0);
+        jobs.insert(
+            (stream, channel),
+            JobPart {
+                id: row.try_get("id").unwrap_or_else(|_| Uuid::nil()),
+                status: row.try_get("status").unwrap_or_default(),
+                audio_id: row.try_get("audio_id").unwrap_or(None),
+            },
+        );
+    }
+    let finals = state
+        .store
+        .get_session_transcripts(record.session_id)
+        .await?;
+    let mut finals_map: BTreeMap<(u16, u16), (Value, usize)> = BTreeMap::new();
+    for entry in finals {
+        let key = (
+            entry.stream_id.unwrap_or(0),
+            entry.channel_index.unwrap_or(0),
+        );
+        let value = serde_json::to_value(&entry.transcript)
+            .map_err(|error| ApiError::Internal(error.to_string()))?;
+        finals_map.insert(key, (value, 1));
+    }
+    let history = state
+        .store
+        .list_final_transcript_history(record.session_id)
+        .await?;
+    for (stream, channel, _, _, _) in history {
+        let key = (stream.unwrap_or(0), channel.unwrap_or(0));
+        if let Some(entry) = finals_map.get_mut(&key) {
+            entry.1 += 1;
+        }
+    }
+    let progress_map: BTreeMap<(u16, u16), &sap_store::UploadPartProgress> = progress
+        .iter()
+        .map(|part| ((part.stream_id, part.channel_index), part))
+        .collect();
+    let mut keys: BTreeSet<(u16, u16)> = BTreeSet::new();
+    keys.extend(progress_map.keys().copied());
+    keys.extend(jobs.keys().copied());
+    let input_open = session.status == SessionStatus::Open;
+    let mut processing = false;
+    let mut part_statuses = Vec::with_capacity(keys.len());
+    let mut parts = Vec::with_capacity(keys.len());
+    for key in keys {
+        let job = jobs.get(&key);
+        let job_active = job.is_some_and(|job| matches!(job.status.as_str(), "queued" | "running"));
+        if job_active {
+            processing = true;
+        }
+        let final_entry = finals_map.get(&key);
+        let status = if final_entry.is_some() {
+            RecordingPartStatus::Ready
+        } else if job.is_some_and(|job| job.status == "failed") {
+            RecordingPartStatus::Failed
+        } else if input_open {
+            if progress_map.contains_key(&key) {
+                RecordingPartStatus::Uploading
+            } else {
+                RecordingPartStatus::AwaitingUpload
+            }
+        } else if job_active || job.is_some() || progress_map.contains_key(&key) {
+            RecordingPartStatus::Processing
+        } else {
+            RecordingPartStatus::AwaitingUpload
+        };
+        part_statuses.push(status);
+        let progress = progress_map.get(&key).copied();
+        parts.push(json!({
+            "stream_id": key.0,
+            "channel_index": key.1,
+            "status": status.as_str(),
+            "audio_id": job.and_then(|job| job.audio_id),
+            "job_id": job.map(|job| job.id),
+            "job_status": job.map(|job| job.status.as_str()),
+            "acked_chunks": progress.map_or(0, |part| part.acked_chunks),
+            "next_sequence": progress.map_or(0, |part| part.next_sequence),
+            "bytes_acked": progress.map_or(0, |part| part.bytes_acked),
+            "revision": final_entry.map_or(0, |entry| entry.1),
+            "transcript": final_entry.map(|entry| &entry.0),
+        }));
+    }
+    let status = derive_recording_status(input_open, record.source, &part_statuses, processing);
+    let provisional = state
+        .store
+        .get_session_provisional_transcript(record.session_id)
+        .await?;
+    let drafts = state.store.list_drafts(record.session_id).await?;
+    let event_cursor = state.store.latest_recording_event_id(record.id).await?;
+    Ok(json!({
+        "id": record.id,
+        "source": record.source,
+        "title": record.title,
+        "created_at": record.created_at,
+        "status": status.as_str(),
+        "session_id": record.session_id,
+        "destination": session.destination,
+        "media_type": session.media_type,
+        "policy": session.policy,
+        "draft_mode": session.draft_mode,
+        "expected_size_bytes": record.expected_size_bytes,
+        "checksum_sha256": record.checksum_sha256,
+        "uploaded_bytes": progress.iter().map(|part| part.bytes_acked).sum::<i64>(),
+        "parts": parts,
+        "provisional": provisional,
+        "drafts": drafts,
+        "event_cursor": event_cursor,
+        "stream_url": format!("/v1/recordings/{}/stream", record.id),
+        "events_url": format!("/v1/recordings/{}/events", record.id),
+        "chunk_url": format!("/v1/recordings/{}/chunks", record.id),
+        "finalize_url": format!("/v1/recordings/{}/finalize", record.id),
+    }))
+}

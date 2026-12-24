@@ -38,6 +38,7 @@ async fn app(primary: Option<String>, fallback: Option<String>) -> (Store, axum:
         ))),
         agent: None,
         acoustic_wake: None,
+        models: None,
     });
     (store, app)
 }

@@ -1,0 +1,652 @@
+//! Credential verification and operation authorization.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use sap_domain::ResourceKind;
+
+use axum::Json;
+use axum::extract::FromRequestParts;
+use axum::http::header::WWW_AUTHENTICATE;
+use axum::http::request::Parts;
+use axum::http::{HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use sap_domain::{AppId, PrincipalId, ResourceOwner, TenantId};
+use sap_store::Store;
+use sha2::{Digest, Sha256};
+
+/// Fixed tenant used by explicit loopback development mode.
+pub const LOCAL_TENANT_ID: TenantId = TenantId(uuid::Uuid::from_u128(1));
+/// Fixed app used by explicit loopback development mode.
+pub const LOCAL_APP_ID: AppId = AppId(uuid::Uuid::from_u128(2));
+/// Fixed principal used by explicit loopback development mode.
+pub const LOCAL_PRINCIPAL_ID: PrincipalId = PrincipalId(uuid::Uuid::from_u128(3));
+/// Fixed ownership used by explicit loopback development mode.
+pub const LOCAL_OWNER: ResourceOwner = ResourceOwner {
+    tenant_id: LOCAL_TENANT_ID,
+    app_id: LOCAL_APP_ID,
+};
+
+/// Operations checked independently from route parsing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// Read available model metadata.
+    ModelsRead,
+    /// Upload audio.
+    AudioWrite,
+    /// Create a processing job.
+    JobsCreate,
+    /// Read jobs, recordings, and transcripts.
+    JobsRead,
+    /// Read a closed transcript.
+    TranscriptRead,
+    /// Use live sessions.
+    LiveUse,
+    /// Manage speaker samples.
+    SnippetsWrite,
+    /// Read speaker samples.
+    SnippetsRead,
+    /// Request speech synthesis.
+    TtsUse,
+    /// Use conversations.
+    ConversationUse,
+    /// Read conversations.
+    ConversationRead,
+    /// Revoke delegated resource grants.
+    GrantsManage,
+    /// Manage platform configuration.
+    Admin,
+}
+
+impl Action {
+    fn scope(self) -> Option<&'static str> {
+        match self {
+            Self::ModelsRead | Self::Admin => None,
+            Self::GrantsManage => Some("grants:manage"),
+            Self::AudioWrite => Some("audio:write"),
+            Self::JobsCreate => Some("audio:write"),
+            Self::JobsRead | Self::TranscriptRead => Some("jobs:read"),
+            Self::LiveUse => Some("live:use"),
+            Self::SnippetsWrite | Self::SnippetsRead => Some("snippets:write"),
+            Self::TtsUse => Some("tts:use"),
+            Self::ConversationUse | Self::ConversationRead => Some("conversation:use"),
+        }
+    }
+
+    fn viewer_allowed(self) -> bool {
+        matches!(
+            self,
+            Self::ModelsRead | Self::JobsRead | Self::TranscriptRead | Self::ConversationRead
+        )
+    }
+}
+
+/// Coarse role attached to a credential.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// Full platform administrator.
+    Sysadmin,
+    /// App operations constrained by scopes.
+    Member,
+    /// Read-only app access.
+    Viewer,
+}
+
+impl Role {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "sysadmin" => Some(Self::Sysadmin),
+            "member" => Some(Self::Member),
+            "viewer" => Some(Self::Viewer),
+            _ => None,
+        }
+    }
+
+    /// Returns the stored role name.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Sysadmin => "sysadmin",
+            Self::Member => "member",
+            Self::Viewer => "viewer",
+        }
+    }
+}
+
+/// A delegated credential bound to one resource.
+#[derive(Debug, Clone)]
+pub struct GrantBinding {
+    /// Grant identifier.
+    pub id: uuid::Uuid,
+    /// Bound resource kind.
+    pub resource_kind: ResourceKind,
+    /// Bound resource id.
+    pub resource_id: uuid::Uuid,
+    /// App-local user reference.
+    pub user_ref: String,
+    /// Remaining lifetime at authentication.
+    pub expires_in: Duration,
+}
+
+/// Verified caller attached to a request.
+#[derive(Debug, Clone)]
+pub struct Caller {
+    /// Principal that owns the credential.
+    pub principal_id: PrincipalId,
+    /// Owning tenant for app callers.
+    pub tenant_id: Option<TenantId>,
+    /// Owning app for app callers.
+    pub app_id: Option<AppId>,
+    /// Credential role.
+    pub role: Role,
+    /// Granted fine-grained scopes.
+    pub scopes: HashSet<String>,
+    /// Present when the caller is a delegated resource grant.
+    pub grant: Option<GrantBinding>,
+}
+
+impl Caller {
+    /// Returns the app ownership scope, rejecting global principals.
+    pub fn owner(&self) -> Result<ResourceOwner, AuthError> {
+        match (self.tenant_id, self.app_id) {
+            (Some(tenant_id), Some(app_id)) => Ok(ResourceOwner { tenant_id, app_id }),
+            _ => Err(AuthError::Forbidden),
+        }
+    }
+
+    /// Returns the delegated resource binding, when present.
+    pub fn grant(&self) -> Option<&GrantBinding> {
+        self.grant.as_ref()
+    }
+
+    /// Checks an operation that may only be performed with an app credential.
+    pub fn require(&self, action: Action) -> Result<(), AuthError> {
+        if self.grant.is_some() {
+            return Err(AuthError::Forbidden);
+        }
+        self.check_permission(action)
+    }
+
+    /// Checks an operation that allows any valid delegated grant with permission.
+    pub fn require_delegated(&self, action: Action) -> Result<(), AuthError> {
+        self.check_permission(action)
+    }
+
+    /// Checks an operation against a resource, allowing a matching grant.
+    pub fn require_resource(
+        &self,
+        action: Action,
+        resource_kind: ResourceKind,
+        resource_id: uuid::Uuid,
+    ) -> Result<(), AuthError> {
+        if let Some(grant) = &self.grant
+            && (grant.resource_kind != resource_kind || grant.resource_id != resource_id)
+        {
+            return Err(AuthError::Forbidden);
+        }
+        self.check_permission(action)
+    }
+
+    fn check_permission(&self, action: Action) -> Result<(), AuthError> {
+        if self.role == Role::Sysadmin {
+            return Ok(());
+        }
+        if action == Action::Admin {
+            return Err(AuthError::Forbidden);
+        }
+        if self.tenant_id.is_none() || self.app_id.is_none() {
+            return Err(AuthError::Forbidden);
+        }
+        match self.role {
+            Role::Viewer if action.viewer_allowed() => Ok(()),
+            Role::Viewer => Err(AuthError::Forbidden),
+            Role::Member => match action.scope() {
+                None => Ok(()),
+                Some(scope) if self.scopes.contains(scope) => Ok(()),
+                Some(_) => Err(AuthError::Forbidden),
+            },
+            Role::Sysadmin => Ok(()),
+        }
+    }
+}
+
+/// Authentication or authorization failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthError {
+    /// Missing or invalid credential.
+    Unauthorized,
+    /// Valid credential without permission.
+    Forbidden,
+}
+
+/// How the API authenticates requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthMode {
+    /// Require a credential on every protected route.
+    Required,
+    /// Explicit local development mode for a loopback listener.
+    Disabled,
+}
+
+/// OIDC issuer validation settings.
+#[derive(Debug, Clone)]
+pub struct OidcConfig {
+    /// Expected token issuer.
+    pub issuer: String,
+    /// Expected token audience.
+    pub audience: String,
+    /// JWKS document URL.
+    pub jwks_uri: String,
+    /// Maximum age of cached signing keys.
+    pub cache_ttl: Duration,
+}
+
+#[derive(Clone)]
+struct OidcVerifier {
+    config: OidcConfig,
+    client: reqwest::Client,
+    cache: Arc<tokio::sync::RwLock<Option<(Instant, jsonwebtoken::jwk::JwkSet)>>>,
+    refresh: Arc<tokio::sync::Mutex<Option<Instant>>>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct OidcClaims {
+    sub: String,
+    iss: String,
+    #[allow(dead_code)]
+    aud: serde_json::Value,
+    #[allow(dead_code)]
+    exp: u64,
+}
+
+impl OidcVerifier {
+    fn new(config: OidcConfig) -> Self {
+        Self {
+            config,
+            client: reqwest::Client::builder()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new()),
+            cache: Arc::new(tokio::sync::RwLock::new(None)),
+            refresh: Arc::new(tokio::sync::Mutex::new(None)),
+        }
+    }
+
+    async fn verify(&self, token: &str) -> Result<(String, String), AuthError> {
+        let header = jsonwebtoken::decode_header(token).map_err(|_| AuthError::Unauthorized)?;
+        if !matches!(
+            header.alg,
+            jsonwebtoken::Algorithm::RS256 | jsonwebtoken::Algorithm::ES256
+        ) {
+            return Err(AuthError::Unauthorized);
+        }
+        let kid = header.kid.ok_or(AuthError::Unauthorized)?;
+        let key = self.decoding_key(&kid).await?;
+        let mut validation = jsonwebtoken::Validation::new(header.alg);
+        validation.set_issuer(&[self.config.issuer.as_str()]);
+        validation.set_audience(&[self.config.audience.as_str()]);
+        validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
+        validation.leeway = 30;
+        validation.validate_nbf = true;
+        let decoded = jsonwebtoken::decode::<OidcClaims>(token, &key, &validation)
+            .map_err(|_| AuthError::Unauthorized)?;
+        if decoded.claims.iss != self.config.issuer || decoded.claims.sub.is_empty() {
+            return Err(AuthError::Unauthorized);
+        }
+        Ok((decoded.claims.iss, decoded.claims.sub))
+    }
+
+    async fn decoding_key(&self, kid: &str) -> Result<jsonwebtoken::DecodingKey, AuthError> {
+        if let Some(key) = self.cached_key(kid).await {
+            return Ok(key);
+        }
+        let mut last_refresh = self.refresh.lock().await;
+        if let Some(key) = self.cached_key(kid).await {
+            return Ok(key);
+        }
+        if last_refresh.is_some_and(|at| at.elapsed() < Duration::from_secs(5)) {
+            return Err(AuthError::Unauthorized);
+        }
+        *last_refresh = Some(Instant::now());
+        let response = self
+            .client
+            .get(&self.config.jwks_uri)
+            .send()
+            .await
+            .map_err(|_| AuthError::Unauthorized)?
+            .error_for_status()
+            .map_err(|_| AuthError::Unauthorized)?;
+        let set: jsonwebtoken::jwk::JwkSet =
+            response.json().await.map_err(|_| AuthError::Unauthorized)?;
+        let key = set
+            .find(kid)
+            .map(jsonwebtoken::DecodingKey::from_jwk)
+            .transpose()
+            .map_err(|_| AuthError::Unauthorized)?;
+        *self.cache.write().await = Some((Instant::now(), set));
+        key.ok_or(AuthError::Unauthorized)
+    }
+
+    async fn cached_key(&self, kid: &str) -> Option<jsonwebtoken::DecodingKey> {
+        let cache = self.cache.read().await;
+        let (fetched_at, set) = cache.as_ref()?;
+        if fetched_at.elapsed() > self.config.cache_ttl {
+            return None;
+        }
+        set.find(kid)
+            .and_then(|jwk| jsonwebtoken::DecodingKey::from_jwk(jwk).ok())
+    }
+}
+
+/// Shared authentication service.
+#[derive(Clone)]
+pub struct AuthService {
+    store: Store,
+    mode: AuthMode,
+    oidc: Option<OidcVerifier>,
+}
+
+impl AuthService {
+    /// Builds the service for an explicit authentication mode.
+    #[must_use]
+    pub fn new(store: Store, mode: AuthMode) -> Self {
+        Self {
+            store,
+            mode,
+            oidc: None,
+        }
+    }
+
+    /// Enables OIDC bearer-token validation.
+    #[must_use]
+    pub fn with_oidc(mut self, config: OidcConfig) -> Self {
+        self.oidc = Some(OidcVerifier::new(config));
+        self
+    }
+
+    /// Authenticates an Authorization header.
+    pub async fn authenticate(&self, authorization: Option<&str>) -> Result<Caller, AuthError> {
+        if self.mode == AuthMode::Disabled {
+            return Ok(Caller {
+                principal_id: LOCAL_PRINCIPAL_ID,
+                tenant_id: Some(LOCAL_TENANT_ID),
+                app_id: Some(LOCAL_APP_ID),
+                role: Role::Member,
+                scopes: all_scopes(),
+                grant: None,
+            });
+        }
+        let token = authorization
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .filter(|value| !value.is_empty())
+            .ok_or(AuthError::Unauthorized)?;
+        if token.starts_with("sapk_") {
+            let principal = self
+                .store
+                .authenticate_api_key(&hash_credential(token))
+                .await
+                .map_err(|_| AuthError::Unauthorized)?
+                .ok_or(AuthError::Unauthorized)?;
+            let role = Role::parse(&principal.role).ok_or(AuthError::Unauthorized)?;
+            return Ok(Caller {
+                principal_id: principal.principal_id,
+                tenant_id: principal.tenant_id,
+                app_id: principal.app_id,
+                role,
+                scopes: principal.scopes.into_iter().collect(),
+                grant: None,
+            });
+        }
+        if token.starts_with("sapg_") {
+            let grant = self
+                .store
+                .authenticate_resource_grant(&hash_credential(token))
+                .await
+                .map_err(|_| AuthError::Unauthorized)?
+                .ok_or(AuthError::Unauthorized)?;
+            return caller_from_grant(grant);
+        }
+        let verifier = self.oidc.as_ref().ok_or(AuthError::Unauthorized)?;
+        let (issuer, subject) = verifier.verify(token).await?;
+        let principal = self
+            .store
+            .authenticate_oidc_subject(&issuer, &subject)
+            .await
+            .map_err(|_| AuthError::Unauthorized)?
+            .ok_or(AuthError::Unauthorized)?;
+        let role = Role::parse(&principal.role).ok_or(AuthError::Unauthorized)?;
+        Ok(Caller {
+            principal_id: principal.principal_id,
+            tenant_id: principal.tenant_id,
+            app_id: principal.app_id,
+            role,
+            scopes: principal.scopes.into_iter().collect(),
+            grant: None,
+        })
+    }
+
+    /// Authenticates and consumes a single-use live ticket.
+    pub async fn authenticate_ticket(
+        &self,
+        token: &str,
+        resource_kind: ResourceKind,
+        resource_id: uuid::Uuid,
+        operation: &str,
+        origin: Option<&str>,
+    ) -> Result<Caller, AuthError> {
+        if !token.starts_with("sapt_") {
+            return Err(AuthError::Unauthorized);
+        }
+        let ticket = self
+            .store
+            .consume_live_ticket(
+                &hash_credential(token),
+                resource_kind,
+                resource_id,
+                operation,
+                origin,
+            )
+            .await
+            .map_err(|_| AuthError::Unauthorized)?
+            .ok_or(AuthError::Unauthorized)?;
+        let role = Role::parse(&ticket.role).ok_or(AuthError::Unauthorized)?;
+        let grant = match (ticket.grant_id, ticket.expires_in) {
+            (Some(id), Some(expires_in)) => Some(GrantBinding {
+                id,
+                resource_kind: ticket.resource_kind,
+                resource_id: ticket.resource_id,
+                user_ref: ticket.user_ref.unwrap_or_default(),
+                expires_in: Duration::from_secs(u64::try_from(expires_in).unwrap_or(0)),
+            }),
+            (None, None) => None,
+            _ => return Err(AuthError::Unauthorized),
+        };
+        Ok(Caller {
+            principal_id: ticket.principal_id,
+            tenant_id: Some(ticket.owner.tenant_id),
+            app_id: Some(ticket.owner.app_id),
+            role,
+            scopes: ticket.scopes.into_iter().collect(),
+            grant,
+        })
+    }
+
+    /// Ensures rows exist for explicit loopback development mode.
+    pub async fn ensure_local_owner(&self) -> Result<(), sap_store::StoreError> {
+        if self.mode != AuthMode::Disabled {
+            return Ok(());
+        }
+        self.store
+            .ensure_local_owner(LOCAL_TENANT_ID, LOCAL_APP_ID, LOCAL_PRINCIPAL_ID)
+            .await
+    }
+
+    /// Creates disabled authentication state for integration tests using the local app.
+    pub async fn for_local_tests(store: Store) -> Result<Self, sap_store::StoreError> {
+        let service = Self::new(store, AuthMode::Disabled);
+        service.ensure_local_owner().await?;
+        service
+            .store
+            .allow_destination(LOCAL_APP_ID, "local")
+            .await?;
+        Ok(service)
+    }
+}
+
+impl IntoResponse for AuthError {
+    fn into_response(self) -> Response {
+        let (status, error) = match self {
+            Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
+            Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
+        };
+        let mut response = (status, Json(serde_json::json!({"error": error}))).into_response();
+        if self == Self::Unauthorized {
+            response
+                .headers_mut()
+                .insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        }
+        response
+    }
+}
+
+/// Extractor for the caller inserted by the authentication middleware.
+pub struct AuthCaller(pub Caller);
+
+#[async_trait::async_trait]
+impl<S> FromRequestParts<S> for AuthCaller
+where
+    S: Send + Sync,
+{
+    type Rejection = AuthError;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        parts
+            .extensions
+            .get::<Caller>()
+            .cloned()
+            .map(Self)
+            .ok_or(AuthError::Unauthorized)
+    }
+}
+
+fn caller_from_grant(grant: sap_store::GrantPrincipal) -> Result<Caller, AuthError> {
+    let role = Role::parse(&grant.role).ok_or(AuthError::Unauthorized)?;
+    let expires_in = Duration::from_secs(u64::try_from(grant.expires_in).unwrap_or(0));
+    Ok(Caller {
+        principal_id: grant.principal_id,
+        tenant_id: Some(grant.owner.tenant_id),
+        app_id: Some(grant.owner.app_id),
+        role,
+        scopes: grant.scopes.into_iter().collect(),
+        grant: Some(GrantBinding {
+            id: grant.grant_id,
+            resource_kind: grant.resource_kind,
+            resource_id: grant.resource_id,
+            user_ref: grant.user_ref,
+            expires_in,
+        }),
+    })
+}
+
+/// Returns all documented app scopes.
+#[must_use]
+pub fn all_scopes() -> HashSet<String> {
+    [
+        "audio:write",
+        "jobs:read",
+        "live:use",
+        "snippets:write",
+        "tts:use",
+        "conversation:use",
+        "metrics:read",
+        "grants:manage",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect()
+}
+
+/// Validates a scope name.
+#[must_use]
+pub fn valid_scope(scope: &str) -> bool {
+    all_scopes().contains(scope)
+}
+
+/// Generates a high-entropy API key with a recognizable prefix.
+#[must_use]
+pub fn generate_api_key(prefix: &str) -> String {
+    format!(
+        "{prefix}{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    )
+}
+
+/// Hashes a credential for storage or lookup.
+#[must_use]
+pub fn hash_credential(credential: &str) -> Vec<u8> {
+    Sha256::digest(credential.as_bytes()).to_vec()
+}
+
+/// Extracts the bearer value from a raw Authorization header.
+#[must_use]
+pub fn bearer(value: &str) -> Option<&str> {
+    value
+        .strip_prefix("Bearer ")
+        .filter(|token| !token.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn caller(role: Role, scopes: &[&str]) -> Caller {
+        Caller {
+            principal_id: PrincipalId::new(),
+            tenant_id: Some(TenantId::new()),
+            app_id: Some(AppId::new()),
+            role,
+            scopes: scopes.iter().map(|scope| (*scope).to_owned()).collect(),
+            grant: None,
+        }
+    }
+
+    #[test]
+    fn credentials_are_random_and_hashed_without_the_raw_value() {
+        let first = generate_api_key("sapk_");
+        let second = generate_api_key("sapk_");
+        assert!(first.starts_with("sapk_"));
+        assert_eq!(first.len(), "sapk_".len() + 64);
+        assert_ne!(first, second);
+        let hash = hash_credential(&first);
+        assert_eq!(hash.len(), 32);
+        assert!(
+            !hash
+                .windows(first.len())
+                .any(|window| window == first.as_bytes())
+        );
+        assert_eq!(hash, hash_credential(&first));
+    }
+
+    #[test]
+    fn roles_and_scopes_are_both_required() {
+        let member = caller(Role::Member, &["audio:write"]);
+        assert!(member.require(Action::AudioWrite).is_ok());
+        assert!(member.require(Action::JobsRead).is_err());
+        assert!(member.require(Action::Admin).is_err());
+
+        let viewer = caller(Role::Viewer, &[]);
+        assert!(viewer.require(Action::JobsRead).is_ok());
+        assert!(viewer.require(Action::AudioWrite).is_err());
+        assert!(viewer.require(Action::Admin).is_err());
+
+        let admin = Caller {
+            role: Role::Sysadmin,
+            tenant_id: None,
+            app_id: None,
+            ..caller(Role::Sysadmin, &[])
+        };
+        assert!(admin.require(Action::Admin).is_ok());
+        assert!(admin.owner().is_err());
+    }
+}

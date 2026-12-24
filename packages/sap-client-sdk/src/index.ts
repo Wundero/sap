@@ -49,6 +49,7 @@ export type { PcmCaptureOptions } from "./pcm-capture";
 export type {
   ClientDraft,
   CreateRecordingRequest,
+  DelegatedGrantRequest,
   RecordingEvent,
   RecordingList,
   RecordingMessage,
@@ -87,6 +88,8 @@ export {
 export type {
   LocalModelAssetResolver,
   LocalModelDescriptor,
+  ProxyAssetResolverConfig,
+  ProxyAssetResolverOptions,
   LocalModelLoadContext,
   LocalPcmFrame,
   LocalProviderOptions,

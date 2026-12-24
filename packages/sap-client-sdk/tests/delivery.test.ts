@@ -79,7 +79,14 @@ function stubWebSocket(): void {
 }
 
 function stubFetch(impl: typeof fetch): void {
-  Object.defineProperty(globalThis, "fetch", { value: impl, configurable: true, writable: true });
+  const wrapped = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith("/v1/live-tickets")) {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      return jsonResponse(200, { ticket: `ticket:${headers.Authorization ?? ""}` });
+    }
+    return impl(input, init);
+  }) as typeof fetch;
+  Object.defineProperty(globalThis, "fetch", { value: wrapped, configurable: true, writable: true });
 }
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -135,6 +142,7 @@ const originalFetch = globalThis.fetch;
 beforeEach(() => {
   wsBehavior = defaultWsBehavior;
   FakeWebSocket.instances.length = 0;
+  stubFetch(async () => jsonResponse(500, { error: "unexpected" }));
 });
 
 afterEach(async () => {
@@ -383,5 +391,6 @@ test("test_auth_expiry_triggers_refresh", async () => {
   await until(() => FakeWebSocket.instances.length >= 2);
   expect(refreshed).toBe(true);
   const last = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
-  expect(last?.url).toContain("access_token=token-2");
+  expect(last?.url).toContain("ticket=ticket");
+  expect(decodeURIComponent(last?.url ?? "")).toContain("Bearer token-2");
 });

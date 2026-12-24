@@ -9,6 +9,8 @@ use serde::Deserialize;
 pub struct Config {
     pub database_url: String,
     pub bind: SocketAddr,
+    pub auth_mode: crate::auth::AuthMode,
+    pub oidc: Option<crate::auth::OidcConfig>,
     pub audio_stores: AudioStoreRegistry,
     pub api: bool,
     pub worker: bool,
@@ -145,12 +147,50 @@ impl Config {
             .ok()
             .or(file.database.url)
             .ok_or("DATABASE_URL or database.url is required")?;
-        let bind = std::env::var("SAP_BIND")
+        let bind: SocketAddr = std::env::var("SAP_BIND")
             .ok()
             .or(file.server.bind)
             .unwrap_or_else(|| "0.0.0.0:8080".into())
             .parse()
             .map_err(|error| format!("invalid bind address: {error}"))?;
+        let auth_mode = match std::env::var("SAP_AUTH_MODE").ok().as_deref() {
+            None | Some("api_key") | Some("oidc") => crate::auth::AuthMode::Required,
+            Some("disabled") => {
+                let explicitly_allowed = std::env::var("SAP_ALLOW_INSECURE_LOCAL")
+                    .is_ok_and(|value| value == "1" || value.eq_ignore_ascii_case("true"));
+                if !explicitly_allowed || !bind.ip().is_loopback() {
+                    return Err(
+                        "SAP_AUTH_MODE=disabled requires SAP_ALLOW_INSECURE_LOCAL=1 and a loopback bind"
+                            .into(),
+                    );
+                }
+                crate::auth::AuthMode::Disabled
+            }
+            Some(other) => return Err(format!("unknown SAP_AUTH_MODE: {other}")),
+        };
+        let oidc_issuer = std::env::var("SAP_OIDC_ISSUER").ok();
+        let oidc_audience = std::env::var("SAP_OIDC_AUDIENCE").ok();
+        let oidc_jwks_uri = std::env::var("SAP_OIDC_JWKS_URL").ok();
+        let oidc = match (oidc_issuer, oidc_audience, oidc_jwks_uri) {
+            (None, None, None) => None,
+            (Some(issuer), Some(audience), Some(jwks_uri)) => Some(crate::auth::OidcConfig {
+                issuer,
+                audience,
+                jwks_uri,
+                cache_ttl: std::time::Duration::from_secs(
+                    env_parse("SAP_OIDC_JWKS_TTL_SECONDS")?.unwrap_or(300_u64),
+                ),
+            }),
+            _ => {
+                return Err(
+                    "SAP_OIDC_ISSUER, SAP_OIDC_AUDIENCE, and SAP_OIDC_JWKS_URL are required together"
+                        .into(),
+                );
+            }
+        };
+        if std::env::var("SAP_AUTH_MODE").as_deref() == Ok("oidc") && oidc.is_none() {
+            return Err("SAP_AUTH_MODE=oidc requires OIDC configuration".into());
+        }
         let roles = std::env::var("SAP_ROLES")
             .ok()
             .map(|roles| roles.split(',').map(str::trim).map(str::to_owned).collect())
@@ -236,6 +276,8 @@ impl Config {
         Ok(Self {
             database_url,
             bind,
+            auth_mode,
+            oidc,
             audio_stores: build_stores(file.audio)?,
             api,
             worker,

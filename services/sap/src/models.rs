@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
 use crate::api::{ApiError, AppState};
+use crate::auth::{Action, AuthCaller};
 
 /// A configured model manifest.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -254,7 +255,11 @@ async fn verified_marker(path: &Path, marker: &Path, expected: &str) -> bool {
 }
 
 /// Serves the configured manifest.
-pub(crate) async fn manifest(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
+pub(crate) async fn manifest(
+    State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
+) -> Result<Json<Value>, ApiError> {
+    caller.require_delegated(Action::ModelsRead)?;
     let Some(store) = &state.models else {
         return Ok(Json(json!({"models": []})));
     };
@@ -266,9 +271,11 @@ pub(crate) async fn manifest(State(state): State<AppState>) -> Result<Json<Value
 /// Serves one verified model file, including single byte ranges.
 pub(crate) async fn serve_file(
     State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
     AxumPath((model_id, file_name)): AxumPath<(String, String)>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
+    caller.require_delegated(Action::ModelsRead)?;
     let store = state
         .models
         .as_ref()

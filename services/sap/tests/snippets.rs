@@ -21,6 +21,9 @@ async fn speaker_sample_api_stores_computes_and_deletes_sample() {
     let url = std::env::var("TEST_DATABASE_URL")
         .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
     let store = Store::connect(&url).await.unwrap();
+    let auth = sap_server::auth::AuthService::for_local_tests(store.clone())
+        .await
+        .unwrap();
     let mut db_lock = store.pool().acquire().await.unwrap();
     sqlx::query("SELECT pg_advisory_lock(424242)")
         .execute(&mut *db_lock)
@@ -35,6 +38,7 @@ async fn speaker_sample_api_stores_computes_and_deletes_sample() {
         )]);
     let app = api::router(api::AppState {
         store: store.clone(),
+        auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: Some(Arc::new(FakeEmbedder)),
         live_transcriber: None,

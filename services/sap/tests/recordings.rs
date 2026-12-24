@@ -6,6 +6,7 @@ use futures_util::{SinkExt, StreamExt};
 use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
 use sap_domain::{DraftMode, RecordingId, RecordingSource, SessionId, SessionStatus};
 use sap_server::api;
+use sap_server::auth::{AuthService, LOCAL_OWNER};
 use sap_store::Store;
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
@@ -15,6 +16,9 @@ async fn upload_recording_resumes_checks_checksums_and_deletes() {
     let url = std::env::var("TEST_DATABASE_URL")
         .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
     let store = Store::connect(&url).await.unwrap();
+    let auth = sap_server::auth::AuthService::for_local_tests(store.clone())
+        .await
+        .unwrap();
     let mut db_lock = store.pool().acquire().await.unwrap();
     sqlx::query("SELECT pg_advisory_lock(424243)")
         .execute(&mut *db_lock)
@@ -26,6 +30,7 @@ async fn upload_recording_resumes_checks_checksums_and_deletes() {
         HashMap::from([("local".to_owned(), local.clone() as Arc<dyn AudioStore>)]);
     let app = api::router(api::AppState {
         store: store.clone(),
+        auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
@@ -145,8 +150,10 @@ async fn concurrent_chunk_write_keeps_winner_blob_and_cleans_loser() {
     let local = Arc::new(LocalAudioStore::new(&root));
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local.clone() as Arc<dyn AudioStore>)]);
+    let auth = AuthService::for_local_tests(store.clone()).await.unwrap();
     let state = api::AppState {
         store: store.clone(),
+        auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
@@ -156,11 +163,24 @@ async fn concurrent_chunk_write_keeps_winner_blob_and_cleans_loser() {
         models: None,
     };
     let session = store
-        .create_session("local", DraftMode::Server, "audio/wav", json!({}))
+        .create_session(
+            LOCAL_OWNER,
+            "local",
+            DraftMode::Server,
+            "audio/wav",
+            json!({}),
+        )
         .await
         .unwrap();
     let recording = store
-        .create_recording(session, RecordingSource::Upload, None, None, None)
+        .create_recording(
+            LOCAL_OWNER,
+            session,
+            RecordingSource::Upload,
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
     let payload_a = b"alpha payload".to_vec();
@@ -171,11 +191,11 @@ async fn concurrent_chunk_write_keeps_winner_blob_and_cleans_loser() {
     let state_b = state.clone();
     let task_a = tokio::spawn(async move {
         let parsed = sap_server::upload::parse_chunk(&frame_a).unwrap();
-        sap_server::upload::store_chunk(&state_a, session, &parsed).await
+        sap_server::upload::store_chunk(&state_a, LOCAL_OWNER, None, session, &parsed).await
     });
     let task_b = tokio::spawn(async move {
         let parsed = sap_server::upload::parse_chunk(&frame_b).unwrap();
-        sap_server::upload::store_chunk(&state_b, session, &parsed).await
+        sap_server::upload::store_chunk(&state_b, LOCAL_OWNER, None, session, &parsed).await
     });
     let result_a = task_a.await.unwrap();
     let result_b = task_b.await.unwrap();
@@ -187,7 +207,10 @@ async fn concurrent_chunk_write_keeps_winner_blob_and_cleans_loser() {
     let conflict = result_a.as_ref().err().or(result_b.as_ref().err()).unwrap();
     assert_eq!(conflict.code, "sequence_conflict");
 
-    let chunks = store.list_session_chunks(session).await.unwrap();
+    let chunks = store
+        .list_session_chunks(LOCAL_OWNER, session)
+        .await
+        .unwrap();
     assert_eq!(chunks.len(), 1);
     let mut reader = local.get(&chunks[0].object_key).await.unwrap();
     let mut bytes = Vec::new();
@@ -206,7 +229,10 @@ async fn concurrent_chunk_write_keeps_winner_blob_and_cleans_loser() {
     .unwrap()
     .collect();
     assert_eq!(entries.len(), 1, "losing chunk blob should be deleted");
-    store.delete_recording(recording).await.unwrap();
+    store
+        .delete_recording(LOCAL_OWNER, recording)
+        .await
+        .unwrap();
     let _ = tokio::fs::remove_dir_all(root).await;
 }
 
@@ -224,8 +250,10 @@ async fn finalize_locks_session_against_racing_chunk() {
     let local = Arc::new(LocalAudioStore::new(&root));
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local.clone() as Arc<dyn AudioStore>)]);
+    let auth = AuthService::for_local_tests(store.clone()).await.unwrap();
     let state = api::AppState {
         store: store.clone(),
+        auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
@@ -235,16 +263,29 @@ async fn finalize_locks_session_against_racing_chunk() {
         models: None,
     };
     let session = store
-        .create_session("local", DraftMode::Server, "audio/wav", json!({}))
+        .create_session(
+            LOCAL_OWNER,
+            "local",
+            DraftMode::Server,
+            "audio/wav",
+            json!({}),
+        )
         .await
         .unwrap();
     let recording = store
-        .create_recording(session, RecordingSource::Upload, None, None, None)
+        .create_recording(
+            LOCAL_OWNER,
+            session,
+            RecordingSource::Upload,
+            None,
+            None,
+            None,
+        )
         .await
         .unwrap();
     let frame0 = sap_server::upload::encode_chunk(0, 0, 0, b"first");
     let parsed0 = sap_server::upload::parse_chunk(&frame0).unwrap();
-    sap_server::upload::store_chunk(&state, session, &parsed0)
+    sap_server::upload::store_chunk(&state, LOCAL_OWNER, None, session, &parsed0)
         .await
         .unwrap();
 
@@ -254,6 +295,7 @@ async fn finalize_locks_session_against_racing_chunk() {
     let finalize_task = tokio::spawn(async move {
         finalize_store
             .finalize_session_with::<_, _, sap_store::StoreError>(
+                LOCAL_OWNER,
                 session,
                 move |_chunks| async move {
                     let _ = started_tx.send(());
@@ -268,7 +310,7 @@ async fn finalize_locks_session_against_racing_chunk() {
     let chunk_task = tokio::spawn(async move {
         let frame = sap_server::upload::encode_chunk(0, 0, 1, b"late");
         let parsed = sap_server::upload::parse_chunk(&frame).unwrap();
-        sap_server::upload::store_chunk(&chunk_state, session, &parsed).await
+        sap_server::upload::store_chunk(&chunk_state, LOCAL_OWNER, None, session, &parsed).await
     });
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(
@@ -282,9 +324,21 @@ async fn finalize_locks_session_against_racing_chunk() {
     let error = late.expect_err("late chunk must be rejected");
     assert!(error.fatal);
     assert_eq!(error.code, "closed");
-    assert_eq!(store.list_session_chunks(session).await.unwrap().len(), 1);
     assert_eq!(
-        store.get_session(session).await.unwrap().unwrap().status,
+        store
+            .list_session_chunks(LOCAL_OWNER, session)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        store
+            .get_session(LOCAL_OWNER, session)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
         SessionStatus::Closed
     );
     let entries: Vec<_> = std::fs::read_dir(
@@ -295,7 +349,10 @@ async fn finalize_locks_session_against_racing_chunk() {
     .unwrap()
     .collect();
     assert_eq!(entries.len(), 1, "rejected chunk blob should be removed");
-    store.delete_recording(recording).await.unwrap();
+    store
+        .delete_recording(LOCAL_OWNER, recording)
+        .await
+        .unwrap();
     let _ = tokio::fs::remove_dir_all(root).await;
 }
 
@@ -313,8 +370,10 @@ async fn recording_finalize_retry_revisions_and_internal_error_mapping() {
     let local = Arc::new(LocalAudioStore::new(&root));
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local.clone() as Arc<dyn AudioStore>)]);
+    let auth = AuthService::for_local_tests(store.clone()).await.unwrap();
     let app = api::router(api::AppState {
         store: store.clone(),
+        auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
@@ -425,13 +484,16 @@ async fn recording_finalize_retry_revisions_and_internal_error_mapping() {
         }]
     });
     sqlx::query(
-        "INSERT INTO transcripts (id, job_id, session_id, status, content, stream_id, channel_index) \
-         VALUES ($1, $2, $3, 'final', $4, 0, 0)",
+        "INSERT INTO transcripts \
+         (id, job_id, session_id, status, content, stream_id, channel_index, tenant_id, app_id) \
+         VALUES ($1, $2, $3, 'final', $4, 0, 0, $5, $6)",
     )
     .bind(uuid::Uuid::new_v4())
     .bind(job_id)
     .bind(session_id.0)
     .bind(&transcript)
+    .bind(LOCAL_OWNER.tenant_id.0)
+    .bind(LOCAL_OWNER.app_id.0)
     .execute(store.pool())
     .await
     .unwrap();
@@ -500,7 +562,7 @@ async fn recording_finalize_retry_revisions_and_internal_error_mapping() {
         .error_for_status()
         .unwrap();
     let chunk = store
-        .list_session_chunks(internal_session)
+        .list_session_chunks(LOCAL_OWNER, internal_session)
         .await
         .unwrap()
         .remove(0);
@@ -519,7 +581,7 @@ async fn recording_finalize_retry_revisions_and_internal_error_mapping() {
     );
     assert_eq!(
         store
-            .get_session(internal_session)
+            .get_session(LOCAL_OWNER, internal_session)
             .await
             .unwrap()
             .unwrap()
@@ -554,8 +616,10 @@ async fn audio_upload_publishes_linked_recording_and_job() {
     let local = Arc::new(LocalAudioStore::new(&root));
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
+    let auth = AuthService::for_local_tests(store.clone()).await.unwrap();
     let app = api::router(api::AppState {
         store: store.clone(),
+        auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
@@ -643,8 +707,10 @@ async fn recording_stream_streams_new_durable_events_after_connect() {
     let local = Arc::new(LocalAudioStore::new(&root));
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
+    let auth = AuthService::for_local_tests(store.clone()).await.unwrap();
     let app = api::router(api::AppState {
         store: store.clone(),
+        auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
@@ -676,6 +742,7 @@ async fn recording_stream_streams_new_durable_events_after_connect() {
     assert_eq!(next_json(&mut socket).await["type"], "snapshot");
     store
         .append_recording_event(
+            LOCAL_OWNER,
             RecordingId(id.parse::<uuid::Uuid>().unwrap()),
             "status",
             &json!({"status": "processing"}),

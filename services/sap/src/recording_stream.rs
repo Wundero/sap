@@ -6,13 +6,15 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Response};
 use sap_domain::{
-    DraftAnnotation, DraftMode, RecordingId, RecordingSource, SessionId, SessionStatus,
+    DraftAnnotation, DraftMode, RecordingId, RecordingSource, ResourceKind, ResourceOwner,
+    SessionId, SessionStatus,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::api::{ApiError, AppState};
+use crate::auth::{Action, AuthCaller};
 use crate::recordings::{finalize_recording, snapshot};
 use crate::session::{LiveSession, send, validate_draft};
 use crate::upload::{parse_chunk, store_chunk};
@@ -21,71 +23,126 @@ use crate::upload::{parse_chunk, store_chunk};
 pub(crate) struct StreamQuery {
     #[serde(default)]
     after: Option<i64>,
+    #[serde(default)]
+    ticket: Option<String>,
 }
 
 pub(crate) async fn attach_recording_stream(
     State(state): State<AppState>,
+    caller: Option<AuthCaller>,
     Path(id): Path<Uuid>,
     Query(query): Query<StreamQuery>,
+    headers: axum::http::HeaderMap,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    let Some(record) = state.store.get_recording(RecordingId(id)).await? else {
+    let caller = match caller {
+        Some(AuthCaller(caller)) => caller,
+        None => {
+            let ticket = query.ticket.as_deref().ok_or(ApiError::Unauthorized)?;
+            let origin = headers
+                .get(axum::http::header::ORIGIN)
+                .and_then(|value| value.to_str().ok());
+            state
+                .auth
+                .authenticate_ticket(ticket, ResourceKind::Recording, id, "stream", origin)
+                .await?
+        }
+    };
+    let owner = caller.owner()?;
+    let Some(record) = state.store.get_recording(owner, RecordingId(id)).await? else {
         return Err(ApiError::NotFound("recording not found".into()));
     };
+    caller.require_resource(
+        match record.source {
+            RecordingSource::Live => Action::LiveUse,
+            RecordingSource::Upload => Action::AudioWrite,
+        },
+        ResourceKind::Recording,
+        id,
+    )?;
+    let expires_at = caller
+        .grant()
+        .map(|grant| tokio::time::Instant::now() + grant.expires_in);
+    let user_ref = caller.grant().map(|grant| grant.user_ref.clone());
+    let reservation = crate::quotas::Reservation::create(
+        &state,
+        owner,
+        user_ref.as_deref(),
+        "ws_connections",
+        1,
+        86_400,
+    )
+    .await?;
     let after = query.after.unwrap_or(0);
     Ok(upgrade
-        .on_upgrade(move |socket| serve_stream(socket, state, record, after))
+        .on_upgrade(move |socket| async move {
+            let _reservation = reservation;
+            serve_stream(socket, state, owner, user_ref, record, after, expires_at).await;
+        })
         .into_response())
 }
 
 pub(crate) async fn attach_session_stream(
     State(state): State<AppState>,
+    owner: ResourceOwner,
     Path(id): Path<Uuid>,
     Query(query): Query<StreamQuery>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     let session_id = SessionId(id);
-    let Some(session) = state.store.get_session(session_id).await? else {
+    let Some(session) = state.store.get_session(owner, session_id).await? else {
         return Err(ApiError::NotFound("session not found".into()));
     };
     let recording_id = state
         .store
-        .ensure_recording(session_id, RecordingSource::Live)
+        .ensure_recording(owner, session_id, RecordingSource::Live)
         .await?;
-    let Some(record) = state.store.get_recording(recording_id).await? else {
+    let Some(record) = state.store.get_recording(owner, recording_id).await? else {
         return Err(ApiError::Internal("recording disappeared".into()));
     };
     let after = query.after.unwrap_or(0);
     let _ = session;
+    let reservation =
+        crate::quotas::Reservation::create(&state, owner, None, "ws_connections", 1, 86_400)
+            .await?;
     Ok(upgrade
-        .on_upgrade(move |socket| serve_stream(socket, state, record, after))
+        .on_upgrade(move |socket| async move {
+            let _reservation = reservation;
+            serve_stream(socket, state, owner, None, record, after, None).await;
+        })
         .into_response())
 }
 
 pub(crate) async fn attach_events_stream(
     State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
     Path(id): Path<Uuid>,
     Query(query): Query<StreamQuery>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    let Some(record) = state.store.get_recording(RecordingId(id)).await? else {
+    caller.require_resource(Action::JobsRead, ResourceKind::Recording, id)?;
+    let owner = caller.owner()?;
+    let Some(record) = state.store.get_recording(owner, RecordingId(id)).await? else {
         return Err(ApiError::NotFound("recording not found".into()));
     };
     let after = query.after.unwrap_or(0);
     Ok(upgrade
-        .on_upgrade(move |socket| serve_events(socket, state, record, after))
+        .on_upgrade(move |socket| serve_events(socket, state, owner, record, after))
         .into_response())
 }
 
 async fn serve_stream(
     mut socket: WebSocket,
     state: AppState,
+    owner: ResourceOwner,
+    user_ref: Option<String>,
     record: sap_store::RecordingRecord,
     after: i64,
+    expires_at: Option<tokio::time::Instant>,
 ) {
     let Some(mut session) = state
         .store
-        .get_session(record.session_id)
+        .get_session(owner, record.session_id)
         .await
         .ok()
         .flatten()
@@ -99,7 +156,7 @@ async fn serve_stream(
     };
     let mut live =
         if record.source == RecordingSource::Live && session.draft_mode == DraftMode::Server {
-            LiveSession::new(&state, session.clone()).await.ok()
+            LiveSession::new(&state, owner, session.clone()).await.ok()
         } else {
             None
         };
@@ -107,7 +164,7 @@ async fn serve_stream(
     let mut cursor = after;
     if let Ok(events) = state
         .store
-        .list_recording_events(record.id, after, 500)
+        .list_recording_events(owner, record.id, after, 500)
         .await
     {
         for event in events {
@@ -119,7 +176,7 @@ async fn serve_stream(
             .await;
         }
     }
-    match snapshot(&state, &record).await {
+    match snapshot(&state, owner, &record).await {
         Ok(snapshot) => {
             if let Some(value) = snapshot["event_cursor"].as_i64() {
                 cursor = cursor.max(value);
@@ -142,11 +199,55 @@ async fn serve_stream(
 
     let mut tick = tokio::time::interval(Duration::from_millis(300));
     loop {
-        tokio::select! {
-            message = socket.recv() => {
-        let message = match message {
-            Some(Ok(message)) => message,
-            _ => break,
+        let message = tokio::select! {
+            result = async {
+                match expires_at {
+                    Some(deadline) => tokio::time::timeout_at(deadline, socket.recv())
+                        .await
+                        .map_err(|_| ()),
+                    None => Ok(socket.recv().await),
+                }
+            } => match result {
+                Ok(Some(Ok(message))) => message,
+                Ok(_) => break,
+                Err(()) => {
+                    let _ = send(
+                        &mut socket,
+                        json!({"type": "error", "code": "credential_expired", "fatal": true}),
+                    )
+                    .await;
+                    break;
+                }
+            },
+            _ = tick.tick() => {
+                match state.store.get_recording(owner, record.id).await {
+                    Ok(Some(_)) => {}
+                    Ok(None) => {
+                        let _ = send(&mut socket, json!({"type": "deleted"})).await;
+                        break;
+                    }
+                    Err(_) => continue,
+                }
+                if let Ok(events) = state
+                    .store
+                    .list_recording_events(owner, record.id, cursor, 100)
+                    .await
+                {
+                    for event in events {
+                        cursor = cursor.max(event.id);
+                        if send(
+                            &mut socket,
+                            json!({"type": "event", "id": event.id, "event_type": event.event_type, "data": event.payload}),
+                        )
+                        .await
+                        .is_err()
+                        {
+                            return;
+                        }
+                    }
+                }
+                continue;
+            }
         };
         match message {
             Message::Binary(bytes) => {
@@ -178,7 +279,7 @@ async fn serve_stream(
                     }
                 };
                 let payload_len = parsed.payload.len();
-                match store_chunk(&state, session.id, &parsed).await {
+                match store_chunk(&state, owner, user_ref.as_deref(), session.id, &parsed).await {
                     Ok(ack) => {
                         let _ = send(&mut socket, ack).await;
                         if let Some(live) = &mut live {
@@ -223,12 +324,13 @@ async fn serve_stream(
             }
             Message::Text(text) => match serde_json::from_str::<ClientMessage>(&text) {
                 Ok(ClientMessage::Draft { draft }) => {
-                    match handle_draft(&state, &session, &draft).await {
+                    match handle_draft(&state, owner, &session, &draft).await {
                         Ok(applied) => {
                             if applied {
                                 let _ = state
                                     .store
                                     .append_session_recording_event(
+                                        owner,
                                         session.id,
                                         "draft",
                                         &serde_json::to_value(&draft).unwrap_or(Value::Null),
@@ -257,7 +359,9 @@ async fn serve_stream(
                 }
                 Ok(ClientMessage::Close { checksum_sha256 })
                 | Ok(ClientMessage::Finalize { checksum_sha256 }) => {
-                    match finalize_recording(&state, &record, checksum_sha256.as_deref()).await {
+                    match finalize_recording(&state, owner, &record, checksum_sha256.as_deref())
+                        .await
+                    {
                         Ok(_) => {
                             let _ = send(&mut socket, json!({"type": "closed"})).await;
                             break;
@@ -273,11 +377,12 @@ async fn serve_stream(
                 }
                 Ok(ClientMessage::ServerTranscription) => {
                     if live.is_none() && session.draft_mode == DraftMode::Client {
-                        live = LiveSession::new(&state, session.clone()).await.ok();
+                        live = LiveSession::new(&state, owner, session.clone()).await.ok();
                         if live.is_some() {
                             let _ = state
                                 .store
                                 .append_session_recording_event(
+                                    owner,
                                     session.id,
                                     "transcription_source",
                                     &json!({"source": "server"}),
@@ -305,47 +410,22 @@ async fn serve_stream(
             Message::Close(_) => break,
             _ => {}
         }
-        if let Ok(Some(updated)) = state.store.get_session(session.id).await {
+        if let Ok(Some(updated)) = state.store.get_session(owner, session.id).await {
             session = updated;
-        }
-            }
-            _ = tick.tick() => {
-                if matches!(state.store.get_recording(record.id).await, Ok(None)) {
-                    let _ = send(&mut socket, json!({"type": "deleted"})).await;
-                    break;
-                }
-                if let Ok(events) = state
-                    .store
-                    .list_recording_events(record.id, cursor, 100)
-                    .await
-                {
-                    for event in events {
-                        cursor = cursor.max(event.id);
-                        if send(
-                            &mut socket,
-                            json!({"type": "event", "id": event.id, "event_type": event.event_type, "data": event.payload}),
-                        )
-                        .await
-                        .is_err()
-                        {
-                            return;
-                        }
-                    }
-                }
-            }
         }
     }
 }
 
 async fn handle_draft(
     state: &AppState,
+    owner: ResourceOwner,
     session: &sap_store::SessionRecord,
     draft: &DraftAnnotation,
 ) -> Result<bool, String> {
-    validate_draft(state, session, draft).await?;
+    validate_draft(state, owner, session, draft).await?;
     state
         .store
-        .upsert_draft(session.id, draft)
+        .upsert_draft(owner, session.id, draft)
         .await
         .map_err(|error| error.to_string())
 }
@@ -353,13 +433,14 @@ async fn handle_draft(
 async fn serve_events(
     mut socket: WebSocket,
     state: AppState,
+    owner: ResourceOwner,
     record: sap_store::RecordingRecord,
     after: i64,
 ) {
     let mut cursor = after;
     if let Ok(events) = state
         .store
-        .list_recording_events(record.id, after, 500)
+        .list_recording_events(owner, record.id, after, 500)
         .await
     {
         for event in events {
@@ -371,7 +452,7 @@ async fn serve_events(
             .await;
         }
     }
-    match snapshot(&state, &record).await {
+    match snapshot(&state, owner, &record).await {
         Ok(snapshot) => {
             if let Some(value) = snapshot["event_cursor"].as_i64() {
                 cursor = cursor.max(value);
@@ -398,7 +479,7 @@ async fn serve_events(
                 }
             }
             _ = tick.tick() => {
-                match state.store.get_recording(record.id).await {
+                match state.store.get_recording(owner, record.id).await {
                     Ok(Some(_)) => {}
                     Ok(None) => {
                         let _ = send(&mut socket, json!({"type": "deleted"})).await;
@@ -406,7 +487,7 @@ async fn serve_events(
                     }
                     Err(_) => continue,
                 }
-                if let Ok(events) = state.store.list_recording_events(record.id, cursor, 100).await {
+                if let Ok(events) = state.store.list_recording_events(owner, record.id, cursor, 100).await {
                     for event in events {
                         cursor = cursor.max(event.id);
                         if send(

@@ -15,6 +15,9 @@ async fn stream_stores_chunk_and_opt_in_draft_then_closes_session() {
     let url = std::env::var("TEST_DATABASE_URL")
         .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
     let store = Store::connect(&url).await.unwrap();
+    let auth = sap_server::auth::AuthService::for_local_tests(store.clone())
+        .await
+        .unwrap();
     let mut db_lock = store.pool().acquire().await.unwrap();
     sqlx::query("SELECT pg_advisory_lock(424242)")
         .execute(&mut *db_lock)
@@ -26,12 +29,19 @@ async fn stream_stores_chunk_and_opt_in_draft_then_closes_session() {
         HashMap::from([("local".to_owned(), local.clone() as Arc<dyn AudioStore>)]);
     let audio_stores = AudioStoreRegistry::new("local", stores).unwrap();
     let session = store
-        .create_session("local", DraftMode::Client, "audio/wav", json!({}))
+        .create_session(
+            sap_server::auth::LOCAL_OWNER,
+            "local",
+            DraftMode::Client,
+            "audio/wav",
+            json!({}),
+        )
         .await
         .unwrap();
 
     let app = api::router(api::AppState {
         store: store.clone(),
+        auth: auth.clone(),
         audio_stores,
         embedder: None,
         live_transcriber: None,
@@ -92,12 +102,20 @@ async fn stream_stores_chunk_and_opt_in_draft_then_closes_session() {
         }
     }
 
-    let chunks = store.list_session_chunks(session).await.unwrap();
+    let chunks = store
+        .list_session_chunks(sap_server::auth::LOCAL_OWNER, session)
+        .await
+        .unwrap();
     assert_eq!(chunks.len(), 1);
     assert_eq!(chunks[0].size_bytes, wav.len() as i64);
     assert!(local.head(&chunks[0].object_key).await.is_ok());
     assert_eq!(
-        store.get_session(session).await.unwrap().unwrap().status,
+        store
+            .get_session(sap_server::auth::LOCAL_OWNER, session)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
         sap_domain::SessionStatus::Closed
     );
 

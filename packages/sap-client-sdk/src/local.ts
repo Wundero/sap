@@ -1,5 +1,7 @@
 /** Opt-in on-device transcription registry, provider interfaces, and draft gating. */
 
+import type { CredentialProvider } from "./transport";
+
 export type LocalLanguage = string;
 
 export interface LocalModelDescriptor {
@@ -535,13 +537,46 @@ function directAssetsResolver(model: LocalModelDescriptor): LocalModelAssetResol
   };
 }
 
+export interface ProxyAssetResolverOptions {
+  /** Injectable fetch implementation. */
+  fetch?: typeof fetch;
+  /** Credential provider used to authenticate model reads. */
+  credentials?: CredentialProvider;
+  /** Static or dynamic additional request headers. */
+  headers?: Record<string, string> | (() => Record<string, string> | Promise<Record<string, string>>);
+}
+
+export type ProxyAssetResolverConfig = typeof fetch | ProxyAssetResolverOptions;
+
 /** Server-proxied model asset resolver; keeps CSP locked down and caches server-side. */
 export function createProxyAssetResolver(
   baseUrl: string,
   modelId: string,
-  fetchImpl: typeof fetch = globalThis.fetch,
+  config: ProxyAssetResolverConfig = globalThis.fetch,
 ): LocalModelAssetResolver {
+  const options: ProxyAssetResolverOptions =
+    typeof config === "function" ? { fetch: config } : config;
+  const fetchImpl = options.fetch ?? globalThis.fetch;
   const root = baseUrl.replace(/\/+$/, "");
+  const requestHeaders = async (): Promise<Record<string, string>> => {
+    const headers: Record<string, string> = {};
+    if (options.credentials?.getHeaders !== undefined) {
+      Object.assign(headers, await options.credentials.getHeaders());
+    }
+    let token: string | undefined;
+    if (options.credentials?.getAccessToken !== undefined) {
+      token = await options.credentials.getAccessToken();
+    }
+    if (token && headers.Authorization === undefined && headers.authorization === undefined) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+    if (typeof options.headers === "function") {
+      Object.assign(headers, await options.headers());
+    } else if (options.headers !== undefined) {
+      Object.assign(headers, options.headers);
+    }
+    return headers;
+  };
   return {
     url(path: string): Promise<string> {
       return Promise.resolve(
@@ -551,6 +586,7 @@ export function createProxyAssetResolver(
     async bytes(path: string): Promise<ArrayBuffer> {
       const response = await fetchImpl(
         `${root}/v1/models/${encodeURIComponent(modelId)}/files/${encodeURIComponent(path)}`,
+        { headers: await requestHeaders() },
       );
       if (!response.ok) throw new Error(`model asset request failed with HTTP ${response.status}`);
       return response.arrayBuffer();

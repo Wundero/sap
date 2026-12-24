@@ -127,7 +127,16 @@ function stubMediaDevices(): void {
 }
 
 function stubFetch(impl: typeof fetch): void {
-  Object.defineProperty(globalThis, "fetch", { value: impl, configurable: true, writable: true });
+  const wrapped = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith("/v1/live-tickets")) {
+      return new Response(JSON.stringify({ ticket: "test-ticket" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return impl(input, init);
+  }) as typeof fetch;
+  Object.defineProperty(globalThis, "fetch", { value: wrapped, configurable: true, writable: true });
 }
 
 async function until(predicate: () => boolean | Promise<boolean>, timeoutMs = 2000): Promise<void> {
@@ -168,6 +177,7 @@ beforeEach(() => {
   FakeMediaRecorder.instances.length = 0;
   stubWebSocket();
   stubMediaRecorder();
+  stubFetch(async () => new Response(null, { status: 500 }));
   stubMediaDevices();
 });
 

@@ -6,6 +6,7 @@
  * message (or a close with code 4401) signals an expired access token.
  */
 
+import type { FetchLike } from "./transport";
 import { DeliveryError } from "./types";
 import { uploadFrameFromLocalFrame } from "./upload-frame";
 
@@ -28,6 +29,12 @@ export interface PrimaryPathOptions {
   backoffBaseMs?: number;
   /** Backoff cap in ms. Default 30000. */
   backoffMaxMs?: number;
+  /** HTTP base URL for minting live tickets. Derived from `primaryUrl` by default. */
+  httpBaseUrl?: string;
+  /** Fetch implementation used for ticket requests. */
+  fetch?: FetchLike;
+  /** Additional HTTP headers used for ticket requests. */
+  getHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
   /** Injectable WebSocket factory (defaults to the global WebSocket). */
   openWebSocket?: (url: string) => WebSocket;
 }
@@ -80,6 +87,9 @@ export class PrimaryPath {
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly backoffBaseMs: number;
   private readonly backoffMaxMs: number;
+  private readonly httpBaseUrl: string;
+  private readonly fetchImpl: FetchLike;
+  private readonly getHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
   private readonly openWebSocket?: (url: string) => WebSocket;
 
   private accessToken: string;
@@ -90,6 +100,7 @@ export class PrimaryPath {
   private stopped = true;
   private reconnectPending = false;
   private generation = 0;
+  private retryAfterAttempt = false;
   private connectAttempt: Promise<boolean> | null = null;
   private flushing = false;
   private flushRequested = false;
@@ -119,6 +130,10 @@ export class PrimaryPath {
     this.sleep = options.sleep ?? defaultSleep;
     this.backoffBaseMs = options.backoffBaseMs ?? DEFAULT_BACKOFF_BASE_MS;
     this.backoffMaxMs = options.backoffMaxMs ?? DEFAULT_BACKOFF_MAX_MS;
+    this.httpBaseUrl =
+      options.httpBaseUrl ?? primaryUrl.replace(/^ws/, "http").replace(/\/$/, "");
+    this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
+    this.getHeaders = options.getHeaders;
     this.openWebSocket = options.openWebSocket;
     this.retryDelayMs = this.backoffBaseMs;
   }
@@ -140,7 +155,13 @@ export class PrimaryPath {
         this.connectAttempt = null;
       });
       void attempt.then((opened) => {
-        if (!opened && !this.stopped) this.scheduleReconnect();
+        if (this.retryAfterAttempt && !this.stopped) {
+          this.retryAfterAttempt = false;
+          this.retryDelayMs = this.backoffBaseMs;
+          void this.connect();
+        } else if (!opened && !this.stopped) {
+          this.scheduleReconnect();
+        }
       });
     }
     return this.connectAttempt.then(() => undefined);
@@ -185,6 +206,7 @@ export class PrimaryPath {
   /** Update the access token used for subsequent (re)connections. */
   public setAccessToken(token: string): void {
     this.accessToken = token;
+    if (this.connectAttempt !== null) this.retryAfterAttempt = true;
   }
 
   /** Close the socket, drop the queue, and stop auto-reconnect. */
@@ -196,23 +218,75 @@ export class PrimaryPath {
     this.closeSocket();
   }
 
-  private buildUrl(): string {
-    return `${this.primaryUrl}/v1/recordings/${this.sessionId}/stream?access_token=${encodeURIComponent(
-      this.accessToken,
+  private buildUrl(ticket: string): string {
+    return `${this.primaryUrl}/v1/recordings/${this.sessionId}/stream?ticket=${encodeURIComponent(
+      ticket,
     )}`;
   }
 
-  private openOnce(): Promise<boolean> {
+  private async fetchTicket(): Promise<string | null> {
+    try {
+      const headers: Record<string, string> = {
+        ...(this.getHeaders ? await this.getHeaders() : {}),
+        "Content-Type": "application/json",
+      };
+      if (this.accessToken && headers.Authorization === undefined && headers.authorization === undefined) {
+        headers.Authorization = `Bearer ${this.accessToken}`;
+      }
+      const response = await this.fetchImpl(`${this.httpBaseUrl}/v1/live-tickets`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          resource_kind: "recording",
+          resource_id: this.sessionId,
+          operation: "stream",
+        }),
+      });
+      if (response.status === 401) {
+        this.onError(
+          new DeliveryError("primary access token expired", "primary", "auth_expired", true),
+        );
+        return null;
+      }
+      if (!response.ok) {
+        this.onError(
+          new DeliveryError(
+            `live ticket request failed with HTTP ${response.status}`,
+            "primary",
+            "connect_failed",
+            response.status >= 500,
+          ),
+        );
+        return null;
+      }
+      const body = (await response.json()) as Record<string, unknown>;
+      return typeof body.ticket === "string" && body.ticket.length > 0 ? body.ticket : null;
+    } catch (error) {
+      this.onError(
+        new DeliveryError(
+          `live ticket request failed: ${error instanceof Error ? error.message : String(error)}`,
+          "primary",
+          "connect_failed",
+          true,
+        ),
+      );
+      return null;
+    }
+  }
+
+  private async openOnce(): Promise<boolean> {
     this.closeSocket();
+    const ticket = await this.fetchTicket();
+    if (ticket === null) return false;
     let ws: WebSocket;
     try {
-      const url = this.buildUrl();
+      const url = this.buildUrl(ticket);
       ws = this.openWebSocket ? this.openWebSocket(url) : new WebSocket(url);
     } catch {
       this.onError(
         new DeliveryError("primary websocket construction failed", "primary", "connect_failed", true),
       );
-      return Promise.resolve(false);
+      return false;
     }
     this.ws = ws;
 

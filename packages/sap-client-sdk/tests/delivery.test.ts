@@ -6,6 +6,7 @@ import type { DeliveryConfig } from "../src/delivery";
 import { FallbackPath } from "../src/fallback-path";
 import { PrimaryPath } from "../src/primary-path";
 import type { DeliveryPath } from "../src/types";
+import { decodeUploadFrame } from "../src/upload-frame";
 
 const WS_OPEN = 1;
 
@@ -190,11 +191,12 @@ test("test_fallback_path_200_acks_chunk", async () => {
   expect(acks).toEqual([1]);
   expect(errors).toEqual([]);
   expect(calls).toHaveLength(1);
-  expect(calls[0]?.url).toBe("https://fallback.test/v1/fallback-ingest/s1/chunks");
+  expect(calls[0]?.url).toBe("https://fallback.test/v1/recordings/s1/chunks");
   expect(calls[0]?.method).toBe("POST");
   expect(calls[0]?.headers.Authorization).toBe("Bearer token-1");
   expect(calls[0]?.headers["Content-Type"]).toBe("application/octet-stream");
-  expect(new Uint8Array(calls[0]?.body ?? new ArrayBuffer(0))).toEqual(new Uint8Array(frame(0)));
+  const wire = await decodeUploadFrame(calls[0]?.body ?? new ArrayBuffer(0));
+  expect([...new Uint8Array(wire.payload)]).toEqual([0]);
 });
 
 test("test_primary_failure_switches_to_fallback_after_threshold", async () => {

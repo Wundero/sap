@@ -1,0 +1,593 @@
+/** Recording API controllers, durable uploads, and transcript event observation. */
+
+import { DeliveryManager, type DeliveryConfig } from "./delivery";
+import { encodeFrame, FRAME_AUDIO } from "./framing";
+import { createStorage, frameKey, highestAckedForChannel } from "./opfs-store";
+import type { OPFSStore } from "./opfs-store";
+import { SdkRequestError, type SdkTransport } from "./transport";
+import type { DeliveryPath, FallbackState } from "./types";
+import { hex, sha256 } from "./upload-frame";
+
+export type RecordingSource = "live" | "upload";
+export type RecordingStatus =
+  | "recording"
+  | "uploading"
+  | "processing"
+  | "ready"
+  | "partial"
+  | "failed";
+export type RecordingPartStatus =
+  | "awaiting_upload"
+  | "uploading"
+  | "processing"
+  | "ready"
+  | "failed";
+
+export interface RecordingPart {
+  stream_id: number;
+  channel_index: number;
+  status: RecordingPartStatus;
+  audio_id: string | null;
+  job_id: string | null;
+  job_status: string | null;
+  acked_chunks: number;
+  next_sequence: number;
+  bytes_acked: number;
+  revision: number;
+  transcript: unknown | null;
+}
+
+export interface ClientDraft {
+  draft_id?: string | null;
+  revision?: number | null;
+  stream_id: number;
+  channel_index: number;
+  start_ms: number;
+  end_ms: number;
+  text: string;
+}
+
+export interface RecordingSnapshot {
+  id: string;
+  source: RecordingSource;
+  title: string | null;
+  created_at: string;
+  status: RecordingStatus;
+  session_id: string;
+  destination: string;
+  media_type: string;
+  policy: Record<string, unknown>;
+  draft_mode: "server" | "client";
+  expected_size_bytes: number | null;
+  checksum_sha256: string | null;
+  uploaded_bytes: number;
+  parts: RecordingPart[];
+  provisional: unknown | null;
+  drafts: ClientDraft[];
+  event_cursor: number;
+  stream_url: string;
+  events_url: string;
+  chunk_url: string;
+  finalize_url: string;
+}
+
+export interface CreateRecordingRequest {
+  source: RecordingSource;
+  title?: string;
+  destination?: string;
+  media_type?: string;
+  policy?: Record<string, unknown>;
+  draft_mode?: "server" | "client";
+  expected_size_bytes?: number;
+  checksum_sha256?: string;
+}
+
+export interface RecordingSummary {
+  id: string;
+  source: RecordingSource;
+  title: string | null;
+  status: RecordingStatus;
+  created_at: string;
+  parts: Array<Pick<RecordingPart, "stream_id" | "channel_index" | "status">>;
+  event_cursor: number;
+}
+
+export interface RecordingList {
+  items: RecordingSummary[];
+  next_cursor: string | null;
+}
+
+export interface RecordingEvent {
+  id: number;
+  type: string;
+  data: Record<string, unknown>;
+}
+
+export interface RecordingObserverState {
+  snapshot: RecordingSnapshot | null;
+  cursor: number;
+  connected: boolean;
+  error: string | null;
+}
+
+export type RecordingEventType = "chunk_ack" | "snapshot" | "event" | "closed" | "error";
+
+export interface RecordingMessage {
+  type: RecordingEventType | string;
+  [key: string]: unknown;
+}
+
+export class RecordingsClient {
+  public constructor(private readonly transport: SdkTransport) {}
+
+  public async create(request: CreateRecordingRequest): Promise<RecordingSnapshot> {
+    return this.transport.json<RecordingSnapshot>("/v1/recordings", {
+      method: "POST",
+      body: JSON.stringify(request),
+    });
+  }
+
+  public async list(options: { limit?: number; cursor?: string } = {}): Promise<RecordingList> {
+    const params = new URLSearchParams();
+    if (options.limit !== undefined) params.set("limit", String(options.limit));
+    if (options.cursor !== undefined) params.set("cursor", options.cursor);
+    const query = params.toString();
+    return this.transport.json<RecordingList>(`/v1/recordings${query ? `?${query}` : ""}`);
+  }
+
+  public async get(id: string): Promise<RecordingSnapshot> {
+    return this.transport.json<RecordingSnapshot>(`/v1/recordings/${encodeURIComponent(id)}`);
+  }
+
+  public async delete(id: string): Promise<void> {
+    const response = await this.transport.request(`/v1/recordings/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+    if (!response.ok && response.status !== 404) {
+      throw await SdkRequestError.fromResponse(response);
+    }
+  }
+
+  public async transcript(id: string): Promise<unknown> {
+    return this.transport.json(`/v1/recordings/${encodeURIComponent(id)}/transcript`);
+  }
+
+  public async revisions(
+    id: string,
+    part?: { streamId?: number; channelIndex?: number },
+  ): Promise<unknown> {
+    const params = new URLSearchParams();
+    if (part?.streamId !== undefined) params.set("stream_id", String(part.streamId));
+    if (part?.channelIndex !== undefined) params.set("channel_index", String(part.channelIndex));
+    const query = params.toString();
+    return this.transport.json(
+      `/v1/recordings/${encodeURIComponent(id)}/transcript/revisions${query ? `?${query}` : ""}`,
+    );
+  }
+
+  public async retry(id: string, policy?: Record<string, unknown>): Promise<unknown> {
+    return this.transport.json(`/v1/recordings/${encodeURIComponent(id)}/transcriptions`, {
+      method: "POST",
+      body: JSON.stringify(policy === undefined ? {} : { policy }),
+    });
+  }
+
+  public async events(id: string, after = 0): Promise<{ event_cursor: number; events: RecordingEvent[] }> {
+    return this.transport.json(
+      `/v1/recordings/${encodeURIComponent(id)}/events?after=${encodeURIComponent(String(after))}`,
+    );
+  }
+
+  public async audio(
+    id: string,
+    part?: { streamId?: number; channelIndex?: number },
+  ): Promise<ArrayBuffer> {
+    const params = new URLSearchParams();
+    if (part?.streamId !== undefined) params.set("stream_id", String(part.streamId));
+    if (part?.channelIndex !== undefined) params.set("channel_index", String(part.channelIndex));
+    const query = params.toString();
+    const response = await this.transport.request(
+      `/v1/recordings/${encodeURIComponent(id)}/audio${query ? `?${query}` : ""}`,
+    );
+    if (!response.ok) throw await SdkRequestError.fromResponse(response);
+    return response.arrayBuffer();
+  }
+
+  public async finalize(
+    id: string,
+    options: { checksumSha256?: string } = {},
+  ): Promise<{ job_ids: string[] }> {
+    return this.transport.json(`/v1/recordings/${encodeURIComponent(id)}/finalize`, {
+      method: "POST",
+      body: JSON.stringify(
+        options.checksumSha256 ? { checksum_sha256: options.checksumSha256 } : {},
+      ),
+    });
+  }
+
+  public createUploader(
+    recordingId: string,
+    options: RecordingUploaderOptions,
+  ): RecordingUploader {
+    return new RecordingUploader(this, recordingId, options);
+  }
+
+  public observe(id: string, options: { after?: number } = {}): RecordingObserver {
+    return new RecordingObserver(this, id, options.after ?? 0);
+  }
+
+  public async uploadRecording(
+    options: RecordingUploadOptions,
+  ): Promise<RecordingSnapshot> {
+    const bytes = await readSource(options.source);
+    const checksum = options.checksumSha256 ?? hex(await sha256(bytes));
+    const snapshot = await this.create({
+      source: "upload",
+      title: options.title,
+      destination: options.destination,
+      media_type: options.mediaType ?? "application/octet-stream",
+      policy: options.policy,
+      draft_mode: options.draftMode,
+      expected_size_bytes: bytes.byteLength,
+      checksum_sha256: checksum,
+    });
+    const uploader = this.createUploader(snapshot.id, {
+      bytes,
+      checksumSha256: checksum,
+      chunkSizeBytes: options.chunkSizeBytes,
+      storage: options.storage,
+      signal: options.signal,
+      onProgress: options.onProgress,
+    });
+    await uploader.start();
+    await uploader.finalize();
+    uploader.dispose();
+    return this.get(snapshot.id);
+  }
+
+  /** Internal: transport access for upload/observer controllers. */
+  public get sdkTransport(): SdkTransport {
+    return this.transport;
+  }
+}
+
+export interface RecordingObserverSubscription {
+  (state: RecordingObserverState): void;
+}
+
+export class RecordingObserver {
+  private state: RecordingObserverState = {
+    snapshot: null,
+    cursor: 0,
+    connected: false,
+    error: null,
+  };
+  private readonly listeners = new Set<RecordingObserverSubscription>();
+  private socket: WebSocket | null = null;
+  private closed = false;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private refreshing = false;
+
+  public constructor(
+    private readonly client: RecordingsClient,
+    private readonly id: string,
+    cursor: number,
+  ) {
+    this.state.cursor = cursor;
+  }
+
+  public getState(): RecordingObserverState {
+    return this.state;
+  }
+
+  public subscribe(listener: RecordingObserverSubscription): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  public async connect(): Promise<void> {
+    this.closed = false;
+    await this.refresh();
+    if (this.closed) return;
+    await this.openSocket();
+  }
+
+  public async refresh(): Promise<void> {
+    if (this.refreshing) return;
+    this.refreshing = true;
+    try {
+      const snapshot = await this.client.get(this.id);
+      this.update({
+        snapshot,
+        cursor: Math.max(this.state.cursor, snapshot.event_cursor),
+        error: null,
+      });
+    } catch (error) {
+      this.update({ error: error instanceof Error ? error.message : String(error) });
+    } finally {
+      this.refreshing = false;
+    }
+  }
+
+  public close(): void {
+    this.closed = true;
+    if (this.reconnectTimer !== null) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+    this.socket?.close();
+    this.socket = null;
+    this.update({ connected: false });
+  }
+
+  private async openSocket(): Promise<void> {
+    if (this.closed) return;
+    const url = await this.client.sdkTransport.webSocketUrl(
+      `/v1/recordings/${encodeURIComponent(this.id)}/events/stream?after=${this.state.cursor}`,
+    );
+    const socket = this.client.sdkTransport.openWebSocket(url);
+    this.socket = socket;
+    socket.onopen = () => this.update({ connected: true, error: null });
+    socket.onmessage = (event) => this.onMessage(event.data);
+    socket.onerror = () => this.update({ error: "recording event connection failed" });
+    socket.onclose = () => {
+      if (this.socket === socket) this.socket = null;
+      this.update({ connected: false });
+      if (!this.closed) {
+        this.reconnectTimer = setTimeout(() => void this.openSocket(), 1000);
+      }
+    };
+  }
+
+  private onMessage(data: unknown): void {
+    if (typeof data !== "string") return;
+    let parsed: RecordingMessage;
+    try {
+      parsed = JSON.parse(data) as RecordingMessage;
+    } catch {
+      return;
+    }
+    if (parsed.type === "snapshot") {
+      const snapshot = (parsed as { recording?: RecordingSnapshot }).recording;
+      if (snapshot !== undefined) {
+        this.update({
+          snapshot,
+          cursor: Math.max(this.state.cursor, snapshot.event_cursor),
+        });
+      }
+      return;
+    }
+    if (parsed.type === "deleted") {
+      this.close();
+      return;
+    }
+    if (parsed.type === "event") {
+      const id = typeof parsed.id === "number" ? parsed.id : undefined;
+      if (id !== undefined) this.update({ cursor: Math.max(this.state.cursor, id) });
+      const eventType = parsed.event_type;
+      if (
+        eventType === "transcript" ||
+        eventType === "status" ||
+        eventType === "draft" ||
+        eventType === "transcription_source"
+      ) {
+        void this.refresh();
+      }
+    }
+  }
+
+  private update(patch: Partial<RecordingObserverState>): void {
+    this.state = { ...this.state, ...patch };
+    for (const listener of this.listeners) listener(this.state);
+  }
+}
+
+export interface RecordingUploaderOptions {
+  source?: Blob | Uint8Array | AsyncIterable<Uint8Array>;
+  bytes?: Uint8Array;
+  checksumSha256?: string;
+  chunkSizeBytes?: number;
+  storage?: OPFSStore;
+  signal?: AbortSignal;
+  onProgress?: (state: RecordingUploadState) => void;
+}
+
+export interface RecordingUploadOptions {
+  source: Blob | Uint8Array | AsyncIterable<Uint8Array>;
+  title?: string;
+  destination?: string;
+  mediaType?: string;
+  policy?: Record<string, unknown>;
+  draftMode?: "server" | "client";
+  checksumSha256?: string;
+  chunkSizeBytes?: number;
+  storage?: OPFSStore;
+  signal?: AbortSignal;
+  onProgress?: (state: RecordingUploadState) => void;
+}
+
+export interface RecordingUploadState {
+  status: "idle" | "uploading" | "finalizing" | "done" | "error";
+  uploadedBytes: number;
+  totalBytes: number;
+  pendingChunks: number;
+  path: DeliveryPath;
+  error: string | null;
+  checksumSha256: string | null;
+}
+
+/** Durable, checksummed, resumable upload over the shared WebSocket/HTTP transport. */
+export class RecordingUploader {
+  private readonly listeners = new Set<(state: RecordingUploadState) => void>();
+  private state: RecordingUploadState = {
+    status: "idle",
+    uploadedBytes: 0,
+    totalBytes: 0,
+    pendingChunks: 0,
+    path: "primary",
+    error: null,
+    checksumSha256: null,
+  };
+  private readonly chunkSize: number;
+  private manager: DeliveryManager | null = null;
+  private storage: OPFSStore;
+  private bytes: Uint8Array | null = null;
+  private lastSequence = -1;
+
+  public constructor(
+    private readonly client: RecordingsClient,
+    private readonly recordingId: string,
+    private readonly options: RecordingUploaderOptions,
+  ) {
+    this.chunkSize = Math.max(1024, options.chunkSizeBytes ?? 256 * 1024);
+    this.storage = options.storage ?? createStorage();
+    this.bytes = options.bytes ?? null;
+  }
+
+  public getState(): RecordingUploadState {
+    return this.state;
+  }
+
+  public subscribe(listener: (state: RecordingUploadState) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  public async start(): Promise<void> {
+    const bytes = this.bytes ?? (await readSource(this.options.source));
+    this.bytes = bytes;
+    const checksum = this.options.checksumSha256 ?? hex(await sha256(bytes));
+    this.update({ status: "uploading", totalBytes: bytes.byteLength, checksumSha256: checksum });
+    await this.storage.init(this.recordingId);
+    const persisted = await this.storage.getState();
+    const pending = persisted.pendingChunks.length;
+    if (pending === 0) {
+      const startSequence = Math.max(0, persisted.highestAckedSequence + 1);
+      const startOffset = startSequence * this.chunkSize;
+      if (startOffset < bytes.byteLength) {
+        let sequence = startSequence;
+        for (let offset = startOffset; offset < bytes.byteLength; offset += this.chunkSize) {
+          const payload = bytes.slice(offset, Math.min(offset + this.chunkSize, bytes.byteLength));
+          const frame = encodeFrame(sequence, payload.buffer.slice(0), FRAME_AUDIO, 0);
+          await this.storage.appendChunk(frame, frameKey(0, sequence));
+          sequence += 1;
+        }
+        this.lastSequence = sequence - 1;
+      } else {
+        this.lastSequence = persisted.highestAckedSequence;
+      }
+    } else {
+      const state = await this.storage.getState();
+      const maxPending = state.pendingChunks.reduce((max, chunk) => Math.max(max, chunk.seq), 0);
+      this.lastSequence = Math.max(this.lastSequence, state.highestAckedSequence, maxPending);
+    }
+    const token = (await this.client.sdkTransport.config.credentials?.getAccessToken?.()) ?? "";
+    const config: DeliveryConfig = {
+      sessionId: this.recordingId,
+      accessToken: token,
+      primaryUrl: this.client.sdkTransport.webSocketBaseUrl,
+      fallbackUrl: this.client.sdkTransport.baseUrl,
+      opfsStore: this.storage,
+      refreshAccessToken: this.client.sdkTransport.config.credentials?.refresh
+        ? async () => (await this.client.sdkTransport.config.credentials!.refresh!()) ?? ""
+        : undefined,
+      onAck: () => void this.refreshProgress(),
+      onPathChanged: (path) => this.update({ path }),
+      onError: (error) => this.update({ error: error.message }),
+    };
+    this.manager = new DeliveryManager(config);
+    await this.manager.start();
+    await this.waitUntilAcknowledged();
+  }
+
+  public async finalize(): Promise<void> {
+    this.update({ status: "finalizing" });
+    try {
+      await this.client.finalize(this.recordingId, {
+        checksumSha256: this.state.checksumSha256 ?? this.options.checksumSha256,
+      });
+      await this.manager?.stop();
+      this.manager = null;
+      this.update({ status: "done", pendingChunks: 0 });
+    } catch (error) {
+      this.update({
+        status: "error",
+        error: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
+    }
+  }
+
+  /** Ask the server to take over live transcription after a local-model failure. */
+  public requestServerTranscription(): boolean {
+    return this.manager?.sendControl({ type: "server_transcription" }) ?? false;
+  }
+
+  public dispose(): void {
+    if (this.manager !== null) {
+      void this.manager.stop();
+      this.manager = null;
+    }
+  }
+
+  private async waitUntilAcknowledged(): Promise<void> {
+    for (;;) {
+      if (this.options.signal?.aborted) {
+        throw new DOMException("upload aborted", "AbortError");
+      }
+      const state = await this.storage.getState();
+      const highest = highestAckedForChannel(state, 0);
+      await this.refreshProgress();
+      if (state.pendingChunks.length === 0 && highest >= this.lastSequence) return;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+  }
+
+  private async refreshProgress(): Promise<void> {
+    const state = await this.storage.getState();
+    const highest = highestAckedForChannel(state, 0);
+    const uploaded = Math.min(this.state.totalBytes, (highest + 1) * this.chunkSize);
+    const delivery: FallbackState = this.manager?.getState() ?? {
+      consecutiveFailures: 0,
+      activePath: this.state.path,
+      pendingChunkCount: state.pendingChunks.length,
+      highestAckedSequence: highest,
+    };
+    this.update({
+      uploadedBytes: uploaded,
+      pendingChunks: state.pendingChunks.length,
+      path: delivery.activePath,
+    });
+  }
+
+  private update(patch: Partial<RecordingUploadState>): void {
+    this.state = { ...this.state, ...patch };
+    for (const listener of this.listeners) listener(this.state);
+    this.options.onProgress?.(this.state);
+  }
+}
+
+async function readSource(
+  source: Blob | Uint8Array | AsyncIterable<Uint8Array> | undefined,
+): Promise<Uint8Array> {
+  if (source === undefined) {
+    throw new Error("an upload source or bytes is required");
+  }
+  if (source instanceof Uint8Array) {
+    return source.slice();
+  }
+  if (source instanceof Blob) {
+    return new Uint8Array(await source.arrayBuffer());
+  }
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  for await (const chunk of source) {
+    chunks.push(chunk.slice());
+    length += chunk.byteLength;
+  }
+  const output = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    output.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return output;
+}

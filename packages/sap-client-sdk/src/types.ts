@@ -79,9 +79,9 @@ export interface ReliableAudioRecorderConfig {
   accessToken: string;
   /** Refresh token for auth renewal. */
   refreshToken: string;
-  /** live-gateway WebSocket URL (e.g. "wss://gateway.example.com"). */
+  /** WebSocket base URL for the recording stream (e.g. "wss://sap.example.com"). */
   primaryUrl: string;
-  /** fallback-ingest HTTP URL (e.g. "https://fallback.example.com"). */
+  /** HTTP base URL (or fallback origin) for same-origin chunk uploads. */
   fallbackUrl: string;
   /** Audio codec. Default "opus". */
   codec?: AudioCodec;

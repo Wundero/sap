@@ -1,0 +1,31 @@
+{
+  "name": "@sap/client-sdk-react",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./src/index.tsx",
+  "exports": {
+    ".": {
+      "types": "./src/index.tsx",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "bun build ./src/index.tsx --outdir ./dist --target browser --external react",
+    "test": "bun test ./tests",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint src/"
+  },
+  "peerDependencies": {
+    "@sap/client-sdk": "workspace:*",
+    "react": ">=18"
+  },
+  "devDependencies": {
+    "@sap/client-sdk": "workspace:*",
+    "@types/react": "19.2.18",
+    "react": "19.2.8",
+    "react-dom": "19.2.8",
+    "typescript": "catalog:"
+  }
+}

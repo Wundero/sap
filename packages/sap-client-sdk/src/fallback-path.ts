@@ -1,5 +1,5 @@
 /**
- * Fallback delivery path: HTTP POST to fallback-ingest.
+ * Fallback delivery path: HTTP POST to the recording chunk endpoint.
  *
  * Chunks are POSTed one frame per request with Bearer auth. A `200` response
  * carries `{"ack":true,"watermark":N}`; non-2xx responses and network errors are
@@ -8,6 +8,7 @@
  */
 
 import { DeliveryError } from "./types";
+import { uploadFrameFromLocalFrame } from "./upload-frame";
 
 /** Default initial retry backoff, in milliseconds. */
 const DEFAULT_BACKOFF_BASE_MS = 1000;
@@ -62,11 +63,12 @@ interface ParsedAck {
 function parseAck(value: unknown): ParsedAck | null {
   if (typeof value !== "object" || value === null) return null;
   const record = value as Record<string, unknown>;
-  if (record.ack !== true) return null;
+  if (record.ack !== true && record.type !== "chunk_ack") return null;
   if (!isValidWatermark(record.watermark)) return null;
+  const rawChannel = record.channel_index ?? record.channel;
   const channel =
-    typeof record.channel === "number" && Number.isInteger(record.channel) && record.channel >= 0
-      ? record.channel
+    typeof rawChannel === "number" && Number.isInteger(rawChannel) && rawChannel >= 0
+      ? rawChannel
       : 0;
   return { watermark: record.watermark, channel };
 }
@@ -93,7 +95,7 @@ export class FallbackPath {
   private closed = false;
 
   /**
-   * @param fallbackUrl fallback-ingest base URL (e.g. `https://fallback.example.com`).
+   * @param fallbackUrl HTTP base URL for recording chunk uploads.
    * @param sessionId Live session identifier.
    * @param accessToken Bearer token.
    * @param onAck Called with the server's ack watermark and channel index.
@@ -118,12 +120,19 @@ export class FallbackPath {
     this.retryDelayMs = this.backoffBaseMs;
   }
 
-  /** Deliver one chunk; returns immediately (retries happen in the background). */
+  /** Deliver one chunk; retries happen in the background after first send. */
   public sendChunk(frame: ArrayBuffer): Promise<void> {
     const key = frameInFlightKey(frame);
     if (this.inFlight.has(key)) return Promise.resolve();
     this.inFlight.set(key, frame);
-    return this.attempt(frame, key);
+    return uploadFrameFromLocalFrame(frame)
+      .then((wire) => this.attempt(wire, key))
+      .catch(() => {
+        this.inFlight.delete(key);
+        this.onError(
+          new DeliveryError("could not encode upload frame", "fallback", "send_failed", true),
+        );
+      });
   }
 
   /** Update the access token used for subsequent requests. */
@@ -139,7 +148,7 @@ export class FallbackPath {
   }
 
   private buildUrl(): string {
-    return `${this.fallbackUrl}/v1/fallback-ingest/${this.sessionId}/chunks`;
+    return `${this.fallbackUrl}/v1/recordings/${this.sessionId}/chunks`;
   }
 
   private async attempt(frame: ArrayBuffer, key: number): Promise<void> {

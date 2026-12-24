@@ -163,6 +163,12 @@ export class DeliveryManager {
     this.requestFlush();
   }
 
+  /** Send a control message through the active WebSocket when available. */
+  public sendControl(value: Record<string, unknown>): boolean {
+    if (!this.started || this.stopped || this.primary === null) return false;
+    return this.primary.sendControl(value);
+  }
+
   /** Snapshot of current delivery state. */
   public getState(): FallbackState {
     return {

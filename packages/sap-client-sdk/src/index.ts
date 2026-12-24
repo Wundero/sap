@@ -37,6 +37,59 @@ export { createStorage, frameKey } from "./opfs-store";
 export type { OPFSStore, StoreState, PendingChunk } from "./opfs-store";
 export { registerServiceWorker, unregisterServiceWorker } from "./sw-register";
 export { DeliveryError } from "./types";
+export { SdkTransport, SdkRequestError } from "./transport";
+export { AsyncJobsClient, SpeakersClient } from "./clients";
+export type { AsyncJob, Speaker } from "./clients";
+export type { ClientConfig, CredentialProvider } from "./transport";
+export { RecordingsClient, RecordingObserver, RecordingUploader } from "./recordings";
+export type {
+  ClientDraft,
+  CreateRecordingRequest,
+  RecordingEvent,
+  RecordingList,
+  RecordingMessage,
+  RecordingObserverState,
+  RecordingPart,
+  RecordingSnapshot,
+  RecordingSource,
+  RecordingSummary,
+  RecordingUploadOptions,
+  RecordingUploadState,
+  RecordingUploaderOptions,
+} from "./recordings";
+export {
+  encodeUploadFrame,
+  decodeUploadFrame,
+  uploadFrameFromLocalFrame,
+  UPLOAD_HEADER_SIZE,
+  sha256,
+  hex,
+} from "./upload-frame";
+export type { DecodedUploadFrame, UploadFrameInput } from "./upload-frame";
+export {
+  LocalModelRegistry,
+  LocalTranscriptionSession,
+  builtInModels,
+  fromPcmStream,
+  fromSegmentFunction,
+  fromStreamFunction,
+  createProxyAssetResolver,
+  loadCactusWhistle,
+  loadMoonshineModel,
+  loadParakeetModel,
+} from "./local";
+export type {
+  LocalModelAssetResolver,
+  LocalModelDescriptor,
+  LocalModelLoadContext,
+  LocalPcmFrame,
+  LocalProviderOptions,
+  LocalTranscriptUpdate,
+  LocalTranscriberInstance,
+  LocalTranscriptionInput,
+  SegmentTranscriberFn,
+  StreamTranscriberFn,
+} from "./local";
 export type {
   AudioCodec,
   DeliveryErrorCode,

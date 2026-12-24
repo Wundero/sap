@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
 const PORT = 4000;
-const FRAME_HEADER_SIZE = 9;
+const FRAME_HEADER_SIZE = 48;
 
 // Package root is two levels up from tests/browser/.
 const here = dirname(fileURLToPath(import.meta.url));
@@ -77,9 +77,9 @@ function decodeFrame(bytes: Uint8Array): Frame {
     throw new Error(`frame too short: ${bytes.byteLength} bytes`);
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const seq = view.getUint32(0);
-  const payloadLength = view.getUint32(4);
-  const flags = view.getUint8(8);
+  const seq = Number(view.getBigUint64(4));
+  const payloadLength = view.getUint32(12);
+  const flags = 0x01;
   const payload = bytes.slice(FRAME_HEADER_SIZE, FRAME_HEADER_SIZE + payloadLength);
   return { seq, flags, payloadLength, payloadBase64: Buffer.from(payload).toString("base64") };
 }
@@ -160,8 +160,8 @@ Bun.serve({
     }
 
     // Primary WebSocket upgrade.
-    if (path.startsWith("/v1/live-sessions/") && path.endsWith("/stream")) {
-      const sessionId = path.slice("/v1/live-sessions/".length, -"/stream".length);
+    if (path.startsWith("/v1/recordings/") && path.endsWith("/stream")) {
+      const sessionId = path.slice("/v1/recordings/".length, -"/stream".length);
       if (server.upgrade(request, { data: { sessionId } })) {
         return undefined;
       }
@@ -169,8 +169,8 @@ Bun.serve({
     }
 
     // Fallback HTTP ingest.
-    if (path.startsWith("/v1/fallback-ingest/") && path.endsWith("/chunks")) {
-      const sessionId = path.slice("/v1/fallback-ingest/".length, -"/chunks".length);
+    if (path.startsWith("/v1/recordings/") && path.endsWith("/chunks")) {
+      const sessionId = path.slice("/v1/recordings/".length, -"/chunks".length);
       return handleFallback(sessionId, request);
     }
 

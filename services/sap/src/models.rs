@@ -104,19 +104,14 @@ impl ModelStore {
             .map_err(|error| format!("parse {}: {error}", path.display()))?;
         let mut by_id = HashMap::new();
         for (index, model) in manifest.models.iter().enumerate() {
-            if model.id.trim().is_empty() {
-                return Err("model id must not be empty".into());
+            if !is_safe_path_component(&model.id) {
+                return Err(format!("invalid model id '{}'", model.id));
             }
             if by_id.insert(model.id.clone(), index).is_some() {
                 return Err(format!("duplicate model id '{}'", model.id));
             }
             for file in &model.files {
-                if file.name.is_empty()
-                    || file.name.contains('/')
-                    || file.name.contains('\\')
-                    || file.name == "."
-                    || file.name == ".."
-                {
+                if !is_safe_path_component(&file.name) {
                     return Err(format!("invalid model file name '{}'", file.name));
                 }
                 if !is_sha256_hex(&file.sha256) {
@@ -161,6 +156,9 @@ impl ModelStore {
         model_id: &str,
         file_name: &str,
     ) -> Result<PathBuf, ApiError> {
+        if !is_safe_path_component(model_id) || !is_safe_path_component(file_name) {
+            return Err(ApiError::BadRequest("invalid model path component".into()));
+        }
         let file = self
             .file(model_id, file_name)
             .ok_or_else(|| ApiError::NotFound("model file not found".into()))?;
@@ -396,6 +394,16 @@ fn is_sha256_hex(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+fn is_safe_path_component(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 128
+        && value != "."
+        && value != ".."
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+}
+
 fn hex_digest(bytes: &[u8]) -> String {
     let mut encoded = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
@@ -408,4 +416,45 @@ fn hex_digest(bytes: &[u8]) -> String {
 /// Builds a model store from a manifest file for tests or embedded setup.
 pub fn store_from_manifest(path: &Path, cache_dir: PathBuf) -> Result<Arc<ModelStore>, String> {
     ModelStore::from_path(path, cache_dir).map(Arc::new)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_unsafe_model_ids_and_file_names() {
+        for id in ["../escape", "a/b", "a\\b", ".", "..", "bad id", ""] {
+            let manifest = json!({
+                "models": [{
+                    "id": id,
+                    "name": "Bad",
+                    "files": []
+                }]
+            });
+            let path = std::env::temp_dir()
+                .join(format!("sap-model-manifest-{}.json", RecordingId::new()));
+            std::fs::write(&path, manifest.to_string()).unwrap();
+            let result = ModelStore::from_path(&path, std::env::temp_dir());
+            let _ = std::fs::remove_file(&path);
+            assert!(result.is_err(), "expected {id:?} to be rejected");
+        }
+        let manifest = json!({
+            "models": [{
+                "id": "valid-model",
+                "name": "Valid",
+                "files": [{
+                    "name": "../escape.bin",
+                    "url": "https://example.test/file",
+                    "sha256": "0".repeat(64)
+                }]
+            }]
+        });
+        let path =
+            std::env::temp_dir().join(format!("sap-model-manifest-{}.json", RecordingId::new()));
+        std::fs::write(&path, manifest.to_string()).unwrap();
+        let result = ModelStore::from_path(&path, std::env::temp_dir());
+        let _ = std::fs::remove_file(&path);
+        assert!(result.is_err());
+    }
 }

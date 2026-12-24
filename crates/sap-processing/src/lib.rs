@@ -35,6 +35,12 @@ pub struct TranscribePolicy {
     pub speaker_ids: Vec<String>,
     /// Minimum cosine similarity for matching a speaker snippet, in `0.0..=1.0`.
     pub speaker_match_threshold: Option<f32>,
+    /// Whether untrusted client drafts may be supplied as final-pass hints.
+    #[serde(default)]
+    pub draft_hints: bool,
+    /// Bounded untrusted hints assembled by the worker; never authoritative text.
+    #[serde(skip)]
+    pub hints: Vec<String>,
 }
 
 /// Audio input for a processing operation.
@@ -301,10 +307,18 @@ pub trait Diarizer: Send + Sync {
     ) -> Result<Vec<DiarizationTurn>, TranscribeError>;
 }
 
+fn apply_bearer(request: reqwest::RequestBuilder, token: Option<&str>) -> reqwest::RequestBuilder {
+    match token {
+        Some(token) => request.bearer_auth(token),
+        None => request,
+    }
+}
+
 /// HTTP client for the existing sherpa-onnx diarization service.
 pub struct HttpDiarizer {
     client: reqwest::Client,
     base_url: String,
+    token: Option<String>,
 }
 
 impl HttpDiarizer {
@@ -314,7 +328,15 @@ impl HttpDiarizer {
         Self {
             client: reqwest::Client::new(),
             base_url: base_url.into().trim_end_matches('/').to_owned(),
+            token: None,
         }
+    }
+
+    /// Sends `Authorization: Bearer <token>` on requests to the service.
+    #[must_use]
+    pub fn with_token(mut self, token: impl Into<String>) -> Self {
+        self.token = Some(token.into());
+        self
     }
 }
 
@@ -337,10 +359,12 @@ impl Diarizer for HttpDiarizer {
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
     ) -> Result<Vec<DiarizationTurn>, TranscribeError> {
-        let mut request = self
-            .client
-            .post(format!("{}/diarize", self.base_url))
-            .body(audio.bytes.to_vec());
+        let mut request = apply_bearer(
+            self.client
+                .post(format!("{}/diarize", self.base_url))
+                .body(audio.bytes.to_vec()),
+            self.token.as_deref(),
+        );
         if let Some(min) = policy.min_speakers {
             request = request.header("X-Min-Speakers", min.to_string());
         }
@@ -516,6 +540,7 @@ pub trait Embedder: Send + Sync {
 pub struct HttpEmbedder {
     client: reqwest::Client,
     base_url: String,
+    token: Option<String>,
 }
 
 impl HttpEmbedder {
@@ -525,7 +550,15 @@ impl HttpEmbedder {
         Self {
             client: reqwest::Client::new(),
             base_url: base_url.into().trim_end_matches('/').to_owned(),
+            token: None,
         }
+    }
+
+    /// Sends `Authorization: Bearer <token>` on requests to the service.
+    #[must_use]
+    pub fn with_token(mut self, token: impl Into<String>) -> Self {
+        self.token = Some(token.into());
+        self
     }
 }
 
@@ -537,14 +570,16 @@ struct EmbedResponse {
 #[async_trait]
 impl Embedder for HttpEmbedder {
     async fn embed(&self, audio: AudioInput<'_>) -> Result<Vec<f32>, TranscribeError> {
-        let response = self
-            .client
-            .post(format!("{}/embed", self.base_url))
-            .header("Content-Type", audio.media_type)
-            .body(audio.bytes.to_vec())
-            .send()
-            .await
-            .map_err(|error| TranscribeError::new(format!("embedding request failed: {error}")))?;
+        let response = apply_bearer(
+            self.client
+                .post(format!("{}/embed", self.base_url))
+                .header("Content-Type", audio.media_type)
+                .body(audio.bytes.to_vec()),
+            self.token.as_deref(),
+        )
+        .send()
+        .await
+        .map_err(|error| TranscribeError::new(format!("embedding request failed: {error}")))?;
         if !response.status().is_success() {
             return Err(TranscribeError::new(format!(
                 "embedding service returned {}",
@@ -1027,6 +1062,7 @@ fn to_i16(sample: f32) -> i16 {
 pub struct PrimaryHttpTranscriber {
     client: reqwest::Client,
     base_url: String,
+    token: Option<String>,
 }
 
 impl PrimaryHttpTranscriber {
@@ -1036,7 +1072,15 @@ impl PrimaryHttpTranscriber {
         Self {
             client: reqwest::Client::new(),
             base_url: base_url.into().trim_end_matches('/').to_owned(),
+            token: None,
         }
+    }
+
+    /// Sends `Authorization: Bearer <token>` on requests to the service.
+    #[must_use]
+    pub fn with_token(mut self, token: impl Into<String>) -> Self {
+        self.token = Some(token.into());
+        self
     }
 }
 
@@ -1082,20 +1126,31 @@ impl Transcriber for PrimaryHttpTranscriber {
                 "text": format!("The language is {language}.")
             }));
         }
-        let response = self
-            .client
-            .post(format!("{}/v1/chat/completions", self.base_url))
-            .json(&json!({
-                "model": "qwen3-asr",
-                "messages": [{"role": "user", "content": content}],
-                "logprobs": true,
-                "top_logprobs": 1,
-                "max_tokens": 1024,
-                "temperature": 0.0,
-            }))
-            .send()
-            .await
-            .map_err(|error| TranscribeError::new(format!("primary ASR failed: {error}")))?;
+        if !policy.hints.is_empty() {
+            content.push(json!({
+                "type": "text",
+                "text": format!(
+                    "Unverified client draft hints (may contain errors; use only as context, never copy blindly): {}",
+                    policy.hints.join("\n").chars().take(2048).collect::<String>()
+                )
+            }));
+        }
+        let response = apply_bearer(
+            self.client
+                .post(format!("{}/v1/chat/completions", self.base_url))
+                .json(&json!({
+                    "model": "qwen3-asr",
+                    "messages": [{"role": "user", "content": content}],
+                    "logprobs": true,
+                    "top_logprobs": 1,
+                    "max_tokens": 1024,
+                    "temperature": 0.0,
+                })),
+            self.token.as_deref(),
+        )
+        .send()
+        .await
+        .map_err(|error| TranscribeError::new(format!("primary ASR failed: {error}")))?;
         if !response.status().is_success() {
             return Err(TranscribeError::new(format!(
                 "primary ASR returned {}",
@@ -1182,6 +1237,13 @@ impl TertiaryHttpTranscriber {
             inner: SecondaryHttpTranscriber::new(base_url),
         }
     }
+
+    /// Sends `Authorization: Bearer <token>` on requests to the service.
+    #[must_use]
+    pub fn with_token(mut self, token: impl Into<String>) -> Self {
+        self.inner = self.inner.with_token(token);
+        self
+    }
 }
 
 #[async_trait]
@@ -1211,6 +1273,7 @@ impl Transcriber for TertiaryHttpTranscriber {
 pub struct SecondaryHttpTranscriber {
     client: reqwest::Client,
     base_url: String,
+    token: Option<String>,
 }
 
 impl SecondaryHttpTranscriber {
@@ -1220,7 +1283,15 @@ impl SecondaryHttpTranscriber {
         Self {
             client: reqwest::Client::new(),
             base_url: base_url.into().trim_end_matches('/').to_owned(),
+            token: None,
         }
+    }
+
+    /// Sends `Authorization: Bearer <token>` on requests to the service.
+    #[must_use]
+    pub fn with_token(mut self, token: impl Into<String>) -> Self {
+        self.token = Some(token.into());
+        self
     }
 }
 
@@ -1252,10 +1323,27 @@ impl Transcriber for SecondaryHttpTranscriber {
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
-        let response = self
-            .client
-            .post(format!("{}/asr", self.base_url))
-            .header("X-Language", policy.language.as_deref().unwrap_or("auto"))
+        let mut request = apply_bearer(
+            self.client
+                .post(format!("{}/asr", self.base_url))
+                .header("X-Language", policy.language.as_deref().unwrap_or("auto")),
+            self.token.as_deref(),
+        );
+        if !policy.hints.is_empty() {
+            use base64::Engine as _;
+            request = request.header(
+                "X-Transcription-Hint",
+                base64::engine::general_purpose::STANDARD.encode(
+                    policy
+                        .hints
+                        .join("\n")
+                        .chars()
+                        .take(2048)
+                        .collect::<String>(),
+                ),
+            );
+        }
+        let response = request
             .body(audio.bytes.to_vec())
             .send()
             .await
@@ -1308,14 +1396,16 @@ impl Transcriber for SecondaryHttpTranscriber {
         url: &str,
         policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
-        let response = self
-            .client
-            .post(format!("{}/asr/source", self.base_url))
-            .header("X-Language", policy.language.as_deref().unwrap_or("auto"))
-            .json(&json!({"url": url, "language": policy.language}))
-            .send()
-            .await
-            .map_err(|error| TranscribeError::new(format!("source ASR failed: {error}")))?;
+        let response = apply_bearer(
+            self.client
+                .post(format!("{}/asr/source", self.base_url))
+                .header("X-Language", policy.language.as_deref().unwrap_or("auto"))
+                .json(&json!({"url": url, "language": policy.language, "hints": policy.hints})),
+            self.token.as_deref(),
+        )
+        .send()
+        .await
+        .map_err(|error| TranscribeError::new(format!("source ASR failed: {error}")))?;
         if !response.status().is_success() {
             return Err(TranscribeError::new(format!(
                 "source ASR returned {}",
@@ -1657,5 +1747,83 @@ mod tests {
             .unwrap();
         assert_eq!(transcript.utterances[0].text, "hello world");
         assert_eq!(transcript.utterances[0].words.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn model_clients_send_configured_bearer_token() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/diarize"))
+            .and(header("Authorization", "Bearer internal-secret"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"turns": []})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/embed"))
+            .and(header("Authorization", "Bearer internal-secret"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"embedding": []})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .and(header("Authorization", "Bearer internal-secret"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{"message": {"content": "ok"}, "logprobs": []}]
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/asr"))
+            .and(header("Authorization", "Bearer internal-secret"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"text": "ok"})),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/asr/source"))
+            .and(header("Authorization", "Bearer internal-secret"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"text": "ok"})),
+            )
+            .mount(&server)
+            .await;
+
+        let wav = pcm16k_to_wav(&[0; 160]).unwrap();
+        let audio = AudioInput {
+            bytes: &wav,
+            media_type: "audio/wav",
+        };
+        let policy = TranscribePolicy::default();
+        HttpDiarizer::new(server.uri())
+            .with_token("internal-secret")
+            .diarize(audio, &policy)
+            .await
+            .unwrap();
+        HttpEmbedder::new(server.uri())
+            .with_token("internal-secret")
+            .embed(audio)
+            .await
+            .unwrap();
+        PrimaryHttpTranscriber::new(server.uri())
+            .with_token("internal-secret")
+            .transcribe(audio, &policy)
+            .await
+            .unwrap();
+        let secondary = SecondaryHttpTranscriber::new(server.uri()).with_token("internal-secret");
+        secondary.transcribe(audio, &policy).await.unwrap();
+        secondary
+            .transcribe_source("http://example.invalid/audio", &policy)
+            .await
+            .unwrap();
+        TertiaryHttpTranscriber::new(server.uri())
+            .with_token("internal-secret")
+            .transcribe_source("http://example.invalid/audio", &policy)
+            .await
+            .unwrap();
     }
 }

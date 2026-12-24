@@ -73,6 +73,12 @@ impl SessionStatus {
 /// An untrusted provisional transcript range supplied by a client.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DraftAnnotation {
+    /// Stable client-owned draft identifier. Older clients may omit it.
+    #[serde(default)]
+    pub draft_id: Option<Uuid>,
+    /// Replaces the previous content for this draft when greater.
+    #[serde(default)]
+    pub revision: Option<u64>,
     /// Stream within the session.
     pub stream_id: u16,
     /// Channel within the stream.

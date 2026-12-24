@@ -7,9 +7,14 @@ pub async fn run(store: Store, audio_stores: AudioStoreRegistry, retention: Dura
     loop {
         match store.prune_finished_jobs(retention).await {
             Ok(objects) => {
-                for object in objects {
+                for object in objects.audio {
                     if let Some(destination) = audio_stores.get(&object.destination) {
                         let _ = destination.delete(&object.object_key).await;
+                    }
+                }
+                for (destination, key) in objects.chunk_keys {
+                    if let Some(store) = audio_stores.get(&destination) {
+                        let _ = store.delete(&key).await;
                     }
                 }
             }

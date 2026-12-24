@@ -7,44 +7,120 @@ use sap_processing::{
 };
 use sap_server::agent::AgentService;
 use sap_server::api;
+use sap_server::auth::AuthService;
 use sap_server::config::Config;
 use sap_server::retention;
 use sap_server::tts::TtsService;
-use sap_server::worker;
+use sap_server::{webhooks as webhook, worker};
 use sap_store::Store;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt::init();
+    if std::env::args().nth(1).as_deref() == Some("bootstrap-sysadmin") {
+        if std::env::var("SAP_BOOTSTRAP_CONFIRM").as_deref() != Ok("1") {
+            return Err("set SAP_BOOTSTRAP_CONFIRM=1 to create a sysadmin key".into());
+        }
+        let database_url = std::env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is required")?;
+        let store = Store::connect(&database_url).await?;
+        let secret = sap_server::admin::bootstrap_sysadmin(&store).await?;
+        println!("{secret}");
+        return Ok(());
+    }
     let config = Config::load()?;
+    let internal_token = std::env::var("SAP_INTERNAL_TOKEN")
+        .ok()
+        .filter(|token| !token.is_empty());
     let store = Store::connect(&config.database_url).await?;
+    let quota_store = store.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+        loop {
+            tick.tick().await;
+            if let Err(error) = quota_store.reap_expired_quotas().await {
+                tracing::warn!(%error, "quota reconciliation failed");
+            }
+        }
+    });
+    let cleanup_store = store.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+        loop {
+            tick.tick().await;
+            if let Err(error) = cleanup_store.prune_expired_idempotency().await {
+                tracing::warn!(%error, "idempotency cleanup failed");
+            }
+            if let Err(error) = cleanup_store
+                .prune_webhook_history(std::time::Duration::from_secs(7 * 24 * 60 * 60))
+                .await
+            {
+                tracing::warn!(%error, "webhook history cleanup failed");
+            }
+        }
+    });
+    let auth = AuthService::new(store.clone(), config.auth_mode);
+    let auth = match config.oidc.clone() {
+        Some(config) => auth.with_oidc(config),
+        None => auth,
+    };
+    auth.ensure_local_owner().await?;
+    if config.auth_mode == sap_server::auth::AuthMode::Disabled {
+        store
+            .allow_destination(
+                sap_server::auth::LOCAL_APP_ID,
+                config.audio_stores.default_name(),
+            )
+            .await?;
+    }
 
-    let embedder: Option<Arc<dyn Embedder>> = config
-        .embedding_url
-        .clone()
-        .map(|url| Arc::new(HttpEmbedder::new(url)) as Arc<dyn Embedder>);
+    let embedder: Option<Arc<dyn Embedder>> = config.embedding_url.clone().map(|url| {
+        let client = HttpEmbedder::new(url);
+        let client = match &internal_token {
+            Some(token) => client.with_token(token),
+            None => client,
+        };
+        Arc::new(client) as Arc<dyn Embedder>
+    });
     let live_transcriber: Option<Arc<dyn Transcriber>> = config
         .asr_url
         .clone()
-        .map(|url| Arc::new(SecondaryHttpTranscriber::new(url)) as Arc<dyn Transcriber>)
-        .or_else(|| {
-            config
-                .asr_primary_url
-                .clone()
-                .map(|url| Arc::new(PrimaryHttpTranscriber::new(url)) as Arc<dyn Transcriber>)
+        .map(|url| {
+            let client = SecondaryHttpTranscriber::new(url);
+            let client = match &internal_token {
+                Some(token) => client.with_token(token),
+                None => client,
+            };
+            Arc::new(client) as Arc<dyn Transcriber>
         })
         .or_else(|| {
-            config
-                .asr_tertiary_url
-                .clone()
-                .map(|url| Arc::new(TertiaryHttpTranscriber::new(url)) as Arc<dyn Transcriber>)
+            config.asr_primary_url.clone().map(|url| {
+                let client = PrimaryHttpTranscriber::new(url);
+                let client = match &internal_token {
+                    Some(token) => client.with_token(token),
+                    None => client,
+                };
+                Arc::new(client) as Arc<dyn Transcriber>
+            })
+        })
+        .or_else(|| {
+            config.asr_tertiary_url.clone().map(|url| {
+                let client = TertiaryHttpTranscriber::new(url);
+                let client = match &internal_token {
+                    Some(token) => client.with_token(token),
+                    None => client,
+                };
+                Arc::new(client) as Arc<dyn Transcriber>
+            })
         });
     let tts = (config.tts_primary_url.is_some() || config.tts_fallback_url.is_some()).then(|| {
-        Arc::new(TtsService::new(
-            config.tts_primary_url.clone(),
-            config.tts_fallback_url.clone(),
-            config.tts_default_voice.clone(),
-        ))
+        Arc::new(
+            TtsService::new(
+                config.tts_primary_url.clone(),
+                config.tts_fallback_url.clone(),
+                config.tts_default_voice.clone(),
+            )
+            .with_internal_token(internal_token.clone()),
+        )
     });
 
     let acoustic_wake: Option<Arc<dyn sap_wake::AcousticWakeBackend>> =
@@ -67,12 +143,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             other => return Err(format!("unknown wake backend: {other}").into()),
         };
     let agent = config.llm_url.clone().map(|url| {
-        Arc::new(AgentService::new(
-            url,
-            config.llm_model.clone(),
-            config.llm_api_key.clone(),
-            config.llm_system_prompt.clone(),
-        ))
+        Arc::new(
+            AgentService::new(
+                url,
+                config.llm_model.clone(),
+                config.llm_api_key.clone(),
+                config.llm_system_prompt.clone(),
+            )
+            .with_internal_token(internal_token.clone()),
+        )
     });
     if let Some(sender) = tts.as_ref().map(|service| service.cancel_sender()) {
         let database_url = config.database_url.clone();
@@ -81,14 +160,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
     if config.api {
+        let models = sap_server::models::ModelStore::from_env().map(Arc::new);
         let state = api::AppState {
             store: store.clone(),
+            auth: auth.clone(),
             audio_stores: config.audio_stores.clone(),
             embedder: embedder.clone(),
             live_transcriber: live_transcriber.clone(),
             tts: tts.clone(),
             agent: agent.clone(),
             acoustic_wake: acoustic_wake.clone(),
+            models,
         };
         let bind = config.bind;
         let app = api::router(state);
@@ -97,29 +179,48 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .await
                 .expect("bind API listener");
             tracing::info!(%bind, "API listening");
-            axum::serve(listener, app).await.expect("API server failed");
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+            )
+            .await
+            .expect("API server failed");
         });
     }
 
     if config.worker {
+        let worker_key = std::env::var("SAP_WORKER_KEY")
+            .map_err(|_| "SAP_WORKER_KEY is required for the worker role")?;
+        if !store
+            .verify_worker_key(&sap_server::auth::hash_credential(&worker_key))
+            .await?
+        {
+            return Err("SAP_WORKER_KEY is not an active worker credential".into());
+        }
         let mut models: Vec<(Box<dyn Transcriber>, f32)> = Vec::new();
         if let Some(url) = config.asr_primary_url.clone() {
-            models.push((
-                Box::new(PrimaryHttpTranscriber::new(url)),
-                config.asr_primary_weight,
-            ));
+            let client = PrimaryHttpTranscriber::new(url);
+            let client = match &internal_token {
+                Some(token) => client.with_token(token),
+                None => client,
+            };
+            models.push((Box::new(client), config.asr_primary_weight));
         }
         if let Some(url) = config.asr_tertiary_url.clone() {
-            models.push((
-                Box::new(TertiaryHttpTranscriber::new(url)),
-                config.asr_tertiary_weight,
-            ));
+            let client = TertiaryHttpTranscriber::new(url);
+            let client = match &internal_token {
+                Some(token) => client.with_token(token),
+                None => client,
+            };
+            models.push((Box::new(client), config.asr_tertiary_weight));
         }
         if let Some(url) = config.asr_url.clone() {
-            models.push((
-                Box::new(SecondaryHttpTranscriber::new(url)),
-                config.asr_secondary_weight,
-            ));
+            let client = SecondaryHttpTranscriber::new(url);
+            let client = match &internal_token {
+                Some(token) => client.with_token(token),
+                None => client,
+            };
+            models.push((Box::new(client), config.asr_secondary_weight));
         }
         let base: Box<dyn Transcriber> = if models.len() == 1 {
             models.remove(0).0
@@ -131,10 +232,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let transcriber: Arc<dyn Transcriber> = match config.diarization_url.clone() {
             Some(diarization_url) => Arc::new(ProcessingPipeline::new(
                 chunked,
-                Some(Box::new(HttpDiarizer::new(diarization_url))),
+                Some(Box::new({
+                    let client = HttpDiarizer::new(diarization_url);
+                    match &internal_token {
+                        Some(token) => client.with_token(token),
+                        None => client,
+                    }
+                })),
             )),
             None => Arc::from(chunked),
         };
+        let webhook_store = store.clone();
+        tokio::spawn(async move {
+            webhook::run_worker(webhook_store).await;
+        });
         for index in 0..config.worker_concurrency {
             let store = store.clone();
             let audio_stores = config.audio_stores.clone();

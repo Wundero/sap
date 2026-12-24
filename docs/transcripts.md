@@ -12,5 +12,4 @@ or both, and may reference the audio object it describes.
 - Work-item results now reference the transcript row rather than duplicating transcript
   content.
 
-Provisional live transcript writing and automatic replacement of provisional results by a
-session's final job are not implemented yet; the schema and statuses support both.
+Provisional live transcript writing replaces the current provisional row and is emitted as a recording event; it is not retained as final revision history. When a session's final job completes, provisional rows are marked superseded and the final becomes the current transcript. Re-running transcription marks older final rows superseded and records a new final revision.

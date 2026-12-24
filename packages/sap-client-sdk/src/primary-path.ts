@@ -1,12 +1,14 @@
 /**
- * Primary delivery path: WebSocket streaming to live-gateway.
+ * Primary delivery path: WebSocket streaming to the recording stream.
  *
  * Chunks are sent as binary WebSocket frames; the server acknowledges them with
  * JSON `{"type":"ack","watermark":N}` messages. A `{"type":"error","code":"auth_expired"}`
  * message (or a close with code 4401) signals an expired access token.
  */
 
+import type { FetchLike } from "./transport";
 import { DeliveryError } from "./types";
+import { uploadFrameFromLocalFrame } from "./upload-frame";
 
 /** WebSocket readyState value for an open connection (WHATWG). */
 const WS_OPEN = 1;
@@ -27,6 +29,14 @@ export interface PrimaryPathOptions {
   backoffBaseMs?: number;
   /** Backoff cap in ms. Default 30000. */
   backoffMaxMs?: number;
+  /** HTTP base URL for minting live tickets. Derived from `primaryUrl` by default. */
+  httpBaseUrl?: string;
+  /** Fetch implementation used for ticket requests. */
+  fetch?: FetchLike;
+  /** Additional HTTP headers used for ticket requests. */
+  getHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
+  /** Injectable WebSocket factory (defaults to the global WebSocket). */
+  openWebSocket?: (url: string) => WebSocket;
 }
 
 /** Default backoff sleep. */
@@ -73,9 +83,14 @@ export class PrimaryPath {
   private readonly sessionId: string;
   private readonly onAck: (watermark: number, channel?: number) => void;
   private readonly onError: (error: DeliveryError) => void;
+  private readonly onEvent?: (event: Record<string, unknown>) => void;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly backoffBaseMs: number;
   private readonly backoffMaxMs: number;
+  private readonly httpBaseUrl: string;
+  private readonly fetchImpl: FetchLike;
+  private readonly getHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
+  private readonly openWebSocket?: (url: string) => WebSocket;
 
   private accessToken: string;
   private ws: WebSocket | null = null;
@@ -85,7 +100,10 @@ export class PrimaryPath {
   private stopped = true;
   private reconnectPending = false;
   private generation = 0;
+  private retryAfterAttempt = false;
   private connectAttempt: Promise<boolean> | null = null;
+  private flushing = false;
+  private flushRequested = false;
 
   /**
    * @param primaryUrl live-gateway base URL (e.g. `wss://gateway.example.com`).
@@ -101,15 +119,22 @@ export class PrimaryPath {
     onAck: (watermark: number, channel?: number) => void,
     onError: (error: DeliveryError) => void,
     options: PrimaryPathOptions = {},
+    onEvent?: (event: Record<string, unknown>) => void,
   ) {
     this.primaryUrl = primaryUrl;
     this.sessionId = sessionId;
     this.accessToken = accessToken;
     this.onAck = onAck;
     this.onError = onError;
+    this.onEvent = onEvent;
     this.sleep = options.sleep ?? defaultSleep;
     this.backoffBaseMs = options.backoffBaseMs ?? DEFAULT_BACKOFF_BASE_MS;
     this.backoffMaxMs = options.backoffMaxMs ?? DEFAULT_BACKOFF_MAX_MS;
+    this.httpBaseUrl =
+      options.httpBaseUrl ?? primaryUrl.replace(/^ws/, "http").replace(/\/$/, "");
+    this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
+    this.getHeaders = options.getHeaders;
+    this.openWebSocket = options.openWebSocket;
     this.retryDelayMs = this.backoffBaseMs;
   }
 
@@ -130,7 +155,13 @@ export class PrimaryPath {
         this.connectAttempt = null;
       });
       void attempt.then((opened) => {
-        if (!opened && !this.stopped) this.scheduleReconnect();
+        if (this.retryAfterAttempt && !this.stopped) {
+          this.retryAfterAttempt = false;
+          this.retryDelayMs = this.backoffBaseMs;
+          void this.connect();
+        } else if (!opened && !this.stopped) {
+          this.scheduleReconnect();
+        }
       });
     }
     return this.connectAttempt.then(() => undefined);
@@ -153,25 +184,29 @@ export class PrimaryPath {
     });
   }
 
-  /** Queue a chunk (or send immediately when connected). Deduplicated by channel+seq. */
-  public sendChunk(frame: ArrayBuffer): void {
+  /** Queue a local frame and send it in sequence order when connected. */
+  public sendChunk(frame: ArrayBuffer): Promise<void> {
     const key = frameQueueKey(frame);
-    const ws = this.ws;
-    if (ws !== null && ws.readyState === WS_OPEN) {
-      try {
-        ws.send(frame);
-        this.queue.delete(key);
-        return;
-      } catch {
-        // Fall through to queue on send failure.
-      }
-    }
     this.queue.set(key, frame);
+    return this.flushQueue();
+  }
+
+  /** Send a JSON control message on the current socket, if connected. */
+  public sendControl(value: Record<string, unknown>): boolean {
+    const ws = this.ws;
+    if (ws === null || ws.readyState !== WS_OPEN) return false;
+    try {
+      ws.send(JSON.stringify(value));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** Update the access token used for subsequent (re)connections. */
   public setAccessToken(token: string): void {
     this.accessToken = token;
+    if (this.connectAttempt !== null) this.retryAfterAttempt = true;
   }
 
   /** Close the socket, drop the queue, and stop auto-reconnect. */
@@ -183,22 +218,75 @@ export class PrimaryPath {
     this.closeSocket();
   }
 
-  private buildUrl(): string {
-    return `${this.primaryUrl}/v1/live-sessions/${this.sessionId}/stream?access_token=${encodeURIComponent(
-      this.accessToken,
+  private buildUrl(ticket: string): string {
+    return `${this.primaryUrl}/v1/recordings/${this.sessionId}/stream?ticket=${encodeURIComponent(
+      ticket,
     )}`;
   }
 
-  private openOnce(): Promise<boolean> {
+  private async fetchTicket(): Promise<string | null> {
+    try {
+      const headers: Record<string, string> = {
+        ...(this.getHeaders ? await this.getHeaders() : {}),
+        "Content-Type": "application/json",
+      };
+      if (this.accessToken && headers.Authorization === undefined && headers.authorization === undefined) {
+        headers.Authorization = `Bearer ${this.accessToken}`;
+      }
+      const response = await this.fetchImpl(`${this.httpBaseUrl}/v1/live-tickets`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          resource_kind: "recording",
+          resource_id: this.sessionId,
+          operation: "stream",
+        }),
+      });
+      if (response.status === 401) {
+        this.onError(
+          new DeliveryError("primary access token expired", "primary", "auth_expired", true),
+        );
+        return null;
+      }
+      if (!response.ok) {
+        this.onError(
+          new DeliveryError(
+            `live ticket request failed with HTTP ${response.status}`,
+            "primary",
+            "connect_failed",
+            response.status >= 500,
+          ),
+        );
+        return null;
+      }
+      const body = (await response.json()) as Record<string, unknown>;
+      return typeof body.ticket === "string" && body.ticket.length > 0 ? body.ticket : null;
+    } catch (error) {
+      this.onError(
+        new DeliveryError(
+          `live ticket request failed: ${error instanceof Error ? error.message : String(error)}`,
+          "primary",
+          "connect_failed",
+          true,
+        ),
+      );
+      return null;
+    }
+  }
+
+  private async openOnce(): Promise<boolean> {
     this.closeSocket();
+    const ticket = await this.fetchTicket();
+    if (ticket === null) return false;
     let ws: WebSocket;
     try {
-      ws = new WebSocket(this.buildUrl());
+      const url = this.buildUrl(ticket);
+      ws = this.openWebSocket ? this.openWebSocket(url) : new WebSocket(url);
     } catch {
       this.onError(
         new DeliveryError("primary websocket construction failed", "primary", "connect_failed", true),
       );
-      return Promise.resolve(false);
+      return false;
     }
     this.ws = ws;
 
@@ -212,7 +300,7 @@ export class PrimaryPath {
 
       ws.onopen = () => {
         this.retryDelayMs = this.backoffBaseMs;
-        this.flushQueue();
+        void this.flushQueue();
         settle(true);
       };
       ws.onmessage = (event: MessageEvent) => {
@@ -246,29 +334,71 @@ export class PrimaryPath {
     }
     if (typeof parsed !== "object" || parsed === null) return;
     const record = parsed as Record<string, unknown>;
-    if (record.type === "ack" && isValidWatermark(record.watermark)) {
+    if (
+      (record.type === "ack" || record.type === "chunk_ack") &&
+      isValidWatermark(record.watermark)
+    ) {
+      const rawChannel = record.channel_index ?? record.channel;
       const channel =
-        typeof record.channel === "number" && Number.isInteger(record.channel) && record.channel >= 0
-          ? record.channel
+        typeof rawChannel === "number" && Number.isInteger(rawChannel) && rawChannel >= 0
+          ? rawChannel
           : 0;
       this.onAck(record.watermark, channel);
       return;
     }
     if (record.type === "error" && record.code === "auth_expired") {
       this.onError(new DeliveryError("primary access token expired", "primary", "auth_expired", true));
+      return;
     }
+    this.onEvent?.(record);
   }
 
-  private flushQueue(): void {
+  private async flushQueue(): Promise<void> {
     const ws = this.ws;
     if (ws === null || ws.readyState !== WS_OPEN) return;
-    const ordered = [...this.queue.entries()].sort((a, b) => a[0] - b[0]).map((entry) => entry[1]);
-    this.queue.clear();
-    for (const frame of ordered) {
-      try {
-        ws.send(frame);
-      } catch {
-        break;
+    if (this.flushing) {
+      this.flushRequested = true;
+      return;
+    }
+    this.flushing = true;
+    try {
+      for (;;) {
+        const ordered = [...this.queue.entries()].sort((a, b) => a[0] - b[0]);
+        const next = ordered[0];
+        if (next === undefined || this.ws !== ws || ws.readyState !== WS_OPEN) break;
+        const [key, localFrame] = next;
+        this.queue.delete(key);
+        let wire: ArrayBuffer;
+        try {
+          wire = await uploadFrameFromLocalFrame(localFrame);
+        } catch (error) {
+          this.queue.set(key, localFrame);
+          this.onError(
+            new DeliveryError(
+              `could not encode upload frame: ${String(error)}`,
+              "primary",
+              "send_failed",
+              true,
+            ),
+          );
+          break;
+        }
+        if (this.ws !== ws || ws.readyState !== WS_OPEN) {
+          this.queue.set(key, localFrame);
+          break;
+        }
+        try {
+          ws.send(wire);
+        } catch {
+          this.queue.set(key, localFrame);
+          break;
+        }
+      }
+    } finally {
+      this.flushing = false;
+      if (this.flushRequested) {
+        this.flushRequested = false;
+        void this.flushQueue();
       }
     }
   }

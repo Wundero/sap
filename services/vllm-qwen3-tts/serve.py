@@ -5,20 +5,37 @@ CustomVoice (preset speaker) mode ONLY. Voice cloning via `reference_audio`
 (the model's Base/cloning path) is intentionally not implemented and is
 rejected at the HTTP boundary (`extra="forbid"`) before any model call.
 """
+import hmac
 import os
 import struct
 import logging
 from typing import Iterator, Optional
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+INTERNAL_TOKEN = os.environ.get("SAP_INTERNAL_TOKEN") or None
+
 app = FastAPI(title="vllm-qwen3-tts")
+
+
+@app.middleware("http")
+async def require_internal_token(request: Request, call_next):
+    if INTERNAL_TOKEN and request.url.path != "/health":
+        auth = request.headers.get("authorization", "")
+        token = auth[len("Bearer "):] if auth.startswith("Bearer ") else ""
+        if not hmac.compare_digest(token.encode(), INTERNAL_TOKEN.encode()):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Unauthorized"},
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+    return await call_next(request)
 
 # Lazy-loaded vLLM-Omni TTS engine
 engine = None

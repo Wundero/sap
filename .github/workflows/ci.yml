@@ -4,7 +4,6 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
 
 env:
   CARGO_TERM_COLOR: always
@@ -32,14 +31,6 @@ jobs:
           --health-timeout 3s
           --health-retries 10
 
-      s3:
-        image: chrislusf/seaweedfs:4.59
-        env:
-          AWS_ACCESS_KEY_ID: admin
-          AWS_SECRET_ACCESS_KEY: secret
-          S3_BUCKET: my-bucket
-        ports: ["8333:8333"]
-
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
@@ -60,6 +51,24 @@ jobs:
         run: cargo test -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server
         env:
           TEST_DATABASE_URL: postgres://sap:sap@localhost:5432/sap
+      - name: Start SeaweedFS S3 service
+        run: |
+          docker rm -f sap-s3 >/dev/null 2>&1 || true
+          docker run --rm -d --name sap-s3 \
+            -p 8333:8333 \
+            -e AWS_ACCESS_KEY_ID=admin \
+            -e AWS_SECRET_ACCESS_KEY=secret \
+            -e S3_BUCKET=my-bucket \
+            chrislusf/seaweedfs:4.59 \
+            mini -dir=/data -volume.max=1000
+          for attempt in $(seq 1 60); do
+            if curl -s -o /dev/null http://localhost:8333/; then
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs sap-s3
+          exit 1
       - name: S3 integration test
         run: cargo test -p sap-audio-store --features s3 --test s3_integration
         env:
@@ -104,3 +113,41 @@ jobs:
       - run: bun run test
       - run: bun run typecheck
       - run: bun run lint
+      - name: Install Playwright browsers
+        run: bunx playwright install --with-deps chromium firefox webkit
+      - name: Browser end-to-end tests
+        run: bun run test:browser
+
+  client-sdk-react:
+    name: Client SDK React (test + lint)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v1
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - run: bun run --cwd packages/sap-client-sdk build
+      - run: bun run test
+        working-directory: packages/sap-client-sdk-react
+      - run: bun run typecheck
+        working-directory: packages/sap-client-sdk-react
+      - run: bun run lint
+        working-directory: packages/sap-client-sdk-react
+
+  server-sdk:
+    name: Server SDK (test + lint)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/sap-server-sdk
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v1
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - run: bun run test
+      - run: bun run typecheck
+      - run: bun run lint
+      - run: bun scripts/generate-zod.mjs --check

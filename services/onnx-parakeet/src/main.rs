@@ -2,7 +2,7 @@
 
 use anyhow::Context;
 use axum::{
-    Router,
+    Router, middleware,
     routing::{get, post},
 };
 use sherpa_onnx::{OfflineRecognizerConfig, OfflineTransducerModelConfig};
@@ -10,7 +10,7 @@ use std::{env, sync::Arc};
 
 mod handler;
 
-use handler::{AppState, SherpaAsrEngine, health, transcribe, transcribe_source};
+use handler::{AppState, SherpaAsrEngine, health, require_bearer, transcribe, transcribe_source};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -40,11 +40,18 @@ async fn main() -> anyhow::Result<()> {
         engine: Arc::new(engine),
     };
 
-    let app = Router::new()
-        .route("/health", get(health))
+    let internal_token = env::var("SAP_INTERNAL_TOKEN")
+        .ok()
+        .filter(|value| !value.is_empty());
+    let protected = Router::new()
         .route("/asr", post(transcribe))
         .route("/asr/source", post(transcribe_source))
+        .route_layer(middleware::from_fn_with_state(
+            internal_token,
+            require_bearer,
+        ))
         .with_state(state);
+    let app = Router::new().route("/health", get(health)).merge(protected);
 
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}"))
         .await

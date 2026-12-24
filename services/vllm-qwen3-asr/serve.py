@@ -1,4 +1,4 @@
-"""vllm-qwen3-asr: Qwen3-ASR served through the official qwen-asr runtime."""
+"""vllm-qwen3-asr: Qwen3-ASR served through native Transformers."""
 import asyncio
 import base64
 import hmac
@@ -17,6 +17,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("qwen3-asr")
 
 MODEL_PATH = os.environ.get("MODEL_PATH", "/models/qwen3-asr-1.7b")
+MAX_NEW_TOKENS = 1024
 LANGUAGE_NAMES = {
     "ar": "Arabic",
     "de": "German",
@@ -55,25 +56,27 @@ async def require_internal_token(request: Request, call_next):
 
 
 model = None
+processor = None
 inference_lock = threading.Lock()
 
 
 @app.on_event("startup")
 def load_model():
-    global model
+    global model, processor
     import torch
-    from qwen_asr import Qwen3ASRModel
+    from transformers import Qwen3ASRForConditionalGeneration, Qwen3ASRProcessor
 
     device = "cuda:0" if torch.cuda.is_available() else "cpu"
     dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
     logger.info("loading %s on %s", MODEL_PATH, device)
-    model = Qwen3ASRModel.from_pretrained(
+    loaded_processor = Qwen3ASRProcessor.from_pretrained(MODEL_PATH)
+    loaded_model = Qwen3ASRForConditionalGeneration.from_pretrained(
         MODEL_PATH,
         dtype=dtype,
         device_map=device,
-        max_inference_batch_size=1,
-        max_new_tokens=1024,
+        use_kernels=False,
     )
+    processor, model = loaded_processor, loaded_model
     logger.info("model loaded")
 
 
@@ -133,31 +136,35 @@ def extract_request(payload):
 
 def transcribe(audio_base64, language):
     import torch
-    from qwen_asr import parse_asr_output
-    from qwen_asr.inference.qwen3_asr import normalize_audios
 
     samples, rate = decode_audio(audio_base64)
-    wav = normalize_audios((samples, rate))[0]
-    prompt = model._build_text_prompt(context="", force_language=language)
-    inputs = model.processor(
-        text=[prompt], audio=[wav], return_tensors="pt", padding=True
+    if rate != 16000:
+        import librosa
+
+        samples = librosa.resample(samples, orig_sr=rate, target_sr=16000)
+    inputs = processor.apply_transcription_request(
+        audio=samples,
+        language=language,
+        prompt="",
+        return_tensors="pt",
     )
-    inputs = inputs.to(model.model.device).to(model.model.dtype)
+    inputs = inputs.to(model.device).to(model.dtype)
     with inference_lock:
-        generated = model.model.generate(
+        generated = model.generate(
             **inputs,
-            max_new_tokens=model.max_new_tokens,
+            max_new_tokens=MAX_NEW_TOKENS,
+            return_dict_in_generate=True,
             output_scores=True,
         )
     prompt_length = inputs["input_ids"].shape[1]
     token_ids = generated.sequences[:, prompt_length:]
-    tokenizer = model.processor.tokenizer
+    tokenizer = processor.tokenizer
     decoded = tokenizer.batch_decode(
         token_ids,
         skip_special_tokens=True,
         clean_up_tokenization_spaces=False,
     )[0]
-    _, text = parse_asr_output(decoded, user_language=language)
+    text = processor.parse_output(decoded)["transcription"]
 
     logprobs = []
     for step, logits in enumerate(generated.scores):

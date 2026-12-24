@@ -1,8 +1,8 @@
 # vllm-qwen3-asr — Qwen3-ASR service
 
-Qwen3-ASR (1.7B) served with the official `qwen-asr` runtime using its transformers backend.
-The service directory name is retained for compatibility with existing deployment config.
-It requires an NVIDIA GPU with CUDA.
+Qwen3-ASR (1.7B) served through the native `transformers` implementation using the
+official `Qwen/Qwen3-ASR-1.7B-hf` checkpoint. The service directory name is retained for
+compatibility with existing deployment config. It requires an NVIDIA GPU with CUDA.
 
 ## Endpoints
 

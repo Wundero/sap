@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { RecordingsClient, SdkTransport } from "@sap/client-sdk";
+import { RecordingsClient, SdkTransport } from "@sam-audio/client-sdk";
 import { SapClientProvider, useRecordings } from "../src/index";
 
 function Probe() {

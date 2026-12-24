@@ -17,7 +17,7 @@ import {
   type RecordingObserverState,
   type RecordingSnapshot,
   type RecordingSummary,
-} from "@sap/client-sdk";
+} from "@sam-audio/client-sdk";
 
 const ClientContext = createContext<RecordingsClient | null>(null);
 

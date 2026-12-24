@@ -1,5 +1,5 @@
 {
-  "name": "@sap/onnx-diarization",
+  "name": "@sam-audio/onnx-diarization",
   "private": true,
   "license": "MIT OR Apache-2.0",
   "scripts": {

@@ -1,6 +1,6 @@
 # Client SDK capabilities
 
-Status: **implemented foundation.** `@sap/client-sdk` now exposes recordings as the primary resource, with durable checksummed uploads over WebSocket and HTTP, transcript/draft events, audio retrieval, delete/retry, async job and speaker snippet clients, and an opt-in on-device transcription registry. `@sap/client-sdk-react` provides thin React bindings over the same controllers.
+Status: **implemented foundation.** `@sam-audio/client-sdk` now exposes recordings as the primary resource, with durable checksummed uploads over WebSocket and HTTP, transcript/draft events, audio retrieval, delete/retry, async job and speaker snippet clients, and an opt-in on-device transcription registry. `@sam-audio/client-sdk-react` provides thin React bindings over the same controllers.
 
 ## Live session and event client
 

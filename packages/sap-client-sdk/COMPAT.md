@@ -1,6 +1,6 @@
 # SAP Client SDK — Browser Compatibility Matrix
 
-Compatibility of the `@sap/client-sdk` delivery/capture features across the
+Compatibility of the `@sam-audio/client-sdk` delivery/capture features across the
 three major browser engines. The matrix below documents *capability*, not what
 this repository's CI actually executes — see [CI coverage](#ci-coverage).
 

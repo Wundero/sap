@@ -313,12 +313,19 @@ impl LiveSession {
             }
         }
         let mut pending_pcm = Vec::new();
+        let mut decoder_failed = false;
         if let Some(decoder) = &mut decoder {
-            let drained = decoder.drain(Duration::from_millis(300)).await;
-            let skip = usize::try_from(processed_ms.min(1_000_000) * 16).unwrap_or(0);
-            if skip < drained.len() {
-                pending_pcm.extend_from_slice(&drained[skip..]);
+            if let Ok(drained) = decoder.drain(Duration::from_millis(300)).await {
+                let skip = usize::try_from(processed_ms.min(1_000_000) * 16).unwrap_or(0);
+                if skip < drained.len() {
+                    pending_pcm.extend_from_slice(&drained[skip..]);
+                }
+            } else {
+                decoder_failed = true;
             }
+        }
+        if decoder_failed {
+            decoder = None;
         }
         transcript.status = TranscriptStatus::Provisional;
         Ok(Self {
@@ -355,9 +362,12 @@ impl LiveSession {
             return Ok(None);
         };
         if let Some(decoder) = &mut self.decoder {
-            self.pending_pcm
-                .extend(decoder.drain(Duration::from_millis(300)).await);
-        } else {
+            match decoder.drain(Duration::from_millis(300)).await {
+                Ok(samples) => self.pending_pcm.extend(samples),
+                Err(_) => self.decoder = None,
+            }
+        }
+        if self.pending_pcm.is_empty() {
             if let Some(spool) = &mut self.spool {
                 let _ = tokio::io::AsyncWriteExt::flush(spool).await;
             }
@@ -370,23 +380,6 @@ impl LiveSession {
             let skip = usize::try_from(self.processed_ms * 16).unwrap_or(usize::MAX);
             if skip < pcm.len() {
                 self.pending_pcm.extend_from_slice(&pcm[skip..]);
-            }
-        }
-        if self.pending_pcm.is_empty() {
-            if let Some(spool) = &mut self.spool {
-                let _ = tokio::io::AsyncWriteExt::flush(spool).await;
-            }
-            let bytes = tokio::fs::read(&self.spool_path)
-                .await
-                .map_err(|error| error.to_string())?;
-            if !bytes.is_empty() {
-                let pcm = decode_pcm16k(&bytes, &self.record.media_type)
-                    .await
-                    .map_err(|error| error.to_string())?;
-                let skip = usize::try_from(self.processed_ms * 16).unwrap_or(usize::MAX);
-                if skip < pcm.len() {
-                    self.pending_pcm.extend_from_slice(&pcm[skip..]);
-                }
             }
         }
         if self.pending_pcm.len() < 8_000 {

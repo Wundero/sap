@@ -36,6 +36,13 @@ async fn s3_roundtrip_streams_small_and_multipart_objects() {
             store.head(&key).await.expect("head").size,
             data.len() as u64
         );
+        assert!(
+            store
+                .signed_get_url(&key)
+                .await
+                .expect("signed url")
+                .is_some()
+        );
 
         let mut stream = store.get(&key).await.expect("get");
         let mut roundtrip = Vec::new();

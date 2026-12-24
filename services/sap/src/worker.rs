@@ -42,67 +42,84 @@ impl WorkHandler for TranscriptionHandler {
         let audio_store = self.audio_stores.get(&audio.destination).ok_or_else(|| {
             HandlerError::new(format!("unknown destination {}", audio.destination))
         })?;
-        let mut reader = audio_store
-            .get(&audio.object_key)
-            .await
-            .map_err(|error| HandlerError::new(error.to_string()))?;
-        let mut bytes = Vec::new();
-        reader
-            .read_to_end(&mut bytes)
-            .await
-            .map_err(|error| HandlerError::new(error.to_string()))?;
         let policy: TranscribePolicy = serde_json::from_value(claim.input.clone())
             .map_err(|error| HandlerError::new(format!("invalid policy: {error}")))?;
-        let mut transcript = self
-            .transcriber
-            .transcribe(
-                AudioInput {
-                    bytes: &bytes,
-                    media_type: &audio.media_type,
-                },
-                &policy,
-            )
-            .await
-            .map_err(|error| HandlerError::new(error.to_string()))?;
-        if let Some(embedder) = &self.embedder {
-            let speakers = self
-                .store
-                .list_speakers_with_embeddings()
+        let source_url = if self.embedder.is_none() && self.transcriber.supports_source() {
+            audio_store
+                .signed_get_url(&audio.object_key)
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+        let transcript = if let Some(url) = source_url {
+            self.transcriber
+                .transcribe_source(&url, &policy)
+                .await
+                .map_err(|error| HandlerError::new(error.to_string()))?
+        } else {
+            let mut reader = audio_store
+                .get(&audio.object_key)
                 .await
                 .map_err(|error| HandlerError::new(error.to_string()))?;
-            let candidates: Vec<SpeakerCandidate> = speakers
-                .into_iter()
-                .filter(|entry| {
-                    policy.speaker_ids.is_empty()
-                        || policy.speaker_ids.contains(&entry.speaker.external_id)
-                })
-                .map(|entry| SpeakerCandidate {
-                    external_id: entry.speaker.external_id,
-                    display_name: entry.speaker.display_name,
-                    embeddings: entry.embeddings,
-                })
-                .collect();
-            let threshold = policy
-                .speaker_match_threshold
-                .unwrap_or(DEFAULT_MATCH_THRESHOLD);
-            if !(0.0..=1.0).contains(&threshold) {
-                return Err(HandlerError::new(
-                    "speaker_match_threshold must be between 0 and 1",
-                ));
+            let mut bytes = Vec::new();
+            reader
+                .read_to_end(&mut bytes)
+                .await
+                .map_err(|error| HandlerError::new(error.to_string()))?;
+            let mut transcript = self
+                .transcriber
+                .transcribe(
+                    AudioInput {
+                        bytes: &bytes,
+                        media_type: &audio.media_type,
+                    },
+                    &policy,
+                )
+                .await
+                .map_err(|error| HandlerError::new(error.to_string()))?;
+            if let Some(embedder) = &self.embedder {
+                let speakers = self
+                    .store
+                    .list_speakers_with_embeddings()
+                    .await
+                    .map_err(|error| HandlerError::new(error.to_string()))?;
+                let candidates: Vec<SpeakerCandidate> = speakers
+                    .into_iter()
+                    .filter(|entry| {
+                        policy.speaker_ids.is_empty()
+                            || policy.speaker_ids.contains(&entry.speaker.external_id)
+                    })
+                    .map(|entry| SpeakerCandidate {
+                        external_id: entry.speaker.external_id,
+                        display_name: entry.speaker.display_name,
+                        embeddings: entry.embeddings,
+                    })
+                    .collect();
+                let threshold = policy
+                    .speaker_match_threshold
+                    .unwrap_or(DEFAULT_MATCH_THRESHOLD);
+                if !(0.0..=1.0).contains(&threshold) {
+                    return Err(HandlerError::new(
+                        "speaker_match_threshold must be between 0 and 1",
+                    ));
+                }
+                match_speakers(
+                    AudioInput {
+                        bytes: &bytes,
+                        media_type: &audio.media_type,
+                    },
+                    &mut transcript,
+                    &candidates,
+                    embedder.as_ref(),
+                    threshold,
+                )
+                .await
+                .map_err(|error| HandlerError::new(error.to_string()))?;
             }
-            match_speakers(
-                AudioInput {
-                    bytes: &bytes,
-                    media_type: &audio.media_type,
-                },
-                &mut transcript,
-                &candidates,
-                embedder.as_ref(),
-                threshold,
-            )
-            .await
-            .map_err(|error| HandlerError::new(error.to_string()))?;
-        }
+            transcript
+        };
         self.store
             .complete_transcription(claim, &transcript)
             .await

@@ -1338,3 +1338,11 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - Workers use `ChunkedTranscriber` with bounded `asr_window_ms` (default 30s), invoking existing model APIs per window. ONNX ASR services added `/asr/source` storage-range fetch while retaining `/asr`.
 - Postgres queue priority/partition tests added; TTS cancellation uses LISTEN/NOTIFY with in-process broadcast, no per-chunk DB polling.
 - Model services renamed by runtime/model (`onnx-*`, `vllm-*`, `torch-*`).
+
+### Addressing remaining limits
+
+- LLM replies stream via SSE, accumulate sentence boundaries, and pipeline each completed sentence into TTS.
+- Live sessions use Symphonia/Opus + Rubato streaming first with ffmpeg fallback; only unprocessed PCM and a disk spool remain in memory/disk.
+- Worker windowing incrementally decodes into windows instead of decoding all PCM first.
+- Audio stores can expose signed GET URLs; S3 implements them. Workers automatically use model `/asr/source` when signed URL exists, all configured models support sources, and no diarizer/embedding comparison needs local bytes.
+- ONNX ASR services expose `/asr/source` for storage URL/range fetches while keeping legacy `/asr`.

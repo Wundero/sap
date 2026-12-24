@@ -97,10 +97,9 @@ and `channel_index`, plus `transcript` as the first entry for single-stream clie
 - Assembly requires each stream/channel sequence to start at zero; gaps fail the attempt.
 - After assembly, chunk objects and metadata are deleted because the assembled audio object
   is the retained source.
-- Each live connection uses a persistent streaming `ffmpeg` decoder to produce new PCM
-  without re-decoding the accumulated container. Only unprocessed PCM and a temporary disk
-  spool for encoded input are retained; reconnect replay skips already-transcribed audio.
-- Non-live decoding uses Symphonia/Opus plus Rubato resampling with ffmpeg fallback.
+- Live connections decode with Symphonia/Opus plus Rubato resampling; ffmpeg is used as
+  fallback on decode failure. Only unprocessed PCM and a temporary disk spool for encoded
+  input are retained; reconnect replay skips already-transcribed audio.
 - Draft ranges are now validated against the decoded duration of committed audio and its
   stream/channel, but they are still not used as hints by the final transcription pass.
 - `ffmpeg` must be installed wherever the API role processes live audio.

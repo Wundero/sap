@@ -9,10 +9,10 @@
 ## Bounded window protocol
 
 Workers wrap model transcription in `ChunkedTranscriber` (config
-`worker.asr_window_ms` / `SAP_ASR_WINDOW_MS`, default 30000 ms). The worker decodes PCM
-once, splits it into bounded windows, encodes each as WAV, calls the existing inline model
-endpoints with only that window, offsets timestamps, and merges utterances. This caps each
-model request body and works with all existing model services.
+`worker.asr_window_ms` / `SAP_ASR_WINDOW_MS`, default 30000 ms). It incrementally decodes
+PCM as the input is fed, splits it into bounded windows, encodes each as WAV, calls the
+existing inline model endpoints with only that window, offsets timestamps, and merges
+utterances. This caps each model request body and avoids buffering the full decoded PCM.
 
 ## Storage-source protocol
 
@@ -26,6 +26,11 @@ The model service fetches the URL (using an HTTP `Range` header when byte bounds
 given), decodes only that response, and returns the same response schema as `/asr`. This
 lets callers provide a storage URL/range instead of transferring full audio through the
 worker. Legacy `/asr` remains available.
+
+Workers automatically select this protocol when the destination exposes a signed GET URL
+(S3-compatible destinations), every configured ASR model supports storage sources, and no
+diarizer/embedding comparison requires local bytes. Otherwise workers use bounded inline
+windows.
 
 ## Live decoder path
 

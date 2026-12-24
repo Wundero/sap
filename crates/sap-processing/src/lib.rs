@@ -56,6 +56,22 @@ pub trait Transcriber: Send + Sync {
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError>;
+
+    /// Whether this implementation can fetch audio directly from a storage URL.
+    fn supports_source(&self) -> bool {
+        false
+    }
+
+    /// Transcribes audio fetched directly from a storage URL.
+    async fn transcribe_source(
+        &self,
+        _url: &str,
+        _policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        Err(TranscribeError::new(
+            "transcriber does not support storage sources",
+        ))
+    }
 }
 
 /// Splits audio into bounded windows and invokes a transcriber per window.
@@ -84,36 +100,45 @@ impl Transcriber for ChunkedTranscriber {
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
-        let pcm = decode_pcm16k(audio.bytes, audio.media_type).await?;
-        let window_samples = usize::try_from(self.window_ms * 16).unwrap_or(usize::MAX);
+        let window_samples = usize::try_from(self.window_ms * 16)
+            .unwrap_or(usize::MAX)
+            .max(1);
+        let mut decoder = StreamingAudioDecoder::new()?;
+        let mut pending = Vec::<i16>::new();
         let mut utterances = Vec::new();
         let mut language = None;
         let mut offset_ms = 0_u64;
-        for chunk in pcm.chunks(window_samples.max(1)) {
-            let wav = pcm16k_to_wav(chunk)?;
-            let mut part = self
-                .inner
-                .transcribe(
-                    AudioInput {
-                        bytes: &wav,
-                        media_type: "audio/wav",
-                    },
+        for chunk in audio.bytes.chunks(64 * 1024) {
+            decoder.push(chunk).await?;
+            pending.extend(decoder.drain(std::time::Duration::from_millis(2)).await?);
+            while pending.len() >= window_samples {
+                let window: Vec<i16> = pending.drain(..window_samples).collect();
+                transcribe_window(
+                    self.inner.as_ref(),
+                    &window,
                     policy,
+                    offset_ms,
+                    &mut utterances,
+                    &mut language,
                 )
                 .await?;
-            if language.is_none() {
-                language = part.language.take();
+                offset_ms += u64::try_from(window.len() * 1000 / 16_000).unwrap_or(0);
             }
-            for mut utterance in part.utterances {
-                utterance.start_ms += offset_ms;
-                utterance.end_ms += offset_ms;
-                for word in &mut utterance.words {
-                    word.start_ms += offset_ms;
-                    word.end_ms += offset_ms;
-                }
-                utterances.push(utterance);
-            }
-            offset_ms += u64::try_from(chunk.len() * 1000 / 16_000).unwrap_or(0);
+        }
+        pending.extend(decoder.finish().await?);
+        while !pending.is_empty() {
+            let take = pending.len().min(window_samples);
+            let window: Vec<i16> = pending.drain(..take).collect();
+            transcribe_window(
+                self.inner.as_ref(),
+                &window,
+                policy,
+                offset_ms,
+                &mut utterances,
+                &mut language,
+            )
+            .await?;
+            offset_ms += u64::try_from(window.len() * 1000 / 16_000).unwrap_or(0);
         }
         Ok(Transcript {
             status: TranscriptStatus::Final,
@@ -121,6 +146,42 @@ impl Transcriber for ChunkedTranscriber {
             utterances,
         })
     }
+}
+
+async fn transcribe_window(
+    inner: &dyn Transcriber,
+    pcm: &[i16],
+    policy: &TranscribePolicy,
+    offset_ms: u64,
+    utterances: &mut Vec<Utterance>,
+    language: &mut Option<String>,
+) -> Result<(), TranscribeError> {
+    if pcm.is_empty() {
+        return Ok(());
+    }
+    let wav = pcm16k_to_wav(pcm)?;
+    let mut part = inner
+        .transcribe(
+            AudioInput {
+                bytes: &wav,
+                media_type: "audio/wav",
+            },
+            policy,
+        )
+        .await?;
+    if language.is_none() {
+        *language = part.language.take();
+    }
+    for mut utterance in part.utterances {
+        utterance.start_ms += offset_ms;
+        utterance.end_ms += offset_ms;
+        for word in &mut utterance.words {
+            word.start_ms += offset_ms;
+            word.end_ms += offset_ms;
+        }
+        utterances.push(utterance);
+    }
+    Ok(())
 }
 
 /// Runs several transcribers concurrently and merges successes with ROVER voting.
@@ -162,6 +223,40 @@ impl Transcriber for MultiModelTranscriber {
         if hypotheses.is_empty() {
             return Err(TranscribeError::new(format!(
                 "all ASR models failed: {}",
+                errors.join("; ")
+            )));
+        }
+        if hypotheses.len() == 1 {
+            return Ok(hypotheses.remove(0).0);
+        }
+        rover_vote(hypotheses)
+    }
+
+    fn supports_source(&self) -> bool {
+        !self.models.is_empty() && self.models.iter().all(|(model, _)| model.supports_source())
+    }
+
+    async fn transcribe_source(
+        &self,
+        url: &str,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        let futures = self
+            .models
+            .iter()
+            .map(|(model, _)| model.transcribe_source(url, policy));
+        let results = futures_util::future::join_all(futures).await;
+        let mut hypotheses = Vec::new();
+        let mut errors = Vec::new();
+        for (result, (_, weight)) in results.into_iter().zip(&self.models) {
+            match result {
+                Ok(transcript) => hypotheses.push((transcript, *weight)),
+                Err(error) => errors.push(error.to_string()),
+            }
+        }
+        if hypotheses.is_empty() {
+            return Err(TranscribeError::new(format!(
+                "all source ASR models failed: {}",
                 errors.join("; ")
             )));
         }
@@ -314,6 +409,18 @@ impl Transcriber for ProcessingPipeline {
             assign_speakers(&mut transcript.utterances, &turns);
         }
         Ok(transcript)
+    }
+
+    fn supports_source(&self) -> bool {
+        self.diarizer.is_none() && self.transcriber.supports_source()
+    }
+
+    async fn transcribe_source(
+        &self,
+        url: &str,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        self.transcriber.transcribe_source(url, policy).await
     }
 }
 
@@ -567,17 +674,38 @@ pub fn pcm16k_to_wav(samples: &[i16]) -> Result<Vec<u8>, TranscribeError> {
     Ok(bytes)
 }
 
-/// Persistent ffmpeg process that incrementally decodes pushed audio bytes to mono 16 kHz PCM.
+/// Incremental audio decoder: Symphonia/Rubato first, ffmpeg process fallback.
 pub struct StreamingAudioDecoder {
-    stdin: tokio::process::ChildStdin,
-    receiver: tokio::sync::mpsc::UnboundedReceiver<Vec<i16>>,
-    child: tokio::process::Child,
-    reader: tokio::task::JoinHandle<()>,
+    backend: StreamingBackend,
+}
+
+enum StreamingBackend {
+    Symphonia {
+        sender: Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>,
+        receiver: tokio::sync::mpsc::UnboundedReceiver<Result<Vec<i16>, String>>,
+    },
+    Ffmpeg {
+        stdin: Option<tokio::process::ChildStdin>,
+        receiver: tokio::sync::mpsc::UnboundedReceiver<Result<Vec<i16>, String>>,
+        child: tokio::process::Child,
+        reader: tokio::task::JoinHandle<()>,
+    },
 }
 
 impl StreamingAudioDecoder {
-    /// Starts a streaming decoder process.
+    /// Starts the preferred streaming decoder (Symphonia/Opus + Rubato).
     pub fn new() -> Result<Self, TranscribeError> {
+        let (sender, receiver) = start_symphonia_stream().map_err(TranscribeError::new)?;
+        Ok(Self {
+            backend: StreamingBackend::Symphonia {
+                sender: Some(sender),
+                receiver,
+            },
+        })
+    }
+
+    /// Starts the ffmpeg streaming fallback explicitly.
+    pub fn new_ffmpeg() -> Result<Self, TranscribeError> {
         use std::process::Stdio;
 
         use tokio::io::AsyncReadExt;
@@ -634,16 +762,18 @@ impl StreamingAudioDecoder {
                     .map(|pair| i16::from_le_bytes(*pair))
                     .collect();
                 leftover = chunks.1.first().copied();
-                if !samples.is_empty() && sender.send(samples).is_err() {
+                if !samples.is_empty() && sender.send(Ok(samples)).is_err() {
                     break;
                 }
             }
         });
         Ok(Self {
-            stdin,
-            receiver,
-            child,
-            reader,
+            backend: StreamingBackend::Ffmpeg {
+                stdin: Some(stdin),
+                receiver,
+                child,
+                reader,
+            },
         })
     }
 
@@ -651,31 +781,246 @@ impl StreamingAudioDecoder {
     pub async fn push(&mut self, bytes: &[u8]) -> Result<(), TranscribeError> {
         use tokio::io::AsyncWriteExt;
 
-        self.stdin.write_all(bytes).await.map_err(|error| {
-            TranscribeError::new(format!("streaming decoder write failed: {error}"))
-        })?;
-        self.stdin.flush().await.map_err(|error| {
-            TranscribeError::new(format!("streaming decoder flush failed: {error}"))
-        })
+        match &mut self.backend {
+            StreamingBackend::Symphonia { sender, .. } => sender
+                .as_ref()
+                .ok_or_else(|| TranscribeError::new("symphonia decoder is finished"))?
+                .send(bytes.to_vec())
+                .map_err(|_| TranscribeError::new("symphonia decoder stopped")),
+            StreamingBackend::Ffmpeg { stdin, .. } => {
+                let stdin = stdin
+                    .as_mut()
+                    .ok_or_else(|| TranscribeError::new("ffmpeg decoder is finished"))?;
+                stdin.write_all(bytes).await.map_err(|error| {
+                    TranscribeError::new(format!("streaming decoder write failed: {error}"))
+                })?;
+                stdin.flush().await.map_err(|error| {
+                    TranscribeError::new(format!("streaming decoder flush failed: {error}"))
+                })
+            }
+        }
+    }
+
+    /// Signals end of input and collects all remaining PCM until the decoder exits.
+    pub async fn finish(&mut self) -> Result<Vec<i16>, TranscribeError> {
+        let receiver = match &mut self.backend {
+            StreamingBackend::Symphonia { sender, receiver } => {
+                *sender = None;
+                receiver
+            }
+            StreamingBackend::Ffmpeg {
+                stdin, receiver, ..
+            } => {
+                *stdin = None;
+                receiver
+            }
+        };
+        let mut output = Vec::new();
+        while let Some(result) = receiver.recv().await {
+            match result {
+                Ok(samples) => output.extend(samples),
+                Err(error) => return Err(TranscribeError::new(error)),
+            }
+        }
+        Ok(output)
     }
 
     /// Collects PCM produced so far, waiting briefly for available output.
-    pub async fn drain(&mut self, wait: std::time::Duration) -> Vec<i16> {
+    pub async fn drain(&mut self, wait: std::time::Duration) -> Result<Vec<i16>, TranscribeError> {
         let mut output = Vec::new();
         let mut wait = wait;
-        while let Ok(Some(samples)) = tokio::time::timeout(wait, self.receiver.recv()).await {
-            output.extend(samples);
-            wait = std::time::Duration::from_millis(5);
+        let receiver = match &mut self.backend {
+            StreamingBackend::Symphonia { receiver, .. } => receiver,
+            StreamingBackend::Ffmpeg { receiver, .. } => receiver,
+        };
+        while let Ok(Some(result)) = tokio::time::timeout(wait, receiver.recv()).await {
+            match result {
+                Ok(samples) => {
+                    output.extend(samples);
+                    wait = std::time::Duration::from_millis(5);
+                }
+                Err(error) => return Err(TranscribeError::new(error)),
+            }
         }
-        output
+        Ok(output)
     }
 }
 
 impl Drop for StreamingAudioDecoder {
     fn drop(&mut self) {
-        let _ = self.child.start_kill();
-        self.reader.abort();
+        if let StreamingBackend::Ffmpeg { child, reader, .. } = &mut self.backend {
+            let _ = child.start_kill();
+            reader.abort();
+        }
     }
+}
+
+struct ChannelReader {
+    receiver: std::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>>,
+    current: Vec<u8>,
+    offset: usize,
+}
+
+impl std::io::Read for ChannelReader {
+    fn read(&mut self, output: &mut [u8]) -> std::io::Result<usize> {
+        if self.offset >= self.current.len() {
+            let next = self
+                .receiver
+                .lock()
+                .map_err(|_| std::io::Error::other("decoder channel poisoned"))?
+                .blocking_recv();
+            match next {
+                Some(bytes) => {
+                    self.current = bytes;
+                    self.offset = 0;
+                }
+                None => return Ok(0),
+            }
+        }
+        let available = &self.current[self.offset..];
+        let count = available.len().min(output.len());
+        output[..count].copy_from_slice(&available[..count]);
+        self.offset += count;
+        Ok(count)
+    }
+}
+
+type SymphoniaStream = (
+    tokio::sync::mpsc::UnboundedSender<Vec<u8>>,
+    tokio::sync::mpsc::UnboundedReceiver<Result<Vec<i16>, String>>,
+);
+
+fn start_symphonia_stream() -> Result<SymphoniaStream, String> {
+    let (bytes_tx, bytes_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let (pcm_tx, pcm_rx) = tokio::sync::mpsc::unbounded_channel::<Result<Vec<i16>, String>>();
+    std::thread::Builder::new()
+        .name("sap-symphonia-stream".into())
+        .spawn(move || {
+            let result = decode_symphonia_stream(bytes_rx, &pcm_tx);
+            if let Err(error) = result {
+                let _ = pcm_tx.send(Err(error));
+            }
+        })
+        .map_err(|error| format!("cannot start symphonia stream thread: {error}"))?;
+    Ok((bytes_tx, pcm_rx))
+}
+
+fn decode_symphonia_stream(
+    bytes_rx: tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+    pcm_tx: &tokio::sync::mpsc::UnboundedSender<Result<Vec<i16>, String>>,
+) -> Result<(), String> {
+    use rubato::Resampler;
+    use symphonia::core::codecs::audio::AudioDecoderOptions;
+    use symphonia::core::codecs::registry::CodecRegistry;
+    use symphonia::core::common::Tier;
+    use symphonia::core::formats::probe::Hint;
+    use symphonia::core::formats::{FormatOptions, TrackType};
+    use symphonia::core::io::{MediaSourceStream, ReadOnlySource};
+    use symphonia::core::meta::MetadataOptions;
+    use symphonia_opus::OpusDecoder;
+
+    let reader = ChannelReader {
+        receiver: std::sync::Mutex::new(bytes_rx),
+        current: Vec::new(),
+        offset: 0,
+    };
+    let source = MediaSourceStream::new(Box::new(ReadOnlySource::new(reader)), Default::default());
+    let mut codecs = CodecRegistry::new();
+    symphonia::default::register_enabled_codecs(&mut codecs);
+    codecs.register_audio_decoder_at_tier::<OpusDecoder>(Tier::Fallback);
+    let mut format = symphonia::default::get_probe()
+        .probe(
+            &Hint::new(),
+            source,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+        .map_err(|error| format!("symphonia stream probe failed: {error}"))?;
+    let track = format
+        .default_track(TrackType::Audio)
+        .ok_or_else(|| "symphonia stream found no audio track".to_owned())?;
+    let track_id = track.id;
+    let codec_params = track
+        .codec_params
+        .as_ref()
+        .and_then(|params| params.audio())
+        .ok_or_else(|| "symphonia stream track has no audio parameters".to_owned())?;
+    let mut decoder = codecs
+        .make_audio_decoder(codec_params, &AudioDecoderOptions::default())
+        .map_err(|error| format!("symphonia stream decoder failed: {error}"))?;
+    let mut rate = 0_u32;
+    let mut input = Vec::<f32>::new();
+    let mut resampler: Option<rubato::SincFixedIn<f32>> = None;
+    let mut scratch = Vec::new();
+    while let Some(packet) = format
+        .next_packet()
+        .map_err(|error| format!("symphonia stream demux failed: {error}"))?
+    {
+        if packet.track_id != track_id {
+            continue;
+        }
+        let Ok(buffer) = decoder.decode(&packet) else {
+            continue;
+        };
+        let spec = buffer.spec();
+        rate = spec.rate();
+        let channels = spec.channels().count();
+        scratch.resize(buffer.samples_interleaved(), 0.0_f32);
+        buffer.copy_to_slice_interleaved(&mut scratch);
+        input.extend(
+            scratch
+                .chunks_exact(channels)
+                .map(|frame| frame.iter().sum::<f32>() / channels as f32),
+        );
+        if rate == 16_000 {
+            let samples = std::mem::take(&mut input).into_iter().map(to_i16).collect();
+            let _ = pcm_tx.send(Ok(samples));
+        } else {
+            if resampler.is_none() {
+                use rubato::{
+                    SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
+                };
+                let params = SincInterpolationParameters {
+                    sinc_len: 128,
+                    f_cutoff: 0.95,
+                    interpolation: SincInterpolationType::Linear,
+                    oversampling_factor: 256,
+                    window: WindowFunction::BlackmanHarris2,
+                };
+                resampler = Some(
+                    SincFixedIn::<f32>::new(16_000.0 / f64::from(rate), 1.0, params, 1024, 1)
+                        .map_err(|error| format!("rubato stream init failed: {error}"))?,
+                );
+            }
+            if let Some(resampler) = &mut resampler {
+                let needed = resampler.input_frames_next();
+                while input.len() >= needed {
+                    let chunk: Vec<f32> = input.drain(..needed).collect();
+                    let output = resampler
+                        .process(&[chunk], None)
+                        .map_err(|error| format!("rubato stream failed: {error}"))?;
+                    let samples = output[0].iter().copied().map(to_i16).collect();
+                    let _ = pcm_tx.send(Ok(samples));
+                }
+            }
+        }
+    }
+    if !input.is_empty()
+        && rate != 0
+        && rate != 16_000
+        && let Some(resampler) = &mut resampler
+    {
+        let output = resampler
+            .process_partial(Some(&[input]), None)
+            .map_err(|error| format!("rubato stream final failed: {error}"))?;
+        let samples = output[0].iter().copied().map(to_i16).collect();
+        let _ = pcm_tx.send(Ok(samples));
+    }
+    Ok(())
+}
+
+fn to_i16(sample: f32) -> i16 {
+    (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16
 }
 
 /// Client for the Qwen3-ASR primary service (OpenAI-compatible chat completions).
@@ -848,6 +1193,18 @@ impl Transcriber for TertiaryHttpTranscriber {
     ) -> Result<Transcript, TranscribeError> {
         self.inner.transcribe(audio, policy).await
     }
+
+    fn supports_source(&self) -> bool {
+        true
+    }
+
+    async fn transcribe_source(
+        &self,
+        url: &str,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        self.inner.transcribe_source(url, policy).await
+    }
 }
 
 /// Client for the existing sherpa-onnx secondary ASR HTTP service.
@@ -927,6 +1284,58 @@ impl Transcriber for SecondaryHttpTranscriber {
         let end_ms = wav_duration_ms(audio.bytes)
             .or_else(|| words.iter().map(|word| word.end_ms).max())
             .unwrap_or(0);
+        let language = (!parsed.language.is_empty()).then_some(parsed.language);
+        Ok(Transcript {
+            status: TranscriptStatus::Final,
+            language,
+            utterances: vec![Utterance {
+                id: uuid::Uuid::new_v4(),
+                start_ms: 0,
+                end_ms,
+                text: parsed.text,
+                speaker: None,
+                words,
+            }],
+        })
+    }
+
+    fn supports_source(&self) -> bool {
+        true
+    }
+
+    async fn transcribe_source(
+        &self,
+        url: &str,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        let response = self
+            .client
+            .post(format!("{}/asr/source", self.base_url))
+            .header("X-Language", policy.language.as_deref().unwrap_or("auto"))
+            .json(&json!({"url": url, "language": policy.language}))
+            .send()
+            .await
+            .map_err(|error| TranscribeError::new(format!("source ASR failed: {error}")))?;
+        if !response.status().is_success() {
+            return Err(TranscribeError::new(format!(
+                "source ASR returned {}",
+                response.status()
+            )));
+        }
+        let parsed: Response = response.json().await.map_err(|error| {
+            TranscribeError::new(format!("invalid source ASR response: {error}"))
+        })?;
+        let words: Vec<Word> = parsed
+            .tokens
+            .iter()
+            .map(|token| Word {
+                start_ms: seconds_to_ms(token.start),
+                end_ms: seconds_to_ms(token.end),
+                text: token.text.clone(),
+                confidence: Some(token.confidence as f32),
+            })
+            .collect();
+        let end_ms = words.iter().map(|word| word.end_ms).max().unwrap_or(0);
         let language = (!parsed.language.is_empty()).then_some(parsed.language);
         Ok(Transcript {
             status: TranscriptStatus::Final,

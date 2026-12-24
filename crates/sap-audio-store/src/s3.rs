@@ -12,9 +12,11 @@ use std::task::{Context, Poll};
 use async_trait::async_trait;
 use bytes::{Buf, Bytes, BytesMut};
 use futures_core::Stream;
+use object_store::ObjectStoreExt;
+use object_store::aws::AmazonS3;
 use object_store::aws::AmazonS3Builder;
 use object_store::path::Path as ObjectPath;
-use object_store::{ObjectStore, ObjectStoreExt};
+use object_store::signer::{Method, Signer};
 use tokio::io::{AsyncRead, ReadBuf};
 
 use crate::{AudioMetadata, AudioStore, AudioStoreError, ByteStream, validate_key};
@@ -75,7 +77,7 @@ impl S3Credentials {
 /// custom endpoint and path-style addressing.
 #[derive(Debug, Clone)]
 pub struct S3AudioStore {
-    store: Arc<dyn ObjectStore>,
+    store: Arc<AmazonS3>,
 }
 
 impl S3AudioStore {
@@ -273,6 +275,16 @@ impl AudioStore for S3AudioStore {
             .delete(&path)
             .await
             .map_err(|err| map_object_store_error(key, err))
+    }
+
+    async fn signed_get_url(&self, key: &str) -> Result<Option<String>, AudioStoreError> {
+        let path = Self::object_path(key)?;
+        let url = self
+            .store
+            .signed_url(Method::GET, &path, std::time::Duration::from_secs(300))
+            .await
+            .map_err(|error| AudioStoreError::Io(io::Error::other(error)))?;
+        Ok(Some(url.to_string()))
     }
 }
 

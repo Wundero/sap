@@ -67,6 +67,11 @@ pub trait AudioStore: Send + Sync {
 
     /// Deletes `key`.
     async fn delete(&self, key: &str) -> Result<(), AudioStoreError>;
+
+    /// Returns a temporary HTTP GET URL for `key`, when the destination supports it.
+    async fn signed_get_url(&self, _key: &str) -> Result<Option<String>, AudioStoreError> {
+        Ok(None)
+    }
 }
 
 /// Local filesystem implementation of [`AudioStore`].

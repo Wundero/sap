@@ -120,6 +120,12 @@ fn token_confidence(log_probs: &[f32], index: usize) -> f64 {
 
 /// Map a sherpa-onnx result into the service-level `AsrResult`.
 fn map_result(result: OfflineRecognizerResult, language: &str) -> AsrResult {
+    let detected = result.lang.trim();
+    let output_language = if detected.is_empty() {
+        language.to_owned()
+    } else {
+        detected.to_owned()
+    };
     let tokens = match (&result.tokens, &result.timestamps, &result.durations) {
         (tokens, Some(timestamps), Some(durations)) => tokens
             .iter()
@@ -150,7 +156,7 @@ fn map_result(result: OfflineRecognizerResult, language: &str) -> AsrResult {
     AsrResult {
         text: result.text,
         tokens,
-        language: language.to_string(),
+        language: output_language,
     }
 }
 
@@ -186,5 +192,34 @@ impl AsrEngine for MockAsrEngine {
             }),
             Err(err) => Err(err.clone()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn result(lang: &str) -> OfflineRecognizerResult {
+        OfflineRecognizerResult {
+            text: "bonjour".into(),
+            tokens: Vec::new(),
+            timestamps: None,
+            durations: None,
+            lang: lang.into(),
+            lang_probs: Vec::new(),
+            ys_log_probs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn map_result_prefers_detected_language() {
+        let mapped = map_result(result("fr"), "auto");
+        assert_eq!(mapped.language, "fr");
+    }
+
+    #[test]
+    fn map_result_falls_back_to_requested_language() {
+        let mapped = map_result(result(""), "en");
+        assert_eq!(mapped.language, "en");
     }
 }

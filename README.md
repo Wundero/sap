@@ -106,3 +106,18 @@ Python model services use `uv` for dependency management and a per-service virtu
 
 Run a service locally with `uv run uvicorn serve:app --host 0.0.0.0 --port 8000`.
 The GPU/model runtime dependencies are in the `model` extra: `uv sync --extra model`.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup and contribution guidelines.
+Please report security issues privately according to [SECURITY.md](SECURITY.md), and follow
+the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or the
+[MIT license](LICENSE-MIT), at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for
+inclusion in this project by you, as defined in the Apache-2.0 license, shall be
+dual-licensed as above, without any additional terms or conditions.

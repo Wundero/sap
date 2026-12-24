@@ -1,5 +1,5 @@
 {
-  "name": "@sap/onnx-whisper",
+  "name": "@sam-audio/onnx-whisper",
   "private": true,
   "license": "MIT OR Apache-2.0",
   "scripts": {

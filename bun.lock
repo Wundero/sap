@@ -11,7 +11,7 @@
       },
     },
     "packages/sap-client-sdk": {
-      "name": "@sap/client-sdk",
+      "name": "@sam-audio/client-sdk",
       "version": "0.1.0",
       "devDependencies": {
         "@playwright/test": "1.66.1",
@@ -21,22 +21,22 @@
       },
     },
     "packages/sap-client-sdk-react": {
-      "name": "@sap/client-sdk-react",
+      "name": "@sam-audio/client-sdk-react",
       "version": "0.1.0",
       "devDependencies": {
-        "@sap/client-sdk": "workspace:*",
+        "@sam-audio/client-sdk": "workspace:*",
         "@types/react": "19.3.4",
         "react": "19.3.1",
         "react-dom": "19.3.1",
         "typescript": "catalog:",
       },
       "peerDependencies": {
-        "@sap/client-sdk": "workspace:*",
+        "@sam-audio/client-sdk": "workspace:*",
         "react": ">=18",
       },
     },
     "packages/sap-server-sdk": {
-      "name": "@sap/server-sdk",
+      "name": "@sam-audio/server-sdk",
       "version": "0.1.0",
       "dependencies": {
         "zod": "catalog:",
@@ -49,13 +49,13 @@
       },
     },
     "services/onnx-diarization": {
-      "name": "@sap/onnx-diarization",
+      "name": "@sam-audio/onnx-diarization",
     },
     "services/onnx-parakeet": {
-      "name": "@sap/onnx-parakeet",
+      "name": "@sam-audio/onnx-parakeet",
     },
     "services/onnx-whisper": {
-      "name": "@sap/onnx-whisper",
+      "name": "@sam-audio/onnx-whisper",
     },
   },
   "catalog": {
@@ -127,17 +127,17 @@
 
     "@redocly/openapi-core": ["@redocly/openapi-core@1.34.25", "", { "dependencies": { "@redocly/ajv": "8.11.2", "@redocly/config": "0.22.0", "colorette": "1.4.0", "https-proxy-agent": "7.0.6", "js-levenshtein": "1.1.6", "js-yaml": "4.3.3", "minimatch": "5.1.9", "pluralize": "8.0.0", "yaml-ast-parser": "0.0.43" } }, "sha512-f4X045YvM+H2q7C3yyeyNSxBXtAipqA0PVDztV5/TgBTIrvi2HwHxZB4XK19Yuc+q6Vpkx47ejFNODGmSd631g=="],
 
-    "@sap/client-sdk": ["@sap/client-sdk@workspace:packages/sap-client-sdk"],
+    "@sam-audio/client-sdk": ["@sam-audio/client-sdk@workspace:packages/sap-client-sdk"],
 
-    "@sap/client-sdk-react": ["@sap/client-sdk-react@workspace:packages/sap-client-sdk-react"],
+    "@sam-audio/client-sdk-react": ["@sam-audio/client-sdk-react@workspace:packages/sap-client-sdk-react"],
 
-    "@sap/onnx-diarization": ["@sap/onnx-diarization@workspace:services/onnx-diarization"],
+    "@sam-audio/onnx-diarization": ["@sam-audio/onnx-diarization@workspace:services/onnx-diarization"],
 
-    "@sap/onnx-parakeet": ["@sap/onnx-parakeet@workspace:services/onnx-parakeet"],
+    "@sam-audio/onnx-parakeet": ["@sam-audio/onnx-parakeet@workspace:services/onnx-parakeet"],
 
-    "@sap/onnx-whisper": ["@sap/onnx-whisper@workspace:services/onnx-whisper"],
+    "@sam-audio/onnx-whisper": ["@sam-audio/onnx-whisper@workspace:services/onnx-whisper"],
 
-    "@sap/server-sdk": ["@sap/server-sdk@workspace:packages/sap-server-sdk"],
+    "@sam-audio/server-sdk": ["@sam-audio/server-sdk@workspace:packages/sap-server-sdk"],
 
     "@turbo/darwin-64": ["@turbo/darwin-64@2.11.17", "", { "os": "darwin", "cpu": "x64" }, "sha512-MpAFeWLH3DSXtT/N47Ix8LceqMuFXiPc9PBkRSu7vcx+0rUcQwzWP0SOfhxeceKxcoyT15H4LTxKb8JCwtrE8Q=="],
 

@@ -98,7 +98,7 @@ answered by a separate helper. The SDK does not deduplicate deliveries.
 
 ## SDK shape
 
-One `@sap/server-sdk` package exposes:
+One `@sam-audio/server-sdk` package exposes:
 
 - the managed client at the package root;
 - `/webhooks` for request verification and handling, requiring only the signing secret;

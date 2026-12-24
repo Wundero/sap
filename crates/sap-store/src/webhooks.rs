@@ -562,11 +562,8 @@ impl Store {
             u64::try_from(remaining)
                 .map_err(|_| StoreError::InvalidData("invalid remaining window".into()))?,
         );
-        let backoff = Duration::from_secs(
-            30_u64
-                .saturating_mul(1_u64 << u32::try_from(attempts.saturating_sub(1)).unwrap_or(0))
-                .min(21_600),
-        );
+        let exponent = u32::try_from(attempts.saturating_sub(1).clamp(0, 10)).unwrap_or(0);
+        let backoff = Duration::from_secs(30_u64.saturating_mul(1_u64 << exponent).min(21_600));
         let delay = retry_after.unwrap_or(backoff).min(remaining);
         let seconds = i64::try_from(delay.as_secs()).unwrap_or(21_600);
         sqlx::query(

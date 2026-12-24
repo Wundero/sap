@@ -12,6 +12,18 @@ def test_loads_accepts_bytes():
     assert orjson.loads(b'{"ok": true}') == {"ok": True}
 
 
+@pytest.mark.parametrize("raw", [b"NaN", b"Infinity", b"-Infinity"])
+def test_loads_rejects_non_standard_constants(raw):
+    with pytest.raises(orjson.JSONDecodeError):
+        orjson.loads(raw)
+
+
+@pytest.mark.parametrize("raw", [b"\xef\xbb\xbf{}", "\ufeff{}"])
+def test_loads_rejects_bom(raw):
+    with pytest.raises(orjson.JSONDecodeError):
+        orjson.loads(raw)
+
+
 def test_fragment_is_embedded_as_raw_json():
     result = orjson.dumps({"body": orjson.Fragment(b'{"raw":1}')})
     assert result == b'{"body":{"raw":1}}'

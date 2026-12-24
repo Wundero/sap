@@ -1,6 +1,6 @@
 """Memory-safe subset of the orjson API used by vLLM.
 
-shortcut: stdlib JSON covers the options vLLM uses; replace with upstream orjson once a fixed release exists.
+shortcut: stdlib JSON covers the options vLLM uses (no datetime/UUID/Enum support); replace with upstream orjson once fixed.
 """
 import json
 import math
@@ -26,7 +26,16 @@ class Fragment:
         self.value = bytes(value)
 
 
+def _reject_constant(value):
+    raise JSONDecodeError(f"invalid JSON constant: {value}", value, 0)
+
+
 def loads(data, *args, **kwargs):
+    if isinstance(data, (bytes, bytearray)) and data.startswith(b"\xef\xbb\xbf"):
+        raise JSONDecodeError("Unexpected UTF-8 BOM", "", 0)
+    if isinstance(data, str) and data.startswith("\ufeff"):
+        raise JSONDecodeError("Unexpected UTF-8 BOM", "", 0)
+    kwargs.setdefault("parse_constant", _reject_constant)
     return json.loads(data, *args, **kwargs)
 
 

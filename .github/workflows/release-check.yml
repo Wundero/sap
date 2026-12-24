@@ -1,0 +1,40 @@
+name: Release changes
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  require-change:
+    name: Require a change file
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check for a change file or no-release label
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          if gh pr view "$PR" --json labels --jq '.labels[].name' | grep -qx 'no-release'; then
+            exit 0
+          fi
+          if gh pr diff "$PR" --name-only | grep -q '^\.changeset/.*\.md$'; then
+            exit 0
+          fi
+          echo "::error::Add a .changeset change file, or apply the no-release label."
+          exit 1
+
+  check:
+    name: Validate change files
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+      - uses: knope-dev/action@19617851f9f13ab2f27a05989c55efb18aca3675 # v2.1.2
+        with:
+          version: 0.24.0
+      - run: knope --dry-run check-changes

@@ -120,7 +120,7 @@ pub(crate) async fn create_session(
 
     let id = SessionId::new();
     let recording_id = sap_domain::RecordingId::new();
-    let reservation_id = Uuid::new_v4();
+    let reservation_id = Uuid::now_v7();
     let result = state
         .store
         .idempotent(owner, "sessions.create", &key, &fingerprint, |tx| {

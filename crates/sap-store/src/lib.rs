@@ -1480,7 +1480,7 @@ impl Store {
              (id, session_id, stream_id, channel_index, start_ms, end_ms, text, tenant_id, app_id) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
         )
-        .bind(Uuid::new_v4())
+        .bind(Uuid::now_v7())
         .bind(session_id.0)
         .bind(i32::from(draft.stream_id))
         .bind(i32::from(draft.channel_index))
@@ -1581,7 +1581,7 @@ impl Store {
             return Ok(Vec::new());
         }
         let session_user_ref: Option<String> = row.try_get("user_ref")?;
-        let quota_reservation = Uuid::new_v4();
+        let quota_reservation = Uuid::now_v7();
         quotas::reserve_quota_in_tx(
             &mut tx,
             quota_reservation,
@@ -1699,7 +1699,7 @@ impl Store {
         let job_ids = if combos.is_empty() {
             Vec::new()
         } else {
-            let quota_reservation = Uuid::new_v4();
+            let quota_reservation = Uuid::now_v7();
             quotas::reserve_quota_in_tx(
                 &mut tx,
                 quota_reservation,

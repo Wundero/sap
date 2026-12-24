@@ -11,10 +11,10 @@ macro_rules! id_type {
         pub struct $name(pub Uuid);
 
         impl $name {
-            /// Creates a new random identifier.
+            /// Creates a new time-ordered identifier.
             #[must_use]
             pub fn new() -> Self {
-                Self(Uuid::new_v4())
+                Self(Uuid::now_v7())
             }
         }
 

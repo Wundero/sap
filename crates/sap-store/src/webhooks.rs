@@ -646,7 +646,7 @@ pub async fn create_webhook_endpoint_tx(
     .execute(&mut **tx)
     .await?;
     sqlx::query("INSERT INTO webhook_secrets (id, endpoint_id, secret) VALUES ($1, $2, $3)")
-        .bind(Uuid::new_v4())
+        .bind(Uuid::now_v7())
         .bind(id)
         .bind(encrypted_secret)
         .execute(&mut **tx)
@@ -720,7 +720,7 @@ pub async fn rotate_webhook_secret_tx(
     .execute(&mut **tx)
     .await?;
     sqlx::query("INSERT INTO webhook_secrets (id, endpoint_id, secret) VALUES ($1, $2, $3)")
-        .bind(Uuid::new_v4())
+        .bind(Uuid::now_v7())
         .bind(id)
         .bind(encrypted_secret)
         .execute(&mut **tx)
@@ -747,7 +747,7 @@ pub async fn redeliver_webhook_tx(
     let Some(row) = row else {
         return Ok(None);
     };
-    let id = Uuid::new_v4();
+    let id = Uuid::now_v7();
     sqlx::query("INSERT INTO webhook_deliveries (id, event_id, endpoint_id) VALUES ($1, $2, $3)")
         .bind(id)
         .bind(row.try_get::<Uuid, _>("event_id")?)
@@ -764,7 +764,7 @@ pub async fn emit_webhook_event_tx(
     event_type: &str,
     data: Value,
 ) -> Result<Uuid, StoreError> {
-    let event_id = Uuid::new_v4();
+    let event_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO webhook_events (id, tenant_id, app_id, event_type, data) \
          VALUES ($1, $2, $3, $4, $5)",
@@ -776,18 +776,26 @@ pub async fn emit_webhook_event_tx(
     .bind(data)
     .execute(&mut **tx)
     .await?;
-    sqlx::query(
-        "INSERT INTO webhook_deliveries (id, event_id, endpoint_id) \
-         SELECT gen_random_uuid(), $1, id FROM webhook_endpoints \
-         WHERE tenant_id = $2 AND app_id = $3 AND status = 'active' \
-           AND $4 = ANY(event_types)",
+    let endpoint_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM webhook_endpoints \
+         WHERE tenant_id = $1 AND app_id = $2 AND status = 'active' \
+           AND $3 = ANY(event_types)",
     )
-    .bind(event_id)
     .bind(owner.tenant_id.0)
     .bind(owner.app_id.0)
     .bind(event_type)
-    .execute(&mut **tx)
+    .fetch_all(&mut **tx)
     .await?;
+    for endpoint_id in endpoint_ids {
+        sqlx::query(
+            "INSERT INTO webhook_deliveries (id, event_id, endpoint_id) VALUES ($1, $2, $3)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(event_id)
+        .bind(endpoint_id)
+        .execute(&mut **tx)
+        .await?;
+    }
     Ok(event_id)
 }
 

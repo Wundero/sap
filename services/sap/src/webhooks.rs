@@ -52,7 +52,7 @@ pub(crate) async fn create_endpoint(
     let request: CreateEndpoint = crate::idempotency::parse_json(&headers, &body)
         .map_err(|message| ApiError::BadRequest(message.into()))?;
     validate_endpoint_url(&request.url)?;
-    let id = Uuid::new_v4();
+    let id = Uuid::now_v7();
     let secret = new_secret();
     let Some(key) = key else {
         let endpoint = state
@@ -654,7 +654,7 @@ async fn deliver_verification(
             }
         }
     }
-    let event_id = Uuid::new_v4();
+    let event_id = Uuid::now_v7();
     let body = serde_json::to_vec(&json!({
         "id": event_id,
         "type": "webhook.endpoint.verification",

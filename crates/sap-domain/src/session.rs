@@ -9,10 +9,10 @@ use uuid::Uuid;
 pub struct SessionId(pub Uuid);
 
 impl SessionId {
-    /// Creates a new random session identifier.
+    /// Creates a new time-ordered session identifier.
     #[must_use]
     pub fn new() -> Self {
-        Self(Uuid::new_v4())
+        Self(Uuid::now_v7())
     }
 }
 

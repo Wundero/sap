@@ -508,7 +508,7 @@ async fn create_job(
         return Ok(Json(json!({"id": id, "queue": queue, "priority": priority})).into_response());
     };
 
-    let reservation_id = Uuid::new_v4();
+    let reservation_id = Uuid::now_v7();
     let result = state
         .store
         .idempotent(owner, "jobs.create", &key, &fingerprint, |tx| {

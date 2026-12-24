@@ -48,6 +48,13 @@ export interface Session {
 export interface CreateSpeakerInput {
   external_id: string;
   display_name?: string | null;
+  grant?: CreateRecordingGrantInput | null;
+}
+
+export interface CreatedSpeaker {
+  id: string;
+  external_id: string;
+  grant?: CreatedRecordingGrant;
 }
 
 export interface SpeakerSample {
@@ -79,6 +86,7 @@ export interface CreateConversationInput {
   end_of_thought_silence_ms?: number;
   wake_phrase_tolerance?: number;
   wake_backend?: string;
+  grant?: CreateRecordingGrantInput | null;
 }
 
 export interface CreatedConversation {
@@ -87,6 +95,7 @@ export interface CreatedConversation {
   stream_url: string;
   session_stream_url: string;
   stop_url: string;
+  grant?: CreatedRecordingGrant;
 }
 
 export interface TranscriptSpeaker {
@@ -242,14 +251,16 @@ export interface CreatedTurn {
   audio_url: string;
 }
 
-export type WebhookEventType =
-  | "job.created"
-  | "job.started"
-  | "job.succeeded"
-  | "job.failed"
-  | "job.canceled"
-  | "session.closed"
-  | "transcript.ready";
+export const WEBHOOK_EVENT_TYPES = [
+  "job.created",
+  "job.started",
+  "job.succeeded",
+  "job.failed",
+  "session.closed",
+  "transcript.ready",
+] as const;
+
+export type WebhookEventType = (typeof WEBHOOK_EVENT_TYPES)[number];
 
 export interface WebhookEndpoint {
   id: string;
@@ -274,11 +285,10 @@ export interface WebhookDelivery {
 }
 
 export interface SapKnownEventMap {
-  "job.created": { job_id: string; audio_id: string };
+  "job.created": { job_id: string; audio_id: string | null };
   "job.started": { job_id: string };
   "job.succeeded": { job_id: string };
   "job.failed": { job_id: string };
-  "job.canceled": { job_id: string };
   "session.closed": { session_id: string };
   "transcript.ready": { transcript_id: string; job_id: string };
 }
@@ -316,15 +326,23 @@ export interface CreatedRecordingGrant {
   user_ref: string;
 }
 
+export type CreatedGrant = CreatedRecordingGrant;
+
 export interface RevokedGrant {
   revoked: boolean;
 }
 
-export interface CreateLiveTicketInput {
-  resource_kind: "recording";
-  resource_id: string;
-  operation: "stream";
-}
+export type CreateLiveTicketInput =
+  | {
+      resource_kind: "recording";
+      resource_id: string;
+      operation: "stream" | "events";
+    }
+  | {
+      resource_kind: "conversation";
+      resource_id: string;
+      operation: "stream";
+    };
 
 export interface CreatedLiveTicket {
   ticket: string;
@@ -338,9 +356,19 @@ export interface TtsStreamInput {
   voice?: string;
 }
 
+export interface CreateTtsResourceInput {
+  grant?: CreateRecordingGrantInput | null;
+}
+
+export interface CreatedTtsResource {
+  id: string;
+  grant?: CreatedRecordingGrant;
+}
+
 export interface UploadedAudio {
   id: string;
   size_bytes: number;
+  recording_id: string;
 }
 
 export interface ChunkAck {

@@ -184,7 +184,7 @@ describe("remaining public wrappers", () => {
     const bytes = new Uint8Array([1, 2, 3, 4]);
     const { fetch, requests } = capture((request) => {
       if (request.url.includes("/v1/audio")) {
-        return json(200, { id: "audio-1", size_bytes: 4 });
+        return json(200, { id: "audio-1", size_bytes: 4, recording_id: "rec-1" });
       }
       if (request.method === "DELETE") {
         return new Response(null, { status: 204 });
@@ -197,7 +197,7 @@ describe("remaining public wrappers", () => {
       destination: "s3",
       contentType: "audio/wav",
     });
-    expect(uploaded).toEqual({ id: "audio-1", size_bytes: 4 });
+    expect(uploaded).toEqual({ id: "audio-1", size_bytes: 4, recording_id: "rec-1" });
     expect(requests[0]?.url).toBe("https://sap.example.com/v1/audio?destination=s3");
     expect(requests[0]?.method).toBe("POST");
     expect(requests[0]?.headers.get("content-type")).toBe("audio/wav");
@@ -324,5 +324,106 @@ describe("remaining public wrappers", () => {
       await expect(call()).rejects.toThrow();
     }
     expect(called).toBe(false);
+  });
+
+  test("rejects unknown input fields and invalid webhook event types", async () => {
+    let called = false;
+    const client = createSapClient({
+      baseUrl: "https://sap.example.com",
+      credential: "sapk_test",
+      fetch: async () => {
+        called = true;
+        return json(200, {});
+      },
+    });
+    await expect(
+      client.sessions.create({ destination: "local", extra: true } as unknown as {
+        destination?: string;
+      }),
+    ).rejects.toThrow();
+    await expect(
+      client.webhooks.create({
+        url: "https://example.com/hook",
+        event_types: ["job.canceled" as "job.created"],
+      }),
+    ).rejects.toThrow();
+    await expect(
+      client.grants.createLiveTicket({
+        resource_kind: "recording",
+        resource_id: "rec-1",
+        operation: "stream",
+        extra: true,
+      } as unknown as {
+        resource_kind: "recording";
+        resource_id: string;
+        operation: "stream";
+      }),
+    ).rejects.toThrow();
+    await expect(
+      client.grants.createLiveTicket({
+        resource_kind: "conversation",
+        resource_id: "conv-1",
+        operation: "events" as "stream",
+      }),
+    ).rejects.toThrow();
+    expect(called).toBe(false);
+  });
+
+  test("wraps new grant and TTS request routes", async () => {
+    const { fetch, requests } = capture((request) => {
+      if (request.url.includes("/tts/requests") && request.url.endsWith("/stream")) {
+        return new Response("tts-audio", {
+          status: 202,
+          headers: { "content-type": "audio/wav", "x-tts-request-id": "tts-1" },
+        });
+      }
+      if (request.url.endsWith("/grants")) {
+        return json(200, { id: "grant-1", token: "sapg_secret", user_ref: "user-1" });
+      }
+      return json(200, { id: "tts-req-1" });
+    });
+    const client = createSapClient({ baseUrl: "https://sap.example.com", credential: "sapk_test", fetch });
+
+    await client.speakers.createGrant("speaker-1", { user_ref: "user-1" });
+    await client.conversations.createGrant("conv-1", { user_ref: "user-1" });
+    const created = await client.tts.createRequest({ grant: { user_ref: "user-1" } });
+    expect(created.id).toBe("tts-req-1");
+    await client.tts.createGrant("tts-req-1", { user_ref: "user-1" });
+    const audio = await client.tts.streamExisting("tts-req-1", { text: "hello" });
+    expect(audio.status).toBe(202);
+    expect(await audio.text()).toBe("tts-audio");
+
+    expect(requests.map((request) => `${request.method} ${request.url}`)).toEqual([
+      "POST https://sap.example.com/v1/speakers/speaker-1/grants",
+      "POST https://sap.example.com/v1/conversations/conv-1/grants",
+      "POST https://sap.example.com/v1/tts/requests",
+      "POST https://sap.example.com/v1/tts/requests/tts-req-1/grants",
+      "POST https://sap.example.com/v1/tts/requests/tts-req-1/stream",
+    ]);
+    for (const request of requests.slice(0, 4)) {
+      expect(request.headers.get("idempotency-key")).toBeTruthy();
+    }
+    expect(requests[4]?.headers.get("idempotency-key")).toBeNull();
+  });
+
+  test("accepts recording event tickets and conversation stream tickets", async () => {
+    const { fetch, requests } = capture(() =>
+      json(200, { ticket: "sapt_secret", url: "/ws", expires_in_seconds: 90 }),
+    );
+    const client = createSapClient({ baseUrl: "https://sap.example.com", credential: "sapk_test", fetch });
+    await client.grants.createLiveTicket({
+      resource_kind: "recording",
+      resource_id: "rec-1",
+      operation: "events",
+    });
+    await client.grants.createLiveTicket({
+      resource_kind: "conversation",
+      resource_id: "conv-1",
+      operation: "stream",
+    });
+    expect(requests.map((request) => JSON.parse(String(request.body)))).toEqual([
+      { resource_kind: "recording", resource_id: "rec-1", operation: "events" },
+      { resource_kind: "conversation", resource_id: "conv-1", operation: "stream" },
+    ]);
   });
 });

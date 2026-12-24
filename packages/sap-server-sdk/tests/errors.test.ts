@@ -114,6 +114,79 @@ describe("errors, timeouts, and streaming cancellation", () => {
     expect(Date.now() - started).toBeLessThan(1_000);
   });
 
+  test("rejects stalled JSON response bodies when the timeout expires", async () => {
+    const client = createSapClient({
+      baseUrl: "https://sap.example.com",
+      credential: "sapk_test",
+      timeoutMs: 25,
+      retry: { maxAttempts: 1 },
+      fetch: async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("{"));
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    });
+    const started = Date.now();
+    await expect(client.jobs.get("slow")).rejects.toBeInstanceOf(SapConnectionError);
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
+  test("propagates caller abort while reading a JSON response body", async () => {
+    const client = createSapClient({
+      baseUrl: "https://sap.example.com",
+      credential: "sapk_test",
+      timeoutMs: 10_000,
+      retry: { maxAttempts: 1 },
+      fetch: async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode("{"));
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    });
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 10);
+    await expect(client.jobs.get("slow", { signal: controller.signal })).rejects.toMatchObject({
+      name: "AbortError",
+    });
+  });
+
+  test("retries and refreshes raw GET requests", async () => {
+    let calls = 0;
+    let token = "first";
+    const client = createSapClient({
+      baseUrl: "https://sap.example.com",
+      credential: async () => token,
+      retry: { maxAttempts: 3, baseDelayMs: 0 },
+      fetch: async (_input, init) => {
+        calls++;
+        expect(new Headers(init?.headers).get("idempotency-key")).toBeNull();
+        if (calls === 1) {
+          token = "second";
+          return json(401, { error: "unauthorized" });
+        }
+        if (calls === 2) {
+          return new Response("unavailable", { status: 503 });
+        }
+        return new Response(new Uint8Array([1, 2, 3]), {
+          status: 200,
+          headers: { "content-type": "application/octet-stream" },
+        });
+      },
+    });
+    const response = await client.models.file("whisper", "model.bin");
+    expect(calls).toBe(3);
+    expect(response.status).toBe(200);
+    expect(Array.from(new Uint8Array(await response.arrayBuffer()))).toEqual([1, 2, 3]);
+  });
+
   test("propagates abort signals into raw response streams", async () => {
     const encoder = new TextEncoder();
     const client = createSapClient({

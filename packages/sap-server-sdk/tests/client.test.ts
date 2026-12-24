@@ -82,6 +82,81 @@ describe("managed client", () => {
     expect(keys[0]).toBe(keys[1]);
   });
 
+  test("non-idempotent mutations ignore caller keys and do not retry or refresh", async () => {
+    const seen: Array<{ url: string; key: string | null; auth: string | null }> = [];
+    let token = "first";
+    let calls = 0;
+    const client = createSapClient({
+      baseUrl: "https://sap.example.com",
+      credential: async () => token,
+      retry: { maxAttempts: 3, baseDelayMs: 0 },
+      fetch: async (input, init) => {
+        calls++;
+        const headers = new Headers(init?.headers);
+        seen.push({
+          url: String(input),
+          key: headers.get("idempotency-key"),
+          auth: headers.get("authorization"),
+        });
+        token = "second";
+        return json(503, { error: "unavailable" });
+      },
+    });
+    await expect(
+      client.recordings.finalize(
+        "rec-1",
+        { checksum_sha256: "a".repeat(64) },
+        { idempotencyKey: "caller-key" },
+      ),
+    ).rejects.toMatchObject({ status: 503 });
+    expect(calls).toBe(1);
+    expect(seen).toEqual([
+      {
+        url: "https://sap.example.com/v1/recordings/rec-1/finalize",
+        key: null,
+        auth: "Bearer first",
+      },
+    ]);
+
+    let deleteCalls = 0;
+    let deleteToken = "first";
+    const deleteClient = createSapClient({
+      baseUrl: "https://sap.example.com",
+      credential: async () => deleteToken,
+      fetch: async (_input, init) => {
+        deleteCalls++;
+        const headers = new Headers(init?.headers);
+        expect(headers.get("idempotency-key")).toBeNull();
+        deleteToken = "second";
+        return json(401, { error: "unauthorized" });
+      },
+    });
+    await expect(
+      deleteClient.recordings.delete("rec-1", { idempotencyKey: "caller-key" }),
+    ).rejects.toMatchObject({ status: 401 });
+    expect(deleteCalls).toBe(1);
+  });
+
+  test("caps Retry-After delays by maxDelayMs", async () => {
+    let calls = 0;
+    const client = createSapClient({
+      baseUrl: "https://sap.example.com",
+      credential: "sapk_test",
+      retry: { maxAttempts: 2, baseDelayMs: 0, maxDelayMs: 20 },
+      fetch: async () => {
+        calls++;
+        if (calls === 1) {
+          return new Response(null, { status: 503, headers: { "retry-after": "3600" } });
+        }
+        return json(200, { id: "job-1", queue: "default", priority: 0 });
+      },
+    });
+    const started = Date.now();
+    const job = await client.jobs.create(jobInput);
+    expect(job.id).toBe("job-1");
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
   test("creates and revokes recording grants and creates live tickets", async () => {
     const requests: Array<{ url: string; method: string; auth: string | null; body: unknown }> = [];
     const client = createSapClient({

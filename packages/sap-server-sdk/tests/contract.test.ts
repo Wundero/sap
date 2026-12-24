@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
 import type { components, operations as ApiOperations } from "../src/api-types";
+import { WEBHOOK_EVENT_TYPES } from "../src/types";
 import {
   createGeneratedClient,
   operations,
@@ -33,6 +34,14 @@ type _GetConversationRequestPath = Assert<
   Equal<OperationRequest<"getConversation">["path"], { conversation_id: string }>
 >;
 type _NoQuery = Assert<Equal<QueryParamsFor<"listRecordings">, never>>;
+type _UploadAudioBody = Assert<Equal<RequestBodyFor<"uploadAudio">, BodyInit>>;
+type _UploadAudioArgsRequired = Assert<
+  Equal<OperationArgs<"uploadAudio">, [request: OperationRequest<"uploadAudio">]>
+>;
+type _RecordingAudioResponse = Assert<Equal<OperationResponse<"getRecordingAudio">, Response>>;
+type _StreamTtsResponse = Assert<Equal<OperationResponse<"streamTts">, Response>>;
+type _WebSocketResponse = Assert<Equal<OperationResponse<"attachSessionStream">, never>>;
+type _DeleteRecordingResponse = Assert<Equal<OperationResponse<"deleteRecording">, void>>;
 type _HealthResponse = Assert<Equal<OperationResponse<"health">, void>>;
 type _HealthArgsOptional = Assert<
   Equal<OperationArgs<"health">, [request?: OperationRequest<"health">]>
@@ -53,10 +62,12 @@ interface SnapshotOperation {
   parameters?: SnapshotParameter[];
   requestBody?: { content?: Record<string, unknown> };
   responses?: Record<string, { content?: Record<string, unknown> }>;
+  "x-websocket"?: boolean;
 }
 
 interface SnapshotDocument {
   paths: Record<string, Record<string, SnapshotOperation | undefined>>;
+  components?: { schemas?: Record<string, unknown> };
 }
 
 const snapshot = JSON.parse(
@@ -72,6 +83,12 @@ function expectedOperations() {
       if (!methods.includes(method) || !rawOperation) continue;
       const operation = rawOperation as SnapshotOperation;
       const parameters = operation.parameters ?? [];
+      const requestContent = operation.requestBody?.content ?? {};
+      const websocket = operation["x-websocket"] === true;
+      const successStatus = websocket
+        ? "101"
+        : (Object.keys(operation.responses ?? {}).find((status) => /^2\d\d$/.test(status)) ??
+          "200");
       expected.set(operation.operationId, {
         operationId: operation.operationId,
         method,
@@ -87,9 +104,12 @@ function expectedOperations() {
         headerParams: parameters
           .filter((parameter) => parameter.in === "header")
           .map((parameter) => parameter.name),
-        hasRequestBody: Boolean(operation.requestBody?.content?.["application/json"]),
+        hasRequestBody: Object.keys(requestContent).length > 0,
+        requestContentType: Object.keys(requestContent)[0] ?? null,
         responseContentType:
-          Object.keys(operation.responses?.["200"]?.content ?? {})[0] ?? null,
+          Object.keys(operation.responses?.[successStatus]?.content ?? {})[0] ?? null,
+        successStatus: Number(successStatus),
+        websocket,
       });
     }
   }
@@ -99,7 +119,7 @@ function expectedOperations() {
 describe("generated low-level operations", () => {
   test("every public OpenAPI method and path has a generated operation", () => {
     const expected = expectedOperations();
-    expect(expected.size).toBe(46);
+    expect(expected.size).toBe(52);
     expect(Object.keys(operations).sort()).toEqual([...expected.keys()].sort());
 
     const client = createGeneratedClient({
@@ -188,15 +208,103 @@ describe("generated low-level operations", () => {
     await expect(client.health()).rejects.toThrow("HTTP 503");
     expect(calls).toBe(1);
   });
+
+  test("generated client sends binary uploads and returns raw streaming responses", async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const bytes = new Uint8Array([1, 2, 3]);
+    const client = createGeneratedClient({
+      baseUrl: "https://sap.example.com",
+      fetch: async (input, init) => {
+        calls.push({ url: String(input), init: init ?? {} });
+        if (String(input).includes("/v1/audio")) {
+          return new Response(
+            JSON.stringify({ id: "audio-1", size_bytes: 3, recording_id: "rec-1" }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        if (String(input).endsWith("/v1/tts/stream")) {
+          return new Response(bytes, {
+            status: 202,
+            headers: { "content-type": "audio/wav" },
+          });
+        }
+        return new Response(bytes, {
+          status: 206,
+          headers: { "content-type": "application/octet-stream" },
+        });
+      },
+    });
+
+    const uploaded = await client.uploadAudio({ body: bytes });
+    expect(uploaded).toEqual({ id: "audio-1", size_bytes: 3, recording_id: "rec-1" });
+    expect(calls[0]?.init.body).toBe(bytes);
+    expect(new Headers(calls[0]?.init.headers).get("content-type")).toBe(
+      "application/octet-stream",
+    );
+
+    const tts = await client.streamTts({ body: { text: "hello" } });
+    expect(tts).toBeInstanceOf(Response);
+    expect(tts.status).toBe(202);
+    expect(tts.headers.get("content-type")).toBe("audio/wav");
+    expect(new Uint8Array(await tts.arrayBuffer())).toEqual(bytes);
+
+    const audio = await client.getRecordingAudio({
+      path: { recording_id: "rec-1" },
+      headers: { range: "bytes=0-2" },
+    });
+    expect(audio).toBeInstanceOf(Response);
+    expect(audio.status).toBe(206);
+    expect(new Uint8Array(await audio.arrayBuffer())).toEqual(bytes);
+  });
+
+  test("generated client rejects WebSocket operations explicitly", async () => {
+    let calls = 0;
+    const client = createGeneratedClient({
+      baseUrl: "https://sap.example.com",
+      fetch: async () => {
+        calls++;
+        return new Response(null, { status: 204 });
+      },
+    });
+    await expect(
+      client.attachSessionStream({ path: { session_id: "session-1" } }),
+    ).rejects.toThrow("requires a WebSocket connection");
+    expect(calls).toBe(0);
+  });
 });
 
 const WRAPPER_EXCLUSIONS: Record<string, string> = {
   health: "raw health/readiness probe",
+  openapiPublic: "low-level OpenAPI document endpoint",
   attachConversationStream: "WebSocket conversation stream; caller connects directly",
   streamRecordingEvents: "WebSocket recording event stream",
   streamRecordingInput: "WebSocket recording input stream",
   attachSessionStream: "WebSocket session stream",
 };
+
+describe("SDK and OpenAPI contract sync", () => {
+  test("webhook event enum and live-ticket union stay aligned with OpenAPI", () => {
+    const eventSchema = snapshot.components?.schemas?.WebhookEventType as
+      | { enum?: string[] }
+      | undefined;
+    expect(eventSchema?.enum).toEqual([...WEBHOOK_EVENT_TYPES]);
+    expect(WEBHOOK_EVENT_TYPES).not.toContain("job.canceled");
+
+    const liveTicket = snapshot.components?.schemas?.CreateLiveTicket as
+      | { oneOf?: Array<{ properties?: Record<string, unknown> }> }
+      | undefined;
+    expect(liveTicket?.oneOf).toHaveLength(2);
+    expect(JSON.stringify(liveTicket)).toContain("conversation");
+    expect(JSON.stringify(liveTicket)).toContain("events");
+
+    const createEndpoint = snapshot.components?.schemas?.CreateWebhookEndpoint as
+      | { properties?: { event_types?: { items?: { $ref?: string } } } }
+      | undefined;
+    expect(createEndpoint?.properties?.event_types?.items?.$ref).toBe(
+      "#/components/schemas/WebhookEventType",
+    );
+  });
+});
 
 describe("SDK wrapper coverage", () => {
   test("maps every public operation to a wrapper or an explicit low-level exclusion", () => {
@@ -224,9 +332,9 @@ describe("SDK wrapper coverage", () => {
     const excluded = Object.keys(WRAPPER_EXCLUSIONS);
     const uncovered = allOperations.filter((operationId) => !wrapped.has(operationId)).sort();
 
-    expect(allOperations).toHaveLength(46);
-    expect(wrapped.size).toBe(41);
-    expect(excluded).toHaveLength(5);
+    expect(allOperations).toHaveLength(52);
+    expect(wrapped.size).toBe(46);
+    expect(excluded).toHaveLength(6);
     expect(new Set(excluded).size).toBe(excluded.length);
     expect(wrapped.size + excluded.length).toBe(allOperations.length);
     expect(uncovered).toEqual([...excluded].sort());

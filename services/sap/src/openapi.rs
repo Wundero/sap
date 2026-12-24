@@ -5,52 +5,143 @@ use serde_json::{Value, json};
 use crate::api::{ApiError, AppState};
 use crate::auth::{Action, AuthCaller};
 
-type OperationSpec<'a> = (
-    &'a str,
-    &'a str,
-    &'a str,
-    &'a str,
-    &'a str,
-    Option<&'a str>,
-    Option<&'a str>,
-);
+#[derive(Clone, Copy)]
+enum BodySpec<'a> {
+    Json(&'a str),
+    Binary(&'a str),
+}
 
-#[allow(clippy::too_many_arguments)]
-fn operation(
-    paths: &mut Value,
-    path: &str,
-    method: &str,
-    id: &str,
-    summary: &str,
-    tag: &str,
-    request: Option<&str>,
-    response: Option<&str>,
-) {
-    let mut op = json!({
-        "operationId": id,
-        "summary": summary,
-        "tags": [tag],
-        "responses": {
-            "200": {"description": "Successful response"},
-            "400": {"description": "Invalid request"},
-            "401": {"description": "Authentication failed"},
-            "403": {"description": "Permission denied"}
+#[derive(Clone, Copy)]
+struct OperationSpec<'a> {
+    path: &'a str,
+    method: &'a str,
+    id: &'a str,
+    summary: &'a str,
+    tag: &'a str,
+    request: Option<BodySpec<'a>>,
+    response: Option<BodySpec<'a>>,
+    success_status: u16,
+    idempotent: bool,
+    websocket: bool,
+}
+
+impl<'a> OperationSpec<'a> {
+    fn new(path: &'a str, method: &'a str, id: &'a str, summary: &'a str, tag: &'a str) -> Self {
+        Self {
+            path,
+            method,
+            id,
+            summary,
+            tag,
+            request: None,
+            response: None,
+            success_status: 200,
+            idempotent: false,
+            websocket: false,
         }
-    });
-    if let Some(schema) = request {
-        op["requestBody"] = json!({
-            "required": true,
-            "content": {"application/json": {"schema": {"$ref": schema}}}
-        });
     }
-    if let Some(schema) = response {
-        op["responses"]["200"] = json!({
-            "description": "Successful response",
-            "content": {"application/json": {"schema": {"$ref": schema}}}
-        });
+
+    fn json_request(mut self, schema: &'a str) -> Self {
+        self.request = Some(BodySpec::Json(schema));
+        self
+    }
+
+    fn binary_request(mut self, media_type: &'a str) -> Self {
+        self.request = Some(BodySpec::Binary(media_type));
+        self
+    }
+
+    fn json_response(mut self, schema: &'a str) -> Self {
+        self.response = Some(BodySpec::Json(schema));
+        self
+    }
+
+    fn binary_response(mut self, media_type: &'a str) -> Self {
+        self.response = Some(BodySpec::Binary(media_type));
+        self
+    }
+
+    fn status(mut self, status: u16) -> Self {
+        self.success_status = status;
+        self
+    }
+
+    fn idempotent(mut self) -> Self {
+        self.idempotent = true;
+        self
+    }
+
+    fn websocket(mut self) -> Self {
+        self.websocket = true;
+        self
+    }
+}
+
+fn operation(paths: &mut Value, spec: &OperationSpec<'_>) {
+    let mut responses = json!({
+        "400": {"description": "Invalid request"},
+        "401": {"description": "Authentication failed"},
+        "403": {"description": "Permission denied"}
+    });
+    if spec.websocket {
+        responses["101"] = json!({"description": "WebSocket upgrade"});
+    } else {
+        let status = spec.success_status.to_string();
+        let description = if spec.success_status == 204 {
+            "No content"
+        } else {
+            "Successful response"
+        };
+        responses[status] = match spec.response {
+            Some(BodySpec::Json(schema)) => json!({
+                "description": description,
+                "content": {
+                    "application/json": {
+                        "schema": {"$ref": format!("#/components/schemas/{schema}")}
+                    }
+                }
+            }),
+            Some(BodySpec::Binary(media_type)) => json!({
+                "description": description,
+                "content": {
+                    media_type: {"schema": {"type": "string", "format": "binary"}}
+                }
+            }),
+            None => json!({"description": description}),
+        };
+    }
+    let mut op = json!({
+        "operationId": spec.id,
+        "summary": spec.summary,
+        "tags": [spec.tag],
+        "responses": responses
+    });
+    if spec.websocket {
+        op["x-websocket"] = json!(true);
+    }
+    match spec.request {
+        Some(BodySpec::Json(schema)) => {
+            op["requestBody"] = json!({
+                "required": true,
+                "content": {
+                    "application/json": {
+                        "schema": {"$ref": format!("#/components/schemas/{schema}")}
+                    }
+                }
+            });
+        }
+        Some(BodySpec::Binary(media_type)) => {
+            op["requestBody"] = json!({
+                "required": true,
+                "content": {
+                    media_type: {"schema": {"type": "string", "format": "binary"}}
+                }
+            });
+        }
+        None => {}
     }
     let mut parameters = Vec::new();
-    let mut rest = path;
+    let mut rest = spec.path;
     while let Some(start) = rest.find('{') {
         rest = &rest[start + 1..];
         let Some(end) = rest.find('}') else { break };
@@ -62,7 +153,7 @@ fn operation(
         }));
         rest = &rest[end + 1..];
     }
-    if request.is_some() && method != "get" {
+    if spec.idempotent {
         parameters.push(json!({
             "name": "Idempotency-Key",
             "in": "header",
@@ -73,15 +164,13 @@ fn operation(
     if !parameters.is_empty() {
         op["parameters"] = Value::Array(parameters);
     }
-    paths[path][method] = op;
+    paths[spec.path][spec.method] = op;
 }
 
 fn document(operations: &[OperationSpec<'_>]) -> Value {
     let mut paths = json!({});
-    for (path, method, id, summary, tag, request, response) in operations {
-        operation(
-            &mut paths, path, method, id, summary, tag, *request, *response,
-        );
+    for operation_spec in operations {
+        operation(&mut paths, operation_spec);
     }
     json!({
         "openapi": "3.1.0",
@@ -133,9 +222,14 @@ fn schemas() -> Value {
                         "CreateWebhookEndpoint": {
                             "type": "object",
                             "required": ["url", "event_types"],
+                            "additionalProperties": false,
                             "properties": {
                                 "url": {"type": "string", "format": "uri"},
-                                "event_types": {"type": "array", "items": {"type": "string"}}
+                                "event_types": {
+                                    "type": "array",
+                                    "minItems": 1,
+                                    "items": {"$ref": "#/components/schemas/WebhookEventType"}
+                                }
                             }
                         },
                         "CreatedWebhookEndpoint": {
@@ -144,7 +238,10 @@ fn schemas() -> Value {
                             "properties": {
                                 "id": {"type": "string", "format": "uuid"},
                                 "url": {"type": "string", "format": "uri"},
-                                "event_types": {"type": "array", "items": {"type": "string"}},
+                                "event_types": {
+                                    "type": "array",
+                                    "items": {"$ref": "#/components/schemas/WebhookEventType"}
+                                },
                                 "status": {"type": "string", "enum": ["pending", "active", "disabled"]},
                                 "secret": {"type": "string"}
                             }
@@ -182,9 +279,16 @@ fn schemas() -> Value {
                         "CreateSpeaker": {
                             "type": "object",
                             "required": ["external_id"],
+                            "additionalProperties": false,
                             "properties": {
                                 "external_id": {"type": "string"},
-                                "display_name": {"type": ["string", "null"]}
+                                "display_name": {"type": ["string", "null"]},
+                                "grant": {
+                                    "anyOf": [
+                                        {"$ref": "#/components/schemas/NewGrant"},
+                                        {"type": "null"}
+                                    ]
+                                }
                             }
                         },
                         "CreatedSpeaker": {
@@ -192,7 +296,8 @@ fn schemas() -> Value {
                             "required": ["id", "external_id"],
                             "properties": {
                                 "id": {"type": "string", "format": "uuid"},
-                                "external_id": {"type": "string"}
+                                "external_id": {"type": "string"},
+                                "grant": {"$ref": "#/components/schemas/CreatedGrant"}
                             }
                         },
                         "Speaker": {
@@ -219,6 +324,7 @@ fn schemas() -> Value {
                         },
                         "CreateConversation": {
                             "type": "object",
+                            "additionalProperties": false,
                             "properties": {
                                 "destination": {"type": "string"},
                                 "media_type": {"type": "string"},
@@ -228,7 +334,13 @@ fn schemas() -> Value {
                                 "wake_phrases": {"type": "array", "items": {"type": "string"}},
                                 "end_of_thought_silence_ms": {"type": "integer"},
                                 "wake_phrase_tolerance": {"type": "number"},
-                                "wake_backend": {"type": "string"}
+                                "wake_backend": {"type": "string"},
+                                "grant": {
+                                    "anyOf": [
+                                        {"$ref": "#/components/schemas/NewGrant"},
+                                        {"type": "null"}
+                                    ]
+                                }
                             }
                         },
                         "CreatedConversation": {
@@ -239,19 +351,34 @@ fn schemas() -> Value {
                                 "session_id": {"type": "string", "format": "uuid"},
                                 "stream_url": {"type": "string"},
                                 "session_stream_url": {"type": "string"},
-                                "stop_url": {"type": "string"}
+                                "stop_url": {"type": "string"},
+                                "grant": {"$ref": "#/components/schemas/CreatedGrant"}
                             }
                         }
     });
     let extra = [
         json!({
+                            "WebhookEventType": {
+                                "type": "string",
+                                "enum": [
+                                    "job.created",
+                                    "job.started",
+                                    "job.succeeded",
+                                    "job.failed",
+                                    "session.closed",
+                                    "transcript.ready"
+                                ]
+                            },
                             "WebhookEndpoint": {
                                 "type": "object",
                                 "required": ["id", "url", "event_types", "status"],
                                 "properties": {
                                     "id": {"type": "string", "format": "uuid"},
                                     "url": {"type": "string", "format": "uri"},
-                                    "event_types": {"type": "array", "items": {"type": "string"}},
+                                    "event_types": {
+                                        "type": "array",
+                                        "items": {"$ref": "#/components/schemas/WebhookEventType"}
+                                    },
                                     "status": {"type": "string", "enum": ["pending", "active", "disabled"]}
                                 }
                             },
@@ -261,7 +388,7 @@ fn schemas() -> Value {
                                 "properties": {
                                     "id": {"type": "string", "format": "uuid"},
                                     "event_id": {"type": "string", "format": "uuid"},
-                                    "event_type": {"type": "string"},
+                                    "event_type": {"$ref": "#/components/schemas/WebhookEventType"},
                                     "endpoint_id": {"type": "string", "format": "uuid"},
                                     "status": {"type": "string", "enum": ["pending", "succeeded", "failed"]},
                                     "attempts": {"type": "integer"},
@@ -729,13 +856,28 @@ fn schemas() -> Value {
                                 }
                             },
                             "CreateLiveTicket": {
-                                "type": "object",
-                                "required": ["resource_kind", "resource_id", "operation"],
-                                "properties": {
-                                    "resource_kind": {"type": "string", "enum": ["recording"]},
-                                    "resource_id": {"type": "string", "format": "uuid"},
-                                    "operation": {"type": "string", "enum": ["stream"]}
-                                }
+                                "oneOf": [
+                                    {
+                                        "type": "object",
+                                        "required": ["resource_kind", "resource_id", "operation"],
+                                        "additionalProperties": false,
+                                        "properties": {
+                                            "resource_kind": {"const": "recording"},
+                                            "resource_id": {"type": "string", "format": "uuid"},
+                                            "operation": {"type": "string", "enum": ["stream", "events"]}
+                                        }
+                                    },
+                                    {
+                                        "type": "object",
+                                        "required": ["resource_kind", "resource_id", "operation"],
+                                        "additionalProperties": false,
+                                        "properties": {
+                                            "resource_kind": {"const": "conversation"},
+                                            "resource_id": {"type": "string", "format": "uuid"},
+                                            "operation": {"const": "stream"}
+                                        }
+                                    }
+                                ]
                             },
                             "LiveTicket": {
                                 "type": "object",
@@ -834,6 +976,108 @@ fn schemas() -> Value {
                                 }
                             }
         }),
+        json!({
+            "OpenApiDocument": {
+                "type": "object",
+                "additionalProperties": true
+            },
+            "UploadedAudio": {
+                "type": "object",
+                "required": ["id", "size_bytes", "recording_id"],
+                "properties": {
+                    "id": {"type": "string", "format": "uuid"},
+                    "size_bytes": {"type": "integer"},
+                    "recording_id": {"type": "string", "format": "uuid"}
+                }
+            },
+            "ModelFileDescriptor": {
+                "type": "object",
+                "required": ["name", "url", "sha256", "media_type", "size_bytes"],
+                "properties": {
+                    "name": {"type": "string"},
+                    "url": {"type": "string"},
+                    "sha256": {"type": "string"},
+                    "media_type": {"type": "string"},
+                    "size_bytes": {"type": ["integer", "null"]}
+                }
+            },
+            "ModelDescriptor": {
+                "type": "object",
+                "required": ["id", "name", "version", "languages", "detects_language", "memory_bytes", "files"],
+                "properties": {
+                    "id": {"type": "string"},
+                    "name": {"type": "string"},
+                    "version": {"type": "string"},
+                    "languages": {"type": "array", "items": {"type": "string"}},
+                    "detects_language": {"type": "boolean"},
+                    "memory_bytes": {"type": ["integer", "null"]},
+                    "files": {
+                        "type": "array",
+                        "items": {"$ref": "#/components/schemas/ModelFileDescriptor"}
+                    }
+                }
+            },
+            "ModelManifest": {
+                "type": "object",
+                "required": ["models"],
+                "properties": {
+                    "models": {
+                        "type": "array",
+                        "items": {"$ref": "#/components/schemas/ModelDescriptor"}
+                    }
+                }
+            },
+            "CreateTtsResource": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "grant": {
+                        "anyOf": [
+                            {"$ref": "#/components/schemas/NewGrant"},
+                            {"type": "null"}
+                        ]
+                    }
+                }
+            },
+            "CreatedTtsResource": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": {"type": "string", "format": "uuid"},
+                    "grant": {"$ref": "#/components/schemas/CreatedGrant"}
+                }
+            },
+            "VerifiedWebhookEndpoint": {
+                "type": "object",
+                "required": ["dns_challenge"],
+                "properties": {
+                    "dns_challenge": {
+                        "type": "object",
+                        "required": ["name", "value", "required"],
+                        "properties": {
+                            "name": {"type": "string"},
+                            "value": {"type": "string"},
+                            "required": {"type": "boolean"}
+                        }
+                    }
+                }
+            },
+            "RotateWebhookSecretResult": {
+                "type": "object",
+                "required": ["secret", "previous_secret_expires_in"],
+                "properties": {
+                    "secret": {"type": "string"},
+                    "previous_secret_expires_in": {"type": "integer"}
+                }
+            },
+            "RedeliveredWebhook": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": {"type": "string", "format": "uuid"}
+                }
+            }
+        }),
     ];
     for chunk in extra {
         if let (Some(target), Some(source)) = (schemas.as_object_mut(), chunk.as_object()) {
@@ -844,497 +1088,524 @@ fn schemas() -> Value {
 }
 
 pub fn public_document() -> Value {
+    use OperationSpec as Op;
     document(&[
-        (
-            "/health",
+        Op::new("/health", "get", "health", "Check server health", "system"),
+        Op::new(
+            "/openapi/public.json",
             "get",
-            "health",
-            "Check server health",
+            "openapiPublic",
+            "Fetch the public OpenAPI document",
             "system",
-            None,
-            None,
-        ),
-        (
+        )
+        .json_response("OpenApiDocument"),
+        Op::new(
             "/v1/models",
             "get",
             "listModels",
             "List model downloads",
             "models",
-            None,
-            None,
-        ),
-        (
+        )
+        .json_response("ModelManifest"),
+        Op::new(
             "/v1/models/{model_id}/files/{file_name}",
             "get",
             "getModelFile",
             "Download a model file",
             "models",
-            None,
-            None,
-        ),
-        (
+        )
+        .binary_response("application/octet-stream"),
+        Op::new(
             "/v1/audio",
             "post",
             "uploadAudio",
             "Upload complete audio",
             "audio",
-            None,
-            None,
-        ),
-        (
+        )
+        .binary_request("application/octet-stream")
+        .json_response("UploadedAudio"),
+        Op::new(
             "/v1/jobs",
             "post",
             "createJob",
             "Create a transcription job",
             "jobs",
-            Some("#/components/schemas/CreateJob"),
-            Some("#/components/schemas/CreatedJob"),
-        ),
-        (
-            "/v1/jobs/{job_id}",
-            "get",
-            "getJob",
-            "Get a job",
-            "jobs",
-            None,
-            Some("#/components/schemas/Job"),
-        ),
-        (
+        )
+        .json_request("CreateJob")
+        .json_response("CreatedJob")
+        .idempotent(),
+        Op::new("/v1/jobs/{job_id}", "get", "getJob", "Get a job", "jobs").json_response("Job"),
+        Op::new(
             "/v1/sessions",
             "post",
             "createSession",
             "Create a live session",
             "sessions",
-            Some("#/components/schemas/CreateSession"),
-            Some("#/components/schemas/CreatedSession"),
-        ),
-        (
+        )
+        .json_request("CreateSession")
+        .json_response("CreatedSession")
+        .idempotent(),
+        Op::new(
             "/v1/sessions/{session_id}",
             "get",
             "getSession",
             "Get a session",
             "sessions",
-            None,
-            Some("#/components/schemas/Session"),
-        ),
-        (
+        )
+        .json_response("Session"),
+        Op::new(
             "/v1/sessions/{session_id}/stream",
             "get",
             "attachSessionStream",
             "Attach the session WebSocket",
             "sessions",
-            None,
-            None,
-        ),
-        (
+        )
+        .websocket(),
+        Op::new(
             "/v1/sessions/{session_id}/transcript",
             "get",
             "getSessionTranscript",
             "Get a session transcript",
             "sessions",
-            None,
-            Some("#/components/schemas/SessionTranscript"),
-        ),
-        (
+        )
+        .json_response("SessionTranscript"),
+        Op::new(
             "/v1/recordings",
             "get",
             "listRecordings",
             "List recordings",
             "recordings",
-            None,
-            Some("#/components/schemas/RecordingPage"),
-        ),
-        (
+        )
+        .json_response("RecordingPage"),
+        Op::new(
             "/v1/recordings",
             "post",
             "createRecording",
             "Create a recording",
             "recordings",
-            Some("#/components/schemas/CreateRecording"),
-            Some("#/components/schemas/CreatedRecording"),
-        ),
-        (
+        )
+        .json_request("CreateRecording")
+        .json_response("CreatedRecording")
+        .idempotent(),
+        Op::new(
             "/v1/recordings/{recording_id}",
             "get",
             "getRecording",
             "Get a recording",
             "recordings",
-            None,
-            Some("#/components/schemas/Recording"),
-        ),
-        (
+        )
+        .json_response("Recording"),
+        Op::new(
             "/v1/recordings/{recording_id}",
             "delete",
             "deleteRecording",
             "Delete a recording",
             "recordings",
-            None,
-            None,
-        ),
-        (
+        )
+        .status(204),
+        Op::new(
             "/v1/recordings/{recording_id}/transcript",
             "get",
             "getRecordingTranscript",
             "Get a canonical transcript",
             "transcripts",
-            None,
-            Some("#/components/schemas/RecordingTranscript"),
-        ),
-        (
+        )
+        .json_response("RecordingTranscript"),
+        Op::new(
             "/v1/recordings/{recording_id}/transcript/revisions",
             "get",
             "listTranscriptRevisions",
             "List final transcript revisions",
             "transcripts",
-            None,
-            Some("#/components/schemas/TranscriptRevisions"),
-        ),
-        (
+        )
+        .json_response("TranscriptRevisions"),
+        Op::new(
             "/v1/recordings/{recording_id}/audio",
             "get",
             "getRecordingAudio",
             "Read or download recording audio",
             "recordings",
-            None,
-            None,
-        ),
-        (
+        )
+        .binary_response("application/octet-stream"),
+        Op::new(
             "/v1/recordings/{recording_id}/transcriptions",
             "post",
             "retranscribeRecording",
             "Request another transcription",
             "transcripts",
-            Some("#/components/schemas/RetryRecordingTranscription"),
-            Some("#/components/schemas/JobIds"),
-        ),
-        (
+        )
+        .json_request("RetryRecordingTranscription")
+        .json_response("JobIds")
+        .idempotent(),
+        Op::new(
             "/v1/recordings/{recording_id}/events",
             "get",
             "listRecordingEvents",
             "List recording events",
             "recordings",
-            None,
-            Some("#/components/schemas/RecordingEvents"),
-        ),
-        (
+        )
+        .json_response("RecordingEvents"),
+        Op::new(
             "/v1/recordings/{recording_id}/events/stream",
             "get",
             "streamRecordingEvents",
             "Stream recording events over WebSocket",
             "recordings",
-            None,
-            None,
-        ),
-        (
+        )
+        .websocket(),
+        Op::new(
             "/v1/recordings/{recording_id}/stream",
             "get",
             "streamRecordingInput",
             "Stream recording input over WebSocket",
             "recordings",
-            None,
-            None,
-        ),
-        (
+        )
+        .websocket(),
+        Op::new(
             "/v1/recordings/{recording_id}/chunks",
             "post",
             "uploadRecordingChunk",
             "Upload a framed audio chunk",
             "recordings",
-            None,
-            Some("#/components/schemas/ChunkAck"),
-        ),
-        (
+        )
+        .binary_request("application/octet-stream")
+        .json_response("ChunkAck"),
+        Op::new(
             "/v1/recordings/{recording_id}/finalize",
             "post",
             "finalizeRecording",
             "Finalize a recording",
             "recordings",
-            Some("#/components/schemas/FinalizeRecording"),
-            Some("#/components/schemas/JobIds"),
-        ),
-        (
+        )
+        .json_request("FinalizeRecording")
+        .json_response("JobIds"),
+        Op::new(
             "/v1/recordings/{recording_id}/grants",
             "post",
             "createRecordingGrant",
             "Create a resource grant",
             "grants",
-            Some("#/components/schemas/NewGrant"),
-            Some("#/components/schemas/CreatedGrant"),
-        ),
-        (
+        )
+        .json_request("NewGrant")
+        .json_response("CreatedGrant")
+        .idempotent(),
+        Op::new(
             "/v1/grants/{grant_id}",
             "delete",
             "revokeGrant",
             "Revoke a resource grant",
             "grants",
-            None,
-            Some("#/components/schemas/RevokedGrant"),
-        ),
-        (
+        )
+        .json_response("RevokedGrant")
+        .idempotent(),
+        Op::new(
             "/v1/live-tickets",
             "post",
             "createLiveTicket",
             "Create a single-use WebSocket ticket",
             "grants",
-            Some("#/components/schemas/CreateLiveTicket"),
-            Some("#/components/schemas/LiveTicket"),
-        ),
-        (
+        )
+        .json_request("CreateLiveTicket")
+        .json_response("LiveTicket")
+        .idempotent(),
+        Op::new(
             "/v1/speakers",
             "post",
             "createSpeaker",
             "Create a speaker",
             "speakers",
-            Some("#/components/schemas/CreateSpeaker"),
-            Some("#/components/schemas/CreatedSpeaker"),
-        ),
-        (
+        )
+        .json_request("CreateSpeaker")
+        .json_response("CreatedSpeaker")
+        .idempotent(),
+        Op::new(
             "/v1/speakers/{speaker_id}",
             "get",
             "getSpeaker",
             "Get a speaker",
             "speakers",
-            None,
-            Some("#/components/schemas/Speaker"),
-        ),
-        (
+        )
+        .json_response("Speaker"),
+        Op::new(
             "/v1/speakers/{speaker_id}",
             "delete",
             "deleteSpeaker",
             "Delete a speaker",
             "speakers",
-            None,
-            None,
-        ),
-        (
+        )
+        .status(204),
+        Op::new(
+            "/v1/speakers/{speaker_id}/grants",
+            "post",
+            "createSpeakerGrant",
+            "Create a speaker grant",
+            "grants",
+        )
+        .json_request("NewGrant")
+        .json_response("CreatedGrant")
+        .idempotent(),
+        Op::new(
             "/v1/speakers/{speaker_id}/samples",
             "post",
             "addSpeakerSample",
             "Add a speaker sample",
             "speakers",
-            None,
-            Some("#/components/schemas/AddedSpeakerSample"),
-        ),
-        (
+        )
+        .binary_request("application/octet-stream")
+        .json_response("AddedSpeakerSample"),
+        Op::new(
             "/v1/speakers/{speaker_id}/samples/{sample_id}",
             "delete",
             "deleteSpeakerSample",
             "Delete a speaker sample",
             "speakers",
-            None,
-            None,
-        ),
-        (
+        )
+        .status(204),
+        Op::new(
             "/v1/tts/stream",
             "post",
             "streamTts",
             "Synthesize speech",
             "tts",
-            Some("#/components/schemas/TtsRequest"),
-            None,
-        ),
-        (
+        )
+        .json_request("TtsRequest")
+        .binary_response("audio/wav")
+        .status(202),
+        Op::new(
+            "/v1/tts/requests",
+            "post",
+            "createTtsResource",
+            "Create a grant-addressable TTS request",
+            "tts",
+        )
+        .json_request("CreateTtsResource")
+        .json_response("CreatedTtsResource")
+        .idempotent(),
+        Op::new(
+            "/v1/tts/requests/{request_id}/grants",
+            "post",
+            "createTtsGrant",
+            "Create a TTS request grant",
+            "grants",
+        )
+        .json_request("NewGrant")
+        .json_response("CreatedGrant")
+        .idempotent(),
+        Op::new(
+            "/v1/tts/requests/{request_id}/stream",
+            "post",
+            "streamExistingTts",
+            "Synthesize speech for an existing TTS request",
+            "tts",
+        )
+        .json_request("TtsRequest")
+        .binary_response("audio/wav")
+        .status(202),
+        Op::new(
             "/v1/tts/stream/{request_id}/cancel",
             "post",
             "cancelTts",
             "Cancel synthesis",
             "tts",
-            None,
-            None,
-        ),
-        (
+        )
+        .status(204),
+        Op::new(
             "/v1/conversations",
             "post",
             "createConversation",
             "Create a conversation",
             "conversations",
-            Some("#/components/schemas/CreateConversation"),
-            Some("#/components/schemas/CreatedConversation"),
-        ),
-        (
+        )
+        .json_request("CreateConversation")
+        .json_response("CreatedConversation")
+        .idempotent(),
+        Op::new(
             "/v1/conversations/{conversation_id}",
             "get",
             "getConversation",
             "Get a conversation",
             "conversations",
-            None,
-            Some("#/components/schemas/Conversation"),
-        ),
-        (
+        )
+        .json_response("Conversation"),
+        Op::new(
             "/v1/conversations/{conversation_id}/stop",
             "post",
             "stopConversation",
             "Stop a conversation",
             "conversations",
-            None,
-            None,
-        ),
-        (
+        )
+        .status(204)
+        .idempotent(),
+        Op::new(
             "/v1/conversations/{conversation_id}/stream",
             "get",
             "attachConversationStream",
             "Attach the conversation WebSocket",
             "conversations",
-            None,
-            None,
-        ),
-        (
+        )
+        .websocket(),
+        Op::new(
             "/v1/conversations/{conversation_id}/turns",
             "post",
             "createTurn",
             "Create a conversation turn",
             "conversations",
-            Some("#/components/schemas/CreateTurn"),
-            Some("#/components/schemas/CreatedTurn"),
-        ),
-        (
+        )
+        .json_request("CreateTurn")
+        .json_response("CreatedTurn")
+        .idempotent(),
+        Op::new(
             "/v1/conversations/{conversation_id}/turns/{turn_id}/audio",
             "post",
             "uploadTurnAudio",
-            "Upload turn audio",
+            "Synthesize spoken audio for a turn",
             "conversations",
-            None,
-            None,
-        ),
-        (
+        )
+        .binary_response("audio/wav")
+        .status(202),
+        Op::new(
+            "/v1/conversations/{conversation_id}/grants",
+            "post",
+            "createConversationGrant",
+            "Create a conversation grant",
+            "grants",
+        )
+        .json_request("NewGrant")
+        .json_response("CreatedGrant")
+        .idempotent(),
+        Op::new(
             "/v1/webhook-endpoints",
             "get",
             "listWebhookEndpoints",
             "List webhook destinations",
             "webhooks",
-            None,
-            Some("#/components/schemas/WebhookEndpointList"),
-        ),
-        (
+        )
+        .json_response("WebhookEndpointList"),
+        Op::new(
             "/v1/webhook-endpoints",
             "post",
             "createWebhookEndpoint",
             "Create a webhook destination",
             "webhooks",
-            Some("#/components/schemas/CreateWebhookEndpoint"),
-            Some("#/components/schemas/CreatedWebhookEndpoint"),
-        ),
-        (
+        )
+        .json_request("CreateWebhookEndpoint")
+        .json_response("CreatedWebhookEndpoint")
+        .status(201)
+        .idempotent(),
+        Op::new(
             "/v1/webhook-endpoints/{endpoint_id}",
             "delete",
             "deleteWebhookEndpoint",
             "Delete a webhook destination",
             "webhooks",
-            None,
-            None,
-        ),
-        (
+        )
+        .status(204),
+        Op::new(
             "/v1/webhook-endpoints/{endpoint_id}/verify",
             "post",
             "verifyWebhookEndpoint",
             "Send an endpoint verification challenge",
             "webhooks",
-            None,
-            None,
-        ),
-        (
+        )
+        .json_response("VerifiedWebhookEndpoint")
+        .status(202)
+        .idempotent(),
+        Op::new(
             "/v1/webhook-endpoints/{endpoint_id}/rotate-secret",
             "post",
             "rotateWebhookSecret",
             "Rotate a destination signing secret",
             "webhooks",
-            None,
-            None,
-        ),
-        (
+        )
+        .json_response("RotateWebhookSecretResult")
+        .idempotent(),
+        Op::new(
             "/v1/webhook-deliveries",
             "get",
             "listWebhookDeliveries",
             "List recent webhook deliveries",
             "webhooks",
-            None,
-            Some("#/components/schemas/WebhookDeliveryList"),
-        ),
-        (
+        )
+        .json_response("WebhookDeliveryList"),
+        Op::new(
             "/v1/webhook-deliveries/{delivery_id}/redeliver",
             "post",
             "redeliverWebhook",
             "Create a fresh delivery for an event",
             "webhooks",
-            None,
-            None,
-        ),
+        )
+        .json_response("RedeliveredWebhook")
+        .status(202)
+        .idempotent(),
     ])
 }
 
 pub fn admin_document() -> Value {
+    use OperationSpec as Op;
     document(&[
-        (
+        Op::new(
+            "/openapi/admin.json",
+            "get",
+            "openapiAdmin",
+            "Fetch the admin OpenAPI document",
+            "admin",
+        )
+        .json_response("OpenApiDocument"),
+        Op::new(
             "/v1/admin/tenants",
             "post",
             "createTenant",
             "Create a tenant",
             "admin",
-            None,
-            None,
         ),
-        (
+        Op::new(
             "/v1/admin/apps",
             "post",
             "createApp",
             "Create an app",
             "admin",
-            None,
-            None,
         ),
-        (
+        Op::new(
             "/v1/admin/apps/{app_id}/keys",
             "post",
             "createAppKey",
             "Create an app API key",
             "admin",
-            None,
-            None,
         ),
-        (
+        Op::new(
             "/v1/admin/keys/{key_id}",
             "delete",
             "revokeKey",
             "Revoke an API key",
             "admin",
-            None,
-            None,
         ),
-        (
+        Op::new(
             "/v1/admin/apps/{app_id}/destinations",
             "post",
             "allowDestination",
             "Allow an audio destination",
             "admin",
-            None,
-            None,
         ),
-        (
+        Op::new(
             "/v1/admin/oidc-identities",
             "post",
             "bindOidcIdentity",
             "Bind an OIDC identity",
             "admin",
-            None,
-            None,
         ),
-        (
+        Op::new(
             "/v1/admin/worker-keys",
             "post",
             "createWorkerKey",
             "Create a worker credential",
             "admin",
-            None,
-            None,
         ),
-        (
+        Op::new(
             "/v1/admin/quotas",
             "post",
             "setQuota",
             "Set a quota policy",
             "admin",
-            None,
-            None,
         ),
     ])
 }
@@ -1384,9 +1655,19 @@ mod tests {
         }
     }
 
+    fn success_response<'a>(doc: &'a Value, path: &str, method: &str) -> &'a Value {
+        let responses = doc["paths"][path][method]["responses"]
+            .as_object()
+            .unwrap_or_else(|| panic!("missing responses for {method} {path}"));
+        let status = responses
+            .keys()
+            .find(|status| status.starts_with('2'))
+            .unwrap_or_else(|| panic!("missing success response for {method} {path}"));
+        &responses[status]
+    }
+
     fn response_ref<'a>(doc: &'a Value, path: &str, method: &str) -> &'a str {
-        doc["paths"][path][method]["responses"]["200"]["content"]["application/json"]["schema"]
-            ["$ref"]
+        success_response(doc, path, method)["content"]["application/json"]["schema"]["$ref"]
             .as_str()
             .unwrap_or_else(|| panic!("missing response schema for {method} {path}"))
     }
@@ -1492,12 +1773,6 @@ mod tests {
                 Some("RecordingEvents"),
             ),
             (
-                "/v1/recordings/{recording_id}/chunks",
-                "post",
-                None,
-                Some("ChunkAck"),
-            ),
-            (
                 "/v1/recordings/{recording_id}/finalize",
                 "post",
                 Some("FinalizeRecording"),
@@ -1522,12 +1797,23 @@ mod tests {
                 Some("LiveTicket"),
             ),
             (
-                "/v1/speakers/{speaker_id}/samples",
+                "/v1/speakers/{speaker_id}/grants",
                 "post",
-                None,
-                Some("AddedSpeakerSample"),
+                Some("NewGrant"),
+                Some("CreatedGrant"),
             ),
-            ("/v1/tts/stream", "post", Some("TtsRequest"), None),
+            (
+                "/v1/tts/requests",
+                "post",
+                Some("CreateTtsResource"),
+                Some("CreatedTtsResource"),
+            ),
+            (
+                "/v1/tts/requests/{request_id}/grants",
+                "post",
+                Some("NewGrant"),
+                Some("CreatedGrant"),
+            ),
             (
                 "/v1/conversations/{conversation_id}",
                 "get",
@@ -1541,6 +1827,12 @@ mod tests {
                 Some("CreatedTurn"),
             ),
             (
+                "/v1/conversations/{conversation_id}/grants",
+                "post",
+                Some("NewGrant"),
+                Some("CreatedGrant"),
+            ),
+            (
                 "/v1/webhook-endpoints",
                 "get",
                 None,
@@ -1551,6 +1843,24 @@ mod tests {
                 "get",
                 None,
                 Some("WebhookDeliveryList"),
+            ),
+            (
+                "/v1/webhook-endpoints/{endpoint_id}/verify",
+                "post",
+                None,
+                Some("VerifiedWebhookEndpoint"),
+            ),
+            (
+                "/v1/webhook-endpoints/{endpoint_id}/rotate-secret",
+                "post",
+                None,
+                Some("RotateWebhookSecretResult"),
+            ),
+            (
+                "/v1/webhook-deliveries/{delivery_id}/redeliver",
+                "post",
+                None,
+                Some("RedeliveredWebhook"),
             ),
         ];
         for (path, method, request, response) in contracts {
@@ -1577,7 +1887,7 @@ mod tests {
                 }
                 None => {
                     assert!(
-                        doc["paths"][path][method]["responses"]["200"]
+                        success_response(&doc, path, method)
                             .get("content")
                             .is_none(),
                         "unexpected response schema for {method} {path}"
@@ -1723,11 +2033,23 @@ mod tests {
         assert_required(&schemas["RevokedGrant"], &["revoked"]);
 
         let ticket = &schemas["CreateLiveTicket"];
-        assert_required(ticket, &["resource_kind", "resource_id", "operation"]);
+        let options = ticket["oneOf"].as_array().expect("live ticket is a union");
+        assert_eq!(options.len(), 2);
+        assert_required(&options[0], &["resource_kind", "resource_id", "operation"]);
+        assert_required(&options[1], &["resource_kind", "resource_id", "operation"]);
         assert_eq!(
-            ticket["properties"]["resource_kind"]["enum"],
-            json!(["recording"])
+            options[0]["properties"]["resource_kind"]["const"],
+            "recording"
         );
+        assert_eq!(
+            options[0]["properties"]["operation"]["enum"],
+            json!(["stream", "events"])
+        );
+        assert_eq!(
+            options[1]["properties"]["resource_kind"]["const"],
+            "conversation"
+        );
+        assert_eq!(options[1]["properties"]["operation"]["const"], "stream");
         assert_required(
             &schemas["LiveTicket"],
             &["ticket", "url", "expires_in_seconds"],
@@ -1766,5 +2088,129 @@ mod tests {
         assert_required(&schemas["AddedSpeakerSample"], &["id", "audio_id"]);
         assert_eq!(schemas["WebhookEndpointList"]["type"], "array");
         assert_eq!(schemas["WebhookDeliveryList"]["type"], "array");
+    }
+
+    #[test]
+    fn binary_uploads_streams_and_websockets_are_described_accurately() {
+        let doc = public_document();
+        for (path, method) in [
+            ("/v1/audio", "post"),
+            ("/v1/recordings/{recording_id}/chunks", "post"),
+            ("/v1/speakers/{speaker_id}/samples", "post"),
+        ] {
+            let content = &doc["paths"][path][method]["requestBody"]["content"];
+            assert_eq!(
+                content["application/octet-stream"]["schema"]["format"], "binary",
+                "missing binary request body for {method} {path}"
+            );
+        }
+        for (path, method, media, status) in [
+            ("/v1/tts/stream", "post", "audio/wav", "202"),
+            (
+                "/v1/tts/requests/{request_id}/stream",
+                "post",
+                "audio/wav",
+                "202",
+            ),
+            (
+                "/v1/conversations/{conversation_id}/turns/{turn_id}/audio",
+                "post",
+                "audio/wav",
+                "202",
+            ),
+            (
+                "/v1/recordings/{recording_id}/audio",
+                "get",
+                "application/octet-stream",
+                "200",
+            ),
+            (
+                "/v1/models/{model_id}/files/{file_name}",
+                "get",
+                "application/octet-stream",
+                "200",
+            ),
+        ] {
+            let responses = &doc["paths"][path][method]["responses"];
+            assert!(
+                responses[status]["content"][media]["schema"]["format"] == "binary",
+                "missing binary response for {method} {path}"
+            );
+            assert!(
+                !doc["paths"][path][method]["parameters"]
+                    .as_array()
+                    .is_some_and(|parameters| parameters
+                        .iter()
+                        .any(|parameter| parameter["name"] == "Idempotency-Key")),
+                "streaming or non-idempotent operation advertised Idempotency-Key: {method} {path}"
+            );
+        }
+        for (path, method) in [
+            ("/v1/sessions/{session_id}/stream", "get"),
+            ("/v1/recordings/{recording_id}/stream", "get"),
+            ("/v1/recordings/{recording_id}/events/stream", "get"),
+            ("/v1/conversations/{conversation_id}/stream", "get"),
+        ] {
+            let operation = &doc["paths"][path][method];
+            assert_eq!(
+                operation["x-websocket"], true,
+                "missing websocket marker for {method} {path}"
+            );
+            assert!(operation["responses"]["101"].is_object());
+        }
+    }
+
+    #[test]
+    fn webhook_status_codes_and_idempotency_headers_match_handlers() {
+        let doc = public_document();
+        let status = |path: &str, method: &str| {
+            doc["paths"][path][method]["responses"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .find(|key| key.starts_with('2'))
+                .cloned()
+                .unwrap_or_default()
+        };
+        assert_eq!(status("/v1/webhook-endpoints", "post"), "201");
+        assert_eq!(
+            status("/v1/webhook-endpoints/{endpoint_id}/verify", "post"),
+            "202"
+        );
+        assert_eq!(
+            status("/v1/webhook-deliveries/{delivery_id}/redeliver", "post"),
+            "202"
+        );
+        let idempotent = |path: &str, method: &str| {
+            doc["paths"][path][method]["parameters"]
+                .as_array()
+                .is_some_and(|parameters| {
+                    parameters
+                        .iter()
+                        .any(|parameter| parameter["name"] == "Idempotency-Key")
+                })
+        };
+        for (path, method) in [
+            ("/v1/webhook-endpoints", "post"),
+            ("/v1/webhook-endpoints/{endpoint_id}/verify", "post"),
+            ("/v1/webhook-endpoints/{endpoint_id}/rotate-secret", "post"),
+            ("/v1/webhook-deliveries/{delivery_id}/redeliver", "post"),
+            ("/v1/live-tickets", "post"),
+            ("/v1/tts/stream", "post"),
+            ("/v1/recordings/{recording_id}/finalize", "post"),
+            ("/v1/audio", "post"),
+        ] {
+            let expected = !matches!(
+                (path, method),
+                ("/v1/tts/stream", "post")
+                    | ("/v1/recordings/{recording_id}/finalize", "post")
+                    | ("/v1/audio", "post")
+            );
+            assert_eq!(
+                idempotent(path, method),
+                expected,
+                "wrong idempotency header for {method} {path}"
+            );
+        }
     }
 }

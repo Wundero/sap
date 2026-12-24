@@ -75,12 +75,19 @@ function isRetryableStatus(status: number): boolean {
 function retryDelay(response: Response, attempt: number, options: Required<RetryOptions>): number {
   const after = response.headers.get("retry-after");
   if (after) {
-    if (/^\d+$/.test(after)) return Number(after) * 1000;
+    if (/^\d+$/.test(after)) {
+      return Math.min(options.maxDelayMs, Number(after) * 1000);
+    }
     const date = Date.parse(after);
-    if (!Number.isNaN(date)) return Math.max(0, date - Date.now());
+    if (!Number.isNaN(date)) {
+      return Math.min(options.maxDelayMs, Math.max(0, date - Date.now()));
+    }
   }
   const base = Math.min(options.maxDelayMs, options.baseDelayMs * 2 ** (attempt - 1));
-  return base + Math.floor(Math.random() * base * 0.2);
+  return Math.min(
+    options.maxDelayMs,
+    base + Math.floor(Math.random() * base * 0.2),
+  );
 }
 
 function wait(ms: number, signal?: AbortSignal): Promise<void> {
@@ -163,6 +170,14 @@ function parseErrorPayload(payload: unknown): ParsedErrorPayload {
   return parsed;
 }
 
+async function discardResponse(response: Response): Promise<void> {
+  try {
+    await response.body?.cancel();
+  } catch {
+    // The lifetime wrapper or transport may already have closed the stream.
+  }
+}
+
 export class Transport {
   private readonly fetchImpl: FetchLike;
   private readonly credential: CredentialProvider;
@@ -183,22 +198,46 @@ export class Transport {
   }
 
   async requestRaw(request: InternalRequest): Promise<Response> {
-    const token = await this.credential();
     const prepared = prepareBody(request);
-    const response = await this.send(request, prepared, undefined, token, 1);
-    if (response.status === 401) {
-      throw await this.error(response, "unauthorized", "SAP rejected the credential");
-    }
-    if (!response.ok && response.status !== 304) {
+    let credentialRetried = false;
+
+    for (let attempt = 1; ; attempt++) {
+      const token = await this.credential();
+      const response = await this.send(request, prepared, undefined, token, attempt).catch(
+        async (error) => {
+          if (error instanceof CallerAbort || !this.canRetry(request, undefined, attempt)) {
+            throw error;
+          }
+          await wait(retryDelay(new Response(), attempt, this.retry), request.options?.signal);
+          return null;
+        },
+      );
+      if (response === null) continue;
+      if (response.status === 401 && !credentialRetried && this.canRetry(request, undefined, attempt)) {
+        credentialRetried = true;
+        attempt--;
+        await discardResponse(response);
+        continue;
+      }
+      if (response.ok || response.status === 304) return response;
+      if (response.status === 401) {
+        throw await this.error(response, "unauthorized", "SAP rejected the credential");
+      }
+      if (this.canRetry(request, undefined, attempt) && isRetryableStatus(response.status)) {
+        const delay = retryDelay(response, attempt, this.retry);
+        await discardResponse(response);
+        await wait(delay, request.options?.signal);
+        continue;
+      }
       throw await this.error(response, "request_failed", `SAP request failed with HTTP ${response.status}`);
     }
-    return this.propagateAbort(response, request.options?.signal);
   }
 
   async request<T>(request: InternalRequest): Promise<T> {
-    const key = request.idempotent
-      ? (request.options?.idempotencyKey ?? crypto.randomUUID())
-      : request.options?.idempotencyKey;
+    const key =
+      request.idempotent === true
+        ? (request.options?.idempotencyKey ?? crypto.randomUUID())
+        : undefined;
     const prepared = prepareBody(request);
     let credentialRetried = false;
 
@@ -214,17 +253,23 @@ export class Transport {
       if (response.status === 401 && !credentialRetried && this.canRetry(request, key, attempt)) {
         credentialRetried = true;
         attempt--;
+        await discardResponse(response);
         continue;
       }
       if (response.ok) {
-        if (response.status === 204) return undefined as T;
+        if (response.status === 204) {
+          await discardResponse(response);
+          return undefined as T;
+        }
         return (await response.json()) as T;
       }
       if (response.status === 401) {
         throw await this.error(response, "unauthorized", "SAP rejected the credential");
       }
       if (this.canRetry(request, key, attempt) && isRetryableStatus(response.status)) {
-        await wait(retryDelay(response, attempt, this.retry), request.options?.signal);
+        const delay = retryDelay(response, attempt, this.retry);
+        await discardResponse(response);
+        await wait(delay, request.options?.signal);
         continue;
       }
       throw await this.error(response, "request_failed", `SAP request failed with HTTP ${response.status}`);
@@ -234,7 +279,8 @@ export class Transport {
   private canRetry(request: InternalRequest, key: string | undefined, attempt: number): boolean {
     if (attempt >= this.retry.maxAttempts) return false;
     if (request.options?.signal?.aborted) return false;
-    return request.method === "GET" || key !== undefined;
+    if (request.method === "GET") return true;
+    return request.idempotent === true && key !== undefined;
   }
 
   private async send(
@@ -251,6 +297,17 @@ export class Transport {
     external?.addEventListener("abort", abort, { once: true });
     const timeoutMs = request.options?.timeoutMs ?? this.timeoutMs;
     const timer = setTimeout(() => controller.abort(new Error("request timeout")), timeoutMs);
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      clearTimeout(timer);
+      external?.removeEventListener("abort", abort);
+    };
+    const abortError = () =>
+      external?.aborted
+        ? new CallerAbort(external.reason)
+        : new SapConnectionError("SAP request timed out", controller.signal.reason);
     try {
       const headers = new Headers(request.options?.headers);
       if (prepared.contentType && !headers.has("content-type")) {
@@ -261,7 +318,7 @@ export class Transport {
       }
       headers.set("authorization", `Bearer ${token}`);
       if (key) headers.set("idempotency-key", key);
-      return await this.fetchImpl(
+      const response = await this.fetchImpl(
         `${this.options.baseUrl.replace(/\/$/, "")}${request.path}`,
         {
           method: request.method,
@@ -270,73 +327,69 @@ export class Transport {
           signal: controller.signal,
         },
       );
+      if (!response.body || response.status === 204 || response.status === 304) {
+        cleanup();
+        return response;
+      }
+      const reader = response.body.getReader();
+      let finished = false;
+      const fail = (value: ReadableStreamDefaultController<Uint8Array>) => {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        value.error(abortError());
+        void reader.cancel(controller.signal.reason).catch(() => {});
+      };
+      const stream = new ReadableStream<Uint8Array>({
+        start: (streamController) => {
+          if (controller.signal.aborted) {
+            fail(streamController);
+            return;
+          }
+          const onAbort = () => fail(streamController);
+          controller.signal.addEventListener("abort", onAbort, { once: true });
+          void (async () => {
+            try {
+              while (true) {
+                const chunk = await reader.read();
+                if (finished) return;
+                if (chunk.done) {
+                  finished = true;
+                  controller.signal.removeEventListener("abort", onAbort);
+                  cleanup();
+                  streamController.close();
+                  return;
+                }
+                streamController.enqueue(chunk.value);
+              }
+            } catch (error) {
+              if (finished) return;
+              finished = true;
+              controller.signal.removeEventListener("abort", onAbort);
+              cleanup();
+              streamController.error(controller.signal.aborted ? abortError() : error);
+            }
+          })();
+        },
+        cancel: (reason) => {
+          finished = true;
+          cleanup();
+          return reader.cancel(reason);
+        },
+      });
+      return new Response(stream, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: response.headers,
+      });
     } catch (error) {
+      cleanup();
       if (external?.aborted) throw new CallerAbort(external.reason);
       if (controller.signal.aborted) {
         throw new SapConnectionError("SAP request timed out", controller.signal.reason);
       }
       throw new SapConnectionError("SAP request could not be completed", error);
-    } finally {
-      clearTimeout(timer);
-      external?.removeEventListener("abort", abort);
     }
-  }
-
-  private propagateAbort(response: Response, signal: AbortSignal | undefined): Response {
-    if (!signal || !response.body) return response;
-    const reader = response.body.getReader();
-    let finished = false;
-    let onAbort: (() => void) | undefined;
-    const cleanup = () => {
-      if (onAbort) signal.removeEventListener("abort", onAbort);
-    };
-    const stream = new ReadableStream<Uint8Array>({
-      start: (controller) => {
-        const fail = () => {
-          if (finished) return;
-          finished = true;
-          cleanup();
-          controller.error(new CallerAbort(signal.reason));
-          void reader.cancel(signal.reason).catch(() => {});
-        };
-        if (signal.aborted) {
-          fail();
-          return;
-        }
-        onAbort = fail;
-        signal.addEventListener("abort", fail, { once: true });
-        void (async () => {
-          try {
-            while (!finished) {
-              const chunk = await reader.read();
-              if (finished) return;
-              if (chunk.done) {
-                finished = true;
-                cleanup();
-                controller.close();
-                return;
-              }
-              controller.enqueue(chunk.value);
-            }
-          } catch (error) {
-            if (finished) return;
-            finished = true;
-            cleanup();
-            controller.error(signal.aborted ? new CallerAbort(signal.reason) : error);
-          }
-        })();
-      },
-      cancel: (reason) => {
-        finished = true;
-        cleanup();
-        return reader.cancel(reason);
-      },
-    });
-    return new Response(stream, {
-      status: response.status,
-      statusText: response.statusText,
-      headers: response.headers,
-    });
   }
 
   private async error(response: Response, fallback: string, message: string): Promise<SapApiError> {

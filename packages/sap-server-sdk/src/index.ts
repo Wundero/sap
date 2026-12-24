@@ -19,12 +19,15 @@ import type {
   CreateRecordingInput,
   CreateSessionInput,
   CreateSpeakerInput,
+  CreateTtsResourceInput,
   CreatedConversation,
   CreatedJob,
   CreatedLiveTicket,
   CreatedRecording,
   CreatedRecordingGrant,
   CreatedSession,
+  CreatedSpeaker,
+  CreatedTtsResource,
   CreatedTurn,
   CreatedWebhookEndpoint,
   Job,
@@ -48,6 +51,7 @@ import type {
   WebhookEndpoint,
   WebhookEventType,
 } from "./types";
+import { WEBHOOK_EVENT_TYPES } from "./types";
 
 export {
   SapApiError,
@@ -69,52 +73,79 @@ export interface SapClientOptions {
 
 const policySchema = z.record(z.string(), z.unknown());
 
-const createJobInput = z.object({
-  audio_id: z.string().min(1),
-  policy: policySchema.optional(),
-  queue: z.string().min(1).optional(),
-  priority: z.number().int().optional(),
-});
+const createJobInput = z
+  .object({
+    audio_id: z.string().min(1),
+    policy: policySchema.optional(),
+    queue: z.string().min(1).optional(),
+    priority: z.number().int().optional(),
+  })
+  .strict();
 
-const createGrantInput = z.object({
-  user_ref: z.string().min(1).max(512),
-  role: z.enum(["member", "viewer"]).optional(),
-  scopes: z.array(z.string()).optional(),
-  ttl_seconds: z.number().int().optional(),
-});
+const createGrantInput = z
+  .object({
+    user_ref: z.string().min(1).max(512),
+    role: z.enum(["member", "viewer"]).optional(),
+    scopes: z.array(z.string()).optional(),
+    ttl_seconds: z.number().int().optional(),
+  })
+  .strict();
 
-const createRecordingInput = z.object({
-  source: z.enum(["live", "upload"]),
-  title: z.string().nullable().optional(),
-  destination: z.string().optional(),
-  media_type: z.string().optional(),
-  policy: policySchema.optional(),
-  draft_mode: z.enum(["server", "client"]).optional(),
-  expected_size_bytes: z.number().int().nonnegative().nullable().optional(),
-  checksum_sha256: z
-    .string()
-    .regex(/^[0-9a-fA-F]{64}$/)
-    .nullable()
-    .optional(),
-  grant: createGrantInput.nullable().optional(),
-});
+const createRecordingInput = z
+  .object({
+    source: z.enum(["live", "upload"]),
+    title: z.string().nullable().optional(),
+    destination: z.string().optional(),
+    media_type: z.string().optional(),
+    policy: policySchema.optional(),
+    draft_mode: z.enum(["server", "client"]).optional(),
+    expected_size_bytes: z.number().int().nonnegative().nullable().optional(),
+    checksum_sha256: z
+      .string()
+      .regex(/^[0-9a-fA-F]{64}$/)
+      .nullable()
+      .optional(),
+    grant: createGrantInput.nullable().optional(),
+  })
+  .strict();
 
-const retranscribeInput = z.object({
-  policy: policySchema.optional(),
-});
+const retranscribeInput = z
+  .object({
+    policy: policySchema.optional(),
+  })
+  .strict();
 
-const finalizeRecordingInput = z.object({
-  checksum_sha256: z
-    .string()
-    .regex(/^[0-9a-fA-F]{64}$/)
-    .optional(),
-});
+const finalizeRecordingInput = z
+  .object({
+    checksum_sha256: z
+      .string()
+      .regex(/^[0-9a-fA-F]{64}$/)
+      .optional(),
+  })
+  .strict();
 
-const createLiveTicketInput = z.object({
-  resource_kind: z.literal("recording"),
-  resource_id: z.string().min(1),
-  operation: z.literal("stream"),
-});
+const createLiveTicketInput = z.union([
+  z
+    .object({
+      resource_kind: z.literal("recording"),
+      resource_id: z.string().min(1),
+      operation: z.enum(["stream", "events"]),
+    })
+    .strict(),
+  z
+    .object({
+      resource_kind: z.literal("conversation"),
+      resource_id: z.string().min(1),
+      operation: z.literal("stream"),
+    })
+    .strict(),
+]);
+
+const createTtsResourceInput = z
+  .object({
+    grant: createGrantInput.nullable().optional(),
+  })
+  .strict();
 
 const ttsStreamInput = z
   .object({
@@ -124,41 +155,53 @@ const ttsStreamInput = z
   })
   .strict();
 
-const createSessionInput = z.object({
-  destination: z.string().optional(),
-  draft_mode: z.enum(["server", "client"]).optional(),
-  media_type: z.string().optional(),
-  policy: policySchema.optional(),
-});
+const createSessionInput = z
+  .object({
+    destination: z.string().optional(),
+    draft_mode: z.enum(["server", "client"]).optional(),
+    media_type: z.string().optional(),
+    policy: policySchema.optional(),
+  })
+  .strict();
 
-const createSpeakerInput = z.object({
-  external_id: z.string().min(1),
-  display_name: z.string().nullable().optional(),
-});
+const createSpeakerInput = z
+  .object({
+    external_id: z.string().min(1),
+    display_name: z.string().nullable().optional(),
+    grant: createGrantInput.nullable().optional(),
+  })
+  .strict();
 
-const createConversationInput = z.object({
-  destination: z.string().optional(),
-  media_type: z.string().optional(),
-  policy: policySchema.optional(),
-  voice: z.string().optional(),
-  language: z.string().optional(),
-  wake_phrases: z.array(z.string()).optional(),
-  end_of_thought_silence_ms: z.number().int().nonnegative().optional(),
-  wake_phrase_tolerance: z.number().optional(),
-  wake_backend: z.string().optional(),
-});
+const createConversationInput = z
+  .object({
+    destination: z.string().optional(),
+    media_type: z.string().optional(),
+    policy: policySchema.optional(),
+    voice: z.string().optional(),
+    language: z.string().optional(),
+    wake_phrases: z.array(z.string()).optional(),
+    end_of_thought_silence_ms: z.number().int().nonnegative().optional(),
+    wake_phrase_tolerance: z.number().optional(),
+    wake_backend: z.string().optional(),
+    grant: createGrantInput.nullable().optional(),
+  })
+  .strict();
 
-const createTurnInput = z.object({
-  text: z
-    .string()
-    .min(1)
-    .refine((value) => value.trim().length > 0, "text must not be blank"),
-});
+const createTurnInput = z
+  .object({
+    text: z
+      .string()
+      .min(1)
+      .refine((value) => value.trim().length > 0, "text must not be blank"),
+  })
+  .strict();
 
-const createEndpointInput = z.object({
-  url: z.string().url(),
-  event_types: z.array(z.string().min(1)).min(1),
-});
+const createEndpointInput = z
+  .object({
+    url: z.string().url(),
+    event_types: z.array(z.enum(WEBHOOK_EVENT_TYPES)).min(1),
+  })
+  .strict();
 
 function queryString(
   query: Record<string, string | number | undefined> = {},
@@ -423,6 +466,46 @@ export function createSapClient(options: SapClientOptions) {
         options: request,
       });
     },
+    async createRequest(
+      input: CreateTtsResourceInput = {},
+      request: RequestOptions = {},
+    ): Promise<CreatedTtsResource> {
+      const body = createTtsResourceInput.parse(input);
+      return transport.request({
+        method: "POST",
+        path: "/v1/tts/requests",
+        body,
+        idempotent: true,
+        options: request,
+      });
+    },
+    async createGrant(
+      requestId: string,
+      input: CreateRecordingGrantInput,
+      request: RequestOptions = {},
+    ): Promise<CreatedRecordingGrant> {
+      const body = createGrantInput.parse(input);
+      return transport.request({
+        method: "POST",
+        path: `/v1/tts/requests/${encodeURIComponent(requestId)}/grants`,
+        body,
+        idempotent: true,
+        options: request,
+      });
+    },
+    async streamExisting(
+      requestId: string,
+      input: TtsStreamInput,
+      request: RequestOptions = {},
+    ): Promise<Response> {
+      const body = ttsStreamInput.parse(input);
+      return transport.requestRaw({
+        method: "POST",
+        path: `/v1/tts/requests/${encodeURIComponent(requestId)}/stream`,
+        body,
+        options: request,
+      });
+    },
   };
 
   const sessions = {
@@ -459,7 +542,7 @@ export function createSapClient(options: SapClientOptions) {
     async create(
       input: CreateSpeakerInput,
       request: RequestOptions = {},
-    ): Promise<{ id: string; external_id: string }> {
+    ): Promise<CreatedSpeaker> {
       const body = createSpeakerInput.parse(input);
       return transport.request({
         method: "POST",
@@ -506,6 +589,20 @@ export function createSapClient(options: SapClientOptions) {
       return transport.request({
         method: "DELETE",
         path: `/v1/speakers/${encodeURIComponent(speakerId)}/samples/${encodeURIComponent(sampleId)}`,
+        options: request,
+      });
+    },
+    async createGrant(
+      speakerId: string,
+      input: CreateRecordingGrantInput,
+      request: RequestOptions = {},
+    ): Promise<CreatedRecordingGrant> {
+      const body = createGrantInput.parse(input);
+      return transport.request({
+        method: "POST",
+        path: `/v1/speakers/${encodeURIComponent(speakerId)}/grants`,
+        body,
+        idempotent: true,
         options: request,
       });
     },
@@ -562,6 +659,20 @@ export function createSapClient(options: SapClientOptions) {
       return transport.requestRaw({
         method: "POST",
         path: `/v1/conversations/${encodeURIComponent(conversationId)}/turns/${encodeURIComponent(turnId)}/audio`,
+        options: request,
+      });
+    },
+    async createGrant(
+      conversationId: string,
+      input: CreateRecordingGrantInput,
+      request: RequestOptions = {},
+    ): Promise<CreatedRecordingGrant> {
+      const body = createGrantInput.parse(input);
+      return transport.request({
+        method: "POST",
+        path: `/v1/conversations/${encodeURIComponent(conversationId)}/grants`,
+        body,
+        idempotent: true,
         options: request,
       });
     },

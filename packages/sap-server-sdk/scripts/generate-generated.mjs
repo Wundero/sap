@@ -22,19 +22,33 @@ for (const [path, item] of Object.entries(document.paths ?? {})) {
     const operation = item[method];
     if (!operation) continue;
     const parameters = operation.parameters ?? [];
-    const response200 = operation.responses?.["200"];
     const requestContent = operation.requestBody?.content ?? {};
+    const websocket = operation["x-websocket"] === true;
+    const successStatus = websocket
+      ? "101"
+      : (Object.keys(operation.responses ?? {}).find((status) => /^2\d\d$/.test(status)) ??
+        "200");
+    const successResponse = operation.responses?.[successStatus];
     operations.push({
       operationId: operation.operationId,
       method: method.toUpperCase(),
       path,
       summary: operation.summary ?? "",
       tag: operation.tags?.[0] ?? "",
-      pathParams: parameters.filter((parameter) => parameter.in === "path").map((parameter) => parameter.name),
-      queryParams: parameters.filter((parameter) => parameter.in === "query").map((parameter) => parameter.name),
-      headerParams: parameters.filter((parameter) => parameter.in === "header").map((parameter) => parameter.name),
-      hasRequestBody: Boolean(requestContent["application/json"]),
-      responseContentType: Object.keys(response200?.content ?? {})[0] ?? null,
+      pathParams: parameters
+        .filter((parameter) => parameter.in === "path")
+        .map((parameter) => parameter.name),
+      queryParams: parameters
+        .filter((parameter) => parameter.in === "query")
+        .map((parameter) => parameter.name),
+      headerParams: parameters
+        .filter((parameter) => parameter.in === "header")
+        .map((parameter) => parameter.name),
+      hasRequestBody: Object.keys(requestContent).length > 0,
+      requestContentType: Object.keys(requestContent)[0] ?? null,
+      responseContentType: Object.keys(successResponse?.content ?? {})[0] ?? null,
+      successStatus: Number(successStatus),
+      websocket,
     });
   }
 }
@@ -45,7 +59,9 @@ if (new Set(operations.map((operation) => operation.operationId)).size !== opera
 }
 for (const operation of operations) {
   if (!apiOperationIds.has(operation.operationId)) {
-    throw new Error(`api-types.ts is missing operation ${operation.operationId}; run generate:api first`);
+    throw new Error(
+      `api-types.ts is missing operation ${operation.operationId}; run generate:api first`,
+    );
   }
 }
 if (apiOperationIds.size !== operations.length) {
@@ -64,7 +80,10 @@ const metadata = operations
     queryParams: ${JSON.stringify(operation.queryParams).replaceAll(",", ", ")},
     headerParams: ${JSON.stringify(operation.headerParams).replaceAll(",", ", ")},
     hasRequestBody: ${operation.hasRequestBody},
+    requestContentType: ${JSON.stringify(operation.requestContentType)},
     responseContentType: ${JSON.stringify(operation.responseContentType)},
+    successStatus: ${operation.successStatus},
+    websocket: ${operation.websocket},
   },`,
   )
   .join("\n");
@@ -88,7 +107,8 @@ const source = `/**
  * Run \`bun run generate:client\` to regenerate. Do not edit directly.
  *
  * Authentication, retries, and idempotency are caller-owned: pass headers/fetch
- * and any Idempotency-Key yourself.
+ * and any Idempotency-Key yourself. WebSocket operations are documented but
+ * rejected by the HTTP client; use a WebSocket client for those routes.
  */
 import type { operations as ApiOperations } from "./api-types";
 
@@ -109,10 +129,10 @@ export async function sendRaw<T>(request: RawRequest, fetchImpl: typeof globalTh
     body: request.body,
     signal: request.signal,
   });
-  if (!response.ok) {
+  if (!response.ok && response.status !== 304) {
     throw new Error(\`SAP returned HTTP \${response.status}\`);
   }
-  if (response.status === 204) return undefined as T;
+  if (response.status === 204 || response.status === 304) return undefined as T;
   return (await response.json()) as T;
 }
 
@@ -120,12 +140,34 @@ export type PublicOperationId = keyof ApiOperations;
 
 export type PathParamsFor<K extends PublicOperationId> = NonNullable<ApiOperations[K]["parameters"]["path"]>;
 export type QueryParamsFor<K extends PublicOperationId> = NonNullable<ApiOperations[K]["parameters"]["query"]>;
-export type RequestBodyFor<K extends PublicOperationId> =
+type JsonRequestBody<K extends PublicOperationId> =
   ApiOperations[K] extends { requestBody: { content: { "application/json": infer Body } } } ? Body : never;
+type BinaryRequestBody<K extends PublicOperationId> =
+  ApiOperations[K] extends { requestBody: { content: Record<string, unknown> } }
+    ? "application/json" extends keyof ApiOperations[K]["requestBody"]["content"]
+      ? never
+      : BodyInit
+    : never;
+export type RequestBodyFor<K extends PublicOperationId> =
+  [JsonRequestBody<K>] extends [never] ? BinaryRequestBody<K> : JsonRequestBody<K>;
+type JsonResponseBody<K extends PublicOperationId> =
+  ApiOperations[K] extends { responses: infer Responses }
+    ? {
+        [Status in keyof Responses]: Responses[Status] extends {
+          content: { "application/json": infer Body };
+        }
+          ? Body
+          : never;
+      }[keyof Responses]
+    : never;
 export type OperationResponse<K extends PublicOperationId> =
-  ApiOperations[K] extends { responses: { 200: { content: { "application/json": infer Response } } } }
-    ? Response
-    : void;
+  (typeof operations)[K]["websocket"] extends true
+    ? never
+    : (typeof operations)[K]["responseContentType"] extends "application/json"
+      ? JsonResponseBody<K>
+      : (typeof operations)[K]["responseContentType"] extends string
+        ? Response
+        : void;
 
 type RequiresRequest<K extends PublicOperationId> = [PathParamsFor<K>] extends [never]
   ? [RequestBodyFor<K>] extends [never]
@@ -155,7 +197,10 @@ export interface OperationMetadata {
   readonly queryParams: readonly string[];
   readonly headerParams: readonly string[];
   readonly hasRequestBody: boolean;
+  readonly requestContentType: string | null;
   readonly responseContentType: string | null;
+  readonly successStatus: number;
+  readonly websocket: boolean;
 }
 
 export const operations = {
@@ -209,6 +254,9 @@ async function executeOperation<K extends PublicOperationId>(
   request?: OperationRequest<K>,
 ): Promise<OperationResponse<K>> {
   const metadata = operations[operationId];
+  if (metadata.websocket) {
+    throw new Error(\`Operation \${operationId} requires a WebSocket connection\`);
+  }
   const input = request as
     | {
         path?: PathValues;
@@ -221,10 +269,15 @@ async function executeOperation<K extends PublicOperationId>(
   const url = \`\${options.baseUrl.replace(/\\/$/, "")}\${encodePath(metadata.path, input?.path)}\${encodeQuery(input?.query)}\`;
   const headers = new Headers(options.headers);
   new Headers(input?.headers).forEach((value, name) => headers.set(name, value));
-  let body: string | undefined;
+  let body: BodyInit | undefined;
   if (input?.body !== undefined) {
-    body = JSON.stringify(input.body);
-    if (!headers.has("content-type")) headers.set("content-type", "application/json");
+    if (metadata.requestContentType === "application/json") {
+      body = JSON.stringify(input.body);
+      if (!headers.has("content-type")) headers.set("content-type", "application/json");
+    } else if (metadata.requestContentType) {
+      body = input.body as BodyInit;
+      if (!headers.has("content-type")) headers.set("content-type", metadata.requestContentType);
+    }
   }
   const fetchImpl = options.fetch ?? globalThis.fetch;
   if (!fetchImpl) throw new Error("No fetch implementation available");
@@ -234,13 +287,18 @@ async function executeOperation<K extends PublicOperationId>(
     body,
     signal: input?.signal,
   });
-  if (!response.ok) {
+  if (!response.ok && response.status !== 304) {
+    void response.body?.cancel().catch(() => {});
     throw new Error(\`SAP returned HTTP \${response.status}\`);
   }
-  if (response.status === 204 || metadata.responseContentType === null) {
+  if (metadata.successStatus === 204 || metadata.responseContentType === null) {
+    await response.body?.cancel().catch(() => {});
     return undefined as OperationResponse<K>;
   }
-  return (await response.json()) as OperationResponse<K>;
+  if (metadata.responseContentType === "application/json") {
+    return (await response.json()) as OperationResponse<K>;
+  }
+  return response as OperationResponse<K>;
 }
 
 export function createGeneratedClient(options: GeneratedClientOptions): GeneratedClient {

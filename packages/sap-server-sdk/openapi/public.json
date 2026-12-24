@@ -83,12 +83,23 @@
         "type": "object"
       },
       "CreateConversation": {
+        "additionalProperties": false,
         "properties": {
           "destination": {
             "type": "string"
           },
           "end_of_thought_silence_ms": {
             "type": "integer"
+          },
+          "grant": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NewGrant"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "language": {
             "type": "string"
@@ -141,30 +152,54 @@
         "type": "object"
       },
       "CreateLiveTicket": {
-        "properties": {
-          "operation": {
-            "enum": [
-              "stream"
+        "oneOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "operation": {
+                "enum": [
+                  "stream",
+                  "events"
+                ],
+                "type": "string"
+              },
+              "resource_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "resource_kind": {
+                "const": "recording"
+              }
+            },
+            "required": [
+              "resource_kind",
+              "resource_id",
+              "operation"
             ],
-            "type": "string"
+            "type": "object"
           },
-          "resource_id": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "resource_kind": {
-            "enum": [
-              "recording"
+          {
+            "additionalProperties": false,
+            "properties": {
+              "operation": {
+                "const": "stream"
+              },
+              "resource_id": {
+                "format": "uuid",
+                "type": "string"
+              },
+              "resource_kind": {
+                "const": "conversation"
+              }
+            },
+            "required": [
+              "resource_kind",
+              "resource_id",
+              "operation"
             ],
-            "type": "string"
+            "type": "object"
           }
-        },
-        "required": [
-          "resource_kind",
-          "resource_id",
-          "operation"
-        ],
-        "type": "object"
+        ]
       },
       "CreateRecording": {
         "properties": {
@@ -251,6 +286,7 @@
         "type": "object"
       },
       "CreateSpeaker": {
+        "additionalProperties": false,
         "properties": {
           "display_name": {
             "type": [
@@ -260,11 +296,37 @@
           },
           "external_id": {
             "type": "string"
+          },
+          "grant": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NewGrant"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
           "external_id"
         ],
+        "type": "object"
+      },
+      "CreateTtsResource": {
+        "additionalProperties": false,
+        "properties": {
+          "grant": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NewGrant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
         "type": "object"
       },
       "CreateTurn": {
@@ -280,11 +342,13 @@
         "type": "object"
       },
       "CreateWebhookEndpoint": {
+        "additionalProperties": false,
         "properties": {
           "event_types": {
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/WebhookEventType"
             },
+            "minItems": 1,
             "type": "array"
           },
           "url": {
@@ -300,6 +364,9 @@
       },
       "CreatedConversation": {
         "properties": {
+          "grant": {
+            "$ref": "#/components/schemas/CreatedGrant"
+          },
           "id": {
             "format": "uuid",
             "type": "string"
@@ -533,6 +600,9 @@
           "external_id": {
             "type": "string"
           },
+          "grant": {
+            "$ref": "#/components/schemas/CreatedGrant"
+          },
           "id": {
             "format": "uuid",
             "type": "string"
@@ -541,6 +611,21 @@
         "required": [
           "id",
           "external_id"
+        ],
+        "type": "object"
+      },
+      "CreatedTtsResource": {
+        "properties": {
+          "grant": {
+            "$ref": "#/components/schemas/CreatedGrant"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
         ],
         "type": "object"
       },
@@ -568,7 +653,7 @@
         "properties": {
           "event_types": {
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/WebhookEventType"
             },
             "type": "array"
           },
@@ -722,6 +807,94 @@
         ],
         "type": "object"
       },
+      "ModelDescriptor": {
+        "properties": {
+          "detects_language": {
+            "type": "boolean"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/ModelFileDescriptor"
+            },
+            "type": "array"
+          },
+          "id": {
+            "type": "string"
+          },
+          "languages": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "memory_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "version",
+          "languages",
+          "detects_language",
+          "memory_bytes",
+          "files"
+        ],
+        "type": "object"
+      },
+      "ModelFileDescriptor": {
+        "properties": {
+          "media_type": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "url",
+          "sha256",
+          "media_type",
+          "size_bytes"
+        ],
+        "type": "object"
+      },
+      "ModelManifest": {
+        "properties": {
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/ModelDescriptor"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "models"
+        ],
+        "type": "object"
+      },
       "NewGrant": {
         "properties": {
           "role": {
@@ -749,6 +922,10 @@
         "required": [
           "user_ref"
         ],
+        "type": "object"
+      },
+      "OpenApiDocument": {
+        "additionalProperties": true,
         "type": "object"
       },
       "Recording": {
@@ -1185,6 +1362,18 @@
         ],
         "type": "object"
       },
+      "RedeliveredWebhook": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
       "RetryRecordingTranscription": {
         "properties": {
           "policy": {
@@ -1202,6 +1391,21 @@
         },
         "required": [
           "revoked"
+        ],
+        "type": "object"
+      },
+      "RotateWebhookSecretResult": {
+        "properties": {
+          "previous_secret_expires_in": {
+            "type": "integer"
+          },
+          "secret": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "secret",
+          "previous_secret_expires_in"
         ],
         "type": "object"
       },
@@ -1568,6 +1772,54 @@
         ],
         "type": "object"
       },
+      "UploadedAudio": {
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "recording_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "size_bytes",
+          "recording_id"
+        ],
+        "type": "object"
+      },
+      "VerifiedWebhookEndpoint": {
+        "properties": {
+          "dns_challenge": {
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "required": {
+                "type": "boolean"
+              },
+              "value": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "value",
+              "required"
+            ],
+            "type": "object"
+          }
+        },
+        "required": [
+          "dns_challenge"
+        ],
+        "type": "object"
+      },
       "WebhookDelivery": {
         "properties": {
           "attempts": {
@@ -1582,7 +1834,7 @@
             "type": "string"
           },
           "event_type": {
-            "type": "string"
+            "$ref": "#/components/schemas/WebhookEventType"
           },
           "id": {
             "format": "uuid",
@@ -1629,7 +1881,7 @@
         "properties": {
           "event_types": {
             "items": {
-              "type": "string"
+              "$ref": "#/components/schemas/WebhookEventType"
             },
             "type": "array"
           },
@@ -1663,6 +1915,17 @@
           "$ref": "#/components/schemas/WebhookEndpoint"
         },
         "type": "array"
+      },
+      "WebhookEventType": {
+        "enum": [
+          "job.created",
+          "job.started",
+          "job.succeeded",
+          "job.failed",
+          "session.closed",
+          "transcript.ready"
+        ],
+        "type": "string"
       }
     },
     "securitySchemes": {
@@ -1701,11 +1964,59 @@
         ]
       }
     },
+    "/openapi/public.json": {
+      "get": {
+        "operationId": "openapiPublic",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenApiDocument"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Fetch the public OpenAPI document",
+        "tags": [
+          "system"
+        ]
+      }
+    },
     "/v1/audio": {
       "post": {
         "operationId": "uploadAudio",
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadedAudio"
+                }
+              }
+            },
             "description": "Successful response"
           },
           "400": {
@@ -1816,6 +2127,66 @@
         ]
       }
     },
+    "/v1/conversations/{conversation_id}/grants": {
+      "post": {
+        "operationId": "createConversationGrant",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewGrant"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedGrant"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Create a conversation grant",
+        "tags": [
+          "grants"
+        ]
+      }
+    },
     "/v1/conversations/{conversation_id}/stop": {
       "post": {
         "operationId": "stopConversation",
@@ -1828,11 +2199,20 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "type": "string"
+            }
           }
         ],
         "responses": {
-          "200": {
-            "description": "Successful response"
+          "204": {
+            "description": "No content"
           },
           "400": {
             "description": "Invalid request"
@@ -1865,8 +2245,8 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "Successful response"
+          "101": {
+            "description": "WebSocket upgrade"
           },
           "400": {
             "description": "Invalid request"
@@ -1881,7 +2261,8 @@
         "summary": "Attach the conversation WebSocket",
         "tags": [
           "conversations"
-        ]
+        ],
+        "x-websocket": true
       }
     },
     "/v1/conversations/{conversation_id}/turns": {
@@ -1968,7 +2349,15 @@
           }
         ],
         "responses": {
-          "200": {
+          "202": {
+            "content": {
+              "audio/wav": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
             "description": "Successful response"
           },
           "400": {
@@ -1981,7 +2370,7 @@
             "description": "Permission denied"
           }
         },
-        "summary": "Upload turn audio",
+        "summary": "Synthesize spoken audio for a turn",
         "tags": [
           "conversations"
         ]
@@ -1997,6 +2386,15 @@
             "required": true,
             "schema": {
               "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
               "type": "string"
             }
           }
@@ -2176,6 +2574,13 @@
         "operationId": "listModels",
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelManifest"
+                }
+              }
+            },
             "description": "Successful response"
           },
           "400": {
@@ -2219,6 +2624,14 @@
         ],
         "responses": {
           "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
             "description": "Successful response"
           },
           "400": {
@@ -2331,8 +2744,8 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "Successful response"
+          "204": {
+            "description": "No content"
           },
           "400": {
             "description": "Invalid request"
@@ -2405,6 +2818,14 @@
         ],
         "responses": {
           "200": {
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
             "description": "Successful response"
           },
           "400": {
@@ -2437,6 +2858,17 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -2520,8 +2952,8 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "Successful response"
+          "101": {
+            "description": "WebSocket upgrade"
           },
           "400": {
             "description": "Invalid request"
@@ -2536,7 +2968,8 @@
         "summary": "Stream recording events over WebSocket",
         "tags": [
           "recordings"
-        ]
+        ],
+        "x-websocket": true
       }
     },
     "/v1/recordings/{recording_id}/finalize": {
@@ -2549,15 +2982,6 @@
             "required": true,
             "schema": {
               "format": "uuid",
-              "type": "string"
-            }
-          },
-          {
-            "in": "header",
-            "name": "Idempotency-Key",
-            "required": false,
-            "schema": {
-              "maxLength": 255,
               "type": "string"
             }
           }
@@ -2674,8 +3098,8 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "Successful response"
+          "101": {
+            "description": "WebSocket upgrade"
           },
           "400": {
             "description": "Invalid request"
@@ -2690,7 +3114,8 @@
         "summary": "Stream recording input over WebSocket",
         "tags": [
           "recordings"
-        ]
+        ],
+        "x-websocket": true
       }
     },
     "/v1/recordings/{recording_id}/transcript": {
@@ -2942,8 +3367,8 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "Successful response"
+          "101": {
+            "description": "WebSocket upgrade"
           },
           "400": {
             "description": "Invalid request"
@@ -2958,7 +3383,8 @@
         "summary": "Attach the session WebSocket",
         "tags": [
           "sessions"
-        ]
+        ],
+        "x-websocket": true
       }
     },
     "/v1/sessions/{session_id}/transcript": {
@@ -3068,8 +3494,8 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "Successful response"
+          "204": {
+            "description": "No content"
           },
           "400": {
             "description": "Invalid request"
@@ -3126,6 +3552,66 @@
         ]
       }
     },
+    "/v1/speakers/{speaker_id}/grants": {
+      "post": {
+        "operationId": "createSpeakerGrant",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "speaker_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewGrant"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedGrant"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Create a speaker grant",
+        "tags": [
+          "grants"
+        ]
+      }
+    },
     "/v1/speakers/{speaker_id}/samples": {
       "post": {
         "operationId": "addSpeakerSample",
@@ -3140,6 +3626,17 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "format": "binary",
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
@@ -3191,8 +3688,8 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "Successful response"
+          "204": {
+            "description": "No content"
           },
           "400": {
             "description": "Invalid request"
@@ -3210,9 +3707,9 @@
         ]
       }
     },
-    "/v1/tts/stream": {
+    "/v1/tts/requests": {
       "post": {
-        "operationId": "streamTts",
+        "operationId": "createTtsResource",
         "parameters": [
           {
             "in": "header",
@@ -3228,7 +3725,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/TtsRequest"
+                "$ref": "#/components/schemas/CreateTtsResource"
               }
             }
           },
@@ -3236,6 +3733,166 @@
         },
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedTtsResource"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Create a grant-addressable TTS request",
+        "tags": [
+          "tts"
+        ]
+      }
+    },
+    "/v1/tts/requests/{request_id}/grants": {
+      "post": {
+        "operationId": "createTtsGrant",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewGrant"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedGrant"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Create a TTS request grant",
+        "tags": [
+          "grants"
+        ]
+      }
+    },
+    "/v1/tts/requests/{request_id}/stream": {
+      "post": {
+        "operationId": "streamExistingTts",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "request_id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TtsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "audio/wav": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Synthesize speech for an existing TTS request",
+        "tags": [
+          "tts"
+        ]
+      }
+    },
+    "/v1/tts/stream": {
+      "post": {
+        "operationId": "streamTts",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TtsRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "audio/wav": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string"
+                }
+              }
+            },
             "description": "Successful response"
           },
           "400": {
@@ -3269,8 +3926,8 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "Successful response"
+          "204": {
+            "description": "No content"
           },
           "400": {
             "description": "Invalid request"
@@ -3330,10 +3987,26 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "type": "string"
+            }
           }
         ],
         "responses": {
-          "200": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RedeliveredWebhook"
+                }
+              }
+            },
             "description": "Successful response"
           },
           "400": {
@@ -3405,7 +4078,7 @@
           "required": true
         },
         "responses": {
-          "200": {
+          "201": {
             "content": {
               "application/json": {
                 "schema": {
@@ -3446,8 +4119,8 @@
           }
         ],
         "responses": {
-          "200": {
-            "description": "Successful response"
+          "204": {
+            "description": "No content"
           },
           "400": {
             "description": "Invalid request"
@@ -3477,10 +4150,26 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "type": "string"
+            }
           }
         ],
         "responses": {
           "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotateWebhookSecretResult"
+                }
+              }
+            },
             "description": "Successful response"
           },
           "400": {
@@ -3511,10 +4200,26 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "type": "string"
+            }
           }
         ],
         "responses": {
-          "200": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VerifiedWebhookEndpoint"
+                }
+              }
+            },
             "description": "Successful response"
           },
           "400": {

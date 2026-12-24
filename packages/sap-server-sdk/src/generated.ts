@@ -3,7 +3,8 @@
  * Run `bun run generate:client` to regenerate. Do not edit directly.
  *
  * Authentication, retries, and idempotency are caller-owned: pass headers/fetch
- * and any Idempotency-Key yourself.
+ * and any Idempotency-Key yourself. WebSocket operations are documented but
+ * rejected by the HTTP client; use a WebSocket client for those routes.
  */
 import type { operations as ApiOperations } from "./api-types";
 
@@ -24,10 +25,10 @@ export async function sendRaw<T>(request: RawRequest, fetchImpl: typeof globalTh
     body: request.body,
     signal: request.signal,
   });
-  if (!response.ok) {
+  if (!response.ok && response.status !== 304) {
     throw new Error(`SAP returned HTTP ${response.status}`);
   }
-  if (response.status === 204) return undefined as T;
+  if (response.status === 204 || response.status === 304) return undefined as T;
   return (await response.json()) as T;
 }
 
@@ -35,12 +36,34 @@ export type PublicOperationId = keyof ApiOperations;
 
 export type PathParamsFor<K extends PublicOperationId> = NonNullable<ApiOperations[K]["parameters"]["path"]>;
 export type QueryParamsFor<K extends PublicOperationId> = NonNullable<ApiOperations[K]["parameters"]["query"]>;
-export type RequestBodyFor<K extends PublicOperationId> =
+type JsonRequestBody<K extends PublicOperationId> =
   ApiOperations[K] extends { requestBody: { content: { "application/json": infer Body } } } ? Body : never;
+type BinaryRequestBody<K extends PublicOperationId> =
+  ApiOperations[K] extends { requestBody: { content: Record<string, unknown> } }
+    ? "application/json" extends keyof ApiOperations[K]["requestBody"]["content"]
+      ? never
+      : BodyInit
+    : never;
+export type RequestBodyFor<K extends PublicOperationId> =
+  [JsonRequestBody<K>] extends [never] ? BinaryRequestBody<K> : JsonRequestBody<K>;
+type JsonResponseBody<K extends PublicOperationId> =
+  ApiOperations[K] extends { responses: infer Responses }
+    ? {
+        [Status in keyof Responses]: Responses[Status] extends {
+          content: { "application/json": infer Body };
+        }
+          ? Body
+          : never;
+      }[keyof Responses]
+    : never;
 export type OperationResponse<K extends PublicOperationId> =
-  ApiOperations[K] extends { responses: { 200: { content: { "application/json": infer Response } } } }
-    ? Response
-    : void;
+  (typeof operations)[K]["websocket"] extends true
+    ? never
+    : (typeof operations)[K]["responseContentType"] extends "application/json"
+      ? JsonResponseBody<K>
+      : (typeof operations)[K]["responseContentType"] extends string
+        ? Response
+        : void;
 
 type RequiresRequest<K extends PublicOperationId> = [PathParamsFor<K>] extends [never]
   ? [RequestBodyFor<K>] extends [never]
@@ -70,7 +93,10 @@ export interface OperationMetadata {
   readonly queryParams: readonly string[];
   readonly headerParams: readonly string[];
   readonly hasRequestBody: boolean;
+  readonly requestContentType: string | null;
   readonly responseContentType: string | null;
+  readonly successStatus: number;
+  readonly websocket: boolean;
 }
 
 export const operations = {
@@ -83,8 +109,11 @@ export const operations = {
     pathParams: ["speaker_id"],
     queryParams: [],
     headerParams: [],
-    hasRequestBody: false,
+    hasRequestBody: true,
+    requestContentType: "application/octet-stream",
     responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
   },
   attachConversationStream: {
     operationId: "attachConversationStream",
@@ -96,7 +125,10 @@ export const operations = {
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
+    requestContentType: null,
     responseContentType: null,
+    successStatus: 101,
+    websocket: true,
   },
   attachSessionStream: {
     operationId: "attachSessionStream",
@@ -108,7 +140,10 @@ export const operations = {
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
+    requestContentType: null,
     responseContentType: null,
+    successStatus: 101,
+    websocket: true,
   },
   cancelTts: {
     operationId: "cancelTts",
@@ -120,7 +155,10 @@ export const operations = {
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
+    requestContentType: null,
     responseContentType: null,
+    successStatus: 204,
+    websocket: false,
   },
   createConversation: {
     operationId: "createConversation",
@@ -132,7 +170,25 @@ export const operations = {
     queryParams: [],
     headerParams: ["Idempotency-Key"],
     hasRequestBody: true,
+    requestContentType: "application/json",
     responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  createConversationGrant: {
+    operationId: "createConversationGrant",
+    method: "POST",
+    path: "/v1/conversations/{conversation_id}/grants",
+    summary: "Create a conversation grant",
+    tag: "grants",
+    pathParams: ["conversation_id"],
+    queryParams: [],
+    headerParams: ["Idempotency-Key"],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
   },
   createJob: {
     operationId: "createJob",
@@ -144,7 +200,10 @@ export const operations = {
     queryParams: [],
     headerParams: ["Idempotency-Key"],
     hasRequestBody: true,
+    requestContentType: "application/json",
     responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
   },
   createLiveTicket: {
     operationId: "createLiveTicket",
@@ -156,7 +215,10 @@ export const operations = {
     queryParams: [],
     headerParams: ["Idempotency-Key"],
     hasRequestBody: true,
+    requestContentType: "application/json",
     responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
   },
   createRecording: {
     operationId: "createRecording",
@@ -168,7 +230,10 @@ export const operations = {
     queryParams: [],
     headerParams: ["Idempotency-Key"],
     hasRequestBody: true,
+    requestContentType: "application/json",
     responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
   },
   createRecordingGrant: {
     operationId: "createRecordingGrant",
@@ -180,7 +245,10 @@ export const operations = {
     queryParams: [],
     headerParams: ["Idempotency-Key"],
     hasRequestBody: true,
+    requestContentType: "application/json",
     responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
   },
   createSession: {
     operationId: "createSession",
@@ -192,7 +260,10 @@ export const operations = {
     queryParams: [],
     headerParams: ["Idempotency-Key"],
     hasRequestBody: true,
+    requestContentType: "application/json",
     responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
   },
   createSpeaker: {
     operationId: "createSpeaker",
@@ -204,7 +275,55 @@ export const operations = {
     queryParams: [],
     headerParams: ["Idempotency-Key"],
     hasRequestBody: true,
+    requestContentType: "application/json",
     responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  createSpeakerGrant: {
+    operationId: "createSpeakerGrant",
+    method: "POST",
+    path: "/v1/speakers/{speaker_id}/grants",
+    summary: "Create a speaker grant",
+    tag: "grants",
+    pathParams: ["speaker_id"],
+    queryParams: [],
+    headerParams: ["Idempotency-Key"],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  createTtsGrant: {
+    operationId: "createTtsGrant",
+    method: "POST",
+    path: "/v1/tts/requests/{request_id}/grants",
+    summary: "Create a TTS request grant",
+    tag: "grants",
+    pathParams: ["request_id"],
+    queryParams: [],
+    headerParams: ["Idempotency-Key"],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  createTtsResource: {
+    operationId: "createTtsResource",
+    method: "POST",
+    path: "/v1/tts/requests",
+    summary: "Create a grant-addressable TTS request",
+    tag: "tts",
+    pathParams: [],
+    queryParams: [],
+    headerParams: ["Idempotency-Key"],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
   },
   createTurn: {
     operationId: "createTurn",
@@ -216,7 +335,10 @@ export const operations = {
     queryParams: [],
     headerParams: ["Idempotency-Key"],
     hasRequestBody: true,
+    requestContentType: "application/json",
     responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
   },
   createWebhookEndpoint: {
     operationId: "createWebhookEndpoint",
@@ -228,7 +350,10 @@ export const operations = {
     queryParams: [],
     headerParams: ["Idempotency-Key"],
     hasRequestBody: true,
+    requestContentType: "application/json",
     responseContentType: "application/json",
+    successStatus: 201,
+    websocket: false,
   },
   deleteRecording: {
     operationId: "deleteRecording",
@@ -240,7 +365,10 @@ export const operations = {
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
+    requestContentType: null,
     responseContentType: null,
+    successStatus: 204,
+    websocket: false,
   },
   deleteSpeaker: {
     operationId: "deleteSpeaker",
@@ -252,7 +380,10 @@ export const operations = {
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
+    requestContentType: null,
     responseContentType: null,
+    successStatus: 204,
+    websocket: false,
   },
   deleteSpeakerSample: {
     operationId: "deleteSpeakerSample",
@@ -264,7 +395,10 @@ export const operations = {
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
+    requestContentType: null,
     responseContentType: null,
+    successStatus: 204,
+    websocket: false,
   },
   deleteWebhookEndpoint: {
     operationId: "deleteWebhookEndpoint",
@@ -276,7 +410,10 @@ export const operations = {
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
+    requestContentType: null,
     responseContentType: null,
+    successStatus: 204,
+    websocket: false,
   },
   finalizeRecording: {
     operationId: "finalizeRecording",
@@ -286,9 +423,12 @@ export const operations = {
     tag: "recordings",
     pathParams: ["recording_id"],
     queryParams: [],
-    headerParams: ["Idempotency-Key"],
+    headerParams: [],
     hasRequestBody: true,
+    requestContentType: "application/json",
     responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
   },
   getConversation: {
     operationId: "getConversation",
@@ -300,7 +440,10 @@ export const operations = {
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
+    requestContentType: null,
     responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
   },
   getJob: {
     operationId: "getJob",
@@ -312,7 +455,10 @@ export const operations = {
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
+    requestContentType: null,
     responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
   },
   getModelFile: {
     operationId: "getModelFile",
@@ -324,7 +470,10 @@ export const operations = {
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
-    responseContentType: null,
+    requestContentType: null,
+    responseContentType: "application/octet-stream",
+    successStatus: 200,
+    websocket: false,
   },
   getRecording: {
     operationId: "getRecording",
@@ -336,7 +485,10 @@ export const operations = {
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
+    requestContentType: null,
     responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
   },
   getRecordingAudio: {
     operationId: "getRecordingAudio",
@@ -348,7 +500,10 @@ export const operations = {
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
-    responseContentType: null,
+    requestContentType: null,
+    responseContentType: "application/octet-stream",
+    successStatus: 200,
+    websocket: false,
   },
   getRecordingTranscript: {
     operationId: "getRecordingTranscript",
@@ -360,7 +515,10 @@ export const operations = {
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
+    requestContentType: null,
     responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
   },
   getSession: {
     operationId: "getSession",
@@ -372,7 +530,10 @@ export const operations = {
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
+    requestContentType: null,
     responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
   },
   getSessionTranscript: {
     operationId: "getSessionTranscript",
@@ -384,7 +545,10 @@ export const operations = {
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
+    requestContentType: null,
     responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
   },
   getSpeaker: {
     operationId: "getSpeaker",
@@ -396,7 +560,10 @@ export const operations = {
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
+    requestContentType: null,
     responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
   },
   health: {
     operationId: "health",
@@ -408,7 +575,10 @@ export const operations = {
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
+    requestContentType: null,
     responseContentType: null,
+    successStatus: 200,
+    websocket: false,
   },
   listModels: {
     operationId: "listModels",
@@ -420,7 +590,10 @@ export const operations = {
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
-    responseContentType: null,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
   },
   listRecordingEvents: {
     operationId: "listRecordingEvents",
@@ -432,7 +605,10 @@ export const operations = {
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
+    requestContentType: null,
     responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
   },
   listRecordings: {
     operationId: "listRecordings",
@@ -444,7 +620,10 @@ export const operations = {
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
+    requestContentType: null,
     responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
   },
   listTranscriptRevisions: {
     operationId: "listTranscriptRevisions",
@@ -456,7 +635,10 @@ export const operations = {
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
+    requestContentType: null,
     responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
   },
   listWebhookDeliveries: {
     operationId: "listWebhookDeliveries",
@@ -468,7 +650,10 @@ export const operations = {
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
+    requestContentType: null,
     responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
   },
   listWebhookEndpoints: {
     operationId: "listWebhookEndpoints",
@@ -480,7 +665,25 @@ export const operations = {
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
+    requestContentType: null,
     responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
+  openapiPublic: {
+    operationId: "openapiPublic",
+    method: "GET",
+    path: "/openapi/public.json",
+    summary: "Fetch the public OpenAPI document",
+    tag: "system",
+    pathParams: [],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
   },
   redeliverWebhook: {
     operationId: "redeliverWebhook",
@@ -490,9 +693,12 @@ export const operations = {
     tag: "webhooks",
     pathParams: ["delivery_id"],
     queryParams: [],
-    headerParams: [],
+    headerParams: ["Idempotency-Key"],
     hasRequestBody: false,
-    responseContentType: null,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 202,
+    websocket: false,
   },
   retranscribeRecording: {
     operationId: "retranscribeRecording",
@@ -504,7 +710,10 @@ export const operations = {
     queryParams: [],
     headerParams: ["Idempotency-Key"],
     hasRequestBody: true,
+    requestContentType: "application/json",
     responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
   },
   revokeGrant: {
     operationId: "revokeGrant",
@@ -514,9 +723,12 @@ export const operations = {
     tag: "grants",
     pathParams: ["grant_id"],
     queryParams: [],
-    headerParams: [],
+    headerParams: ["Idempotency-Key"],
     hasRequestBody: false,
+    requestContentType: null,
     responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
   },
   rotateWebhookSecret: {
     operationId: "rotateWebhookSecret",
@@ -526,9 +738,12 @@ export const operations = {
     tag: "webhooks",
     pathParams: ["endpoint_id"],
     queryParams: [],
-    headerParams: [],
+    headerParams: ["Idempotency-Key"],
     hasRequestBody: false,
-    responseContentType: null,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
   },
   stopConversation: {
     operationId: "stopConversation",
@@ -538,9 +753,27 @@ export const operations = {
     tag: "conversations",
     pathParams: ["conversation_id"],
     queryParams: [],
-    headerParams: [],
+    headerParams: ["Idempotency-Key"],
     hasRequestBody: false,
+    requestContentType: null,
     responseContentType: null,
+    successStatus: 204,
+    websocket: false,
+  },
+  streamExistingTts: {
+    operationId: "streamExistingTts",
+    method: "POST",
+    path: "/v1/tts/requests/{request_id}/stream",
+    summary: "Synthesize speech for an existing TTS request",
+    tag: "tts",
+    pathParams: ["request_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: true,
+    requestContentType: "application/json",
+    responseContentType: "audio/wav",
+    successStatus: 202,
+    websocket: false,
   },
   streamRecordingEvents: {
     operationId: "streamRecordingEvents",
@@ -552,7 +785,10 @@ export const operations = {
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
+    requestContentType: null,
     responseContentType: null,
+    successStatus: 101,
+    websocket: true,
   },
   streamRecordingInput: {
     operationId: "streamRecordingInput",
@@ -564,7 +800,10 @@ export const operations = {
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
+    requestContentType: null,
     responseContentType: null,
+    successStatus: 101,
+    websocket: true,
   },
   streamTts: {
     operationId: "streamTts",
@@ -574,9 +813,12 @@ export const operations = {
     tag: "tts",
     pathParams: [],
     queryParams: [],
-    headerParams: ["Idempotency-Key"],
+    headerParams: [],
     hasRequestBody: true,
-    responseContentType: null,
+    requestContentType: "application/json",
+    responseContentType: "audio/wav",
+    successStatus: 202,
+    websocket: false,
   },
   uploadAudio: {
     operationId: "uploadAudio",
@@ -587,8 +829,11 @@ export const operations = {
     pathParams: [],
     queryParams: [],
     headerParams: [],
-    hasRequestBody: false,
-    responseContentType: null,
+    hasRequestBody: true,
+    requestContentType: "application/octet-stream",
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
   },
   uploadRecordingChunk: {
     operationId: "uploadRecordingChunk",
@@ -599,20 +844,26 @@ export const operations = {
     pathParams: ["recording_id"],
     queryParams: [],
     headerParams: [],
-    hasRequestBody: false,
+    hasRequestBody: true,
+    requestContentType: "application/octet-stream",
     responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
   },
   uploadTurnAudio: {
     operationId: "uploadTurnAudio",
     method: "POST",
     path: "/v1/conversations/{conversation_id}/turns/{turn_id}/audio",
-    summary: "Upload turn audio",
+    summary: "Synthesize spoken audio for a turn",
     tag: "conversations",
     pathParams: ["conversation_id", "turn_id"],
     queryParams: [],
     headerParams: [],
     hasRequestBody: false,
-    responseContentType: null,
+    requestContentType: null,
+    responseContentType: "audio/wav",
+    successStatus: 202,
+    websocket: false,
   },
   verifyWebhookEndpoint: {
     operationId: "verifyWebhookEndpoint",
@@ -622,9 +873,12 @@ export const operations = {
     tag: "webhooks",
     pathParams: ["endpoint_id"],
     queryParams: [],
-    headerParams: [],
+    headerParams: ["Idempotency-Key"],
     hasRequestBody: false,
-    responseContentType: null,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 202,
+    websocket: false,
   },
 } as const satisfies Record<PublicOperationId, OperationMetadata>;
 
@@ -644,12 +898,16 @@ export interface GeneratedClient {
   attachSessionStream(...args: OperationArgs<"attachSessionStream">): Promise<OperationResponse<"attachSessionStream">>;
   cancelTts(...args: OperationArgs<"cancelTts">): Promise<OperationResponse<"cancelTts">>;
   createConversation(...args: OperationArgs<"createConversation">): Promise<OperationResponse<"createConversation">>;
+  createConversationGrant(...args: OperationArgs<"createConversationGrant">): Promise<OperationResponse<"createConversationGrant">>;
   createJob(...args: OperationArgs<"createJob">): Promise<OperationResponse<"createJob">>;
   createLiveTicket(...args: OperationArgs<"createLiveTicket">): Promise<OperationResponse<"createLiveTicket">>;
   createRecording(...args: OperationArgs<"createRecording">): Promise<OperationResponse<"createRecording">>;
   createRecordingGrant(...args: OperationArgs<"createRecordingGrant">): Promise<OperationResponse<"createRecordingGrant">>;
   createSession(...args: OperationArgs<"createSession">): Promise<OperationResponse<"createSession">>;
   createSpeaker(...args: OperationArgs<"createSpeaker">): Promise<OperationResponse<"createSpeaker">>;
+  createSpeakerGrant(...args: OperationArgs<"createSpeakerGrant">): Promise<OperationResponse<"createSpeakerGrant">>;
+  createTtsGrant(...args: OperationArgs<"createTtsGrant">): Promise<OperationResponse<"createTtsGrant">>;
+  createTtsResource(...args: OperationArgs<"createTtsResource">): Promise<OperationResponse<"createTtsResource">>;
   createTurn(...args: OperationArgs<"createTurn">): Promise<OperationResponse<"createTurn">>;
   createWebhookEndpoint(...args: OperationArgs<"createWebhookEndpoint">): Promise<OperationResponse<"createWebhookEndpoint">>;
   deleteRecording(...args: OperationArgs<"deleteRecording">): Promise<OperationResponse<"deleteRecording">>;
@@ -673,11 +931,13 @@ export interface GeneratedClient {
   listTranscriptRevisions(...args: OperationArgs<"listTranscriptRevisions">): Promise<OperationResponse<"listTranscriptRevisions">>;
   listWebhookDeliveries(...args: OperationArgs<"listWebhookDeliveries">): Promise<OperationResponse<"listWebhookDeliveries">>;
   listWebhookEndpoints(...args: OperationArgs<"listWebhookEndpoints">): Promise<OperationResponse<"listWebhookEndpoints">>;
+  openapiPublic(...args: OperationArgs<"openapiPublic">): Promise<OperationResponse<"openapiPublic">>;
   redeliverWebhook(...args: OperationArgs<"redeliverWebhook">): Promise<OperationResponse<"redeliverWebhook">>;
   retranscribeRecording(...args: OperationArgs<"retranscribeRecording">): Promise<OperationResponse<"retranscribeRecording">>;
   revokeGrant(...args: OperationArgs<"revokeGrant">): Promise<OperationResponse<"revokeGrant">>;
   rotateWebhookSecret(...args: OperationArgs<"rotateWebhookSecret">): Promise<OperationResponse<"rotateWebhookSecret">>;
   stopConversation(...args: OperationArgs<"stopConversation">): Promise<OperationResponse<"stopConversation">>;
+  streamExistingTts(...args: OperationArgs<"streamExistingTts">): Promise<OperationResponse<"streamExistingTts">>;
   streamRecordingEvents(...args: OperationArgs<"streamRecordingEvents">): Promise<OperationResponse<"streamRecordingEvents">>;
   streamRecordingInput(...args: OperationArgs<"streamRecordingInput">): Promise<OperationResponse<"streamRecordingInput">>;
   streamTts(...args: OperationArgs<"streamTts">): Promise<OperationResponse<"streamTts">>;
@@ -720,6 +980,9 @@ async function executeOperation<K extends PublicOperationId>(
   request?: OperationRequest<K>,
 ): Promise<OperationResponse<K>> {
   const metadata = operations[operationId];
+  if (metadata.websocket) {
+    throw new Error(`Operation ${operationId} requires a WebSocket connection`);
+  }
   const input = request as
     | {
         path?: PathValues;
@@ -732,10 +995,15 @@ async function executeOperation<K extends PublicOperationId>(
   const url = `${options.baseUrl.replace(/\/$/, "")}${encodePath(metadata.path, input?.path)}${encodeQuery(input?.query)}`;
   const headers = new Headers(options.headers);
   new Headers(input?.headers).forEach((value, name) => headers.set(name, value));
-  let body: string | undefined;
+  let body: BodyInit | undefined;
   if (input?.body !== undefined) {
-    body = JSON.stringify(input.body);
-    if (!headers.has("content-type")) headers.set("content-type", "application/json");
+    if (metadata.requestContentType === "application/json") {
+      body = JSON.stringify(input.body);
+      if (!headers.has("content-type")) headers.set("content-type", "application/json");
+    } else if (metadata.requestContentType) {
+      body = input.body as BodyInit;
+      if (!headers.has("content-type")) headers.set("content-type", metadata.requestContentType);
+    }
   }
   const fetchImpl = options.fetch ?? globalThis.fetch;
   if (!fetchImpl) throw new Error("No fetch implementation available");
@@ -745,13 +1013,18 @@ async function executeOperation<K extends PublicOperationId>(
     body,
     signal: input?.signal,
   });
-  if (!response.ok) {
+  if (!response.ok && response.status !== 304) {
+    void response.body?.cancel().catch(() => {});
     throw new Error(`SAP returned HTTP ${response.status}`);
   }
-  if (response.status === 204 || metadata.responseContentType === null) {
+  if (metadata.successStatus === 204 || metadata.responseContentType === null) {
+    await response.body?.cancel().catch(() => {});
     return undefined as OperationResponse<K>;
   }
-  return (await response.json()) as OperationResponse<K>;
+  if (metadata.responseContentType === "application/json") {
+    return (await response.json()) as OperationResponse<K>;
+  }
+  return response as OperationResponse<K>;
 }
 
 export function createGeneratedClient(options: GeneratedClientOptions): GeneratedClient {
@@ -761,12 +1034,16 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     attachSessionStream: (...args) => executeOperation(options, "attachSessionStream", ...args),
     cancelTts: (...args) => executeOperation(options, "cancelTts", ...args),
     createConversation: (...args) => executeOperation(options, "createConversation", ...args),
+    createConversationGrant: (...args) => executeOperation(options, "createConversationGrant", ...args),
     createJob: (...args) => executeOperation(options, "createJob", ...args),
     createLiveTicket: (...args) => executeOperation(options, "createLiveTicket", ...args),
     createRecording: (...args) => executeOperation(options, "createRecording", ...args),
     createRecordingGrant: (...args) => executeOperation(options, "createRecordingGrant", ...args),
     createSession: (...args) => executeOperation(options, "createSession", ...args),
     createSpeaker: (...args) => executeOperation(options, "createSpeaker", ...args),
+    createSpeakerGrant: (...args) => executeOperation(options, "createSpeakerGrant", ...args),
+    createTtsGrant: (...args) => executeOperation(options, "createTtsGrant", ...args),
+    createTtsResource: (...args) => executeOperation(options, "createTtsResource", ...args),
     createTurn: (...args) => executeOperation(options, "createTurn", ...args),
     createWebhookEndpoint: (...args) => executeOperation(options, "createWebhookEndpoint", ...args),
     deleteRecording: (...args) => executeOperation(options, "deleteRecording", ...args),
@@ -790,11 +1067,13 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     listTranscriptRevisions: (...args) => executeOperation(options, "listTranscriptRevisions", ...args),
     listWebhookDeliveries: (...args) => executeOperation(options, "listWebhookDeliveries", ...args),
     listWebhookEndpoints: (...args) => executeOperation(options, "listWebhookEndpoints", ...args),
+    openapiPublic: (...args) => executeOperation(options, "openapiPublic", ...args),
     redeliverWebhook: (...args) => executeOperation(options, "redeliverWebhook", ...args),
     retranscribeRecording: (...args) => executeOperation(options, "retranscribeRecording", ...args),
     revokeGrant: (...args) => executeOperation(options, "revokeGrant", ...args),
     rotateWebhookSecret: (...args) => executeOperation(options, "rotateWebhookSecret", ...args),
     stopConversation: (...args) => executeOperation(options, "stopConversation", ...args),
+    streamExistingTts: (...args) => executeOperation(options, "streamExistingTts", ...args),
     streamRecordingEvents: (...args) => executeOperation(options, "streamRecordingEvents", ...args),
     streamRecordingInput: (...args) => executeOperation(options, "streamRecordingInput", ...args),
     streamTts: (...args) => executeOperation(options, "streamTts", ...args),

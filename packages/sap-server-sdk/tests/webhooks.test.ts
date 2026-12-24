@@ -122,6 +122,64 @@ describe("webhook verification", () => {
     expect((await fail(await signed(ready))).status).toBe(500);
   });
 
+  test("accepts job.created events for assembly jobs without audio_id", async () => {
+    const body = JSON.stringify({
+      id: "evt_assembly",
+      type: "job.created",
+      createdAt: "2026-12-23T10:00:00.000Z",
+      data: { job_id: "job_1", audio_id: null },
+    });
+    const event = await verifyWebhookRequest(await signed(body), { secrets: secret });
+    expect(event.known).toBe(true);
+    if (event.known && event.type === "job.created") {
+      expect(event.data.audio_id).toBeNull();
+    }
+  });
+
+  test("rejects oversized chunked webhook bodies before signature verification", async () => {
+    const chunk = new Uint8Array(600_000);
+    const request = new Request("https://app.example.com/webhook", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(chunk);
+          controller.enqueue(chunk);
+          controller.close();
+        },
+      }),
+      duplex: "half",
+    } as RequestInit);
+    await expect(verifyWebhookRequest(request, { secrets: secret })).rejects.toMatchObject({
+      code: "payload_too_large",
+      status: 413,
+    });
+  });
+
+  test("rejects declared oversized Content-Length before reading the body", async () => {
+    let pulled = false;
+    const request = new Request("https://app.example.com/webhook", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "content-length": "1048577",
+      },
+      body: new ReadableStream<Uint8Array>({
+        pull(controller) {
+          pulled = true;
+          controller.enqueue(new Uint8Array([123, 125]));
+          controller.close();
+        },
+      }),
+      duplex: "half",
+    } as RequestInit);
+    await expect(verifyWebhookRequest(request, { secrets: secret })).rejects.toMatchObject({
+      code: "payload_too_large",
+      status: 413,
+    });
+    expect(pulled).toBe(false);
+  });
+
   test("low-level verification rejects endpoint challenges as documented", async () => {
     const request = await signed(
       JSON.stringify({

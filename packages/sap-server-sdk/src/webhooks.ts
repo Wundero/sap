@@ -16,11 +16,13 @@ const envelope = z.object({
 });
 
 const knownData: { [K in WebhookEventType]: z.ZodType<SapKnownEventMap[K]> } = {
-  "job.created": z.object({ job_id: z.string().min(1), audio_id: z.string().min(1) }),
+  "job.created": z.object({
+    job_id: z.string().min(1),
+    audio_id: z.string().min(1).nullable(),
+  }),
   "job.started": z.object({ job_id: z.string().min(1) }),
   "job.succeeded": z.object({ job_id: z.string().min(1) }),
   "job.failed": z.object({ job_id: z.string().min(1) }),
-  "job.canceled": z.object({ job_id: z.string().min(1) }),
   "session.closed": z.object({ session_id: z.string().min(1) }),
   "transcript.ready": z.object({
     transcript_id: z.string().min(1),
@@ -136,11 +138,52 @@ type Parsed =
   | { kind: "event"; event: SapEvent }
   | { kind: "verification"; challenge: string };
 
-async function readRequest(request: Request, options: SecretOptions): Promise<Parsed> {
-  const body = new Uint8Array(await request.arrayBuffer());
-  if (body.length > 1_048_576) {
+const MAX_BODY_BYTES = 1_048_576;
+
+function declaredTooLarge(request: Request): boolean {
+  const value = header(request.headers, "content-length");
+  return value !== null && /^\d+$/.test(value) && Number(value) > MAX_BODY_BYTES;
+}
+
+async function readCappedBody(request: Request): Promise<Uint8Array> {
+  if (declaredTooLarge(request)) {
+    await request.body?.cancel().catch(() => {});
     throw new WebhookError("payload_too_large", "Webhook body exceeds 1 MiB", 413);
   }
+  if (!request.body) return new Uint8Array();
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > MAX_BODY_BYTES) {
+        await reader.cancel("payload too large").catch(() => {});
+        throw new WebhookError("payload_too_large", "Webhook body exceeds 1 MiB", 413);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Lock release can fail after cancellation; the stream is already closed.
+    }
+  }
+  const body = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return body;
+}
+
+async function readRequest(request: Request, options: SecretOptions): Promise<Parsed> {
+  const body = await readCappedBody(request);
   await verifySignature(body, header(request.headers, "sap-signature"), options);
   let value: unknown;
   try {

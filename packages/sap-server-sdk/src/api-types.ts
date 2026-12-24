@@ -21,6 +21,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/openapi/public.json": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Fetch the public OpenAPI document */
+        get: operations["openapiPublic"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/audio": {
         parameters: {
             query?: never;
@@ -66,6 +83,23 @@ export interface paths {
         get: operations["getConversation"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/conversations/{conversation_id}/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create a conversation grant */
+        post: operations["createConversationGrant"];
         delete?: never;
         options?: never;
         head?: never;
@@ -132,7 +166,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Upload turn audio */
+        /** Synthesize spoken audio for a turn */
         post: operations["uploadTurnAudio"];
         delete?: never;
         options?: never;
@@ -551,6 +585,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/speakers/{speaker_id}/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create a speaker grant */
+        post: operations["createSpeakerGrant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/speakers/{speaker_id}/samples": {
         parameters: {
             query?: never;
@@ -580,6 +631,57 @@ export interface paths {
         post?: never;
         /** Delete a speaker sample */
         delete: operations["deleteSpeakerSample"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/tts/requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create a grant-addressable TTS request */
+        post: operations["createTtsResource"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/tts/requests/{request_id}/grants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create a TTS request grant */
+        post: operations["createTtsGrant"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/tts/requests/{request_id}/stream": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Synthesize speech for an existing TTS request */
+        post: operations["streamExistingTts"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -755,6 +857,7 @@ export interface components {
         CreateConversation: {
             destination?: string;
             end_of_thought_silence_ms?: number;
+            grant?: components["schemas"]["NewGrant"] | null;
             language?: string;
             media_type?: string;
             policy?: {
@@ -776,11 +879,18 @@ export interface components {
         };
         CreateLiveTicket: {
             /** @enum {string} */
+            operation: "stream" | "events";
+            /** Format: uuid */
+            resource_id: string;
+            /** @constant */
+            resource_kind: "recording";
+        } | {
+            /** @constant */
             operation: "stream";
             /** Format: uuid */
             resource_id: string;
-            /** @enum {string} */
-            resource_kind: "recording";
+            /** @constant */
+            resource_kind: "conversation";
         };
         CreateRecording: {
             checksum_sha256?: string | null;
@@ -809,16 +919,21 @@ export interface components {
         CreateSpeaker: {
             display_name?: string | null;
             external_id: string;
+            grant?: components["schemas"]["NewGrant"] | null;
+        };
+        CreateTtsResource: {
+            grant?: components["schemas"]["NewGrant"] | null;
         };
         CreateTurn: {
             text: string;
         };
         CreateWebhookEndpoint: {
-            event_types: string[];
+            event_types: components["schemas"]["WebhookEventType"][];
             /** Format: uri */
             url: string;
         };
         CreatedConversation: {
+            grant?: components["schemas"]["CreatedGrant"];
             /** Format: uuid */
             id: string;
             /** Format: uuid */
@@ -881,6 +996,12 @@ export interface components {
         };
         CreatedSpeaker: {
             external_id: string;
+            grant?: components["schemas"]["CreatedGrant"];
+            /** Format: uuid */
+            id: string;
+        };
+        CreatedTtsResource: {
+            grant?: components["schemas"]["CreatedGrant"];
             /** Format: uuid */
             id: string;
         };
@@ -891,7 +1012,7 @@ export interface components {
             turn_id: string;
         };
         CreatedWebhookEndpoint: {
-            event_types: string[];
+            event_types: components["schemas"]["WebhookEventType"][];
             /** Format: uuid */
             id: string;
             secret: string;
@@ -931,12 +1052,34 @@ export interface components {
             ticket: string;
             url: string;
         };
+        ModelDescriptor: {
+            detects_language: boolean;
+            files: components["schemas"]["ModelFileDescriptor"][];
+            id: string;
+            languages: string[];
+            memory_bytes: number | null;
+            name: string;
+            version: string;
+        };
+        ModelFileDescriptor: {
+            media_type: string;
+            name: string;
+            sha256: string;
+            size_bytes: number | null;
+            url: string;
+        };
+        ModelManifest: {
+            models: components["schemas"]["ModelDescriptor"][];
+        };
         NewGrant: {
             /** @enum {string} */
             role?: "member" | "viewer";
             scopes?: string[];
             ttl_seconds?: number;
             user_ref: string;
+        };
+        OpenApiDocument: {
+            [key: string]: unknown;
         };
         Recording: {
             checksum_sha256: string | null;
@@ -1034,6 +1177,10 @@ export interface components {
             stream_id: number;
             transcript: components["schemas"]["Transcript"] | null;
         };
+        RedeliveredWebhook: {
+            /** Format: uuid */
+            id: string;
+        };
         RetryRecordingTranscription: {
             policy?: {
                 [key: string]: unknown;
@@ -1041,6 +1188,10 @@ export interface components {
         };
         RevokedGrant: {
             revoked: boolean;
+        };
+        RotateWebhookSecretResult: {
+            previous_secret_expires_in: number;
+            secret: string;
         };
         Session: {
             destination: string;
@@ -1126,13 +1277,27 @@ export interface components {
             text: string;
             voice?: string;
         };
+        UploadedAudio: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            recording_id: string;
+            size_bytes: number;
+        };
+        VerifiedWebhookEndpoint: {
+            dns_challenge: {
+                name: string;
+                required: boolean;
+                value: string;
+            };
+        };
         WebhookDelivery: {
             attempts: number;
             /** Format: uuid */
             endpoint_id: string;
             /** Format: uuid */
             event_id: string;
-            event_type: string;
+            event_type: components["schemas"]["WebhookEventType"];
             /** Format: uuid */
             id: string;
             last_error?: string | null;
@@ -1142,7 +1307,7 @@ export interface components {
         };
         WebhookDeliveryList: components["schemas"]["WebhookDelivery"][];
         WebhookEndpoint: {
-            event_types: string[];
+            event_types: components["schemas"]["WebhookEventType"][];
             /** Format: uuid */
             id: string;
             /** @enum {string} */
@@ -1151,6 +1316,8 @@ export interface components {
             url: string;
         };
         WebhookEndpointList: components["schemas"]["WebhookEndpoint"][];
+        /** @enum {string} */
+        WebhookEventType: "job.created" | "job.started" | "job.succeeded" | "job.failed" | "session.closed" | "transcript.ready";
     };
     responses: never;
     parameters: never;
@@ -1199,7 +1366,7 @@ export interface operations {
             };
         };
     };
-    uploadAudio: {
+    openapiPublic: {
         parameters: {
             query?: never;
             header?: never;
@@ -1213,7 +1380,54 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
+                content: {
+                    "application/json": components["schemas"]["OpenApiDocument"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
                 content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    uploadAudio: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadedAudio"];
+                };
             };
             /** @description Invalid request */
             400: {
@@ -1328,10 +1542,61 @@ export interface operations {
             };
         };
     };
+    createConversationGrant: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewGrant"];
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedGrant"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     stopConversation: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
             path: {
                 conversation_id: string;
             };
@@ -1339,8 +1604,8 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful response */
-            200: {
+            /** @description No content */
+            204: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1380,8 +1645,8 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful response */
-            200: {
+            /** @description WebSocket upgrade */
+            101: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1472,11 +1737,13 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Successful response */
-            200: {
+            202: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "audio/wav": string;
+                };
             };
             /** @description Invalid request */
             400: {
@@ -1504,7 +1771,9 @@ export interface operations {
     revokeGrant: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
             path: {
                 grant_id: string;
             };
@@ -1695,7 +1964,9 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["ModelManifest"];
+                };
             };
             /** @description Invalid request */
             400: {
@@ -1737,7 +2008,9 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/octet-stream": string;
+                };
             };
             /** @description Invalid request */
             400: {
@@ -1904,8 +2177,8 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful response */
-            200: {
+            /** @description No content */
+            204: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -1950,7 +2223,9 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/octet-stream": string;
+                };
             };
             /** @description Invalid request */
             400: {
@@ -1984,7 +2259,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
         responses: {
             /** @description Successful response */
             200: {
@@ -2072,8 +2351,8 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful response */
-            200: {
+            /** @description WebSocket upgrade */
+            101: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2105,9 +2384,7 @@ export interface operations {
     finalizeRecording: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string;
-            };
+            header?: never;
             path: {
                 recording_id: string;
             };
@@ -2211,8 +2488,8 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful response */
-            200: {
+            /** @description WebSocket upgrade */
+            101: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2477,8 +2754,8 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful response */
-            200: {
+            /** @description WebSocket upgrade */
+            101: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2651,12 +2928,61 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
+            /** @description No content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    createSpeakerGrant: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                speaker_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewGrant"];
+            };
+        };
+        responses: {
             /** @description Successful response */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["CreatedGrant"];
+                };
             };
             /** @description Invalid request */
             400: {
@@ -2690,7 +3016,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
         responses: {
             /** @description Successful response */
             200: {
@@ -2736,8 +3066,8 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful response */
-            200: {
+            /** @description No content */
+            204: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2766,7 +3096,7 @@ export interface operations {
             };
         };
     };
-    streamTts: {
+    createTtsResource: {
         parameters: {
             query?: never;
             header?: {
@@ -2777,7 +3107,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["TtsRequest"];
+                "application/json": components["schemas"]["CreateTtsResource"];
             };
         };
         responses: {
@@ -2786,7 +3116,150 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
+                content: {
+                    "application/json": components["schemas"]["CreatedTtsResource"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
                 content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    createTtsGrant: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewGrant"];
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreatedGrant"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    streamExistingTts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                request_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TtsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "audio/wav": string;
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    streamTts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TtsRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "audio/wav": string;
+                };
             };
             /** @description Invalid request */
             400: {
@@ -2822,8 +3295,8 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful response */
-            200: {
+            /** @description No content */
+            204: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2896,7 +3369,9 @@ export interface operations {
     redeliverWebhook: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
             path: {
                 delivery_id: string;
             };
@@ -2905,11 +3380,13 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Successful response */
-            200: {
+            202: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["RedeliveredWebhook"];
+                };
             };
             /** @description Invalid request */
             400: {
@@ -2991,7 +3468,7 @@ export interface operations {
         };
         responses: {
             /** @description Successful response */
-            200: {
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3033,8 +3510,8 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Successful response */
-            200: {
+            /** @description No content */
+            204: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3066,7 +3543,9 @@ export interface operations {
     rotateWebhookSecret: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
             path: {
                 endpoint_id: string;
             };
@@ -3079,7 +3558,9 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["RotateWebhookSecretResult"];
+                };
             };
             /** @description Invalid request */
             400: {
@@ -3107,7 +3588,9 @@ export interface operations {
     verifyWebhookEndpoint: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "Idempotency-Key"?: string;
+            };
             path: {
                 endpoint_id: string;
             };
@@ -3116,11 +3599,13 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Successful response */
-            200: {
+            202: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["VerifiedWebhookEndpoint"];
+                };
             };
             /** @description Invalid request */
             400: {

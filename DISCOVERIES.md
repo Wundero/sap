@@ -1346,3 +1346,9 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - Worker windowing incrementally decodes into windows instead of decoding all PCM first.
 - Audio stores can expose signed GET URLs; S3 implements them. Workers automatically use model `/asr/source` when signed URL exists, all configured models support sources, and no diarizer/embedding comparison needs local bytes.
 - ONNX ASR services expose `/asr/source` for storage URL/range fetches while keeping legacy `/asr`.
+
+### ASR evaluation corpus and scoring
+
+- Evaluation normalization is independent of ROVER voting normalization: English folds diacritics while French and Spanish retain them, and apostrophes join adjoining letters.
+- Per-model and consensus scores are captured from the same production `ChunkedTranscriber` run by wrapping each transcriber; model failures are excluded while successful consensus is scored.
+- Mixed-language references have no timestamps: language is attributed from the word alignment, with insertions charged to the next reference language (or previous at the end).

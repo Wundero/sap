@@ -1,0 +1,13 @@
+//! Corpus validation, word-error scoring, and ASR pipeline evaluation.
+
+pub mod capture;
+pub mod cli;
+pub mod fetch;
+pub mod manifest;
+pub mod normalize;
+pub mod report;
+pub mod runner;
+pub mod score;
+pub mod stats;
+
+pub use manifest::Corpus;

@@ -1,0 +1,649 @@
+//! Per-language and per-domain scoring reports.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::manifest::{Corpus, ReferenceKind};
+use crate::normalize::NORMALIZATION_VERSION;
+use crate::runner::RunRecord;
+use crate::score::{Counts, score_item};
+use crate::stats::{Interval, bootstrap_difference, bootstrap_wer};
+
+const BOOTSTRAP_ITERATIONS: usize = 1_000;
+
+/// Comparison verdict against a baseline system.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Change {
+    /// The interval is entirely below the allowed regression band.
+    Improved,
+    /// The interval is entirely above the allowed regression band.
+    Regressed,
+    /// The interval overlaps the allowed regression band or is unavailable.
+    Unclear,
+}
+
+/// Paired score comparison for one group.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Comparison {
+    /// System being compared with.
+    pub other_system: String,
+    /// Current WER minus the other system's WER on common items.
+    pub difference: f64,
+    /// Paired session bootstrap interval for the difference.
+    pub interval: Option<Interval>,
+    /// Verdict after applying tolerance.
+    pub change: Change,
+    /// Number of common items included.
+    pub items_compared: usize,
+    /// Number of seeded sessions included.
+    pub sessions_compared: usize,
+}
+
+/// Scores for one domain and language.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GroupReport {
+    /// Audio domain.
+    pub domain: String,
+    /// Reference language tag.
+    pub language: String,
+    /// Seeded sessions contributing words.
+    pub sessions: usize,
+    /// Reference-word and error totals.
+    pub counts: Counts,
+    /// Word error rate over the group.
+    pub wer: f64,
+    /// Session bootstrap interval for WER.
+    pub interval: Option<Interval>,
+    /// Comparison with the same system in the baseline run.
+    pub baseline: Option<Comparison>,
+    /// Comparison with the best individual model in this run (consensus only).
+    pub best_model: Option<Comparison>,
+}
+
+/// Scores for one model or consensus.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SystemReport {
+    /// Model label or `consensus`.
+    pub name: String,
+    /// Results by domain and language.
+    pub groups: Vec<GroupReport>,
+    /// Human-referenced items with a failed or absent system result.
+    pub missing_items: usize,
+    /// Human-referenced items whose reference had no scoreable words.
+    pub unscoreable_items: usize,
+}
+
+/// Complete aggregate report; contains no hypotheses or restricted text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Report {
+    /// Corpus version scored.
+    pub corpus_version: String,
+    /// Version of the text normalization rules.
+    pub normalization_version: String,
+    /// Allowed regression band for comparisons.
+    pub tolerance: f64,
+    /// Items excluded because their reference was model-generated.
+    pub excluded_model_references: usize,
+    /// System results in display order.
+    pub systems: Vec<SystemReport>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct GroupKey {
+    domain: String,
+    language: String,
+}
+
+#[derive(Debug, Clone)]
+struct Contribution {
+    item_id: String,
+    session: String,
+    group: GroupKey,
+    counts: Counts,
+}
+
+#[derive(Debug, Default)]
+struct Evidence {
+    contributions: Vec<Contribution>,
+    missing_items: usize,
+    unscoreable_items: usize,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum ReportError {
+    /// The run was produced for a different corpus version.
+    #[error("run corpus version {run:?} does not match manifest version {manifest:?}")]
+    RunCorpusMismatch {
+        /// Version recorded in the run.
+        run: String,
+        /// Version in the manifest.
+        manifest: String,
+    },
+    /// The baseline was produced for a different corpus version.
+    #[error("baseline corpus version {baseline:?} does not match manifest version {manifest:?}")]
+    BaselineCorpusMismatch {
+        /// Version recorded in the baseline.
+        baseline: String,
+        /// Version in the manifest.
+        manifest: String,
+    },
+}
+
+/// Scores a run, optionally comparing matching systems with a baseline run.
+pub fn report(
+    corpus: &Corpus,
+    run: &RunRecord,
+    baseline: Option<&RunRecord>,
+    tolerance: f64,
+) -> Result<Report, ReportError> {
+    if run.corpus_version != corpus.version {
+        return Err(ReportError::RunCorpusMismatch {
+            run: run.corpus_version.clone(),
+            manifest: corpus.version.clone(),
+        });
+    }
+    if let Some(baseline) = baseline
+        && baseline.corpus_version != corpus.version
+    {
+        return Err(ReportError::BaselineCorpusMismatch {
+            baseline: baseline.corpus_version.clone(),
+            manifest: corpus.version.clone(),
+        });
+    }
+    let tolerance = tolerance.max(0.0);
+    let excluded_model_references = corpus
+        .items
+        .iter()
+        .filter(|item| item.reference.kind == ReferenceKind::ModelGenerated)
+        .count();
+    let names = system_order(run);
+
+    let current: BTreeMap<&str, Evidence> = names
+        .iter()
+        .map(|name| (name.as_str(), collect_evidence(corpus, run, name)))
+        .collect();
+    let previous: BTreeMap<&str, Evidence> = baseline
+        .map(|baseline| {
+            names
+                .iter()
+                .filter(|name| baseline.systems.contains_key(*name))
+                .map(|name| (name.as_str(), collect_evidence(corpus, baseline, name)))
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let mut systems = Vec::new();
+    for (system_index, name) in names.iter().enumerate() {
+        let evidence = &current[name.as_str()];
+        let grouped = by_group(&evidence.contributions);
+        let mut groups = Vec::new();
+        for (group_index, (group, sessions)) in grouped.iter().enumerate() {
+            let counts = sessions
+                .values()
+                .fold(Counts::default(), |mut total, counts| {
+                    total.add(*counts);
+                    total
+                });
+            let Some(wer) = counts.wer() else {
+                continue;
+            };
+            let seed = group_seed(group, system_index, group_index);
+            let baseline_comparison = previous.get(name.as_str()).and_then(|baseline| {
+                compare(
+                    &evidence.contributions,
+                    &baseline.contributions,
+                    group,
+                    name.clone(),
+                    tolerance,
+                    seed ^ 0x9e37_79b9_7f4a_7c15,
+                )
+            });
+            let best_model = (name == "consensus")
+                .then(|| {
+                    names
+                        .iter()
+                        .filter(|model| model.as_str() != "consensus")
+                        .filter_map(|model| {
+                            let other = &current[model.as_str()];
+                            let other_counts = group_total(&other.contributions, group)?;
+                            Some((model.as_str(), other_counts.wer()?))
+                        })
+                        .min_by(|left, right| left.1.total_cmp(&right.1))
+                        .and_then(|(model, _)| {
+                            compare(
+                                &evidence.contributions,
+                                &current[model].contributions,
+                                group,
+                                model.to_owned(),
+                                tolerance,
+                                seed ^ 0x517c_c1b7_2722_0a95,
+                            )
+                        })
+                })
+                .flatten();
+            groups.push(GroupReport {
+                domain: group.domain.clone(),
+                language: group.language.clone(),
+                sessions: sessions.len(),
+                counts,
+                wer,
+                interval: session_counts(sessions)
+                    .and_then(|entries| bootstrap_wer(&entries, BOOTSTRAP_ITERATIONS, seed)),
+                baseline: baseline_comparison,
+                best_model,
+            });
+        }
+        systems.push(SystemReport {
+            name: name.clone(),
+            groups,
+            missing_items: evidence.missing_items,
+            unscoreable_items: evidence.unscoreable_items,
+        });
+    }
+
+    Ok(Report {
+        corpus_version: corpus.version.clone(),
+        normalization_version: NORMALIZATION_VERSION.into(),
+        tolerance,
+        excluded_model_references,
+        systems,
+    })
+}
+
+fn system_order(run: &RunRecord) -> Vec<String> {
+    let mut names: Vec<String> = run
+        .models
+        .iter()
+        .map(|model| model.name.clone())
+        .filter(|name| run.systems.contains_key(name))
+        .collect();
+    if run.systems.contains_key("consensus") {
+        names.push("consensus".into());
+    }
+    for name in run.systems.keys() {
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
+    names
+}
+
+fn collect_evidence(corpus: &Corpus, run: &RunRecord, system: &str) -> Evidence {
+    let mut evidence = Evidence::default();
+    let results = run.systems.get(system);
+    for item in &corpus.items {
+        if item.reference.kind != ReferenceKind::HumanVerified {
+            continue;
+        }
+        let Some(result) = results.and_then(|results| results.get(&item.id)) else {
+            evidence.missing_items += 1;
+            continue;
+        };
+        if !result.is_usable() {
+            evidence.missing_items += 1;
+            continue;
+        }
+        let hypothesis = result.transcript.as_deref().unwrap_or_default();
+        let Ok(score) = score_item(&item.reference, hypothesis) else {
+            evidence.unscoreable_items += 1;
+            continue;
+        };
+        for (language, counts) in score.by_language {
+            evidence.contributions.push(Contribution {
+                item_id: item.id.clone(),
+                session: item.session.clone(),
+                group: GroupKey {
+                    domain: item.domain.clone(),
+                    language,
+                },
+                counts,
+            });
+        }
+    }
+    evidence
+}
+
+fn by_group(contributions: &[Contribution]) -> BTreeMap<GroupKey, BTreeMap<String, Counts>> {
+    let mut groups: BTreeMap<GroupKey, BTreeMap<String, Counts>> = BTreeMap::new();
+    for contribution in contributions {
+        groups
+            .entry(contribution.group.clone())
+            .or_default()
+            .entry(contribution.session.clone())
+            .or_default()
+            .add(contribution.counts);
+    }
+    groups
+}
+
+fn session_counts(sessions: &BTreeMap<String, Counts>) -> Option<Vec<Counts>> {
+    (sessions.len() >= 2).then(|| sessions.values().copied().collect())
+}
+
+fn group_total(contributions: &[Contribution], group: &GroupKey) -> Option<Counts> {
+    let mut total = Counts::default();
+    let mut found = false;
+    for contribution in contributions {
+        if &contribution.group == group {
+            total.add(contribution.counts);
+            found = true;
+        }
+    }
+    found.then_some(total)
+}
+
+fn compare(
+    current: &[Contribution],
+    other: &[Contribution],
+    group: &GroupKey,
+    other_system: String,
+    tolerance: f64,
+    seed: u64,
+) -> Option<Comparison> {
+    let current_items: BTreeMap<&str, &Contribution> = current
+        .iter()
+        .filter(|contribution| &contribution.group == group)
+        .map(|contribution| (contribution.item_id.as_str(), contribution))
+        .collect();
+    let other_items: BTreeMap<&str, &Contribution> = other
+        .iter()
+        .filter(|contribution| &contribution.group == group)
+        .map(|contribution| (contribution.item_id.as_str(), contribution))
+        .collect();
+    let common: Vec<(&Contribution, &Contribution)> = current_items
+        .iter()
+        .filter_map(|(id, left)| other_items.get(id).map(|right| (*left, *right)))
+        .collect();
+    if common.is_empty() {
+        return None;
+    }
+
+    let mut sessions: BTreeMap<&str, (Counts, Counts)> = BTreeMap::new();
+    let mut total_current = Counts::default();
+    let mut total_other = Counts::default();
+    for (left, right) in &common {
+        total_current.add(left.counts);
+        total_other.add(right.counts);
+        let entry = sessions.entry(left.session.as_str()).or_default();
+        entry.0.add(left.counts);
+        entry.1.add(right.counts);
+    }
+    let difference = total_current.wer()? - total_other.wer()?;
+    let session_values: Vec<(Counts, Counts)> = sessions.values().copied().collect();
+    let interval = bootstrap_difference(&session_values, BOOTSTRAP_ITERATIONS, seed);
+    let change = classify(interval, tolerance);
+    Some(Comparison {
+        other_system,
+        difference,
+        interval,
+        change,
+        items_compared: common.len(),
+        sessions_compared: sessions.len(),
+    })
+}
+
+fn classify(interval: Option<Interval>, tolerance: f64) -> Change {
+    match interval {
+        Some(interval) if interval.upper < -tolerance => Change::Improved,
+        Some(interval) if interval.lower > tolerance => Change::Regressed,
+        _ => Change::Unclear,
+    }
+}
+
+fn group_seed(group: &GroupKey, system: usize, index: usize) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in group
+        .domain
+        .bytes()
+        .chain(std::iter::once(0))
+        .chain(group.language.bytes())
+    {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x100_0000_01b3);
+    }
+    hash ^ (u64::try_from(system).unwrap_or(0) << 32) ^ u64::try_from(index).unwrap_or(0)
+}
+
+impl Report {
+    /// Renders a human-readable report without individual transcripts.
+    #[must_use]
+    pub fn render_text(&self) -> String {
+        let mut output = format!(
+            "Corpus {} (normalization v{}, tolerance {:.2} pp)\n",
+            self.corpus_version,
+            self.normalization_version,
+            self.tolerance * 100.0
+        );
+        if self.excluded_model_references > 0 {
+            output.push_str(&format!(
+                "Excluded {} model-generated reference item(s)\n",
+                self.excluded_model_references
+            ));
+        }
+        for system in &self.systems {
+            output.push_str(&format!("\n{}\n", system.name));
+            if system.missing_items > 0 {
+                output.push_str(&format!(
+                    "  {} item(s) missing or failed\n",
+                    system.missing_items
+                ));
+            }
+            if system.groups.is_empty() {
+                output.push_str("  no scored groups\n");
+            }
+            for group in &system.groups {
+                output.push_str(&format!(
+                    "  {}/{}: {:.2}% ({} / {} words, {} session(s))",
+                    group.domain,
+                    group.language,
+                    group.wer * 100.0,
+                    group.counts.errors,
+                    group.counts.ref_words,
+                    group.sessions
+                ));
+                if let Some(interval) = group.interval {
+                    output.push_str(&format!(
+                        " [{:.2}%, {:.2}%]",
+                        interval.lower * 100.0,
+                        interval.upper * 100.0
+                    ));
+                }
+                output.push('\n');
+                render_comparison(&mut output, "vs baseline", group.baseline.as_ref());
+                render_comparison(
+                    &mut output,
+                    "vs best individual model",
+                    group.best_model.as_ref(),
+                );
+            }
+        }
+        output
+    }
+}
+
+fn render_comparison(output: &mut String, label: &str, comparison: Option<&Comparison>) {
+    let Some(comparison) = comparison else {
+        return;
+    };
+    output.push_str(&format!(
+        "    {label} ({}): {:+.2} pp",
+        comparison.other_system,
+        comparison.difference * 100.0
+    ));
+    if let Some(interval) = comparison.interval {
+        output.push_str(&format!(
+            " [{:+.2}, {:+.2}]",
+            interval.lower * 100.0,
+            interval.upper * 100.0
+        ));
+    }
+    output.push_str(&format!(
+        " {:?} ({} items, {} sessions)\n",
+        comparison.change, comparison.items_compared, comparison.sessions_compared
+    ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capture::SystemResult;
+    use crate::manifest::{Access, AudioSource, Item, License, Origin, Reference, Segment, Split};
+    use crate::runner::{ModelKind, ModelSpec};
+
+    fn item(id: &str, session: &str, domain: &str, language: &str, text: &str) -> Item {
+        Item {
+            id: id.into(),
+            domain: domain.into(),
+            session: session.into(),
+            split: Split::Test,
+            access: Access::Public,
+            origin: Origin::Natural,
+            audio: AudioSource {
+                path: format!("audio/{id}.wav"),
+                url: Some("https://example.test/audio.wav".into()),
+                sha256: "a".repeat(64),
+            },
+            license: License {
+                spdx: "CC-BY-4.0".into(),
+                url: "https://example.test/terms".into(),
+                attribution: "Example".into(),
+            },
+            reference: Reference {
+                kind: ReferenceKind::HumanVerified,
+                segments: vec![Segment {
+                    language: language.into(),
+                    text: text.into(),
+                }],
+            },
+        }
+    }
+
+    fn corpus() -> Corpus {
+        Corpus {
+            schema: 1,
+            version: "v1".into(),
+            items: vec![
+                item("a", "s1", "meetings", "en", "hello world"),
+                item("b", "s2", "meetings", "en", "hello world"),
+                item("c", "s3", "meetings", "en", "hello world"),
+                item("d", "s4", "meetings", "en", "hello world"),
+            ],
+        }
+    }
+
+    fn result(text: &str) -> SystemResult {
+        SystemResult {
+            transcript: Some(text.into()),
+            error: None,
+        }
+    }
+
+    fn run(corpus: &Corpus, model: &str, consensus: &str) -> RunRecord {
+        RunRecord {
+            corpus_version: corpus.version.clone(),
+            window_ms: 30_000,
+            settings: serde_json::Value::Null,
+            models: vec![ModelSpec {
+                name: "one".into(),
+                kind: ModelKind::Secondary,
+                version: "1".into(),
+                url: "http://example.test".into(),
+                weight: 1.0,
+            }],
+            systems: BTreeMap::from([
+                (
+                    "one".into(),
+                    corpus
+                        .items
+                        .iter()
+                        .map(|item| (item.id.clone(), result(model)))
+                        .collect(),
+                ),
+                (
+                    "consensus".into(),
+                    corpus
+                        .items
+                        .iter()
+                        .map(|item| (item.id.clone(), result(consensus)))
+                        .collect(),
+                ),
+            ]),
+        }
+    }
+
+    #[test]
+    fn groups_by_domain_and_language_and_excludes_model_references() {
+        let mut corpus = corpus();
+        corpus.items[3].reference.kind = ReferenceKind::ModelGenerated;
+        let run = run(&corpus, "hello world", "hello world");
+        let report = report(&corpus, &run, None, 0.0).unwrap();
+        assert_eq!(report.excluded_model_references, 1);
+        assert_eq!(report.systems.len(), 2);
+        let group = &report.systems[0].groups[0];
+        assert_eq!(group.domain, "meetings");
+        assert_eq!(group.language, "en");
+        assert_eq!(group.sessions, 3);
+        assert_eq!(group.wer, 0.0);
+    }
+
+    #[test]
+    fn reports_baseline_regression_and_best_model_comparison() {
+        let corpus = corpus();
+        let baseline = run(&corpus, "hello world", "hello world");
+        let mut current = run(&corpus, "hello", "hello");
+        current.models = vec![
+            ModelSpec {
+                name: "one".into(),
+                kind: ModelKind::Secondary,
+                version: "2".into(),
+                url: "http://example.test".into(),
+                weight: 1.0,
+            },
+            ModelSpec {
+                name: "two".into(),
+                kind: ModelKind::Secondary,
+                version: "2".into(),
+                url: "http://example.test".into(),
+                weight: 1.0,
+            },
+        ];
+        for system in ["one", "two", "consensus"] {
+            current.systems.insert(
+                system.into(),
+                corpus
+                    .items
+                    .iter()
+                    .map(|item| (item.id.clone(), result("hello")))
+                    .collect(),
+            );
+        }
+        let report = report(&corpus, &current, Some(&baseline), 0.0).unwrap();
+        let consensus = &report.systems[2].groups[0];
+        assert_eq!(consensus.wer, 0.5);
+        let baseline_comparison = consensus.baseline.as_ref().unwrap();
+        assert_eq!(baseline_comparison.change, Change::Regressed);
+        assert!(consensus.best_model.is_some());
+    }
+
+    #[test]
+    fn different_corpus_versions_cannot_be_compared() {
+        let corpus = corpus();
+        let mut run = run(&corpus, "hello world", "hello world");
+        run.corpus_version = "v2".into();
+        assert!(matches!(
+            report(&corpus, &run, None, 0.0),
+            Err(ReportError::RunCorpusMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn rendering_omits_absent_sections_and_shows_verdicts() {
+        let corpus = corpus();
+        let run = run(&corpus, "hello", "hello");
+        let text = report(&corpus, &run, None, 0.0).unwrap().render_text();
+        assert!(text.contains("meetings/en: 50.00%"));
+        assert!(text.contains("vs best individual model"));
+    }
+}

@@ -32,6 +32,11 @@ duration before voting. Secondary/tertiary token timestamps are used directly.
 The shared processing pipeline then runs optional diarization and snippet matching on the
 merged transcript.
 
+## Evaluation
+
+`crates/sap-asr-eval` scores individual models and consensus on a versioned corpus, by
+domain and language. See [eval/README.md](../eval/README.md) for the manifest and workflow.
+
 ## Current limits
 
 - ROVER alignment is word-based and does not do phoneme/lattice voting.

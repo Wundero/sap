@@ -176,6 +176,11 @@ pub fn router_with_inventory(state: AppState) -> (Router, Vec<(&'static str, &'s
         .merge(protected)
         .route("/docs", get(crate::docs::public_docs))
         .route("/admin/docs", get(crate::docs::admin_docs))
+        .route("/docs/assets/swagger-ui.css", get(crate::docs::swagger_css))
+        .route(
+            "/docs/assets/swagger-ui-bundle.js",
+            get(crate::docs::swagger_bundle),
+        )
         .with_state(state);
     (router, inventory)
 }

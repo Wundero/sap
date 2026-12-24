@@ -131,3 +131,20 @@ jobs:
         working-directory: packages/sap-client-sdk-react
       - run: bun run lint
         working-directory: packages/sap-client-sdk-react
+
+  server-sdk:
+    name: Server SDK (test + lint)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/sap-server-sdk
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v1
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - run: bun run test
+      - run: bun run typecheck
+      - run: bun run lint
+      - run: bun scripts/generate-zod.mjs --check

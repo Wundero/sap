@@ -1,6 +1,7 @@
 [project]
 name = "vllm-qwen3-asr"
 version = "0.1.0"
+license = { text = "MIT OR Apache-2.0" }
 description = "Qwen3-ASR model service served via vLLM"
 requires-python = ">=3.11"
 dependencies = [

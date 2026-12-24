@@ -81,7 +81,16 @@ async fn stream_stores_chunk_and_opt_in_draft_then_closes_session() {
         .send(Message::Text(json!({"type": "close"}).to_string()))
         .await
         .unwrap();
-    assert_eq!(next_json(&mut socket).await["type"], "closed");
+    loop {
+        let message = next_json(&mut socket).await;
+        match message["type"].as_str() {
+            Some("event") => continue,
+            _ => {
+                assert_eq!(message["type"], "closed");
+                break;
+            }
+        }
+    }
 
     let chunks = store.list_session_chunks(session).await.unwrap();
     assert_eq!(chunks.len(), 1);

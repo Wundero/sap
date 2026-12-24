@@ -191,11 +191,13 @@ impl Store {
         let cipher = Aes256Gcm::new_from_slice(&key)
             .map_err(|error| StoreError::Configuration(error.to_string()))?;
         let uuid = Uuid::new_v4();
-        let nonce = Nonce::from_slice(&uuid.as_bytes()[..12]);
+        let nonce_bytes = &uuid.as_bytes()[..12];
+        let nonce = Nonce::try_from(nonce_bytes)
+            .map_err(|_| StoreError::InvalidData("invalid webhook secret nonce".into()))?;
         let encrypted = cipher
-            .encrypt(nonce, secret.as_bytes())
+            .encrypt(&nonce, secret.as_bytes())
             .map_err(|_| StoreError::InvalidData("failed to encrypt webhook secret".into()))?;
-        let mut bytes = nonce.to_vec();
+        let mut bytes = nonce_bytes.to_vec();
         bytes.extend_from_slice(&encrypted);
         Ok(format!("v1:{}", encode_hex(&bytes)))
     }
@@ -217,8 +219,10 @@ impl Store {
         }
         let cipher = Aes256Gcm::new_from_slice(&key)
             .map_err(|error| StoreError::Configuration(error.to_string()))?;
+        let nonce = Nonce::try_from(&bytes[..12])
+            .map_err(|_| StoreError::InvalidData("invalid webhook secret nonce".into()))?;
         let plain = cipher
-            .decrypt(Nonce::from_slice(&bytes[..12]), &bytes[12..])
+            .decrypt(&nonce, &bytes[12..])
             .map_err(|_| StoreError::InvalidData("failed to decrypt webhook secret".into()))?;
         String::from_utf8(plain)
             .map_err(|_| StoreError::InvalidData("webhook secret was not UTF-8".into()))

@@ -10,7 +10,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use hyper::server::conn::http1;
 use hyper_util::rt::TokioIo;
 use hyper_util::service::TowerToHyperService;
@@ -103,57 +103,75 @@ async fn create_job_input(store: &Store, owner: ResourceOwner, suffix: &str) -> 
     id
 }
 
+const RECEIVER_CA_PEM: &str = "-----BEGIN CERTIFICATE-----
+MIIDKTCCAhGgAwIBAgIUITkT+s7UxS+G9DHm2GKmbiOTMoIwDQYJKoZIhvcNAQEL
+BQAwGzEZMBcGA1UEAwwQU0FQIFRlc3QgUm9vdCBDQTAgFw0yNjEyMjQwODAwMjla
+GA8yMTI2MTEzMDA4MDAyOVowGzEZMBcGA1UEAwwQU0FQIFRlc3QgUm9vdCBDQTCC
+ASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBAKFo9dQRSEtXP6VyhSO1Cdv7
+QjSUcWXhjieT9Grw6PTjBRELTOEu0if0j+V7vbMq7nAqmXhbLaqz32r0hupEjjZy
+De7OF64dzHMKYjw9WlkV6jprcqlVWmvUNG3fQ/j/Sn8fDs2qau80NRqWm69ZTePR
+qkYRod2hvkJ45xN+xWdbDuI5gjAGxYyw4Q6mbVggOFCufkWhgQi7OPI1dI3p3yA3
+/Uk0B2FiAz3M6GEENSDr3Dg8pFJ6sUvOft+fKT5RBZ4yc1U41HRMgvsFXrMjjZfH
+0CHUVoAdTAb7x4g+xL2TsO17OIObaq8W9Fga1y2O9u+BvNZl8Zo5VCETzxsfXzEC
+AwEAAaNjMGEwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHQYDVR0O
+BBYEFFNObhsA9vSdsvG7cIQJ6lmntVpsMB8GA1UdIwQYMBaAFFNObhsA9vSdsvG7
+cIQJ6lmntVpsMA0GCSqGSIb3DQEBCwUAA4IBAQAwGWjvd1WOvW+YXlJFGm6AG0W9
+AXPeeRYtTpZQk5Z2ysoTviaQjImUHamwUdUapG50Q2nUbaojcUjtJsdPpL8iqq6g
+ChNrm2HXDqQxEmg2781vVX94n76DyaktgdxuGSfdmVFKBiPDj/ZSbVqjntbJ97IL
+vgX6P6t09gU/lEzqVDgjOTSa05fb/5B0dUWZs0fZfoV25Z4b+9gyJYn9QkPZVygs
+3qYWrzLL4Or5wUmKiy7PwmD5pK8Sm15L7CACLvJvjbPqMOj81UEzVyF55VrEuroF
+qUhh5wo0IBSk9Ygo1vzWgmXG2XFWgLCBqHZPPCc4cP9ygUiyBVBB6OdwMzkQ
+-----END CERTIFICATE-----";
+
 const RECEIVER_CERT_PEM: &str = "-----BEGIN CERTIFICATE-----
-MIIDTjCCAjagAwIBAgIUZGAqKpyyDelR9n1Y/Y7fNAPc0FswDQYJKoZIhvcNAQEL
-BQAwFDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTIyNDAzMjczN1oYDzIxMjYx
-MTMwMDMyNzM3WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwggEiMA0GCSqGSIb3DQEB
-AQUAA4IBDwAwggEKAoIBAQCvxXX2hH15wZ/t2MM6Z6gg0G2BufHbv/qpu765elQk
-emlLv7llJS43E5rL3gnlsxqhGK1okXTEkwoMvqwqc3urszzvmhR9DKcoPOZGFXM2
-LSiur9koC9tVg6/+2CuuvGJa3i/FQJZpKF4wEwp1Gwd/3ildsCirIJCRLultzbBX
-p3yJCEHKEqF68/d/pQTSImQkpxFbLtAjmU5SCoZZDYCFsytNhlca8WzVRVDoZQV9
-5ag6gYzTDqYux//3SGkjO4ThS/fzS58yIa64ptmT1MutPTO8B8y5O8Q3j9g8kE/l
-mdxMRZqN0WPxJWL2WKcB3spy5NezYy5XP5N8RoTOVuqrAgMBAAGjgZUwgZIwHQYD
-VR0OBBYEFO8/E/Vilk7L3QnBcyGIwEf9W8KKMB8GA1UdIwQYMBaAFO8/E/Vilk7L
-3QnBcyGIwEf9W8KKMBoGA1UdEQQTMBGCCWxvY2FsaG9zdIcEfwAAATAPBgNVHRMB
-Af8EBTADAQH/MA4GA1UdDwEB/wQEAwICpDATBgNVHSUEDDAKBggrBgEFBQcDATAN
-BgkqhkiG9w0BAQsFAAOCAQEAVOEQPpWIIOkLFnhVnBn7d8hp2q/o52/ElExG4tCN
-vPVAv8tngzCm+KipuRwnUuOmUXh+G2XA8n1VvtnjD/59R2JEYQHkULPr5V29VZSX
-qjFzSJ/sfyQ5QEFmvAdQGcKLTg9zdU8FhLJxFNB1jFaJCjnIYBg9/rV9beBZOZRU
-VBYnpBj2jDa1mULi1FAj4ejIKJXGm2labNLA8LhcGo76qvSjjuqJumlDX2LEXojX
-Fv0QFDVZh+LEMpDy1H2jofVS3u2FoPe4/B3/6W7lnR5MCaySPt8zswC2RehYUcq4
-xRR0Dd1nq5IVwphxi3E+4SxgTsJa9SC5UDZseKKIZglWGw==
------END CERTIFICATE-----
-";
+MIIDUjCCAjqgAwIBAgIUSO8gpMQzQ3oJpuCylr7VRsIWILAwDQYJKoZIhvcNAQEL
+BQAwGzEZMBcGA1UEAwwQU0FQIFRlc3QgUm9vdCBDQTAgFw0yNjEyMjQwODAwMjla
+GA8yMTI2MTEzMDA4MDAyOVowFDESMBAGA1UEAwwJbG9jYWxob3N0MIIBIjANBgkq
+hkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwqCckYDQP45T+m/lHkHxRhGELY3TGsa6
+WHG2QEOugWEU+3KAraxXxMa3TszpbY9ke+cgjgK5c9rN/v3ezufvqFMVEocWNBKW
+QLpt6XbCol3xurpG/Dp7L6TTJdVqH67MyY9b/T5/DIB67LqI1ORnWtf37UjB5Jvl
+gPr3oLkL5WBEqEmNS1Td+QdejsmBZkATeqi2iUjM3NVgLicZODv0NU0GiTB1alLB
+bff4x/7lTlqJQ1zwh3LLAKlD/Br4Yda5nqxlnrrXL3WhJ36a79a++y6CBT6BvODp
+kwI92JPeSuQ9tSasmya6ske8e1NV4pHxULGO3u/BABgXHUksPmbM/QIDAQABo4GS
+MIGPMBoGA1UdEQQTMBGCCWxvY2FsaG9zdIcEfwAAATAMBgNVHRMBAf8EAjAAMA4G
+A1UdDwEB/wQEAwIFoDATBgNVHSUEDDAKBggrBgEFBQcDATAdBgNVHQ4EFgQUNX5i
+DrcC8W5cWssWurtSmqQDOR4wHwYDVR0jBBgwFoAUU05uGwD29J2y8btwhAnqWae1
+WmwwDQYJKoZIhvcNAQELBQADggEBAFO805CvQw3lrALF96CkJt25CtbZHQjvQNPI
+m5KvSshgTi6C/YF23kWF4dUHj+PcMZq6DIN6KBnmc9+I58am6IgcEGPU613FVz1e
+634YUfwRjJZD9wTHqVTTPfYDGaZyasHdpahrzKog9EV1WB+ZD8wKMKp8D/+CZhi4
+6m8Rxe8wmYy7HlblTDoA7uIj4zKCgkkU62F0fffYcDH3JeEgJoNlhzwoq2mp0/hc
+GmQe0ya8YXzts+3yD3GQUMtc2riINg4BSlBuYBk/mOQjT9q14j0qDzKOC+7hiNFh
+/CxpD82M3Oi+3VuF8gA0o+U+kvhrp7BZdx7Xw++WT7FD3scEESk=
+-----END CERTIFICATE-----";
 
 const RECEIVER_KEY_PEM: &str = "-----BEGIN PRIVATE KEY-----
-MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQCvxXX2hH15wZ/t
-2MM6Z6gg0G2BufHbv/qpu765elQkemlLv7llJS43E5rL3gnlsxqhGK1okXTEkwoM
-vqwqc3urszzvmhR9DKcoPOZGFXM2LSiur9koC9tVg6/+2CuuvGJa3i/FQJZpKF4w
-Ewp1Gwd/3ildsCirIJCRLultzbBXp3yJCEHKEqF68/d/pQTSImQkpxFbLtAjmU5S
-CoZZDYCFsytNhlca8WzVRVDoZQV95ag6gYzTDqYux//3SGkjO4ThS/fzS58yIa64
-ptmT1MutPTO8B8y5O8Q3j9g8kE/lmdxMRZqN0WPxJWL2WKcB3spy5NezYy5XP5N8
-RoTOVuqrAgMBAAECggEADOUEgvtnPq//E1jMKBQdcZxr9cQpXQ1xZ+0RA23yj3zq
-p2O/FKkTAd4oHf3OmUSq/T4TnDc6t+0KVxlp0fEIFcMfz+GfnSjfeARq526AnDnZ
-FGLShuCPzG8zt+At6P/pWApl7Y32bgWuTmjz/HFPx7tv929XHG688rNC7QsI48H5
-2/GEi8r77iRTfS6pcqbP5YIbelXFanKqslthozKHrXl10lYPxGQoFqkpV4Zy+u70
-K/7/7iEojOX6BI6kbIiZiZbcSJOxhj5eiN00+yjxAIzfj47H/nhvthss3MmwaGvu
-yU5/ajWeIuZcT/J/GelqLKO7bQGCi7EBw1DaDVtAYQKBgQDouvHWwQbdDQHF8pFP
-eg5TztwXGGjKwGB+payZoO+3PpJ/u0kxCv2KbjWW/K7CoPAS9rBGtKZiZ+GuNWws
-XgnEmmBlc38csG59/jnUAOhL2pwX1O2olqZu7GwmvJeBRUOlQTw4IyOT4wS9yY26
-4A+mQlP1p0Hq9DrdCXECqZ5m0QKBgQDBWJK2cr6d5LRqO1s9EGpmpEy9pHUe1qrQ
-ykxPmYMGlgLAQ12Br8WOL7741SLDDOf/4Nq+v3PupJdhTxFQlwylGba569EKgJkc
-eKtOtyrwQ7X8iemiyQKLGN6tMFllplBxUHdM+U3arU8blFi6CXrWIIL+JMlgarht
-rMl8qJjQuwKBgFPWrLJZfRh6zA28MX65EJo+ZejoATAxF1HoawI5CMIxh2L+XAKP
-3ABXbXTD+Ezi3zllpuEByQKgO5ufYSWmhsxNdLZ3Ye463MMEp15pKUXSLfMj4K2f
-/7rr7pYR0F5gTlsk4gWzGuj2mkmoZydP+jNBp69SHpv+eYoREaYM5qRRAoGBAKo+
-/riuYtAPMRmVeGpViQsmQvh91i84YKKGbxlsF+Z1sqhu6OgnyPHBcwwSSJCtTZ+O
-864gUMninfUuNRXcW2MJOE+PqLrxr2BVlKo0ORfk11suaM5Q5u9qD7E6MI2EG7Mb
-YmEh6H7UOiMTxejSLhpb+FwmMje24PyZt7UPk7e/AoGBAOcLcGdsOqN2H8tFPn/L
-pvw6qQKaXcFjK0d8QQZ7csXlt5ONQi6GmiM0CmK1aSIDTS2aRHc4orU10OU/TUcM
-+Uc1tOsTWhNs3Cv3+vcoGgzQw7Y/qmSkI9XuqXtmLaUkhsknLCD4Vr8dJwxyjwvV
-7+F9fSCmgfRM+lVDyIHRMoRa
------END PRIVATE KEY-----
-";
+MIIEvwIBADANBgkqhkiG9w0BAQEFAASCBKkwggSlAgEAAoIBAQDCoJyRgNA/jlP6
+b+UeQfFGEYQtjdMaxrpYcbZAQ66BYRT7coCtrFfExrdOzOltj2R75yCOArlz2s3+
+/d7O5++oUxUShxY0EpZAum3pdsKiXfG6ukb8OnsvpNMl1WofrszJj1v9Pn8MgHrs
+uojU5Gda1/ftSMHkm+WA+veguQvlYESoSY1LVN35B16OyYFmQBN6qLaJSMzc1WAu
+Jxk4O/Q1TQaJMHVqUsFt9/jH/uVOWolDXPCHcssAqUP8Gvhh1rmerGWeutcvdaEn
+fprv1r77LoIFPoG84OmTAj3Yk95K5D21JqybJrqyR7x7U1XikfFQsY7e78EAGBcd
+SSw+Zsz9AgMBAAECggEAA5pP26er8zPncmWGMxWwaYYjJr652i80kt+Oqp42Huyq
+TpnzhNjXCmxNR2GmroxZequwIBYv0v5evX97PjmakkibcBYyadta5FmEda5o8vLU
+lIrPNpW/OFtk5ziN+DEsVveBkey0EwoBJzGwHRTEpFtcGmHe6PmeeXvr1Tynr41y
+OJOGvnblyITMZQ9e/dCRuRAvOqOg91U/CeBCt6oCQVuAF27NtR0CyNFL5d6K96to
+bkoZZDE8OcfzP1ryqMvHnykF1bDk0hEC2Fm9K2PXVJwlM+i1Kp4OoUJGAGBzBEpC
+5tt5jj3gwNwC2KdsiE+GZ18Tilq/7YXfp6IS4q16NwKBgQDmdSdN8aNiWbaMSr9N
+8q8cHGbVOhtp0PwZ9MpCWIIjV8lHrA7kyGqtVsnJVsMf2e/jnOu62dM9fOCP2zFT
+75TPrh61mStOcHPayOdGwpbm2r06VKRYnurhse8mt8e4NrdLJl0+785cSvVz/941
+Yj7vKK8brMljKTqF7jW/cbAiPwKBgQDYMtXcmIv5lSJqZ4pQLlbtqyhkCXdBkqT4
+DSBc6+HJHvtVTG4Zh8O8D9kZfyNT4dsQNTCHmOGwZk9TvAE89fsQdo34UhOqBmbW
+A5bnDaEuuYqJRRJ+ysXU0QW9w/W95BM7r4VJtyQbkPoRwjJw64JfM7Cp+DwKtgYU
+iooDYNeJwwKBgQCv9a1v9trQAj2+emf85RpMtWbS0Y4Syk1iqCQyag/bWnDFt5qb
+lmbVONnTT9qmHCnsuWjHfv+qCAoR7MOKGfieZYzvDSciufvLhfAIeBTt6P/oZK4j
+OBuQ/eHixxnIDob+6yjxH/qJP3aP/kI0snHo+0BQOip9+wHDNvF03iIk0wKBgQDS
+e0tyZKGB7wt+hCdIQJUo9gVwvzZ3hIlPZZgoXw2GfL88IBjgiiipotQ92mVOeQiJ
+Ev+YQ+MVlcWNQ/AApYo0UPeO1nmGgo0DtqLnd4GAt+qEEdcb0dYghw8L3QgWQ0Hm
+Tc96IO7qV47eUy5AeUiH3w8TqzTpSKVKwkXzXAj7eQKBgQCpu7W9WKIinwpt87UV
+jHvLFO6A3YWnn0FzVawOwGaChKyoPyngzGt5vznsIfu3hX79ppguGaRzF1vUv9Mb
+sH7kFT+svLLeH14G5E8BMjuh19/xPYdLtepMTzRuHy03BG3SYj1yxVhiGBtRdqnD
+CRrJtL+HKV012urtBGSaa7QxFw==
+-----END PRIVATE KEY-----";
 
 #[derive(Clone)]
 struct CapturedRequest {
@@ -205,10 +223,14 @@ async fn spawn_https_receiver() -> (String, ReceiverState) {
     let address = listener.local_addr().unwrap();
     let cert = CertificateDer::from_pem_slice(RECEIVER_CERT_PEM.as_bytes()).unwrap();
     let key = PrivateKeyDer::from_pem_slice(RECEIVER_KEY_PEM.as_bytes()).unwrap();
-    let config = ServerConfig::builder()
-        .with_no_client_auth()
-        .with_single_cert(vec![cert], key)
-        .unwrap();
+    let config = ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(vec![cert], key)
+    .unwrap();
     let acceptor = TlsAcceptor::from(Arc::new(config));
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
@@ -540,7 +562,7 @@ async fn worker_delivers_signed_retries_and_updates_delivery_state() {
     let delivery_id: uuid::Uuid = delivery.get("id");
     let event_id: uuid::Uuid = delivery.get("event_id");
 
-    let certificate = reqwest::Certificate::from_pem(RECEIVER_CERT_PEM.as_bytes()).unwrap();
+    let certificate = reqwest::Certificate::from_pem(RECEIVER_CA_PEM.as_bytes()).unwrap();
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .add_root_certificate(certificate)

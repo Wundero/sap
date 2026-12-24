@@ -54,109 +54,109 @@ pub fn router_with_inventory(state: AppState) -> (Router, Vec<(&'static str, &'s
         Router::<AppState>::new(),
         inventory,
         "/v1/models" => [get: crate::models::manifest],
-        "/v1/models/:model_id/files/:file_name" => [get: crate::models::serve_file],
+        "/v1/models/{model_id}/files/{file_name}" => [get: crate::models::serve_file],
         "/v1/audio" => [post: upload_audio],
         "/v1/jobs" => [post: create_job],
-        "/v1/jobs/:job_id" => [get: get_job],
+        "/v1/jobs/{job_id}" => [get: get_job],
         "/v1/sessions" => [post: crate::session::create_session],
-        "/v1/sessions/:session_id" => [get: crate::session::get_session],
-        "/v1/sessions/:session_id/stream" => [get: crate::session::attach_stream],
-        "/v1/sessions/:session_id/transcript" => [get: crate::session::get_transcript],
+        "/v1/sessions/{session_id}" => [get: crate::session::get_session],
+        "/v1/sessions/{session_id}/stream" => [get: crate::session::attach_stream],
+        "/v1/sessions/{session_id}/transcript" => [get: crate::session::get_transcript],
         "/v1/recordings" => [
             post: crate::recordings::create_recording,
             get: crate::recordings::list_recordings
         ],
-        "/v1/recordings/:recording_id" => [
+        "/v1/recordings/{recording_id}" => [
             get: crate::recordings::get_recording,
             delete: crate::recordings::delete_recording
         ],
-        "/v1/recordings/:recording_id/transcript" => [
+        "/v1/recordings/{recording_id}/transcript" => [
             get: crate::recordings::get_transcript
         ],
-        "/v1/recordings/:recording_id/transcript/revisions" => [
+        "/v1/recordings/{recording_id}/transcript/revisions" => [
             get: crate::recordings::get_revisions
         ],
-        "/v1/recordings/:recording_id/audio" => [get: crate::recordings::get_audio],
-        "/v1/recordings/:recording_id/transcriptions" => [
+        "/v1/recordings/{recording_id}/audio" => [get: crate::recordings::get_audio],
+        "/v1/recordings/{recording_id}/transcriptions" => [
             post: crate::recordings::transcribe_again
         ],
-        "/v1/recordings/:recording_id/events" => [get: crate::recordings::get_events],
-        "/v1/recordings/:recording_id/events/stream" => [
+        "/v1/recordings/{recording_id}/events" => [get: crate::recordings::get_events],
+        "/v1/recordings/{recording_id}/events/stream" => [
             get: crate::recording_stream::attach_events_stream
         ],
-        "/v1/recordings/:recording_id/stream" => [
+        "/v1/recordings/{recording_id}/stream" => [
             get: crate::recording_stream::attach_recording_stream
         ],
-        "/v1/recordings/:recording_id/chunks" => [
+        "/v1/recordings/{recording_id}/chunks" => [
             post: crate::recordings::upload_http_chunk
         ],
-        "/v1/recordings/:recording_id/finalize" => [
+        "/v1/recordings/{recording_id}/finalize" => [
             post: crate::recordings::finalize_http
         ],
         "/v1/speakers" => [post: crate::snippets::create_speaker],
-        "/v1/speakers/:speaker_id" => [
+        "/v1/speakers/{speaker_id}" => [
             get: crate::snippets::get_speaker,
             delete: crate::snippets::delete_speaker
         ],
-        "/v1/speakers/:speaker_id/grants" => [
+        "/v1/speakers/{speaker_id}/grants" => [
             post: crate::snippets::create_speaker_grant
         ],
-        "/v1/speakers/:speaker_id/samples" => [post: crate::snippets::add_sample],
-        "/v1/speakers/:speaker_id/samples/:sample_id" => [
+        "/v1/speakers/{speaker_id}/samples" => [post: crate::snippets::add_sample],
+        "/v1/speakers/{speaker_id}/samples/{sample_id}" => [
             delete: crate::snippets::delete_sample
         ],
         "/v1/tts/stream" => [post: crate::tts::tts_stream],
         "/v1/tts/requests" => [post: crate::tts::create_tts_resource],
-        "/v1/tts/requests/:request_id/grants" => [post: crate::tts::create_tts_grant],
-        "/v1/tts/requests/:request_id/stream" => [post: crate::tts::tts_stream_existing],
-        "/v1/tts/stream/:request_id/cancel" => [post: crate::tts::cancel_tts],
+        "/v1/tts/requests/{request_id}/grants" => [post: crate::tts::create_tts_grant],
+        "/v1/tts/requests/{request_id}/stream" => [post: crate::tts::tts_stream_existing],
+        "/v1/tts/stream/{request_id}/cancel" => [post: crate::tts::cancel_tts],
         "/v1/conversations" => [post: crate::conversations::create_conversation],
-        "/v1/conversations/:conversation_id" => [
+        "/v1/conversations/{conversation_id}" => [
             get: crate::conversations::get_conversation
         ],
-        "/v1/conversations/:conversation_id/stop" => [
+        "/v1/conversations/{conversation_id}/stop" => [
             post: crate::conversations::stop_conversation
         ],
-        "/v1/conversations/:conversation_id/stream" => [
+        "/v1/conversations/{conversation_id}/stream" => [
             get: crate::conversations::attach_stream
         ],
-        "/v1/conversations/:conversation_id/turns" => [
+        "/v1/conversations/{conversation_id}/turns" => [
             post: crate::conversations::create_turn
         ],
-        "/v1/conversations/:conversation_id/turns/:turn_id/audio" => [
+        "/v1/conversations/{conversation_id}/turns/{turn_id}/audio" => [
             post: crate::conversations::turn_audio
         ],
-        "/v1/recordings/:recording_id/grants" => [
+        "/v1/recordings/{recording_id}/grants" => [
             post: crate::recordings::create_grant
         ],
-        "/v1/conversations/:conversation_id/grants" => [
+        "/v1/conversations/{conversation_id}/grants" => [
             post: crate::conversations::create_conversation_grant
         ],
-        "/v1/grants/:grant_id" => [delete: crate::grants::revoke_grant],
+        "/v1/grants/{grant_id}" => [delete: crate::grants::revoke_grant],
         "/v1/live-tickets" => [post: crate::grants::create_live_ticket],
         "/v1/webhook-endpoints" => [
             get: crate::webhooks::list_endpoints,
             post: crate::webhooks::create_endpoint
         ],
-        "/v1/webhook-endpoints/:endpoint_id" => [
+        "/v1/webhook-endpoints/{endpoint_id}" => [
             delete: crate::webhooks::delete_endpoint
         ],
-        "/v1/webhook-endpoints/:endpoint_id/verify" => [
+        "/v1/webhook-endpoints/{endpoint_id}/verify" => [
             post: crate::webhooks::verify_endpoint
         ],
-        "/v1/webhook-endpoints/:endpoint_id/rotate-secret" => [
+        "/v1/webhook-endpoints/{endpoint_id}/rotate-secret" => [
             post: crate::webhooks::rotate_secret
         ],
         "/v1/webhook-deliveries" => [get: crate::webhooks::list_deliveries],
-        "/v1/webhook-deliveries/:delivery_id/redeliver" => [
+        "/v1/webhook-deliveries/{delivery_id}/redeliver" => [
             post: crate::webhooks::redeliver
         ],
         "/openapi/admin.json" => [get: crate::openapi::admin_openapi],
         "/v1/admin/tenants" => [post: crate::admin::create_tenant],
         "/v1/admin/apps" => [post: crate::admin::create_app],
-        "/v1/admin/apps/:app_id/keys" => [post: crate::admin::create_app_key],
-        "/v1/admin/keys/:key_id" => [delete: crate::admin::revoke_key],
-        "/v1/admin/apps/:app_id/destinations" => [
+        "/v1/admin/apps/{app_id}/keys" => [post: crate::admin::create_app_key],
+        "/v1/admin/keys/{key_id}" => [delete: crate::admin::revoke_key],
+        "/v1/admin/apps/{app_id}/destinations" => [
             post: crate::admin::allow_destination
         ],
         "/v1/admin/oidc-identities" => [post: crate::admin::bind_oidc],
@@ -182,13 +182,10 @@ pub fn router(state: AppState) -> Router {
     router_with_inventory(state).0
 }
 
-async fn authenticate(
-    State(state): State<AppState>,
-    connect_info: Option<ConnectInfo<SocketAddr>>,
-    mut request: Request,
-    next: Next,
-) -> Response {
-    let source = connect_info
+async fn authenticate(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
+    let source = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
         .map(|ConnectInfo(address)| address.ip().to_string())
         .unwrap_or_else(|| "unknown".into());
     let source_key = format!("source:{source}");

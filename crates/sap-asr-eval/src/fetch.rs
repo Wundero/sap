@@ -98,7 +98,7 @@ async fn write_download(
         file.write_all(&chunk).await?;
     }
     file.flush().await?;
-    let actual = format!("{:x}", hasher.finalize());
+    let actual = digest_hex(&hasher.finalize());
     if actual != expected {
         return Err(FetchError::Checksum {
             id: id.to_owned(),
@@ -107,6 +107,16 @@ async fn write_download(
         });
     }
     Ok(())
+}
+
+fn digest_hex(digest: &[u8]) -> String {
+    use std::fmt::Write as _;
+
+    let mut encoded = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(encoded, "{byte:02x}");
+    }
+    encoded
 }
 
 async fn verify_file(path: &Path, expected: &str) -> Result<(), FetchError> {
@@ -122,7 +132,7 @@ async fn verify_file(path: &Path, expected: &str) -> Result<(), FetchError> {
         }
         hasher.update(&buffer[..read]);
     }
-    let actual = format!("{:x}", hasher.finalize());
+    let actual = digest_hex(&hasher.finalize());
     if actual != expected {
         return Err(FetchError::Checksum {
             id: path.display().to_string(),
@@ -230,7 +240,7 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, b"hello").unwrap();
         let mut item = item(Access::Restricted);
-        item.audio.sha256 = format!("{:x}", Sha256::digest(b"hello"));
+        item.audio.sha256 = digest_hex(&Sha256::digest(b"hello"));
         let corpus = Corpus {
             schema: 1,
             version: "v1".into(),

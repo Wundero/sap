@@ -64,12 +64,12 @@ async fn stream_stores_chunk_and_opt_in_draft_then_closes_session() {
 
     let wav = wav_bytes();
     let frame = sap_server::upload::encode_chunk(0, 0, 0, &wav);
-    socket.send(Message::Binary(frame)).await.unwrap();
+    socket.send(Message::binary(frame)).await.unwrap();
     let ack = next_json(&mut socket).await;
     assert_eq!(ack["type"], "chunk_ack");
 
     socket
-        .send(Message::Text(
+        .send(Message::text(
             json!({
                 "type": "draft",
                 "draft": {
@@ -88,7 +88,7 @@ async fn stream_stores_chunk_and_opt_in_draft_then_closes_session() {
     assert_eq!(draft_ack["type"], "draft_ack", "{draft_ack}");
 
     socket
-        .send(Message::Text(json!({"type": "close"}).to_string()))
+        .send(Message::text(json!({"type": "close"}).to_string()))
         .await
         .unwrap();
     loop {

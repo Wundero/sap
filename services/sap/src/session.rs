@@ -260,7 +260,7 @@ pub(crate) async fn attach_stream(
 }
 
 pub(crate) async fn send(socket: &mut WebSocket, value: Value) -> Result<(), axum::Error> {
-    socket.send(Message::Text(value.to_string())).await
+    socket.send(Message::Text(value.to_string().into())).await
 }
 
 pub(crate) struct LiveSession {

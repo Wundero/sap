@@ -84,7 +84,7 @@ async fn server_mode_publishes_provisional_transcript_over_websocket() {
 
     let wav = wav_bytes();
     let frame = sap_server::upload::encode_chunk(0, 0, 0, &wav);
-    socket.send(Message::Binary(frame)).await.unwrap();
+    socket.send(Message::binary(frame)).await.unwrap();
 
     let mut transcript = None;
     while transcript.is_none() {

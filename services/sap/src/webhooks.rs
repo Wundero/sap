@@ -7,7 +7,7 @@ use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sap_store::{ClaimedDelivery, ClaimedVerification, Store};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -604,14 +604,18 @@ async fn dns_record_matches(url: &str, token: &str) -> Result<bool, String> {
     let name = format!("_sap-verification.{host}.");
     let resolver = hickory_resolver::TokioResolver::builder_tokio()
         .map_err(|error| error.to_string())?
-        .build();
+        .build()
+        .map_err(|error| error.to_string())?;
     let records = resolver
         .txt_lookup(name)
         .await
         .map_err(|error| error.to_string())?;
-    Ok(records.iter().any(|record| {
-        let value: Vec<u8> = record
-            .txt_data()
+    Ok(records.answers().iter().any(|record| {
+        let hickory_resolver::proto::rr::RData::TXT(txt) = &record.data else {
+            return false;
+        };
+        let value: Vec<u8> = txt
+            .txt_data
             .iter()
             .flat_map(|part| part.iter().copied())
             .collect();

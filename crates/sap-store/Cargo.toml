@@ -5,7 +5,7 @@ license = "MIT OR Apache-2.0"
 edition = "2024"
 
 [dependencies]
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 sap-domain = { path = "../sap-domain" }
 serde_json.workspace = true
 sqlx = { workspace = true, features = ["json", "migrate"] }

@@ -60,7 +60,7 @@ impl VadDetector {
             frame.fill(0.0);
             frame[..end - start].copy_from_slice(&samples[start..end]);
 
-            let is_speech = detector.predict_f32(&frame) >= 0.5;
+            let is_speech = detector.predict(&frame[..]).as_f32() >= 0.5;
 
             if is_speech {
                 if !in_speech {

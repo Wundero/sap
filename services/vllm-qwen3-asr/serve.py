@@ -8,12 +8,8 @@ import threading
 import time
 import wave
 
-import numpy as np
-import torch
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
-from qwen_asr import Qwen3ASRModel, parse_asr_output
-from qwen_asr.inference.qwen3_asr import normalize_audios
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("qwen3-asr")
@@ -29,6 +25,9 @@ inference_lock = threading.Lock()
 @app.on_event("startup")
 def load_model():
     global model
+    import torch
+    from qwen_asr import Qwen3ASRModel
+
     device = "cuda:0" if torch.cuda.is_available() else "cpu"
     dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
     logger.info("loading %s on %s", MODEL_PATH, device)
@@ -61,6 +60,8 @@ def decode_audio(audio_base64):
         raise ValueError(f"invalid WAV audio: {error}") from error
     if width != 2:
         raise ValueError("only 16-bit PCM WAV is supported")
+    import numpy as np
+
     samples = np.frombuffer(frames, dtype="<i2").astype(np.float32) / 32768.0
     if channels > 1:
         samples = samples.reshape(-1, channels).mean(axis=1)
@@ -88,6 +89,10 @@ def extract_request(payload):
 
 
 def transcribe(audio_base64, language):
+    import torch
+    from qwen_asr import parse_asr_output
+    from qwen_asr.inference.qwen3_asr import normalize_audios
+
     samples, rate = decode_audio(audio_base64)
     wav = normalize_audios((samples, rate))[0]
     prompt = model._build_text_prompt(context="", force_language=language)

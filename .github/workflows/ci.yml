@@ -65,6 +65,27 @@ jobs:
       - name: Check model services
         run: cargo check -p onnx-whisper -p onnx-parakeet -p onnx-diarization
 
+  python-services:
+    name: Python model services (${{ matrix.service }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        service:
+          - vllm-qwen3-asr
+          - vllm-qwen3-tts
+          - torch-chatterbox
+    defaults:
+      run:
+        working-directory: services/${{ matrix.service }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - run: uv run pytest
+
   sdk:
     name: Client SDK (test + lint)
     runs-on: ubuntu-latest

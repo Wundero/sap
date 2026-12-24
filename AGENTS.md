@@ -39,6 +39,17 @@ TEST_S3_ENDPOINT=http://localhost:8333 REQUIRE_S3_TESTS=1 \
 `services/onnx-whisper` and `services/onnx-diarization` require native `sherpa-onnx` and
 `onnxruntime` libraries to link their tests. `cargo check` works without them.
 
+Python model services use `uv` with per-service `.venv` environments:
+
+```bash
+(cd services/vllm-qwen3-asr && uv sync && uv run pytest)
+(cd services/vllm-qwen3-tts && uv sync && uv run pytest)
+(cd services/torch-chatterbox && uv sync && uv run pytest)
+```
+
+Model runtime dependencies (vLLM, Torch, Chatterbox) live in the `model` extra and are
+installed in containers with `uv sync --extra model`.
+
 ## Workspace lints
 
 - `unsafe_code = "deny"`

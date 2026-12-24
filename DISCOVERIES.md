@@ -1364,3 +1364,9 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - Confidence is now returned by Qwen3 (generated token log-probabilities) and Parakeet (sherpa-onnx token log-probabilities); the Whisper sherpa-onnx decoder does not expose log-probabilities and falls back to confidence 1.0.
 - ChunkedTranscriber uses earshot VAD to move 30-second boundaries into nearby silence gaps while preserving bounded streaming; the pilot includes a 33-second composed long-audio item to exercise this path.
 - Default ROVER weights were recalibrated to Qwen3 1.0, Parakeet 1.0, Whisper 0.8 from public FLEURS/MLS/CommonVoice/LibriSpeech/TEDLIUM/VoxPopuli figures; Qwen3 and Parakeet are comparable and Whisper is consistently behind on shared benchmarks.
+
+### Python model services on uv
+
+- `vllm-qwen3-asr`, `vllm-qwen3-tts`, and `torch-chatterbox` now each have a `pyproject.toml`, `uv.lock`, `.python-version`, and local `.venv`; `requirements.txt` files are removed.
+- Model/GPU dependencies (vLLM, vLLM-Omni, Torch, Chatterbox) live in the `model` optional extra. Default `uv sync` installs only the HTTP-layer dependencies plus the `dev` group, so smoke tests run without GPUs or model weights; Dockerfiles install `--extra model`.
+- All 31 Python smoke tests pass via `uv run --frozen pytest`, and each service starts under `uv run uvicorn serve:app` and returns `{"status":"ok","model_loaded":false}` on `/health`. Full model inference still requires GPU hardware and weights.

@@ -14,10 +14,34 @@ use sap_server::tts::TtsService;
 use sap_server::{webhooks as webhook, worker};
 use sap_store::Store;
 
+fn init_tracing(filter: Option<&str>, format: Option<&str>) {
+    let filter = filter
+        .map(str::to_owned)
+        .or_else(|| std::env::var("SAP_LOG_FILTER").ok())
+        .or_else(|| std::env::var("RUST_LOG").ok())
+        .unwrap_or_else(|| "info".to_owned());
+    let filter = tracing_subscriber::EnvFilter::try_new(filter).unwrap_or_else(|error| {
+        eprintln!("invalid log filter: {error}");
+        tracing_subscriber::EnvFilter::new("info")
+    });
+    let format = format
+        .map(str::to_owned)
+        .or_else(|| std::env::var("SAP_LOG_FORMAT").ok())
+        .unwrap_or_else(|| "text".to_owned());
+    if format.eq_ignore_ascii_case("json") {
+        tracing_subscriber::fmt()
+            .json()
+            .with_env_filter(filter)
+            .init();
+    } else {
+        tracing_subscriber::fmt().with_env_filter(filter).init();
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt::init();
     if std::env::args().nth(1).as_deref() == Some("bootstrap-sysadmin") {
+        init_tracing(None, None);
         if std::env::var("SAP_BOOTSTRAP_CONFIRM").as_deref() != Ok("1") {
             return Err("set SAP_BOOTSTRAP_CONFIRM=1 to create a sysadmin key".into());
         }
@@ -28,6 +52,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let config = Config::load()?;
+    init_tracing(config.log_filter.as_deref(), Some(&config.log_format));
     let internal_token = std::env::var("SAP_INTERNAL_TOKEN")
         .ok()
         .filter(|token| !token.is_empty());

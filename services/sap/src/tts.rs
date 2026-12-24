@@ -38,16 +38,14 @@ pub struct TtsStream {
     pub stream: Pin<Box<dyn Stream<Item = Result<Bytes, std::io::Error>> + Send>>,
 }
 
+#[derive(Debug, thiserror::Error)]
 pub enum TtsError {
+    #[error("{0}")]
     BadRequest(String),
+    #[error("{0}")]
     Unavailable(String),
-    Store(sap_store::StoreError),
-}
-
-impl From<sap_store::StoreError> for TtsError {
-    fn from(error: sap_store::StoreError) -> Self {
-        Self::Store(error)
-    }
+    #[error(transparent)]
+    Store(#[from] sap_store::StoreError),
 }
 
 #[derive(Debug, Deserialize)]

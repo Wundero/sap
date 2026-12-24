@@ -102,6 +102,7 @@ impl ChunkedTranscriber {
 
 #[async_trait]
 impl Transcriber for ChunkedTranscriber {
+    #[tracing::instrument(skip_all, level = "debug", fields(bytes = audio.bytes.len(), window_ms = self.window_ms))]
     async fn transcribe(
         &self,
         audio: AudioInput<'_>,
@@ -253,6 +254,7 @@ impl MultiModelTranscriber {
 
 #[async_trait]
 impl Transcriber for MultiModelTranscriber {
+    #[tracing::instrument(skip_all, level = "debug", fields(models = self.models.len(), bytes = audio.bytes.len()))]
     async fn transcribe(
         &self,
         audio: AudioInput<'_>,
@@ -290,6 +292,7 @@ impl Transcriber for MultiModelTranscriber {
         !self.models.is_empty() && self.models.iter().all(|(model, _)| model.supports_source())
     }
 
+    #[tracing::instrument(skip_all, level = "debug", fields(models = self.models.len()))]
     async fn transcribe_source(
         &self,
         url: &str,
@@ -402,6 +405,7 @@ struct DiarizeTurnResponse {
 
 #[async_trait]
 impl Diarizer for HttpDiarizer {
+    #[tracing::instrument(skip_all, level = "debug", fields(bytes = audio.bytes.len(), min_speakers = ?policy.min_speakers, max_speakers = ?policy.max_speakers))]
     async fn diarize(
         &self,
         audio: AudioInput<'_>,
@@ -462,6 +466,7 @@ impl ProcessingPipeline {
 
 #[async_trait]
 impl Transcriber for ProcessingPipeline {
+    #[tracing::instrument(skip_all, level = "debug", fields(bytes = audio.bytes.len(), diarization = self.diarizer.is_some()))]
     async fn transcribe(
         &self,
         audio: AudioInput<'_>,
@@ -617,6 +622,7 @@ struct EmbedResponse {
 
 #[async_trait]
 impl Embedder for HttpEmbedder {
+    #[tracing::instrument(skip_all, level = "debug", fields(bytes = audio.bytes.len(), media_type = audio.media_type))]
     async fn embed(&self, audio: AudioInput<'_>) -> Result<Vec<f32>, TranscribeError> {
         let response = apply_bearer(
             self.client
@@ -642,6 +648,7 @@ impl Embedder for HttpEmbedder {
 }
 
 /// Decodes encoded audio to mono 16 kHz WAV bytes using `ffmpeg`.
+#[tracing::instrument(skip_all, level = "debug", fields(bytes = bytes.len(), media_type))]
 pub async fn decode_to_wav(bytes: &[u8], media_type: &str) -> Result<Vec<u8>, TranscribeError> {
     pcm16k_to_wav(&decode_pcm16k(bytes, media_type).await?)
 }
@@ -719,6 +726,7 @@ async fn run_ffmpeg(bytes: &[u8], format: &str) -> Result<Vec<u8>, TranscribeErr
 }
 
 /// Decodes encoded audio to mono 16 kHz signed 16-bit PCM samples.
+#[tracing::instrument(skip_all, level = "debug", fields(bytes = bytes.len(), media_type = _media_type))]
 pub async fn decode_pcm16k(bytes: &[u8], _media_type: &str) -> Result<Vec<i16>, TranscribeError> {
     let owned = bytes.to_vec();
     if let Ok(Ok(samples)) =
@@ -736,6 +744,7 @@ pub async fn decode_pcm16k(bytes: &[u8], _media_type: &str) -> Result<Vec<i16>, 
 }
 
 /// Encodes mono 16 kHz signed 16-bit PCM samples as WAV bytes.
+#[tracing::instrument(skip_all, level = "trace", fields(samples = samples.len()))]
 pub fn pcm16k_to_wav(samples: &[i16]) -> Result<Vec<u8>, TranscribeError> {
     let spec = hound::WavSpec {
         channels: 1,
@@ -777,6 +786,7 @@ enum StreamingBackend {
 
 impl StreamingAudioDecoder {
     /// Starts the preferred streaming decoder (Symphonia/Opus + Rubato).
+    #[tracing::instrument(level = "debug")]
     pub fn new() -> Result<Self, TranscribeError> {
         let (sender, receiver) = start_symphonia_stream().map_err(TranscribeError::new)?;
         Ok(Self {
@@ -788,6 +798,7 @@ impl StreamingAudioDecoder {
     }
 
     /// Starts the ffmpeg streaming fallback explicitly.
+    #[tracing::instrument(level = "debug")]
     pub fn new_ffmpeg() -> Result<Self, TranscribeError> {
         use std::process::Stdio;
 
@@ -861,6 +872,7 @@ impl StreamingAudioDecoder {
     }
 
     /// Pushes encoded audio bytes into the decoder.
+    #[tracing::instrument(skip_all, level = "trace", fields(bytes = bytes.len()))]
     pub async fn push(&mut self, bytes: &[u8]) -> Result<(), TranscribeError> {
         use tokio::io::AsyncWriteExt;
 
@@ -885,6 +897,7 @@ impl StreamingAudioDecoder {
     }
 
     /// Signals end of input and collects all remaining PCM until the decoder exits.
+    #[tracing::instrument(skip_all, level = "debug")]
     pub async fn finish(&mut self) -> Result<Vec<i16>, TranscribeError> {
         let receiver = match &mut self.backend {
             StreamingBackend::Symphonia { sender, receiver } => {
@@ -909,6 +922,7 @@ impl StreamingAudioDecoder {
     }
 
     /// Collects PCM produced so far, waiting briefly for available output.
+    #[tracing::instrument(skip_all, level = "trace", fields(wait_ms = wait.as_millis()))]
     pub async fn drain(&mut self, wait: std::time::Duration) -> Result<Vec<i16>, TranscribeError> {
         let mut output = Vec::new();
         let mut wait = wait;
@@ -1178,6 +1192,7 @@ struct LogprobEntry {
 
 #[async_trait]
 impl Transcriber for PrimaryHttpTranscriber {
+    #[tracing::instrument(skip_all, level = "debug", fields(bytes = audio.bytes.len(), language = ?policy.language))]
     async fn transcribe(
         &self,
         audio: AudioInput<'_>,
@@ -1341,6 +1356,7 @@ impl TertiaryHttpTranscriber {
 
 #[async_trait]
 impl Transcriber for TertiaryHttpTranscriber {
+    #[tracing::instrument(skip_all, level = "debug", fields(bytes = audio.bytes.len()))]
     async fn transcribe(
         &self,
         audio: AudioInput<'_>,
@@ -1411,6 +1427,7 @@ struct Token {
 
 #[async_trait]
 impl Transcriber for SecondaryHttpTranscriber {
+    #[tracing::instrument(skip_all, level = "debug", fields(bytes = audio.bytes.len(), language = ?policy.language))]
     async fn transcribe(
         &self,
         audio: AudioInput<'_>,

@@ -20,6 +20,7 @@ Usage:
   sap-asr-eval rescore  --run <run.json> --models <models.json> --output <run.json>";
 
 /// Runs one CLI command and returns text to print on success.
+#[tracing::instrument(level = "debug", skip_all, fields(command = args.first().map(String::as_str)))]
 pub async fn execute(args: &[String]) -> Result<String, String> {
     let Some(command) = args.first() else {
         return Err(format!("missing command\n{USAGE}"));

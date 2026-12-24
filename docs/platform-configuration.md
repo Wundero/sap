@@ -27,6 +27,10 @@ system_prompt = "You are a concise, helpful voice assistant."
 [retention]
 seconds = 2592000 # optional finished-job retention; 0/omitted disables pruning
 
+[logging]
+filter = "info" # tracing EnvFilter directives; RUST_LOG is also supported
+format = "text" # or "json"
+
 [tts]
 primary_url = "http://vllm-qwen3-tts:8000" # optional
 fallback_url = "http://torch-chatterbox:8001" # optional
@@ -86,6 +90,10 @@ secret_access_key = "..."
 - `SAP_WORKER_QUEUES` selects queue partitions (comma-separated).
 - `SAP_RETENTION_SECONDS` enables periodic pruning of finished jobs, result transcript
   rows, and unreferenced audio objects older than the interval.
+- `SAP_LOG_FILTER` (or standard `RUST_LOG`) configures tracing filters, for example
+  `info,sap_server=debug`. `SAP_LOG_FORMAT=text|json` selects text or JSON log output.
+  The model services use the same environment variables; `SAP_LOG_FILTER` takes
+  precedence over `RUST_LOG`.
 - Uploads select a destination with `POST /v1/audio?destination=archive`. Omission uses
   the default. The destination name and object key are stored with the audio metadata;
   workers resolve the same name from their own configuration.

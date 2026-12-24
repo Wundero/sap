@@ -20,6 +20,7 @@ pub struct FetchSummary {
 }
 
 /// Downloads missing public media and verifies every present file.
+#[tracing::instrument(skip_all, level = "debug", fields(items = corpus.items.len()))]
 pub async fn fetch_corpus(
     corpus: &Corpus,
     data_dir: impl AsRef<Path>,
@@ -49,6 +50,7 @@ pub async fn fetch_corpus(
     Ok(summary)
 }
 
+#[tracing::instrument(level = "debug", skip_all, fields(id, url))]
 async fn download(
     id: &str,
     url: &str,
@@ -80,6 +82,7 @@ async fn download(
     Ok(())
 }
 
+#[tracing::instrument(level = "trace", skip_all, fields(id))]
 async fn write_download(
     id: &str,
     response: reqwest::Response,
@@ -119,6 +122,7 @@ fn digest_hex(digest: &[u8]) -> String {
     encoded
 }
 
+#[tracing::instrument(level = "trace", skip_all, fields(path = %path.display()))]
 async fn verify_file(path: &Path, expected: &str) -> Result<(), FetchError> {
     use tokio::io::AsyncReadExt;
 

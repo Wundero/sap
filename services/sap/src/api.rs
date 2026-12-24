@@ -577,41 +577,32 @@ async fn get_job(
     })))
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub(crate) enum ApiError {
+    #[error("unauthorized")]
     Unauthorized,
+    #[error("forbidden")]
     Forbidden,
+    #[error("{0}")]
     BadRequest(String),
+    #[error("{0}")]
     Conflict(String),
+    #[error("{0}")]
     NotFound(String),
+    #[error("quota exceeded: {dimension}")]
     QuotaExceeded {
         dimension: String,
         retry_at: Option<String>,
         hard: bool,
     },
+    #[error("rate limited")]
     RateLimited,
+    #[error("{0}")]
     Unavailable(String),
+    #[error("{0}")]
     Upstream(String),
+    #[error("internal server error")]
     Internal(String),
-}
-
-impl std::fmt::Display for ApiError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Unauthorized => formatter.write_str("unauthorized"),
-            Self::Forbidden => formatter.write_str("forbidden"),
-            Self::BadRequest(message)
-            | Self::Conflict(message)
-            | Self::NotFound(message)
-            | Self::Unavailable(message)
-            | Self::Upstream(message) => formatter.write_str(message),
-            Self::QuotaExceeded { dimension, .. } => {
-                write!(formatter, "quota exceeded: {dimension}")
-            }
-            Self::RateLimited => formatter.write_str("rate limited"),
-            Self::Internal(_) => formatter.write_str("internal server error"),
-        }
-    }
 }
 
 impl From<sap_store::StoreError> for ApiError {

@@ -214,11 +214,13 @@ impl Caller {
 }
 
 /// Authentication or authorization failure.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum AuthError {
     /// Missing or invalid credential.
+    #[error("unauthorized")]
     Unauthorized,
     /// Valid credential without permission.
+    #[error("forbidden")]
     Forbidden,
 }
 

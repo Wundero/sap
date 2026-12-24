@@ -6,5 +6,6 @@ edition = "2024"
 description = "Audio I/O, VAD, and denoising for SAP audio pipeline"
 
 [dependencies]
+tracing.workspace = true
 hound.workspace = true
 earshot.workspace = true

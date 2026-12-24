@@ -5,6 +5,7 @@ license = "MIT OR Apache-2.0"
 edition = "2024"
 
 [dependencies]
+tracing.workspace = true
 aes-gcm = "0.11"
 sap-domain = { path = "../sap-domain" }
 serde_json.workspace = true

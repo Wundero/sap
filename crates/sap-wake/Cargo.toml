@@ -9,4 +9,5 @@ default = []
 sherpa = ["dep:sherpa-onnx"]
 
 [dependencies]
+tracing.workspace = true
 sherpa-onnx = { workspace = true, optional = true }

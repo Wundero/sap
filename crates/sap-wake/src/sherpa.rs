@@ -18,6 +18,7 @@ pub struct SherpaWakeBackend {
 impl SherpaWakeBackend {
     /// Creates a backend reading encoder/decoder/joiner/tokens from `model_dir`.
     #[must_use]
+    #[tracing::instrument(level = "debug", skip_all)]
     pub fn new(model_dir: impl Into<String>) -> Self {
         Self {
             model_dir: model_dir.into(),
@@ -42,6 +43,7 @@ impl SherpaWakeBackend {
         self
     }
 
+    #[tracing::instrument(level = "debug", skip_all, fields(phrases = phrases.len()))]
     fn spotter(&self, phrases: &[String]) -> Result<KeywordSpotter, String> {
         let root = Path::new(&self.model_dir);
         let config = KeywordSpotterConfig {
@@ -68,6 +70,7 @@ impl SherpaWakeBackend {
 }
 
 impl AcousticWakeBackend for SherpaWakeBackend {
+    #[tracing::instrument(level = "debug", skip_all, fields(phrases = phrases.len()))]
     fn start(&self, phrases: &[String]) -> Result<Box<dyn AcousticWakeSession>, String> {
         if phrases.is_empty() {
             return Err("at least one wake phrase is required".into());
@@ -113,6 +116,7 @@ struct SherpaWakeSession {
 }
 
 impl AcousticWakeSession for SherpaWakeSession {
+    #[tracing::instrument(level = "trace", skip_all, fields(samples = pcm.len()))]
     fn accept(&mut self, pcm: &[i16]) -> Result<Option<String>, String> {
         self.request
             .send(pcm.to_vec())

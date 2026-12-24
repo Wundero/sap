@@ -229,6 +229,7 @@ impl Store {
     }
 
     /// Creates a pending destination and its first signing secret.
+    #[tracing::instrument(level = "debug", skip_all, fields(endpoint_id = %id))]
     pub async fn create_webhook_endpoint(
         &self,
         owner: ResourceOwner,
@@ -471,6 +472,7 @@ impl Store {
     }
 
     /// Claims and leases the next due delivery.
+    #[tracing::instrument(level = "debug", skip_all)]
     pub async fn claim_webhook_delivery(&self) -> Result<Option<ClaimedDelivery>, StoreError> {
         let row = sqlx::query(
             "WITH next AS ( \
@@ -518,6 +520,7 @@ impl Store {
     }
 
     /// Records a successful delivery attempt.
+    #[tracing::instrument(level = "debug", skip_all, fields(delivery_id = %delivery_id))]
     pub async fn succeed_webhook_delivery(
         &self,
         delivery_id: Uuid,
@@ -539,6 +542,7 @@ impl Store {
     /// Records a failed delivery attempt and schedules another attempt.
     ///
     /// Retries are bounded by a 72-hour window from delivery creation.
+    #[tracing::instrument(level = "debug", skip_all, fields(delivery_id = %delivery_id))]
     pub async fn fail_webhook_delivery(
         &self,
         delivery_id: Uuid,
@@ -589,6 +593,7 @@ impl Store {
     }
 
     /// Deletes terminal webhook deliveries and unreferenced events older than `retention`.
+    #[tracing::instrument(level = "debug", skip_all)]
     pub async fn prune_webhook_history(&self, retention: Duration) -> Result<u64, StoreError> {
         let seconds = i64::try_from(retention.as_secs())
             .map_err(|_| StoreError::Validation("webhook retention is too long".into()))?;

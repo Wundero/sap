@@ -10,6 +10,7 @@ default = []
 s3 = ["dep:bytes", "dep:futures-core", "dep:object_store"]
 
 [dependencies]
+tracing.workspace = true
 async-trait.workspace = true
 thiserror.workspace = true
 tokio.workspace = true

@@ -12,6 +12,7 @@ name = "sap"
 path = "src/main.rs"
 
 [dependencies]
+thiserror.workspace = true
 async-stream = "0.3"
 async-trait.workspace = true
 axum.workspace = true

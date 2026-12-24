@@ -26,6 +26,7 @@ impl AudioData {
 ///
 /// Returns an error if the file cannot be opened, has an unsupported format, or
 /// contains corrupt data.
+#[tracing::instrument(level = "debug", skip_all, fields(path = %path.as_ref().display()))]
 pub fn read_audio<P: AsRef<Path>>(path: P) -> Result<AudioData, Box<dyn std::error::Error>> {
     let mut reader = hound::WavReader::open(path)?;
     let spec = reader.spec();
@@ -81,6 +82,7 @@ pub type PlanarChannels = Vec<Vec<f32>>;
 ///
 /// Returns an error if the file cannot be opened, has an unsupported format,
 /// declares zero channels, or contains corrupt data.
+#[tracing::instrument(level = "debug", skip_all, fields(path = %path.as_ref().display()))]
 pub fn read_channels<P: AsRef<Path>>(
     path: P,
 ) -> Result<(u32, PlanarChannels), Box<dyn std::error::Error>> {
@@ -118,6 +120,7 @@ pub fn read_channels<P: AsRef<Path>>(
 /// # Errors
 ///
 /// Returns an error if the file cannot be created or samples cannot be written.
+#[tracing::instrument(level = "debug", skip_all, fields(path = %path.as_ref().display(), samples = samples.len(), sample_rate))]
 pub fn write_wav<P: AsRef<Path>>(
     path: P,
     samples: &[f32],
@@ -147,6 +150,7 @@ pub fn write_wav<P: AsRef<Path>>(
 ///
 /// Returns an error if `channels` is zero, the sample count is not a multiple
 /// of `channels`, or the file cannot be created or written.
+#[tracing::instrument(level = "debug", skip_all, fields(path = %path.as_ref().display(), samples = interleaved.len(), channels, sample_rate))]
 pub fn write_wav_multichannel<P: AsRef<Path>>(
     path: P,
     interleaved: &[f32],
@@ -219,6 +223,7 @@ pub fn generate_silence(sample_rate: u32, duration_secs: f32) -> Vec<f32> {
 /// when `samples` is empty or either rate is zero. Output length is
 /// `round(len * to_rate / from_rate)`.
 #[must_use]
+#[tracing::instrument(level = "trace", skip_all, fields(samples = samples.len(), from_rate, to_rate))]
 pub fn resample(samples: &[f32], from_rate: u32, to_rate: u32) -> Vec<f32> {
     if samples.is_empty() || from_rate == 0 || to_rate == 0 {
         return Vec::new();

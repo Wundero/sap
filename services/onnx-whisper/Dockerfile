@@ -7,14 +7,27 @@ COPY . .
 RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS builder
-COPY --from=planner /app/recipe.json recipe.json
-RUN cargo chef cook --release --recipe-path recipe.json
-COPY . .
-RUN cargo build --release -p onnx-whisper
+RUN curl -fsSL -o /tmp/sherpa-onnx.tar.bz2 \
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-linux-x64-shared-lib.tar.bz2" \
+    && mkdir -p /opt/sherpa-onnx \
+    && tar -xjf /tmp/sherpa-onnx.tar.bz2 -C /opt/sherpa-onnx --strip-components=1 \
+    && rm /tmp/sherpa-onnx.tar.bz2
+ENV SHERPA_ONNX_LIB_DIR=/opt/sherpa-onnx/lib
 
-FROM debian:bookworm-slim
-RUN apt-get update && apt-get install -y --no-install-recommends libssl3 ca-certificates curl && rm -rf /var/lib/apt/lists/*
+COPY --from=planner /app/recipe.json recipe.json
+RUN cargo chef cook --release --recipe-path recipe.json --package onnx-whisper
+COPY . .
+RUN cargo build --release --package onnx-whisper
+
+FROM debian:bookworm-slim AS runtime
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libgomp1 libstdc++6 libssl3 ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /opt/sherpa-onnx/lib /usr/local/lib
+RUN ldconfig
 COPY --from=builder /app/target/release/onnx-whisper /usr/local/bin/onnx-whisper
+
 ENV PORT=8080
 ENV WHISPER_MODEL_PATH=/models/whisper-large-v3
 EXPOSE 8080

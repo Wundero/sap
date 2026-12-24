@@ -254,7 +254,7 @@ impl Config {
             .or(file.worker.asr_tertiary_url);
         let asr_primary_weight = env_parse("SAP_ASR_PRIMARY_WEIGHT")?
             .or(file.worker.asr_primary_weight)
-            .unwrap_or(1.5);
+            .unwrap_or(1.0);
         let asr_secondary_weight = env_parse("SAP_ASR_SECONDARY_WEIGHT")?
             .or(file.worker.asr_secondary_weight)
             .unwrap_or(0.8);

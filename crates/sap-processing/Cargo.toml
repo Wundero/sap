@@ -13,6 +13,7 @@ rubato = "0.16"
 symphonia = { version = "0.6.1", features = ["all-codecs", "all-formats"] }
 symphonia-opus = "0.1.3"
 reqwest.workspace = true
+sap-audio = { path = "../sap-audio" }
 sap-domain = { path = "../sap-domain" }
 serde.workspace = true
 serde_json.workspace = true

@@ -24,7 +24,7 @@ chrono = { version = "0.4", features = ["serde"] }
 url = "2"
 reqwest = { version = "0.12", features = ["json", "stream"] }
 hound = "3"
-sherpa-onnx = "0.1"
+sherpa-onnx = { version = "2.0.4", default-features = false, features = ["shared"] }
 earshot = "1"
 tokio-tungstenite = "0.21"
 hmac = "0.12"

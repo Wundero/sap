@@ -8,6 +8,7 @@ use super::types::{AsrResult, TokenInfo};
 
 /// Abstraction over an offline ASR engine.
 #[async_trait]
+#[allow(clippy::double_must_use)]
 pub trait AsrEngine: Send + Sync {
     /// Recognize speech in `samples` at `sample_rate` Hz, using `language` as a hint.
     async fn recognize(
@@ -111,8 +112,20 @@ impl AsrEngine for SherpaAsrEngine {
     }
 }
 
+fn token_confidence(log_probs: &[f32], index: usize) -> f64 {
+    log_probs
+        .get(index)
+        .map_or(1.0, |value| value.clamp(-20.0, 0.0).exp().into())
+}
+
 /// Map a sherpa-onnx result into the service-level `AsrResult`.
 fn map_result(result: OfflineRecognizerResult, language: &str) -> AsrResult {
+    let detected = result.lang.trim();
+    let output_language = if detected.is_empty() {
+        language.to_owned()
+    } else {
+        detected.to_owned()
+    };
     let tokens = match (&result.tokens, &result.timestamps, &result.durations) {
         (tokens, Some(timestamps), Some(durations)) => tokens
             .iter()
@@ -122,7 +135,7 @@ fn map_result(result: OfflineRecognizerResult, language: &str) -> AsrResult {
                 let duration = f64::from(*durations.get(index).unwrap_or(&0.0));
                 TokenInfo {
                     text: text.clone(),
-                    confidence: 1.0,
+                    confidence: token_confidence(&result.ys_log_probs, index),
                     start,
                     end: start + duration,
                 }
@@ -130,9 +143,10 @@ fn map_result(result: OfflineRecognizerResult, language: &str) -> AsrResult {
             .collect(),
         (tokens, _, _) => tokens
             .iter()
-            .map(|text| TokenInfo {
+            .enumerate()
+            .map(|(index, text)| TokenInfo {
                 text: text.clone(),
-                confidence: 1.0,
+                confidence: token_confidence(&result.ys_log_probs, index),
                 start: 0.0,
                 end: 0.0,
             })
@@ -142,7 +156,7 @@ fn map_result(result: OfflineRecognizerResult, language: &str) -> AsrResult {
     AsrResult {
         text: result.text,
         tokens,
-        language: language.to_string(),
+        language: output_language,
     }
 }
 
@@ -178,5 +192,34 @@ impl AsrEngine for MockAsrEngine {
             }),
             Err(err) => Err(err.clone()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn result(lang: &str) -> OfflineRecognizerResult {
+        OfflineRecognizerResult {
+            text: "bonjour".into(),
+            tokens: Vec::new(),
+            timestamps: None,
+            durations: None,
+            lang: lang.into(),
+            lang_probs: Vec::new(),
+            ys_log_probs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn map_result_prefers_detected_language() {
+        let mapped = map_result(result("fr"), "auto");
+        assert_eq!(mapped.language, "fr");
+    }
+
+    #[test]
+    fn map_result_falls_back_to_requested_language() {
+        let mapped = map_result(result(""), "en");
+        assert_eq!(mapped.language, "en");
     }
 }

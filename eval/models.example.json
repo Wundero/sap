@@ -1,0 +1,30 @@
+{
+  "window_ms": 30000,
+  "settings": {
+    "decode": "service defaults",
+    "notes": "Record the runtime and model build before using this run as a baseline."
+  },
+  "models": [
+    {
+      "name": "qwen3",
+      "kind": "primary",
+      "version": "Qwen3-ASR-1.7B",
+      "url": "http://localhost:8081",
+      "weight": 1.0
+    },
+    {
+      "name": "parakeet",
+      "kind": "tertiary",
+      "version": "parakeet-tdt-0.6b-v3",
+      "url": "http://localhost:8082",
+      "weight": 1.0
+    },
+    {
+      "name": "whisper",
+      "kind": "secondary",
+      "version": "whisper-large-v3",
+      "url": "http://localhost:8083",
+      "weight": 0.8
+    }
+  ]
+}

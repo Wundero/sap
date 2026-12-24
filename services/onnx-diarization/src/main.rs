@@ -32,6 +32,7 @@ async fn main() -> anyhow::Result<()> {
         segmentation: OfflineSpeakerSegmentationModelConfig {
             pyannote: OfflineSpeakerSegmentationPyannoteModelConfig {
                 model: Some(format!("{seg_path}/model.onnx")),
+                ..Default::default()
             },
             ..Default::default()
         },
@@ -42,6 +43,7 @@ async fn main() -> anyhow::Result<()> {
         clustering: FastClusteringConfig {
             num_clusters: -1,
             threshold: 0.5,
+            ..Default::default()
         },
         min_duration_on: 0.5,
         min_duration_off: 0.5,

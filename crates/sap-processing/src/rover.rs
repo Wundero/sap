@@ -111,47 +111,34 @@ pub fn rover_vote(hypotheses: Vec<(Transcript, f32)>) -> Result<Transcript, Tran
         let alignment = align(&slots, &normalized);
         let mut merged = Vec::with_capacity(slots.len().max(words.len()));
         let mut existing = 0_usize;
-        let mut incoming = 0_usize;
         for (old_index, new_index) in alignment {
             match (old_index, new_index) {
                 (Some(old), Some(new)) => {
                     while existing < old {
-                        merged.push(std::mem::replace(
-                            &mut slots[existing],
-                            Slot { votes: Vec::new() },
-                        ));
+                        merged.push(std::mem::replace(&mut slots[existing], empty_slot()));
                         existing += 1;
                     }
-                    let mut slot = std::mem::replace(&mut slots[old], Slot { votes: Vec::new() });
+                    let mut slot = std::mem::replace(&mut slots[old], empty_slot());
                     slot.add(vote_from_word(&words[new], weight));
                     merged.push(slot);
                     existing = old + 1;
-                    incoming = new + 1;
                 }
                 (None, Some(new)) => {
                     merged.push(Slot {
                         votes: vec![vote_from_word(&words[new], weight)],
                     });
-                    incoming = new + 1;
                 }
                 (Some(old), None) => {
-                    merged.push(std::mem::replace(
-                        &mut slots[old],
-                        Slot { votes: Vec::new() },
-                    ));
+                    merged.push(std::mem::replace(&mut slots[old], empty_slot()));
                     existing = old + 1;
                 }
                 (None, None) => {}
             }
         }
         while existing < slots.len() {
-            merged.push(std::mem::replace(
-                &mut slots[existing],
-                Slot { votes: Vec::new() },
-            ));
+            merged.push(std::mem::replace(&mut slots[existing], empty_slot()));
             existing += 1;
         }
-        let _ = incoming;
         slots = merged;
     }
     let words_out: Vec<Word> = slots
@@ -193,6 +180,10 @@ fn words(transcript: &Transcript) -> Vec<Word> {
         .iter()
         .flat_map(|utterance| utterance.words.iter().cloned())
         .collect()
+}
+
+fn empty_slot() -> Slot {
+    Slot { votes: Vec::new() }
 }
 
 fn vote_from_word(word: &Word, weight: f32) -> Vote {
@@ -297,6 +288,28 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(merged.utterances[0].text, "hello world");
+    }
+
+    #[test]
+    fn unconfirmed_insertion_is_kept() {
+        let merged = rover_vote(vec![
+            hypothesis(&["hello"], 1.0),
+            hypothesis(&["hello", "extra"], 1.0),
+            hypothesis(&["hello"], 1.0),
+        ])
+        .unwrap();
+        assert_eq!(merged.utterances[0].text, "hello extra");
+    }
+
+    #[test]
+    fn supported_insertion_is_kept() {
+        let merged = rover_vote(vec![
+            hypothesis(&["hello"], 1.0),
+            hypothesis(&["hello", "extra"], 1.0),
+            hypothesis(&["hello", "extra"], 1.0),
+        ])
+        .unwrap();
+        assert_eq!(merged.utterances[0].text, "hello extra");
     }
 
     #[test]

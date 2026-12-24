@@ -13,6 +13,7 @@ pub use speaker_match::{
 use std::io::Cursor;
 
 use async_trait::async_trait;
+use sap_audio::{io::AudioData, vad::VadDetector};
 use sap_domain::{Speaker, Transcript, TranscriptStatus, Utterance, Word};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -118,7 +119,8 @@ impl Transcriber for ChunkedTranscriber {
             decoder.push(chunk).await?;
             pending.extend(decoder.drain(std::time::Duration::from_millis(2)).await?);
             while pending.len() >= window_samples {
-                let window: Vec<i16> = pending.drain(..window_samples).collect();
+                let take = silence_aware_window_end(&pending, window_samples);
+                let window: Vec<i16> = pending.drain(..take).collect();
                 transcribe_window(
                     self.inner.as_ref(),
                     &window,
@@ -133,7 +135,11 @@ impl Transcriber for ChunkedTranscriber {
         }
         pending.extend(decoder.finish().await?);
         while !pending.is_empty() {
-            let take = pending.len().min(window_samples);
+            let take = if pending.len() > window_samples {
+                silence_aware_window_end(&pending, window_samples)
+            } else {
+                pending.len()
+            };
             let window: Vec<i16> = pending.drain(..take).collect();
             transcribe_window(
                 self.inner.as_ref(),
@@ -188,6 +194,48 @@ async fn transcribe_window(
         utterances.push(utterance);
     }
     Ok(())
+}
+
+const MIN_CHUNK_SILENCE_SECONDS: f64 = 0.10;
+
+fn silence_aware_window_end(samples: &[i16], window_samples: usize) -> usize {
+    let length = samples.len().min(window_samples);
+    if length == 0 {
+        return 0;
+    }
+    let floats: Vec<f32> = samples[..length]
+        .iter()
+        .map(|sample| f32::from(*sample) / 32768.0)
+        .collect();
+    let segments = VadDetector::new().detect_speech(&AudioData {
+        sample_rate: 16_000,
+        samples: floats,
+        channels: 1,
+    });
+    if segments.is_empty() {
+        return length;
+    }
+    let duration = length as f64 / 16_000.0;
+    let mut gaps = Vec::new();
+    let mut cursor = 0.0_f64;
+    for segment in segments {
+        let start = segment.start.clamp(cursor, duration);
+        if start - cursor >= MIN_CHUNK_SILENCE_SECONDS {
+            gaps.push((cursor, start));
+        }
+        cursor = cursor.max(segment.end.min(duration));
+    }
+    if duration - cursor >= MIN_CHUNK_SILENCE_SECONDS {
+        gaps.push((cursor, duration));
+    }
+    let min_cut = duration * 0.25;
+    gaps.into_iter()
+        .rev()
+        .find(|(_, end)| *end > min_cut)
+        .map_or(length, |(start, end)| {
+            let midpoint = ((start + end) / 2.0).max(min_cut);
+            ((midpoint * 16_000.0).round() as usize).clamp(1, length)
+        })
 }
 
 /// Runs several transcribers concurrently and merges successes with ROVER voting.
@@ -1103,6 +1151,8 @@ struct ChatMessage {
 
 #[derive(Deserialize)]
 struct LogprobEntry {
+    #[serde(default)]
+    token: String,
     logprob: f64,
 }
 
@@ -1175,20 +1225,11 @@ impl Transcriber for PrimaryHttpTranscriber {
                 .join(""),
             _ => String::new(),
         };
-        let confidence = if choice.logprobs.is_empty() {
-            1.0
-        } else {
-            choice
-                .logprobs
-                .iter()
-                .map(|entry| entry.logprob.exp())
-                .sum::<f64>()
-                / choice.logprobs.len() as f64
-        };
         let duration_ms = audio_duration_ms(audio.bytes, audio.media_type)
             .await
             .unwrap_or(1000);
         let tokens: Vec<&str> = text.split_whitespace().collect();
+        let confidences = primary_word_confidences(&choice.logprobs, tokens.len());
         let step = if tokens.is_empty() {
             0
         } else {
@@ -1205,7 +1246,7 @@ impl Transcriber for PrimaryHttpTranscriber {
                 } else {
                     format!(" {token}")
                 },
-                confidence: Some(confidence as f32),
+                confidence: Some(confidences[index]),
             })
             .collect::<Vec<_>>();
         let utterance_end = words.last().map_or(duration_ms, |word| word.end_ms);
@@ -1222,6 +1263,38 @@ impl Transcriber for PrimaryHttpTranscriber {
             }],
         })
     }
+}
+
+fn primary_word_confidences(entries: &[LogprobEntry], word_count: usize) -> Vec<f32> {
+    if word_count == 0 {
+        return Vec::new();
+    }
+    let average = if entries.is_empty() {
+        1.0
+    } else {
+        entries.iter().map(|entry| entry.logprob.exp()).sum::<f64>() / entries.len() as f64
+    };
+    let mut groups: Vec<(f64, u32)> = Vec::new();
+    for entry in entries {
+        if entry.token.trim().is_empty() {
+            continue;
+        }
+        let starts_word =
+            entry.token.chars().next().is_some_and(char::is_whitespace) || groups.is_empty();
+        if starts_word {
+            groups.push((entry.logprob, 1));
+        } else if let Some((sum, count)) = groups.last_mut() {
+            *sum += entry.logprob;
+            *count += 1;
+        }
+    }
+    if groups.len() != word_count {
+        return vec![average as f32; word_count];
+    }
+    groups
+        .into_iter()
+        .map(|(sum, count)| ((sum / f64::from(count)).exp()) as f32)
+        .collect()
 }
 
 /// Client for the Parakeet-TDT tertiary ASR service.
@@ -1359,20 +1432,11 @@ impl Transcriber for SecondaryHttpTranscriber {
             .await
             .map_err(|error| TranscribeError::new(format!("invalid ASR response: {error}")))?;
 
-        let words: Vec<Word> = parsed
-            .tokens
-            .iter()
-            .map(|token| Word {
-                start_ms: seconds_to_ms(token.start),
-                end_ms: seconds_to_ms(token.end),
-                text: token.text.clone(),
-                confidence: Some(token.confidence as f32),
-            })
-            .collect();
+        let words = response_words(&parsed.tokens);
         let end_ms = wav_duration_ms(audio.bytes)
             .or_else(|| words.iter().map(|word| word.end_ms).max())
             .unwrap_or(0);
-        let language = (!parsed.language.is_empty()).then_some(parsed.language);
+        let language = response_language(&parsed.language);
         Ok(Transcript {
             status: TranscriptStatus::Final,
             language,
@@ -1415,18 +1479,9 @@ impl Transcriber for SecondaryHttpTranscriber {
         let parsed: Response = response.json().await.map_err(|error| {
             TranscribeError::new(format!("invalid source ASR response: {error}"))
         })?;
-        let words: Vec<Word> = parsed
-            .tokens
-            .iter()
-            .map(|token| Word {
-                start_ms: seconds_to_ms(token.start),
-                end_ms: seconds_to_ms(token.end),
-                text: token.text.clone(),
-                confidence: Some(token.confidence as f32),
-            })
-            .collect();
+        let words = response_words(&parsed.tokens);
         let end_ms = words.iter().map(|word| word.end_ms).max().unwrap_or(0);
-        let language = (!parsed.language.is_empty()).then_some(parsed.language);
+        let language = response_language(&parsed.language);
         Ok(Transcript {
             status: TranscriptStatus::Final,
             language,
@@ -1440,6 +1495,53 @@ impl Transcriber for SecondaryHttpTranscriber {
             }],
         })
     }
+}
+
+fn response_language(language: &str) -> Option<String> {
+    let trimmed = language.trim();
+    (!trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("auto")).then(|| trimmed.to_owned())
+}
+
+fn response_words(tokens: &[Token]) -> Vec<Word> {
+    let mut words: Vec<(Word, u32)> = Vec::new();
+    let mut boundary = true;
+    for token in tokens {
+        let trimmed = token.text.trim();
+        if trimmed.is_empty() {
+            boundary = true;
+            continue;
+        }
+        let starts_word = boundary || token.text.chars().next().is_some_and(char::is_whitespace);
+        let punctuation_only = !trimmed.chars().any(char::is_alphanumeric);
+        let start_ms = seconds_to_ms(token.start);
+        let end_ms = seconds_to_ms(token.end);
+        if punctuation_only && words.is_empty() {
+            continue;
+        }
+        if (punctuation_only || (!starts_word && !words.is_empty()))
+            && let Some((word, count)) = words.last_mut()
+        {
+            word.text.push_str(trimmed);
+            word.end_ms = word.end_ms.max(end_ms);
+            let old_count = *count;
+            *count += 1;
+            let old_confidence = word.confidence.unwrap_or(1.0);
+            word.confidence =
+                Some((old_confidence * old_count as f32 + token.confidence as f32) / *count as f32);
+            continue;
+        }
+        boundary = false;
+        words.push((
+            Word {
+                start_ms,
+                end_ms,
+                text: trimmed.to_owned(),
+                confidence: Some(token.confidence as f32),
+            },
+            1,
+        ));
+    }
+    words.into_iter().map(|(word, _)| word).collect()
 }
 
 fn seconds_to_ms(seconds: f64) -> u64 {
@@ -1722,6 +1824,30 @@ mod tests {
         assert_eq!(values, vec![0.1, 0.2, 0.3]);
     }
 
+    #[test]
+    fn primary_word_confidences_follow_token_boundaries() {
+        let entries = vec![
+            LogprobEntry {
+                token: " W".into(),
+                logprob: 0.8_f64.ln(),
+            },
+            LogprobEntry {
+                token: "hen".into(),
+                logprob: 0.6_f64.ln(),
+            },
+            LogprobEntry {
+                token: " you".into(),
+                logprob: 0.5_f64.ln(),
+            },
+        ];
+        let confidence = primary_word_confidences(&entries, 2);
+        assert!((f64::from(confidence[0]) - (0.8_f64 * 0.6).sqrt()).abs() < 1e-5);
+        assert!((f64::from(confidence[1]) - 0.5).abs() < 1e-5);
+        let fallback = primary_word_confidences(&entries[..1], 2);
+        assert!((f64::from(fallback[0]) - 0.8).abs() < 1e-5);
+        assert_eq!(fallback[0], fallback[1]);
+    }
+
     #[tokio::test]
     async fn primary_client_parses_chat_completion_to_timed_words() {
         let server = MockServer::start().await;
@@ -1747,6 +1873,180 @@ mod tests {
             .unwrap();
         assert_eq!(transcript.utterances[0].text, "hello world");
         assert_eq!(transcript.utterances[0].words.len(), 2);
+    }
+
+    #[test]
+    fn vad_moves_chunk_boundary_into_silence() {
+        let mut samples = vec![0_i16; 5 * 16_000];
+        let first = sap_audio::io::generate_speech_like(16_000, 2.5);
+        for (index, sample) in first.iter().enumerate() {
+            samples[index] = (sample * 32767.0) as i16;
+        }
+        let second = sap_audio::io::generate_speech_like(16_000, 1.9);
+        let start = (3.1 * 16_000.0) as usize;
+        for (offset, sample) in second.iter().enumerate() {
+            samples[start + offset] = (sample * 32767.0) as i16;
+        }
+        let end = silence_aware_window_end(&samples, 5 * 16_000);
+        assert!(end > (2.5 * 16_000.0) as usize, "cut was {end}");
+        assert!(end < (3.1 * 16_000.0) as usize, "cut was {end}");
+    }
+
+    #[test]
+    fn vad_uses_gap_starting_before_quarter_mark() {
+        let mut samples = vec![0_i16; 20 * 16_000];
+        let first = sap_audio::io::generate_speech_like(16_000, 2.0);
+        for (index, sample) in first.iter().enumerate() {
+            samples[index] = (sample * 32767.0) as i16;
+        }
+        let second = sap_audio::io::generate_speech_like(16_000, 0.8);
+        let start = (19.0 * 16_000.0) as usize;
+        for (offset, sample) in second.iter().enumerate() {
+            samples[start + offset] = (sample * 32767.0) as i16;
+        }
+        let end = silence_aware_window_end(&samples, 20 * 16_000);
+        let min_cut = (5.0 * 16_000.0) as usize;
+        let speech_start = (19.0 * 16_000.0) as usize;
+        assert!(end > min_cut, "cut was {end}");
+        assert!(end < speech_start, "cut was {end}");
+    }
+
+    #[test]
+    fn response_language_ignores_auto_and_empty() {
+        assert_eq!(response_language("en"), Some("en".into()));
+        assert_eq!(response_language(" fr "), Some("fr".into()));
+        assert_eq!(response_language("auto"), None);
+        assert_eq!(response_language("AUTO"), None);
+        assert_eq!(response_language(""), None);
+    }
+
+    #[tokio::test]
+    async fn maps_auto_language_response_to_none() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/asr"))
+            .and(header("X-Language", "auto"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "text": "bonjour",
+                "language": "auto",
+                "tokens": []
+            })))
+            .mount(&server)
+            .await;
+        let result = SecondaryHttpTranscriber::new(server.uri())
+            .transcribe(
+                AudioInput {
+                    bytes: b"not wav",
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.language, None);
+    }
+
+    #[test]
+    fn token_word_pieces_join_into_words() {
+        let tokens = vec![
+            Token {
+                text: " W".into(),
+                confidence: 1.0,
+                start: 0.0,
+                end: 0.2,
+            },
+            Token {
+                text: "hen".into(),
+                confidence: 1.0,
+                start: 0.2,
+                end: 0.4,
+            },
+            Token {
+                text: " you".into(),
+                confidence: 1.0,
+                start: 0.4,
+                end: 0.6,
+            },
+            Token {
+                text: ",".into(),
+                confidence: 1.0,
+                start: 0.6,
+                end: 0.7,
+            },
+        ];
+        let words = response_words(&tokens);
+        assert_eq!(
+            words
+                .iter()
+                .map(|word| word.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["When", "you,"]
+        );
+        assert_eq!(words[0].end_ms, 400);
+    }
+
+    #[test]
+    fn whitespace_token_separates_number_words() {
+        let tokens = vec![
+            Token {
+                text: " es".into(),
+                confidence: 1.0,
+                start: 0.0,
+                end: 0.2,
+            },
+            Token {
+                text: " ".into(),
+                confidence: 1.0,
+                start: 0.2,
+                end: 0.3,
+            },
+            Token {
+                text: "8".into(),
+                confidence: 1.0,
+                start: 0.3,
+                end: 0.4,
+            },
+        ];
+        let words = response_words(&tokens);
+        assert_eq!(
+            words
+                .iter()
+                .map(|word| word.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["es", "8"]
+        );
+    }
+
+    #[test]
+    fn whole_word_tokens_stay_separate() {
+        let tokens = vec![
+            Token {
+                text: " When".into(),
+                confidence: 1.0,
+                start: 0.0,
+                end: 0.2,
+            },
+            Token {
+                text: " you".into(),
+                confidence: 1.0,
+                start: 0.2,
+                end: 0.4,
+            },
+            Token {
+                text: ".".into(),
+                confidence: 1.0,
+                start: 0.4,
+                end: 0.5,
+            },
+        ];
+        let words = response_words(&tokens);
+        assert_eq!(
+            words
+                .iter()
+                .map(|word| word.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["When", "you."]
+        );
     }
 
     #[tokio::test]

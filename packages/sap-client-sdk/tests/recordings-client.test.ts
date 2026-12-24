@@ -280,3 +280,104 @@ test("uploader fallback uses the transport fetch and getHeaders seam", async () 
   await uploader.finalize();
   expect(uploader.getState().status).toBe("done");
 });
+
+test("observer mints a single-use events ticket per connection and includes auth headers", async () => {
+  class ObserverWebSocket {
+    public static instances: ObserverWebSocket[] = [];
+    public readyState = 0;
+    public readonly url: string;
+    public onopen: ((event: unknown) => void) | null = null;
+    public onmessage: ((event: MessageEvent) => void) | null = null;
+    public onerror: ((event: unknown) => void) | null = null;
+    public onclose: ((event: CloseEvent) => void) | null = null;
+
+    public constructor(url: string) {
+      this.url = url;
+      ObserverWebSocket.instances.push(this);
+      setTimeout(() => {
+        this.readyState = 1;
+        this.onopen?.({});
+      }, 0);
+    }
+
+    public close(): void {
+      this.readyState = 3;
+      this.onclose?.({ code: 1000 } as CloseEvent);
+    }
+  }
+  Object.defineProperty(globalThis, "WebSocket", {
+    value: ObserverWebSocket,
+    configurable: true,
+    writable: true,
+  });
+  const ticketCalls: Array<{ authorization: string | null; body: string }> = [];
+  const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.endsWith("/v1/live-tickets")) {
+      const headers = new Headers(init?.headers);
+      ticketCalls.push({
+        authorization: headers.get("authorization"),
+        body: String(init?.body ?? ""),
+      });
+      return new Response(JSON.stringify({ ticket: "events-ticket" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return new Response(JSON.stringify({ id: "r1", event_cursor: 0, status: "processing" }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+  const client = new RecordingsClient(
+    new SdkTransport({
+      baseUrl: "https://sap.test",
+      fetch: fakeFetch,
+      WebSocket: ObserverWebSocket as unknown as typeof WebSocket,
+      credentials: { getAccessToken: () => "observer-token" },
+    }),
+  );
+  const observer = client.observe("r1");
+  await observer.connect();
+  expect(ticketCalls).toHaveLength(1);
+  expect(ticketCalls[0]?.authorization).toBe("Bearer observer-token");
+  expect(JSON.parse(ticketCalls[0]?.body ?? "{}")).toEqual({
+    resource_kind: "recording",
+    resource_id: "r1",
+    operation: "events",
+  });
+  const wsUrl = ObserverWebSocket.instances[0]?.url ?? "";
+  expect(wsUrl).toContain("/v1/recordings/r1/events/stream?after=0&ticket=events-ticket");
+  expect(wsUrl).not.toContain("access_token");
+  observer.close();
+});
+
+test("proxy asset resolver injects credential provider headers", async () => {
+  const { createProxyAssetResolver } = await import("../src/local");
+  const seen: Array<{ url: string; authorization: string | null; tenant: string | null }> = [];
+  const resolver = createProxyAssetResolver("https://sap.test/", "m1", {
+    fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers);
+      seen.push({
+        url: String(input),
+        authorization: headers.get("authorization"),
+        tenant: headers.get("x-tenant"),
+      });
+      return new Response(new Uint8Array([1, 2, 3]), { status: 200 });
+    }) as typeof fetch,
+    credentials: {
+      getAccessToken: () => "model-token",
+      getHeaders: () => ({ "X-Tenant": "tenant-a" }),
+    },
+  });
+  expect(await resolver.url("model.bin")).toBe(
+    "https://sap.test/v1/models/m1/files/model.bin",
+  );
+  const bytes = await resolver.bytes?.("model.bin");
+  expect([...new Uint8Array(bytes ?? new ArrayBuffer(0))]).toEqual([1, 2, 3]);
+  expect(seen[0]).toEqual({
+    url: "https://sap.test/v1/models/m1/files/model.bin",
+    authorization: "Bearer model-token",
+    tenant: "tenant-a",
+  });
+});

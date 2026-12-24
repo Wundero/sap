@@ -72,6 +72,13 @@ export interface RecordingSnapshot {
   finalize_url: string;
 }
 
+export interface DelegatedGrantRequest {
+  user_ref: string;
+  role?: string;
+  scopes?: string[];
+  ttl_seconds?: number;
+}
+
 export interface CreateRecordingRequest {
   source: RecordingSource;
   title?: string;
@@ -81,6 +88,7 @@ export interface CreateRecordingRequest {
   draft_mode?: "server" | "client";
   expected_size_bytes?: number;
   checksum_sha256?: string;
+  grant?: DelegatedGrantRequest;
 }
 
 export interface RecordingSummary {
@@ -261,6 +269,7 @@ export class RecordingsClient {
       draft_mode: options.draftMode,
       expected_size_bytes: bytes.byteLength,
       checksum_sha256: checksum,
+      grant: options.grant,
     });
     const uploader = this.createUploader(snapshot.id, {
       bytes,
@@ -362,12 +371,51 @@ export class RecordingObserver {
     this.update({ connected: false });
   }
 
+  private scheduleReconnect(): void {
+    if (this.closed || this.reconnectTimer !== null) return;
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      void this.openSocket().catch(() => {
+        // openSocket schedules the next attempt on failure.
+      });
+    }, 1000);
+  }
+
+  private async fetchTicket(): Promise<string> {
+    const transport = this.client.sdkTransport;
+    const headers = await transport.headers({ "Content-Type": "application/json" });
+    const response = await transport.fetch(`${transport.baseUrl}/v1/live-tickets`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        resource_kind: "recording",
+        resource_id: this.id,
+        operation: "events",
+      }),
+    });
+    if (!response.ok) {
+      throw new Error(`live ticket request failed with HTTP ${response.status}`);
+    }
+    const body = (await response.json()) as Record<string, unknown>;
+    if (typeof body.ticket !== "string" || body.ticket.length === 0) {
+      throw new Error("live ticket response did not include a ticket");
+    }
+    return body.ticket;
+  }
+
   private async openSocket(): Promise<void> {
     if (this.closed) return;
-    const url = await this.client.sdkTransport.webSocketUrl(
-      `/v1/recordings/${encodeURIComponent(this.id)}/events/stream?after=${this.state.cursor}`,
-    );
+    let ticket: string;
+    try {
+      ticket = await this.fetchTicket();
+    } catch (error) {
+      this.update({ error: error instanceof Error ? error.message : String(error) });
+      this.scheduleReconnect();
+      throw error;
+    }
     if (this.closed) return;
+    const separator = "?after=";
+    const url = `${this.client.sdkTransport.webSocketBaseUrl}/v1/recordings/${encodeURIComponent(this.id)}/events/stream${separator}${this.state.cursor}&ticket=${encodeURIComponent(ticket)}`;
     const socket = this.client.sdkTransport.openWebSocket(url);
     this.socket = socket;
     await new Promise<void>((resolve, reject) => {
@@ -386,13 +434,7 @@ export class RecordingObserver {
         if (this.socket === socket) this.socket = null;
         this.update({ connected: false });
         if (!opened) reject(new Error("recording event connection closed"));
-        if (!this.closed) {
-          this.reconnectTimer = setTimeout(() => {
-            void this.openSocket().catch(() => {
-              // onclose schedules the next reconnect attempt.
-            });
-          }, 1000);
-        }
+        this.scheduleReconnect();
       };
     });
   }
@@ -458,6 +500,7 @@ export interface RecordingUploadOptions {
   mediaType?: string;
   policy?: Record<string, unknown>;
   draftMode?: "server" | "client";
+  grant?: DelegatedGrantRequest;
   checksumSha256?: string;
   chunkSizeBytes?: number;
   fallbackFailureThreshold?: number;

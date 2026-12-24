@@ -33,6 +33,8 @@ export interface PrimaryPathOptions {
   httpBaseUrl?: string;
   /** Fetch implementation used for ticket requests. */
   fetch?: FetchLike;
+  /** Additional HTTP headers used for ticket requests. */
+  getHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
   /** Injectable WebSocket factory (defaults to the global WebSocket). */
   openWebSocket?: (url: string) => WebSocket;
 }
@@ -87,6 +89,7 @@ export class PrimaryPath {
   private readonly backoffMaxMs: number;
   private readonly httpBaseUrl: string;
   private readonly fetchImpl: FetchLike;
+  private readonly getHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
   private readonly openWebSocket?: (url: string) => WebSocket;
 
   private accessToken: string;
@@ -130,6 +133,7 @@ export class PrimaryPath {
     this.httpBaseUrl =
       options.httpBaseUrl ?? primaryUrl.replace(/^ws/, "http").replace(/\/$/, "");
     this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
+    this.getHeaders = options.getHeaders;
     this.openWebSocket = options.openWebSocket;
     this.retryDelayMs = this.backoffBaseMs;
   }
@@ -222,12 +226,16 @@ export class PrimaryPath {
 
   private async fetchTicket(): Promise<string | null> {
     try {
+      const headers: Record<string, string> = {
+        ...(this.getHeaders ? await this.getHeaders() : {}),
+        "Content-Type": "application/json",
+      };
+      if (this.accessToken && headers.Authorization === undefined && headers.authorization === undefined) {
+        headers.Authorization = `Bearer ${this.accessToken}`;
+      }
       const response = await this.fetchImpl(`${this.httpBaseUrl}/v1/live-tickets`, {
         method: "POST",
-        headers: {
-          Authorization: `Bearer ${this.accessToken}`,
-          "Content-Type": "application/json",
-        },
+        headers,
         body: JSON.stringify({
           resource_kind: "recording",
           resource_id: this.sessionId,

@@ -137,6 +137,8 @@ export class DeliveryManager {
       {
         sleep: this.sleep,
         fetch: this.config.fetch,
+        getHeaders: this.config.getHeaders,
+        httpBaseUrl: this.config.fallbackUrl,
         openWebSocket: this.config.openWebSocket,
       },
       (event) => this.config.onEvent?.(event),

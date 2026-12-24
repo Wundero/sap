@@ -430,5 +430,18 @@
         ]
       }
     }
-  ]
+  ],
+  "coverage": {
+    "domains": [
+      "meetings",
+      "classrooms",
+      "therapy",
+      "misc"
+    ],
+    "languages": [
+      "en",
+      "fr",
+      "es"
+    ]
+  }
 }

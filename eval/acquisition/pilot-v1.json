@@ -1,6 +1,10 @@
 {
   "corpus_version": "pilot-1",
   "manifest_path": "eval/corpus/pilot-v1.json",
+  "coverage": {
+    "domains": ["meetings", "classrooms", "therapy", "misc"],
+    "languages": ["en", "fr", "es"]
+  },
   "fleurs": [
     {
       "language": "en",

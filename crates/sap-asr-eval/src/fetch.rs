@@ -217,6 +217,7 @@ mod tests {
             schema: 1,
             version: "v1".into(),
             items: vec![item(Access::Restricted)],
+            coverage: None,
         };
         let summary = fetch_corpus(&corpus, directory.path()).await.unwrap();
         assert_eq!(summary.missing_restricted, 1);
@@ -234,6 +235,7 @@ mod tests {
             schema: 1,
             version: "v1".into(),
             items: vec![item],
+            coverage: None,
         };
         let summary = fetch_corpus(&corpus, directory.path()).await.unwrap();
         assert_eq!(summary.verified, 1);

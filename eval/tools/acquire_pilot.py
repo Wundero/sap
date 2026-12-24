@@ -333,6 +333,8 @@ def main():
         "version": spec["corpus_version"],
         "items": items,
     }
+    if "coverage" in spec:
+        manifest["coverage"] = spec["coverage"]
     manifest_path = repo / spec["manifest_path"]
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")

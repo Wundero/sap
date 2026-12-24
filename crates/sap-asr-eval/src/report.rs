@@ -1,6 +1,6 @@
 //! Per-language and per-domain scoring reports.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -75,6 +75,15 @@ pub struct SystemReport {
     pub unscoreable_items: usize,
 }
 
+/// An expected domain and language combination with no scored corpus item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CoverageGap {
+    /// Missing domain.
+    pub domain: String,
+    /// Missing language.
+    pub language: String,
+}
+
 /// Complete aggregate report; contains no hypotheses or restricted text.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Report {
@@ -88,6 +97,8 @@ pub struct Report {
     pub tolerance: f64,
     /// Items excluded because their reference was model-generated.
     pub excluded_model_references: usize,
+    /// Missing expected groups when the manifest declares coverage.
+    pub coverage_gaps: Option<Vec<CoverageGap>>,
     /// System results in display order.
     pub systems: Vec<SystemReport>,
 }
@@ -174,6 +185,34 @@ pub fn report_split(
                 && item.reference.kind == ReferenceKind::ModelGenerated
         })
         .count();
+    let coverage_gaps = corpus.coverage.as_ref().map(|coverage| {
+        let present: BTreeSet<(String, String)> = corpus
+            .items
+            .iter()
+            .filter(|item| split.is_none_or(|split| item.split == split))
+            .filter(|item| item.reference.kind == ReferenceKind::HumanVerified)
+            .flat_map(|item| {
+                item.reference
+                    .segments
+                    .iter()
+                    .map(|segment| (item.domain.clone(), segment.language.clone()))
+            })
+            .collect();
+        coverage
+            .domains
+            .iter()
+            .flat_map(|domain| {
+                coverage
+                    .languages
+                    .iter()
+                    .filter(|language| !present.contains(&(domain.clone(), (*language).clone())))
+                    .map(move |language| CoverageGap {
+                        domain: domain.clone(),
+                        language: language.clone(),
+                    })
+            })
+            .collect()
+    });
     let names = system_order(run);
 
     let current: BTreeMap<&str, Evidence> = names
@@ -270,6 +309,7 @@ pub fn report_split(
         normalization_version: NORMALIZATION_VERSION.into(),
         tolerance,
         excluded_model_references,
+        coverage_gaps,
         systems,
     })
 }
@@ -457,6 +497,18 @@ impl Report {
                 self.excluded_model_references
             ));
         }
+        if let Some(gaps) = &self.coverage_gaps {
+            if gaps.is_empty() {
+                output.push_str("Coverage: all expected groups present\n");
+            } else {
+                let missing = gaps
+                    .iter()
+                    .map(|gap| format!("{}/{}", gap.domain, gap.language))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                output.push_str(&format!("Uncovered groups: {missing}\n"));
+            }
+        }
         for system in &self.systems {
             output.push_str(&format!("\n{}\n", system.name));
             if system.missing_items > 0 {
@@ -524,7 +576,9 @@ fn render_comparison(output: &mut String, label: &str, comparison: Option<&Compa
 mod tests {
     use super::*;
     use crate::capture::SystemResult;
-    use crate::manifest::{Access, AudioSource, Item, License, Origin, Reference, Segment, Split};
+    use crate::manifest::{
+        Access, AudioSource, Coverage, Item, License, Origin, Reference, Segment, Split,
+    };
     use crate::runner::{ModelKind, ModelSpec};
 
     fn item(id: &str, session: &str, domain: &str, language: &str, text: &str) -> Item {
@@ -566,6 +620,7 @@ mod tests {
                 item("c", "s3", "meetings", "en", "hello world"),
                 item("d", "s4", "meetings", "en", "hello world"),
             ],
+            coverage: None,
         }
     }
 
@@ -679,6 +734,35 @@ mod tests {
         let all = report(&corpus, &run, None, 0.0).unwrap();
         assert_eq!(all.split, None);
         assert_eq!(all.systems[0].groups[0].sessions, 4);
+    }
+
+    #[test]
+    fn declared_coverage_lists_missing_groups() {
+        let mut corpus = corpus();
+        corpus.coverage = Some(Coverage {
+            domains: vec!["meetings".into(), "classrooms".into()],
+            languages: vec!["en".into(), "fr".into()],
+        });
+        let run = run(&corpus, "hello world", "hello world");
+        let report = report(&corpus, &run, None, 0.0).unwrap();
+        let gaps = report.coverage_gaps.unwrap();
+        assert_eq!(
+            gaps,
+            vec![
+                CoverageGap {
+                    domain: "meetings".into(),
+                    language: "fr".into()
+                },
+                CoverageGap {
+                    domain: "classrooms".into(),
+                    language: "en".into()
+                },
+                CoverageGap {
+                    domain: "classrooms".into(),
+                    language: "fr".into()
+                },
+            ]
+        );
     }
 
     #[test]

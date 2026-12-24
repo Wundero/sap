@@ -105,6 +105,8 @@ reference, split, or audio changes.
   scored per turn.
 - `reference.kind` is `human_verified` or `model_generated`. Model-generated text is
   excluded from all quality scores and comparisons.
+- Optional top-level `coverage` lists expected domains and languages. Reports list every
+  expected group with no human-verified item in the selected split.
 - Multiple language-labelled segments represent one recording with different languages in
   separate turns. Insertions are charged to the next reference language, or the previous one
   at the end.

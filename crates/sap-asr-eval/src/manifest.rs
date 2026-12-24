@@ -14,6 +14,18 @@ pub struct Corpus {
     pub version: String,
     /// Recordings and their references.
     pub items: Vec<Item>,
+    /// Expected domain and language combinations used to report gaps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coverage: Option<Coverage>,
+}
+
+/// Expected coverage for a corpus.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Coverage {
+    /// Domains expected to have human-verified recordings.
+    pub domains: Vec<String>,
+    /// Languages expected for each domain.
+    pub languages: Vec<String>,
 }
 
 /// One recording and its reference text.
@@ -170,6 +182,20 @@ impl Corpus {
         }
         if self.items.is_empty() {
             return Err(invalid("corpus must contain at least one item"));
+        }
+        if let Some(coverage) = &self.coverage {
+            for (name, values) in [
+                ("coverage domains", &coverage.domains),
+                ("coverage languages", &coverage.languages),
+            ] {
+                if values.is_empty() || values.iter().any(|value| value.trim().is_empty()) {
+                    return Err(invalid(format!("{name} must contain non-empty values")));
+                }
+                let unique: BTreeSet<&str> = values.iter().map(String::as_str).collect();
+                if unique.len() != values.len() {
+                    return Err(invalid(format!("{name} must not contain duplicates")));
+                }
+            }
         }
         let mut ids = BTreeSet::new();
         let mut session_splits = BTreeMap::new();
@@ -345,6 +371,7 @@ mod tests {
             schema: 1,
             version: "v1".into(),
             items,
+            coverage: None,
         }
     }
 

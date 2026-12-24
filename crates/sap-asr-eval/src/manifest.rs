@@ -1,6 +1,6 @@
 //! Versioned corpus manifests.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
@@ -172,10 +172,19 @@ impl Corpus {
             return Err(invalid("corpus must contain at least one item"));
         }
         let mut ids = BTreeSet::new();
+        let mut session_splits = BTreeMap::new();
         for item in &self.items {
             item.validate()?;
             if !ids.insert(&item.id) {
                 return Err(invalid(format!("duplicate item id {:?}", item.id)));
+            }
+            if let Some(existing) = session_splits.insert(item.session.as_str(), item.split)
+                && existing != item.split
+            {
+                return Err(invalid(format!(
+                    "session {:?} appears in both dev and test",
+                    item.session
+                )));
             }
         }
         Ok(())
@@ -350,6 +359,16 @@ mod tests {
     fn rejects_duplicate_ids() {
         let error = corpus(vec![item(), item()]).validate().unwrap_err();
         assert!(error.to_string().contains("duplicate item id"));
+    }
+
+    #[test]
+    fn rejects_a_session_across_dev_and_test() {
+        let first = item();
+        let mut second = item();
+        second.id = "two".into();
+        second.split = Split::Dev;
+        let error = corpus(vec![first, second]).validate().unwrap_err();
+        assert!(error.to_string().contains("both dev and test"));
     }
 
     #[test]

@@ -36,9 +36,11 @@ target/debug/sap-asr-eval report \
   --baseline /srv/sap-eval/runs/baseline.json
 ```
 
-`--tolerance 0.005` sets the allowed regression band to half a percentage point. With no
-baseline, the report still shows each model and compares consensus with the best individual
-model in each group. `--json` emits the aggregate report as JSON.
+Reports use the `test` split by default; use `--split dev` while choosing settings or
+`--split all` for a combined view. `--tolerance 0.005` sets the allowed regression band to
+half a percentage point. With no baseline, the report still shows each model and compares
+consensus with the best individual model in each group. `--json` emits the aggregate report
+as JSON.
 
 A run uses the production HTTP transcribers, `MultiModelTranscriber`, and
 `ChunkedTranscriber`. Recording wrappers save each model's output during the same run that

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::manifest::{Corpus, ReferenceKind};
+use crate::manifest::{Corpus, ReferenceKind, Split};
 use crate::normalize::NORMALIZATION_VERSION;
 use crate::runner::RunRecord;
 use crate::score::{Counts, score_item};
@@ -80,6 +80,8 @@ pub struct SystemReport {
 pub struct Report {
     /// Corpus version scored.
     pub corpus_version: String,
+    /// Split included, or `None` when dev and test were scored together.
+    pub split: Option<Split>,
     /// Version of the text normalization rules.
     pub normalization_version: String,
     /// Allowed regression band for comparisons.
@@ -131,12 +133,23 @@ pub enum ReportError {
     },
 }
 
-/// Scores a run, optionally comparing matching systems with a baseline run.
+/// Scores all items in a run, optionally comparing with a baseline.
 pub fn report(
     corpus: &Corpus,
     run: &RunRecord,
     baseline: Option<&RunRecord>,
     tolerance: f64,
+) -> Result<Report, ReportError> {
+    report_split(corpus, run, baseline, tolerance, None)
+}
+
+/// Scores one split, or both when `split` is `None`.
+pub fn report_split(
+    corpus: &Corpus,
+    run: &RunRecord,
+    baseline: Option<&RunRecord>,
+    tolerance: f64,
+    split: Option<Split>,
 ) -> Result<Report, ReportError> {
     if run.corpus_version != corpus.version {
         return Err(ReportError::RunCorpusMismatch {
@@ -156,20 +169,28 @@ pub fn report(
     let excluded_model_references = corpus
         .items
         .iter()
-        .filter(|item| item.reference.kind == ReferenceKind::ModelGenerated)
+        .filter(|item| {
+            split.is_none_or(|split| item.split == split)
+                && item.reference.kind == ReferenceKind::ModelGenerated
+        })
         .count();
     let names = system_order(run);
 
     let current: BTreeMap<&str, Evidence> = names
         .iter()
-        .map(|name| (name.as_str(), collect_evidence(corpus, run, name)))
+        .map(|name| (name.as_str(), collect_evidence(corpus, run, name, split)))
         .collect();
     let previous: BTreeMap<&str, Evidence> = baseline
         .map(|baseline| {
             names
                 .iter()
                 .filter(|name| baseline.systems.contains_key(*name))
-                .map(|name| (name.as_str(), collect_evidence(corpus, baseline, name)))
+                .map(|name| {
+                    (
+                        name.as_str(),
+                        collect_evidence(corpus, baseline, name, split),
+                    )
+                })
                 .collect()
         })
         .unwrap_or_default();
@@ -245,6 +266,7 @@ pub fn report(
 
     Ok(Report {
         corpus_version: corpus.version.clone(),
+        split,
         normalization_version: NORMALIZATION_VERSION.into(),
         tolerance,
         excluded_model_references,
@@ -270,11 +292,18 @@ fn system_order(run: &RunRecord) -> Vec<String> {
     names
 }
 
-fn collect_evidence(corpus: &Corpus, run: &RunRecord, system: &str) -> Evidence {
+fn collect_evidence(
+    corpus: &Corpus,
+    run: &RunRecord,
+    system: &str,
+    split: Option<Split>,
+) -> Evidence {
     let mut evidence = Evidence::default();
     let results = run.systems.get(system);
     for item in &corpus.items {
-        if item.reference.kind != ReferenceKind::HumanVerified {
+        if split.is_some_and(|split| item.split != split)
+            || item.reference.kind != ReferenceKind::HumanVerified
+        {
             continue;
         }
         let Some(result) = results.and_then(|results| results.get(&item.id)) else {
@@ -410,9 +439,15 @@ impl Report {
     /// Renders a human-readable report without individual transcripts.
     #[must_use]
     pub fn render_text(&self) -> String {
+        let split = match self.split {
+            Some(Split::Dev) => "dev",
+            Some(Split::Test) => "test",
+            None => "all",
+        };
         let mut output = format!(
-            "Corpus {} (normalization v{}, tolerance {:.2} pp)\n",
+            "Corpus {} split {} (normalization v{}, tolerance {:.2} pp)\n",
             self.corpus_version,
+            split,
             self.normalization_version,
             self.tolerance * 100.0
         );
@@ -626,6 +661,24 @@ mod tests {
         let baseline_comparison = consensus.baseline.as_ref().unwrap();
         assert_eq!(baseline_comparison.change, Change::Regressed);
         assert!(consensus.best_model.is_some());
+    }
+
+    #[test]
+    fn split_reports_use_only_items_from_that_split() {
+        let mut corpus = corpus();
+        corpus.items[0].split = Split::Dev;
+        let run = run(&corpus, "hello world", "hello world");
+
+        let test = report_split(&corpus, &run, None, 0.0, Some(Split::Test)).unwrap();
+        assert_eq!(test.split, Some(Split::Test));
+        assert_eq!(test.systems[0].groups[0].sessions, 3);
+
+        let dev = report_split(&corpus, &run, None, 0.0, Some(Split::Dev)).unwrap();
+        assert_eq!(dev.systems[0].groups[0].sessions, 1);
+
+        let all = report(&corpus, &run, None, 0.0).unwrap();
+        assert_eq!(all.split, None);
+        assert_eq!(all.systems[0].groups[0].sessions, 4);
     }
 
     #[test]

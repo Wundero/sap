@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::fetch::fetch_corpus;
-use crate::manifest::Corpus;
-use crate::report::report;
+use crate::manifest::{Corpus, Split};
+use crate::report::report_split;
 use crate::runner::{RunRecord, RunnerConfig, run_corpus};
 
 const USAGE: &str = "\
@@ -14,7 +14,7 @@ Usage:
   sap-asr-eval run      --corpus <manifest.json> --data-dir <directory> \
 --models <models.json> --output <run.json>
   sap-asr-eval report   --corpus <manifest.json> --run <run.json> \
-[--baseline <run.json>] [--tolerance <fraction>] [--json]";
+[--baseline <run.json>] [--split test|dev|all] [--tolerance <fraction>] [--json]";
 
 /// Runs one CLI command and returns text to print on success.
 pub async fn execute(args: &[String]) -> Result<String, String> {
@@ -120,7 +120,7 @@ async fn run_command(args: &[String]) -> Result<String, String> {
 fn report_command(args: &[String]) -> Result<String, String> {
     let parsed = parse(
         args,
-        &["--corpus", "--run", "--baseline", "--tolerance"],
+        &["--corpus", "--run", "--baseline", "--split", "--tolerance"],
         &["--json"],
     )?;
     let corpus = Corpus::load(parsed.required("--corpus")?).map_err(|error| error.to_string())?;
@@ -132,8 +132,18 @@ fn report_command(args: &[String]) -> Result<String, String> {
         .transpose()
         .map_err(|error| format!("invalid --tolerance: {error}"))?
         .unwrap_or(0.0);
-    let report =
-        report(&corpus, &run, baseline.as_ref(), tolerance).map_err(|error| error.to_string())?;
+    let split = match parsed.optional("--split").unwrap_or("test") {
+        "dev" => Some(Split::Dev),
+        "test" => Some(Split::Test),
+        "all" => None,
+        other => {
+            return Err(format!(
+                "invalid --split {other:?}; expected test, dev, or all"
+            ));
+        }
+    };
+    let report = report_split(&corpus, &run, baseline.as_ref(), tolerance, split)
+        .map_err(|error| error.to_string())?;
     if parsed.flags.contains("--json") {
         serde_json::to_string_pretty(&report)
             .map(|mut text| {

@@ -3,14 +3,14 @@ use std::pin::Pin;
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, State};
-use axum::http::{HeaderValue, StatusCode, header};
-use axum::response::Response;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
 use sap_domain::{ResourceKind, ResourceOwner};
 use sap_store::Store;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
@@ -280,49 +280,159 @@ pub(crate) struct CreateTtsResource {
 pub(crate) async fn create_tts_resource(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
-    Json(request): Json<CreateTtsResource>,
-) -> Result<Json<Value>, ApiError> {
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
     caller.require(Action::TtsUse)?;
     let owner = caller.owner()?;
+    let key = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
+    let fingerprint = crate::idempotency::fingerprint(&body);
+    crate::idempotency::precheck(
+        &state.store,
+        owner,
+        "tts.requests.create",
+        key.as_deref(),
+        &fingerprint,
+    )
+    .await?;
+    let request: CreateTtsResource = crate::idempotency::parse_json(&headers, &body)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
     let prepared_grant = request
         .grant
         .as_ref()
         .map(|request_grant| crate::grants::prepare_tts_grant(&caller, request_grant))
         .transpose()?;
     let id = Uuid::new_v4();
-    state.store.create_tts_request(owner, id).await?;
-    let mut body = json!({"id": id});
-    if let (Some(prepared), Some(request_grant)) = (prepared_grant, &request.grant) {
-        let (grant_id, token) = match crate::grants::insert_tts_grant(&state, prepared, id).await {
-            Ok(grant) => grant,
-            Err(error) => {
-                let _ = state.store.delete_tts_request(owner, id).await;
-                return Err(error);
-            }
-        };
-        body["grant"] = json!({"id": grant_id, "token": token, "user_ref": request_grant.user_ref});
-    }
-    Ok(Json(body))
+    let Some(key) = key else {
+        state.store.create_tts_request(owner, id).await?;
+        let mut body = json!({"id": id});
+        if let (Some(prepared), Some(request_grant)) = (prepared_grant, &request.grant) {
+            let (grant_id, token) =
+                match crate::grants::insert_tts_grant(&state, prepared, id).await {
+                    Ok(grant) => grant,
+                    Err(error) => {
+                        let _ = state.store.delete_tts_request(owner, id).await;
+                        return Err(error);
+                    }
+                };
+            body["grant"] =
+                json!({"id": grant_id, "token": token, "user_ref": request_grant.user_ref});
+        }
+        return Ok(Json(body).into_response());
+    };
+    let result = state
+        .store
+        .idempotent(owner, "tts.requests.create", &key, &fingerprint, |tx| {
+            Box::pin(async move {
+                sap_store::create_tts_request_tx(tx, owner, id).await?;
+                let mut response = json!({"id": id});
+                if let Some(grant) = &prepared_grant {
+                    let created = sap_store::create_resource_grant_tx(
+                        tx,
+                        grant.id,
+                        grant.owner,
+                        ResourceKind::TtsRequest,
+                        id,
+                        &grant.user_ref,
+                        &grant.role,
+                        &grant.scopes,
+                        &grant.secret_hash,
+                        grant.ttl_seconds,
+                    )
+                    .await?;
+                    if !created {
+                        return Err(sap_store::StoreError::NotFound(
+                            "TTS request not found".into(),
+                        ));
+                    }
+                    response["grant"] = json!({
+                        "id": grant.id,
+                        "token": grant.token,
+                        "user_ref": grant.user_ref,
+                    });
+                }
+                let body = serde_json::to_vec(&response)
+                    .map_err(|error| sap_store::StoreError::InvalidData(error.to_string()))?;
+                Ok((StatusCode::OK.as_u16(), body))
+            })
+        })
+        .await?;
+    crate::idempotency::json_response(result.status, result.body)
 }
 
 pub(crate) async fn create_tts_grant(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
     Path(request_id): Path<Uuid>,
-    Json(request): Json<crate::grants::NewGrant>,
-) -> Result<Json<Value>, ApiError> {
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
     if caller.grant().is_some() {
         return Err(ApiError::Forbidden);
     }
+    let key = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
+    let fingerprint = crate::idempotency::fingerprint_path(
+        &format!("/v1/tts/requests/{request_id}/grants"),
+        &body,
+    );
     let owner = caller.owner()?;
+    crate::idempotency::precheck(
+        &state.store,
+        owner,
+        "tts.grants.create",
+        key.as_deref(),
+        &fingerprint,
+    )
+    .await?;
+    let request: crate::grants::NewGrant = crate::idempotency::parse_json(&headers, &body)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
+    let prepared = crate::grants::prepare_tts_grant(&caller, &request)?;
     if !state.store.tts_request_owned(owner, request_id).await? {
         return Err(ApiError::NotFound("TTS request not found".into()));
     }
-    let (grant_id, token) =
-        crate::grants::issue_tts_grant(&state, &caller, request_id, &request).await?;
-    Ok(Json(
-        json!({"id": grant_id, "token": token, "user_ref": request.user_ref}),
-    ))
+    let Some(key) = key else {
+        let (grant_id, token) =
+            crate::grants::insert_tts_grant(&state, prepared, request_id).await?;
+        return Ok(
+            Json(json!({"id": grant_id, "token": token, "user_ref": request.user_ref}))
+                .into_response(),
+        );
+    };
+    let result = state
+        .store
+        .idempotent(owner, "tts.grants.create", &key, &fingerprint, |tx| {
+            Box::pin(async move {
+                let created = sap_store::create_resource_grant_tx(
+                    tx,
+                    prepared.id,
+                    prepared.owner,
+                    ResourceKind::TtsRequest,
+                    request_id,
+                    &prepared.user_ref,
+                    &prepared.role,
+                    &prepared.scopes,
+                    &prepared.secret_hash,
+                    prepared.ttl_seconds,
+                )
+                .await?;
+                if !created {
+                    return Err(sap_store::StoreError::NotFound(
+                        "TTS request not found".into(),
+                    ));
+                }
+                let body = serde_json::to_vec(&json!({
+                    "id": prepared.id,
+                    "token": prepared.token,
+                    "user_ref": prepared.user_ref,
+                }))
+                .map_err(|error| sap_store::StoreError::InvalidData(error.to_string()))?;
+                Ok((StatusCode::OK.as_u16(), body))
+            })
+        })
+        .await?;
+    crate::idempotency::json_response(result.status, result.body)
 }
 
 pub(crate) async fn tts_stream_existing(

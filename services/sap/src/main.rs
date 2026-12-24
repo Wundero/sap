@@ -11,7 +11,7 @@ use sap_server::auth::AuthService;
 use sap_server::config::Config;
 use sap_server::retention;
 use sap_server::tts::TtsService;
-use sap_server::worker;
+use sap_server::{webhooks as webhook, worker};
 use sap_store::Store;
 
 #[tokio::main]
@@ -39,6 +39,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tick.tick().await;
             if let Err(error) = quota_store.reap_expired_quotas().await {
                 tracing::warn!(%error, "quota reconciliation failed");
+            }
+        }
+    });
+    let cleanup_store = store.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+        loop {
+            tick.tick().await;
+            if let Err(error) = cleanup_store.prune_expired_idempotency().await {
+                tracing::warn!(%error, "idempotency cleanup failed");
+            }
+            if let Err(error) = cleanup_store
+                .prune_webhook_history(std::time::Duration::from_secs(7 * 24 * 60 * 60))
+                .await
+            {
+                tracing::warn!(%error, "webhook history cleanup failed");
             }
         }
     });
@@ -226,6 +242,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             )),
             None => Arc::from(chunked),
         };
+        let webhook_store = store.clone();
+        tokio::spawn(async move {
+            webhook::run_worker(webhook_store).await;
+        });
         for index in 0..config.worker_concurrency {
             let store = store.clone();
             let audio_stores = config.audio_stores.clone();

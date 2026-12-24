@@ -113,8 +113,11 @@ secret_access_key = "..."
   `SAP_OIDC_JWKS_TTL_SECONDS` defaults to 300. Subjects must be bound to an existing app
   principal before a token is accepted.
 - A worker role requires `SAP_WORKER_KEY` to be an active worker credential.
+- Webhook destinations require a 64-character hexadecimal AES-256 key. Configure exactly one source: `SAP_WEBHOOK_ENCRYPTION_KEY`, `SAP_WEBHOOK_ENCRYPTION_KEY_FILE` (a mounted secret file), or `SAP_WEBHOOK_ENCRYPTION_KEY_COMMAND` (a command whose stdout is the key). The command option lets a deployment fetch from a secret manager with its workload identity, for example `aws secretsmanager get-secret-value --secret-id sap/webhook-key --query SecretString --output text` or `aws ssm get-parameter --name /sap/webhook-key --with-decryption --query Parameter.Value --output text`. The command runs through the shell and is trusted deployment configuration. The API encrypts signing secrets at rest and workers need the same key to sign deliveries. Deployments without a key can still use every other API but cannot create or deliver webhooks or store/replay credential-bearing idempotent responses; non-secret idempotent responses remain available in plaintext.
+- Set `SAP_WEBHOOK_REQUIRE_DNS_CHALLENGE=true` to require a TXT record at `_sap-verification.<destination-host>.` in addition to the signed HTTP challenge. The verify endpoint returns the exact record name and value. Without the setting, the DNS value is still returned but is not required.
 - Failed authentication is limited per source and presented credential to 20 attempts per fixed UTC minute; the server must receive client addresses via the listener connect-info (enabled in the normal binary).
-- Model services must be reachable only on a trusted internal network. Set the same
+- Model services must be reachable only on a trusted internal network. Do not publish
+  their ports publicly; use network policy or a gateway that authenticates service calls. Set the same
   non-empty `SAP_INTERNAL_TOKEN` on SAP and every model service to require and send a
   shared bearer token; unset keeps local development and tests open. `/health` stays open.
 - Include a `grant` object (`user_ref`, optional `role`, `scopes`, and `ttl_seconds`) when

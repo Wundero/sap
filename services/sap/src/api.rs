@@ -2,7 +2,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
@@ -34,157 +34,152 @@ pub struct AppState {
     pub models: Option<Arc<crate::models::ModelStore>>,
 }
 
-pub fn router(state: AppState) -> Router {
-    let protected = Router::new()
-        .route("/v1/models", get(crate::models::manifest))
-        .route(
-            "/v1/models/:model_id/files/:file_name",
-            get(crate::models::serve_file),
-        )
-        .route("/v1/audio", post(upload_audio))
-        .route("/v1/jobs", post(create_job))
-        .route("/v1/jobs/:job_id", get(get_job))
-        .route("/v1/sessions", post(crate::session::create_session))
-        .route("/v1/sessions/:session_id", get(crate::session::get_session))
-        .route(
-            "/v1/sessions/:session_id/stream",
-            get(crate::session::attach_stream),
-        )
-        .route(
-            "/v1/sessions/:session_id/transcript",
-            get(crate::session::get_transcript),
-        )
-        .route(
-            "/v1/recordings",
-            post(crate::recordings::create_recording).get(crate::recordings::list_recordings),
-        )
-        .route(
-            "/v1/recordings/:recording_id",
-            get(crate::recordings::get_recording).delete(crate::recordings::delete_recording),
-        )
-        .route(
-            "/v1/recordings/:recording_id/transcript",
-            get(crate::recordings::get_transcript),
-        )
-        .route(
-            "/v1/recordings/:recording_id/transcript/revisions",
-            get(crate::recordings::get_revisions),
-        )
-        .route(
-            "/v1/recordings/:recording_id/audio",
-            get(crate::recordings::get_audio),
-        )
-        .route(
-            "/v1/recordings/:recording_id/transcriptions",
-            post(crate::recordings::transcribe_again),
-        )
-        .route(
-            "/v1/recordings/:recording_id/events",
-            get(crate::recordings::get_events),
-        )
-        .route(
-            "/v1/recordings/:recording_id/events/stream",
-            get(crate::recording_stream::attach_events_stream),
-        )
-        .route(
-            "/v1/recordings/:recording_id/stream",
-            get(crate::recording_stream::attach_recording_stream),
-        )
-        .route(
-            "/v1/recordings/:recording_id/chunks",
-            post(crate::recordings::upload_http_chunk),
-        )
-        .route(
-            "/v1/recordings/:recording_id/finalize",
-            post(crate::recordings::finalize_http),
-        )
-        .route("/v1/speakers", post(crate::snippets::create_speaker))
-        .route(
-            "/v1/speakers/:speaker_id",
-            get(crate::snippets::get_speaker).delete(crate::snippets::delete_speaker),
-        )
-        .route(
-            "/v1/speakers/:speaker_id/grants",
-            post(crate::snippets::create_speaker_grant),
-        )
-        .route(
-            "/v1/speakers/:speaker_id/samples",
-            post(crate::snippets::add_sample),
-        )
-        .route(
-            "/v1/speakers/:speaker_id/samples/:sample_id",
-            delete(crate::snippets::delete_sample),
-        )
-        .route("/v1/tts/stream", post(crate::tts::tts_stream))
-        .route("/v1/tts/requests", post(crate::tts::create_tts_resource))
-        .route(
-            "/v1/tts/requests/:request_id/grants",
-            post(crate::tts::create_tts_grant),
-        )
-        .route(
-            "/v1/tts/requests/:request_id/stream",
-            post(crate::tts::tts_stream_existing),
-        )
-        .route(
-            "/v1/tts/stream/:request_id/cancel",
-            post(crate::tts::cancel_tts),
-        )
-        .route(
-            "/v1/conversations",
-            post(crate::conversations::create_conversation),
-        )
-        .route(
-            "/v1/conversations/:conversation_id",
-            get(crate::conversations::get_conversation),
-        )
-        .route(
-            "/v1/conversations/:conversation_id/stop",
-            post(crate::conversations::stop_conversation),
-        )
-        .route(
-            "/v1/conversations/:conversation_id/stream",
-            get(crate::conversations::attach_stream),
-        )
-        .route(
-            "/v1/conversations/:conversation_id/turns",
-            post(crate::conversations::create_turn),
-        )
-        .route(
-            "/v1/conversations/:conversation_id/turns/:turn_id/audio",
-            post(crate::conversations::turn_audio),
-        )
-        .route(
-            "/v1/recordings/:recording_id/grants",
-            post(crate::recordings::create_grant),
-        )
-        .route(
-            "/v1/conversations/:conversation_id/grants",
-            post(crate::conversations::create_conversation_grant),
-        )
-        .route("/v1/grants/:grant_id", delete(crate::grants::revoke_grant))
-        .route("/v1/live-tickets", post(crate::grants::create_live_ticket))
-        .route("/v1/admin/tenants", post(crate::admin::create_tenant))
-        .route("/v1/admin/apps", post(crate::admin::create_app))
-        .route(
-            "/v1/admin/apps/:app_id/keys",
-            post(crate::admin::create_app_key),
-        )
-        .route("/v1/admin/keys/:key_id", delete(crate::admin::revoke_key))
-        .route(
-            "/v1/admin/apps/:app_id/destinations",
-            post(crate::admin::allow_destination),
-        )
-        .route("/v1/admin/oidc-identities", post(crate::admin::bind_oidc))
-        .route(
-            "/v1/admin/worker-keys",
-            post(crate::admin::create_worker_key),
-        )
-        .route("/v1/admin/quotas", post(crate::admin::set_quota))
-        .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
-    Router::new()
-        .route("/health", get(health))
+macro_rules! register_routes {
+    ($router:expr, $inventory:expr, $($path:literal => [$($method:ident: $handler:expr),+ $(,)?]),+ $(,)?) => {{
+        let mut router = $router;
+        $(
+            $(
+                $inventory.push(($path, stringify!($method)));
+            )+
+            router = router.route($path, $($method($handler)).+);
+        )+
+        router
+    }};
+}
+
+#[doc(hidden)]
+pub fn router_with_inventory(state: AppState) -> (Router, Vec<(&'static str, &'static str)>) {
+    let mut inventory = Vec::new();
+    let protected = register_routes!(
+        Router::<AppState>::new(),
+        inventory,
+        "/v1/models" => [get: crate::models::manifest],
+        "/v1/models/:model_id/files/:file_name" => [get: crate::models::serve_file],
+        "/v1/audio" => [post: upload_audio],
+        "/v1/jobs" => [post: create_job],
+        "/v1/jobs/:job_id" => [get: get_job],
+        "/v1/sessions" => [post: crate::session::create_session],
+        "/v1/sessions/:session_id" => [get: crate::session::get_session],
+        "/v1/sessions/:session_id/stream" => [get: crate::session::attach_stream],
+        "/v1/sessions/:session_id/transcript" => [get: crate::session::get_transcript],
+        "/v1/recordings" => [
+            post: crate::recordings::create_recording,
+            get: crate::recordings::list_recordings
+        ],
+        "/v1/recordings/:recording_id" => [
+            get: crate::recordings::get_recording,
+            delete: crate::recordings::delete_recording
+        ],
+        "/v1/recordings/:recording_id/transcript" => [
+            get: crate::recordings::get_transcript
+        ],
+        "/v1/recordings/:recording_id/transcript/revisions" => [
+            get: crate::recordings::get_revisions
+        ],
+        "/v1/recordings/:recording_id/audio" => [get: crate::recordings::get_audio],
+        "/v1/recordings/:recording_id/transcriptions" => [
+            post: crate::recordings::transcribe_again
+        ],
+        "/v1/recordings/:recording_id/events" => [get: crate::recordings::get_events],
+        "/v1/recordings/:recording_id/events/stream" => [
+            get: crate::recording_stream::attach_events_stream
+        ],
+        "/v1/recordings/:recording_id/stream" => [
+            get: crate::recording_stream::attach_recording_stream
+        ],
+        "/v1/recordings/:recording_id/chunks" => [
+            post: crate::recordings::upload_http_chunk
+        ],
+        "/v1/recordings/:recording_id/finalize" => [
+            post: crate::recordings::finalize_http
+        ],
+        "/v1/speakers" => [post: crate::snippets::create_speaker],
+        "/v1/speakers/:speaker_id" => [
+            get: crate::snippets::get_speaker,
+            delete: crate::snippets::delete_speaker
+        ],
+        "/v1/speakers/:speaker_id/grants" => [
+            post: crate::snippets::create_speaker_grant
+        ],
+        "/v1/speakers/:speaker_id/samples" => [post: crate::snippets::add_sample],
+        "/v1/speakers/:speaker_id/samples/:sample_id" => [
+            delete: crate::snippets::delete_sample
+        ],
+        "/v1/tts/stream" => [post: crate::tts::tts_stream],
+        "/v1/tts/requests" => [post: crate::tts::create_tts_resource],
+        "/v1/tts/requests/:request_id/grants" => [post: crate::tts::create_tts_grant],
+        "/v1/tts/requests/:request_id/stream" => [post: crate::tts::tts_stream_existing],
+        "/v1/tts/stream/:request_id/cancel" => [post: crate::tts::cancel_tts],
+        "/v1/conversations" => [post: crate::conversations::create_conversation],
+        "/v1/conversations/:conversation_id" => [
+            get: crate::conversations::get_conversation
+        ],
+        "/v1/conversations/:conversation_id/stop" => [
+            post: crate::conversations::stop_conversation
+        ],
+        "/v1/conversations/:conversation_id/stream" => [
+            get: crate::conversations::attach_stream
+        ],
+        "/v1/conversations/:conversation_id/turns" => [
+            post: crate::conversations::create_turn
+        ],
+        "/v1/conversations/:conversation_id/turns/:turn_id/audio" => [
+            post: crate::conversations::turn_audio
+        ],
+        "/v1/recordings/:recording_id/grants" => [
+            post: crate::recordings::create_grant
+        ],
+        "/v1/conversations/:conversation_id/grants" => [
+            post: crate::conversations::create_conversation_grant
+        ],
+        "/v1/grants/:grant_id" => [delete: crate::grants::revoke_grant],
+        "/v1/live-tickets" => [post: crate::grants::create_live_ticket],
+        "/v1/webhook-endpoints" => [
+            get: crate::webhooks::list_endpoints,
+            post: crate::webhooks::create_endpoint
+        ],
+        "/v1/webhook-endpoints/:endpoint_id" => [
+            delete: crate::webhooks::delete_endpoint
+        ],
+        "/v1/webhook-endpoints/:endpoint_id/verify" => [
+            post: crate::webhooks::verify_endpoint
+        ],
+        "/v1/webhook-endpoints/:endpoint_id/rotate-secret" => [
+            post: crate::webhooks::rotate_secret
+        ],
+        "/v1/webhook-deliveries" => [get: crate::webhooks::list_deliveries],
+        "/v1/webhook-deliveries/:delivery_id/redeliver" => [
+            post: crate::webhooks::redeliver
+        ],
+        "/openapi/admin.json" => [get: crate::openapi::admin_openapi],
+        "/v1/admin/tenants" => [post: crate::admin::create_tenant],
+        "/v1/admin/apps" => [post: crate::admin::create_app],
+        "/v1/admin/apps/:app_id/keys" => [post: crate::admin::create_app_key],
+        "/v1/admin/keys/:key_id" => [delete: crate::admin::revoke_key],
+        "/v1/admin/apps/:app_id/destinations" => [
+            post: crate::admin::allow_destination
+        ],
+        "/v1/admin/oidc-identities" => [post: crate::admin::bind_oidc],
+        "/v1/admin/worker-keys" => [post: crate::admin::create_worker_key],
+        "/v1/admin/quotas" => [post: crate::admin::set_quota],
+    );
+    let protected =
+        protected.route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
+    let public = register_routes!(
+        Router::<AppState>::new(),
+        inventory,
+        "/health" => [get: health],
+        "/openapi/public.json" => [get: crate::openapi::public_openapi],
+    );
+    let router = Router::new()
+        .merge(public)
         .merge(protected)
-        .with_state(state)
+        .with_state(state);
+    (router, inventory)
+}
+
+pub fn router(state: AppState) -> Router {
+    router_with_inventory(state).0
 }
 
 async fn authenticate(
@@ -474,18 +469,24 @@ struct CreateJob {
 async fn create_job(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
-    Json(request): Json<CreateJob>,
-) -> Result<Json<Value>, ApiError> {
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
     caller.require(Action::JobsCreate)?;
     let owner = caller.owner()?;
-    if state
-        .store
-        .get_audio(owner, request.audio_id)
-        .await?
-        .is_none()
-    {
-        return Err(ApiError::NotFound("audio object not found".into()));
-    }
+    let key = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
+    let fingerprint = crate::idempotency::fingerprint(&body);
+    crate::idempotency::precheck(
+        &state.store,
+        owner,
+        "jobs.create",
+        key.as_deref(),
+        &fingerprint,
+    )
+    .await?;
+    let request: CreateJob = crate::idempotency::parse_json(&headers, &body)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
     let policy = if request.policy.is_null() {
         json!({})
     } else {
@@ -493,25 +494,69 @@ async fn create_job(
     };
     let queue = request.queue.unwrap_or_else(|| "default".into());
     let priority = request.priority.unwrap_or(0);
-    let reservation =
-        crate::quotas::Reservation::create(&state, owner, None, "concurrent_jobs", 1, 86_400)
+    let Some(key) = key else {
+        let reservation =
+            crate::quotas::Reservation::create(&state, owner, None, "concurrent_jobs", 1, 86_400)
+                .await?;
+        let id = state
+            .store
+            .create_job_in(owner, request.audio_id, policy, &queue, priority)
+            .await
+            .map_err(map_job_error)?;
+        state
+            .store
+            .set_job_quota_reservation(owner, id, reservation.id())
             .await?;
-    let id = state
+        let _ = reservation.disarm();
+        return Ok(Json(json!({"id": id, "queue": queue, "priority": priority})).into_response());
+    };
+
+    let reservation_id = Uuid::new_v4();
+    let result = state
         .store
-        .create_job_in(owner, request.audio_id, policy, &queue, priority)
+        .idempotent(owner, "jobs.create", &key, &fingerprint, |tx| {
+            Box::pin(async move {
+                sap_store::reserve_quota_in_tx(
+                    tx,
+                    reservation_id,
+                    owner,
+                    None,
+                    &[sap_store::QuotaRequest {
+                        dimension: "concurrent_jobs".into(),
+                        amount: 1,
+                    }],
+                    86_400,
+                )
+                .await?;
+                let id = sap_store::create_job_in_tx(
+                    tx,
+                    owner,
+                    request.audio_id,
+                    policy,
+                    &queue,
+                    priority,
+                )
+                .await?;
+                sap_store::set_job_quota_reservation_tx(tx, owner, id, reservation_id).await?;
+                let body = serde_json::to_vec(&json!({
+                    "id": id,
+                    "queue": queue,
+                    "priority": priority
+                }))
+                .map_err(|error| sap_store::StoreError::InvalidData(error.to_string()))?;
+                Ok((StatusCode::OK.as_u16(), body))
+            })
+        })
         .await
-        .map_err(|error| match error {
-            sap_store::StoreError::Validation(message) => ApiError::BadRequest(message),
-            other => ApiError::from(other),
-        })?;
-    state
-        .store
-        .set_job_quota_reservation(owner, id, reservation.id())
-        .await?;
-    let _ = reservation.disarm();
-    Ok(Json(
-        json!({"id": id, "queue": queue, "priority": priority}),
-    ))
+        .map_err(map_job_error)?;
+    crate::idempotency::json_response(result.status, result.body)
+}
+
+fn map_job_error(error: sap_store::StoreError) -> ApiError {
+    match error {
+        sap_store::StoreError::Validation(message) => ApiError::BadRequest(message),
+        other => ApiError::from(other),
+    }
 }
 
 async fn get_job(
@@ -577,6 +622,8 @@ impl From<sap_store::StoreError> for ApiError {
         match error {
             sap_store::StoreError::NotFound(message) => Self::NotFound(message),
             sap_store::StoreError::Validation(message) => Self::BadRequest(message),
+            sap_store::StoreError::Conflict(message) => Self::Conflict(message),
+            sap_store::StoreError::Forbidden(_) => Self::Forbidden,
             sap_store::StoreError::QuotaExceeded {
                 dimension,
                 retry_at,

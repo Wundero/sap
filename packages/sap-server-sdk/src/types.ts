@@ -1,0 +1,420 @@
+export type JobStatus = "queued" | "running" | "succeeded" | "failed";
+
+export type BinaryBody = Uint8Array | ArrayBuffer | Blob;
+
+export interface CreateJobInput {
+  audio_id: string;
+  policy?: Record<string, unknown>;
+  queue?: string;
+  priority?: number;
+}
+
+export interface CreatedJob {
+  id: string;
+  queue: string;
+  priority: number;
+}
+
+export interface Job {
+  id: string;
+  audio_id: string;
+  status: JobStatus;
+  result: unknown;
+  error: string | null;
+}
+
+export interface CreateSessionInput {
+  destination?: string;
+  draft_mode?: "server" | "client";
+  media_type?: string;
+  policy?: Record<string, unknown>;
+}
+
+export interface CreatedSession {
+  id: string;
+  recording_id: string;
+  stream_url: string;
+  session_stream_url: string;
+}
+
+export interface Session {
+  id: string;
+  destination: string;
+  draft_mode: string;
+  status: string;
+  final_job_id: string | null;
+}
+
+export interface CreateSpeakerInput {
+  external_id: string;
+  display_name?: string | null;
+  grant?: CreateRecordingGrantInput | null;
+}
+
+export interface CreatedSpeaker {
+  id: string;
+  external_id: string;
+  grant?: CreatedRecordingGrant;
+}
+
+export interface SpeakerSample {
+  id: string;
+  audio_id: string;
+  media_type: string;
+  size_bytes: number;
+}
+
+export interface AddedSpeakerSample {
+  id: string;
+  audio_id: string;
+}
+
+export interface Speaker {
+  id: string;
+  external_id: string;
+  display_name: string | null;
+  samples: SpeakerSample[];
+}
+
+export interface CreateConversationInput {
+  destination?: string;
+  media_type?: string;
+  policy?: Record<string, unknown>;
+  voice?: string;
+  language?: string;
+  wake_phrases?: string[];
+  end_of_thought_silence_ms?: number;
+  wake_phrase_tolerance?: number;
+  wake_backend?: string;
+  grant?: CreateRecordingGrantInput | null;
+}
+
+export interface CreatedConversation {
+  id: string;
+  session_id: string;
+  stream_url: string;
+  session_stream_url: string;
+  stop_url: string;
+  grant?: CreatedRecordingGrant;
+}
+
+export interface TranscriptSpeaker {
+  id: string;
+  external_id: string | null;
+  name: string | null;
+}
+
+export interface TranscriptWord {
+  start_ms: number;
+  end_ms: number;
+  text: string;
+  confidence: number | null;
+}
+
+export interface TranscriptUtterance {
+  id: string;
+  start_ms: number;
+  end_ms: number;
+  text: string;
+  speaker: TranscriptSpeaker | null;
+  words: TranscriptWord[];
+}
+
+export interface Transcript {
+  status: "provisional" | "final" | "superseded";
+  language: string | null;
+  utterances: TranscriptUtterance[];
+}
+
+export interface RecordingPart {
+  stream_id: number | null;
+  channel_index: number | null;
+  status: string;
+  audio_id?: string | null;
+  job_id?: string | null;
+  job_status?: string | null;
+  acked_chunks?: number;
+  next_sequence?: number;
+  bytes_acked?: number;
+  revision?: number;
+  transcript?: Transcript | null;
+}
+
+export interface Recording {
+  id: string;
+  source: string;
+  title: string | null;
+  status: string;
+  created_at: string;
+  session_id?: string;
+  destination?: string;
+  media_type?: string;
+  policy?: Record<string, unknown>;
+  draft_mode?: string;
+  expected_size_bytes?: number | null;
+  checksum_sha256?: string | null;
+  uploaded_bytes?: number;
+  parts: RecordingPart[];
+  provisional?: Transcript | null;
+  drafts?: unknown[];
+  event_cursor: number | null;
+  stream_url?: string;
+  events_url?: string;
+  chunk_url?: string;
+  finalize_url?: string;
+}
+
+export interface CreateRecordingInput {
+  source: "live" | "upload";
+  title?: string | null;
+  destination?: string;
+  media_type?: string;
+  policy?: Record<string, unknown>;
+  draft_mode?: "server" | "client";
+  expected_size_bytes?: number | null;
+  checksum_sha256?: string | null;
+  grant?: CreateRecordingGrantInput | null;
+}
+
+export interface CreatedRecording extends Recording {
+  grant?: CreatedRecordingGrant;
+}
+
+export interface TranscriptRevision {
+  stream_id: number;
+  channel_index: number;
+  revision: number;
+  status: "final" | "superseded";
+  transcript: Transcript;
+  created_at: string;
+}
+
+export interface TranscriptRevisions {
+  revisions: TranscriptRevision[];
+}
+
+export interface RecordingEvent {
+  id: number;
+  type: string;
+  data: unknown;
+}
+
+export interface RecordingEvents {
+  event_cursor: number;
+  events: RecordingEvent[];
+}
+
+export interface RecordingAudioOptions {
+  streamId?: number;
+  channelIndex?: number;
+  range?: string;
+}
+
+export interface SessionTranscriptEntry {
+  stream_id: number | null;
+  channel_index: number | null;
+  transcript: Transcript;
+}
+
+export interface SessionTranscript {
+  session_id: string;
+  status: "open" | "closed";
+  final_job_id: string | null;
+  transcript: Transcript | null;
+  transcripts: SessionTranscriptEntry[];
+  provisional: Transcript | null;
+}
+
+export interface RecordingPage {
+  items: Recording[];
+  next_cursor: string | null;
+}
+
+export interface RecordingTranscript {
+  recording_id: string;
+  status: string;
+  parts: RecordingPart[];
+  provisional: Transcript | null;
+  drafts: unknown[];
+}
+
+export interface Conversation {
+  id: string;
+  session_id: string;
+  state: string;
+  config: Record<string, unknown>;
+}
+
+export interface CreatedTurn {
+  turn_id: string;
+  reply: string;
+  audio_url: string;
+}
+
+export const WEBHOOK_EVENT_TYPES = [
+  "job.created",
+  "job.started",
+  "job.succeeded",
+  "job.failed",
+  "session.closed",
+  "transcript.ready",
+] as const;
+
+export type WebhookEventType = (typeof WEBHOOK_EVENT_TYPES)[number];
+
+export interface WebhookEndpoint {
+  id: string;
+  url: string;
+  event_types: WebhookEventType[];
+  status: "pending" | "active" | "disabled";
+}
+
+export interface CreatedWebhookEndpoint extends WebhookEndpoint {
+  secret: string;
+}
+
+export interface WebhookDelivery {
+  id: string;
+  event_id: string;
+  event_type: WebhookEventType;
+  endpoint_id: string;
+  status: "pending" | "succeeded" | "failed";
+  attempts: number;
+  last_status: number | null;
+  last_error: string | null;
+}
+
+export interface SapKnownEventMap {
+  "job.created": { job_id: string; audio_id: string | null };
+  "job.started": { job_id: string };
+  "job.succeeded": { job_id: string };
+  "job.failed": { job_id: string };
+  "session.closed": { session_id: string };
+  "transcript.ready": { transcript_id: string; job_id: string };
+}
+
+export type SapKnownEvent = {
+  [K in WebhookEventType]: {
+    known: true;
+    id: string;
+    type: K;
+    createdAt: string;
+    data: SapKnownEventMap[K];
+  };
+}[WebhookEventType];
+
+export interface SapUnknownEvent {
+  known: false;
+  id: string;
+  type: string;
+  createdAt: string;
+  data: unknown;
+}
+
+export type SapEvent = SapKnownEvent | SapUnknownEvent;
+
+export interface CreateRecordingGrantInput {
+  user_ref: string;
+  role?: "member" | "viewer";
+  scopes?: string[];
+  ttl_seconds?: number;
+}
+
+export interface CreatedRecordingGrant {
+  id: string;
+  token: string;
+  user_ref: string;
+}
+
+export type CreatedGrant = CreatedRecordingGrant;
+
+export interface RevokedGrant {
+  revoked: boolean;
+}
+
+export type CreateLiveTicketInput =
+  | {
+      resource_kind: "recording";
+      resource_id: string;
+      operation: "stream" | "events";
+    }
+  | {
+      resource_kind: "conversation";
+      resource_id: string;
+      operation: "stream";
+    };
+
+export interface CreatedLiveTicket {
+  ticket: string;
+  url: string;
+  expires_in_seconds: number;
+}
+
+export interface TtsStreamInput {
+  text: string;
+  language?: string;
+  voice?: string;
+}
+
+export interface CreateTtsResourceInput {
+  grant?: CreateRecordingGrantInput | null;
+}
+
+export interface CreatedTtsResource {
+  id: string;
+  grant?: CreatedRecordingGrant;
+}
+
+export interface UploadedAudio {
+  id: string;
+  size_bytes: number;
+  recording_id: string;
+}
+
+export interface ChunkAck {
+  type: "chunk_ack";
+  stream_id: number;
+  channel_index: number;
+  sequence_index: number;
+  watermark: number;
+  bytes_acked: number;
+}
+
+export interface JobIds {
+  job_ids: string[];
+}
+
+export interface ModelFileDescriptor {
+  name: string;
+  url: string;
+  sha256: string;
+  media_type: string;
+  size_bytes: number | null;
+}
+
+export interface ModelDescriptor {
+  id: string;
+  name: string;
+  version: string;
+  languages: string[];
+  detects_language: boolean;
+  memory_bytes: number | null;
+  files: ModelFileDescriptor[];
+}
+
+export interface ModelManifest {
+  models: ModelDescriptor[];
+}
+
+export interface RotateWebhookSecretResult {
+  secret: string;
+  previous_secret_expires_in: number;
+}
+
+export interface VerifiedWebhookEndpoint {
+  dns_challenge: {
+    name: string;
+    value: string;
+    required: boolean;
+  };
+}

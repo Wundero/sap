@@ -6,8 +6,51 @@ use sap_domain::{
     SessionId,
 };
 use serde_json::Value;
-use sqlx::Row;
+use sqlx::{Postgres, Row, Transaction};
 use uuid::Uuid;
+
+/// Creates a recording for an owned session inside an existing transaction.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_recording_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: ResourceOwner,
+    id: RecordingId,
+    session_id: SessionId,
+    source: RecordingSource,
+    title: Option<&str>,
+    expected_size_bytes: Option<i64>,
+    checksum_sha256: Option<&str>,
+) -> Result<(), StoreError> {
+    let owns_session = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM sessions \
+         WHERE id = $1 AND tenant_id = $2 AND app_id = $3)",
+    )
+    .bind(session_id.0)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .fetch_one(&mut **tx)
+    .await?;
+    if !owns_session {
+        return Err(StoreError::NotFound("session not found".into()));
+    }
+    sqlx::query(
+        "INSERT INTO recordings \
+         (id, session_id, source, title, expected_size_bytes, checksum_sha256, \
+          tenant_id, app_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+    )
+    .bind(id.0)
+    .bind(session_id.0)
+    .bind(source.as_str())
+    .bind(title)
+    .bind(expected_size_bytes)
+    .bind(checksum_sha256)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
 
 /// A recording row without derived session/transcript state.
 #[derive(Debug, Clone)]
@@ -237,163 +280,8 @@ impl Store {
         session_id: SessionId,
         policy: &Value,
     ) -> Result<Vec<sap_domain::JobId>, StoreError> {
-        use sap_domain::{JobId, WorkId, WorkKind};
         let mut tx = self.pool.begin().await?;
-        let session_row = sqlx::query(
-            "SELECT status, user_ref FROM sessions \
-             WHERE id = $1 AND tenant_id = $2 AND app_id = $3 FOR UPDATE",
-        )
-        .bind(session_id.0)
-        .bind(owner.tenant_id.0)
-        .bind(owner.app_id.0)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(|| StoreError::NotFound("session not found".into()))?;
-        let status: String = session_row.try_get("status")?;
-        let session_user_ref: Option<String> = session_row.try_get("user_ref")?;
-        if status != "closed" {
-            return Err(StoreError::Validation(
-                "recording input is still open".into(),
-            ));
-        }
-        let active: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM jobs WHERE session_id = $1 \
-             AND tenant_id = $2 AND app_id = $3 \
-             AND status IN ('queued', 'running'))",
-        )
-        .bind(session_id.0)
-        .bind(owner.tenant_id.0)
-        .bind(owner.app_id.0)
-        .fetch_one(&mut *tx)
-        .await?;
-        if active {
-            return Err(StoreError::Validation(
-                "recording already has active transcription".into(),
-            ));
-        }
-        let rows = sqlx::query(
-            "SELECT sj.stream_id, sj.channel_index, j.audio_id \
-             FROM session_jobs sj JOIN jobs j ON j.id = sj.job_id \
-             WHERE sj.session_id = $1 AND sj.tenant_id = $2 AND sj.app_id = $3 \
-             ORDER BY sj.stream_id, sj.channel_index",
-        )
-        .bind(session_id.0)
-        .bind(owner.tenant_id.0)
-        .bind(owner.app_id.0)
-        .fetch_all(&mut *tx)
-        .await?;
-        if rows.is_empty() {
-            return Err(StoreError::Validation(
-                "recording has no assembled audio".into(),
-            ));
-        }
-        let quota_reservation = Uuid::new_v4();
-        crate::quotas::reserve_quota_in_tx(
-            &mut tx,
-            quota_reservation,
-            owner,
-            session_user_ref.as_deref(),
-            &[crate::QuotaRequest {
-                dimension: "concurrent_jobs".into(),
-                amount: i64::try_from(rows.len()).unwrap_or(i64::MAX),
-            }],
-            86_400,
-        )
-        .await?;
-        let queue = policy
-            .get("queue")
-            .and_then(Value::as_str)
-            .unwrap_or("default")
-            .to_owned();
-        let priority = i16::try_from(policy.get("priority").and_then(Value::as_i64).unwrap_or(0))
-            .unwrap_or(0)
-            .clamp(0, 2);
-        let mut jobs = Vec::with_capacity(rows.len());
-        for row in rows {
-            let audio_id: Option<Uuid> = row.try_get("audio_id")?;
-            let audio_id = audio_id.ok_or_else(|| {
-                StoreError::Validation("recording has not finished assembling audio".into())
-            })?;
-            let stream_id: i32 = row.try_get("stream_id")?;
-            let channel_index: i32 = row.try_get("channel_index")?;
-            let job_id = JobId::new();
-            sqlx::query(
-                "INSERT INTO jobs \
-                 (id, session_id, audio_id, policy, status, queue, priority, tenant_id, app_id, \
-                  user_ref, quota_reservation_id) \
-                 VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7, $8, $9, $10)",
-            )
-            .bind(job_id.0)
-            .bind(session_id.0)
-            .bind(audio_id)
-            .bind(policy)
-            .bind(&queue)
-            .bind(priority)
-            .bind(owner.tenant_id.0)
-            .bind(owner.app_id.0)
-            .bind(&session_user_ref)
-            .bind(quota_reservation)
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query(
-                "INSERT INTO work_items \
-                 (id, job_id, kind, input, status, max_attempts, queue, priority, tenant_id, app_id) \
-                 VALUES ($1, $2, $3, $4::jsonb || jsonb_build_object( \
-                    'stream_id', $5::bigint, 'channel_index', $6::bigint), \
-                    'pending', 3, $7, $8, $9, $10)",
-            )
-            .bind(WorkId::new().0)
-            .bind(job_id.0)
-            .bind(WorkKind::Transcribe.as_str())
-            .bind(policy)
-            .bind(i64::from(stream_id))
-            .bind(i64::from(channel_index))
-            .bind(&queue)
-            .bind(priority)
-            .bind(owner.tenant_id.0)
-            .bind(owner.app_id.0)
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query(
-                "UPDATE session_jobs SET job_id = $1 WHERE session_id = $2 \
-                 AND stream_id = $3 AND channel_index = $4 \
-                 AND tenant_id = $5 AND app_id = $6",
-            )
-            .bind(job_id.0)
-            .bind(session_id.0)
-            .bind(stream_id)
-            .bind(channel_index)
-            .bind(owner.tenant_id.0)
-            .bind(owner.app_id.0)
-            .execute(&mut *tx)
-            .await?;
-            jobs.push(job_id);
-        }
-        if let Some(first) = jobs.first() {
-            sqlx::query(
-                "UPDATE sessions SET final_job_id = $1 \
-                 WHERE id = $2 AND tenant_id = $3 AND app_id = $4",
-            )
-            .bind(first.0)
-            .bind(session_id.0)
-            .bind(owner.tenant_id.0)
-            .bind(owner.app_id.0)
-            .execute(&mut *tx)
-            .await?;
-        }
-        sqlx::query(
-            "INSERT INTO recording_events \
-             (recording_id, event_type, payload, tenant_id, app_id) \
-             SELECT r.id, 'status', '{\"status\":\"processing\"}'::jsonb, \
-                    r.tenant_id, r.app_id \
-             FROM recordings r \
-             WHERE r.session_id = $1 AND r.tenant_id = $2 AND r.app_id = $3",
-        )
-        .bind(session_id.0)
-        .bind(owner.tenant_id.0)
-        .bind(owner.app_id.0)
-        .execute(&mut *tx)
-        .await?;
+        let jobs = create_session_transcription_jobs_tx(&mut tx, owner, session_id, policy).await?;
         tx.commit().await?;
         Ok(jobs)
     }
@@ -704,6 +592,179 @@ impl Store {
             })
             .collect()
     }
+}
+
+/// Schedules transcription jobs for a closed session inside an existing transaction.
+pub async fn create_session_transcription_jobs_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: ResourceOwner,
+    session_id: SessionId,
+    policy: &Value,
+) -> Result<Vec<sap_domain::JobId>, StoreError> {
+    use sap_domain::{JobId, WorkId, WorkKind};
+    let session_row = sqlx::query(
+        "SELECT status, user_ref FROM sessions \
+         WHERE id = $1 AND tenant_id = $2 AND app_id = $3 FOR UPDATE",
+    )
+    .bind(session_id.0)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| StoreError::NotFound("session not found".into()))?;
+    let status: String = session_row.try_get("status")?;
+    let session_user_ref: Option<String> = session_row.try_get("user_ref")?;
+    if status != "closed" {
+        return Err(StoreError::Validation(
+            "recording input is still open".into(),
+        ));
+    }
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM jobs WHERE session_id = $1 \
+         AND tenant_id = $2 AND app_id = $3 \
+         AND status IN ('queued', 'running'))",
+    )
+    .bind(session_id.0)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .fetch_one(&mut **tx)
+    .await?;
+    if active {
+        return Err(StoreError::Validation(
+            "recording already has active transcription".into(),
+        ));
+    }
+    let rows = sqlx::query(
+        "SELECT sj.stream_id, sj.channel_index, j.audio_id \
+         FROM session_jobs sj JOIN jobs j ON j.id = sj.job_id \
+         WHERE sj.session_id = $1 AND sj.tenant_id = $2 AND sj.app_id = $3 \
+         ORDER BY sj.stream_id, sj.channel_index",
+    )
+    .bind(session_id.0)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .fetch_all(&mut **tx)
+    .await?;
+    if rows.is_empty() {
+        return Err(StoreError::Validation(
+            "recording has no assembled audio".into(),
+        ));
+    }
+    let quota_reservation = Uuid::new_v4();
+    crate::quotas::reserve_quota_in_tx(
+        tx,
+        quota_reservation,
+        owner,
+        session_user_ref.as_deref(),
+        &[crate::QuotaRequest {
+            dimension: "concurrent_jobs".into(),
+            amount: i64::try_from(rows.len()).unwrap_or(i64::MAX),
+        }],
+        86_400,
+    )
+    .await?;
+    let queue = policy
+        .get("queue")
+        .and_then(Value::as_str)
+        .unwrap_or("default")
+        .to_owned();
+    let priority = i16::try_from(policy.get("priority").and_then(Value::as_i64).unwrap_or(0))
+        .unwrap_or(0)
+        .clamp(0, 2);
+    let mut jobs = Vec::with_capacity(rows.len());
+    for row in rows {
+        let audio_id: Option<Uuid> = row.try_get("audio_id")?;
+        let audio_id = audio_id.ok_or_else(|| {
+            StoreError::Validation("recording has not finished assembling audio".into())
+        })?;
+        let stream_id: i32 = row.try_get("stream_id")?;
+        let channel_index: i32 = row.try_get("channel_index")?;
+        let job_id = JobId::new();
+        sqlx::query(
+            "INSERT INTO jobs \
+             (id, session_id, audio_id, policy, status, queue, priority, tenant_id, app_id, \
+              user_ref, quota_reservation_id) \
+             VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7, $8, $9, $10)",
+        )
+        .bind(job_id.0)
+        .bind(session_id.0)
+        .bind(audio_id)
+        .bind(policy)
+        .bind(&queue)
+        .bind(priority)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .bind(&session_user_ref)
+        .bind(quota_reservation)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO work_items \
+             (id, job_id, kind, input, status, max_attempts, queue, priority, tenant_id, app_id) \
+             VALUES ($1, $2, $3, $4::jsonb || jsonb_build_object( \
+                'stream_id', $5::bigint, 'channel_index', $6::bigint), \
+                'pending', 3, $7, $8, $9, $10)",
+        )
+        .bind(WorkId::new().0)
+        .bind(job_id.0)
+        .bind(WorkKind::Transcribe.as_str())
+        .bind(policy)
+        .bind(i64::from(stream_id))
+        .bind(i64::from(channel_index))
+        .bind(&queue)
+        .bind(priority)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query(
+            "UPDATE session_jobs SET job_id = $1 WHERE session_id = $2 \
+             AND stream_id = $3 AND channel_index = $4 \
+             AND tenant_id = $5 AND app_id = $6",
+        )
+        .bind(job_id.0)
+        .bind(session_id.0)
+        .bind(stream_id)
+        .bind(channel_index)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .execute(&mut **tx)
+        .await?;
+        crate::webhooks::emit_webhook_event_tx(
+            tx,
+            owner,
+            "job.created",
+            serde_json::json!({"job_id": job_id, "audio_id": audio_id}),
+        )
+        .await?;
+        jobs.push(job_id);
+    }
+    if let Some(first) = jobs.first() {
+        sqlx::query(
+            "UPDATE sessions SET final_job_id = $1 \
+             WHERE id = $2 AND tenant_id = $3 AND app_id = $4",
+        )
+        .bind(first.0)
+        .bind(session_id.0)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .execute(&mut **tx)
+        .await?;
+    }
+    sqlx::query(
+        "INSERT INTO recording_events \
+         (recording_id, event_type, payload, tenant_id, app_id) \
+         SELECT r.id, 'status', '{\"status\":\"processing\"}'::jsonb, \
+                r.tenant_id, r.app_id \
+         FROM recordings r \
+         WHERE r.session_id = $1 AND r.tenant_id = $2 AND r.app_id = $3",
+    )
+    .bind(session_id.0)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .execute(&mut **tx)
+    .await?;
+    Ok(jobs)
 }
 
 pub(crate) async fn delete_recording_in_tx(

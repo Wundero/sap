@@ -1,9 +1,11 @@
 use std::time::Duration;
 
 use axum::Json;
+use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
-use axum::response::Response;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use sap_domain::{
     DraftAnnotation, DraftMode, ResourceOwner, SessionId, Transcript, TranscriptStatus,
 };
@@ -40,10 +42,24 @@ fn default_media_type() -> String {
 pub(crate) async fn create_session(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
-    Json(request): Json<CreateSession>,
-) -> Result<Json<Value>, ApiError> {
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
     caller.require(Action::LiveUse)?;
     let owner = caller.owner()?;
+    let key = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
+    let fingerprint = crate::idempotency::fingerprint(&body);
+    crate::idempotency::precheck(
+        &state.store,
+        owner,
+        "sessions.create",
+        key.as_deref(),
+        &fingerprint,
+    )
+    .await?;
+    let request: CreateSession = crate::idempotency::parse_json(&headers, &body)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
     let destination = request
         .destination
         .unwrap_or_else(|| state.audio_stores.default_name().to_owned());
@@ -64,58 +80,105 @@ pub(crate) async fn create_session(
     } else {
         request.policy
     };
-    let reservation = crate::quotas::Reservation::create(
-        &state,
-        owner,
-        None,
-        "concurrent_live_sessions",
-        1,
-        86_400,
-    )
-    .await?;
-    let id = state
-        .store
-        .create_session(
+    let Some(key) = key else {
+        let reservation = crate::quotas::Reservation::create(
+            &state,
             owner,
-            &destination,
-            request.draft_mode,
-            &request.media_type,
-            policy,
+            None,
+            "concurrent_live_sessions",
+            1,
+            86_400,
         )
         .await?;
-    if let Err(error) = state
-        .store
-        .set_session_quota_reservation(owner, id, reservation.id())
-        .await
-    {
-        let _ = state.store.delete_session(owner, id).await;
-        return Err(error.into());
-    }
-    let _ = reservation.disarm();
-    let recording_id = match state
-        .store
-        .create_recording(
-            owner,
-            id,
-            sap_domain::RecordingSource::Live,
-            None,
-            None,
-            None,
-        )
-        .await
-    {
-        Ok(recording_id) => recording_id,
-        Err(error) => {
-            let _ = state.store.delete_session(owner, id).await;
+        let (id, recording_id) = state
+            .store
+            .create_session_with_recording(
+                owner,
+                &destination,
+                request.draft_mode,
+                &request.media_type,
+                policy,
+            )
+            .await?;
+        if let Err(error) = state
+            .store
+            .set_session_quota_reservation(owner, id, reservation.id())
+            .await
+        {
+            let _ = state.store.delete_recording(owner, recording_id).await;
             return Err(error.into());
         }
+        let _ = reservation.disarm();
+        return Ok(Json(json!({
+            "id": id,
+            "recording_id": recording_id,
+            "stream_url": format!("/v1/recordings/{recording_id}/stream"),
+            "session_stream_url": format!("/v1/sessions/{id}/stream"),
+        }))
+        .into_response());
     };
-    Ok(Json(json!({
-        "id": id,
-        "recording_id": recording_id,
-        "stream_url": format!("/v1/recordings/{recording_id}/stream"),
-        "session_stream_url": format!("/v1/sessions/{id}/stream"),
-    })))
+
+    let id = SessionId::new();
+    let recording_id = sap_domain::RecordingId::new();
+    let reservation_id = Uuid::new_v4();
+    let result = state
+        .store
+        .idempotent(owner, "sessions.create", &key, &fingerprint, |tx| {
+            let destination = destination.clone();
+            Box::pin(async move {
+                sap_store::reserve_quota_in_tx(
+                    tx,
+                    reservation_id,
+                    owner,
+                    None,
+                    &[sap_store::QuotaRequest {
+                        dimension: "concurrent_live_sessions".into(),
+                        amount: 1,
+                    }],
+                    86_400,
+                )
+                .await?;
+                sap_store::create_session_tx(
+                    tx,
+                    owner,
+                    id,
+                    &destination,
+                    request.draft_mode,
+                    &request.media_type,
+                    policy,
+                )
+                .await?;
+                sap_store::set_session_quota_reservation_tx(tx, owner, id, reservation_id).await?;
+                sap_store::create_recording_tx(
+                    tx,
+                    owner,
+                    recording_id,
+                    id,
+                    sap_domain::RecordingSource::Live,
+                    None,
+                    None,
+                    None,
+                )
+                .await?;
+                let body = serde_json::to_vec(&json!({
+                    "id": id,
+                    "recording_id": recording_id,
+                    "stream_url": format!("/v1/recordings/{recording_id}/stream"),
+                    "session_stream_url": format!("/v1/sessions/{id}/stream"),
+                }))
+                .map_err(|error| sap_store::StoreError::InvalidData(error.to_string()))?;
+                Ok((StatusCode::OK.as_u16(), body))
+            })
+        })
+        .await?;
+    let mut response = Response::new(Body::from(result.body));
+    *response.status_mut() = StatusCode::from_u16(result.status)
+        .map_err(|error| ApiError::Internal(error.to_string()))?;
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json"),
+    );
+    Ok(response)
 }
 
 pub(crate) async fn get_session(

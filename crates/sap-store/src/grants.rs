@@ -1,7 +1,7 @@
 //! Delegated resource grants and single-use live tickets.
 
 use sap_domain::{AppId, PrincipalId, ResourceKind, ResourceOwner, TenantId};
-use sqlx::Row;
+use sqlx::{PgConnection, Postgres, Row, Transaction};
 use uuid::Uuid;
 
 use crate::{Store, StoreError};
@@ -54,6 +54,164 @@ pub struct ConsumedTicket {
     pub origin: Option<String>,
 }
 
+/// Creates a grant inside an existing transaction when the resource belongs to the app.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_resource_grant_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    owner: ResourceOwner,
+    resource_kind: ResourceKind,
+    resource_id: Uuid,
+    user_ref: &str,
+    role: &str,
+    scopes: &[String],
+    secret_hash: &[u8],
+    ttl_seconds: i64,
+) -> Result<bool, StoreError> {
+    if !resource_owned_on(&mut *tx, owner, resource_kind, resource_id).await? {
+        return Ok(false);
+    }
+    sqlx::query(
+        "INSERT INTO resource_grants \
+         (id, secret_hash, tenant_id, app_id, resource_kind, resource_id, user_ref, \
+          role, scopes, expires_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, \
+                 now() + ($10 * interval '1 second'))",
+    )
+    .bind(id)
+    .bind(secret_hash)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .bind(resource_kind.as_str())
+    .bind(resource_id)
+    .bind(user_ref)
+    .bind(role)
+    .bind(scopes)
+    .bind(ttl_seconds)
+    .execute(&mut **tx)
+    .await?;
+    Ok(true)
+}
+
+async fn resource_owned_on(
+    conn: &mut PgConnection,
+    owner: ResourceOwner,
+    kind: ResourceKind,
+    resource_id: Uuid,
+) -> Result<bool, StoreError> {
+    let query = match kind {
+        ResourceKind::Recording => {
+            "SELECT EXISTS (SELECT 1 FROM recordings \
+             WHERE id = $1 AND tenant_id = $2 AND app_id = $3)"
+        }
+        ResourceKind::Conversation => {
+            "SELECT EXISTS (SELECT 1 FROM conversations \
+             WHERE id = $1 AND tenant_id = $2 AND app_id = $3)"
+        }
+        ResourceKind::TtsRequest => {
+            "SELECT EXISTS (SELECT 1 FROM tts_requests \
+             WHERE id = $1 AND tenant_id = $2 AND app_id = $3)"
+        }
+        ResourceKind::Speaker => {
+            "SELECT EXISTS (SELECT 1 FROM speakers \
+             WHERE id = $1 AND tenant_id = $2 AND app_id = $3)"
+        }
+    };
+    Ok(sqlx::query_scalar::<_, bool>(query)
+        .bind(resource_id)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .fetch_one(conn)
+        .await?)
+}
+
+/// Issues a live ticket inside an existing transaction.
+#[allow(clippy::too_many_arguments)]
+pub async fn issue_live_ticket_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    ticket_hash: &[u8],
+    owner: ResourceOwner,
+    grant_id: Uuid,
+    resource_kind: ResourceKind,
+    resource_id: Uuid,
+    operation: &str,
+    origin: Option<&str>,
+    ttl_seconds: i64,
+) -> Result<bool, StoreError> {
+    let result = sqlx::query(
+        "INSERT INTO live_tickets \
+         (id, grant_id, principal_id, tenant_id, app_id, resource_kind, resource_id, \
+          operation, origin, ticket_hash, expires_at, user_ref, role, scopes) \
+         SELECT $1, g.id, p.id, g.tenant_id, g.app_id, g.resource_kind, g.resource_id, \
+                $2, $3, $4, now() + ($5 * interval '1 second'), \
+                g.user_ref, g.role, g.scopes \
+         FROM resource_grants g \
+         JOIN principals p ON p.app_id = g.app_id AND p.kind = 'app' \
+         WHERE g.id = $6 AND g.tenant_id = $7 AND g.app_id = $8 \
+           AND g.resource_kind = $9 AND g.resource_id = $10 \
+           AND g.revoked_at IS NULL AND g.expires_at > now()",
+    )
+    .bind(id)
+    .bind(operation)
+    .bind(origin)
+    .bind(ticket_hash)
+    .bind(ttl_seconds)
+    .bind(grant_id)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .bind(resource_kind.as_str())
+    .bind(resource_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Issues a live ticket bound directly to an app principal inside a transaction.
+#[allow(clippy::too_many_arguments)]
+pub async fn issue_principal_live_ticket_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    ticket_hash: &[u8],
+    owner: ResourceOwner,
+    principal_id: PrincipalId,
+    resource_kind: ResourceKind,
+    resource_id: Uuid,
+    operation: &str,
+    origin: Option<&str>,
+    role: &str,
+    scopes: &[String],
+    user_ref: Option<&str>,
+    ttl_seconds: i64,
+) -> Result<bool, StoreError> {
+    if !resource_owned_on(&mut *tx, owner, resource_kind, resource_id).await? {
+        return Ok(false);
+    }
+    sqlx::query(
+        "INSERT INTO live_tickets \
+         (id, grant_id, principal_id, tenant_id, app_id, resource_kind, resource_id, \
+          operation, origin, ticket_hash, expires_at, user_ref, role, scopes) \
+         VALUES ($1, NULL, $2, $3, $4, $5, $6, $7, $8, $9, \
+                 now() + ($10 * interval '1 second'), $11, $12, $13)",
+    )
+    .bind(id)
+    .bind(principal_id.0)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .bind(resource_kind.as_str())
+    .bind(resource_id)
+    .bind(operation)
+    .bind(origin)
+    .bind(ticket_hash)
+    .bind(ttl_seconds)
+    .bind(user_ref)
+    .bind(role)
+    .bind(scopes)
+    .execute(&mut **tx)
+    .await?;
+    Ok(true)
+}
+
 impl Store {
     /// Creates a grant when the resource belongs to the app.
     #[allow(clippy::too_many_arguments)]
@@ -69,32 +227,22 @@ impl Store {
         secret_hash: &[u8],
         ttl_seconds: i64,
     ) -> Result<bool, StoreError> {
-        if !self
-            .resource_owned(owner, resource_kind, resource_id)
-            .await?
-        {
-            return Ok(false);
-        }
-        sqlx::query(
-            "INSERT INTO resource_grants \
-             (id, secret_hash, tenant_id, app_id, resource_kind, resource_id, user_ref, \
-              role, scopes, expires_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, \
-                     now() + ($10 * interval '1 second'))",
+        let mut tx = self.pool.begin().await?;
+        let created = create_resource_grant_tx(
+            &mut tx,
+            id,
+            owner,
+            resource_kind,
+            resource_id,
+            user_ref,
+            role,
+            scopes,
+            secret_hash,
+            ttl_seconds,
         )
-        .bind(id)
-        .bind(secret_hash)
-        .bind(owner.tenant_id.0)
-        .bind(owner.app_id.0)
-        .bind(resource_kind.as_str())
-        .bind(resource_id)
-        .bind(user_ref)
-        .bind(role)
-        .bind(scopes)
-        .bind(ttl_seconds)
-        .execute(&self.pool)
         .await?;
-        Ok(true)
+        tx.commit().await?;
+        Ok(created)
     }
 
     async fn resource_owned(
@@ -103,30 +251,8 @@ impl Store {
         kind: ResourceKind,
         resource_id: Uuid,
     ) -> Result<bool, StoreError> {
-        let query = match kind {
-            ResourceKind::Recording => {
-                "SELECT EXISTS (SELECT 1 FROM recordings \
-                 WHERE id = $1 AND tenant_id = $2 AND app_id = $3)"
-            }
-            ResourceKind::Conversation => {
-                "SELECT EXISTS (SELECT 1 FROM conversations \
-                 WHERE id = $1 AND tenant_id = $2 AND app_id = $3)"
-            }
-            ResourceKind::TtsRequest => {
-                "SELECT EXISTS (SELECT 1 FROM tts_requests \
-                 WHERE id = $1 AND tenant_id = $2 AND app_id = $3)"
-            }
-            ResourceKind::Speaker => {
-                "SELECT EXISTS (SELECT 1 FROM speakers \
-                 WHERE id = $1 AND tenant_id = $2 AND app_id = $3)"
-            }
-        };
-        Ok(sqlx::query_scalar::<_, bool>(query)
-            .bind(resource_id)
-            .bind(owner.tenant_id.0)
-            .bind(owner.app_id.0)
-            .fetch_one(&self.pool)
-            .await?)
+        let mut conn = self.pool.acquire().await?;
+        resource_owned_on(&mut conn, owner, kind, resource_id).await
     }
 
     /// Resolves an active grant hash.
@@ -163,16 +289,10 @@ impl Store {
         owner: ResourceOwner,
         id: Uuid,
     ) -> Result<bool, StoreError> {
-        let result = sqlx::query(
-            "UPDATE resource_grants SET revoked_at = now() \
-             WHERE id = $1 AND tenant_id = $2 AND app_id = $3 AND revoked_at IS NULL",
-        )
-        .bind(id)
-        .bind(owner.tenant_id.0)
-        .bind(owner.app_id.0)
-        .execute(&self.pool)
-        .await?;
-        Ok(result.rows_affected() == 1)
+        let mut tx = self.pool.begin().await?;
+        let revoked = revoke_resource_grant_tx(&mut tx, owner, id).await?;
+        tx.commit().await?;
+        Ok(revoked)
     }
 
     /// Issues a short-lived ticket for an active app-owned grant.
@@ -189,32 +309,22 @@ impl Store {
         origin: Option<&str>,
         ttl_seconds: i64,
     ) -> Result<bool, StoreError> {
-        let result = sqlx::query(
-            "INSERT INTO live_tickets \
-             (id, grant_id, principal_id, tenant_id, app_id, resource_kind, resource_id, \
-              operation, origin, ticket_hash, expires_at, user_ref, role, scopes) \
-             SELECT $1, g.id, p.id, g.tenant_id, g.app_id, g.resource_kind, g.resource_id, \
-                    $2, $3, $4, now() + ($5 * interval '1 second'), \
-                    g.user_ref, g.role, g.scopes \
-             FROM resource_grants g \
-             JOIN principals p ON p.app_id = g.app_id AND p.kind = 'app' \
-             WHERE g.id = $6 AND g.tenant_id = $7 AND g.app_id = $8 \
-               AND g.resource_kind = $9 AND g.resource_id = $10 \
-               AND g.revoked_at IS NULL AND g.expires_at > now()",
+        let mut tx = self.pool.begin().await?;
+        let created = issue_live_ticket_tx(
+            &mut tx,
+            id,
+            ticket_hash,
+            owner,
+            grant_id,
+            resource_kind,
+            resource_id,
+            operation,
+            origin,
+            ttl_seconds,
         )
-        .bind(id)
-        .bind(operation)
-        .bind(origin)
-        .bind(ticket_hash)
-        .bind(ttl_seconds)
-        .bind(grant_id)
-        .bind(owner.tenant_id.0)
-        .bind(owner.app_id.0)
-        .bind(resource_kind.as_str())
-        .bind(resource_id)
-        .execute(&self.pool)
         .await?;
-        Ok(result.rows_affected() == 1)
+        tx.commit().await?;
+        Ok(created)
     }
 
     /// Issues a short-lived ticket bound directly to an app principal.
@@ -366,6 +476,24 @@ impl Store {
         tx.commit().await?;
         Ok(Some(consumed))
     }
+}
+
+/// Revokes a grant inside an existing transaction.
+pub async fn revoke_resource_grant_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: ResourceOwner,
+    id: Uuid,
+) -> Result<bool, StoreError> {
+    let result = sqlx::query(
+        "UPDATE resource_grants SET revoked_at = now() \
+         WHERE id = $1 AND tenant_id = $2 AND app_id = $3 AND revoked_at IS NULL",
+    )
+    .bind(id)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .execute(&mut **tx)
+    .await?;
+    Ok(result.rows_affected() == 1)
 }
 
 fn grant_from_row(row: &sqlx::postgres::PgRow) -> Result<GrantPrincipal, StoreError> {

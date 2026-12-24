@@ -2,16 +2,27 @@
 
 mod auth;
 mod grants;
+mod idempotency;
 mod quotas;
 mod recordings;
+mod webhooks;
 
 pub use auth::{ApiKeyPrincipal, OidcPrincipal};
-pub use grants::{ConsumedTicket, GrantPrincipal};
-pub use quotas::{QuotaRequest, RateLimitDecision};
+pub use grants::{
+    ConsumedTicket, GrantPrincipal, create_resource_grant_tx, issue_live_ticket_tx,
+    issue_principal_live_ticket_tx, revoke_resource_grant_tx,
+};
+pub use idempotency::{IdempotentClaim, IdempotentResponse};
+pub use quotas::{QuotaRequest, RateLimitDecision, reserve_quota_in_tx};
+pub use webhooks::{
+    ClaimedDelivery, ClaimedVerification, EVENT_TYPES, WebhookDelivery, WebhookEndpoint,
+    create_webhook_endpoint_tx, emit_webhook_event_tx, redeliver_webhook_tx,
+    rotate_webhook_secret_tx, verify_webhook_endpoint_tx,
+};
 
 pub use recordings::{
     PrunedObjects, RecordingDeletion, RecordingEventRecord, RecordingRecord, UploadPartProgress,
-    progress_from_chunks,
+    create_recording_tx, create_session_transcription_jobs_tx, progress_from_chunks,
 };
 
 use std::collections::HashMap;
@@ -48,6 +59,15 @@ pub enum StoreError {
     /// The resource does not exist in the caller's scope.
     #[error("resource not found: {0}")]
     NotFound(String),
+    /// Required deployment configuration is missing or invalid.
+    #[error("configuration error: {0}")]
+    Configuration(String),
+    /// The request conflicts with existing state for the same operation.
+    #[error("conflict: {0}")]
+    Conflict(String),
+    /// The caller or credential is not permitted to perform the operation.
+    #[error("forbidden: {0}")]
+    Forbidden(String),
     /// A quota policy denied or exhausted a requested amount.
     #[error("quota exceeded: {dimension}")]
     QuotaExceeded {
@@ -210,14 +230,24 @@ pub struct JobSnapshot {
 #[derive(Clone)]
 pub struct Store {
     pool: PgPool,
+    webhook_key: Option<[u8; 32]>,
 }
 
 impl Store {
     /// Connects to Postgres and applies embedded migrations.
     pub async fn connect(database_url: &str) -> Result<Self, StoreError> {
+        let key = webhooks::encryption_key_from_environment()?;
+        Self::connect_with_webhook_key(database_url, key).await
+    }
+
+    /// Connects with an explicit key for encrypting webhook signing secrets.
+    pub async fn connect_with_webhook_key(
+        database_url: &str,
+        webhook_key: Option<[u8; 32]>,
+    ) -> Result<Self, StoreError> {
         let pool = PgPool::connect(database_url).await?;
         sqlx::migrate!("./migrations").run(&pool).await?;
-        Ok(Self { pool })
+        Ok(Self { pool, webhook_key })
     }
 
     /// Returns the connection pool for queries owned by other modules.
@@ -334,154 +364,8 @@ impl Store {
         queue: &str,
         priority: i16,
     ) -> Result<JobId, StoreError> {
-        validate_queue(queue)?;
-        validate_priority(priority)?;
         let mut tx = self.pool.begin().await?;
-        let exists = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM audio_objects \
-             WHERE id = $1 AND tenant_id = $2 AND app_id = $3)",
-        )
-        .bind(audio_id.0)
-        .bind(owner.tenant_id.0)
-        .bind(owner.app_id.0)
-        .fetch_one(&mut *tx)
-        .await?;
-        if !exists {
-            return Err(StoreError::NotFound("audio object not found".into()));
-        }
-        let linked_session: Option<Uuid> = sqlx::query_scalar(
-            "SELECT session_id FROM audio_objects \
-             WHERE id = $1 AND tenant_id = $2 AND app_id = $3",
-        )
-        .bind(audio_id.0)
-        .bind(owner.tenant_id.0)
-        .bind(owner.app_id.0)
-        .fetch_one(&mut *tx)
-        .await?;
-        let job_id = JobId::new();
-        if let Some(session_id) = linked_session {
-            let session_status: Option<String> = sqlx::query_scalar(
-                "SELECT status FROM sessions \
-                 WHERE id = $1 AND tenant_id = $2 AND app_id = $3 FOR UPDATE",
-            )
-            .bind(session_id)
-            .bind(owner.tenant_id.0)
-            .bind(owner.app_id.0)
-            .fetch_optional(&mut *tx)
-            .await?;
-            let Some(session_status) = session_status else {
-                return Err(StoreError::InvalidData("linked session not found".into()));
-            };
-            if session_status == "open" {
-                sqlx::query(
-                    "UPDATE sessions SET status = 'closed', closed_at = now() \
-                     WHERE id = $1 AND tenant_id = $2 AND app_id = $3",
-                )
-                .bind(session_id)
-                .bind(owner.tenant_id.0)
-                .bind(owner.app_id.0)
-                .execute(&mut *tx)
-                .await?;
-                sqlx::query(
-                    "INSERT INTO recording_events \
-                     (recording_id, event_type, payload, tenant_id, app_id) \
-                     SELECT r.id, 'status', '{\"status\":\"processing\"}'::jsonb, \
-                            r.tenant_id, r.app_id \
-                     FROM recordings r \
-                     WHERE r.session_id = $1 AND r.tenant_id = $2 AND r.app_id = $3",
-                )
-                .bind(session_id)
-                .bind(owner.tenant_id.0)
-                .bind(owner.app_id.0)
-                .execute(&mut *tx)
-                .await?;
-            }
-            sqlx::query(
-                "INSERT INTO jobs \
-                 (id, session_id, audio_id, policy, status, queue, priority, tenant_id, app_id) \
-                 VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7, $8)",
-            )
-            .bind(job_id.0)
-            .bind(session_id)
-            .bind(audio_id.0)
-            .bind(&policy)
-            .bind(queue)
-            .bind(priority)
-            .bind(owner.tenant_id.0)
-            .bind(owner.app_id.0)
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query(
-                "INSERT INTO session_jobs \
-                 (session_id, stream_id, channel_index, job_id, tenant_id, app_id) \
-                 VALUES ($1, 0, 0, $2, $3, $4) \
-                 ON CONFLICT (session_id, stream_id, channel_index) \
-                 DO UPDATE SET job_id = EXCLUDED.job_id",
-            )
-            .bind(session_id)
-            .bind(job_id.0)
-            .bind(owner.tenant_id.0)
-            .bind(owner.app_id.0)
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query(
-                "UPDATE sessions SET final_job_id = $1 \
-                 WHERE id = $2 AND tenant_id = $3 AND app_id = $4",
-            )
-            .bind(job_id.0)
-            .bind(session_id)
-            .bind(owner.tenant_id.0)
-            .bind(owner.app_id.0)
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query(
-                "INSERT INTO work_items \
-                 (id, job_id, kind, input, status, max_attempts, queue, priority, tenant_id, app_id) \
-                 VALUES ($1, $2, $3, $4::jsonb || \
-                    jsonb_build_object('stream_id', 0, 'channel_index', 0), \
-                    'pending', 3, $5, $6, $7, $8)",
-            )
-            .bind(WorkId::new().0)
-            .bind(job_id.0)
-            .bind(WorkKind::Transcribe.as_str())
-            .bind(&policy)
-            .bind(queue)
-            .bind(priority)
-            .bind(owner.tenant_id.0)
-            .bind(owner.app_id.0)
-            .execute(&mut *tx)
-            .await?;
-        } else {
-            sqlx::query(
-                "INSERT INTO jobs \
-                 (id, audio_id, policy, status, queue, priority, tenant_id, app_id) \
-                 VALUES ($1, $2, $3, 'queued', $4, $5, $6, $7)",
-            )
-            .bind(job_id.0)
-            .bind(audio_id.0)
-            .bind(&policy)
-            .bind(queue)
-            .bind(priority)
-            .bind(owner.tenant_id.0)
-            .bind(owner.app_id.0)
-            .execute(&mut *tx)
-            .await?;
-            sqlx::query(
-                "INSERT INTO work_items \
-                 (id, job_id, kind, input, status, max_attempts, queue, priority, tenant_id, app_id) \
-                 VALUES ($1, $2, $3, $4, 'pending', 3, $5, $6, $7, $8)",
-            )
-            .bind(WorkId::new().0)
-            .bind(job_id.0)
-            .bind(WorkKind::Transcribe.as_str())
-            .bind(&policy)
-            .bind(queue)
-            .bind(priority)
-            .bind(owner.tenant_id.0)
-            .bind(owner.app_id.0)
-            .execute(&mut *tx)
-            .await?;
-        }
+        let job_id = create_job_in_tx(&mut tx, owner, audio_id, policy, queue, priority).await?;
         tx.commit().await?;
         Ok(job_id)
     }
@@ -718,7 +602,8 @@ impl Store {
         )
     }
 
-    async fn release_session_quota(&self, session_id: Uuid) -> Result<(), StoreError> {
+    /// Releases a session's live concurrency reservation.
+    pub async fn release_session_quota(&self, session_id: Uuid) -> Result<(), StoreError> {
         if let Some(id) = sqlx::query_scalar::<_, Option<Uuid>>(
             "SELECT quota_reservation_id FROM sessions WHERE id = $1",
         )
@@ -814,10 +699,23 @@ impl Store {
             fencing_token: row.try_get("fencing_token")?,
             attempts: row.try_get("attempts")?,
         };
-        sqlx::query("UPDATE jobs SET status = 'running', updated_at = now() WHERE id = $1")
-            .bind(claim.job_id.0)
-            .execute(&mut *tx)
+        let started = sqlx::query(
+            "UPDATE jobs SET status = 'running', updated_at = now() \
+             WHERE id = $1 AND status <> 'running' RETURNING 1",
+        )
+        .bind(claim.job_id.0)
+        .fetch_optional(&mut *tx)
+        .await?
+        .is_some();
+        if started {
+            webhooks::emit_webhook_event_tx(
+                &mut tx,
+                claim.resource_owner,
+                "job.started",
+                serde_json::json!({"job_id": claim.job_id}),
+            )
             .await?;
+        }
         tx.commit().await?;
         Ok(Some(claim))
     }
@@ -860,16 +758,26 @@ impl Store {
         if result_update.rows_affected() != 1 {
             return Err(StoreError::LeaseLost);
         }
-        sqlx::query(
+        let succeeded = sqlx::query(
             "UPDATE jobs SET status = 'succeeded', updated_at = now() \
              WHERE id = $1 AND NOT EXISTS ( \
                  SELECT 1 FROM work_items WHERE job_id = $1 \
                  AND status IN ('pending', 'leased') \
-             )",
+             ) RETURNING 1",
         )
         .bind(claim.job_id.0)
-        .execute(&mut *tx)
-        .await?;
+        .fetch_optional(&mut *tx)
+        .await?
+        .is_some();
+        if succeeded {
+            webhooks::emit_webhook_event_tx(
+                &mut tx,
+                claim.resource_owner,
+                "job.succeeded",
+                serde_json::json!({"job_id": claim.job_id}),
+            )
+            .await?;
+        }
         tx.commit().await?;
         self.release_job_quota(claim.job_id.0).await?;
         Ok(())
@@ -968,16 +876,35 @@ impl Store {
         .bind(claim.job_id.0)
         .execute(&mut *tx)
         .await?;
-        sqlx::query(
+        let succeeded = sqlx::query(
             "UPDATE jobs SET status = 'succeeded', updated_at = now() \
              WHERE id = $1 AND NOT EXISTS ( \
                  SELECT 1 FROM work_items WHERE job_id = $1 \
                  AND status IN ('pending', 'leased') \
-             )",
+             ) RETURNING 1",
         )
         .bind(claim.job_id.0)
-        .execute(&mut *tx)
-        .await?;
+        .fetch_optional(&mut *tx)
+        .await?
+        .is_some();
+        if succeeded {
+            webhooks::emit_webhook_event_tx(
+                &mut tx,
+                claim.resource_owner,
+                "job.succeeded",
+                serde_json::json!({"job_id": claim.job_id}),
+            )
+            .await?;
+        }
+        if transcript.status == sap_domain::TranscriptStatus::Final {
+            webhooks::emit_webhook_event_tx(
+                &mut tx,
+                claim.resource_owner,
+                "transcript.ready",
+                serde_json::json!({"transcript_id": transcript_id, "job_id": claim.job_id}),
+            )
+            .await?;
+        }
         sqlx::query(
             "INSERT INTO recording_events \
              (recording_id, event_type, payload, tenant_id, app_id) \
@@ -1046,8 +973,16 @@ impl Store {
         } else {
             FailureOutcome::RetryScheduled
         };
-        if outcome == FailureOutcome::Failed {
-            fail_job_if_inactive(&mut tx, claim.job_id.0).await?;
+        if outcome == FailureOutcome::Failed
+            && fail_job_if_inactive(&mut tx, claim.job_id.0).await?
+        {
+            webhooks::emit_webhook_event_tx(
+                &mut tx,
+                claim.resource_owner,
+                "job.failed",
+                serde_json::json!({"job_id": claim.job_id}),
+            )
+            .await?;
         }
         tx.commit().await?;
         if outcome == FailureOutcome::Failed {
@@ -1066,21 +1001,56 @@ impl Store {
         policy: Value,
     ) -> Result<SessionId, StoreError> {
         let id = SessionId::new();
-        sqlx::query(
-            "INSERT INTO sessions \
-             (id, destination, draft_mode, media_type, policy, status, tenant_id, app_id) \
-             VALUES ($1, $2, $3, $4, $5, 'open', $6, $7)",
+        let mut tx = self.pool.begin().await?;
+        create_session_tx(
+            &mut tx,
+            owner,
+            id,
+            destination,
+            draft_mode,
+            media_type,
+            policy,
         )
-        .bind(id.0)
-        .bind(destination)
-        .bind(draft_mode.as_str())
-        .bind(media_type)
-        .bind(policy)
-        .bind(owner.tenant_id.0)
-        .bind(owner.app_id.0)
-        .execute(&self.pool)
         .await?;
+        tx.commit().await?;
         Ok(id)
+    }
+
+    /// Creates an open session and its live recording in one transaction.
+    pub async fn create_session_with_recording(
+        &self,
+        owner: ResourceOwner,
+        destination: &str,
+        draft_mode: DraftMode,
+        media_type: &str,
+        policy: Value,
+    ) -> Result<(SessionId, sap_domain::RecordingId), StoreError> {
+        let session_id = SessionId::new();
+        let recording_id = sap_domain::RecordingId::new();
+        let mut tx = self.pool.begin().await?;
+        create_session_tx(
+            &mut tx,
+            owner,
+            session_id,
+            destination,
+            draft_mode,
+            media_type,
+            policy,
+        )
+        .await?;
+        recordings::create_recording_tx(
+            &mut tx,
+            owner,
+            recording_id,
+            session_id,
+            sap_domain::RecordingSource::Live,
+            None,
+            None,
+            None,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok((session_id, recording_id))
     }
 
     /// Returns a durable session by identifier.
@@ -1584,6 +1554,13 @@ impl Store {
         let status: String = row.try_get("status")?;
         if status == "open" {
             close_session_input(&mut tx, owner, session_id).await?;
+            webhooks::emit_webhook_event_tx(
+                &mut tx,
+                owner,
+                "session.closed",
+                serde_json::json!({"session_id": session_id}),
+            )
+            .await?;
         }
         let combos = session_combos_in_tx(&mut tx, owner, session_id).await?;
         if combos.is_empty() {
@@ -1966,31 +1943,37 @@ impl Store {
         config: Value,
     ) -> Result<ConversationId, StoreError> {
         let id = ConversationId::new();
-        let owns_session = sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS (SELECT 1 FROM sessions \
-             WHERE id = $1 AND tenant_id = $2 AND app_id = $3)",
-        )
-        .bind(session_id.0)
-        .bind(owner.tenant_id.0)
-        .bind(owner.app_id.0)
-        .fetch_one(&self.pool)
-        .await?;
-        if !owns_session {
-            return Err(StoreError::NotFound("session not found".into()));
-        }
-        sqlx::query(
-            "INSERT INTO conversations \
-             (id, session_id, state, config, tenant_id, app_id) \
-             VALUES ($1, $2, 'active', $3, $4, $5)",
-        )
-        .bind(id.0)
-        .bind(session_id.0)
-        .bind(config)
-        .bind(owner.tenant_id.0)
-        .bind(owner.app_id.0)
-        .execute(&self.pool)
-        .await?;
+        let mut tx = self.pool.begin().await?;
+        create_conversation_tx(&mut tx, owner, id, session_id, config).await?;
+        tx.commit().await?;
         Ok(id)
+    }
+
+    /// Creates an active conversation and its session in one transaction.
+    pub async fn create_session_with_conversation(
+        &self,
+        owner: ResourceOwner,
+        destination: &str,
+        media_type: &str,
+        policy: Value,
+        config: Value,
+    ) -> Result<(SessionId, ConversationId), StoreError> {
+        let session_id = SessionId::new();
+        let conversation_id = ConversationId::new();
+        let mut tx = self.pool.begin().await?;
+        create_session_tx(
+            &mut tx,
+            owner,
+            session_id,
+            destination,
+            DraftMode::Server,
+            media_type,
+            policy,
+        )
+        .await?;
+        create_conversation_tx(&mut tx, owner, conversation_id, session_id, config).await?;
+        tx.commit().await?;
+        Ok((session_id, conversation_id))
     }
 
     /// Returns a conversation by identifier.
@@ -2166,33 +2149,7 @@ impl Store {
         assistant_text: &str,
     ) -> Result<TurnId, StoreError> {
         let mut tx = self.pool.begin().await?;
-        let state: String = sqlx::query_scalar(
-            "SELECT state FROM conversations \
-             WHERE id = $1 AND tenant_id = $2 AND app_id = $3 FOR SHARE",
-        )
-        .bind(conversation_id.0)
-        .bind(owner.tenant_id.0)
-        .bind(owner.app_id.0)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or_else(|| StoreError::NotFound("conversation not found".into()))?;
-        if state != "active" {
-            return Err(StoreError::Validation("conversation is stopped".into()));
-        }
-        let id = TurnId::new();
-        sqlx::query(
-            "INSERT INTO conversation_turns \
-             (id, conversation_id, user_text, assistant_text, tenant_id, app_id) \
-             VALUES ($1, $2, $3, $4, $5, $6)",
-        )
-        .bind(id.0)
-        .bind(conversation_id.0)
-        .bind(user_text)
-        .bind(assistant_text)
-        .bind(owner.tenant_id.0)
-        .bind(owner.app_id.0)
-        .execute(&mut *tx)
-        .await?;
+        let id = add_turn_tx(&mut tx, owner, conversation_id, user_text, assistant_text).await?;
         tx.commit().await?;
         Ok(id)
     }
@@ -2311,23 +2268,10 @@ impl Store {
         external_id: &str,
         display_name: Option<&str>,
     ) -> Result<SpeakerId, StoreError> {
-        if external_id.trim().is_empty() {
-            return Err(StoreError::Validation(
-                "external_id must not be empty".into(),
-            ));
-        }
         let id = SpeakerId::new();
-        sqlx::query(
-            "INSERT INTO speakers (id, external_id, display_name, tenant_id, app_id) \
-             VALUES ($1, $2, $3, $4, $5)",
-        )
-        .bind(id.0)
-        .bind(external_id)
-        .bind(display_name)
-        .bind(owner.tenant_id.0)
-        .bind(owner.app_id.0)
-        .execute(&self.pool)
-        .await?;
+        let mut tx = self.pool.begin().await?;
+        create_speaker_tx(&mut tx, owner, id, external_id, display_name).await?;
+        tx.commit().await?;
         Ok(id)
     }
 
@@ -2756,6 +2700,13 @@ async fn enqueue_session_assembly(
         .bind(owner.app_id.0)
         .execute(&mut **tx)
         .await?;
+        webhooks::emit_webhook_event_tx(
+            tx,
+            owner,
+            "job.created",
+            serde_json::json!({"job_id": job_id, "audio_id": null}),
+        )
+        .await?;
         job_ids.push(job_id);
     }
     sqlx::query(
@@ -2774,20 +2725,56 @@ async fn enqueue_session_assembly(
 async fn fail_job_if_inactive(
     tx: &mut Transaction<'_, Postgres>,
     job_id: Uuid,
-) -> Result<(), StoreError> {
-    let updated = sqlx::query(
+) -> Result<bool, StoreError> {
+    let changed = sqlx::query(
         "UPDATE jobs SET status = 'failed', updated_at = now() \
-         WHERE id = $1 AND NOT EXISTS ( \
+         WHERE id = $1 AND status <> 'failed' AND NOT EXISTS ( \
              SELECT 1 FROM work_items WHERE job_id = $1 \
              AND status IN ('pending', 'leased') \
-         )",
+         ) RETURNING 1",
     )
     .bind(job_id)
-    .execute(&mut **tx)
-    .await?;
-    if updated.rows_affected() == 1 {
+    .fetch_optional(&mut **tx)
+    .await?
+    .is_some();
+    if changed {
         emit_recording_status_event(tx, job_id).await?;
     }
+    Ok(changed)
+}
+
+/// Creates an active conversation for an owned session inside an existing transaction.
+pub async fn create_conversation_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: ResourceOwner,
+    id: ConversationId,
+    session_id: SessionId,
+    config: Value,
+) -> Result<(), StoreError> {
+    let owns_session = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM sessions \
+         WHERE id = $1 AND tenant_id = $2 AND app_id = $3)",
+    )
+    .bind(session_id.0)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .fetch_one(&mut **tx)
+    .await?;
+    if !owns_session {
+        return Err(StoreError::NotFound("session not found".into()));
+    }
+    sqlx::query(
+        "INSERT INTO conversations \
+         (id, session_id, state, config, tenant_id, app_id) \
+         VALUES ($1, $2, 'active', $3, $4, $5)",
+    )
+    .bind(id.0)
+    .bind(session_id.0)
+    .bind(config)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
@@ -2895,6 +2882,373 @@ async fn emit_recording_status_event(
     .bind(app_id)
     .execute(&mut **tx)
     .await?;
+    Ok(())
+}
+
+/// Stops an active conversation inside an existing transaction.
+///
+/// Returns `None` when the conversation does not exist, otherwise whether it changed.
+pub async fn stop_conversation_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: ResourceOwner,
+    id: ConversationId,
+) -> Result<Option<bool>, StoreError> {
+    let row = sqlx::query(
+        "SELECT session_id, state FROM conversations \
+         WHERE id = $1 AND tenant_id = $2 AND app_id = $3 FOR UPDATE",
+    )
+    .bind(id.0)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let state: String = row.try_get("state")?;
+    if state != "active" {
+        return Ok(Some(false));
+    }
+    let session_id: Uuid = row.try_get("session_id")?;
+    sqlx::query(
+        "UPDATE conversations SET state = 'stopped', stopped_at = now() \
+         WHERE id = $1 AND tenant_id = $2 AND app_id = $3",
+    )
+    .bind(id.0)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .execute(&mut **tx)
+    .await?;
+    let status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM sessions \
+         WHERE id = $1 AND tenant_id = $2 AND app_id = $3 FOR UPDATE",
+    )
+    .bind(session_id)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if status.as_deref() == Some("open") {
+        close_session_input(tx, owner, SessionId(session_id)).await?;
+    }
+    Ok(Some(true))
+}
+
+/// Creates a speaker inside an existing transaction.
+pub async fn create_speaker_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: ResourceOwner,
+    id: SpeakerId,
+    external_id: &str,
+    display_name: Option<&str>,
+) -> Result<(), StoreError> {
+    if external_id.trim().is_empty() {
+        return Err(StoreError::Validation(
+            "external_id must not be empty".into(),
+        ));
+    }
+    sqlx::query(
+        "INSERT INTO speakers (id, external_id, display_name, tenant_id, app_id) \
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(id.0)
+    .bind(external_id)
+    .bind(display_name)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Stores a completed conversation turn inside an existing transaction.
+pub async fn add_turn_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: ResourceOwner,
+    conversation_id: ConversationId,
+    user_text: &str,
+    assistant_text: &str,
+) -> Result<TurnId, StoreError> {
+    let state: String = sqlx::query_scalar(
+        "SELECT state FROM conversations \
+         WHERE id = $1 AND tenant_id = $2 AND app_id = $3 FOR SHARE",
+    )
+    .bind(conversation_id.0)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| StoreError::NotFound("conversation not found".into()))?;
+    if state != "active" {
+        return Err(StoreError::Validation("conversation is stopped".into()));
+    }
+    let id = TurnId::new();
+    sqlx::query(
+        "INSERT INTO conversation_turns \
+         (id, conversation_id, user_text, assistant_text, tenant_id, app_id) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(id.0)
+    .bind(conversation_id.0)
+    .bind(user_text)
+    .bind(assistant_text)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .execute(&mut **tx)
+    .await?;
+    Ok(id)
+}
+
+/// Associates a job with its active concurrency reservation inside a transaction.
+pub async fn set_job_quota_reservation_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: ResourceOwner,
+    job_id: JobId,
+    reservation_id: Uuid,
+) -> Result<(), StoreError> {
+    let result = sqlx::query(
+        "UPDATE jobs SET quota_reservation_id = $3 \
+         WHERE id = $1 AND tenant_id = $2 AND app_id = $4",
+    )
+    .bind(job_id.0)
+    .bind(owner.tenant_id.0)
+    .bind(reservation_id)
+    .bind(owner.app_id.0)
+    .execute(&mut **tx)
+    .await?;
+    if result.rows_affected() != 1 {
+        return Err(StoreError::NotFound("job not found".into()));
+    }
+    Ok(())
+}
+
+/// Associates a live session with its active concurrency reservation inside a transaction.
+pub async fn set_session_quota_reservation_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: ResourceOwner,
+    session_id: SessionId,
+    reservation_id: Uuid,
+) -> Result<(), StoreError> {
+    let result = sqlx::query(
+        "UPDATE sessions SET quota_reservation_id = $3 \
+         WHERE id = $1 AND tenant_id = $2 AND app_id = $4",
+    )
+    .bind(session_id.0)
+    .bind(owner.tenant_id.0)
+    .bind(reservation_id)
+    .bind(owner.app_id.0)
+    .execute(&mut **tx)
+    .await?;
+    if result.rows_affected() != 1 {
+        return Err(StoreError::NotFound("session not found".into()));
+    }
+    Ok(())
+}
+
+/// Sets the first billing user reference on a session inside a transaction.
+pub async fn set_session_user_ref_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: ResourceOwner,
+    session_id: SessionId,
+    user_ref: &str,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "UPDATE sessions SET user_ref = $3 \
+         WHERE id = $1 AND tenant_id = $2 AND app_id = $4 AND user_ref IS NULL",
+    )
+    .bind(session_id.0)
+    .bind(owner.tenant_id.0)
+    .bind(user_ref)
+    .bind(owner.app_id.0)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Creates an open session inside an existing transaction.
+pub async fn create_session_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: ResourceOwner,
+    id: SessionId,
+    destination: &str,
+    draft_mode: DraftMode,
+    media_type: &str,
+    policy: Value,
+) -> Result<(), StoreError> {
+    sqlx::query(
+        "INSERT INTO sessions \
+         (id, destination, draft_mode, media_type, policy, status, tenant_id, app_id) \
+         VALUES ($1, $2, $3, $4, $5, 'open', $6, $7)",
+    )
+    .bind(id.0)
+    .bind(destination)
+    .bind(draft_mode.as_str())
+    .bind(media_type)
+    .bind(policy)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+/// Creates a job and its first work item inside an existing transaction.
+pub async fn create_job_in_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: ResourceOwner,
+    audio_id: AudioObjectId,
+    policy: Value,
+    queue: &str,
+    priority: i16,
+) -> Result<JobId, StoreError> {
+    validate_queue(queue)?;
+    validate_priority(priority)?;
+    let exists = sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS (SELECT 1 FROM audio_objects \
+         WHERE id = $1 AND tenant_id = $2 AND app_id = $3)",
+    )
+    .bind(audio_id.0)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .fetch_one(&mut **tx)
+    .await?;
+    if !exists {
+        return Err(StoreError::NotFound("audio object not found".into()));
+    }
+    let linked_session: Option<Uuid> = sqlx::query_scalar(
+        "SELECT session_id FROM audio_objects \
+         WHERE id = $1 AND tenant_id = $2 AND app_id = $3",
+    )
+    .bind(audio_id.0)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .fetch_one(&mut **tx)
+    .await?;
+    let job_id = JobId::new();
+    if let Some(session_id) = linked_session {
+        let session_status: Option<String> = sqlx::query_scalar(
+            "SELECT status FROM sessions \
+             WHERE id = $1 AND tenant_id = $2 AND app_id = $3 FOR UPDATE",
+        )
+        .bind(session_id)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .fetch_optional(&mut **tx)
+        .await?;
+        let Some(session_status) = session_status else {
+            return Err(StoreError::InvalidData("linked session not found".into()));
+        };
+        if session_status == "open" {
+            close_session_input(tx, owner, SessionId(session_id)).await?;
+        }
+        sqlx::query(
+            "INSERT INTO jobs \
+             (id, session_id, audio_id, policy, status, queue, priority, tenant_id, app_id) \
+             VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7, $8)",
+        )
+        .bind(job_id.0)
+        .bind(session_id)
+        .bind(audio_id.0)
+        .bind(&policy)
+        .bind(queue)
+        .bind(priority)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO session_jobs \
+             (session_id, stream_id, channel_index, job_id, tenant_id, app_id) \
+             VALUES ($1, 0, 0, $2, $3, $4) \
+             ON CONFLICT (session_id, stream_id, channel_index) \
+             DO UPDATE SET job_id = EXCLUDED.job_id",
+        )
+        .bind(session_id)
+        .bind(job_id.0)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query(
+            "UPDATE sessions SET final_job_id = $1 \
+             WHERE id = $2 AND tenant_id = $3 AND app_id = $4",
+        )
+        .bind(job_id.0)
+        .bind(session_id)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO work_items \
+             (id, job_id, kind, input, status, max_attempts, queue, priority, tenant_id, app_id) \
+             VALUES ($1, $2, $3, $4::jsonb || \
+                jsonb_build_object('stream_id', 0, 'channel_index', 0), \
+                'pending', 3, $5, $6, $7, $8)",
+        )
+        .bind(WorkId::new().0)
+        .bind(job_id.0)
+        .bind(WorkKind::Transcribe.as_str())
+        .bind(&policy)
+        .bind(queue)
+        .bind(priority)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .execute(&mut **tx)
+        .await?;
+    } else {
+        sqlx::query(
+            "INSERT INTO jobs \
+             (id, audio_id, policy, status, queue, priority, tenant_id, app_id) \
+             VALUES ($1, $2, $3, 'queued', $4, $5, $6, $7)",
+        )
+        .bind(job_id.0)
+        .bind(audio_id.0)
+        .bind(&policy)
+        .bind(queue)
+        .bind(priority)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO work_items \
+             (id, job_id, kind, input, status, max_attempts, queue, priority, tenant_id, app_id) \
+             VALUES ($1, $2, $3, $4, 'pending', 3, $5, $6, $7, $8)",
+        )
+        .bind(WorkId::new().0)
+        .bind(job_id.0)
+        .bind(WorkKind::Transcribe.as_str())
+        .bind(&policy)
+        .bind(queue)
+        .bind(priority)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .execute(&mut **tx)
+        .await?;
+    }
+    webhooks::emit_webhook_event_tx(
+        tx,
+        owner,
+        "job.created",
+        serde_json::json!({"job_id": job_id, "audio_id": audio_id}),
+    )
+    .await?;
+    Ok(job_id)
+}
+
+/// Records a pre-created TTS request inside an existing transaction.
+pub async fn create_tts_request_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: ResourceOwner,
+    id: Uuid,
+) -> Result<(), StoreError> {
+    sqlx::query("INSERT INTO tts_requests (id, tenant_id, app_id) VALUES ($1, $2, $3)")
+        .bind(id)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .execute(&mut **tx)
+        .await?;
     Ok(())
 }
 

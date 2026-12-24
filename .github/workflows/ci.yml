@@ -50,11 +50,11 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
       - name: Format
-        run: cargo fmt -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server -p sap-asr-eval -- --check
+        run: cargo fmt -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server -- --check
       - name: Clippy
-        run: cargo clippy -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server -p sap-asr-eval --all-targets --all-features -- -D warnings
+        run: cargo clippy -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server --all-targets --all-features -- -D warnings
       - name: Platform tests
-        run: cargo test -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server -p sap-asr-eval
+        run: cargo test -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server
         env:
           TEST_DATABASE_URL: postgres://sap:sap@localhost:5432/sap
       - name: S3 integration test

@@ -1,0 +1,70 @@
+{
+  "corpus_version": "pilot-1",
+  "manifest_path": "eval/corpus/pilot-v1.json",
+  "fleurs": [
+    {
+      "language": "en",
+      "config": "en_us",
+      "split": "dev",
+      "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+      "count": 3
+    },
+    {
+      "language": "fr",
+      "config": "fr_fr",
+      "split": "dev",
+      "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+      "count": 3
+    },
+    {
+      "language": "es",
+      "config": "es_419",
+      "split": "dev",
+      "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+      "count": 3
+    }
+  ],
+  "ami_rows": [
+    {
+      "id": "ami-meeting-en-001",
+      "offset": 3
+    },
+    {
+      "id": "ami-meeting-en-002",
+      "offset": 10
+    },
+    {
+      "id": "ami-meeting-en-003",
+      "offset": 2002
+    },
+    {
+      "id": "ami-meeting-en-004",
+      "offset": 2003
+    }
+  ],
+  "ami": {
+    "dataset": "edinburghcstr/ami",
+    "revision": "46f28f2503e2ec48f8867a84eef356c70476beab",
+    "config": "ihm",
+    "split": "test"
+  },
+  "composed": [
+    {
+      "id": "mixed-en-fr-es-001",
+      "session": "mixed-pilot-001",
+      "languages": ["en", "fr", "es"]
+    }
+  ],
+  "licenses": {
+    "fleurs": {
+      "spdx": "CC-BY-4.0",
+      "url": "https://creativecommons.org/licenses/by/4.0/",
+      "attribution": "Google FLEURS speech corpus, CC BY 4.0"
+    },
+    "ami": {
+      "spdx": "CC-BY-4.0",
+      "url": "https://creativecommons.org/licenses/by/4.0/",
+      "attribution": "AMI Meeting Corpus, CC BY 4.0"
+    }
+  }
+}

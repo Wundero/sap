@@ -12,11 +12,15 @@ Build the command once:
 cargo build -p sap-asr-eval
 ```
 
-Validate and fetch a corpus. Media lives outside git, under the data directory:
+Acquire the pilot and verify its checksums. Media lives outside git, under the data
+directory:
 
 ```bash
-target/debug/sap-asr-eval validate --corpus <manifest.json>
-target/debug/sap-asr-eval fetch --corpus <manifest.json> --data-dir /srv/sap-eval
+python3 eval/tools/acquire_pilot.py \
+  --spec eval/acquisition/pilot-v1.json --data-dir /srv/sap-eval
+
+target/debug/sap-asr-eval validate --corpus eval/corpus/pilot-v1.json
+target/debug/sap-asr-eval fetch --corpus eval/corpus/pilot-v1.json --data-dir /srv/sap-eval
 ```
 
 Point [models.example.json](models.example.json) at the running model services, then run and
@@ -24,11 +28,11 @@ report:
 
 ```bash
 target/debug/sap-asr-eval run \
-  --corpus <manifest.json> --data-dir /srv/sap-eval \
+  --corpus eval/corpus/pilot-v1.json --data-dir /srv/sap-eval \
   --models eval/models.example.json --output /srv/sap-eval/runs/current.json
 
 target/debug/sap-asr-eval report \
-  --corpus <manifest.json> --run /srv/sap-eval/runs/current.json \
+  --corpus eval/corpus/pilot-v1.json --run /srv/sap-eval/runs/current.json \
   --baseline /srv/sap-eval/runs/baseline.json
 ```
 
@@ -66,6 +70,10 @@ reference, split, or audio changes.
         "url": "https://example.org/recording.wav",
         "sha256": "<64 lower-case hexadecimal characters>"
       },
+      "source": {
+        "description": "Dataset, archive member, row, or composition description",
+        "url": "https://example.org/source"
+      },
       "license": {
         "spdx": "CC-BY-4.0",
         "url": "https://example.org/license",
@@ -89,8 +97,8 @@ reference, split, or audio changes.
 - `split` is `dev` for choosing settings and `test` for comparisons. Do not put material
   from one session in both.
 - `access` is `public` or `restricted`. Public items need a reviewable license URL,
-  attribution, and a source URL unless the media is delivered through another documented
-  acquisition process.
+  attribution, and either a direct audio URL or a `source` record for archived or derived
+  media. The acquisition specification records the exact pinned source and selection.
 - `origin` is `natural` or `composed`. Composed items are joined language turns and are
   scored per turn.
 - `reference.kind` is `human_verified` or `model_generated`. Model-generated text is
@@ -112,15 +120,18 @@ profile changes the intended comparison, and bump `NORMALIZATION_VERSION` when r
 
 ## Corpus sourcing status
 
-Candidates checked while writing the first suite; availability and terms must be rechecked
-at acquisition:
+The checked-in `pilot-v1` corpus has 14 short items and exists to exercise acquisition,
+scoring, and model wiring. It is too small to decide whether one model is better.
 
-| Domain | Candidate | Terms | Notes |
+| Domain | Acquired pilot | Terms | Notes |
 |---|---|---|---|
-| Meetings | AMI (`edinburghcstr/ami` on Hugging Face) | CC BY 4.0 | English, multi-speaker meeting segments. Media is packaged in parquet files and needs an extraction step before it can be placed in the data directory. |
-| Misc | FLEURS (`google/fleurs`) | CC BY 4.0 | English, French, Spanish read speech. Audio is distributed in language archives; choose clips and record per-file checksums at intake. |
-| Classrooms | Not selected | — | Prefer lectures with human-checked transcripts and explicit open terms. |
-| Therapy | Not selected | — | Include a public sample only with explicit uploader permission. Otherwise omit the group. |
+| Meetings | 4 AMI segments from two English meetings | CC BY 4.0 | Short speaker turns, two sessions. |
+| Misc | 3 FLEURS speakers each for English, French, and Spanish | CC BY 4.0 | Read speech. A composed English/French/Spanish turn recording is included separately. |
+| Classrooms | None | — | Prefer lectures with human-checked transcripts and explicit open terms. |
+| Therapy | None | — | Include a public sample only with explicit uploader permission. Otherwise omit the group. |
 
 Do not add a recording merely because it is public on a video site. Uploader permission or
 an explicit license is required. Automatic captions are never human-verified references.
+The AMI rows are fetched through the Hugging Face dataset viewer; FLEURS clips are streamed
+from a pinned development archive and converted from float WAV to mono PCM16. Each item's
+`source` records those details.

@@ -176,6 +176,7 @@ mod tests {
                     url: None,
                     sha256: "a".repeat(64),
                 },
+                source: None,
                 license: License {
                     spdx: "LicenseRef-test".into(),
                     url: String::new(),

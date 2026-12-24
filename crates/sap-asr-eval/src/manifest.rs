@@ -33,6 +33,9 @@ pub struct Item {
     pub origin: Origin,
     /// Media location and source.
     pub audio: AudioSource,
+    /// How the media was obtained when the download is not a direct audio URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Provenance>,
     /// License evidence for the media and reference.
     pub license: License,
     /// Language-labelled reference turns.
@@ -79,6 +82,16 @@ pub struct AudioSource {
     pub url: Option<String>,
     /// Lower-case hexadecimal SHA-256 digest of the audio file.
     pub sha256: String,
+}
+
+/// Human-readable origin for archived or composed media.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Provenance {
+    /// Dataset, archive member, row, or composition description.
+    pub description: String,
+    /// Reference page for the origin.
+    #[serde(default)]
+    pub url: String,
 }
 
 /// License and attribution evidence.
@@ -215,6 +228,28 @@ impl Item {
                 )));
             }
         }
+        if let Some(source) = &self.source {
+            if source.description.trim().is_empty() {
+                return Err(invalid(format!(
+                    "item {:?} provenance needs a description",
+                    self.id
+                )));
+            }
+            if self.access == Access::Public
+                && source.url.trim().is_empty()
+                && self.audio.url.is_none()
+            {
+                return Err(invalid(format!(
+                    "public item {:?} needs a provenance URL or direct audio URL",
+                    self.id
+                )));
+            }
+        } else if self.access == Access::Public && self.audio.url.is_none() {
+            return Err(invalid(format!(
+                "public item {:?} needs an audio URL or provenance record",
+                self.id
+            )));
+        }
         if self.license.spdx.trim().is_empty() {
             return Err(invalid(format!("item {:?} must name its license", self.id)));
         }
@@ -280,6 +315,7 @@ mod tests {
                 url: Some("https://example.test/one.wav".into()),
                 sha256: "a".repeat(64),
             },
+            source: None,
             license: License {
                 spdx: "CC-BY-4.0".into(),
                 url: "https://example.test/terms".into(),
@@ -334,6 +370,23 @@ mod tests {
         let mut unknown_license = item();
         unknown_license.license.spdx = "NOASSERTION".into();
         assert!(corpus(vec![unknown_license]).validate().is_err());
+    }
+
+    #[test]
+    fn archived_public_media_need_a_traceable_source() {
+        let mut archived = item();
+        archived.audio.url = None;
+        archived.source = Some(Provenance {
+            description: "dataset row 1".into(),
+            url: "https://example.test/dataset".into(),
+        });
+        corpus(vec![archived.clone()]).validate().unwrap();
+
+        archived.source = Some(Provenance {
+            description: "dataset row 1".into(),
+            url: String::new(),
+        });
+        assert!(corpus(vec![archived]).validate().is_err());
     }
 
     #[test]

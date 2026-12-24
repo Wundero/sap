@@ -505,6 +505,7 @@ mod tests {
                 url: Some("https://example.test/audio.wav".into()),
                 sha256: "a".repeat(64),
             },
+            source: None,
             license: License {
                 spdx: "CC-BY-4.0".into(),
                 url: "https://example.test/terms".into(),

@@ -1352,3 +1352,4 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - Evaluation normalization is independent of ROVER voting normalization: English folds diacritics while French and Spanish retain them, and apostrophes join adjoining letters.
 - Per-model and consensus scores are captured from the same production `ChunkedTranscriber` run by wrapping each transcriber; model failures are excluded while successful consensus is scored.
 - Mixed-language references have no timestamps: language is attributed from the word alignment, with insertions charged to the next reference language (or previous at the end).
+- The pilot corpus uses pinned FLEURS development archives (float WAV, converted to mono PCM16) and AMI rows from the Hugging Face dataset viewer; a composed recording joins English, French, and Spanish turns for mixed-language scoring. Classroom and therapy audio remain uncovered.

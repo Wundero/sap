@@ -145,7 +145,9 @@ pub enum FetchError {
     #[error("media file operation failed: {0}")]
     Io(#[from] std::io::Error),
     /// A public recording has neither media nor a download location.
-    #[error("item {id:?} is missing {path:?} and has no source URL")]
+    #[error(
+        "item {id:?} is missing {path:?}; run its acquisition recipe or add a direct source URL"
+    )]
     MissingSource {
         /// Item identifier.
         id: String,
@@ -192,6 +194,7 @@ mod tests {
                 url: None,
                 sha256: "a".repeat(64),
             },
+            source: None,
             license: License {
                 spdx: "LicenseRef-private".into(),
                 url: String::new(),

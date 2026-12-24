@@ -191,6 +191,7 @@ fn schemas() -> Value {
     let mut schemas = json!({
                         "CreateJob": {
                             "type": "object",
+                            "additionalProperties": false,
                             "required": ["audio_id"],
                             "properties": {
                                 "audio_id": {"type": "string", "format": "uuid"},
@@ -248,6 +249,7 @@ fn schemas() -> Value {
                         },
                         "CreateSession": {
                             "type": "object",
+                            "additionalProperties": false,
                             "properties": {
                                 "destination": {"type": "string"},
                                 "draft_mode": {"type": "string", "enum": ["server", "client"]},
@@ -281,7 +283,7 @@ fn schemas() -> Value {
                             "required": ["external_id"],
                             "additionalProperties": false,
                             "properties": {
-                                "external_id": {"type": "string"},
+                                "external_id": {"type": "string", "minLength": 1},
                                 "display_name": {"type": ["string", "null"]},
                                 "grant": {
                                     "anyOf": [
@@ -368,6 +370,59 @@ fn schemas() -> Value {
                                     "session.closed",
                                     "transcript.ready"
                                 ]
+                            },
+                            "WebhookEventEnvelope": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": ["id", "type", "createdAt", "data"],
+                                "properties": {
+                                    "id": {"type": "string", "minLength": 1},
+                                    "type": {"type": "string", "minLength": 1},
+                                    "createdAt": {"type": "string", "minLength": 1},
+                                    "data": {}
+                                }
+                            },
+                            "WebhookEndpointVerificationData": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": ["challenge"],
+                                "properties": {
+                                    "challenge": {"type": "string", "minLength": 1}
+                                }
+                            },
+                            "JobCreatedEventData": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": ["job_id", "audio_id"],
+                                "properties": {
+                                    "job_id": {"type": "string", "minLength": 1},
+                                    "audio_id": {"type": ["string", "null"], "minLength": 1}
+                                }
+                            },
+                            "JobEventData": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": ["job_id"],
+                                "properties": {
+                                    "job_id": {"type": "string", "minLength": 1}
+                                }
+                            },
+                            "SessionClosedEventData": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": ["session_id"],
+                                "properties": {
+                                    "session_id": {"type": "string", "minLength": 1}
+                                }
+                            },
+                            "TranscriptReadyEventData": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": ["transcript_id", "job_id"],
+                                "properties": {
+                                    "transcript_id": {"type": "string", "minLength": 1},
+                                    "job_id": {"type": "string", "minLength": 1}
+                                }
                             },
                             "WebhookEndpoint": {
                                 "type": "object",
@@ -472,6 +527,7 @@ fn schemas() -> Value {
         json!({
                             "NewGrant": {
                                 "type": "object",
+                                "additionalProperties": false,
                                 "required": ["user_ref"],
                                 "properties": {
                                     "user_ref": {"type": "string", "minLength": 1, "maxLength": 512},
@@ -498,6 +554,7 @@ fn schemas() -> Value {
                             },
                             "CreateRecording": {
                                 "type": "object",
+                                "additionalProperties": false,
                                 "required": ["source"],
                                 "properties": {
                                     "source": {"type": "string", "enum": ["live", "upload"]},
@@ -796,12 +853,14 @@ fn schemas() -> Value {
                             },
                             "RetryRecordingTranscription": {
                                 "type": "object",
+                                "additionalProperties": false,
                                 "properties": {
                                     "policy": {"type": "object", "additionalProperties": true}
                                 }
                             },
                             "FinalizeRecording": {
                                 "type": "object",
+                                "additionalProperties": false,
                                 "properties": {
                                     "checksum_sha256": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}
                                 }
@@ -961,9 +1020,10 @@ fn schemas() -> Value {
                             },
                             "CreateTurn": {
                                 "type": "object",
+                                "additionalProperties": false,
                                 "required": ["text"],
                                 "properties": {
-                                    "text": {"type": "string", "minLength": 1}
+                                    "text": {"type": "string", "minLength": 1, "pattern": "\\S"}
                                 }
                             },
                             "CreatedTurn": {

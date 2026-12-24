@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { SapApiError, createSapClient } from "../src/index";
 
-const jobInput = { audio_id: "audio-1" };
+const jobInput = { audio_id: "11111111-1111-4111-8111-111111111111" };
 
 function json(status: number, body: unknown = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -189,7 +189,7 @@ describe("managed client", () => {
     await client.grants.revokeGrant("grant-1");
     const ticket = await client.grants.createLiveTicket({
       resource_kind: "recording",
-      resource_id: "rec-1",
+      resource_id: "22222222-2222-4222-8222-222222222222",
       operation: "stream",
     });
     expect(ticket.expires_in_seconds).toBe(90);
@@ -211,7 +211,7 @@ describe("managed client", () => {
         url: "https://sap.example.com/v1/live-tickets",
         method: "POST",
         auth: "Bearer sapk_test",
-        body: { resource_kind: "recording", resource_id: "rec-1", operation: "stream" },
+        body: { resource_kind: "recording", resource_id: "22222222-2222-4222-8222-222222222222", operation: "stream" },
       },
     ]);
   });

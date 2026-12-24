@@ -1044,6 +1044,13 @@ export interface components {
             /** @enum {string} */
             status: "queued" | "running" | "succeeded" | "failed";
         };
+        JobCreatedEventData: {
+            audio_id: string | null;
+            job_id: string;
+        };
+        JobEventData: {
+            job_id: string;
+        };
         JobIds: {
             job_ids: string[];
         };
@@ -1203,6 +1210,9 @@ export interface components {
             /** @enum {string} */
             status: "open" | "closed";
         };
+        SessionClosedEventData: {
+            session_id: string;
+        };
         SessionTranscript: {
             /** Format: uuid */
             final_job_id: string | null;
@@ -1238,6 +1248,10 @@ export interface components {
             /** @enum {string} */
             status: "provisional" | "final" | "superseded";
             utterances: components["schemas"]["TranscriptUtterance"][];
+        };
+        TranscriptReadyEventData: {
+            job_id: string;
+            transcript_id: string;
         };
         TranscriptRevision: {
             channel_index: number;
@@ -1316,6 +1330,15 @@ export interface components {
             url: string;
         };
         WebhookEndpointList: components["schemas"]["WebhookEndpoint"][];
+        WebhookEndpointVerificationData: {
+            challenge: string;
+        };
+        WebhookEventEnvelope: {
+            createdAt: string;
+            data: unknown;
+            id: string;
+            type: string;
+        };
         /** @enum {string} */
         WebhookEventType: "job.created" | "job.started" | "job.succeeded" | "job.failed" | "session.closed" | "transcript.ready";
     };

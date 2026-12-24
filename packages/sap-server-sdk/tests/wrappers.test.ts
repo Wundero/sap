@@ -305,7 +305,7 @@ describe("remaining public wrappers", () => {
       () =>
         client.grants.createLiveTicket({
           resource_kind: "recording",
-          resource_id: "rec-1",
+          resource_id: "22222222-2222-4222-8222-222222222222",
           operation: "download" as "stream",
         }),
       () => client.tts.stream({ text: "" }),
@@ -350,7 +350,7 @@ describe("remaining public wrappers", () => {
     await expect(
       client.grants.createLiveTicket({
         resource_kind: "recording",
-        resource_id: "rec-1",
+        resource_id: "22222222-2222-4222-8222-222222222222",
         operation: "stream",
         extra: true,
       } as unknown as {
@@ -362,7 +362,7 @@ describe("remaining public wrappers", () => {
     await expect(
       client.grants.createLiveTicket({
         resource_kind: "conversation",
-        resource_id: "conv-1",
+        resource_id: "33333333-3333-4333-8333-333333333333",
         operation: "events" as "stream",
       }),
     ).rejects.toThrow();
@@ -413,17 +413,17 @@ describe("remaining public wrappers", () => {
     const client = createSapClient({ baseUrl: "https://sap.example.com", credential: "sapk_test", fetch });
     await client.grants.createLiveTicket({
       resource_kind: "recording",
-      resource_id: "rec-1",
+      resource_id: "22222222-2222-4222-8222-222222222222",
       operation: "events",
     });
     await client.grants.createLiveTicket({
       resource_kind: "conversation",
-      resource_id: "conv-1",
+      resource_id: "33333333-3333-4333-8333-333333333333",
       operation: "stream",
     });
     expect(requests.map((request) => JSON.parse(String(request.body)))).toEqual([
-      { resource_kind: "recording", resource_id: "rec-1", operation: "events" },
-      { resource_kind: "conversation", resource_id: "conv-1", operation: "stream" },
+      { resource_kind: "recording", resource_id: "22222222-2222-4222-8222-222222222222", operation: "events" },
+      { resource_kind: "conversation", resource_id: "33333333-3333-4333-8333-333333333333", operation: "stream" },
     ]);
   });
 });

@@ -130,6 +130,7 @@
         "type": "object"
       },
       "CreateJob": {
+        "additionalProperties": false,
         "properties": {
           "audio_id": {
             "format": "uuid",
@@ -202,6 +203,7 @@
         ]
       },
       "CreateRecording": {
+        "additionalProperties": false,
         "properties": {
           "checksum_sha256": {
             "pattern": "^[0-9a-fA-F]{64}$",
@@ -264,6 +266,7 @@
         "type": "object"
       },
       "CreateSession": {
+        "additionalProperties": false,
         "properties": {
           "destination": {
             "type": "string"
@@ -295,6 +298,7 @@
             ]
           },
           "external_id": {
+            "minLength": 1,
             "type": "string"
           },
           "grant": {
@@ -330,9 +334,11 @@
         "type": "object"
       },
       "CreateTurn": {
+        "additionalProperties": false,
         "properties": {
           "text": {
             "minLength": 1,
+            "pattern": "\\S",
             "type": "string"
           }
         },
@@ -729,6 +735,7 @@
         "type": "object"
       },
       "FinalizeRecording": {
+        "additionalProperties": false,
         "properties": {
           "checksum_sha256": {
             "pattern": "^[0-9a-fA-F]{64}$",
@@ -770,6 +777,40 @@
           "status",
           "result",
           "error"
+        ],
+        "type": "object"
+      },
+      "JobCreatedEventData": {
+        "additionalProperties": false,
+        "properties": {
+          "audio_id": {
+            "minLength": 1,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "job_id": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id",
+          "audio_id"
+        ],
+        "type": "object"
+      },
+      "JobEventData": {
+        "additionalProperties": false,
+        "properties": {
+          "job_id": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "job_id"
         ],
         "type": "object"
       },
@@ -896,6 +937,7 @@
         "type": "object"
       },
       "NewGrant": {
+        "additionalProperties": false,
         "properties": {
           "role": {
             "enum": [
@@ -1375,6 +1417,7 @@
         "type": "object"
       },
       "RetryRecordingTranscription": {
+        "additionalProperties": false,
         "properties": {
           "policy": {
             "additionalProperties": true,
@@ -1442,6 +1485,19 @@
           "draft_mode",
           "status",
           "final_job_id"
+        ],
+        "type": "object"
+      },
+      "SessionClosedEventData": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id"
         ],
         "type": "object"
       },
@@ -1606,6 +1662,24 @@
           "status",
           "language",
           "utterances"
+        ],
+        "type": "object"
+      },
+      "TranscriptReadyEventData": {
+        "additionalProperties": false,
+        "properties": {
+          "job_id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "transcript_id": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "transcript_id",
+          "job_id"
         ],
         "type": "object"
       },
@@ -1915,6 +1989,44 @@
           "$ref": "#/components/schemas/WebhookEndpoint"
         },
         "type": "array"
+      },
+      "WebhookEndpointVerificationData": {
+        "additionalProperties": false,
+        "properties": {
+          "challenge": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "challenge"
+        ],
+        "type": "object"
+      },
+      "WebhookEventEnvelope": {
+        "additionalProperties": false,
+        "properties": {
+          "createdAt": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "data": {},
+          "id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "type",
+          "createdAt",
+          "data"
+        ],
+        "type": "object"
       },
       "WebhookEventType": {
         "enum": [

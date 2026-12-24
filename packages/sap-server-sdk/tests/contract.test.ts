@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 
 import type { components, operations as ApiOperations } from "../src/api-types";
 import { WEBHOOK_EVENT_TYPES } from "../src/types";
@@ -14,6 +15,7 @@ import {
   type QueryParamsFor,
   type RequestBodyFor,
 } from "../src/generated";
+import * as generatedZod from "../src/zod";
 
 type Equal<Left, Right> =
   (<Value>() => Value extends Left ? 1 : 2) extends <Value>() => Value extends Right ? 1 : 2
@@ -270,6 +272,56 @@ describe("generated low-level operations", () => {
       client.attachSessionStream({ path: { session_id: "session-1" } }),
     ).rejects.toThrow("requires a WebSocket connection");
     expect(calls).toBe(0);
+  });
+});
+
+describe("generated Zod contracts", () => {
+  test("every OpenAPI component schema has a generated Zod schema", () => {
+    const names = Object.keys(snapshot.components?.schemas ?? {});
+    expect(names.length).toBeGreaterThan(0);
+    const schemas = generatedZod as Record<string, unknown>;
+    for (const name of names) {
+      expect(schemas[`${name}Schema`]).toBeDefined();
+    }
+  });
+
+  test("generated schemas enforce strict request validation and webhook shapes", () => {
+    expect(generatedZod.CreateSessionSchema.safeParse({ destination: "local", extra: true }).success).toBe(false);
+    expect(generatedZod.CreateJobSchema.safeParse({ audio_id: "11111111-1111-4111-8111-111111111111", extra: true }).success).toBe(false);
+    expect(generatedZod.CreateTurnSchema.safeParse({ text: "   " }).success).toBe(false);
+    expect(
+      generatedZod.CreateWebhookEndpointSchema.safeParse({
+        url: "https://example.com/hook",
+        event_types: ["job.created"],
+      }).success,
+    ).toBe(true);
+    expect(
+      generatedZod.CreateWebhookEndpointSchema.safeParse({
+        url: "https://example.com/hook",
+        event_types: ["job.canceled"],
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.JobCreatedEventDataSchema.safeParse({ job_id: "job-1", audio_id: null }).success,
+    ).toBe(true);
+    expect(
+      generatedZod.WebhookEventEnvelopeSchema.safeParse({
+        id: "evt_1",
+        type: "job.created",
+        createdAt: "2026-12-23T10:00:00.000Z",
+        data: { job_id: "job-1", audio_id: null },
+      }).success,
+    ).toBe(true);
+  });
+
+  test("generated Zod source is up to date with openapi/public.json", () => {
+    const sdkRoot = fileURLToPath(new URL("..", import.meta.url));
+    const result = Bun.spawnSync(["bun", "scripts/generate-zod.mjs", "--check"], {
+      cwd: sdkRoot,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    expect(result.exitCode).toBe(0);
   });
 });
 

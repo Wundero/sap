@@ -1,4 +1,4 @@
-import { z } from "zod";
+import type { ZodType } from "zod";
 
 import type {
   SapEvent,
@@ -7,27 +7,24 @@ import type {
   SapUnknownEvent,
   WebhookEventType,
 } from "./types";
+import {
+  JobCreatedEventDataSchema,
+  JobEventDataSchema,
+  SessionClosedEventDataSchema,
+  TranscriptReadyEventDataSchema,
+  WebhookEndpointVerificationDataSchema,
+  WebhookEventEnvelopeSchema,
+} from "./zod";
 
-const envelope = z.object({
-  id: z.string().min(1),
-  type: z.string().min(1),
-  createdAt: z.string().min(1),
-  data: z.unknown(),
-});
+const envelope = WebhookEventEnvelopeSchema;
 
-const knownData: { [K in WebhookEventType]: z.ZodType<SapKnownEventMap[K]> } = {
-  "job.created": z.object({
-    job_id: z.string().min(1),
-    audio_id: z.string().min(1).nullable(),
-  }),
-  "job.started": z.object({ job_id: z.string().min(1) }),
-  "job.succeeded": z.object({ job_id: z.string().min(1) }),
-  "job.failed": z.object({ job_id: z.string().min(1) }),
-  "session.closed": z.object({ session_id: z.string().min(1) }),
-  "transcript.ready": z.object({
-    transcript_id: z.string().min(1),
-    job_id: z.string().min(1),
-  }),
+const knownData: { [K in WebhookEventType]: ZodType<SapKnownEventMap[K]> } = {
+  "job.created": JobCreatedEventDataSchema,
+  "job.started": JobEventDataSchema,
+  "job.succeeded": JobEventDataSchema,
+  "job.failed": JobEventDataSchema,
+  "session.closed": SessionClosedEventDataSchema,
+  "transcript.ready": TranscriptReadyEventDataSchema,
 };
 
 export class WebhookError extends Error {
@@ -196,7 +193,7 @@ async function readRequest(request: Request, options: SecretOptions): Promise<Pa
     throw new WebhookError("invalid_event", "Webhook body is not a valid event", 400);
   }
   if (parsed.data.type === "webhook.endpoint.verification") {
-    const data = z.object({ challenge: z.string().min(1) }).safeParse(parsed.data.data);
+    const data = WebhookEndpointVerificationDataSchema.safeParse(parsed.data.data);
     if (!data.success) {
       throw new WebhookError("invalid_event", "Invalid endpoint verification request", 400);
     }

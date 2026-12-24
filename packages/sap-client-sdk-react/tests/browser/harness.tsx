@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { RecordingsClient, SdkTransport } from "@sap/client-sdk";
+import { RecordingsClient, SdkTransport } from "@sam-audio/client-sdk";
 import { SapClientProvider, useLocalTranscription, useRecording } from "../../src/index";
 
 function RecordingView({ id }: { id: string }) {

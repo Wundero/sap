@@ -1,5 +1,5 @@
 {
-  "name": "@sap/client-sdk-react",
+  "name": "@sam-audio/client-sdk-react",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -18,11 +18,11 @@
     "lint": "oxlint src/"
   },
   "peerDependencies": {
-    "@sap/client-sdk": "workspace:*",
+    "@sam-audio/client-sdk": "workspace:*",
     "react": ">=18"
   },
   "devDependencies": {
-    "@sap/client-sdk": "workspace:*",
+    "@sam-audio/client-sdk": "workspace:*",
     "@types/react": "19.3.4",
     "react": "19.3.1",
     "react-dom": "19.3.1",

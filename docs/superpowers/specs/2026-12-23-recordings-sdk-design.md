@@ -2,7 +2,7 @@
 
 ## Intent
 
-Make recordings the primary app-facing resource for capturing, uploading, observing, transcribing, replaying, and deleting audio. Keep framework-neutral SDK controllers in `@sap/client-sdk`, add a thin React binding package, and support opt-in on-device provisional transcription through a model registry with server-hosted model proxying.
+Make recordings the primary app-facing resource for capturing, uploading, observing, transcribing, replaying, and deleting audio. Keep framework-neutral SDK controllers in `@sam-audio/client-sdk`, add a thin React binding package, and support opt-in on-device provisional transcription through a model registry with server-hosted model proxying.
 
 The server's final transcript is always authoritative. Local models and client drafts are untrusted annotations used for quick display and optional final-processing hints.
 
@@ -76,8 +76,8 @@ The server exposes a model manifest and byte proxy. A model descriptor names ups
 
 ## SDK packages
 
-- `@sap/client-sdk` remains framework-neutral. Recording controllers expose `getState()`, `subscribe()`, and async actions. A credential-provider seam supplies headers/tickets; server auth enforcement is deferred.
-- `@sap/client-sdk-react` provides a client provider and hooks (`useRecording`, `useRecordings`) built on the same controllers through `useSyncExternalStore`.
+- `@sam-audio/client-sdk` remains framework-neutral. Recording controllers expose `getState()`, `subscribe()`, and async actions. A credential-provider seam supplies headers/tickets; server auth enforcement is deferred.
+- `@sam-audio/client-sdk-react` provides a client provider and hooks (`useRecording`, `useRecordings`) built on the same controllers through `useSyncExternalStore`.
 
 ## Non-goals
 

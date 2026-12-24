@@ -1376,6 +1376,22 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - **Quota scopes**: policy/usage keys use `tenant`, `app`, or `user` with namespaced scope ids. User scope ids include the app id because external user references are app-local. A reservation checks every configured scope independently, so a tighter app or user limit cannot raise a tenant cap.
 - **Quota settlement**: usage updates are set-based over reservation items; no timestamp values need decoding in Rust. Dropped reservation guards release asynchronously, and a periodic reconciler releases reservations left by crashed processes. Rate limits use a separate fixed-minute counter table and never consume quota.
 
+### Idempotent server mutations
+
+- **Claim visibility**: an idempotency claim is inserted and completed in the same transaction as the mutation. Other requests with the same key block on the unique index until that transaction commits, then replay its response; a failed mutation rolls back the claim and remains retryable.
+- **Response bytes**: idempotency records store the response body as bytes rather than JSON so a replay preserves the original representation. Fingerprints hash the exact request bytes, so callers must reuse the same body when retrying.
+- **Pending claims for external calls**: conversation turns commit an empty idempotency row with a claim token before calling the LLM, then insert the turn and response in one completion transaction. Concurrent duplicates poll the pending row instead of calling the LLM again; failed calls delete the claim, and abandoned claims older than five minutes can be taken over.
+- **Path-scoped fingerprints**: mutations addressed by a resource path hash both the path id and exact JSON bytes, so reusing a key against another recording or conversation conflicts instead of replaying the wrong resource.
+- **Quota-bearing idempotency**: idempotent job, session, and grant mutations attach their quota reservation inside the idempotency transaction, so replays neither double-reserve nor overwrite the original reservation.
+- **Migration ordering**: idempotency and webhook migrations follow the identity and quota chain (`0019`–`0024`) so stacked branches do not share a SQLx migration version.
+
+### Webhooks and server SDK boundary
+
+- **Transactional fanout**: domain state changes insert the event and one delivery per matching active endpoint in the same transaction. Manual redelivery inserts a new delivery for the same event ID; receivers can therefore deduplicate by the event while seeing a fresh delivery ID.
+- **Outbound destination checks**: webhook delivery requires HTTPS, rejects redirects and credentials in URLs, resolves once, rejects any non-public address, and pins the validated address in the HTTP client. Private destinations are intentionally not configurable.
+- **Unknown event compatibility**: SDK events carry a `known` discriminant. Unknown signed events are acknowledged and passed to an optional hook, so older receivers do not retry forever when a server adds an event type.
+- **Secret rotation verification**: both non-expired secrets sign deliveries during the overlap. The aggregate signature header contains multiple `v1` values and the receiver accepts any matching secret.
+
 - **Conversation grants and connection quota**: conversation grants use the same opaque grant/ticket mechanism as recordings; conversation WebSockets accept only tickets and close when the grant expires. Open sockets hold a `ws_connections` reservation for their full lifetime, so concurrency is released on every disconnect path.
 
 - **Failed-auth throttling**: failed attempts are counted in a durable per-minute table keyed by source IP plus a hash of the presented credential. The normal binary serves with connect-info so the source is the socket address; test servers without connect-info share the `unknown` source key.
@@ -1454,3 +1470,9 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - **Worker/failed-auth details**: processed-audio estimation uses media-type byte-rate heuristics before model calls and settles actual transcript duration, with the settle operation idempotent on already-committed reservations. Failed-auth throttling keeps the credential-specific bucket but adds an independent per-source bucket so rotating guessed credentials still hits the source limit.
 - **SDK and model proxy**: `RecordingObserver` mints a single-use `events` ticket per connection using the transport credential provider; `createProxyAssetResolver` accepts a credential provider or injected headers; model manifest/file reads accept valid delegated grants with `ModelsRead` permission. Grant revocation now requires the new `grants:manage` scope.
 - **Deferred items documented**: `docs/auth-and-quotas.md` now states the implemented contract and explicitly lists OIDC mapping management/audit read/key-rotation overlap APIs, WebSocket message-rate and connect/minute limits, provider-reported token usage, and model circuit breakers as deferred.
+
+## Merging auth foundation fixes into backend SDK
+
+- **Migration ordering**: PR #2's `0011_recording_integrity.sql` shifted auth migrations to `0012`–`0021`; PR #4 idempotency and webhook migrations were renumbered from `0019`–`0024` to `0022`–`0027` so both branches' migrations remain unique and ordered.
+- **Idempotent mutation quota accounting**: quota-bearing idempotent paths (job/session/conversation/recording creation) reserve quota with `reserve_quota_in_tx` inside the idempotency transaction instead of creating an external reservation before replay detection. Replays therefore create no quota reservation and still cannot bypass quota checks on first execution; conversation/recording idempotent branches also create grants and set session `user_ref` in the same transaction.
+- **Live tickets in idempotent branches**: app-key and grant-backed tickets both have transactional store helpers (`issue_live_ticket_tx` / `issue_principal_live_ticket_tx`) carrying principal/role/scopes snapshots, so replaying a ticket request never mints a second ticket and app-key tickets support `events` and conversation `stream` operations.

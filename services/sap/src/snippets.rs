@@ -1,7 +1,8 @@
 use axum::Json;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use sap_domain::{AudioObject, AudioObjectId, ResourceKind, SpeakerId, SpeakerSampleId};
 use sap_processing::AudioInput;
 use serde::Deserialize;
@@ -24,36 +25,106 @@ pub(crate) struct CreateSpeaker {
 pub(crate) async fn create_speaker(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
-    Json(request): Json<CreateSpeaker>,
-) -> Result<Json<Value>, ApiError> {
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
     caller.require(Action::SnippetsWrite)?;
     let owner = caller.owner()?;
+    let request: CreateSpeaker = crate::idempotency::parse_json(&headers, &body)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
     let prepared_grant = request
         .grant
         .as_ref()
-        .map(|request_grant| crate::grants::prepare_speaker_grant(&caller, request_grant))
+        .map(|grant| crate::grants::prepare_speaker_grant(&caller, grant))
         .transpose()?;
-    let id = state
-        .store
-        .create_speaker(owner, &request.external_id, request.display_name.as_deref())
-        .await
-        .map_err(|error| match error {
-            sap_store::StoreError::Validation(message) => ApiError::BadRequest(message),
-            other => ApiError::from(other),
-        })?;
-    let mut body = json!({"id": id, "external_id": request.external_id});
-    if let (Some(prepared), Some(request_grant)) = (prepared_grant, &request.grant) {
-        let (grant_id, token) =
-            match crate::grants::insert_speaker_grant(&state, prepared, id.0).await {
-                Ok(grant) => grant,
-                Err(error) => {
-                    let _ = state.store.delete_speaker(owner, id).await;
-                    return Err(error);
+    let Some(key) = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?
+    else {
+        let id = state
+            .store
+            .create_speaker(owner, &request.external_id, request.display_name.as_deref())
+            .await
+            .map_err(map_speaker_error)?;
+        let mut body = json!({"id": id, "external_id": request.external_id});
+        if let Some(request_grant) = &request.grant {
+            let (grant_id, token) = match prepared_grant {
+                Some(prepared) => {
+                    match crate::grants::insert_speaker_grant(&state, prepared, id.0).await {
+                        Ok(grant) => grant,
+                        Err(error) => {
+                            let _ = state.store.delete_speaker(owner, id).await;
+                            return Err(error);
+                        }
+                    }
+                }
+                None => {
+                    crate::grants::issue_speaker_grant(&state, &caller, id.0, request_grant).await?
                 }
             };
-        body["grant"] = json!({"id": grant_id, "token": token, "user_ref": request_grant.user_ref});
+            body["grant"] = json!({
+                "id": grant_id,
+                "token": token,
+                "user_ref": request_grant.user_ref,
+            });
+        }
+        return Ok(Json(body).into_response());
+    };
+    let id = SpeakerId::new();
+    let fingerprint = crate::idempotency::fingerprint(&body);
+    let result = state
+        .store
+        .idempotent(owner, "speakers.create", &key, &fingerprint, |tx| {
+            Box::pin(async move {
+                sap_store::create_speaker_tx(
+                    tx,
+                    owner,
+                    id,
+                    &request.external_id,
+                    request.display_name.as_deref(),
+                )
+                .await?;
+                let mut response = json!({
+                    "id": id,
+                    "external_id": request.external_id,
+                });
+                if let Some(grant) = &prepared_grant {
+                    let created = sap_store::create_resource_grant_tx(
+                        tx,
+                        grant.id,
+                        grant.owner,
+                        ResourceKind::Speaker,
+                        id.0,
+                        &grant.user_ref,
+                        &grant.role,
+                        &grant.scopes,
+                        &grant.secret_hash,
+                        grant.ttl_seconds,
+                    )
+                    .await?;
+                    if !created {
+                        return Err(sap_store::StoreError::NotFound("speaker not found".into()));
+                    }
+                    response["grant"] = json!({
+                        "id": grant.id,
+                        "token": grant.token,
+                        "user_ref": grant.user_ref,
+                    });
+                }
+                let body = serde_json::to_vec(&response)
+                    .map_err(|error| sap_store::StoreError::InvalidData(error.to_string()))?;
+                Ok((StatusCode::OK.as_u16(), body))
+            })
+        })
+        .await
+        .map_err(map_speaker_error)?;
+    crate::idempotency::json_response(result.status, result.body)
+}
+
+fn map_speaker_error(error: sap_store::StoreError) -> ApiError {
+    match error {
+        sap_store::StoreError::Validation(message) => ApiError::BadRequest(message),
+        other => ApiError::from(other),
     }
-    Ok(Json(body))
 }
 
 pub(crate) async fn create_speaker_grant(

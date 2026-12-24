@@ -201,7 +201,8 @@ impl Store {
     }
 }
 
-pub(crate) async fn reserve_quota_in_tx(
+/// Reserves quota at every configured scope inside an existing transaction.
+pub async fn reserve_quota_in_tx(
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
     id: Uuid,
     owner: ResourceOwner,

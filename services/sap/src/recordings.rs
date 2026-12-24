@@ -3,10 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use axum::Json;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use sap_domain::{
     DraftMode, JobId, RecordingId, RecordingPartStatus, RecordingSource, ResourceKind,
     ResourceOwner, SessionId, SessionStatus, derive_recording_status,
@@ -46,8 +46,11 @@ pub(crate) struct CreateRecording {
 pub(crate) async fn create_recording(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
-    Json(request): Json<CreateRecording>,
-) -> Result<Json<Value>, ApiError> {
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let request: CreateRecording = crate::idempotency::parse_json(&headers, &body)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
     caller.require(match request.source {
         RecordingSource::Upload => Action::AudioWrite,
         RecordingSource::Live => Action::LiveUse,
@@ -74,6 +77,7 @@ pub(crate) async fn create_recording(
     }
     let destination = request
         .destination
+        .clone()
         .unwrap_or_else(|| state.audio_stores.default_name().to_owned());
     if !state.audio_stores.contains(&destination) {
         return Err(ApiError::BadRequest(format!(
@@ -89,11 +93,12 @@ pub(crate) async fn create_recording(
     }
     let media_type = request
         .media_type
+        .clone()
         .unwrap_or_else(|| "audio/webm".to_owned());
     let policy = if request.policy.is_null() {
         json!({})
     } else {
-        request.policy
+        request.policy.clone()
     };
     let draft_mode = request.draft_mode.unwrap_or(match request.source {
         RecordingSource::Live => DraftMode::Server,
@@ -109,111 +114,314 @@ pub(crate) async fn create_recording(
     let grant_user_ref = prepared_grant
         .as_ref()
         .map(|grant| grant.user_ref().to_owned());
-    let live_reservation = if request.source == RecordingSource::Live {
-        Some(
-            crate::quotas::Reservation::create(
-                &state,
-                owner,
-                grant_user_ref.as_deref(),
-                "concurrent_live_sessions",
-                1,
-                86_400,
+    let Some(key) = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?
+    else {
+        let live_reservation = if request.source == RecordingSource::Live {
+            Some(
+                crate::quotas::Reservation::create(
+                    &state,
+                    owner,
+                    grant_user_ref.as_deref(),
+                    "concurrent_live_sessions",
+                    1,
+                    86_400,
+                )
+                .await?,
             )
-            .await?,
-        )
-    } else {
-        None
-    };
-    let session_id = state
-        .store
-        .create_session(owner, &destination, draft_mode, &media_type, policy)
-        .await?;
-    if let Some(reservation) = live_reservation {
-        if let Err(error) = state
+        } else {
+            None
+        };
+        let session_id = match state
             .store
-            .set_session_quota_reservation(owner, session_id, reservation.id())
+            .create_session(owner, &destination, draft_mode, &media_type, policy)
             .await
+        {
+            Ok(session_id) => session_id,
+            Err(error) => return Err(error.into()),
+        };
+        if let Some(reservation) = live_reservation {
+            if let Err(error) = state
+                .store
+                .set_session_quota_reservation(owner, session_id, reservation.id())
+                .await
+            {
+                let _ = state.store.delete_session(owner, session_id).await;
+                return Err(error.into());
+            }
+            let _ = reservation.disarm();
+        }
+        if let Some(user_ref) = grant_user_ref.as_deref()
+            && let Err(error) = state
+                .store
+                .set_session_user_ref(owner, session_id, user_ref)
+                .await
         {
             let _ = state.store.delete_session(owner, session_id).await;
             return Err(error.into());
         }
-        let _ = reservation.disarm();
-    }
-    if let Some(user_ref) = grant_user_ref.as_deref()
-        && let Err(error) = state
+        let recording_id = match state
             .store
-            .set_session_user_ref(owner, session_id, user_ref)
+            .create_recording(
+                owner,
+                session_id,
+                request.source,
+                request.title.as_deref(),
+                request.expected_size_bytes,
+                request.checksum_sha256.as_deref(),
+            )
             .await
-    {
-        let _ = state.store.delete_session(owner, session_id).await;
-        return Err(error.into());
-    }
-    let recording_id = match state
-        .store
-        .create_recording(
-            owner,
-            session_id,
-            request.source,
-            request.title.as_deref(),
-            request.expected_size_bytes,
-            request.checksum_sha256.as_deref(),
-        )
-        .await
-    {
-        Ok(recording_id) => recording_id,
-        Err(error) => {
-            let _ = state.store.delete_session(owner, session_id).await;
-            return Err(error.into());
-        }
-    };
-    let record = state
-        .store
-        .get_recording(owner, recording_id)
-        .await?
-        .ok_or_else(|| ApiError::Internal("recording disappeared".into()))?;
-    let mut body = snapshot(&state, owner, &record).await?;
-    if let (Some(prepared), Some(request_grant)) = (prepared_grant, &request.grant) {
-        let (grant_id, token) =
+        {
+            Ok(recording_id) => recording_id,
+            Err(error) => {
+                let _ = state.store.delete_session(owner, session_id).await;
+                return Err(error.into());
+            }
+        };
+        let record = state
+            .store
+            .get_recording(owner, recording_id)
+            .await?
+            .ok_or_else(|| ApiError::Internal("recording disappeared".into()))?;
+        let mut body = snapshot(&state, owner, &record).await?;
+        if let (Some(prepared), Some(request_grant)) = (prepared_grant, &request.grant) {
             match crate::grants::insert_recording_grant(&state, prepared, recording_id).await {
-                Ok(grant) => grant,
+                Ok((grant_id, token)) => {
+                    body["grant"] = json!({
+                        "id": grant_id,
+                        "token": token,
+                        "user_ref": request_grant.user_ref,
+                    });
+                }
                 Err(error) => {
                     let _ = state.store.delete_recording(owner, recording_id).await;
                     return Err(error);
                 }
-            };
-        body["grant"] = json!({
-            "id": grant_id,
-            "token": token,
-            "user_ref": request_grant.user_ref,
-        });
-    }
-    Ok(Json(body))
+            }
+        }
+        return Ok(Json(body).into_response());
+    };
+
+    let session_id = SessionId::new();
+    let recording_id = RecordingId::new();
+    let fingerprint = crate::idempotency::fingerprint(&body);
+    let source = request.source;
+    let title = request.title;
+    let expected_size_bytes = request.expected_size_bytes;
+    let checksum_sha256 = request.checksum_sha256;
+    let live_reservation_id = (source == RecordingSource::Live).then(Uuid::new_v4);
+    let result = state
+        .store
+        .idempotent(owner, "recordings.create", &key, &fingerprint, |tx| {
+            let destination = destination.clone();
+            let media_type = media_type.clone();
+            let policy = policy.clone();
+            Box::pin(async move {
+                if let Some(reservation_id) = live_reservation_id {
+                    sap_store::reserve_quota_in_tx(
+                        tx,
+                        reservation_id,
+                        owner,
+                        grant_user_ref.as_deref(),
+                        &[sap_store::QuotaRequest {
+                            dimension: "concurrent_live_sessions".into(),
+                            amount: 1,
+                        }],
+                        86_400,
+                    )
+                    .await?;
+                }
+                sap_store::create_session_tx(
+                    tx,
+                    owner,
+                    session_id,
+                    &destination,
+                    draft_mode,
+                    &media_type,
+                    policy.clone(),
+                )
+                .await?;
+                if let Some(reservation_id) = live_reservation_id {
+                    sap_store::set_session_quota_reservation_tx(
+                        tx,
+                        owner,
+                        session_id,
+                        reservation_id,
+                    )
+                    .await?;
+                }
+                sap_store::create_recording_tx(
+                    tx,
+                    owner,
+                    recording_id,
+                    session_id,
+                    source,
+                    title.as_deref(),
+                    expected_size_bytes,
+                    checksum_sha256.as_deref(),
+                )
+                .await?;
+                if let Some(grant) = &prepared_grant {
+                    let created = sap_store::create_resource_grant_tx(
+                        tx,
+                        grant.id,
+                        grant.owner,
+                        ResourceKind::Recording,
+                        recording_id.0,
+                        &grant.user_ref,
+                        &grant.role,
+                        &grant.scopes,
+                        &grant.secret_hash,
+                        grant.ttl_seconds,
+                    )
+                    .await?;
+                    if !created {
+                        return Err(sap_store::StoreError::NotFound(
+                            "recording not found".into(),
+                        ));
+                    }
+                    sap_store::set_session_user_ref_tx(tx, owner, session_id, &grant.user_ref)
+                        .await?;
+                }
+                let created_at: String = sqlx::query_scalar(
+                    "SELECT created_at::text FROM recordings \
+                     WHERE id = $1 AND tenant_id = $2 AND app_id = $3",
+                )
+                .bind(recording_id.0)
+                .bind(owner.tenant_id.0)
+                .bind(owner.app_id.0)
+                .fetch_one(&mut **tx)
+                .await?;
+                let status = derive_recording_status(true, source, &[], false);
+                let mut body = json!({
+                    "id": recording_id,
+                    "source": source,
+                    "title": title,
+                    "created_at": created_at,
+                    "status": status.as_str(),
+                    "session_id": session_id,
+                    "destination": destination,
+                    "media_type": media_type,
+                    "policy": policy,
+                    "draft_mode": draft_mode,
+                    "expected_size_bytes": expected_size_bytes,
+                    "checksum_sha256": checksum_sha256,
+                    "uploaded_bytes": 0,
+                    "parts": [],
+                    "provisional": null,
+                    "drafts": [],
+                    "event_cursor": 0,
+                    "stream_url": format!("/v1/recordings/{recording_id}/stream"),
+                    "events_url": format!("/v1/recordings/{recording_id}/events"),
+                    "chunk_url": format!("/v1/recordings/{recording_id}/chunks"),
+                    "finalize_url": format!("/v1/recordings/{recording_id}/finalize"),
+                });
+                if let Some(grant) = &prepared_grant {
+                    body["grant"] = json!({
+                        "id": grant.id,
+                        "token": grant.token,
+                        "user_ref": grant.user_ref,
+                    });
+                }
+                let body = serde_json::to_vec(&body)
+                    .map_err(|error| sap_store::StoreError::InvalidData(error.to_string()))?;
+                Ok((StatusCode::OK.as_u16(), body))
+            })
+        })
+        .await?;
+    crate::idempotency::json_response(result.status, result.body)
 }
 
 pub(crate) async fn create_grant(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
     Path(id): Path<Uuid>,
-    Json(request): Json<crate::grants::NewGrant>,
-) -> Result<Json<Value>, ApiError> {
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
     if caller.grant().is_some() {
         return Err(ApiError::Forbidden);
     }
+    let request: crate::grants::NewGrant = crate::idempotency::parse_json(&headers, &body)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
     let owner = caller.owner()?;
     let recording_id = RecordingId(id);
     let record = require_recording(&state, owner, recording_id).await?;
     let prepared = crate::grants::prepare_recording_grant(&caller, record.source, &request)?;
-    state
+    let Some(key) = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?
+    else {
+        let created = state
+            .store
+            .create_resource_grant(
+                prepared.id,
+                prepared.owner,
+                ResourceKind::Recording,
+                recording_id.0,
+                &prepared.user_ref,
+                &prepared.role,
+                &prepared.scopes,
+                &prepared.secret_hash,
+                prepared.ttl_seconds,
+            )
+            .await?;
+        if !created {
+            return Err(ApiError::NotFound("recording not found".into()));
+        }
+        state
+            .store
+            .set_session_user_ref(owner, record.session_id, &prepared.user_ref)
+            .await?;
+        return Ok(Json(json!({
+            "id": prepared.id,
+            "token": prepared.token,
+            "user_ref": prepared.user_ref,
+        }))
+        .into_response());
+    };
+    let session_id = record.session_id;
+    let fingerprint = crate::idempotency::fingerprint_path(&id.to_string(), &body);
+    let result = state
         .store
-        .set_session_user_ref(owner, record.session_id, &request.user_ref)
+        .idempotent(
+            owner,
+            "recordings.grants.create",
+            &key,
+            &fingerprint,
+            |tx| {
+                Box::pin(async move {
+                    let created = sap_store::create_resource_grant_tx(
+                        tx,
+                        prepared.id,
+                        prepared.owner,
+                        ResourceKind::Recording,
+                        recording_id.0,
+                        &prepared.user_ref,
+                        &prepared.role,
+                        &prepared.scopes,
+                        &prepared.secret_hash,
+                        prepared.ttl_seconds,
+                    )
+                    .await?;
+                    if !created {
+                        return Err(sap_store::StoreError::NotFound(
+                            "recording not found".into(),
+                        ));
+                    }
+                    sap_store::set_session_user_ref_tx(tx, owner, session_id, &prepared.user_ref)
+                        .await?;
+                    let body = serde_json::to_vec(&json!({
+                        "id": prepared.id,
+                        "token": prepared.token,
+                        "user_ref": prepared.user_ref,
+                    }))
+                    .map_err(|error| sap_store::StoreError::InvalidData(error.to_string()))?;
+                    Ok((StatusCode::OK.as_u16(), body))
+                })
+            },
+        )
         .await?;
-    let (grant_id, token) =
-        crate::grants::insert_recording_grant(&state, prepared, recording_id).await?;
-    Ok(Json(json!({
-        "id": grant_id,
-        "token": token,
-        "user_ref": request.user_ref,
-    })))
+    crate::idempotency::json_response(result.status, result.body)
 }
 
 #[derive(Debug, Deserialize)]
@@ -524,10 +732,13 @@ pub(crate) async fn transcribe_again(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
     Path(id): Path<Uuid>,
-    Json(request): Json<RetryRequest>,
-) -> Result<Json<Value>, ApiError> {
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
     caller.require(Action::AudioWrite)?;
     let owner = caller.owner()?;
+    let request: RetryRequest = crate::idempotency::parse_json(&headers, &body)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
     let record = require_recording(&state, owner, RecordingId(id)).await?;
     let session = require_session(&state, owner, record.session_id).await?;
     if session.status == SessionStatus::Open {
@@ -536,15 +747,49 @@ pub(crate) async fn transcribe_again(
         ));
     }
     let policy = request.policy.unwrap_or(session.policy);
-    let jobs = state
+    let Some(key) = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?
+    else {
+        let jobs = state
+            .store
+            .create_session_transcription_jobs(owner, record.session_id, &policy)
+            .await
+            .map_err(map_transcribe_error)?;
+        return Ok(Json(json!({"job_ids": jobs})).into_response());
+    };
+    let fingerprint = crate::idempotency::fingerprint_path(&id.to_string(), &body);
+    let result = state
         .store
-        .create_session_transcription_jobs(owner, record.session_id, &policy)
+        .idempotent(
+            owner,
+            "recordings.transcribe_again",
+            &key,
+            &fingerprint,
+            |tx| {
+                Box::pin(async move {
+                    let jobs = sap_store::create_session_transcription_jobs_tx(
+                        tx,
+                        owner,
+                        record.session_id,
+                        &policy,
+                    )
+                    .await?;
+                    let body = serde_json::to_vec(&json!({"job_ids": jobs}))
+                        .map_err(|error| sap_store::StoreError::InvalidData(error.to_string()))?;
+                    Ok((StatusCode::OK.as_u16(), body))
+                })
+            },
+        )
         .await
-        .map_err(|error| match error {
-            sap_store::StoreError::Validation(message) => ApiError::Conflict(message),
-            other => ApiError::from(other),
-        })?;
-    Ok(Json(json!({"job_ids": jobs})))
+        .map_err(map_transcribe_error)?;
+    crate::idempotency::json_response(result.status, result.body)
+}
+
+fn map_transcribe_error(error: sap_store::StoreError) -> ApiError {
+    match error {
+        sap_store::StoreError::Validation(message) => ApiError::Conflict(message),
+        other => ApiError::from(other),
+    }
 }
 
 #[derive(Debug, Deserialize)]

@@ -2,7 +2,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
@@ -163,6 +163,31 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/grants/:grant_id", delete(crate::grants::revoke_grant))
         .route("/v1/live-tickets", post(crate::grants::create_live_ticket))
+        .route(
+            "/v1/webhook-endpoints",
+            get(crate::webhooks::list_endpoints).post(crate::webhooks::create_endpoint),
+        )
+        .route(
+            "/v1/webhook-endpoints/:endpoint_id",
+            delete(crate::webhooks::delete_endpoint),
+        )
+        .route(
+            "/v1/webhook-endpoints/:endpoint_id/verify",
+            post(crate::webhooks::verify_endpoint),
+        )
+        .route(
+            "/v1/webhook-endpoints/:endpoint_id/rotate-secret",
+            post(crate::webhooks::rotate_secret),
+        )
+        .route(
+            "/v1/webhook-deliveries",
+            get(crate::webhooks::list_deliveries),
+        )
+        .route(
+            "/v1/webhook-deliveries/:delivery_id/redeliver",
+            post(crate::webhooks::redeliver),
+        )
+        .route("/openapi/admin.json", get(crate::openapi::admin_openapi))
         .route("/v1/admin/tenants", post(crate::admin::create_tenant))
         .route("/v1/admin/apps", post(crate::admin::create_app))
         .route(
@@ -183,6 +208,7 @@ pub fn router(state: AppState) -> Router {
         .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
     Router::new()
         .route("/health", get(health))
+        .route("/openapi/public.json", get(crate::openapi::public_openapi))
         .merge(protected)
         .with_state(state)
 }
@@ -474,18 +500,13 @@ struct CreateJob {
 async fn create_job(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
-    Json(request): Json<CreateJob>,
-) -> Result<Json<Value>, ApiError> {
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
     caller.require(Action::JobsCreate)?;
     let owner = caller.owner()?;
-    if state
-        .store
-        .get_audio(owner, request.audio_id)
-        .await?
-        .is_none()
-    {
-        return Err(ApiError::NotFound("audio object not found".into()));
-    }
+    let request: CreateJob = crate::idempotency::parse_json(&headers, &body)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
     let policy = if request.policy.is_null() {
         json!({})
     } else {
@@ -493,25 +514,72 @@ async fn create_job(
     };
     let queue = request.queue.unwrap_or_else(|| "default".into());
     let priority = request.priority.unwrap_or(0);
-    let reservation =
-        crate::quotas::Reservation::create(&state, owner, None, "concurrent_jobs", 1, 86_400)
+    let Some(key) = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?
+    else {
+        let reservation =
+            crate::quotas::Reservation::create(&state, owner, None, "concurrent_jobs", 1, 86_400)
+                .await?;
+        let id = state
+            .store
+            .create_job_in(owner, request.audio_id, policy, &queue, priority)
+            .await
+            .map_err(map_job_error)?;
+        state
+            .store
+            .set_job_quota_reservation(owner, id, reservation.id())
             .await?;
-    let id = state
+        let _ = reservation.disarm();
+        return Ok(Json(json!({"id": id, "queue": queue, "priority": priority})).into_response());
+    };
+
+    let fingerprint = crate::idempotency::fingerprint(&body);
+    let reservation_id = Uuid::new_v4();
+    let result = state
         .store
-        .create_job_in(owner, request.audio_id, policy, &queue, priority)
+        .idempotent(owner, "jobs.create", &key, &fingerprint, |tx| {
+            Box::pin(async move {
+                sap_store::reserve_quota_in_tx(
+                    tx,
+                    reservation_id,
+                    owner,
+                    None,
+                    &[sap_store::QuotaRequest {
+                        dimension: "concurrent_jobs".into(),
+                        amount: 1,
+                    }],
+                    86_400,
+                )
+                .await?;
+                let id = sap_store::create_job_in_tx(
+                    tx,
+                    owner,
+                    request.audio_id,
+                    policy,
+                    &queue,
+                    priority,
+                )
+                .await?;
+                sap_store::set_job_quota_reservation_tx(tx, owner, id, reservation_id).await?;
+                let body = serde_json::to_vec(&json!({
+                    "id": id,
+                    "queue": queue,
+                    "priority": priority
+                }))
+                .map_err(|error| sap_store::StoreError::InvalidData(error.to_string()))?;
+                Ok((StatusCode::OK.as_u16(), body))
+            })
+        })
         .await
-        .map_err(|error| match error {
-            sap_store::StoreError::Validation(message) => ApiError::BadRequest(message),
-            other => ApiError::from(other),
-        })?;
-    state
-        .store
-        .set_job_quota_reservation(owner, id, reservation.id())
-        .await?;
-    let _ = reservation.disarm();
-    Ok(Json(
-        json!({"id": id, "queue": queue, "priority": priority}),
-    ))
+        .map_err(map_job_error)?;
+    crate::idempotency::json_response(result.status, result.body)
+}
+
+fn map_job_error(error: sap_store::StoreError) -> ApiError {
+    match error {
+        sap_store::StoreError::Validation(message) => ApiError::BadRequest(message),
+        other => ApiError::from(other),
+    }
 }
 
 async fn get_job(
@@ -577,6 +645,8 @@ impl From<sap_store::StoreError> for ApiError {
         match error {
             sap_store::StoreError::NotFound(message) => Self::NotFound(message),
             sap_store::StoreError::Validation(message) => Self::BadRequest(message),
+            sap_store::StoreError::Conflict(message) => Self::Conflict(message),
+            sap_store::StoreError::Forbidden(_) => Self::Forbidden,
             sap_store::StoreError::QuotaExceeded {
                 dimension,
                 retry_at,

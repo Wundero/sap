@@ -55,6 +55,8 @@ pub enum Action {
     ConversationRead,
     /// Revoke delegated resource grants.
     GrantsManage,
+    /// Manage webhook destinations and deliveries.
+    WebhooksManage,
     /// Manage platform configuration.
     Admin,
 }
@@ -71,6 +73,7 @@ impl Action {
             Self::SnippetsWrite | Self::SnippetsRead => Some("snippets:write"),
             Self::TtsUse => Some("tts:use"),
             Self::ConversationUse | Self::ConversationRead => Some("conversation:use"),
+            Self::WebhooksManage => Some("webhooks:manage"),
         }
     }
 
@@ -558,6 +561,7 @@ pub fn all_scopes() -> HashSet<String> {
         "snippets:write",
         "tts:use",
         "conversation:use",
+        "webhooks:manage",
         "metrics:read",
         "grants:manage",
     ]

@@ -1,0 +1,806 @@
+/**
+ * Generated low-level SAP operations from openapi/public.json.
+ * Run `bun run generate:client` to regenerate. Do not edit directly.
+ *
+ * Authentication, retries, and idempotency are caller-owned: pass headers/fetch
+ * and any Idempotency-Key yourself.
+ */
+import type { operations as ApiOperations } from "./api-types";
+
+export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+
+export interface RawRequest {
+  url: string;
+  method?: HttpMethod;
+  headers?: HeadersInit;
+  body?: BodyInit | null;
+  signal?: AbortSignal;
+}
+
+export async function sendRaw<T>(request: RawRequest, fetchImpl: typeof globalThis.fetch = fetch): Promise<T> {
+  const response = await fetchImpl(request.url, {
+    method: request.method ?? "GET",
+    headers: request.headers,
+    body: request.body,
+    signal: request.signal,
+  });
+  if (!response.ok) {
+    throw new Error(`SAP returned HTTP ${response.status}`);
+  }
+  if (response.status === 204) return undefined as T;
+  return (await response.json()) as T;
+}
+
+export type PublicOperationId = keyof ApiOperations;
+
+export type PathParamsFor<K extends PublicOperationId> = NonNullable<ApiOperations[K]["parameters"]["path"]>;
+export type QueryParamsFor<K extends PublicOperationId> = NonNullable<ApiOperations[K]["parameters"]["query"]>;
+export type RequestBodyFor<K extends PublicOperationId> =
+  ApiOperations[K] extends { requestBody: { content: { "application/json": infer Body } } } ? Body : never;
+export type OperationResponse<K extends PublicOperationId> =
+  ApiOperations[K] extends { responses: { 200: { content: { "application/json": infer Response } } } }
+    ? Response
+    : void;
+
+type RequiresRequest<K extends PublicOperationId> = [PathParamsFor<K>] extends [never]
+  ? [RequestBodyFor<K>] extends [never]
+    ? false
+    : true
+  : true;
+
+export type OperationRequest<K extends PublicOperationId> =
+  ([PathParamsFor<K>] extends [never] ? { path?: never } : { path: PathParamsFor<K> }) &
+    ([QueryParamsFor<K>] extends [never] ? { query?: never } : { query?: QueryParamsFor<K> }) &
+    ([RequestBodyFor<K>] extends [never] ? { body?: never } : { body: RequestBodyFor<K> }) & {
+      headers?: HeadersInit;
+      signal?: AbortSignal;
+    };
+
+export type OperationArgs<K extends PublicOperationId> = RequiresRequest<K> extends true
+  ? [request: OperationRequest<K>]
+  : [request?: OperationRequest<K>];
+
+export interface OperationMetadata {
+  readonly operationId: PublicOperationId;
+  readonly method: HttpMethod;
+  readonly path: string;
+  readonly summary: string;
+  readonly tag: string;
+  readonly pathParams: readonly string[];
+  readonly queryParams: readonly string[];
+  readonly headerParams: readonly string[];
+  readonly hasRequestBody: boolean;
+  readonly responseContentType: string | null;
+}
+
+export const operations = {
+  addSpeakerSample: {
+    operationId: "addSpeakerSample",
+    method: "POST",
+    path: "/v1/speakers/{speaker_id}/samples",
+    summary: "Add a speaker sample",
+    tag: "speakers",
+    pathParams: ["speaker_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: "application/json",
+  },
+  attachConversationStream: {
+    operationId: "attachConversationStream",
+    method: "GET",
+    path: "/v1/conversations/{conversation_id}/stream",
+    summary: "Attach the conversation WebSocket",
+    tag: "conversations",
+    pathParams: ["conversation_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: null,
+  },
+  attachSessionStream: {
+    operationId: "attachSessionStream",
+    method: "GET",
+    path: "/v1/sessions/{session_id}/stream",
+    summary: "Attach the session WebSocket",
+    tag: "sessions",
+    pathParams: ["session_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: null,
+  },
+  cancelTts: {
+    operationId: "cancelTts",
+    method: "POST",
+    path: "/v1/tts/stream/{request_id}/cancel",
+    summary: "Cancel synthesis",
+    tag: "tts",
+    pathParams: ["request_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: null,
+  },
+  createConversation: {
+    operationId: "createConversation",
+    method: "POST",
+    path: "/v1/conversations",
+    summary: "Create a conversation",
+    tag: "conversations",
+    pathParams: [],
+    queryParams: [],
+    headerParams: ["Idempotency-Key"],
+    hasRequestBody: true,
+    responseContentType: "application/json",
+  },
+  createJob: {
+    operationId: "createJob",
+    method: "POST",
+    path: "/v1/jobs",
+    summary: "Create a transcription job",
+    tag: "jobs",
+    pathParams: [],
+    queryParams: [],
+    headerParams: ["Idempotency-Key"],
+    hasRequestBody: true,
+    responseContentType: "application/json",
+  },
+  createLiveTicket: {
+    operationId: "createLiveTicket",
+    method: "POST",
+    path: "/v1/live-tickets",
+    summary: "Create a single-use WebSocket ticket",
+    tag: "grants",
+    pathParams: [],
+    queryParams: [],
+    headerParams: ["Idempotency-Key"],
+    hasRequestBody: true,
+    responseContentType: "application/json",
+  },
+  createRecording: {
+    operationId: "createRecording",
+    method: "POST",
+    path: "/v1/recordings",
+    summary: "Create a recording",
+    tag: "recordings",
+    pathParams: [],
+    queryParams: [],
+    headerParams: ["Idempotency-Key"],
+    hasRequestBody: true,
+    responseContentType: "application/json",
+  },
+  createRecordingGrant: {
+    operationId: "createRecordingGrant",
+    method: "POST",
+    path: "/v1/recordings/{recording_id}/grants",
+    summary: "Create a resource grant",
+    tag: "grants",
+    pathParams: ["recording_id"],
+    queryParams: [],
+    headerParams: ["Idempotency-Key"],
+    hasRequestBody: true,
+    responseContentType: "application/json",
+  },
+  createSession: {
+    operationId: "createSession",
+    method: "POST",
+    path: "/v1/sessions",
+    summary: "Create a live session",
+    tag: "sessions",
+    pathParams: [],
+    queryParams: [],
+    headerParams: ["Idempotency-Key"],
+    hasRequestBody: true,
+    responseContentType: "application/json",
+  },
+  createSpeaker: {
+    operationId: "createSpeaker",
+    method: "POST",
+    path: "/v1/speakers",
+    summary: "Create a speaker",
+    tag: "speakers",
+    pathParams: [],
+    queryParams: [],
+    headerParams: ["Idempotency-Key"],
+    hasRequestBody: true,
+    responseContentType: "application/json",
+  },
+  createTurn: {
+    operationId: "createTurn",
+    method: "POST",
+    path: "/v1/conversations/{conversation_id}/turns",
+    summary: "Create a conversation turn",
+    tag: "conversations",
+    pathParams: ["conversation_id"],
+    queryParams: [],
+    headerParams: ["Idempotency-Key"],
+    hasRequestBody: true,
+    responseContentType: "application/json",
+  },
+  createWebhookEndpoint: {
+    operationId: "createWebhookEndpoint",
+    method: "POST",
+    path: "/v1/webhook-endpoints",
+    summary: "Create a webhook destination",
+    tag: "webhooks",
+    pathParams: [],
+    queryParams: [],
+    headerParams: ["Idempotency-Key"],
+    hasRequestBody: true,
+    responseContentType: "application/json",
+  },
+  deleteRecording: {
+    operationId: "deleteRecording",
+    method: "DELETE",
+    path: "/v1/recordings/{recording_id}",
+    summary: "Delete a recording",
+    tag: "recordings",
+    pathParams: ["recording_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: null,
+  },
+  deleteSpeaker: {
+    operationId: "deleteSpeaker",
+    method: "DELETE",
+    path: "/v1/speakers/{speaker_id}",
+    summary: "Delete a speaker",
+    tag: "speakers",
+    pathParams: ["speaker_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: null,
+  },
+  deleteSpeakerSample: {
+    operationId: "deleteSpeakerSample",
+    method: "DELETE",
+    path: "/v1/speakers/{speaker_id}/samples/{sample_id}",
+    summary: "Delete a speaker sample",
+    tag: "speakers",
+    pathParams: ["speaker_id", "sample_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: null,
+  },
+  deleteWebhookEndpoint: {
+    operationId: "deleteWebhookEndpoint",
+    method: "DELETE",
+    path: "/v1/webhook-endpoints/{endpoint_id}",
+    summary: "Delete a webhook destination",
+    tag: "webhooks",
+    pathParams: ["endpoint_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: null,
+  },
+  finalizeRecording: {
+    operationId: "finalizeRecording",
+    method: "POST",
+    path: "/v1/recordings/{recording_id}/finalize",
+    summary: "Finalize a recording",
+    tag: "recordings",
+    pathParams: ["recording_id"],
+    queryParams: [],
+    headerParams: ["Idempotency-Key"],
+    hasRequestBody: true,
+    responseContentType: "application/json",
+  },
+  getConversation: {
+    operationId: "getConversation",
+    method: "GET",
+    path: "/v1/conversations/{conversation_id}",
+    summary: "Get a conversation",
+    tag: "conversations",
+    pathParams: ["conversation_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: "application/json",
+  },
+  getJob: {
+    operationId: "getJob",
+    method: "GET",
+    path: "/v1/jobs/{job_id}",
+    summary: "Get a job",
+    tag: "jobs",
+    pathParams: ["job_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: "application/json",
+  },
+  getModelFile: {
+    operationId: "getModelFile",
+    method: "GET",
+    path: "/v1/models/{model_id}/files/{file_name}",
+    summary: "Download a model file",
+    tag: "models",
+    pathParams: ["model_id", "file_name"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: null,
+  },
+  getRecording: {
+    operationId: "getRecording",
+    method: "GET",
+    path: "/v1/recordings/{recording_id}",
+    summary: "Get a recording",
+    tag: "recordings",
+    pathParams: ["recording_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: "application/json",
+  },
+  getRecordingAudio: {
+    operationId: "getRecordingAudio",
+    method: "GET",
+    path: "/v1/recordings/{recording_id}/audio",
+    summary: "Read or download recording audio",
+    tag: "recordings",
+    pathParams: ["recording_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: null,
+  },
+  getRecordingTranscript: {
+    operationId: "getRecordingTranscript",
+    method: "GET",
+    path: "/v1/recordings/{recording_id}/transcript",
+    summary: "Get a canonical transcript",
+    tag: "transcripts",
+    pathParams: ["recording_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: "application/json",
+  },
+  getSession: {
+    operationId: "getSession",
+    method: "GET",
+    path: "/v1/sessions/{session_id}",
+    summary: "Get a session",
+    tag: "sessions",
+    pathParams: ["session_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: "application/json",
+  },
+  getSessionTranscript: {
+    operationId: "getSessionTranscript",
+    method: "GET",
+    path: "/v1/sessions/{session_id}/transcript",
+    summary: "Get a session transcript",
+    tag: "sessions",
+    pathParams: ["session_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: "application/json",
+  },
+  getSpeaker: {
+    operationId: "getSpeaker",
+    method: "GET",
+    path: "/v1/speakers/{speaker_id}",
+    summary: "Get a speaker",
+    tag: "speakers",
+    pathParams: ["speaker_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: "application/json",
+  },
+  health: {
+    operationId: "health",
+    method: "GET",
+    path: "/health",
+    summary: "Check server health",
+    tag: "system",
+    pathParams: [],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: null,
+  },
+  listModels: {
+    operationId: "listModels",
+    method: "GET",
+    path: "/v1/models",
+    summary: "List model downloads",
+    tag: "models",
+    pathParams: [],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: null,
+  },
+  listRecordingEvents: {
+    operationId: "listRecordingEvents",
+    method: "GET",
+    path: "/v1/recordings/{recording_id}/events",
+    summary: "List recording events",
+    tag: "recordings",
+    pathParams: ["recording_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: "application/json",
+  },
+  listRecordings: {
+    operationId: "listRecordings",
+    method: "GET",
+    path: "/v1/recordings",
+    summary: "List recordings",
+    tag: "recordings",
+    pathParams: [],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: "application/json",
+  },
+  listTranscriptRevisions: {
+    operationId: "listTranscriptRevisions",
+    method: "GET",
+    path: "/v1/recordings/{recording_id}/transcript/revisions",
+    summary: "List final transcript revisions",
+    tag: "transcripts",
+    pathParams: ["recording_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: "application/json",
+  },
+  listWebhookDeliveries: {
+    operationId: "listWebhookDeliveries",
+    method: "GET",
+    path: "/v1/webhook-deliveries",
+    summary: "List recent webhook deliveries",
+    tag: "webhooks",
+    pathParams: [],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: "application/json",
+  },
+  listWebhookEndpoints: {
+    operationId: "listWebhookEndpoints",
+    method: "GET",
+    path: "/v1/webhook-endpoints",
+    summary: "List webhook destinations",
+    tag: "webhooks",
+    pathParams: [],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: "application/json",
+  },
+  redeliverWebhook: {
+    operationId: "redeliverWebhook",
+    method: "POST",
+    path: "/v1/webhook-deliveries/{delivery_id}/redeliver",
+    summary: "Create a fresh delivery for an event",
+    tag: "webhooks",
+    pathParams: ["delivery_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: null,
+  },
+  retranscribeRecording: {
+    operationId: "retranscribeRecording",
+    method: "POST",
+    path: "/v1/recordings/{recording_id}/transcriptions",
+    summary: "Request another transcription",
+    tag: "transcripts",
+    pathParams: ["recording_id"],
+    queryParams: [],
+    headerParams: ["Idempotency-Key"],
+    hasRequestBody: true,
+    responseContentType: "application/json",
+  },
+  revokeGrant: {
+    operationId: "revokeGrant",
+    method: "DELETE",
+    path: "/v1/grants/{grant_id}",
+    summary: "Revoke a resource grant",
+    tag: "grants",
+    pathParams: ["grant_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: "application/json",
+  },
+  rotateWebhookSecret: {
+    operationId: "rotateWebhookSecret",
+    method: "POST",
+    path: "/v1/webhook-endpoints/{endpoint_id}/rotate-secret",
+    summary: "Rotate a destination signing secret",
+    tag: "webhooks",
+    pathParams: ["endpoint_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: null,
+  },
+  stopConversation: {
+    operationId: "stopConversation",
+    method: "POST",
+    path: "/v1/conversations/{conversation_id}/stop",
+    summary: "Stop a conversation",
+    tag: "conversations",
+    pathParams: ["conversation_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: null,
+  },
+  streamRecordingEvents: {
+    operationId: "streamRecordingEvents",
+    method: "GET",
+    path: "/v1/recordings/{recording_id}/events/stream",
+    summary: "Stream recording events over WebSocket",
+    tag: "recordings",
+    pathParams: ["recording_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: null,
+  },
+  streamRecordingInput: {
+    operationId: "streamRecordingInput",
+    method: "GET",
+    path: "/v1/recordings/{recording_id}/stream",
+    summary: "Stream recording input over WebSocket",
+    tag: "recordings",
+    pathParams: ["recording_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: null,
+  },
+  streamTts: {
+    operationId: "streamTts",
+    method: "POST",
+    path: "/v1/tts/stream",
+    summary: "Synthesize speech",
+    tag: "tts",
+    pathParams: [],
+    queryParams: [],
+    headerParams: ["Idempotency-Key"],
+    hasRequestBody: true,
+    responseContentType: null,
+  },
+  uploadAudio: {
+    operationId: "uploadAudio",
+    method: "POST",
+    path: "/v1/audio",
+    summary: "Upload complete audio",
+    tag: "audio",
+    pathParams: [],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: null,
+  },
+  uploadRecordingChunk: {
+    operationId: "uploadRecordingChunk",
+    method: "POST",
+    path: "/v1/recordings/{recording_id}/chunks",
+    summary: "Upload a framed audio chunk",
+    tag: "recordings",
+    pathParams: ["recording_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: "application/json",
+  },
+  uploadTurnAudio: {
+    operationId: "uploadTurnAudio",
+    method: "POST",
+    path: "/v1/conversations/{conversation_id}/turns/{turn_id}/audio",
+    summary: "Upload turn audio",
+    tag: "conversations",
+    pathParams: ["conversation_id", "turn_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: null,
+  },
+  verifyWebhookEndpoint: {
+    operationId: "verifyWebhookEndpoint",
+    method: "POST",
+    path: "/v1/webhook-endpoints/{endpoint_id}/verify",
+    summary: "Send an endpoint verification challenge",
+    tag: "webhooks",
+    pathParams: ["endpoint_id"],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    responseContentType: null,
+  },
+} as const satisfies Record<PublicOperationId, OperationMetadata>;
+
+export type GeneratedFetch = (input: string, init?: RequestInit) => Promise<Response>;
+
+export interface GeneratedClientOptions {
+  baseUrl: string;
+  /** Caller-owned fetch implementation; defaults to globalThis.fetch. */
+  fetch?: GeneratedFetch;
+  /** Caller-owned headers sent on every request. */
+  headers?: HeadersInit;
+}
+
+export interface GeneratedClient {
+  addSpeakerSample(...args: OperationArgs<"addSpeakerSample">): Promise<OperationResponse<"addSpeakerSample">>;
+  attachConversationStream(...args: OperationArgs<"attachConversationStream">): Promise<OperationResponse<"attachConversationStream">>;
+  attachSessionStream(...args: OperationArgs<"attachSessionStream">): Promise<OperationResponse<"attachSessionStream">>;
+  cancelTts(...args: OperationArgs<"cancelTts">): Promise<OperationResponse<"cancelTts">>;
+  createConversation(...args: OperationArgs<"createConversation">): Promise<OperationResponse<"createConversation">>;
+  createJob(...args: OperationArgs<"createJob">): Promise<OperationResponse<"createJob">>;
+  createLiveTicket(...args: OperationArgs<"createLiveTicket">): Promise<OperationResponse<"createLiveTicket">>;
+  createRecording(...args: OperationArgs<"createRecording">): Promise<OperationResponse<"createRecording">>;
+  createRecordingGrant(...args: OperationArgs<"createRecordingGrant">): Promise<OperationResponse<"createRecordingGrant">>;
+  createSession(...args: OperationArgs<"createSession">): Promise<OperationResponse<"createSession">>;
+  createSpeaker(...args: OperationArgs<"createSpeaker">): Promise<OperationResponse<"createSpeaker">>;
+  createTurn(...args: OperationArgs<"createTurn">): Promise<OperationResponse<"createTurn">>;
+  createWebhookEndpoint(...args: OperationArgs<"createWebhookEndpoint">): Promise<OperationResponse<"createWebhookEndpoint">>;
+  deleteRecording(...args: OperationArgs<"deleteRecording">): Promise<OperationResponse<"deleteRecording">>;
+  deleteSpeaker(...args: OperationArgs<"deleteSpeaker">): Promise<OperationResponse<"deleteSpeaker">>;
+  deleteSpeakerSample(...args: OperationArgs<"deleteSpeakerSample">): Promise<OperationResponse<"deleteSpeakerSample">>;
+  deleteWebhookEndpoint(...args: OperationArgs<"deleteWebhookEndpoint">): Promise<OperationResponse<"deleteWebhookEndpoint">>;
+  finalizeRecording(...args: OperationArgs<"finalizeRecording">): Promise<OperationResponse<"finalizeRecording">>;
+  getConversation(...args: OperationArgs<"getConversation">): Promise<OperationResponse<"getConversation">>;
+  getJob(...args: OperationArgs<"getJob">): Promise<OperationResponse<"getJob">>;
+  getModelFile(...args: OperationArgs<"getModelFile">): Promise<OperationResponse<"getModelFile">>;
+  getRecording(...args: OperationArgs<"getRecording">): Promise<OperationResponse<"getRecording">>;
+  getRecordingAudio(...args: OperationArgs<"getRecordingAudio">): Promise<OperationResponse<"getRecordingAudio">>;
+  getRecordingTranscript(...args: OperationArgs<"getRecordingTranscript">): Promise<OperationResponse<"getRecordingTranscript">>;
+  getSession(...args: OperationArgs<"getSession">): Promise<OperationResponse<"getSession">>;
+  getSessionTranscript(...args: OperationArgs<"getSessionTranscript">): Promise<OperationResponse<"getSessionTranscript">>;
+  getSpeaker(...args: OperationArgs<"getSpeaker">): Promise<OperationResponse<"getSpeaker">>;
+  health(...args: OperationArgs<"health">): Promise<OperationResponse<"health">>;
+  listModels(...args: OperationArgs<"listModels">): Promise<OperationResponse<"listModels">>;
+  listRecordingEvents(...args: OperationArgs<"listRecordingEvents">): Promise<OperationResponse<"listRecordingEvents">>;
+  listRecordings(...args: OperationArgs<"listRecordings">): Promise<OperationResponse<"listRecordings">>;
+  listTranscriptRevisions(...args: OperationArgs<"listTranscriptRevisions">): Promise<OperationResponse<"listTranscriptRevisions">>;
+  listWebhookDeliveries(...args: OperationArgs<"listWebhookDeliveries">): Promise<OperationResponse<"listWebhookDeliveries">>;
+  listWebhookEndpoints(...args: OperationArgs<"listWebhookEndpoints">): Promise<OperationResponse<"listWebhookEndpoints">>;
+  redeliverWebhook(...args: OperationArgs<"redeliverWebhook">): Promise<OperationResponse<"redeliverWebhook">>;
+  retranscribeRecording(...args: OperationArgs<"retranscribeRecording">): Promise<OperationResponse<"retranscribeRecording">>;
+  revokeGrant(...args: OperationArgs<"revokeGrant">): Promise<OperationResponse<"revokeGrant">>;
+  rotateWebhookSecret(...args: OperationArgs<"rotateWebhookSecret">): Promise<OperationResponse<"rotateWebhookSecret">>;
+  stopConversation(...args: OperationArgs<"stopConversation">): Promise<OperationResponse<"stopConversation">>;
+  streamRecordingEvents(...args: OperationArgs<"streamRecordingEvents">): Promise<OperationResponse<"streamRecordingEvents">>;
+  streamRecordingInput(...args: OperationArgs<"streamRecordingInput">): Promise<OperationResponse<"streamRecordingInput">>;
+  streamTts(...args: OperationArgs<"streamTts">): Promise<OperationResponse<"streamTts">>;
+  uploadAudio(...args: OperationArgs<"uploadAudio">): Promise<OperationResponse<"uploadAudio">>;
+  uploadRecordingChunk(...args: OperationArgs<"uploadRecordingChunk">): Promise<OperationResponse<"uploadRecordingChunk">>;
+  uploadTurnAudio(...args: OperationArgs<"uploadTurnAudio">): Promise<OperationResponse<"uploadTurnAudio">>;
+  verifyWebhookEndpoint(...args: OperationArgs<"verifyWebhookEndpoint">): Promise<OperationResponse<"verifyWebhookEndpoint">>;
+}
+
+type PathValues = Record<string, unknown> | undefined;
+type QueryValues = Record<string, unknown> | undefined;
+
+function encodePath(template: string, values: PathValues): string {
+  return template.replace(/\{([^}]+)\}/g, (_match, name: string) => {
+    const value = values?.[name];
+    if (value === undefined || value === null || value === "") {
+      throw new Error(`Missing required path parameter ${name}`);
+    }
+    return encodeURIComponent(String(value));
+  });
+}
+
+function encodeQuery(values: QueryValues): string {
+  const search = new URLSearchParams();
+  for (const [name, value] of Object.entries(values ?? {})) {
+    if (value === undefined || value === null) continue;
+    if (Array.isArray(value)) {
+      for (const item of value) search.append(name, String(item));
+    } else {
+      search.append(name, String(value));
+    }
+  }
+  const query = search.toString();
+  return query ? `?${query}` : "";
+}
+
+async function executeOperation<K extends PublicOperationId>(
+  options: GeneratedClientOptions,
+  operationId: K,
+  request?: OperationRequest<K>,
+): Promise<OperationResponse<K>> {
+  const metadata = operations[operationId];
+  const input = request as
+    | {
+        path?: PathValues;
+        query?: QueryValues;
+        body?: unknown;
+        headers?: HeadersInit;
+        signal?: AbortSignal;
+      }
+    | undefined;
+  const url = `${options.baseUrl.replace(/\/$/, "")}${encodePath(metadata.path, input?.path)}${encodeQuery(input?.query)}`;
+  const headers = new Headers(options.headers);
+  new Headers(input?.headers).forEach((value, name) => headers.set(name, value));
+  let body: string | undefined;
+  if (input?.body !== undefined) {
+    body = JSON.stringify(input.body);
+    if (!headers.has("content-type")) headers.set("content-type", "application/json");
+  }
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  if (!fetchImpl) throw new Error("No fetch implementation available");
+  const response = await fetchImpl(url, {
+    method: metadata.method,
+    headers,
+    body,
+    signal: input?.signal,
+  });
+  if (!response.ok) {
+    throw new Error(`SAP returned HTTP ${response.status}`);
+  }
+  if (response.status === 204 || metadata.responseContentType === null) {
+    return undefined as OperationResponse<K>;
+  }
+  return (await response.json()) as OperationResponse<K>;
+}
+
+export function createGeneratedClient(options: GeneratedClientOptions): GeneratedClient {
+  return {
+    addSpeakerSample: (...args) => executeOperation(options, "addSpeakerSample", ...args),
+    attachConversationStream: (...args) => executeOperation(options, "attachConversationStream", ...args),
+    attachSessionStream: (...args) => executeOperation(options, "attachSessionStream", ...args),
+    cancelTts: (...args) => executeOperation(options, "cancelTts", ...args),
+    createConversation: (...args) => executeOperation(options, "createConversation", ...args),
+    createJob: (...args) => executeOperation(options, "createJob", ...args),
+    createLiveTicket: (...args) => executeOperation(options, "createLiveTicket", ...args),
+    createRecording: (...args) => executeOperation(options, "createRecording", ...args),
+    createRecordingGrant: (...args) => executeOperation(options, "createRecordingGrant", ...args),
+    createSession: (...args) => executeOperation(options, "createSession", ...args),
+    createSpeaker: (...args) => executeOperation(options, "createSpeaker", ...args),
+    createTurn: (...args) => executeOperation(options, "createTurn", ...args),
+    createWebhookEndpoint: (...args) => executeOperation(options, "createWebhookEndpoint", ...args),
+    deleteRecording: (...args) => executeOperation(options, "deleteRecording", ...args),
+    deleteSpeaker: (...args) => executeOperation(options, "deleteSpeaker", ...args),
+    deleteSpeakerSample: (...args) => executeOperation(options, "deleteSpeakerSample", ...args),
+    deleteWebhookEndpoint: (...args) => executeOperation(options, "deleteWebhookEndpoint", ...args),
+    finalizeRecording: (...args) => executeOperation(options, "finalizeRecording", ...args),
+    getConversation: (...args) => executeOperation(options, "getConversation", ...args),
+    getJob: (...args) => executeOperation(options, "getJob", ...args),
+    getModelFile: (...args) => executeOperation(options, "getModelFile", ...args),
+    getRecording: (...args) => executeOperation(options, "getRecording", ...args),
+    getRecordingAudio: (...args) => executeOperation(options, "getRecordingAudio", ...args),
+    getRecordingTranscript: (...args) => executeOperation(options, "getRecordingTranscript", ...args),
+    getSession: (...args) => executeOperation(options, "getSession", ...args),
+    getSessionTranscript: (...args) => executeOperation(options, "getSessionTranscript", ...args),
+    getSpeaker: (...args) => executeOperation(options, "getSpeaker", ...args),
+    health: (...args) => executeOperation(options, "health", ...args),
+    listModels: (...args) => executeOperation(options, "listModels", ...args),
+    listRecordingEvents: (...args) => executeOperation(options, "listRecordingEvents", ...args),
+    listRecordings: (...args) => executeOperation(options, "listRecordings", ...args),
+    listTranscriptRevisions: (...args) => executeOperation(options, "listTranscriptRevisions", ...args),
+    listWebhookDeliveries: (...args) => executeOperation(options, "listWebhookDeliveries", ...args),
+    listWebhookEndpoints: (...args) => executeOperation(options, "listWebhookEndpoints", ...args),
+    redeliverWebhook: (...args) => executeOperation(options, "redeliverWebhook", ...args),
+    retranscribeRecording: (...args) => executeOperation(options, "retranscribeRecording", ...args),
+    revokeGrant: (...args) => executeOperation(options, "revokeGrant", ...args),
+    rotateWebhookSecret: (...args) => executeOperation(options, "rotateWebhookSecret", ...args),
+    stopConversation: (...args) => executeOperation(options, "stopConversation", ...args),
+    streamRecordingEvents: (...args) => executeOperation(options, "streamRecordingEvents", ...args),
+    streamRecordingInput: (...args) => executeOperation(options, "streamRecordingInput", ...args),
+    streamTts: (...args) => executeOperation(options, "streamTts", ...args),
+    uploadAudio: (...args) => executeOperation(options, "uploadAudio", ...args),
+    uploadRecordingChunk: (...args) => executeOperation(options, "uploadRecordingChunk", ...args),
+    uploadTurnAudio: (...args) => executeOperation(options, "uploadTurnAudio", ...args),
+    verifyWebhookEndpoint: (...args) => executeOperation(options, "verifyWebhookEndpoint", ...args),
+  };
+}

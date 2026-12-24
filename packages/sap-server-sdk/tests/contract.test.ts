@@ -1,0 +1,240 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+
+import type { components, operations as ApiOperations } from "../src/api-types";
+import {
+  createGeneratedClient,
+  operations,
+  type GeneratedClient,
+  type OperationArgs,
+  type OperationRequest,
+  type OperationResponse,
+  type PathParamsFor,
+  type QueryParamsFor,
+  type RequestBodyFor,
+} from "../src/generated";
+
+type Equal<Left, Right> =
+  (<Value>() => Value extends Left ? 1 : 2) extends <Value>() => Value extends Right ? 1 : 2
+    ? true
+    : false;
+type Assert<Value extends true> = Value;
+
+type _OperationIdsMatchApiTypes = Assert<Equal<keyof typeof operations, keyof ApiOperations>>;
+type _ClientIdsMatchApiTypes = Assert<Equal<keyof GeneratedClient, keyof ApiOperations>>;
+type _CreateJobBody = Assert<Equal<RequestBodyFor<"createJob">, components["schemas"]["CreateJob"]>>;
+type _CreateJobResponse = Assert<
+  Equal<OperationResponse<"createJob">, components["schemas"]["CreatedJob"]>
+>;
+type _GetConversationPath = Assert<
+  Equal<PathParamsFor<"getConversation">, { conversation_id: string }>
+>;
+type _GetConversationRequestPath = Assert<
+  Equal<OperationRequest<"getConversation">["path"], { conversation_id: string }>
+>;
+type _NoQuery = Assert<Equal<QueryParamsFor<"listRecordings">, never>>;
+type _HealthResponse = Assert<Equal<OperationResponse<"health">, void>>;
+type _HealthArgsOptional = Assert<
+  Equal<OperationArgs<"health">, [request?: OperationRequest<"health">]>
+>;
+type _CreateJobArgsRequired = Assert<
+  Equal<OperationArgs<"createJob">, [request: OperationRequest<"createJob">]>
+>;
+
+interface SnapshotParameter {
+  name: string;
+  in: string;
+}
+
+interface SnapshotOperation {
+  operationId: string;
+  summary?: string;
+  tags?: string[];
+  parameters?: SnapshotParameter[];
+  requestBody?: { content?: Record<string, unknown> };
+  responses?: Record<string, { content?: Record<string, unknown> }>;
+}
+
+interface SnapshotDocument {
+  paths: Record<string, Record<string, SnapshotOperation | undefined>>;
+}
+
+const snapshot = JSON.parse(
+  readFileSync(new URL("../openapi/public.json", import.meta.url), "utf8"),
+) as SnapshotDocument;
+const methods = ["GET", "POST", "PUT", "PATCH", "DELETE"];
+
+function expectedOperations() {
+  const expected = new Map<string, Record<string, unknown>>();
+  for (const [path, pathItem] of Object.entries(snapshot.paths)) {
+    for (const [rawMethod, rawOperation] of Object.entries(pathItem)) {
+      const method = rawMethod.toUpperCase();
+      if (!methods.includes(method) || !rawOperation) continue;
+      const operation = rawOperation as SnapshotOperation;
+      const parameters = operation.parameters ?? [];
+      expected.set(operation.operationId, {
+        operationId: operation.operationId,
+        method,
+        path,
+        summary: operation.summary ?? "",
+        tag: operation.tags?.[0] ?? "",
+        pathParams: parameters
+          .filter((parameter) => parameter.in === "path")
+          .map((parameter) => parameter.name),
+        queryParams: parameters
+          .filter((parameter) => parameter.in === "query")
+          .map((parameter) => parameter.name),
+        headerParams: parameters
+          .filter((parameter) => parameter.in === "header")
+          .map((parameter) => parameter.name),
+        hasRequestBody: Boolean(operation.requestBody?.content?.["application/json"]),
+        responseContentType:
+          Object.keys(operation.responses?.["200"]?.content ?? {})[0] ?? null,
+      });
+    }
+  }
+  return expected;
+}
+
+describe("generated low-level operations", () => {
+  test("every public OpenAPI method and path has a generated operation", () => {
+    const expected = expectedOperations();
+    expect(expected.size).toBe(46);
+    expect(Object.keys(operations).sort()).toEqual([...expected.keys()].sort());
+
+    const client = createGeneratedClient({
+      baseUrl: "https://sap.example.com",
+      fetch: async () => new Response(null, { status: 204 }),
+    });
+    expect(Object.keys(client).sort()).toEqual([...expected.keys()].sort());
+
+    for (const [operationId, metadata] of Object.entries(operations)) {
+      const expectedMetadata = expected.get(operationId);
+      expect(expectedMetadata).toBeDefined();
+      if (!expectedMetadata) continue;
+      expect(metadata as Record<string, unknown>).toEqual(expectedMetadata);
+      expect(metadata.operationId === operationId).toBe(true);
+    }
+    expect(new Set(Object.values(operations).map((metadata) => `${metadata.method} ${metadata.path}`)).size).toBe(
+      expected.size,
+    );
+  });
+
+  test("generated operation metadata stays in sync with api-types operations", () => {
+    const apiTypesSource = readFileSync(new URL("../src/api-types.ts", import.meta.url), "utf8");
+    const block = apiTypesSource.match(/export interface operations \{([\s\S]*?)\n\}/);
+    expect(block).toBeTruthy();
+    const apiOperationIds = [
+      ...(block?.[1] ?? "").matchAll(/^ {4}([A-Za-z0-9_]+): \{$/gm),
+    ].map((match) => match[1]);
+    expect(apiOperationIds.sort()).toEqual(Object.keys(operations).sort());
+  });
+
+  test("generated client preserves low-level caller-owned headers and fetch", async () => {
+    const calls: Array<{ url: string; init: RequestInit }> = [];
+    const client = createGeneratedClient({
+      baseUrl: "https://sap.example.com/",
+      headers: { "x-caller": "base" },
+      fetch: async (input, init) => {
+        calls.push({ url: String(input), init: init ?? {} });
+        if (String(input).endsWith("/v1/jobs")) {
+          return new Response(JSON.stringify({ id: "job-1", queue: "default", priority: 0 }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (String(input).endsWith("/v1/recordings/rec-1")) {
+          return new Response(null, { status: 204 });
+        }
+        return new Response(JSON.stringify({ id: "conversation-1" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+    });
+
+    const job = await client.createJob({
+      body: { audio_id: "audio-1" },
+      headers: { "idempotency-key": "caller-key" },
+    });
+    expect(job).toEqual({ id: "job-1", queue: "default", priority: 0 });
+    expect(calls[0]?.url).toBe("https://sap.example.com/v1/jobs");
+    expect(calls[0]?.init.method).toBe("POST");
+    const jobHeaders = new Headers(calls[0]?.init.headers);
+    expect(jobHeaders.get("x-caller")).toBe("base");
+    expect(jobHeaders.get("idempotency-key")).toBe("caller-key");
+    expect(jobHeaders.get("authorization")).toBeNull();
+    expect(calls[0]?.init.body).toBe(JSON.stringify({ audio_id: "audio-1" }));
+
+    await client.getConversation({ path: { conversation_id: "a/b" } });
+    expect(calls[1]?.url).toBe("https://sap.example.com/v1/conversations/a%2Fb");
+    expect(calls[1]?.init.method).toBe("GET");
+
+    await client.deleteRecording({ path: { recording_id: "rec-1" } });
+    expect(calls[2]?.url).toBe("https://sap.example.com/v1/recordings/rec-1");
+    expect(calls[2]?.init.method).toBe("DELETE");
+    expect(calls).toHaveLength(3);
+  });
+
+  test("generated client does not retry failed requests", async () => {
+    let calls = 0;
+    const client = createGeneratedClient({
+      baseUrl: "https://sap.example.com",
+      fetch: async () => {
+        calls++;
+        return new Response("unavailable", { status: 503 });
+      },
+    });
+    await expect(client.health()).rejects.toThrow("HTTP 503");
+    expect(calls).toBe(1);
+  });
+});
+
+const WRAPPER_EXCLUSIONS: Record<string, string> = {
+  health: "raw health/readiness probe",
+  attachConversationStream: "WebSocket conversation stream; caller connects directly",
+  streamRecordingEvents: "WebSocket recording event stream",
+  streamRecordingInput: "WebSocket recording input stream",
+  attachSessionStream: "WebSocket session stream",
+};
+
+describe("SDK wrapper coverage", () => {
+  test("maps every public operation to a wrapper or an explicit low-level exclusion", () => {
+    const indexSource = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
+    const callPattern =
+      /transport\.(?:request|requestRaw)\s*\(\s*\{\s*method:\s*"(GET|POST|PUT|PATCH|DELETE)",\s*path:\s*(`[^`]+`|"[^"]+")/g;
+    const wrapped = new Set<string>();
+    for (const match of indexSource.matchAll(callPattern)) {
+      const method = match[1];
+      const rawPath = match[2].slice(1, -1);
+      const normalizedPath = rawPath
+        .replace(/\$\{(?:suffix|query)\}/g, "")
+        .replace(/\$\{[^}]+\}/g, "{param}")
+        .replace(/\{[^}]+\}/g, "{param}");
+      const operation = Object.values(operations).find(
+        (metadata) =>
+          metadata.method === method &&
+          metadata.path.replace(/\{[^}]+\}/g, "{param}") === normalizedPath,
+      );
+      expect(operation).toBeDefined();
+      if (operation) wrapped.add(operation.operationId);
+    }
+
+    const allOperations = Object.keys(operations);
+    const excluded = Object.keys(WRAPPER_EXCLUSIONS);
+    const uncovered = allOperations.filter((operationId) => !wrapped.has(operationId)).sort();
+
+    expect(allOperations).toHaveLength(46);
+    expect(wrapped.size).toBe(41);
+    expect(excluded).toHaveLength(5);
+    expect(new Set(excluded).size).toBe(excluded.length);
+    expect(wrapped.size + excluded.length).toBe(allOperations.length);
+    expect(uncovered).toEqual([...excluded].sort());
+
+    for (const [operationId, reason] of Object.entries(WRAPPER_EXCLUSIONS)) {
+      expect(operationId in operations).toBe(true);
+      expect(wrapped.has(operationId)).toBe(false);
+      expect(reason.length).toBeGreaterThan(0);
+    }
+  });
+});

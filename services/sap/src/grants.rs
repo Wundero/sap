@@ -2,7 +2,8 @@
 
 use axum::Json;
 use axum::extract::{Path, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 use sap_domain::{RecordingId, RecordingSource, ResourceKind, ResourceOwner};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -35,15 +36,16 @@ pub(crate) struct NewGrant {
 }
 
 /// A validated grant ready to insert after its resource exists.
+#[derive(Clone)]
 pub(crate) struct PreparedGrant {
-    grant_id: Uuid,
-    token: String,
-    secret_hash: Vec<u8>,
-    owner: ResourceOwner,
-    user_ref: String,
-    role: String,
-    scopes: Vec<String>,
-    ttl_seconds: i64,
+    pub(crate) id: Uuid,
+    pub(crate) token: String,
+    pub(crate) secret_hash: Vec<u8>,
+    pub(crate) owner: ResourceOwner,
+    pub(crate) user_ref: String,
+    pub(crate) role: String,
+    pub(crate) scopes: Vec<String>,
+    pub(crate) ttl_seconds: i64,
 }
 
 impl PreparedGrant {
@@ -195,21 +197,21 @@ fn prepare_grant(
             "grant scopes must be held by the issuing app key".into(),
         ));
     }
-    let ttl = request
+    let ttl_seconds = request
         .ttl_seconds
         .unwrap_or(DEFAULT_GRANT_TTL_SECONDS)
         .clamp(MIN_GRANT_TTL_SECONDS, MAX_GRANT_TTL_SECONDS);
     let token = generate_api_key("sapg_");
     let secret_hash = hash_credential(&token);
     Ok(PreparedGrant {
-        grant_id: Uuid::new_v4(),
+        id: Uuid::new_v4(),
         token,
         secret_hash,
         owner,
         user_ref: request.user_ref.clone(),
         role: role.to_owned(),
         scopes,
-        ttl_seconds: ttl,
+        ttl_seconds,
     })
 }
 
@@ -222,7 +224,7 @@ async fn insert_prepared_grant(
     let created = state
         .store
         .create_resource_grant(
-            prepared.grant_id,
+            prepared.id,
             prepared.owner,
             resource_kind,
             resource_id,
@@ -236,7 +238,7 @@ async fn insert_prepared_grant(
     if !created {
         return Err(ApiError::NotFound("resource not found".into()));
     }
-    Ok((prepared.grant_id, prepared.token))
+    Ok((prepared.id, prepared.token))
 }
 
 /// Revokes one grant belonging to the caller's app.
@@ -269,8 +271,10 @@ pub(crate) async fn create_live_ticket(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
     headers: HeaderMap,
-    Json(request): Json<CreateTicket>,
-) -> Result<Json<Value>, ApiError> {
+    body: bytes::Bytes,
+) -> Result<Response, ApiError> {
+    let request: CreateTicket = crate::idempotency::parse_json(&headers, &body)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
     let owner = caller.owner()?;
     let (action, path, operation) = match (request.resource_kind, request.operation.as_str()) {
         (ResourceKind::Recording, "stream") => {
@@ -337,50 +341,111 @@ pub(crate) async fn create_live_ticket(
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
     let ticket = generate_api_key("sapt_");
-    let id = Uuid::new_v4();
     let ticket_hash = hash_credential(&ticket);
-    let created = if let Some(grant) = caller.grant() {
-        state
-            .store
-            .issue_live_ticket(
-                id,
-                &ticket_hash,
-                owner,
-                grant.id,
-                request.resource_kind,
-                request.resource_id,
-                operation,
-                origin.as_deref(),
-                TICKET_TTL_SECONDS,
-            )
-            .await?
-    } else {
-        let scopes: Vec<String> = caller.scopes.iter().cloned().collect();
-        state
-            .store
-            .issue_principal_live_ticket(
-                id,
-                &ticket_hash,
-                owner,
-                caller.principal_id,
-                request.resource_kind,
-                request.resource_id,
-                operation,
-                origin.as_deref(),
-                caller.role.as_str(),
-                &scopes,
-                None,
-                TICKET_TTL_SECONDS,
-            )
-            .await?
-    };
-    if !created {
-        return Err(ApiError::Forbidden);
-    }
+    let id = Uuid::new_v4();
     let url = format!("{path}?ticket={ticket}");
-    Ok(Json(json!({
+    let response = json!({
         "ticket": ticket,
         "url": url,
         "expires_in_seconds": TICKET_TTL_SECONDS,
-    })))
+    });
+    let Some(key) = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?
+    else {
+        let created = if let Some(grant) = caller.grant() {
+            state
+                .store
+                .issue_live_ticket(
+                    id,
+                    &ticket_hash,
+                    owner,
+                    grant.id,
+                    request.resource_kind,
+                    request.resource_id,
+                    operation,
+                    origin.as_deref(),
+                    TICKET_TTL_SECONDS,
+                )
+                .await?
+        } else {
+            let scopes: Vec<String> = caller.scopes.iter().cloned().collect();
+            state
+                .store
+                .issue_principal_live_ticket(
+                    id,
+                    &ticket_hash,
+                    owner,
+                    caller.principal_id,
+                    request.resource_kind,
+                    request.resource_id,
+                    operation,
+                    origin.as_deref(),
+                    caller.role.as_str(),
+                    &scopes,
+                    None,
+                    TICKET_TTL_SECONDS,
+                )
+                .await?
+        };
+        if !created {
+            return Err(ApiError::Forbidden);
+        }
+        return Ok(Json(response).into_response());
+    };
+    let grant = caller.grant().cloned();
+    let principal_id = caller.principal_id;
+    let role = caller.role.as_str().to_owned();
+    let scopes: Vec<String> = caller.scopes.iter().cloned().collect();
+    let resource_kind = request.resource_kind;
+    let resource_id = request.resource_id;
+    let operation = operation.to_owned();
+    let fingerprint = crate::idempotency::fingerprint(&body);
+    let result = state
+        .store
+        .idempotent(owner, "live_tickets.create", &key, &fingerprint, |tx| {
+            Box::pin(async move {
+                let created = if let Some(grant) = &grant {
+                    sap_store::issue_live_ticket_tx(
+                        tx,
+                        id,
+                        &ticket_hash,
+                        owner,
+                        grant.id,
+                        resource_kind,
+                        resource_id,
+                        &operation,
+                        origin.as_deref(),
+                        TICKET_TTL_SECONDS,
+                    )
+                    .await?
+                } else {
+                    sap_store::issue_principal_live_ticket_tx(
+                        tx,
+                        id,
+                        &ticket_hash,
+                        owner,
+                        principal_id,
+                        resource_kind,
+                        resource_id,
+                        &operation,
+                        origin.as_deref(),
+                        &role,
+                        &scopes,
+                        None,
+                        TICKET_TTL_SECONDS,
+                    )
+                    .await?
+                };
+                if !created {
+                    return Err(sap_store::StoreError::Forbidden(
+                        "resource is no longer available".into(),
+                    ));
+                }
+                let body = serde_json::to_vec(&response)
+                    .map_err(|error| sap_store::StoreError::InvalidData(error.to_string()))?;
+                Ok((StatusCode::OK.as_u16(), body))
+            })
+        })
+        .await?;
+    crate::idempotency::json_response(result.status, result.body)
 }

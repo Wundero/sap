@@ -1,9 +1,10 @@
 use std::time::{Duration, Instant};
 
 use axum::Json;
+use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt;
 use sap_domain::{ConversationId, DraftMode, ResourceKind, ResourceOwner, TurnId};
@@ -48,12 +49,16 @@ fn default_media_type() -> String {
 pub(crate) async fn create_conversation(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
-    Json(request): Json<CreateConversation>,
-) -> Result<Json<Value>, ApiError> {
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
     caller.require(Action::ConversationUse)?;
     let owner = caller.owner()?;
+    let request: CreateConversation = crate::idempotency::parse_json(&headers, &body)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
     let destination = request
         .destination
+        .clone()
         .unwrap_or_else(|| state.audio_stores.default_name().to_owned());
     if !state.audio_stores.contains(&destination) {
         return Err(ApiError::BadRequest(format!(
@@ -70,99 +75,171 @@ pub(crate) async fn create_conversation(
     let policy = if request.policy.is_null() {
         json!({})
     } else {
-        request.policy
+        request.policy.clone()
     };
+    let config = json!({
+        "voice": &request.voice,
+        "language": &request.language,
+        "wake_phrases": &request.wake_phrases,
+        "end_of_thought_silence_ms": request.end_of_thought_silence_ms.unwrap_or(1000),
+        "wake_phrase_tolerance": request.wake_phrase_tolerance.unwrap_or(0.3),
+        "wake_backend": request.wake_backend.clone().unwrap_or_else(|| "text".into()),
+    });
     let prepared_grant = request
         .grant
         .as_ref()
-        .map(|request_grant| crate::grants::prepare_conversation_grant(&caller, request_grant))
+        .map(|grant| crate::grants::prepare_conversation_grant(&caller, grant))
         .transpose()?;
-    let user_ref = prepared_grant
-        .as_ref()
-        .map(crate::grants::PreparedGrant::user_ref);
-    let reservation = crate::quotas::Reservation::create(
-        &state,
-        owner,
-        user_ref,
-        "concurrent_live_sessions",
-        1,
-        86_400,
-    )
-    .await?;
-    let session_id = match state
-        .store
-        .create_session(
+    let Some(key) = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?
+    else {
+        let reservation = crate::quotas::Reservation::create(
+            &state,
             owner,
-            &destination,
-            DraftMode::Server,
-            &request.media_type,
-            policy,
+            prepared_grant
+                .as_ref()
+                .map(crate::grants::PreparedGrant::user_ref),
+            "concurrent_live_sessions",
+            1,
+            86_400,
         )
-        .await
-    {
-        Ok(session_id) => session_id,
-        Err(error) => return Err(error.into()),
-    };
-    if let Err(error) = state
-        .store
-        .set_session_quota_reservation(owner, session_id, reservation.id())
-        .await
-    {
-        let _ = state.store.delete_session(owner, session_id).await;
-        return Err(error.into());
-    }
-    let _ = reservation.disarm();
-    if let Some(user_ref) = user_ref
-        && let Err(error) = state
+        .await?;
+        let (session_id, id) = match state
             .store
-            .set_session_user_ref(owner, session_id, user_ref)
+            .create_session_with_conversation(
+                owner,
+                &destination,
+                &request.media_type,
+                policy.clone(),
+                config.clone(),
+            )
             .await
-    {
-        let _ = state.store.delete_session(owner, session_id).await;
-        return Err(error.into());
-    }
-    let config = json!({
-        "voice": request.voice,
-        "language": request.language,
-        "wake_phrases": request.wake_phrases,
-        "end_of_thought_silence_ms": request.end_of_thought_silence_ms.unwrap_or(1000),
-        "wake_phrase_tolerance": request.wake_phrase_tolerance.unwrap_or(0.3),
-        "wake_backend": request.wake_backend.unwrap_or_else(|| "text".into()),
-    });
-    let id = match state
-        .store
-        .create_conversation(owner, session_id, config)
-        .await
-    {
-        Ok(id) => id,
-        Err(error) => {
-            let _ = state.store.delete_session(owner, session_id).await;
+        {
+            Ok(created) => created,
+            Err(error) => return Err(error.into()),
+        };
+        if let Err(error) = state
+            .store
+            .set_session_quota_reservation(owner, session_id, reservation.id())
+            .await
+        {
+            let _ = state.store.delete_conversation(owner, id).await;
             return Err(error.into());
         }
-    };
-    let mut body = json!({
-        "id": id,
-        "session_id": session_id,
-        "stream_url": format!("/v1/conversations/{id}/stream"),
-        "session_stream_url": format!("/v1/sessions/{session_id}/stream"),
-        "stop_url": format!("/v1/conversations/{id}/stop"),
-    });
-    if let (Some(prepared), Some(request_grant)) = (prepared_grant, &request.grant) {
-        match crate::grants::insert_conversation_grant(&state, prepared, id.0).await {
-            Ok((grant_id, token)) => {
-                body["grant"] = json!({
-                    "id": grant_id,
-                    "token": token,
-                    "user_ref": request_grant.user_ref,
-                });
-            }
-            Err(error) => {
-                let _ = state.store.delete_conversation(owner, id).await;
-                return Err(error);
+        let _ = reservation.disarm();
+        if let Some(user_ref) = prepared_grant.as_ref().map(|grant| grant.user_ref.as_str())
+            && let Err(error) = state
+                .store
+                .set_session_user_ref(owner, session_id, user_ref)
+                .await
+        {
+            let _ = state.store.delete_conversation(owner, id).await;
+            return Err(error.into());
+        }
+        let mut response = json!({
+            "id": id,
+            "session_id": session_id,
+            "stream_url": format!("/v1/conversations/{id}/stream"),
+            "session_stream_url": format!("/v1/sessions/{session_id}/stream"),
+            "stop_url": format!("/v1/conversations/{id}/stop"),
+        });
+        if let (Some(prepared), Some(request_grant)) = (prepared_grant, &request.grant) {
+            match crate::grants::insert_conversation_grant(&state, prepared, id.0).await {
+                Ok((grant_id, token)) => {
+                    response["grant"] = json!({
+                        "id": grant_id,
+                        "token": token,
+                        "user_ref": request_grant.user_ref,
+                    });
+                }
+                Err(error) => {
+                    let _ = state.store.delete_conversation(owner, id).await;
+                    return Err(error);
+                }
             }
         }
-    }
-    Ok(Json(body))
+        return Ok(Json(response).into_response());
+    };
+    let session_id = sap_domain::SessionId::new();
+    let id = ConversationId::new();
+    let fingerprint = crate::idempotency::fingerprint(&body);
+    let media_type = request.media_type.clone();
+    let reservation_id = Uuid::new_v4();
+    let result = state
+        .store
+        .idempotent(owner, "conversations.create", &key, &fingerprint, |tx| {
+            let destination = destination.clone();
+            let policy = policy.clone();
+            let config = config.clone();
+            Box::pin(async move {
+                sap_store::reserve_quota_in_tx(
+                    tx,
+                    reservation_id,
+                    owner,
+                    prepared_grant
+                        .as_ref()
+                        .map(crate::grants::PreparedGrant::user_ref),
+                    &[sap_store::QuotaRequest {
+                        dimension: "concurrent_live_sessions".into(),
+                        amount: 1,
+                    }],
+                    86_400,
+                )
+                .await?;
+                sap_store::create_session_tx(
+                    tx,
+                    owner,
+                    session_id,
+                    &destination,
+                    DraftMode::Server,
+                    &media_type,
+                    policy,
+                )
+                .await?;
+                sap_store::set_session_quota_reservation_tx(tx, owner, session_id, reservation_id)
+                    .await?;
+                sap_store::create_conversation_tx(tx, owner, id, session_id, config).await?;
+                let mut response = json!({
+                    "id": id,
+                    "session_id": session_id,
+                    "stream_url": format!("/v1/conversations/{id}/stream"),
+                    "session_stream_url": format!("/v1/sessions/{session_id}/stream"),
+                    "stop_url": format!("/v1/conversations/{id}/stop"),
+                });
+                if let Some(grant) = &prepared_grant {
+                    let created = sap_store::create_resource_grant_tx(
+                        tx,
+                        grant.id,
+                        grant.owner,
+                        ResourceKind::Conversation,
+                        id.0,
+                        &grant.user_ref,
+                        &grant.role,
+                        &grant.scopes,
+                        &grant.secret_hash,
+                        grant.ttl_seconds,
+                    )
+                    .await?;
+                    if !created {
+                        return Err(sap_store::StoreError::NotFound(
+                            "conversation not found".into(),
+                        ));
+                    }
+                    sap_store::set_session_user_ref_tx(tx, owner, session_id, &grant.user_ref)
+                        .await?;
+                    response["grant"] = json!({
+                        "id": grant.id,
+                        "token": grant.token,
+                        "user_ref": grant.user_ref,
+                    });
+                }
+                let body = serde_json::to_vec(&response)
+                    .map_err(|error| sap_store::StoreError::InvalidData(error.to_string()))?;
+                Ok((StatusCode::OK.as_u16(), body))
+            })
+        })
+        .await?;
+    crate::idempotency::json_response(result.status, result.body)
 }
 
 pub(crate) async fn create_conversation_grant(
@@ -223,7 +300,8 @@ pub(crate) async fn stop_conversation(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
     Path(conversation_id): Path<Uuid>,
-) -> Result<StatusCode, ApiError> {
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
     caller.require_resource(
         Action::ConversationUse,
         ResourceKind::Conversation,
@@ -231,11 +309,50 @@ pub(crate) async fn stop_conversation(
     )?;
     let owner = caller.owner()?;
     let id = ConversationId(conversation_id);
-    if state.store.get_conversation(owner, id).await?.is_none() {
-        return Err(ApiError::NotFound("conversation not found".into()));
+    let Some(key) = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?
+    else {
+        if state.store.get_conversation(owner, id).await?.is_none() {
+            return Err(ApiError::NotFound("conversation not found".into()));
+        }
+        state.store.stop_conversation(owner, id).await?;
+        return Ok(StatusCode::NO_CONTENT.into_response());
+    };
+    let conversation = state
+        .store
+        .get_conversation(owner, id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("conversation not found".into()))?;
+    let fingerprint = crate::idempotency::fingerprint_path(
+        &format!("/v1/conversations/{conversation_id}/stop"),
+        b"",
+    );
+    let result = state
+        .store
+        .idempotent(owner, "conversations.stop", &key, &fingerprint, |tx| {
+            Box::pin(async move {
+                if sap_store::stop_conversation_tx(tx, owner, id)
+                    .await?
+                    .is_none()
+                {
+                    return Err(sap_store::StoreError::NotFound(
+                        "conversation not found".into(),
+                    ));
+                }
+                Ok((StatusCode::NO_CONTENT.as_u16(), Vec::new()))
+            })
+        })
+        .await?;
+    if !result.replayed {
+        let _ = state
+            .store
+            .release_session_quota(conversation.session_id.0)
+            .await;
     }
-    state.store.stop_conversation(owner, id).await?;
-    Ok(StatusCode::NO_CONTENT)
+    let mut response = Response::new(Body::from(result.body));
+    *response.status_mut() = StatusCode::from_u16(result.status)
+        .map_err(|error| ApiError::Internal(error.to_string()))?;
+    Ok(response)
 }
 
 #[derive(Deserialize)]
@@ -247,14 +364,17 @@ pub(crate) async fn create_turn(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
     Path(conversation_id): Path<Uuid>,
-    Json(request): Json<CreateTurn>,
-) -> Result<Json<Value>, ApiError> {
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
     caller.require_resource(
         Action::ConversationUse,
         ResourceKind::Conversation,
         conversation_id,
     )?;
     let owner = caller.owner()?;
+    let request: CreateTurn = crate::idempotency::parse_json(&headers, &body)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
     if request.text.trim().is_empty() {
         return Err(ApiError::BadRequest("text must not be empty".into()));
     }
@@ -263,32 +383,180 @@ pub(crate) async fn create_turn(
         .get_conversation(owner, ConversationId(conversation_id))
         .await?
         .ok_or_else(|| ApiError::NotFound("conversation not found".into()))?;
-    if conversation.state != sap_domain::ConversationState::Active {
-        return Err(ApiError::BadRequest("conversation is stopped".into()));
-    }
-    let agent = state
-        .agent
-        .as_ref()
-        .ok_or_else(|| ApiError::Unavailable("LLM is not configured".into()))?;
     let user_ref = caller.grant().map(|grant| grant.user_ref.clone());
-    let llm_reservation =
-        crate::quotas::reserve_llm_tokens(&state, owner, user_ref.as_deref(), &request.text)
+    let Some(key) = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?
+    else {
+        if conversation.state != sap_domain::ConversationState::Active {
+            return Err(ApiError::BadRequest("conversation is stopped".into()));
+        }
+        let agent = state
+            .agent
+            .as_ref()
+            .ok_or_else(|| ApiError::Unavailable("LLM is not configured".into()))?;
+        let llm_reservation =
+            crate::quotas::reserve_llm_tokens(&state, owner, user_ref.as_deref(), &request.text)
+                .await?;
+        let reply = agent
+            .answer(&request.text)
+            .await
+            .map_err(ApiError::Upstream)?;
+        let tokens = crate::quotas::estimate_llm_tokens(&request.text, &reply);
+        llm_reservation.settle(tokens).await?;
+        let turn_id = state
+            .store
+            .add_turn(owner, conversation.id, &request.text, &reply)
             .await?;
-    let reply = agent
-        .answer(&request.text)
-        .await
-        .map_err(ApiError::Upstream)?;
-    let tokens = crate::quotas::estimate_llm_tokens(&request.text, &reply);
-    llm_reservation.settle(tokens).await?;
-    let turn_id = state
-        .store
-        .add_turn(owner, conversation.id, &request.text, &reply)
-        .await?;
-    Ok(Json(json!({
-        "turn_id": turn_id,
-        "reply": reply,
-        "audio_url": format!("/v1/conversations/{conversation_id}/turns/{turn_id}/audio"),
-    })))
+        return Ok(Json(json!({
+            "turn_id": turn_id,
+            "reply": reply,
+            "audio_url": format!("/v1/conversations/{conversation_id}/turns/{turn_id}/audio"),
+        }))
+        .into_response());
+    };
+
+    const OPERATION: &str = "conversation_turns.create";
+    let fingerprint = crate::idempotency::fingerprint_path(&conversation_id.to_string(), &body);
+    let claim_token = Uuid::new_v4();
+    loop {
+        match state
+            .store
+            .claim_idempotent(owner, OPERATION, &key, &fingerprint, claim_token)
+            .await?
+        {
+            sap_store::IdempotentClaim::Replay(result) => {
+                return crate::idempotency::json_response(result.status, result.body);
+            }
+            sap_store::IdempotentClaim::Pending => {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            sap_store::IdempotentClaim::Claimed => {
+                let current = match state.store.get_conversation(owner, conversation.id).await {
+                    Ok(Some(conversation)) => conversation,
+                    Ok(None) => {
+                        let _ = state
+                            .store
+                            .release_idempotent_claim(owner, OPERATION, &key, claim_token)
+                            .await;
+                        return Err(ApiError::NotFound("conversation not found".into()));
+                    }
+                    Err(error) => {
+                        let _ = state
+                            .store
+                            .release_idempotent_claim(owner, OPERATION, &key, claim_token)
+                            .await;
+                        return Err(ApiError::from(error));
+                    }
+                };
+                if current.state != sap_domain::ConversationState::Active {
+                    let _ = state
+                        .store
+                        .release_idempotent_claim(owner, OPERATION, &key, claim_token)
+                        .await;
+                    return Err(ApiError::BadRequest("conversation is stopped".into()));
+                }
+                let Some(agent) = state.agent.as_ref() else {
+                    let _ = state
+                        .store
+                        .release_idempotent_claim(owner, OPERATION, &key, claim_token)
+                        .await;
+                    return Err(ApiError::Unavailable("LLM is not configured".into()));
+                };
+                let llm_reservation = match crate::quotas::reserve_llm_tokens(
+                    &state,
+                    owner,
+                    user_ref.as_deref(),
+                    &request.text,
+                )
+                .await
+                {
+                    Ok(reservation) => reservation,
+                    Err(error) => {
+                        let _ = state
+                            .store
+                            .release_idempotent_claim(owner, OPERATION, &key, claim_token)
+                            .await;
+                        return Err(error);
+                    }
+                };
+                let renew_store = state.store.clone();
+                let renew_key = key.clone();
+                let renewal = tokio::spawn(async move {
+                    let mut ticker = tokio::time::interval(Duration::from_secs(60));
+                    ticker.tick().await;
+                    loop {
+                        ticker.tick().await;
+                        match renew_store
+                            .renew_idempotent_claim(owner, OPERATION, &renew_key, claim_token)
+                            .await
+                        {
+                            Ok(true) => {}
+                            Ok(false) => break,
+                            Err(error) => {
+                                tracing::warn!(%error, "failed to renew turn idempotency claim");
+                                break;
+                            }
+                        }
+                    }
+                });
+                let answer = agent.answer(&request.text).await;
+                renewal.abort();
+                let reply = match answer {
+                    Ok(reply) => reply,
+                    Err(error) => {
+                        let _ = state
+                            .store
+                            .release_idempotent_claim(owner, OPERATION, &key, claim_token)
+                            .await;
+                        return Err(ApiError::Upstream(error));
+                    }
+                };
+                let tokens = crate::quotas::estimate_llm_tokens(&request.text, &reply);
+                if let Err(error) = llm_reservation.settle(tokens).await {
+                    let _ = state
+                        .store
+                        .release_idempotent_claim(owner, OPERATION, &key, claim_token)
+                        .await;
+                    return Err(error);
+                }
+                let result = state
+                    .store
+                    .complete_idempotent(owner, OPERATION, &key, claim_token, |tx| {
+                        let text = request.text.clone();
+                        let reply = reply.clone();
+                        Box::pin(async move {
+                            let turn_id =
+                                sap_store::add_turn_tx(tx, owner, conversation.id, &text, &reply)
+                                    .await?;
+                            let body = serde_json::to_vec(&json!({
+                                "turn_id": turn_id,
+                                "reply": reply,
+                                "audio_url": format!(
+                                    "/v1/conversations/{conversation_id}/turns/{turn_id}/audio"
+                                ),
+                            }))
+                            .map_err(|error| {
+                                sap_store::StoreError::InvalidData(error.to_string())
+                            })?;
+                            Ok((StatusCode::OK.as_u16(), body))
+                        })
+                    })
+                    .await;
+                match result {
+                    Ok(result) => {
+                        return crate::idempotency::json_response(result.status, result.body);
+                    }
+                    Err(error) => {
+                        let _ = state
+                            .store
+                            .release_idempotent_claim(owner, OPERATION, &key, claim_token)
+                            .await;
+                        return Err(ApiError::from(error));
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub(crate) async fn turn_audio(

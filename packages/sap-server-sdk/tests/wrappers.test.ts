@@ -1,0 +1,328 @@
+import { describe, expect, test } from "bun:test";
+
+import { createSapClient } from "../src/index";
+
+function json(status: number, body: unknown = {}): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+interface Captured {
+  url: string;
+  method: string;
+  headers: Headers;
+  body: unknown;
+}
+
+function capture(responder: (request: Captured) => Response | Promise<Response>) {
+  const requests: Captured[] = [];
+  const fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const request: Captured = {
+      url: String(input),
+      method: init?.method ?? "GET",
+      headers: new Headers(init?.headers),
+      body: init?.body,
+    };
+    requests.push(request);
+    return responder(request);
+  };
+  return { fetch, requests };
+}
+
+describe("remaining public wrappers", () => {
+  test("lists and downloads model files with range and conditional headers", async () => {
+    const { fetch, requests } = capture((request) => {
+      if (request.url.endsWith("/v1/models")) {
+        return json(200, {
+          models: [
+            {
+              id: "whisper",
+              name: "Whisper",
+              version: "1",
+              languages: ["en"],
+              detects_language: false,
+              memory_bytes: 1024,
+              files: [
+                {
+                  name: "model.bin",
+                  url: "https://models.example.com/model.bin",
+                  sha256: "a".repeat(64),
+                  media_type: "application/octet-stream",
+                  size_bytes: 1024,
+                },
+              ],
+            },
+          ],
+        });
+      }
+      if (request.headers.get("if-none-match") === '"cached"') {
+        return new Response(null, { status: 304 });
+      }
+      return new Response(new Uint8Array([1, 2, 3]), {
+        status: 206,
+        headers: { "content-type": "application/octet-stream" },
+      });
+    });
+    const client = createSapClient({ baseUrl: "https://sap.example.com/", credential: "sapk_test", fetch });
+
+    const manifest = await client.models.list();
+    expect(manifest.models[0]?.id).toBe("whisper");
+
+    const file = await client.models.file(
+      "whisper",
+      "model file.bin",
+      { range: "bytes=0-2" },
+    );
+    expect(file.status).toBe(206);
+    expect(Array.from(new Uint8Array(await file.arrayBuffer()))).toEqual([1, 2, 3]);
+
+    const notModified = await client.models.file("whisper", "model.bin", {
+      ifNoneMatch: '"cached"',
+    });
+    expect(notModified.status).toBe(304);
+
+    expect(requests[0]).toMatchObject({ url: "https://sap.example.com/v1/models", method: "GET" });
+    expect(requests[1]?.url).toBe(
+      "https://sap.example.com/v1/models/whisper/files/model%20file.bin",
+    );
+    expect(requests[1]?.headers.get("range")).toBe("bytes=0-2");
+    expect(requests[2]?.headers.get("if-none-match")).toBe('"cached"');
+  });
+
+  test("gets a session transcript", async () => {
+    const { fetch, requests } = capture(() =>
+      json(200, {
+        session_id: "session-1",
+        status: "closed",
+        final_job_id: "job-1",
+        transcript: null,
+        transcripts: [],
+        provisional: null,
+      }),
+    );
+    const client = createSapClient({ baseUrl: "https://sap.example.com", credential: "sapk_test", fetch });
+
+    const transcript = await client.sessions.transcript("session-1");
+    expect(transcript.session_id).toBe("session-1");
+    expect(requests[0]?.url).toBe("https://sap.example.com/v1/sessions/session-1/transcript");
+  });
+
+  test("lists revisions and events, streams recording audio, finalizes, and uploads chunks", async () => {
+    const chunk = new Uint8Array([9, 8, 7]);
+    const { fetch, requests } = capture((request) => {
+      if (request.url.includes("/transcript/revisions")) {
+        return json(200, { revisions: [] });
+      }
+      if (request.url.includes("/audio")) {
+        return new Response("audio-bytes", {
+          status: 206,
+          headers: { "content-type": "audio/wav", "content-range": "bytes 0-3/10" },
+        });
+      }
+      if (request.url.includes("/events")) {
+        return json(200, { event_cursor: 2, events: [] });
+      }
+      if (request.url.endsWith("/finalize")) {
+        return json(200, { job_ids: ["job-1"] });
+      }
+      return json(200, {
+        type: "chunk_ack",
+        stream_id: 0,
+        channel_index: 0,
+        sequence_index: 1,
+        watermark: 2,
+        bytes_acked: 3,
+      });
+    });
+    const client = createSapClient({ baseUrl: "https://sap.example.com", credential: "sapk_test", fetch });
+
+    const revisions = await client.recordings.revisions("rec-1", {
+      streamId: 1,
+      channelIndex: 2,
+    });
+    expect(revisions.revisions).toEqual([]);
+    expect(requests[0]?.url).toBe(
+      "https://sap.example.com/v1/recordings/rec-1/transcript/revisions?stream_id=1&channel_index=2",
+    );
+
+    const audio = await client.recordings.audio(
+      "rec-1",
+      { streamId: 1, channelIndex: 2, range: "bytes=0-3" },
+    );
+    expect(audio.status).toBe(206);
+    expect(await audio.text()).toBe("audio-bytes");
+    expect(requests[1]?.url).toBe(
+      "https://sap.example.com/v1/recordings/rec-1/audio?stream_id=1&channel_index=2",
+    );
+    expect(requests[1]?.headers.get("range")).toBe("bytes=0-3");
+
+    const events = await client.recordings.events("rec-1", { after: 4, limit: 10 });
+    expect(events.event_cursor).toBe(2);
+    expect(requests[2]?.url).toBe(
+      "https://sap.example.com/v1/recordings/rec-1/events?after=4&limit=10",
+    );
+
+    const finalized = await client.recordings.finalize("rec-1", {
+      checksum_sha256: "b".repeat(64),
+    });
+    expect(finalized.job_ids).toEqual(["job-1"]);
+    expect(requests[3]?.method).toBe("POST");
+    expect(JSON.parse(String(requests[3]?.body))).toEqual({
+      checksum_sha256: "b".repeat(64),
+    });
+
+    const ack = await client.recordings.uploadChunk("rec-1", chunk);
+    expect(ack.type).toBe("chunk_ack");
+    expect(requests[4]?.headers.get("content-type")).toBe("application/octet-stream");
+    expect(requests[4]?.headers.get("content-length")).toBe("3");
+    expect(Array.from(requests[4]?.body as Uint8Array)).toEqual([9, 8, 7]);
+  });
+
+  test("uploads complete audio and speaker samples as raw binary bodies", async () => {
+    const bytes = new Uint8Array([1, 2, 3, 4]);
+    const { fetch, requests } = capture((request) => {
+      if (request.url.includes("/v1/audio")) {
+        return json(200, { id: "audio-1", size_bytes: 4 });
+      }
+      if (request.method === "DELETE") {
+        return new Response(null, { status: 204 });
+      }
+      return json(200, { id: "sample-1", audio_id: "audio-2" });
+    });
+    const client = createSapClient({ baseUrl: "https://sap.example.com", credential: "sapk_test", fetch });
+
+    const uploaded = await client.audio.upload(bytes, {
+      destination: "s3",
+      contentType: "audio/wav",
+    });
+    expect(uploaded).toEqual({ id: "audio-1", size_bytes: 4 });
+    expect(requests[0]?.url).toBe("https://sap.example.com/v1/audio?destination=s3");
+    expect(requests[0]?.method).toBe("POST");
+    expect(requests[0]?.headers.get("content-type")).toBe("audio/wav");
+    expect(requests[0]?.headers.get("content-length")).toBe("4");
+    expect(requests[0]?.headers.get("idempotency-key")).toBeNull();
+    expect(Array.from(requests[0]?.body as Uint8Array)).toEqual([1, 2, 3, 4]);
+
+    const sample = await client.speakers.addSample("speaker-1", bytes, {
+      destination: "local",
+      contentType: "audio/pcm",
+    });
+    expect(sample).toEqual({ id: "sample-1", audio_id: "audio-2" });
+    expect(requests[1]?.url).toBe(
+      "https://sap.example.com/v1/speakers/speaker-1/samples?destination=local",
+    );
+    expect(requests[1]?.method).toBe("POST");
+    expect(requests[1]?.headers.get("content-type")).toBe("audio/pcm");
+    expect(requests[1]?.headers.get("content-length")).toBe("4");
+    expect(requests[1]?.headers.get("idempotency-key")).toBeNull();
+
+    await client.speakers.deleteSample("speaker-1", "sample-1");
+    expect(requests[2]?.url).toBe(
+      "https://sap.example.com/v1/speakers/speaker-1/samples/sample-1",
+    );
+    expect(requests[2]?.method).toBe("DELETE");
+  });
+
+  test("streams turn audio and cancels TTS synthesis", async () => {
+    const { fetch, requests } = capture((request) => {
+      if (request.url.includes("/audio")) {
+        return new Response("turn-audio", {
+          status: 202,
+          headers: { "content-type": "audio/wav", "x-tts-request-id": "tts-1" },
+        });
+      }
+      return new Response(null, { status: 204 });
+    });
+    const client = createSapClient({ baseUrl: "https://sap.example.com", credential: "sapk_test", fetch });
+
+    const audio = await client.conversations.turnAudio("conv-1", "turn-1");
+    expect(audio.status).toBe(202);
+    expect(audio.headers.get("x-tts-request-id")).toBe("tts-1");
+    expect(await audio.text()).toBe("turn-audio");
+    expect(requests[0]?.url).toBe(
+      "https://sap.example.com/v1/conversations/conv-1/turns/turn-1/audio",
+    );
+    expect(requests[0]?.method).toBe("POST");
+    expect(requests[0]?.headers.get("idempotency-key")).toBeNull();
+
+    await client.tts.cancel("tts-1");
+    expect(requests[1]?.url).toBe("https://sap.example.com/v1/tts/stream/tts-1/cancel");
+    expect(requests[1]?.method).toBe("POST");
+    expect(requests[1]?.headers.get("idempotency-key")).toBeNull();
+  });
+
+  test("marks verify, rotate, redeliver, and stop mutations idempotent", async () => {
+    const { fetch, requests } = capture((request) => {
+      if (request.url.endsWith("/verify")) {
+        return json(202, {
+          dns_challenge: { name: "_sap-verification.example.com.", value: "token", required: true },
+        });
+      }
+      if (request.url.endsWith("/rotate-secret")) {
+        return json(200, { secret: "sapwhsec_new", previous_secret_expires_in: 86400 });
+      }
+      if (request.url.endsWith("/redeliver")) {
+        return json(202, { id: "delivery-2" });
+      }
+      return new Response(null, { status: 204 });
+    });
+    const client = createSapClient({ baseUrl: "https://sap.example.com", credential: "sapk_test", fetch });
+
+    const verified = await client.webhooks.verify("endpoint-1");
+    expect(verified.dns_challenge.required).toBe(true);
+    const rotated = await client.webhooks.rotateSecret("endpoint-1");
+    expect(rotated.previous_secret_expires_in).toBe(86400);
+    const redelivered = await client.webhooks.redeliver("delivery-1");
+    expect(redelivered.id).toBe("delivery-2");
+    await client.conversations.stop("conv-1");
+
+    expect(requests).toHaveLength(4);
+    for (const request of requests) {
+      expect(request.headers.get("idempotency-key")).toBeTruthy();
+    }
+  });
+
+  test("validates JSON inputs before sending across resource methods", async () => {
+    let called = false;
+    const client = createSapClient({
+      baseUrl: "https://sap.example.com",
+      credential: "sapk_test",
+      fetch: async () => {
+        called = true;
+        return json(200, {});
+      },
+    });
+    const invalidCalls: Array<() => Promise<unknown>> = [
+      () => client.recordings.create({ source: "bogus" as "live" }),
+      () =>
+        client.recordings.retranscribe("rec-1", {
+          policy: "bad" as unknown as Record<string, unknown>,
+        }),
+      () => client.recordings.finalize("rec-1", { checksum_sha256: "abc" }),
+      () => client.grants.createRecordingGrant("rec-1", { user_ref: "" }),
+      () =>
+        client.grants.createLiveTicket({
+          resource_kind: "recording",
+          resource_id: "rec-1",
+          operation: "download" as "stream",
+        }),
+      () => client.tts.stream({ text: "" }),
+      () => client.tts.stream({ text: "ok", extra: true } as unknown as { text: string }),
+      () => client.sessions.create({ draft_mode: "invalid" as "server" }),
+      () => client.speakers.create({ external_id: "" }),
+      () =>
+        client.conversations.create({
+          wake_phrases: "not-a-list" as unknown as string[],
+        }),
+      () => client.conversations.createTurn("conv-1", "   "),
+      () => client.webhooks.create({ url: "not a url", event_types: [] }),
+    ];
+
+    for (const call of invalidCalls) {
+      await expect(call()).rejects.toThrow();
+    }
+    expect(called).toBe(false);
+  });
+});

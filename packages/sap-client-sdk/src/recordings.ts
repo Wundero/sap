@@ -298,7 +298,8 @@ export class RecordingObserver {
   private socket: WebSocket | null = null;
   private closed = false;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private refreshing = false;
+  private refreshPromise: Promise<void> | null = null;
+  private refreshRequested = false;
 
   public constructor(
     private readonly client: RecordingsClient,
@@ -325,19 +326,30 @@ export class RecordingObserver {
   }
 
   public async refresh(): Promise<void> {
-    if (this.refreshing) return;
-    this.refreshing = true;
+    if (this.refreshPromise !== null) {
+      this.refreshRequested = true;
+      return this.refreshPromise;
+    }
+    const run = (async () => {
+      do {
+        this.refreshRequested = false;
+        try {
+          const snapshot = await this.client.get(this.id);
+          this.update({
+            snapshot,
+            cursor: Math.max(this.state.cursor, snapshot.event_cursor),
+            error: null,
+          });
+        } catch (error) {
+          this.update({ error: error instanceof Error ? error.message : String(error) });
+        }
+      } while (this.refreshRequested);
+    })();
+    this.refreshPromise = run;
     try {
-      const snapshot = await this.client.get(this.id);
-      this.update({
-        snapshot,
-        cursor: Math.max(this.state.cursor, snapshot.event_cursor),
-        error: null,
-      });
-    } catch (error) {
-      this.update({ error: error instanceof Error ? error.message : String(error) });
+      await run;
     } finally {
-      this.refreshing = false;
+      this.refreshPromise = null;
     }
   }
 
@@ -529,8 +541,16 @@ export class RecordingUploader {
       fallbackUrl: this.client.sdkTransport.baseUrl,
       fallbackFailureThreshold: this.options.fallbackFailureThreshold,
       opfsStore: this.storage,
+      fetch: this.client.sdkTransport.fetch.bind(this.client.sdkTransport),
+      getHeaders: () => this.client.sdkTransport.headers(),
+      openWebSocket: (url) => this.client.sdkTransport.openWebSocket(url),
       refreshAccessToken: this.client.sdkTransport.config.credentials?.refresh
-        ? async () => (await this.client.sdkTransport.config.credentials!.refresh!()) ?? ""
+        ? async () => {
+            const credentials = this.client.sdkTransport.config.credentials!;
+            const refreshed = await credentials.refresh!();
+            if (refreshed) return refreshed;
+            return (await credentials.getAccessToken?.()) ?? "";
+          }
         : undefined,
       onAck: () => void this.refreshProgress(),
       onPathChanged: (path) => this.update({ path }),

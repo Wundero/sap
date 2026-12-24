@@ -171,3 +171,100 @@ test("recordings client maps REST endpoints and auth headers", async () => {
   expect((calls[0]?.headers as Record<string, string>).Authorization).toBe("Bearer token-1");
   expect(calls[1]?.url).toBe("https://sap.test/v1/recordings?limit=5&cursor=abc");
 });
+
+
+test("observer refreshes again when an event arrives during an in-flight refresh", async () => {
+  let resolveFirst: ((response: Response) => void) | null = null;
+  let calls = 0;
+  const fakeFetch = (async () => {
+    calls += 1;
+    if (calls === 1) {
+      return new Promise<Response>((resolve) => {
+        resolveFirst = resolve;
+      });
+    }
+    return new Response(
+      JSON.stringify({ id: "r1", event_cursor: 2, status: "ready" }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  }) as typeof fetch;
+  const client = new RecordingsClient(
+    new SdkTransport({ baseUrl: "https://sap.test", fetch: fakeFetch }),
+  );
+  const observer = client.observe("r1");
+  const first = observer.refresh();
+  const second = observer.refresh();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(calls).toBe(1);
+  resolveFirst?.(
+    new Response(JSON.stringify({ id: "r1", event_cursor: 1, status: "processing" }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    }),
+  );
+  await Promise.all([first, second]);
+  expect(calls).toBe(2);
+  expect(observer.getState().snapshot?.status).toBe("ready");
+  expect(observer.getState().cursor).toBe(2);
+});
+
+test("uploader fallback uses the transport fetch and getHeaders seam", async () => {
+  class FailingWebSocket {
+    public readyState = 0;
+    public onopen: ((event: unknown) => void) | null = null;
+    public onmessage: ((event: MessageEvent) => void) | null = null;
+    public onerror: ((event: unknown) => void) | null = null;
+    public onclose: ((event: CloseEvent) => void) | null = null;
+    public constructor() {
+      setTimeout(() => {
+        this.readyState = 3;
+        this.onerror?.({});
+        this.onclose?.({ code: 1006 } as CloseEvent);
+      }, 0);
+    }
+    public send(): void {}
+    public close(): void {}
+  }
+  const headersSeen: Array<[string, string]> = [];
+  let chunkCalls = 0;
+  const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const headers = new Headers(init?.headers);
+    for (const [key, value] of headers) {
+      if (key === "x-tenant" || key === "authorization") headersSeen.push([key, value]);
+    }
+    if (url.endsWith("/finalize")) {
+      return new Response(JSON.stringify({ job_ids: ["j1"] }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    chunkCalls += 1;
+    return new Response(JSON.stringify({ type: "chunk_ack", watermark: chunkCalls }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+  const transport = new SdkTransport({
+    baseUrl: "https://sap.test",
+    fetch: fakeFetch,
+    WebSocket: FailingWebSocket as unknown as typeof WebSocket,
+    credentials: {
+      getAccessToken: () => "token-1",
+      getHeaders: () => ({ "X-Tenant": "tenant-a" }),
+    },
+  });
+  const client = new RecordingsClient(transport);
+  const uploader = client.createUploader("r1", {
+    bytes: new Uint8Array(2048).fill(3),
+    chunkSizeBytes: 1024,
+    storage: new MemoryStore(),
+    fallbackFailureThreshold: 1,
+  });
+  await uploader.start();
+  expect(uploader.getState().path).toBe("fallback");
+  expect(headersSeen).toContainEqual(["x-tenant", "tenant-a"]);
+  expect(headersSeen).toContainEqual(["authorization", "Bearer token-1"]);
+  await uploader.finalize();
+  expect(uploader.getState().status).toBe("done");
+});

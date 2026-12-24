@@ -7,6 +7,7 @@
  * further fallback).
  */
 
+import type { FetchLike } from "./transport";
 import { DeliveryError } from "./types";
 import { uploadFrameFromLocalFrame } from "./upload-frame";
 
@@ -23,6 +24,10 @@ export interface FallbackPathOptions {
   backoffBaseMs?: number;
   /** Backoff cap in ms. Default 30000. */
   backoffMaxMs?: number;
+  /** Injectable fetch implementation (defaults to global fetch). */
+  fetch?: FetchLike;
+  /** Additional request headers sourced from the shared transport seam. */
+  getHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
 }
 
 /** Default backoff sleep. */
@@ -87,6 +92,8 @@ export class FallbackPath {
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly backoffBaseMs: number;
   private readonly backoffMaxMs: number;
+  private readonly fetchImpl: FetchLike;
+  private readonly getHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
 
   private accessToken: string;
   private retryDelayMs: number;
@@ -117,6 +124,8 @@ export class FallbackPath {
     this.sleep = options.sleep ?? defaultSleep;
     this.backoffBaseMs = options.backoffBaseMs ?? DEFAULT_BACKOFF_BASE_MS;
     this.backoffMaxMs = options.backoffMaxMs ?? DEFAULT_BACKOFF_MAX_MS;
+    this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
+    this.getHeaders = options.getHeaders;
     this.retryDelayMs = this.backoffBaseMs;
   }
 
@@ -153,12 +162,19 @@ export class FallbackPath {
 
   private async attempt(frame: ArrayBuffer, key: number): Promise<void> {
     try {
-      const response = await fetch(this.buildUrl(), {
+      const headers = new Headers(this.getHeaders ? await this.getHeaders() : undefined);
+      if (this.accessToken.length > 0) {
+        headers.set("Authorization", `Bearer ${this.accessToken}`);
+      }
+      headers.set("Content-Type", "application/octet-stream");
+      const merged: Record<string, string> = {};
+      for (const [key, value] of headers) {
+        merged[key === "authorization" ? "Authorization" : key === "content-type" ? "Content-Type" : key] =
+          value;
+      }
+      const response = await this.fetchImpl(this.buildUrl(), {
         method: "POST",
-        headers: {
-          Authorization: `Bearer ${this.accessToken}`,
-          "Content-Type": "application/octet-stream",
-        },
+        headers: merged,
         body: frame,
       });
       if (response.status === 401) {

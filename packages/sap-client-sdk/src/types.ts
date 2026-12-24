@@ -9,6 +9,7 @@
 
 import type { DeliveryManagerOptions } from "./delivery";
 import type { OPFSStore } from "./opfs-store";
+import type { FetchLike, SdkTransport } from "./transport";
 
 /** Audio codec used for MediaRecorder capture. */
 export type AudioCodec = "opus" | "pcm";
@@ -104,6 +105,14 @@ export interface ReliableAudioRecorderConfig {
   deliveryManagerOptions?: DeliveryManagerOptions;
   /** Durable chunk store to use instead of auto-detecting (test seam). */
   opfsStore?: OPFSStore;
+  /** Shared transport providing fetch/header/credential seams. */
+  transport?: SdkTransport;
+  /** Injectable fetch implementation for the fallback path. */
+  fetch?: FetchLike;
+  /** Additional fallback headers sourced from the shared transport seam. */
+  getHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
+  /** Injectable WebSocket factory for the primary path. */
+  openWebSocket?: (url: string) => WebSocket;
   /** Use an already-open stream instead of requesting a new microphone. */
   mediaStream?: MediaStream;
   /** Called for JSON events on the primary WebSocket (e.g. live transcripts). */

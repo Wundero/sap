@@ -79,6 +79,7 @@ export {
   fromSegmentFunction,
   fromStreamFunction,
   createProxyAssetResolver,
+  detectWebGpuCapability,
   loadCactusWhistle,
   loadMoonshineModel,
   loadParakeetModel,
@@ -181,6 +182,13 @@ export class ReliableAudioRecorder {
         accessToken: this.config.accessToken,
         primaryUrl: this.config.primaryUrl,
         fallbackUrl: this.config.fallbackUrl,
+        fetch: this.config.transport?.fetch.bind(this.config.transport),
+        getHeaders: this.config.transport
+          ? () => this.config.transport!.headers()
+          : undefined,
+        openWebSocket: this.config.transport
+          ? (url) => this.config.transport!.openWebSocket(url)
+          : undefined,
         fallbackFailureThreshold: this.config.fallbackFailureThreshold,
         shouldFallback: this.config.shouldFallback,
         primaryRecoveryIntervalMs: this.config.primaryRecoveryIntervalMs,
@@ -349,6 +357,13 @@ export class ReliableAudioRecorder {
   }
 
   private async refreshAccessToken(): Promise<string> {
+    const refresh = this.config.transport?.config.credentials?.refresh;
+    if (refresh) {
+      const token = await refresh();
+      if (token) return token;
+      const current = await this.config.transport?.config.credentials?.getAccessToken?.();
+      if (current) return current;
+    }
     const response = await fetch(`${httpBaseForWs(this.config.primaryUrl)}/v1/auth/refresh`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },

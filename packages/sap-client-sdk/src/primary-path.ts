@@ -28,6 +28,8 @@ export interface PrimaryPathOptions {
   backoffBaseMs?: number;
   /** Backoff cap in ms. Default 30000. */
   backoffMaxMs?: number;
+  /** Injectable WebSocket factory (defaults to the global WebSocket). */
+  openWebSocket?: (url: string) => WebSocket;
 }
 
 /** Default backoff sleep. */
@@ -78,6 +80,7 @@ export class PrimaryPath {
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly backoffBaseMs: number;
   private readonly backoffMaxMs: number;
+  private readonly openWebSocket?: (url: string) => WebSocket;
 
   private accessToken: string;
   private ws: WebSocket | null = null;
@@ -116,6 +119,7 @@ export class PrimaryPath {
     this.sleep = options.sleep ?? defaultSleep;
     this.backoffBaseMs = options.backoffBaseMs ?? DEFAULT_BACKOFF_BASE_MS;
     this.backoffMaxMs = options.backoffMaxMs ?? DEFAULT_BACKOFF_MAX_MS;
+    this.openWebSocket = options.openWebSocket;
     this.retryDelayMs = this.backoffBaseMs;
   }
 
@@ -202,7 +206,8 @@ export class PrimaryPath {
     this.closeSocket();
     let ws: WebSocket;
     try {
-      ws = new WebSocket(this.buildUrl());
+      const url = this.buildUrl();
+      ws = this.openWebSocket ? this.openWebSocket(url) : new WebSocket(url);
     } catch {
       this.onError(
         new DeliveryError("primary websocket construction failed", "primary", "connect_failed", true),

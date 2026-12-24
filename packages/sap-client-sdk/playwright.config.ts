@@ -31,10 +31,9 @@ applyChromiumLibraryPath();
 /**
  * Browser compatibility-matrix suite for the SAP client SDK.
  *
- * Only Chromium is expected to actually run in this environment (its binaries
- * are installed; Firefox/WebKit are not). The `firefox` and `webkit` projects
- * are declared so the matrix is documented and runnable on a machine that has
- * those browsers installed — see COMPAT.md.
+ * Chromium runs the full suite. Firefox and WebKit run the recordings
+ * end-to-end suite, which avoids MediaRecorder and exercises WebSocket,
+ * fetch, crypto, durable storage, event observation, and local providers.
  */
 export default defineConfig({
   testDir: "./tests/browser",
@@ -71,10 +70,12 @@ export default defineConfig({
     },
     {
       name: "firefox",
+      testMatch: ["**/recordings.spec.ts"],
       use: { ...devices["Desktop Firefox"] },
     },
     {
       name: "webkit",
+      testMatch: ["**/recordings.spec.ts"],
       use: { ...devices["Desktop Safari"] },
     },
   ],

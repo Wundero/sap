@@ -1,39 +1,25 @@
 /**
  * Local mock server for the SAP client SDK Playwright suite.
  *
- * Started by `playwright.config.ts` as its `webServer`. It:
- *
- * 1. Builds the SDK bundle + the OPFS worker (the worker must be emitted
- *    alongside `dist/index.js` because the bundle references it via
- *    `new URL("./opfs-worker.ts", import.meta.url)`).
- * 2. Serves the test fixtures (`tests/browser/fixtures/*`) and the built
- *    `dist/` artifacts as static files.
- * 3. Implements the two delivery protocols the SDK speaks:
- *      - Primary WebSocket: `/v1/live-sessions/{id}/stream?access_token=...`
- *        (acks `{"type":"ack","watermark":N}`, sends `{"type":"ack","watermark":0}` on open).
- *      - Fallback HTTP: `POST /v1/fallback-ingest/{id}/chunks`
- *        (responds `{"ack":true,"watermark":N}`).
- * 4. Tracks received frames per session in memory and exposes them at
- *    `GET /__chunks/{id}` for server-side assertions, plus `POST /__reset`.
+ * Implements an in-memory subset of the real recordings API: REST, WebSocket
+ * upload/events, HTTP chunk fallback, checksum validation, drafts, transcript
+ * revisions, and test-control transcript injection. This exercises the real
+ * browser SDK against real browser WebSocket/OPFS/Crypto APIs without needing
+ * Postgres or the Rust server in the test process.
  */
 
+import { createHash, randomUUID } from "node:crypto";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
 const PORT = 4000;
-const FRAME_HEADER_SIZE = 9;
-
-// Package root is two levels up from tests/browser/.
+const UPLOAD_HEADER_SIZE = 48;
 const here = dirname(fileURLToPath(import.meta.url));
 const packageRoot = resolve(here, "..", "..");
 
-// ---------------------------------------------------------------------------
-// Build the SDK + worker before serving.
-// ---------------------------------------------------------------------------
-
-function runBun(args: string[]): void {
-  const result = spawnSync(process.execPath, args, { cwd: packageRoot, stdio: "inherit" });
+function runBun(args: string[], cwd = packageRoot): void {
+  const result = spawnSync(process.execPath, args, { cwd, stdio: "inherit" });
   if (result.status !== 0) {
     throw new Error(`build step failed: bun ${args.join(" ")}`);
   }
@@ -41,152 +27,754 @@ function runBun(args: string[]): void {
 
 runBun(["build", "./src/index.ts", "--outdir", "./dist", "--target", "browser"]);
 runBun(["build", "./src/sw.ts", "--outdir", "./dist", "--target", "browser"]);
-// The main bundle resolves its OPFS worker at "./opfs-worker.ts" relative to
-// itself, so the worker must live at dist/opfs-worker.ts (JS content, .ts name).
 runBun(["build", "./src/opfs-worker.ts", "--outfile", "./dist/opfs-worker.ts", "--target", "browser"]);
+const reactRoot = resolve(packageRoot, "..", "sap-client-sdk-react");
+runBun(
+  [
+    "build",
+    "./tests/browser/harness.tsx",
+    "--outfile",
+    resolve(packageRoot, "dist/react-harness.js"),
+    "--target",
+    "browser",
+  ],
+  reactRoot,
+);
 
-// ---------------------------------------------------------------------------
-// Frame codec (server side) — mirrors the wire format the SDK produces.
-// ---------------------------------------------------------------------------
-
-interface Frame {
+interface StoredChunk {
+  streamId: number;
+  channelIndex: number;
   seq: number;
-  flags: number;
-  payloadLength: number;
-  payloadBase64: string;
+  payload: Uint8Array;
+  checksum: string;
 }
 
-interface SessionState {
-  frames: Map<number, Frame>;
-  watermark: number;
+interface TranscriptEntry {
+  stream: number;
+  channel: number;
+  revision: number;
+  status: "final" | "superseded";
+  text: string;
+  createdAt: string;
 }
 
-const sessions = new Map<string, SessionState>();
+interface DraftRecord {
+  draft_id: string;
+  revision: number;
+  stream_id: number;
+  channel_index: number;
+  start_ms: number;
+  end_ms: number;
+  text: string;
+}
 
-function getSession(id: string): SessionState {
-  let state = sessions.get(id);
-  if (state === undefined) {
-    state = { frames: new Map(), watermark: 0 };
-    sessions.set(id, state);
-  }
+interface RecordingState {
+  id: string;
+  source: "live" | "upload";
+  title: string | null;
+  status: string;
+  media_type: string;
+  policy: Record<string, unknown>;
+  draft_mode: "server" | "client";
+  expected_size_bytes: number | null;
+  checksum_sha256: string | null;
+  chunks: Map<string, StoredChunk>;
+  nextSeq: Map<string, number>;
+  bytesByPart: Map<string, number>;
+  drafts: Map<string, DraftRecord>;
+  finalHistory: TranscriptEntry[];
+  finalCurrent: Map<string, TranscriptEntry>;
+  provisional: string | null;
+  events: Array<{ id: number; type: string; data: Record<string, unknown> }>;
+  cursor: number;
+  finalized: boolean;
+  createdAt: string;
+  subscribers: Set<{ send(data: string): void }>;
+}
+
+const recordings = new Map<string, RecordingState>();
+
+function isoNow(): string {
+  return new Date().toISOString();
+}
+
+function newRecording(body: Record<string, any>, id = `rec-${randomUUID()}`): RecordingState {
+  const state: RecordingState = {
+    id,
+    source: body.source === "live" ? "live" : "upload",
+    title: body.title ?? null,
+    status: body.source === "live" ? "recording" : "uploading",
+    media_type: body.media_type ?? "audio/webm",
+    policy: body.policy ?? {},
+    draft_mode: body.draft_mode === "client" ? "client" : "server",
+    expected_size_bytes: body.expected_size_bytes ?? null,
+    checksum_sha256: body.checksum_sha256 ?? null,
+    chunks: new Map(),
+    nextSeq: new Map(),
+    bytesByPart: new Map(),
+    drafts: new Map(),
+    finalHistory: [],
+    finalCurrent: new Map(),
+    provisional: null,
+    events: [],
+    cursor: 0,
+    finalized: false,
+    createdAt: isoNow(),
+    subscribers: new Set(),
+  };
+  recordings.set(id, state);
   return state;
 }
 
-function decodeFrame(bytes: Uint8Array): Frame {
-  if (bytes.byteLength < FRAME_HEADER_SIZE) {
-    throw new Error(`frame too short: ${bytes.byteLength} bytes`);
+function getRecording(id: string): RecordingState {
+  const existing = recordings.get(id);
+  if (existing !== undefined) return existing;
+  // Legacy capture tests create only a session/recording id and connect directly.
+  return newRecording({ source: "live", title: null }, id);
+}
+
+function transcriptValue(text: string, status: "provisional" | "final"): Record<string, unknown> {
+  return {
+    status,
+    language: null,
+    utterances: [
+      {
+        id: randomUUID(),
+        start_ms: 0,
+        end_ms: 100,
+        text,
+        speaker: null,
+        words: [],
+      },
+    ],
+  };
+}
+
+function partsOf(state: RecordingState): Array<Record<string, unknown>> {
+  const keys = new Set<string>();
+  for (const chunk of state.chunks.values()) keys.add(`${chunk.streamId}:${chunk.channelIndex}`);
+  for (const key of state.nextSeq.keys()) keys.add(key);
+  for (const key of state.finalCurrent.keys()) keys.add(key);
+  return [...keys]
+    .map((key) => {
+      const [stream, channel] = key.split(":").map(Number);
+      const current = state.finalCurrent.get(key);
+      const revision = state.finalHistory.filter(
+        (entry) => entry.stream === stream && entry.channel === channel,
+      ).length;
+      return {
+        stream_id: stream,
+        channel_index: channel,
+        status: current ? "ready" : state.finalized ? "processing" : "uploading",
+        audio_id: `audio-${state.id}-${stream}-${channel}`,
+        job_id: `job-${state.id}-${stream}-${channel}`,
+        job_status: state.finalized ? "running" : null,
+        acked_chunks: state.nextSeq.get(key) ?? 0,
+        next_sequence: state.nextSeq.get(key) ?? 0,
+        bytes_acked: state.bytesByPart.get(key) ?? 0,
+        revision,
+        transcript: current ? transcriptValue(current.text, "final") : null,
+      };
+    })
+    .sort((left, right) => {
+      return (
+        Number(left.stream_id) - Number(right.stream_id) ||
+        Number(left.channel_index) - Number(right.channel_index)
+      );
+    });
+}
+
+function snapshot(state: RecordingState): Record<string, unknown> {
+  const parts = partsOf(state);
+  let status = state.status;
+  if (!state.finalized) {
+    status = state.source === "live" ? "recording" : "uploading";
+  } else if (parts.length > 0 && parts.every((part) => part.transcript !== null)) {
+    status = "ready";
+  } else {
+    status = "processing";
+  }
+  state.status = status;
+  return {
+    id: state.id,
+    source: state.source,
+    title: state.title,
+    created_at: state.createdAt,
+    status,
+    session_id: `session-${state.id}`,
+    destination: "local",
+    media_type: state.media_type,
+    policy: state.policy,
+    draft_mode: state.draft_mode,
+    expected_size_bytes: state.expected_size_bytes,
+    checksum_sha256: state.checksum_sha256,
+    uploaded_bytes: [...state.bytesByPart.values()].reduce((sum, value) => sum + value, 0),
+    parts,
+    provisional: state.provisional ? transcriptValue(state.provisional, "provisional") : null,
+    drafts: [...state.drafts.values()],
+    event_cursor: state.cursor,
+    stream_url: `/v1/recordings/${state.id}/stream`,
+    events_url: `/v1/recordings/${state.id}/events`,
+    chunk_url: `/v1/recordings/${state.id}/chunks`,
+    finalize_url: `/v1/recordings/${state.id}/finalize`,
+  };
+}
+
+function appendEvent(state: RecordingState, type: string, data: Record<string, unknown>): void {
+  state.cursor += 1;
+  const event = { id: state.cursor, type, data };
+  state.events.push(event);
+  const message = JSON.stringify({
+    type: "event",
+    id: event.id,
+    event_type: event.type,
+    data: event.data,
+  });
+  for (const subscriber of state.subscribers) {
+    try {
+      subscriber.send(message);
+    } catch {
+      // Client went away.
+    }
+  }
+}
+
+function allBytes(state: RecordingState): Uint8Array {
+  const chunks = [...state.chunks.values()].sort(
+    (left, right) =>
+      left.streamId - right.streamId ||
+      left.channelIndex - right.channelIndex ||
+      left.seq - right.seq,
+  );
+  const total = chunks.reduce((sum, chunk) => sum + chunk.payload.length, 0);
+  const output = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    output.set(chunk.payload, offset);
+    offset += chunk.payload.length;
+  }
+  return output;
+}
+
+function checksumOf(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+function parseUploadFrame(bytes: Uint8Array): {
+  streamId: number;
+  channelIndex: number;
+  seq: number;
+  payload: Uint8Array;
+  checksum: string;
+} {
+  if (bytes.byteLength < UPLOAD_HEADER_SIZE) {
+    throw Object.assign(new Error("upload frame too short"), { code: "invalid_chunk" });
   }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const seq = view.getUint32(0);
-  const payloadLength = view.getUint32(4);
-  const flags = view.getUint8(8);
-  const payload = bytes.slice(FRAME_HEADER_SIZE, FRAME_HEADER_SIZE + payloadLength);
-  return { seq, flags, payloadLength, payloadBase64: Buffer.from(payload).toString("base64") };
+  const streamId = view.getUint16(0);
+  const channelIndex = view.getUint16(2);
+  const seq = Number(view.getBigUint64(4));
+  const length = view.getUint32(12);
+  const checksum = Buffer.from(bytes.slice(16, 48)).toString("hex");
+  if (bytes.byteLength - UPLOAD_HEADER_SIZE !== length) {
+    throw Object.assign(new Error("upload frame length mismatch"), { code: "invalid_length" });
+  }
+  const payload = bytes.slice(UPLOAD_HEADER_SIZE);
+  if (checksumOf(payload) !== checksum) {
+    throw Object.assign(new Error("chunk checksum mismatch"), { code: "checksum_mismatch" });
+  }
+  return { streamId, channelIndex, seq, payload, checksum };
 }
 
-/** Record a frame for a session and return the new watermark (seq + 1). */
-function ingest(sessionId: string, bytes: Uint8Array): number {
-  const state = getSession(sessionId);
-  const frame = decodeFrame(bytes);
-  state.frames.set(frame.seq, frame);
-  state.watermark = Math.max(state.watermark, frame.seq + 1);
-  return state.watermark;
+interface AckResult {
+  ok: boolean;
+  status: number;
+  body: Record<string, unknown>;
 }
 
-function orderedFrames(state: SessionState): Frame[] {
-  return [...state.frames.entries()]
-    .sort((a, b) => a[0] - b[0])
-    .map(([, frame]) => frame);
+function ingest(state: RecordingState, bytes: Uint8Array): AckResult {
+  let frame: ReturnType<typeof parseUploadFrame>;
+  try {
+    frame = parseUploadFrame(bytes);
+  } catch (error) {
+    const code = (error as { code?: string }).code ?? "invalid_chunk";
+    return { ok: false, status: 400, body: { error: code, code } };
+  }
+  if (state.finalized) {
+    return { ok: false, status: 409, body: { error: "recording is closed" } };
+  }
+  const partKey = `${frame.streamId}:${frame.channelIndex}`;
+  const chunkKey = `${partKey}:${frame.seq}`;
+  const existing = state.chunks.get(chunkKey);
+  if (existing !== undefined) {
+    if (existing.checksum === frame.checksum && existing.payload.length === frame.payload.length) {
+      return {
+        ok: true,
+        status: 200,
+        body: {
+          type: "chunk_ack",
+          stream_id: frame.streamId,
+          channel_index: frame.channelIndex,
+          sequence_index: frame.seq,
+          watermark: state.nextSeq.get(partKey) ?? 0,
+          bytes_acked: state.bytesByPart.get(partKey) ?? 0,
+        },
+      };
+    }
+    return {
+      ok: false,
+      status: 409,
+      body: { error: "sequence_conflict", code: "sequence_conflict" },
+    };
+  }
+  const expected = state.nextSeq.get(partKey) ?? 0;
+  if (frame.seq !== expected) {
+    return {
+      ok: false,
+      status: 409,
+      body: {
+        error: `expected sequence ${expected}, got ${frame.seq}`,
+        code: "sequence_gap",
+      },
+    };
+  }
+  state.chunks.set(chunkKey, {
+    streamId: frame.streamId,
+    channelIndex: frame.channelIndex,
+    seq: frame.seq,
+    payload: frame.payload,
+    checksum: frame.checksum,
+  });
+  state.nextSeq.set(partKey, expected + 1);
+  state.bytesByPart.set(partKey, (state.bytesByPart.get(partKey) ?? 0) + frame.payload.length);
+  return {
+    ok: true,
+    status: 200,
+    body: {
+      type: "chunk_ack",
+      stream_id: frame.streamId,
+      channel_index: frame.channelIndex,
+      sequence_index: frame.seq,
+      watermark: expected + 1,
+      bytes_acked: state.bytesByPart.get(partKey) ?? 0,
+    },
+  };
 }
 
-// ---------------------------------------------------------------------------
-// Static file map.
-// ---------------------------------------------------------------------------
+function finalizeRecording(
+  state: RecordingState,
+  requestedChecksum?: string,
+): { ok: boolean; status: number; body: Record<string, unknown> } {
+  if (state.finalized) {
+    return { ok: true, status: 200, body: { job_ids: [`job-${state.id}`] } };
+  }
+  const bytes = allBytes(state);
+  if (bytes.length === 0) {
+    return { ok: false, status: 400, body: { error: "recording has no committed audio" } };
+  }
+  if (state.expected_size_bytes !== null && bytes.length !== state.expected_size_bytes) {
+    return { ok: false, status: 400, body: { error: "uploaded size does not match" } };
+  }
+  const actual = checksumOf(bytes);
+  const expected = requestedChecksum ?? state.checksum_sha256 ?? undefined;
+  if (expected !== undefined && actual !== expected) {
+    return { ok: false, status: 400, body: { error: "checksum mismatch" } };
+  }
+  state.checksum_sha256 = actual;
+  state.finalized = true;
+  state.status = "processing";
+  appendEvent(state, "status", { status: "processing" });
+  return { ok: true, status: 200, body: { job_ids: [`job-${state.id}`] } };
+}
 
-const staticFiles: Record<string, { path: string; type: string }> = {
-  "/": { path: "tests/browser/fixtures/index.html", type: "text/html; charset=utf-8" },
-  "/index.html": { path: "tests/browser/fixtures/index.html", type: "text/html; charset=utf-8" },
-  "/harness.js": { path: "tests/browser/fixtures/harness.js", type: "text/javascript; charset=utf-8" },
-  "/dist/index.js": { path: "dist/index.js", type: "text/javascript; charset=utf-8" },
-  // .ts extension on the wire, but JavaScript content + explicit JS MIME type.
-  "/dist/opfs-worker.ts": { path: "dist/opfs-worker.ts", type: "text/javascript; charset=utf-8" },
-  "/dist/sw.js": { path: "dist/sw.js", type: "text/javascript; charset=utf-8" },
-  "/sw.js": { path: "dist/sw.js", type: "text/javascript; charset=utf-8" },
-};
+function addTranscript(
+  state: RecordingState,
+  body: { status?: string; text?: string; stream_id?: number; channel_index?: number },
+): Record<string, unknown> {
+  const stream = body.stream_id ?? 0;
+  const channel = body.channel_index ?? 0;
+  const key = `${stream}:${channel}`;
+  const text = body.text ?? "";
+  if (body.status === "provisional") {
+    state.provisional = text;
+    const transcript = transcriptValue(text, "provisional");
+    appendEvent(state, "transcript", {
+      status: "provisional",
+      stream_id: stream,
+      channel_index: channel,
+      transcript,
+    });
+    return { status: "provisional", transcript };
+  }
+  for (const entry of state.finalHistory) {
+    if (entry.stream === stream && entry.channel === channel && entry.status === "final") {
+      entry.status = "superseded";
+    }
+  }
+  const revision =
+    state.finalHistory.filter((entry) => entry.stream === stream && entry.channel === channel)
+      .length + 1;
+  const entry: TranscriptEntry = {
+    stream,
+    channel,
+    revision,
+    status: "final",
+    text,
+    createdAt: isoNow(),
+  };
+  state.finalHistory.push(entry);
+  state.finalCurrent.set(key, entry);
+  state.provisional = null;
+  state.finalized = true;
+  state.status = "ready";
+  const transcript = transcriptValue(text, "final");
+  appendEvent(state, "transcript", {
+    status: "final",
+    stream_id: stream,
+    channel_index: channel,
+    transcript,
+  });
+  return { status: "final", revision, transcript };
+}
+
+function handleDraft(state: RecordingState, draft: any): Record<string, unknown> {
+  const draftId = draft.draft_id ?? randomUUID();
+  const revision = Number(draft.revision ?? 1);
+  const existing = state.drafts.get(draftId);
+  if (existing !== undefined && revision <= existing.revision) {
+    return { type: "draft_ack", draft_id: draftId, revision, applied: false };
+  }
+  const stored: DraftRecord = {
+    draft_id: draftId,
+    revision,
+    stream_id: Number(draft.stream_id ?? 0),
+    channel_index: Number(draft.channel_index ?? 0),
+    start_ms: Number(draft.start_ms ?? 0),
+    end_ms: Number(draft.end_ms ?? 0),
+    text: String(draft.text ?? ""),
+  };
+  state.drafts.set(draftId, stored);
+  appendEvent(state, "draft", stored as unknown as Record<string, unknown>);
+  return { type: "draft_ack", draft_id: draftId, revision, applied: true };
+}
+
+function listRecordings(url: URL): Response {
+  const limit = Number(url.searchParams.get("limit") ?? 20);
+  const cursor = url.searchParams.get("cursor");
+  const ordered = [...recordings.values()].sort((a, b) =>
+    b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id),
+  );
+  let start = 0;
+  if (cursor !== null) {
+    const index = ordered.findIndex((recording) => recording.id === cursor);
+    start = index === -1 ? 0 : index + 1;
+  }
+  const page = ordered.slice(start, start + limit);
+  const next = start + limit < ordered.length ? ordered[start + limit - 1]?.id ?? null : null;
+  return Response.json({
+    items: page.map((recording) => {
+      const value = snapshot(recording);
+      return {
+        id: value.id,
+        source: value.source,
+        title: value.title,
+        status: value.status,
+        created_at: value.created_at,
+        parts: (value.parts as Array<Record<string, unknown>>).map((part) => ({
+          stream_id: part.stream_id,
+          channel_index: part.channel_index,
+          status: part.status,
+        })),
+        event_cursor: value.event_cursor,
+      };
+    }),
+    next_cursor: next,
+  });
+}
+
+async function handleApi(request: Request, path: string, url: URL, legacyChunkIngest = false): Promise<Response | null> {
+  if (path === "/v1/models" && request.method === "GET") {
+    return Response.json({
+      models: [
+        {
+          id: "test-model",
+          name: "Test Model",
+          languages: ["en", "fr", "es"],
+          detects_language: true,
+          files: [{ name: "model.bin", sha256: "0".repeat(64), size_bytes: 4 }],
+        },
+      ],
+    });
+  }
+  if (path.startsWith("/v1/models/") && request.method === "GET") {
+    const [, , , , ,] = path.split("/");
+    return new Response(new Uint8Array([1, 2, 3, 4]), {
+      status: 200,
+      headers: { "Content-Type": "application/octet-stream" },
+    });
+  }
+  if (path === "/v1/recordings") {
+    if (request.method === "POST") {
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      return Response.json(snapshot(newRecording(body)), { status: 201 });
+    }
+    if (request.method === "GET") return listRecordings(url);
+  }
+  if (path.startsWith("/v1/recordings/")) {
+    const rest = path.slice("/v1/recordings/".length);
+    const [id, sub, ...tail] = rest.split("/");
+    if (id === undefined) return null;
+    let state = recordings.get(id);
+    if (state === undefined && sub === "chunks" && legacyChunkIngest) {
+      state = getRecording(id);
+    }
+    if (sub === undefined && request.method === "GET") {
+      if (state === undefined) return Response.json({ error: "recording not found" }, { status: 404 });
+      return Response.json(snapshot(state));
+    }
+    if (sub === undefined && request.method === "DELETE") {
+      if (state !== undefined) {
+        for (const subscriber of state.subscribers) {
+          try {
+            subscriber.send(JSON.stringify({ type: "deleted" }));
+          } catch {
+            // ignore
+          }
+        }
+        recordings.delete(id);
+      }
+      return new Response(null, { status: 204 });
+    }
+    if (state === undefined) return Response.json({ error: "recording not found" }, { status: 404 });
+    if (sub === "events" && tail.length === 0 && request.method === "GET") {
+      // events handling follows
+      const after = Number(url.searchParams.get("after") ?? 0);
+      const events = state.events.filter((event) => event.id > after);
+      return Response.json({
+        event_cursor: events.at(-1)?.id ?? after,
+        events: events.map((event) => ({ id: event.id, type: event.type, data: event.data })),
+      });
+    }
+    if (sub === "finalize" && request.method === "POST") {
+      const body = (await request.json().catch(() => ({}))) as { checksum_sha256?: string };
+      const result = finalizeRecording(state, body.checksum_sha256);
+      return Response.json(result.body, { status: result.status });
+    }
+    if (sub === "chunks" && request.method === "POST") {
+      const result = ingest(state, new Uint8Array(await request.arrayBuffer()));
+      return Response.json(result.body, { status: result.status });
+    }
+    if (sub === "audio" && request.method === "GET") {
+      const bytes = allBytes(state);
+      return new Response(bytes, {
+        status: 200,
+        headers: { "Content-Type": state.media_type },
+      });
+    }
+    if (sub === "transcript" && tail[0] === "revisions" && request.method === "GET") {
+      const revisions = state.finalHistory
+        .slice()
+        .reverse()
+        .map((entry) => ({
+          stream_id: entry.stream,
+          channel_index: entry.channel,
+          revision: entry.revision,
+          status: entry.status,
+          transcript: transcriptValue(entry.text, "final"),
+          created_at: entry.createdAt,
+        }));
+      return Response.json({ revisions });
+    }
+    if (sub === "transcript" && request.method === "GET") {
+      const value = snapshot(state);
+      return Response.json({
+        recording_id: state.id,
+        status: value.status,
+        parts: (value.parts as Array<Record<string, unknown>>).map((part) => ({
+          stream_id: part.stream_id,
+          channel_index: part.channel_index,
+          status: part.status,
+          revision: part.revision,
+          transcript: part.transcript,
+        })),
+        provisional: value.provisional,
+        drafts: value.drafts,
+      });
+    }
+    if (sub === "transcriptions" && request.method === "POST") {
+      state.finalized = true;
+      state.status = "processing";
+      appendEvent(state, "status", { status: "processing" });
+      return Response.json({ job_ids: [`job-${state.id}`] });
+    }
+  }
+  if (path.startsWith("/__recordings/")) {
+    const rest = path.slice("/__recordings/".length);
+    const [id, action] = rest.split("/");
+    if (id === undefined) return null;
+    const state = recordings.get(id);
+    if (state === undefined) return Response.json({ error: "not found" }, { status: 404 });
+    if (action === undefined && request.method === "GET") {
+      const bytes = allBytes(state);
+      return Response.json({
+        id,
+        bytes: bytes.length,
+        chunkCount: state.chunks.size,
+        checksum: checksumOf(bytes),
+        status: snapshot(state).status,
+        snapshot: snapshot(state),
+      });
+    }
+    if (action === "transcript" && request.method === "POST") {
+      const body = (await request.json().catch(() => ({}))) as {
+        status?: string;
+        text?: string;
+        stream_id?: number;
+        channel_index?: number;
+      };
+      return Response.json(addTranscript(state, body));
+    }
+  }
+  if (path.startsWith("/__chunks/") && request.method === "GET") {
+    const id = path.slice("/__chunks/".length);
+    const state = getRecording(id);
+    const chunks = [...state.chunks.values()]
+      .sort(
+        (left, right) =>
+          left.streamId - right.streamId ||
+          left.channelIndex - right.channelIndex ||
+          left.seq - right.seq,
+      )
+      .map((chunk) => ({
+        seq: chunk.seq,
+        flags: 0x01,
+        payloadLength: chunk.payload.length,
+        payloadBase64: Buffer.from(chunk.payload).toString("base64"),
+      }));
+    const firstPart = state.nextSeq.keys().next().value as string | undefined;
+    return Response.json({
+      watermark: firstPart === undefined ? 0 : state.nextSeq.get(firstPart) ?? 0,
+      chunks,
+    });
+  }
+  if (path === "/__reset" && request.method === "POST") {
+    // Every test uses a fresh id; clearing the whole map here would race with
+    // parallel workers.
+    return new Response("ok", { status: 200 });
+  }
+  return null;
+}
 
 function serveStatic(urlPath: string): Response {
+  const staticFiles: Record<string, { path: string; type: string }> = {
+    "/": { path: "tests/browser/fixtures/index.html", type: "text/html; charset=utf-8" },
+    "/index.html": { path: "tests/browser/fixtures/index.html", type: "text/html; charset=utf-8" },
+    "/harness.js": { path: "tests/browser/fixtures/harness.js", type: "text/javascript; charset=utf-8" },
+    "/dist/index.js": { path: "dist/index.js", type: "text/javascript; charset=utf-8" },
+    "/dist/opfs-worker.ts": { path: "dist/opfs-worker.ts", type: "text/javascript; charset=utf-8" },
+    "/react.html": { path: "tests/browser/fixtures/react.html", type: "text/html; charset=utf-8" },
+    "/dist/react-harness.js": { path: "dist/react-harness.js", type: "text/javascript; charset=utf-8" },
+    "/dist/sw.js": { path: "dist/sw.js", type: "text/javascript; charset=utf-8" },
+    "/sw.js": { path: "dist/sw.js", type: "text/javascript; charset=utf-8" },
+  };
   const entry = staticFiles[urlPath];
-  if (entry === undefined) {
-    return new Response("not found", { status: 404 });
-  }
+  if (entry === undefined) return new Response("not found", { status: 404 });
   return new Response(Bun.file(resolve(packageRoot, entry.path)), {
     headers: { "Content-Type": entry.type },
   });
 }
 
-// ---------------------------------------------------------------------------
-// Fallback HTTP ingest.
-// ---------------------------------------------------------------------------
-
-async function handleFallback(sessionId: string, request: Request): Promise<Response> {
-  const bytes = new Uint8Array(await request.arrayBuffer());
-  const watermark = ingest(sessionId, bytes);
-  return Response.json({ ack: true, watermark });
-}
-
-// ---------------------------------------------------------------------------
-// Server.
-// ---------------------------------------------------------------------------
-
-Bun.serve({
+const server = Bun.serve({
   port: PORT,
-  fetch(request, server) {
+  async fetch(request, server) {
     const url = new URL(request.url);
     const path = url.pathname;
+    if (path === "/__health") return new Response("ok");
 
-    if (path === "/__health") {
-      return new Response("ok", { status: 200 });
+    if (path.startsWith("/v1/recordings/") && path.endsWith("/events/stream")) {
+      const id = path.slice("/v1/recordings/".length, -"/events/stream".length);
+      if (server.upgrade(request, { data: { kind: "events", id } })) return undefined;
+      return new Response("upgrade failed", { status: 400 });
     }
-
-    if (path === "/__reset" && request.method === "POST") {
-      sessions.clear();
-      return new Response("ok", { status: 200 });
-    }
-
-    if (path.startsWith("/__chunks/")) {
-      const sessionId = path.slice("/__chunks/".length);
-      const state = getSession(sessionId);
-      return Response.json({ watermark: state.watermark, chunks: orderedFrames(state) });
-    }
-
-    // Primary WebSocket upgrade.
-    if (path.startsWith("/v1/live-sessions/") && path.endsWith("/stream")) {
-      const sessionId = path.slice("/v1/live-sessions/".length, -"/stream".length);
-      if (server.upgrade(request, { data: { sessionId } })) {
-        return undefined;
-      }
+    if (path.startsWith("/v1/recordings/") && path.endsWith("/stream")) {
+      const id = path.slice("/v1/recordings/".length, -"/stream".length);
+      getRecording(id);
+      if (server.upgrade(request, { data: { kind: "stream", id } })) return undefined;
       return new Response("upgrade failed", { status: 400 });
     }
 
-    // Fallback HTTP ingest.
-    if (path.startsWith("/v1/fallback-ingest/") && path.endsWith("/chunks")) {
-      const sessionId = path.slice("/v1/fallback-ingest/".length, -"/chunks".length);
-      return handleFallback(sessionId, request);
-    }
-
+    const api = await handleApi(
+      request,
+      path,
+      url,
+      path.startsWith("/v1/recordings/") && path.endsWith("/chunks"),
+    );
+    if (api !== null) return api;
     return serveStatic(path);
   },
   websocket: {
     open(ws) {
-      ws.send(JSON.stringify({ type: "ack", watermark: 0 }));
+      const data = ws.data as { kind: string; id: string };
+      const state = getRecording(data.id);
+      state.subscribers.add(ws);
+      ws.send(JSON.stringify({ type: "snapshot", recording: snapshot(state) }));
     },
     message(ws, message) {
-      const sessionId = (ws.data as { sessionId: string }).sessionId;
-      if (typeof message === "string") return; // ignore text frames
-      const watermark = ingest(sessionId, message as Uint8Array);
-      ws.send(JSON.stringify({ type: "ack", watermark }));
+      const data = ws.data as { kind: string; id: string };
+      if (data.kind !== "stream") return;
+      const state = getRecording(data.id);
+      if (typeof message !== "string") {
+        const result = ingest(state, message as Uint8Array);
+        if (!result.ok) {
+          ws.send(
+            JSON.stringify({
+              type: "error",
+              code: String(result.body.code ?? "upload_error"),
+              message: String(result.body.error ?? "upload failed"),
+              fatal: false,
+            }),
+          );
+        } else {
+          ws.send(JSON.stringify(result.body));
+        }
+        return;
+      }
+      let parsed: any;
+      try {
+        parsed = JSON.parse(message);
+      } catch {
+        ws.send(JSON.stringify({ type: "error", code: "invalid_message" }));
+        return;
+      }
+      if (parsed.type === "draft") {
+        ws.send(JSON.stringify(handleDraft(state, parsed.draft ?? {})));
+        return;
+      }
+      if (parsed.type === "finalize" || parsed.type === "close") {
+        const result = finalizeRecording(state, parsed.checksum_sha256);
+        if (result.ok) ws.send(JSON.stringify({ type: "closed" }));
+        else
+          ws.send(
+            JSON.stringify({
+              type: "error",
+              code: "finalize_failed",
+              message: String(result.body.error),
+              fatal: false,
+            }),
+          );
+        return;
+      }
+      if (parsed.type === "server_transcription") {
+        appendEvent(state, "transcription_source", { source: "server" });
+        ws.send(JSON.stringify({ type: "transcription_source", source: "server" }));
+      }
+    },
+    close(ws) {
+      const data = ws.data as { kind: string; id: string };
+      recordings.get(data.id)?.subscribers.delete(ws);
     },
   },
 });
 
+void server;
 console.log(`[mock-server] listening on http://localhost:${PORT}`);

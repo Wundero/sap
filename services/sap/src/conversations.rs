@@ -266,22 +266,48 @@ async fn handle_conversation_socket(
         };
         match message {
             Some(Message::Binary(bytes)) => {
-                if let Err(error) = crate::session::handle_chunk(&state, session.id, &bytes).await {
-                    let _ = crate::session::send(
-                        &mut socket,
-                        json!({"type": "error", "message": error.1}),
-                    )
-                    .await;
-                    if error.0 {
-                        break;
+                let chunk = match crate::upload::parse_chunk(&bytes) {
+                    Ok(chunk) => chunk,
+                    Err(error) => {
+                        let _ = crate::session::send(
+                            &mut socket,
+                            json!({
+                                "type": "error",
+                                "code": error.code,
+                                "message": error.message,
+                                "fatal": error.fatal,
+                            }),
+                        )
+                        .await;
+                        if error.fatal {
+                            break;
+                        }
+                        continue;
                     }
-                    continue;
-                }
-                if let Some(ack) = crate::session::chunk_ack(&bytes) {
-                    let _ = crate::session::send(&mut socket, ack).await;
+                };
+                match crate::upload::store_chunk(&state, session.id, &chunk).await {
+                    Ok(ack) => {
+                        let _ = crate::session::send(&mut socket, ack).await;
+                    }
+                    Err(error) => {
+                        let _ = crate::session::send(
+                            &mut socket,
+                            json!({
+                                "type": "error",
+                                "code": error.code,
+                                "message": error.message,
+                                "fatal": error.fatal,
+                            }),
+                        )
+                        .await;
+                        if error.fatal {
+                            break;
+                        }
+                        continue;
+                    }
                 }
                 if let Some(live) = &mut live {
-                    live.push(&bytes[12..]).await;
+                    live.push(chunk.payload).await;
                 }
                 last_audio = Instant::now();
                 let due =

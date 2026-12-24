@@ -1,9 +1,9 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use sap_domain::{DraftAnnotation, DraftMode, SessionId, Transcript, TranscriptStatus};
 use sap_processing::{
     AudioInput, StreamingAudioDecoder, TranscribePolicy, audio_duration_ms, decode_pcm16k,
@@ -60,9 +60,15 @@ pub(crate) async fn create_session(
             policy,
         )
         .await?;
+    let recording_id = state
+        .store
+        .create_recording(id, sap_domain::RecordingSource::Live, None, None, None)
+        .await?;
     Ok(Json(json!({
         "id": id,
-        "stream_url": format!("/v1/sessions/{id}/stream"),
+        "recording_id": recording_id,
+        "stream_url": format!("/v1/recordings/{recording_id}/stream"),
+        "session_stream_url": format!("/v1/sessions/{id}/stream"),
     })))
 }
 
@@ -112,11 +118,12 @@ pub(crate) async fn get_transcript(
 }
 
 pub(crate) async fn attach_stream(
-    State(state): State<AppState>,
-    Path(session_id): Path<Uuid>,
+    state: State<AppState>,
+    path: Path<Uuid>,
+    query: axum::extract::Query<crate::recording_stream::StreamQuery>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    let id = SessionId(session_id);
+    let id = SessionId(path.0);
     let record = state
         .store
         .get_session(id)
@@ -128,107 +135,7 @@ pub(crate) async fn attach_stream(
             record.destination
         )));
     }
-    Ok(upgrade
-        .on_upgrade(move |socket| handle_socket(socket, state, id))
-        .into_response())
-}
-
-async fn handle_socket(mut socket: WebSocket, state: AppState, session_id: SessionId) {
-    let Some(record) = state.store.get_session(session_id).await.ok().flatten() else {
-        return;
-    };
-    let server_live = record.draft_mode == DraftMode::Server && state.live_transcriber.is_some();
-    let mut live = if server_live {
-        LiveSession::new(&state, record.clone()).await.ok()
-    } else {
-        None
-    };
-    let mut last_live: Option<Instant> = None;
-    loop {
-        let message = match socket.recv().await {
-            Some(Ok(message)) => message,
-            _ => break,
-        };
-        match message {
-            Message::Binary(bytes) => {
-                if let Err(error) = handle_chunk(&state, session_id, &bytes).await {
-                    let _ = send(&mut socket, json!({"type": "error", "message": error.1})).await;
-                    if error.0 {
-                        break;
-                    }
-                } else {
-                    if let Some(ack) = chunk_ack(&bytes) {
-                        let _ = send(&mut socket, ack).await;
-                    }
-                    if let Some(live) = &mut live {
-                        live.push(&bytes[12..]).await;
-                        let due = last_live
-                            .is_none_or(|instant| instant.elapsed() >= Duration::from_millis(500));
-                        if due {
-                            match live.publish(&state).await {
-                                Ok(Some((transcript, _))) => {
-                                    last_live = Some(Instant::now());
-                                    let _ = send(
-                                        &mut socket,
-                                        json!({"type": "transcript", "transcript": transcript}),
-                                    )
-                                    .await;
-                                }
-                                Ok(None) => {}
-                                Err(error) => {
-                                    tracing::debug!(%error, "live provisional transcription deferred");
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            Message::Text(text) => match serde_json::from_str::<ClientMessage>(&text) {
-                Ok(ClientMessage::Draft { draft }) => {
-                    let validation = validate_draft(&state, &record, &draft).await;
-                    let result = match validation {
-                        Ok(()) => state
-                            .store
-                            .add_draft(session_id, &draft)
-                            .await
-                            .map_err(|error| error.to_string()),
-                        Err(error) => Err(error),
-                    };
-                    match result {
-                        Ok(()) => {
-                            let _ = send(&mut socket, json!({"type": "draft_ack"})).await;
-                        }
-                        Err(error) => {
-                            let _ =
-                                send(&mut socket, json!({"type": "error", "message": error})).await;
-                        }
-                    }
-                }
-                Ok(ClientMessage::Close) => match state.store.close_session(session_id).await {
-                    Ok(_) => {
-                        let _ = send(&mut socket, json!({"type": "closed"})).await;
-                        break;
-                    }
-                    Err(error) => {
-                        let _ = send(
-                            &mut socket,
-                            json!({"type": "error", "message": error.to_string()}),
-                        )
-                        .await;
-                    }
-                },
-                Err(error) => {
-                    let _ = send(
-                        &mut socket,
-                        json!({"type": "error", "message": format!("invalid message: {error}")}),
-                    )
-                    .await;
-                }
-            },
-            Message::Close(_) => break,
-            _ => {}
-        }
-    }
+    crate::recording_stream::attach_session_stream(state, path, query, upgrade).await
 }
 
 pub(crate) async fn send(socket: &mut WebSocket, value: Value) -> Result<(), axum::Error> {
@@ -422,7 +329,7 @@ impl LiveSession {
     }
 }
 
-async fn validate_draft(
+pub(crate) async fn validate_draft(
     state: &AppState,
     record: &sap_store::SessionRecord,
     draft: &DraftAnnotation,
@@ -465,79 +372,4 @@ async fn validate_draft(
         ));
     }
     Ok(())
-}
-
-pub(crate) fn chunk_ack(bytes: &[u8]) -> Option<Value> {
-    (bytes.len() >= 12).then(|| {
-        json!({
-            "type": "chunk_ack",
-            "stream_id": u16::from_be_bytes([bytes[0], bytes[1]]),
-            "channel_index": u16::from_be_bytes([bytes[2], bytes[3]]),
-            "sequence_index": u64::from_be_bytes(bytes[4..12].try_into().expect("eight bytes")),
-        })
-    })
-}
-
-/// Returns `(fatal, message)`.
-pub(crate) async fn handle_chunk(
-    state: &AppState,
-    session_id: SessionId,
-    bytes: &[u8],
-) -> Result<(), (bool, String)> {
-    if bytes.len() < 12 {
-        return Err((
-            false,
-            "binary chunk must start with a 12-byte header".into(),
-        ));
-    }
-    let stream_id = u16::from_be_bytes([bytes[0], bytes[1]]);
-    let channel_index = u16::from_be_bytes([bytes[2], bytes[3]]);
-    let sequence_index = u64::from_be_bytes(bytes[4..12].try_into().expect("eight bytes"));
-    if state
-        .store
-        .has_session_chunk(session_id, stream_id, channel_index, sequence_index)
-        .await
-        .map_err(|error| (false, error.to_string()))?
-    {
-        return Ok(());
-    }
-    let record = state
-        .store
-        .get_session(session_id)
-        .await
-        .map_err(|error| (false, error.to_string()))?
-        .ok_or_else(|| (true, "session not found".to_owned()))?;
-    let audio_store = state
-        .audio_stores
-        .get(&record.destination)
-        .ok_or_else(|| (true, "destination is unavailable".to_owned()))?;
-    let key =
-        format!("sessions/{session_id}/chunks/{stream_id}/{channel_index}/{sequence_index:020}");
-    let payload = &bytes[12..];
-    let mut reader: &[u8] = payload;
-    let stored = audio_store
-        .put(&key, &mut reader)
-        .await
-        .map_err(|error| (false, error.to_string()))?;
-    let size = i64::try_from(stored.size).map_err(|_| (true, "chunk is too large".to_owned()))?;
-    state
-        .store
-        .add_session_chunk(
-            session_id,
-            stream_id,
-            channel_index,
-            sequence_index,
-            &key,
-            size,
-        )
-        .await
-        .map_err(|error| (false, error.to_string()))?;
-    Ok(())
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-enum ClientMessage {
-    Draft { draft: DraftAnnotation },
-    Close,
 }

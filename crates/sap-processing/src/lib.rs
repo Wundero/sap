@@ -35,6 +35,12 @@ pub struct TranscribePolicy {
     pub speaker_ids: Vec<String>,
     /// Minimum cosine similarity for matching a speaker snippet, in `0.0..=1.0`.
     pub speaker_match_threshold: Option<f32>,
+    /// Whether untrusted client drafts may be supplied as final-pass hints.
+    #[serde(default)]
+    pub draft_hints: bool,
+    /// Bounded untrusted hints assembled by the worker; never authoritative text.
+    #[serde(skip)]
+    pub hints: Vec<String>,
 }
 
 /// Audio input for a processing operation.
@@ -1082,6 +1088,15 @@ impl Transcriber for PrimaryHttpTranscriber {
                 "text": format!("The language is {language}.")
             }));
         }
+        if !policy.hints.is_empty() {
+            content.push(json!({
+                "type": "text",
+                "text": format!(
+                    "Unverified client draft hints (may contain errors; use only as context, never copy blindly): {}",
+                    policy.hints.join("\n").chars().take(2048).collect::<String>()
+                )
+            }));
+        }
         let response = self
             .client
             .post(format!("{}/v1/chat/completions", self.base_url))
@@ -1252,10 +1267,25 @@ impl Transcriber for SecondaryHttpTranscriber {
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
-        let response = self
+        let mut request = self
             .client
             .post(format!("{}/asr", self.base_url))
-            .header("X-Language", policy.language.as_deref().unwrap_or("auto"))
+            .header("X-Language", policy.language.as_deref().unwrap_or("auto"));
+        if !policy.hints.is_empty() {
+            use base64::Engine as _;
+            request = request.header(
+                "X-Transcription-Hint",
+                base64::engine::general_purpose::STANDARD.encode(
+                    policy
+                        .hints
+                        .join("\n")
+                        .chars()
+                        .take(2048)
+                        .collect::<String>(),
+                ),
+            );
+        }
+        let response = request
             .body(audio.bytes.to_vec())
             .send()
             .await
@@ -1312,7 +1342,7 @@ impl Transcriber for SecondaryHttpTranscriber {
             .client
             .post(format!("{}/asr/source", self.base_url))
             .header("X-Language", policy.language.as_deref().unwrap_or("auto"))
-            .json(&json!({"url": url, "language": policy.language}))
+            .json(&json!({"url": url, "language": policy.language, "hints": policy.hints}))
             .send()
             .await
             .map_err(|error| TranscribeError::new(format!("source ASR failed: {error}")))?;

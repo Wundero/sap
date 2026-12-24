@@ -1,7 +1,6 @@
 # Authentication, authorization, and quotas — design notes
 
-Status: not implemented. This document defines a concrete model to implement later without
-changing the platform's core storage, job, session, or audio contracts.
+Status: not implemented. The client SDK now has a credential-provider seam (`getAccessToken`, `getHeaders`, `refresh`) and WebSocket token query support, but server enforcement is still a future pass. This document defines a concrete model to implement later without changing the platform's core storage, job, session, or audio contracts.
 
 ## Goals
 

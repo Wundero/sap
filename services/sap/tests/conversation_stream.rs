@@ -88,6 +88,7 @@ async fn conversation_ws_wakes_answers_and_streams_audio() {
             "system".into(),
         ))),
         acoustic_wake: None,
+        models: None,
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -113,11 +114,7 @@ async fn conversation_ws_wakes_answers_and_streams_audio() {
         tokio_tungstenite::connect_async(format!("ws://{address}/v1/conversations/{id}/stream"))
             .await
             .unwrap();
-    let mut frame = Vec::new();
-    frame.extend_from_slice(&0_u16.to_be_bytes());
-    frame.extend_from_slice(&0_u16.to_be_bytes());
-    frame.extend_from_slice(&0_u64.to_be_bytes());
-    frame.extend_from_slice(&wav_bytes());
+    let frame = sap_server::upload::encode_chunk(0, 0, 0, &wav_bytes());
     socket.send(Message::Binary(frame)).await.unwrap();
 
     let mut saw_wake = false;

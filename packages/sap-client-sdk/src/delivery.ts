@@ -13,6 +13,7 @@
  * dual-path delivery safe (duplicate chunks are idempotent server-side).
  */
 
+import type { FetchLike } from "./transport";
 import type { DeliveryPath, FallbackState } from "./types";
 import { DeliveryError } from "./types";
 import type { OPFSStore } from "./opfs-store";
@@ -50,6 +51,12 @@ export interface DeliveryConfig {
   refreshAccessToken?: () => Promise<string>;
   /** The durable chunk store shared by both paths. */
   opfsStore: OPFSStore;
+  /** Injectable fetch implementation for the fallback path. */
+  fetch?: FetchLike;
+  /** Additional fallback headers sourced from the shared transport seam. */
+  getHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
+  /** Injectable WebSocket factory for the primary path. */
+  openWebSocket?: (url: string) => WebSocket;
   /**
    * Called after each ack is applied to the store. `channel` is the acked
    * stream's channel index (0 when the server omits it — single-channel
@@ -60,6 +67,8 @@ export interface DeliveryConfig {
   onPathChanged?: (path: DeliveryPath) => void;
   /** Called on delivery errors (after auth handling). */
   onError?: (error: DeliveryError) => void;
+  /** Called for JSON events received on the primary WebSocket. */
+  onEvent?: (event: Record<string, unknown>) => void;
 }
 
 /** Optional knobs for deterministic testing and tuning. */
@@ -125,7 +134,8 @@ export class DeliveryManager {
       this.currentToken,
       (watermark, channel) => this.handleAck(watermark, channel),
       (error) => this.handlePrimaryError(error),
-      { sleep: this.sleep },
+      { sleep: this.sleep, openWebSocket: this.config.openWebSocket },
+      (event) => this.config.onEvent?.(event),
     );
     this.fallback = new FallbackPath(
       this.config.fallbackUrl,
@@ -133,7 +143,11 @@ export class DeliveryManager {
       this.currentToken,
       (watermark, channel) => this.handleAck(watermark, channel),
       (error) => this.handleFallbackError(error),
-      { sleep: this.sleep },
+      {
+        sleep: this.sleep,
+        fetch: this.config.fetch,
+        getHeaders: this.config.getHeaders,
+      },
     );
 
     this.activePath = "primary";
@@ -161,6 +175,12 @@ export class DeliveryManager {
     if (!this.started || this.stopped) return;
     this.pendingCount += 1;
     this.requestFlush();
+  }
+
+  /** Send a control message through the active WebSocket when available. */
+  public sendControl(value: Record<string, unknown>): boolean {
+    if (!this.started || this.stopped || this.primary === null) return false;
+    return this.primary.sendControl(value);
   }
 
   /** Snapshot of current delivery state. */

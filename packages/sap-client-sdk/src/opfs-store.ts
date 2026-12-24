@@ -133,6 +133,8 @@ export interface OPFSStore {
   updateState(partial: Partial<StoreState>): Promise<void>;
   /** Remove all persisted data for the current session. */
   deleteSession(): Promise<void>;
+  /** Release worker/connection resources when supported by the backend. */
+  dispose?(): void;
 }
 
 /** Initial store state: nothing acked, primary path, no pending chunks. */

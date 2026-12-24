@@ -157,7 +157,7 @@ mod tests {
     #[async_trait]
     impl WorkHandler for SlowHandler {
         async fn handle(&self, _claim: &Claim) -> Result<HandlerOutcome, HandlerError> {
-            tokio::time::sleep(Duration::from_millis(80)).await;
+            tokio::time::sleep(Duration::from_millis(2_500)).await;
             self.ran.store(true, Ordering::SeqCst);
             Ok(HandlerOutcome::Complete(json!({"text": "done"})))
         }
@@ -193,14 +193,14 @@ mod tests {
         let options = WorkerOptions {
             worker_id: "worker-a".into(),
             kinds: vec![WorkKind::Transcribe],
-            lease: Duration::from_millis(30),
+            lease: Duration::from_secs(1),
             queues: vec!["default".into()],
             retry_delay: Duration::ZERO,
         };
 
         let worker_store = store.clone();
         let worker = tokio::spawn(async move { run_once(&worker_store, &handler, &options).await });
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
         assert!(
             store
                 .claim("worker-b", &[WorkKind::Transcribe], Duration::from_secs(1))

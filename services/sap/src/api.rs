@@ -26,11 +26,17 @@ pub struct AppState {
     pub tts: Option<Arc<crate::tts::TtsService>>,
     pub agent: Option<Arc<crate::agent::AgentService>>,
     pub acoustic_wake: Option<Arc<dyn sap_wake::AcousticWakeBackend>>,
+    pub models: Option<Arc<crate::models::ModelStore>>,
 }
 
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/health", get(health))
+        .route("/v1/models", get(crate::models::manifest))
+        .route(
+            "/v1/models/:model_id/files/:file_name",
+            get(crate::models::serve_file),
+        )
         .route("/v1/audio", post(upload_audio))
         .route("/v1/jobs", post(create_job))
         .route("/v1/jobs/:job_id", get(get_job))
@@ -43,6 +49,50 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/v1/sessions/:session_id/transcript",
             get(crate::session::get_transcript),
+        )
+        .route(
+            "/v1/recordings",
+            post(crate::recordings::create_recording).get(crate::recordings::list_recordings),
+        )
+        .route(
+            "/v1/recordings/:recording_id",
+            get(crate::recordings::get_recording).delete(crate::recordings::delete_recording),
+        )
+        .route(
+            "/v1/recordings/:recording_id/transcript",
+            get(crate::recordings::get_transcript),
+        )
+        .route(
+            "/v1/recordings/:recording_id/transcript/revisions",
+            get(crate::recordings::get_revisions),
+        )
+        .route(
+            "/v1/recordings/:recording_id/audio",
+            get(crate::recordings::get_audio),
+        )
+        .route(
+            "/v1/recordings/:recording_id/transcriptions",
+            post(crate::recordings::transcribe_again),
+        )
+        .route(
+            "/v1/recordings/:recording_id/events",
+            get(crate::recordings::get_events),
+        )
+        .route(
+            "/v1/recordings/:recording_id/events/stream",
+            get(crate::recording_stream::attach_events_stream),
+        )
+        .route(
+            "/v1/recordings/:recording_id/stream",
+            get(crate::recording_stream::attach_recording_stream),
+        )
+        .route(
+            "/v1/recordings/:recording_id/chunks",
+            post(crate::recordings::upload_http_chunk),
+        )
+        .route(
+            "/v1/recordings/:recording_id/finalize",
+            post(crate::recordings::finalize_http),
         )
         .route("/v1/speakers", post(crate::snippets::create_speaker))
         .route(
@@ -130,13 +180,53 @@ async fn upload_audio(
         .map_err(|_| ApiError::Internal("audio object is too large".into()))?;
     let audio = AudioObject {
         id,
-        destination,
-        object_key: key,
-        media_type,
+        destination: destination.clone(),
+        object_key: key.clone(),
+        media_type: media_type.clone(),
         size_bytes,
     };
-    state.store.create_audio(&audio).await?;
-    Ok(Json(json!({"id": id, "size_bytes": size_bytes})))
+    let session_id = match state
+        .store
+        .create_session(
+            &destination,
+            sap_domain::DraftMode::Server,
+            &media_type,
+            json!({}),
+        )
+        .await
+    {
+        Ok(session_id) => session_id,
+        Err(error) => {
+            let _ = audio_store.delete(&key).await;
+            return Err(error.into());
+        }
+    };
+    let recording_id = match state
+        .store
+        .create_recording(
+            session_id,
+            sap_domain::RecordingSource::Upload,
+            None,
+            Some(size_bytes),
+            None,
+        )
+        .await
+    {
+        Ok(recording_id) => recording_id,
+        Err(error) => {
+            let _ = audio_store.delete(&key).await;
+            return Err(error.into());
+        }
+    };
+    if let Err(error) = state.store.create_audio_linked(&audio, session_id).await {
+        let _ = audio_store.delete(&key).await;
+        return Err(error.into());
+    }
+    Ok(Json(json!({
+        "id": id,
+        "size_bytes": size_bytes,
+        "recording_id": recording_id,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -195,12 +285,27 @@ async fn get_job(
     })))
 }
 
+#[derive(Debug)]
 pub(crate) enum ApiError {
     BadRequest(String),
+    Conflict(String),
     NotFound(String),
     Unavailable(String),
     Upstream(String),
     Internal(String),
+}
+
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BadRequest(message)
+            | Self::Conflict(message)
+            | Self::NotFound(message)
+            | Self::Unavailable(message)
+            | Self::Upstream(message) => formatter.write_str(message),
+            Self::Internal(_) => formatter.write_str("internal server error"),
+        }
+    }
 }
 
 impl From<sap_store::StoreError> for ApiError {
@@ -213,6 +318,7 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, message) = match self {
             Self::BadRequest(message) => (StatusCode::BAD_REQUEST, message),
+            Self::Conflict(message) => (StatusCode::CONFLICT, message),
             Self::NotFound(message) => (StatusCode::NOT_FOUND, message),
             Self::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message),
             Self::Upstream(message) => (StatusCode::BAD_GATEWAY, message),

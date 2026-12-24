@@ -1347,8 +1347,67 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - Audio stores can expose signed GET URLs; S3 implements them. Workers automatically use model `/asr/source` when signed URL exists, all configured models support sources, and no diarizer/embedding comparison needs local bytes.
 - ONNX ASR services expose `/asr/source` for storage URL/range fetches while keeping legacy `/asr`.
 
+### Recordings API and client SDK foundation
+
+- **Recording lifecycle composition**: recordings link to the durable session rather than duplicating audio/job/transcript state. Status is derived from session openness, session-assembly jobs, and final transcripts; `recording_events` is a monotonically increasing durable cursor used for reconnect replay.
+- **Upload wire format**: both `/v1/recordings/{id}/stream` and `/v1/recordings/{id}/chunks` use a 48-byte header (`stream_id`, `channel_index`, `sequence_index`, `payload_length`, SHA-256) plus payload. The HTTP path calls the same validation/store function as WebSocket, so acknowledgements, duplicate detection, checksums, and resume progress cannot diverge.
+- **Final checksum timing**: file uploads declare size at creation; whole-file checksum may arrive at finalize and is verified before closing the session. Assembly then runs from the same stored chunks. Chunk SHA-256 is verified on acceptance.
+- **Provisional vs revisions**: provisional transcripts replace the current display and emit events, but revision history only includes final/superseded final rows. Retrying transcription replaces the prior final for the same session/part rather than adding a second current result.
+- **Draft hints**: drafts are upserted by stable id/revision; worker only reads drafts when policy `draft_hints` is true, bounds them to 512 chars each/2048 total, and passes them to ASR adapters that support hints (Qwen prompt text, Parakeet-compatible header). Invalid or unsupported hints never fail final processing.
+- **Local model registry**: Cactus Whistle is the fast default and handles unknown-language detection (and French); Moonshine Tiny is the fast known en/es model; high profile uses Parakeet only when WebGPU is reported, otherwise Moonshine Small where supported. Built-in runtime imports are optional/dynamic; pass a custom provider or asset resolver in constrained environments.
+- **Model proxy**: `SAP_MODEL_MANIFEST` entries require a 64-hex SHA-256 per file. Downloads go to a temp file and are renamed only after hash/size verification; cached files require a matching `.sha256` marker. Client CSP therefore only needs the SAP server origin.
+- **SDK framing compatibility**: the legacy capture frame remains the local OPFS format; delivery converts it to the server upload frame at send time (primary WebSocket and HTTP fallback both use the same conversion). Session/upload URLs in the SDK and service worker moved to `/v1/recordings/...`.
+
+### Playwright recordings suite findings
+
+- **Observer connect race**: `RecordingObserver.connect()` originally resolved before the event WebSocket opened, allowing events emitted immediately afterward to be missed. It now waits for the socket open event before resolving; reconnect callbacks catch open failures and let onclose schedule retries.
+- **Partial enqueue resume**: if a tab reloads while `RecordingUploader.start()` is still persisting source chunks, the durable store contains only a prefix. Resume now computes the full chunk count, fills every missing sequence from the source before delivery, and waits for the full end sequence rather than trusting pending-only state.
+- **Browser coverage**: the recordings Playwright suite runs on Chromium, Firefox, and WebKit against an in-memory recordings mock server covering REST, WebSocket/HTTP chunks, checksums, events, drafts, reload resume, model proxy assets, and React hook updates. Legacy MediaRecorder capture specs remain Chromium-only.
+
+### Live controller, capture wiring, and cleanup
+
+- **PCM capture path**: `PcmAudioCapture` prefers an AudioWorklet with a ScriptProcessor fallback, resamples with a streaming linear resampler to 16 kHz mono, and emits fixed-duration timed frames. `LiveRecordingController` drives the local provider sequentially and uses server chunk acknowledgements to gate drafts (`acknowledgedSequence * timesliceMs`, conservatively one chunk behind the upload tail).
+- **Fallback orchestration**: provider/load/capture errors and local lag beyond `maxLocalLagMs` stop PCM/local transcription and send `server_transcription` on the primary recording socket. Server JSON events are surfaced through DeliveryManager/PrimaryPath to the controller.
+- **Success cleanup**: `RecordingUploader.finalize` deletes its durable local session after the server finalize succeeds; `RecordingsClient.delete` clears matching local storage; live sync relies on `ReliableAudioRecorder`'s existing sync-complete deletion and the controller refuses to finalize if sync did not complete.
+- **Model runtime gaps**: real adapter APIs and pinned model manifests are intentionally left for a follow-up documented in `docs/model-loader-gaps.md`; custom providers and automatic server fallback are production-safe paths today.
+
 ### Python model services on uv
 
 - `vllm-qwen3-asr`, `vllm-qwen3-tts`, and `torch-chatterbox` now each have a `pyproject.toml`, `uv.lock`, `.python-version`, and local `.venv`; `requirements.txt` files are removed.
 - Model/GPU dependencies (vLLM, vLLM-Omni, Torch, Chatterbox) live in the `model` optional extra. Default `uv sync` installs only the HTTP-layer dependencies plus the `dev` group, so smoke tests run without GPUs or model weights; Dockerfiles install `--extra model`.
 - All 31 Python smoke tests pass via `uv run --frozen pytest`, and each service starts under `uv run uvicorn serve:app` and returns `{"status":"ok","model_loaded":false}` on `/health`. Full model inference still requires GPU hardware and weights.
+
+
+---
+
+## Recordings SDK hardening (PR #3 review fixes)
+
+- **Chunk object keys must be unique per write attempt**: deterministic
+  `sessions/{session}/chunks/{stream}/{channel}/{sequence}` keys let a losing concurrent
+  writer overwrite the winning chunk's bytes before its DB insert loses `ON CONFLICT DO
+  NOTHING`. Chunks now use a UUID-suffixed key and delete their object on insert conflict
+  or store error; the store row is the only publish point.
+- **Finalize must hold the session row lock across verification**: checksum/size checks in
+  a separate transaction from `close_session` let a late chunk commit after verification.
+  `Store::finalize_session_with` locks the session `FOR UPDATE`, verifies committed chunks
+  inside that transaction, and closes/schedules assembly atomically; chunk inserts block
+  on the `FOR SHARE` check and fail once closed.
+- **One current final transcript per session part**: added partial unique index
+  `transcripts_one_final_session_part` on `(session_id, COALESCE(stream_id,0),
+  COALESCE(channel_index,0)) WHERE status='final'`, plus session row locking in
+  `complete_transcription` and deterministic `created_at DESC, id DESC` history ordering.
+  Retries are rejected with `409` while any session job is queued/running.
+- **Recording status events are emitted in job transactions**: `complete_assembly`,
+  `complete_transcription`, and `fail`/expired-lease job failure derive the recording
+  status from durable state and append a `status` event when it changes.
+- **Retention treats recordings as atomic units**: recording-linked session jobs are only
+  pruned when every job in the session is eligible, at which point the recording/session
+  are deleted with their audio/chunk objects. Jobs for sessions without a recording keep
+  the prior per-job pruning behavior.
+- **`/v1/audio` links uploaded audio to a recording session**: `audio_objects.session_id`
+  records the upload's session so the legacy upload + `POST /v1/jobs` flow attaches the
+  created job to its published recording rather than leaving an unlinked job.
+- **SDK transport seam**: `SdkTransport.fetch` is exposed so fallback HTTP uses
+  the transport's injected fetch and `getHeaders`; WebSocket ticket handshakes remain
+  deferred until the auth pass defines `/v1/live-tickets` (the current server has no auth
+  enforcement and accepts query `access_token`).

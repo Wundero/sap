@@ -1,6 +1,7 @@
 """vllm-qwen3-asr: Qwen3-ASR served through the official qwen-asr runtime."""
 import asyncio
 import base64
+import hmac
 import io
 import logging
 import os
@@ -10,6 +11,7 @@ import wave
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("qwen3-asr")
@@ -33,7 +35,25 @@ LANGUAGE_NAMES = {
     "zh": "Chinese",
 }
 
+INTERNAL_TOKEN = os.environ.get("SAP_INTERNAL_TOKEN") or None
+
 app = FastAPI(title="vllm-qwen3-asr")
+
+
+@app.middleware("http")
+async def require_internal_token(request: Request, call_next):
+    if INTERNAL_TOKEN and request.url.path != "/health":
+        auth = request.headers.get("authorization", "")
+        token = auth[len("Bearer "):] if auth.startswith("Bearer ") else ""
+        if not hmac.compare_digest(token.encode(), INTERNAL_TOKEN.encode()):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Unauthorized"},
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+    return await call_next(request)
+
+
 model = None
 inference_lock = threading.Lock()
 

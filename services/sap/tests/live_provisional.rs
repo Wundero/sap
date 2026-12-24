@@ -41,6 +41,9 @@ async fn server_mode_publishes_provisional_transcript_over_websocket() {
     let url = std::env::var("TEST_DATABASE_URL")
         .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
     let store = Store::connect(&url).await.unwrap();
+    let auth = sap_server::auth::AuthService::for_local_tests(store.clone())
+        .await
+        .unwrap();
     let mut db_lock = store.pool().acquire().await.unwrap();
     sqlx::query("SELECT pg_advisory_lock(424242)")
         .execute(&mut *db_lock)
@@ -51,17 +54,25 @@ async fn server_mode_publishes_provisional_transcript_over_websocket() {
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local.clone() as Arc<dyn AudioStore>)]);
     let session = store
-        .create_session("local", DraftMode::Server, "audio/wav", json!({}))
+        .create_session(
+            sap_server::auth::LOCAL_OWNER,
+            "local",
+            DraftMode::Server,
+            "audio/wav",
+            json!({}),
+        )
         .await
         .unwrap();
     let app = api::router(api::AppState {
         store: store.clone(),
+        auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: Some(Arc::new(FakeLiveTranscriber)),
         tts: None,
         agent: None,
         acoustic_wake: None,
+        models: None,
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -72,11 +83,7 @@ async fn server_mode_publishes_provisional_transcript_over_websocket() {
             .unwrap();
 
     let wav = wav_bytes();
-    let mut frame = Vec::new();
-    frame.extend_from_slice(&0_u16.to_be_bytes());
-    frame.extend_from_slice(&0_u16.to_be_bytes());
-    frame.extend_from_slice(&0_u64.to_be_bytes());
-    frame.extend_from_slice(&wav);
+    let frame = sap_server::upload::encode_chunk(0, 0, 0, &wav);
     socket.send(Message::Binary(frame)).await.unwrap();
 
     let mut transcript = None;
@@ -93,7 +100,7 @@ async fn server_mode_publishes_provisional_transcript_over_websocket() {
     );
 
     let stored = store
-        .get_session_provisional_transcript(session)
+        .get_session_provisional_transcript(sap_server::auth::LOCAL_OWNER, session)
         .await
         .unwrap()
         .unwrap();

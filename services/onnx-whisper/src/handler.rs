@@ -17,9 +17,13 @@ pub use wav::decode_wav;
 
 use axum::{
     body::Bytes,
-    extract::State,
-    http::{HeaderMap, StatusCode},
-    response::Json,
+    extract::{Request, State},
+    http::{
+        HeaderMap, HeaderValue, StatusCode,
+        header::{AUTHORIZATION, WWW_AUTHENTICATE},
+    },
+    middleware::Next,
+    response::{IntoResponse, Json, Response},
 };
 use serde::Deserialize;
 use std::sync::Arc;
@@ -29,6 +33,43 @@ use std::sync::Arc;
 pub struct AppState {
     /// ASR engine used to process audio.
     pub engine: Arc<dyn AsrEngine>,
+}
+
+/// Rejects requests without the configured internal bearer token.
+pub async fn require_bearer(
+    State(expected): State<Option<String>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Some(expected) = expected.as_deref() else {
+        return next.run(request).await;
+    };
+    let authorized = request
+        .headers()
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .is_some_and(|token| constant_time_eq(token.as_bytes(), expected.as_bytes()));
+    if authorized {
+        next.run(request).await
+    } else {
+        let mut response = StatusCode::UNAUTHORIZED.into_response();
+        response
+            .headers_mut()
+            .insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        response
+    }
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut difference = 0_u8;
+    for (a, b) in left.iter().zip(right) {
+        difference |= a ^ b;
+    }
+    difference == 0
 }
 
 /// Health check handler.
@@ -164,6 +205,83 @@ mod tests {
             .expect("router response");
 
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn require_bearer_enforces_configured_token() {
+        use axum::middleware;
+
+        let mock_state = || AppState {
+            engine: Arc::new(MockAsrEngine::new(Ok(AsrResult {
+                text: "ok".to_string(),
+                tokens: Vec::new(),
+                language: "en".to_string(),
+            }))),
+        };
+        let protected = Router::new()
+            .route("/asr", post(transcribe))
+            .route_layer(middleware::from_fn_with_state(
+                Some("secret".to_string()),
+                require_bearer,
+            ))
+            .with_state(mock_state());
+        let open = Router::new()
+            .route("/asr", post(transcribe))
+            .route_layer(middleware::from_fn_with_state(None, require_bearer))
+            .with_state(mock_state());
+        let wav = synthetic_wav_bytes();
+
+        let missing = protected
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/asr")
+                    .body(Body::from(wav.clone()))
+                    .expect("request"),
+            )
+            .await
+            .expect("router response");
+        assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+
+        let wrong = protected
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/asr")
+                    .header("Authorization", "Bearer wrong")
+                    .body(Body::from(wav.clone()))
+                    .expect("request"),
+            )
+            .await
+            .expect("router response");
+        assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+
+        let accepted = protected
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/asr")
+                    .header("Authorization", "Bearer secret")
+                    .body(Body::from(wav.clone()))
+                    .expect("request"),
+            )
+            .await
+            .expect("router response");
+        assert_eq!(accepted.status(), StatusCode::OK);
+
+        let unconfigured = open
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/asr")
+                    .body(Body::from(wav))
+                    .expect("request"),
+            )
+            .await
+            .expect("router response");
+        assert_eq!(unconfigured.status(), StatusCode::OK);
     }
 }
 

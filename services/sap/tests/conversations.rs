@@ -14,6 +14,9 @@ async fn conversation_turn_gets_answer_and_streams_spoken_reply() {
     let url = std::env::var("TEST_DATABASE_URL")
         .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
     let store = Store::connect(&url).await.unwrap();
+    let auth = sap_server::auth::AuthService::for_local_tests(store.clone())
+        .await
+        .unwrap();
     let mut db_lock = store.pool().acquire().await.unwrap();
     sqlx::query("SELECT pg_advisory_lock(424242)")
         .execute(&mut *db_lock)
@@ -40,6 +43,7 @@ async fn conversation_turn_gets_answer_and_streams_spoken_reply() {
 
     let app = api::router(api::AppState {
         store: store.clone(),
+        auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
@@ -55,6 +59,7 @@ async fn conversation_turn_gets_answer_and_streams_spoken_reply() {
             "system".into(),
         ))),
         acoustic_wake: None,
+        models: None,
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

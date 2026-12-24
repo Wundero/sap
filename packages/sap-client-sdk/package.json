@@ -2,6 +2,7 @@
   "name": "@sap/client-sdk",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT OR Apache-2.0",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./src/index.ts",
@@ -15,6 +16,7 @@
   "scripts": {
     "build": "bun build ./src/index.ts --outdir ./dist --target browser && bun build ./src/sw.ts --outdir ./dist --target browser",
     "test": "bun test ./tests/*.test.ts",
+    "test:browser": "playwright test",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint src/"
   },

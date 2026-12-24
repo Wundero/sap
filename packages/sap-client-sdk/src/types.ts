@@ -9,6 +9,7 @@
 
 import type { DeliveryManagerOptions } from "./delivery";
 import type { OPFSStore } from "./opfs-store";
+import type { FetchLike, SdkTransport } from "./transport";
 
 /** Audio codec used for MediaRecorder capture. */
 export type AudioCodec = "opus" | "pcm";
@@ -79,9 +80,9 @@ export interface ReliableAudioRecorderConfig {
   accessToken: string;
   /** Refresh token for auth renewal. */
   refreshToken: string;
-  /** live-gateway WebSocket URL (e.g. "wss://gateway.example.com"). */
+  /** WebSocket base URL for the recording stream (e.g. "wss://sap.example.com"). */
   primaryUrl: string;
-  /** fallback-ingest HTTP URL (e.g. "https://fallback.example.com"). */
+  /** HTTP base URL (or fallback origin) for same-origin chunk uploads. */
   fallbackUrl: string;
   /** Audio codec. Default "opus". */
   codec?: AudioCodec;
@@ -104,6 +105,18 @@ export interface ReliableAudioRecorderConfig {
   deliveryManagerOptions?: DeliveryManagerOptions;
   /** Durable chunk store to use instead of auto-detecting (test seam). */
   opfsStore?: OPFSStore;
+  /** Shared transport providing fetch/header/credential seams. */
+  transport?: SdkTransport;
+  /** Injectable fetch implementation for the fallback path. */
+  fetch?: FetchLike;
+  /** Additional fallback headers sourced from the shared transport seam. */
+  getHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
+  /** Injectable WebSocket factory for the primary path. */
+  openWebSocket?: (url: string) => WebSocket;
+  /** Use an already-open stream instead of requesting a new microphone. */
+  mediaStream?: MediaStream;
+  /** Called for JSON events on the primary WebSocket (e.g. live transcripts). */
+  onEvent?: (event: Record<string, unknown>) => void;
   /** Called when a chunk is queued to the OPFS store. */
   onChunkQueued?: (sequenceIndex: number, channelIndex?: number) => void;
   /** Called when a chunk is acknowledged by the server. */

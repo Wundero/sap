@@ -2,10 +2,12 @@
 
 use anyhow::Context;
 use axum::{
-    Router,
+    Router, middleware,
     routing::{get, post},
 };
-use onnx_diarization::handler::{AppState, SherpaDiarizer, SherpaEmbedder, diarize, embed, health};
+use onnx_diarization::handler::{
+    AppState, SherpaDiarizer, SherpaEmbedder, diarize, embed, health, require_bearer,
+};
 use sherpa_onnx::{
     FastClusteringConfig, OfflineSpeakerDiarizationConfig, OfflineSpeakerSegmentationModelConfig,
     OfflineSpeakerSegmentationPyannoteModelConfig, SpeakerEmbeddingExtractorConfig,
@@ -53,12 +55,21 @@ async fn main() -> anyhow::Result<()> {
         embedder: Arc::new(SherpaEmbedder::new(format!("{emb_path}/model.onnx"))),
     };
 
-    let app = Router::new()
-        .route("/health", get(health))
+    let internal_token = env::var("SAP_INTERNAL_TOKEN")
+        .ok()
+        .filter(|value| !value.is_empty());
+    let protected = Router::new()
         .route("/diarize", post(diarize))
         .route("/embed", post(embed))
-        .layer(TraceLayer::new_for_http())
+        .route_layer(middleware::from_fn_with_state(
+            internal_token,
+            require_bearer,
+        ))
         .with_state(state);
+    let app = Router::new()
+        .route("/health", get(health))
+        .merge(protected)
+        .layer(TraceLayer::new_for_http());
 
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}"))
         .await

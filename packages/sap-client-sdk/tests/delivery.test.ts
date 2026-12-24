@@ -6,6 +6,7 @@ import type { DeliveryConfig } from "../src/delivery";
 import { FallbackPath } from "../src/fallback-path";
 import { PrimaryPath } from "../src/primary-path";
 import type { DeliveryPath } from "../src/types";
+import { decodeUploadFrame } from "../src/upload-frame";
 
 const WS_OPEN = 1;
 
@@ -78,7 +79,14 @@ function stubWebSocket(): void {
 }
 
 function stubFetch(impl: typeof fetch): void {
-  Object.defineProperty(globalThis, "fetch", { value: impl, configurable: true, writable: true });
+  const wrapped = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(input).endsWith("/v1/live-tickets")) {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      return jsonResponse(200, { ticket: `ticket:${headers.Authorization ?? ""}` });
+    }
+    return impl(input, init);
+  }) as typeof fetch;
+  Object.defineProperty(globalThis, "fetch", { value: wrapped, configurable: true, writable: true });
 }
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -134,6 +142,7 @@ const originalFetch = globalThis.fetch;
 beforeEach(() => {
   wsBehavior = defaultWsBehavior;
   FakeWebSocket.instances.length = 0;
+  stubFetch(async () => jsonResponse(500, { error: "unexpected" }));
 });
 
 afterEach(async () => {
@@ -190,11 +199,12 @@ test("test_fallback_path_200_acks_chunk", async () => {
   expect(acks).toEqual([1]);
   expect(errors).toEqual([]);
   expect(calls).toHaveLength(1);
-  expect(calls[0]?.url).toBe("https://fallback.test/v1/fallback-ingest/s1/chunks");
+  expect(calls[0]?.url).toBe("https://fallback.test/v1/recordings/s1/chunks");
   expect(calls[0]?.method).toBe("POST");
   expect(calls[0]?.headers.Authorization).toBe("Bearer token-1");
   expect(calls[0]?.headers["Content-Type"]).toBe("application/octet-stream");
-  expect(new Uint8Array(calls[0]?.body ?? new ArrayBuffer(0))).toEqual(new Uint8Array(frame(0)));
+  const wire = await decodeUploadFrame(calls[0]?.body ?? new ArrayBuffer(0));
+  expect([...new Uint8Array(wire.payload)]).toEqual([0]);
 });
 
 test("test_primary_failure_switches_to_fallback_after_threshold", async () => {
@@ -381,5 +391,6 @@ test("test_auth_expiry_triggers_refresh", async () => {
   await until(() => FakeWebSocket.instances.length >= 2);
   expect(refreshed).toBe(true);
   const last = FakeWebSocket.instances[FakeWebSocket.instances.length - 1];
-  expect(last?.url).toContain("access_token=token-2");
+  expect(last?.url).toContain("ticket=ticket");
+  expect(decodeURIComponent(last?.url ?? "")).toContain("Bearer token-2");
 });

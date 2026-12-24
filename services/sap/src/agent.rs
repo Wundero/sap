@@ -8,6 +8,7 @@ pub struct AgentService {
     url: String,
     model: String,
     api_key: Option<String>,
+    internal_token: Option<String>,
     system_prompt: String,
 }
 
@@ -18,8 +19,15 @@ impl AgentService {
             url,
             model,
             api_key,
+            internal_token: None,
             system_prompt,
         }
+    }
+
+    /// Uses a service bearer token for an internal model endpoint.
+    pub fn with_internal_token(mut self, token: Option<String>) -> Self {
+        self.internal_token = token;
+        self
     }
 
     pub async fn answer(&self, user_text: &str) -> Result<String, String> {
@@ -37,7 +45,7 @@ impl AgentService {
                 ],
                 "stream": false
             }));
-        if let Some(key) = &self.api_key {
+        if let Some(key) = self.internal_token.as_ref().or(self.api_key.as_ref()) {
             request = request.bearer_auth(key);
         }
         let response = request.send().await.map_err(|error| error.to_string())?;
@@ -73,7 +81,7 @@ impl AgentService {
                 ],
                 "stream": true
             }));
-        if let Some(key) = &self.api_key {
+        if let Some(key) = self.internal_token.as_ref().or(self.api_key.as_ref()) {
             request = request.bearer_auth(key);
         }
         let response = request.send().await.map_err(|error| error.to_string())?;

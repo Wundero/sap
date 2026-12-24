@@ -1,6 +1,7 @@
 [package]
 name = "sap-audio-store"
 version = "0.1.0"
+license = "MIT OR Apache-2.0"
 edition = "2024"
 description = "Audio object storage contract, local filesystem implementation, and optional S3-compatible store"
 

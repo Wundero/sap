@@ -1,5 +1,5 @@
 /**
- * Fallback delivery path: HTTP POST to fallback-ingest.
+ * Fallback delivery path: HTTP POST to the recording chunk endpoint.
  *
  * Chunks are POSTed one frame per request with Bearer auth. A `200` response
  * carries `{"ack":true,"watermark":N}`; non-2xx responses and network errors are
@@ -7,7 +7,9 @@
  * further fallback).
  */
 
+import type { FetchLike } from "./transport";
 import { DeliveryError } from "./types";
+import { uploadFrameFromLocalFrame } from "./upload-frame";
 
 /** Default initial retry backoff, in milliseconds. */
 const DEFAULT_BACKOFF_BASE_MS = 1000;
@@ -22,6 +24,10 @@ export interface FallbackPathOptions {
   backoffBaseMs?: number;
   /** Backoff cap in ms. Default 30000. */
   backoffMaxMs?: number;
+  /** Injectable fetch implementation (defaults to global fetch). */
+  fetch?: FetchLike;
+  /** Additional request headers sourced from the shared transport seam. */
+  getHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
 }
 
 /** Default backoff sleep. */
@@ -62,11 +68,12 @@ interface ParsedAck {
 function parseAck(value: unknown): ParsedAck | null {
   if (typeof value !== "object" || value === null) return null;
   const record = value as Record<string, unknown>;
-  if (record.ack !== true) return null;
+  if (record.ack !== true && record.type !== "chunk_ack") return null;
   if (!isValidWatermark(record.watermark)) return null;
+  const rawChannel = record.channel_index ?? record.channel;
   const channel =
-    typeof record.channel === "number" && Number.isInteger(record.channel) && record.channel >= 0
-      ? record.channel
+    typeof rawChannel === "number" && Number.isInteger(rawChannel) && rawChannel >= 0
+      ? rawChannel
       : 0;
   return { watermark: record.watermark, channel };
 }
@@ -85,6 +92,8 @@ export class FallbackPath {
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly backoffBaseMs: number;
   private readonly backoffMaxMs: number;
+  private readonly fetchImpl: FetchLike;
+  private readonly getHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
 
   private accessToken: string;
   private retryDelayMs: number;
@@ -93,7 +102,7 @@ export class FallbackPath {
   private closed = false;
 
   /**
-   * @param fallbackUrl fallback-ingest base URL (e.g. `https://fallback.example.com`).
+   * @param fallbackUrl HTTP base URL for recording chunk uploads.
    * @param sessionId Live session identifier.
    * @param accessToken Bearer token.
    * @param onAck Called with the server's ack watermark and channel index.
@@ -115,15 +124,24 @@ export class FallbackPath {
     this.sleep = options.sleep ?? defaultSleep;
     this.backoffBaseMs = options.backoffBaseMs ?? DEFAULT_BACKOFF_BASE_MS;
     this.backoffMaxMs = options.backoffMaxMs ?? DEFAULT_BACKOFF_MAX_MS;
+    this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
+    this.getHeaders = options.getHeaders;
     this.retryDelayMs = this.backoffBaseMs;
   }
 
-  /** Deliver one chunk; returns immediately (retries happen in the background). */
+  /** Deliver one chunk; retries happen in the background after first send. */
   public sendChunk(frame: ArrayBuffer): Promise<void> {
     const key = frameInFlightKey(frame);
     if (this.inFlight.has(key)) return Promise.resolve();
     this.inFlight.set(key, frame);
-    return this.attempt(frame, key);
+    return uploadFrameFromLocalFrame(frame)
+      .then((wire) => this.attempt(wire, key))
+      .catch(() => {
+        this.inFlight.delete(key);
+        this.onError(
+          new DeliveryError("could not encode upload frame", "fallback", "send_failed", true),
+        );
+      });
   }
 
   /** Update the access token used for subsequent requests. */
@@ -139,17 +157,24 @@ export class FallbackPath {
   }
 
   private buildUrl(): string {
-    return `${this.fallbackUrl}/v1/fallback-ingest/${this.sessionId}/chunks`;
+    return `${this.fallbackUrl}/v1/recordings/${this.sessionId}/chunks`;
   }
 
   private async attempt(frame: ArrayBuffer, key: number): Promise<void> {
     try {
-      const response = await fetch(this.buildUrl(), {
+      const headers = new Headers(this.getHeaders ? await this.getHeaders() : undefined);
+      if (this.accessToken.length > 0) {
+        headers.set("Authorization", `Bearer ${this.accessToken}`);
+      }
+      headers.set("Content-Type", "application/octet-stream");
+      const merged: Record<string, string> = {};
+      for (const [key, value] of headers) {
+        merged[key === "authorization" ? "Authorization" : key === "content-type" ? "Content-Type" : key] =
+          value;
+      }
+      const response = await this.fetchImpl(this.buildUrl(), {
         method: "POST",
-        headers: {
-          Authorization: `Bearer ${this.accessToken}`,
-          "Content-Type": "application/octet-stream",
-        },
+        headers: merged,
         body: frame,
       });
       if (response.status === 401) {

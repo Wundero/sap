@@ -3,10 +3,11 @@ use std::pin::Pin;
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{Path, State};
-use axum::http::{HeaderValue, StatusCode, header};
-use axum::response::Response;
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
+use sap_domain::{ResourceKind, ResourceOwner};
 use sap_store::Store;
 use serde::Deserialize;
 use serde_json::json;
@@ -14,6 +15,7 @@ use tokio::sync::broadcast;
 use uuid::Uuid;
 
 use crate::api::{ApiError, AppState};
+use crate::auth::{Action, AuthCaller};
 use crate::lid;
 
 const PRIMARY_LANGUAGES: &[&str] = &["en", "zh", "ja", "ko", "de", "fr", "ru", "pt", "es", "it"];
@@ -27,6 +29,7 @@ pub struct TtsService {
     primary_url: Option<String>,
     fallback_url: Option<String>,
     default_voice: String,
+    internal_token: Option<String>,
     cancel_tx: broadcast::Sender<Uuid>,
 }
 
@@ -69,8 +72,15 @@ impl TtsService {
             primary_url,
             fallback_url,
             default_voice,
+            internal_token: None,
             cancel_tx,
         }
+    }
+
+    /// Sends a service bearer token to internal model services.
+    pub fn with_internal_token(mut self, token: Option<String>) -> Self {
+        self.internal_token = token;
+        self
     }
 
     /// Returns the sender fed by Postgres TTS cancellation notifications.
@@ -99,9 +109,13 @@ impl TtsService {
         language: &str,
         voice: &str,
     ) -> Result<reqwest::Response, String> {
-        let response = self
+        let mut request = self
             .client
-            .post(format!("{}/v1/audio/speech", url.trim_end_matches('/')))
+            .post(format!("{}/v1/audio/speech", url.trim_end_matches('/')));
+        if let Some(token) = &self.internal_token {
+            request = request.bearer_auth(token);
+        }
+        let response = request
             .json(&json!({
                 "input": text,
                 "language": language,
@@ -122,6 +136,36 @@ impl TtsService {
     pub async fn start(
         &self,
         store: &Store,
+        owner: ResourceOwner,
+        text: &str,
+        language: Option<&str>,
+        voice: Option<&str>,
+    ) -> Result<TtsStream, TtsError> {
+        self.start_inner(store, owner, Uuid::new_v4(), true, text, language, voice)
+            .await
+    }
+
+    /// Starts synthesis for a pre-created, grant-addressable TTS request.
+    pub async fn start_existing(
+        &self,
+        store: &Store,
+        owner: ResourceOwner,
+        id: Uuid,
+        text: &str,
+        language: Option<&str>,
+        voice: Option<&str>,
+    ) -> Result<TtsStream, TtsError> {
+        self.start_inner(store, owner, id, false, text, language, voice)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn start_inner(
+        &self,
+        store: &Store,
+        owner: ResourceOwner,
+        id: Uuid,
+        create_record: bool,
         text: &str,
         language: Option<&str>,
         voice: Option<&str>,
@@ -141,8 +185,9 @@ impl TtsService {
         let voice = voice
             .map(str::to_owned)
             .unwrap_or_else(|| self.default_voice.clone());
-        let id = Uuid::new_v4();
-        store.create_tts_request(id).await?;
+        if create_record {
+            store.create_tts_request(owner, id).await?;
+        }
         let upstream = match self.open_upstream(&url, text, &language, &voice).await {
             Ok(response) => response,
             Err(primary_error) => {
@@ -188,15 +233,29 @@ impl TtsService {
 
 pub(crate) async fn tts_stream(
     State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
     Json(request): Json<TtsRequest>,
 ) -> Result<Response, ApiError> {
+    caller.require(Action::TtsUse)?;
+    let owner = caller.owner()?;
     let tts = state
         .tts
         .as_ref()
         .ok_or_else(|| ApiError::Unavailable("TTS is not configured".into()))?;
+    let user_ref = caller.grant().map(|grant| grant.user_ref.clone());
+    let reservation = crate::quotas::Reservation::create(
+        &state,
+        owner,
+        user_ref.as_deref(),
+        "tts_characters_month",
+        i64::try_from(request.text.chars().count()).unwrap_or(i64::MAX),
+        300,
+    )
+    .await?;
     let result = tts
         .start(
             &state.store,
+            owner,
             &request.text,
             request.language.as_deref(),
             request.voice.as_deref(),
@@ -208,6 +267,215 @@ pub(crate) async fn tts_stream(
             }
             TtsError::Store(error) => ApiError::from(error),
         })?;
+    reservation.commit().await?;
+    Ok(tts_response(result))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct CreateTtsResource {
+    #[serde(default)]
+    grant: Option<crate::grants::NewGrant>,
+}
+
+pub(crate) async fn create_tts_resource(
+    State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    caller.require(Action::TtsUse)?;
+    let owner = caller.owner()?;
+    let key = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
+    let fingerprint = crate::idempotency::fingerprint(&body);
+    crate::idempotency::precheck(
+        &state.store,
+        owner,
+        "tts.requests.create",
+        key.as_deref(),
+        &fingerprint,
+    )
+    .await?;
+    let request: CreateTtsResource = crate::idempotency::parse_json(&headers, &body)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
+    let prepared_grant = request
+        .grant
+        .as_ref()
+        .map(|request_grant| crate::grants::prepare_tts_grant(&caller, request_grant))
+        .transpose()?;
+    let id = Uuid::new_v4();
+    let Some(key) = key else {
+        state.store.create_tts_request(owner, id).await?;
+        let mut body = json!({"id": id});
+        if let (Some(prepared), Some(request_grant)) = (prepared_grant, &request.grant) {
+            let (grant_id, token) =
+                match crate::grants::insert_tts_grant(&state, prepared, id).await {
+                    Ok(grant) => grant,
+                    Err(error) => {
+                        let _ = state.store.delete_tts_request(owner, id).await;
+                        return Err(error);
+                    }
+                };
+            body["grant"] =
+                json!({"id": grant_id, "token": token, "user_ref": request_grant.user_ref});
+        }
+        return Ok(Json(body).into_response());
+    };
+    let result = state
+        .store
+        .idempotent(owner, "tts.requests.create", &key, &fingerprint, |tx| {
+            Box::pin(async move {
+                sap_store::create_tts_request_tx(tx, owner, id).await?;
+                let mut response = json!({"id": id});
+                if let Some(grant) = &prepared_grant {
+                    let created = sap_store::create_resource_grant_tx(
+                        tx,
+                        grant.id,
+                        grant.owner,
+                        ResourceKind::TtsRequest,
+                        id,
+                        &grant.user_ref,
+                        &grant.role,
+                        &grant.scopes,
+                        &grant.secret_hash,
+                        grant.ttl_seconds,
+                    )
+                    .await?;
+                    if !created {
+                        return Err(sap_store::StoreError::NotFound(
+                            "TTS request not found".into(),
+                        ));
+                    }
+                    response["grant"] = json!({
+                        "id": grant.id,
+                        "token": grant.token,
+                        "user_ref": grant.user_ref,
+                    });
+                }
+                let body = serde_json::to_vec(&response)
+                    .map_err(|error| sap_store::StoreError::InvalidData(error.to_string()))?;
+                Ok((StatusCode::OK.as_u16(), body))
+            })
+        })
+        .await?;
+    crate::idempotency::json_response(result.status, result.body)
+}
+
+pub(crate) async fn create_tts_grant(
+    State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
+    Path(request_id): Path<Uuid>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    if caller.grant().is_some() {
+        return Err(ApiError::Forbidden);
+    }
+    let key = crate::idempotency::key(&headers)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
+    let fingerprint = crate::idempotency::fingerprint_path(
+        &format!("/v1/tts/requests/{request_id}/grants"),
+        &body,
+    );
+    let owner = caller.owner()?;
+    crate::idempotency::precheck(
+        &state.store,
+        owner,
+        "tts.grants.create",
+        key.as_deref(),
+        &fingerprint,
+    )
+    .await?;
+    let request: crate::grants::NewGrant = crate::idempotency::parse_json(&headers, &body)
+        .map_err(|message| ApiError::BadRequest(message.into()))?;
+    let prepared = crate::grants::prepare_tts_grant(&caller, &request)?;
+    if !state.store.tts_request_owned(owner, request_id).await? {
+        return Err(ApiError::NotFound("TTS request not found".into()));
+    }
+    let Some(key) = key else {
+        let (grant_id, token) =
+            crate::grants::insert_tts_grant(&state, prepared, request_id).await?;
+        return Ok(
+            Json(json!({"id": grant_id, "token": token, "user_ref": request.user_ref}))
+                .into_response(),
+        );
+    };
+    let result = state
+        .store
+        .idempotent(owner, "tts.grants.create", &key, &fingerprint, |tx| {
+            Box::pin(async move {
+                let created = sap_store::create_resource_grant_tx(
+                    tx,
+                    prepared.id,
+                    prepared.owner,
+                    ResourceKind::TtsRequest,
+                    request_id,
+                    &prepared.user_ref,
+                    &prepared.role,
+                    &prepared.scopes,
+                    &prepared.secret_hash,
+                    prepared.ttl_seconds,
+                )
+                .await?;
+                if !created {
+                    return Err(sap_store::StoreError::NotFound(
+                        "TTS request not found".into(),
+                    ));
+                }
+                let body = serde_json::to_vec(&json!({
+                    "id": prepared.id,
+                    "token": prepared.token,
+                    "user_ref": prepared.user_ref,
+                }))
+                .map_err(|error| sap_store::StoreError::InvalidData(error.to_string()))?;
+                Ok((StatusCode::OK.as_u16(), body))
+            })
+        })
+        .await?;
+    crate::idempotency::json_response(result.status, result.body)
+}
+
+pub(crate) async fn tts_stream_existing(
+    State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
+    Path(request_id): Path<Uuid>,
+    Json(request): Json<TtsRequest>,
+) -> Result<Response, ApiError> {
+    caller.require_resource(Action::TtsUse, ResourceKind::TtsRequest, request_id)?;
+    let owner = caller.owner()?;
+    if !state.store.tts_request_owned(owner, request_id).await? {
+        return Err(ApiError::NotFound("TTS request not found".into()));
+    }
+    let tts = state
+        .tts
+        .as_ref()
+        .ok_or_else(|| ApiError::Unavailable("TTS is not configured".into()))?;
+    let reservation = crate::quotas::Reservation::create(
+        &state,
+        owner,
+        caller.grant().map(|grant| grant.user_ref.as_str()),
+        "tts_characters_month",
+        i64::try_from(request.text.chars().count()).unwrap_or(i64::MAX),
+        300,
+    )
+    .await?;
+    let result = tts
+        .start_existing(
+            &state.store,
+            owner,
+            request_id,
+            &request.text,
+            request.language.as_deref(),
+            request.voice.as_deref(),
+        )
+        .await
+        .map_err(|error| match error {
+            TtsError::BadRequest(message) | TtsError::Unavailable(message) => {
+                ApiError::BadRequest(message)
+            }
+            TtsError::Store(error) => ApiError::from(error),
+        })?;
+    reservation.commit().await?;
     Ok(tts_response(result))
 }
 
@@ -227,9 +495,12 @@ pub(crate) fn tts_response(result: TtsStream) -> Response {
 
 pub(crate) async fn cancel_tts(
     State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
     Path(request_id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
-    if state.store.cancel_tts_request(request_id).await? {
+    caller.require_resource(Action::TtsUse, ResourceKind::TtsRequest, request_id)?;
+    let owner = caller.owner()?;
+    if state.store.cancel_tts_request(owner, request_id).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::NotFound("TTS request not found".into()))

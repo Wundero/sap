@@ -292,7 +292,7 @@ _Add more discoveries here as subsequent phases are implemented._
 - **XREAD parsing structure**: Redis `XREAD BLOCK ... STREAMS key $` returns `Bulk([Bulk([key, Bulk([Bulk([id, Bulk([field, value])])])])])`. Deeper nesting than expected — four levels of Bulk wrapping to reach field data. Comments document the unwrap chain.
 - **`sap-audio` moved to dev-dependencies**: Not directly used by gateway source code. Kept only in `[dev-dependencies]` for integration test audio generation. Prevents `unused_crate_dependencies` clippy warning.
 - **`futures-util` added to dependencies**: `subscribe_then_wait()` uses `StreamExt::next()` on Redis pubsub stream. `futures-util` was not a transitive dependency from `sap-redis` — needed direct dependency.
-- **sccache breaks rebuilds**: `RUSTC_WRAPPER=/home/sam/.cargo/bin/sccache` (set in workspace `Cargo.toml [build]`) caused "No such file or directory" errors on incremental rebuilds. Used `RUSTC_WRAPPER=""` for test/build commands.
+- **sccache breaks rebuilds**: `RUSTC_WRAPPER=$HOME/.cargo/bin/sccache` (set in workspace `Cargo.toml [build]`) caused "No such file or directory" errors on incremental rebuilds. Used `RUSTC_WRAPPER=""` for test/build commands.
 
 ### Phase 03 — Passthrough Pipeline
 
@@ -1036,7 +1036,7 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - **Compose service name vs container_name**: `docker compose exec sap-postgres` fails; service is `postgres`, `sap-postgres` is only the container name. Migrate with `docker compose -f docker/docker-compose.yml exec -T postgres psql -U sap -d sap`.
 - **Legacy `X-Num-Speakers` header fully replaced** by `X-Min-Speakers`/`X-Max-Speakers` (each sent only when that bound is `Some`). V1 integer `num_speakers` JSON form intentionally rejected (no untagged tolerance) — schema is a hard V2 break documented in types.rs.
 - **SpeakerCountRange gains `Eq`** (T7) so messages/tests can assert equality.
-- **sherpa-onnx crates need local native libs to link test binaries**: set `SHERPA_ONNX_LIB_DIR=/home/sam/.local/lib/sherpa-onnx/sherpa-onnx-v1.13.4-linux-x64-shared-lib/lib` (also on `LD_LIBRARY_PATH`) or `cargo test -p diarization` (and other sherpa model services) fails with `unable to find library -lsherpa-onnx-c-api`. Pre-existing condition; `cargo check` unaffected.
+- **sherpa-onnx crates need local native libs to link test binaries**: set `SHERPA_ONNX_LIB_DIR=$HOME/.local/lib/sherpa-onnx/sherpa-onnx-v1.13.4-linux-x64-shared-lib/lib` (also on `LD_LIBRARY_PATH`) or `cargo test -p diarization` (and other sherpa model services) fails with `unable to find library -lsherpa-onnx-c-api`. Pre-existing condition; `cargo check` unaffected.
 - **Clustering constraint semantics** (services/diarization/src/clustering.rs): sherpa exposes only single `num_clusters` int (-1=auto). Constrain algorithm = neither→auto; equal bounds→fixed n; else auto pass then ONE re-pass targeting the violated bound (re-run of full `process()`, embeddings not reusable via the Rust binding); failed re-pass falls back to auto result. Pure `resolve_cluster_target` + `cluster_constrained` helpers unit-tested.
 - **enroll_speaker signature**: candidate_names appended after display_name, batched insert via `unnest($2::text[]) WITH ORDINALITY` (1-based ord → `ord - 1` for 0-based position).
 - **Parallel-agent hazard (orchestration note)**: two background implementers sharing one working tree — one later ran a `git checkout`-style clean that silently reverted the other's uncommitted files (migration + speakers.rs survived, `in_cluster.rs`/`enrollment.rs` reverted). Wave gates must re-verify after parallel waves; prefer single-writer or commit-after-each-task.
@@ -1080,7 +1080,7 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - **Cross-stream alignment**: server receive-time anchoring (`timeline::SessionTimeline`); `live.time_alignment` accepts `receive_time` (default) or `client_timestamp`. The frame format carries no client timestamp, so `client_timestamp` currently degrades to receive-time — kept as a config seam. Residual risk: offset drift under asymmetric network jitter.
 - **Handoff**: `ensure_wav` now prefers the manifest and builds ONE combined N-channel WAV (tracks interleaved frame-major, aligned by `start_offset_seconds`, shorter tracks zero-padded) for Phase 18 §13.3 multi-channel diarization; if no manifest it falls back to legacy `recording.raw` → mono WAV, so Phase 14 unit tests are unchanged. Job records gain `manifest_path` when the manifest exists. No async `TranscriptionRequest` schema change was needed.
 - **Correction worker (Phase 15 no-regression)**: `TurnMessage`/`CorrectionMessage`/`TurnRecord`/`TriggeredWindow` now carry `stream_id`+`channel`; correction triggers + locks are keyed per track `{session}:{stream}:{channel}`; track path `live/{session}/{stream}/{channel}.raw`. Single-track behavior preserved; per-turn corrections remain provisional per the live addendum.
-- **Verification**: `cargo test --workspace -- --test-threads=1` is green with `SHERPA_ONNX_LIB_DIR=/home/sam/.local/lib/sherpa-onnx/sherpa-onnx-v1.13.4-linux-x64-shared-lib/lib` (and same on `LD_LIBRARY_PATH`). Without it the sherpa model-service test binaries cannot link.
+- **Verification**: `cargo test --workspace -- --test-threads=1` is green with `SHERPA_ONNX_LIB_DIR=$HOME/.local/lib/sherpa-onnx/sherpa-onnx-v1.13.4-linux-x64-shared-lib/lib` (and same on `LD_LIBRARY_PATH`). Without it the sherpa model-service test binaries cannot link.
 - **Known limitations (documented, not regressions)**: (1) the Phase 17 HTTP `fallback-ingest` path still reorders per session/channel-0 only — multi-channel durable fallback is a follow-up; (2) a reconnecting SDK WebSocket gets a NEW `stream_id` (PRD §4.4 forbids client-chosen ids / primary-stream special-casing), so replayed chunks land in a new track while the PRD's dropped-connection-identity open question remains open; (3) `run_turn`'s end-of-stream drain broadcasts only `FinalText` (pre-existing), dropping any interim partials at turn end.
 - **Test coverage**: in-process `services/live-gateway/tests/multi_stream.rs` (7 scenarios, run locally, green) + docker-gated `tests/e2e/multi_stream.rs` (6 plan scenarios, compile-verified).
 
@@ -1370,8 +1370,143 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - Consensus reports compare against every individual model as well as the best model, and text reports flag unparseable/empty-reference items as unscoreable.
 - The ASR Docker profile binds its published ports to `127.0.0.1`; Qwen weight downloads are staged in a temporary directory and renamed only when complete. Pilot AMI acquisition verifies the dataset revision and manifest versions are immutable once written.
 
+### Recordings API and client SDK foundation
+
+- **Recording lifecycle composition**: recordings link to the durable session rather than duplicating audio/job/transcript state. Status is derived from session openness, session-assembly jobs, and final transcripts; `recording_events` is a monotonically increasing durable cursor used for reconnect replay.
+- **Upload wire format**: both `/v1/recordings/{id}/stream` and `/v1/recordings/{id}/chunks` use a 48-byte header (`stream_id`, `channel_index`, `sequence_index`, `payload_length`, SHA-256) plus payload. The HTTP path calls the same validation/store function as WebSocket, so acknowledgements, duplicate detection, checksums, and resume progress cannot diverge.
+- **Final checksum timing**: file uploads declare size at creation; whole-file checksum may arrive at finalize and is verified before closing the session. Assembly then runs from the same stored chunks. Chunk SHA-256 is verified on acceptance.
+- **Provisional vs revisions**: provisional transcripts replace the current display and emit events, but revision history only includes final/superseded final rows. Retrying transcription replaces the prior final for the same session/part rather than adding a second current result.
+- **Draft hints**: drafts are upserted by stable id/revision; worker only reads drafts when policy `draft_hints` is true, bounds them to 512 chars each/2048 total, and passes them to ASR adapters that support hints (Qwen prompt text, Parakeet-compatible header). Invalid or unsupported hints never fail final processing.
+- **Local model registry**: Cactus Whistle is the fast default and handles unknown-language detection (and French); Moonshine Tiny is the fast known en/es model; high profile uses Parakeet only when WebGPU is reported, otherwise Moonshine Small where supported. Built-in runtime imports are optional/dynamic; pass a custom provider or asset resolver in constrained environments.
+- **Model proxy**: `SAP_MODEL_MANIFEST` entries require a 64-hex SHA-256 per file. Downloads go to a temp file and are renamed only after hash/size verification; cached files require a matching `.sha256` marker. Client CSP therefore only needs the SAP server origin.
+- **SDK framing compatibility**: the legacy capture frame remains the local OPFS format; delivery converts it to the server upload frame at send time (primary WebSocket and HTTP fallback both use the same conversion). Session/upload URLs in the SDK and service worker moved to `/v1/recordings/...`.
+
+### Playwright recordings suite findings
+
+- **Observer connect race**: `RecordingObserver.connect()` originally resolved before the event WebSocket opened, allowing events emitted immediately afterward to be missed. It now waits for the socket open event before resolving; reconnect callbacks catch open failures and let onclose schedule retries.
+- **Partial enqueue resume**: if a tab reloads while `RecordingUploader.start()` is still persisting source chunks, the durable store contains only a prefix. Resume now computes the full chunk count, fills every missing sequence from the source before delivery, and waits for the full end sequence rather than trusting pending-only state.
+- **Browser coverage**: the recordings Playwright suite runs on Chromium, Firefox, and WebKit against an in-memory recordings mock server covering REST, WebSocket/HTTP chunks, checksums, events, drafts, reload resume, model proxy assets, and React hook updates. Legacy MediaRecorder capture specs remain Chromium-only.
+
+### Authentication and app ownership foundation
+
+- **Ownership in repositories**: every app-facing store query now takes `ResourceOwner { tenant_id, app_id }`; cross-app IDs behave as missing rather than forbidden, while missing action scopes return `403`. Workers obtain ownership from the claimed work row, so speaker matching and worker writes cannot cross apps.
+- **Credential lookup**: API keys are random 256-bit secrets with a recognizable prefix, stored as SHA-256 hashes. They are not passwords, so a slow hash only adds per-request cost without meaningful brute-force resistance.
+- **OIDC mapping**: validated subjects must already map to a stored principal. Token claims never create tenant or app membership. JWKS refresh is throttled for unknown key ids so random-kid requests cannot force an upstream fetch per request.
+- **Local development**: `SAP_AUTH_MODE=disabled` requires both an explicit flag and a loopback bind, creates a fixed local tenant/app/principal, and allows only the configured default audio destination.
+- **Delegated recording grants**: grants are app-issued capabilities bound to one recording and user reference. Normal handlers reject grants by default; only recording read/upload/stream operations explicitly opt in through `require_resource`. Ticket consumption updates the row before transfer, so concurrent reconnects cannot both succeed.
+- **SDK WebSocket tickets**: the SDK mints a fresh ticket for each WebSocket attempt using the current access token. Refreshing a token while that ticket request is in flight marks the attempt for immediate retry, because otherwise the refreshed connect call would attach to the already-failing attempt.
+- **SDK ticket fetch binding**: native `fetch` must be bound to `globalThis` before storing it in a class field; calling an unbound fetch as a method throws in browsers and forces primary delivery onto the HTTP fallback.
+- **Quota scopes**: policy/usage keys use `tenant`, `app`, or `user` with namespaced scope ids. User scope ids include the app id because external user references are app-local. A reservation checks every configured scope independently, so a tighter app or user limit cannot raise a tenant cap.
+- **Quota settlement**: usage updates are set-based over reservation items; no timestamp values need decoding in Rust. Dropped reservation guards release asynchronously, and a periodic reconciler releases reservations left by crashed processes. Rate limits use a separate fixed-minute counter table and never consume quota.
+
+### Idempotent server mutations
+
+- **Claim visibility**: an idempotency claim is inserted and completed in the same transaction as the mutation. Other requests with the same key block on the unique index until that transaction commits, then replay its response; a failed mutation rolls back the claim and remains retryable.
+- **Response bytes**: idempotency records store the response body as bytes rather than JSON so a replay preserves the original representation. Fingerprints hash the exact request bytes, so callers must reuse the same body when retrying.
+- **Pending claims for external calls**: conversation turns commit an empty idempotency row with a claim token before calling the LLM, then insert the turn and response in one completion transaction. Concurrent duplicates poll the pending row instead of calling the LLM again; failed calls delete the claim, and abandoned claims older than five minutes can be taken over.
+- **Path-scoped fingerprints**: mutations addressed by a resource path hash both the path id and exact JSON bytes, so reusing a key against another recording or conversation conflicts instead of replaying the wrong resource.
+- **Quota-bearing idempotency**: idempotent job, session, and grant mutations attach their quota reservation inside the idempotency transaction, so replays neither double-reserve nor overwrite the original reservation.
+- **Migration ordering**: idempotency and webhook migrations follow the identity and quota chain (`0019`–`0024`) so stacked branches do not share a SQLx migration version.
+
+### Webhooks and server SDK boundary
+
+- **Transactional fanout**: domain state changes insert the event and one delivery per matching active endpoint in the same transaction. Manual redelivery inserts a new delivery for the same event ID; receivers can therefore deduplicate by the event while seeing a fresh delivery ID.
+- **Outbound destination checks**: webhook delivery requires HTTPS, rejects redirects and credentials in URLs, resolves once, rejects any non-public address, and pins the validated address in the HTTP client. Private destinations are intentionally not configurable.
+- **Unknown event compatibility**: SDK events carry a `known` discriminant. Unknown signed events are acknowledged and passed to an optional hook, so older receivers do not retry forever when a server adds an event type.
+- **Secret rotation verification**: both non-expired secrets sign deliveries during the overlap. The aggregate signature header contains multiple `v1` values and the receiver accepts any matching secret.
+
+- **Conversation grants and connection quota**: conversation grants use the same opaque grant/ticket mechanism as recordings; conversation WebSockets accept only tickets and close when the grant expires. Open sockets hold a `ws_connections` reservation for their full lifetime, so concurrency is released on every disconnect path.
+
+- **Failed-auth throttling**: failed attempts are counted in a durable per-minute table keyed by source IP plus a hash of the presented credential. The normal binary serves with connect-info so the source is the socket address; test servers without connect-info share the `unknown` source key.
+
+- **Lifetime quotas**: job and session rows reference their concurrency reservation. Workers renew it with the lease, terminal job paths release it, and close/delete paths release session reservations. Stored bytes are enforced by audio-object triggers so every upload, assembly, speaker sample, delete, and retention path updates the same gauge.
+- **Internal model auth**: processing clients accept an optional bearer token builder and model services read `SAP_INTERNAL_TOKEN` at startup. Health remains open for container probes; All 34 Python smoke/auth tests run through each service's uv environment (`uv run --frozen pytest`).
+
+- **Job/session billing attribution**: sessions record the first grant user reference and internal assembly/transcription jobs inherit it; worker completion/renewal and quota charges use the job row, so per-user limits apply to background processing too. Jobs created together share one concurrency reservation and the last terminal job releases it.
+
+### Live controller, capture wiring, and cleanup
+
+- **PCM capture path**: `PcmAudioCapture` prefers an AudioWorklet with a ScriptProcessor fallback, resamples with a streaming linear resampler to 16 kHz mono, and emits fixed-duration timed frames. `LiveRecordingController` drives the local provider sequentially and uses server chunk acknowledgements to gate drafts (`acknowledgedSequence * timesliceMs`, conservatively one chunk behind the upload tail).
+- **Fallback orchestration**: provider/load/capture errors and local lag beyond `maxLocalLagMs` stop PCM/local transcription and send `server_transcription` on the primary recording socket. Server JSON events are surfaced through DeliveryManager/PrimaryPath to the controller.
+- **Success cleanup**: `RecordingUploader.finalize` deletes its durable local session after the server finalize succeeds; `RecordingsClient.delete` clears matching local storage; live sync relies on `ReliableAudioRecorder`'s existing sync-complete deletion and the controller refuses to finalize if sync did not complete.
+- **Model runtime gaps**: real adapter APIs and pinned model manifests are intentionally left for a follow-up documented in `docs/model-loader-gaps.md`; custom providers and automatic server fallback are production-safe paths today.
+
 ### Python model services on uv
 
 - `vllm-qwen3-asr`, `vllm-qwen3-tts`, and `torch-chatterbox` now each have a `pyproject.toml`, `uv.lock`, `.python-version`, and local `.venv`; `requirements.txt` files are removed.
 - Model/GPU dependencies (vLLM, vLLM-Omni, Torch, Chatterbox) live in the `model` optional extra. Default `uv sync` installs only the HTTP-layer dependencies plus the `dev` group, so smoke tests run without GPUs or model weights; Dockerfiles install `--extra model`.
 - All 31 Python smoke tests pass via `uv run --frozen pytest`, and each service starts under `uv run uvicorn serve:app` and returns `{"status":"ok","model_loaded":false}` on `/health`. Full model inference still requires GPU hardware and weights.
+
+
+---
+
+## Recordings SDK hardening (PR #3 review fixes)
+
+- **Chunk object keys must be unique per write attempt**: deterministic
+  `sessions/{session}/chunks/{stream}/{channel}/{sequence}` keys let a losing concurrent
+  writer overwrite the winning chunk's bytes before its DB insert loses `ON CONFLICT DO
+  NOTHING`. Chunks now use a UUID-suffixed key and delete their object on insert conflict
+  or store error; the store row is the only publish point.
+- **Finalize must hold the session row lock across verification**: checksum/size checks in
+  a separate transaction from `close_session` let a late chunk commit after verification.
+  `Store::finalize_session_with` locks the session `FOR UPDATE`, verifies committed chunks
+  inside that transaction, and closes/schedules assembly atomically; chunk inserts block
+  on the `FOR SHARE` check and fail once closed.
+- **One current final transcript per session part**: added partial unique index
+  `transcripts_one_final_session_part` on `(session_id, COALESCE(stream_id,0),
+  COALESCE(channel_index,0)) WHERE status='final'`, plus session row locking in
+  `complete_transcription` and deterministic `created_at DESC, id DESC` history ordering.
+  Retries are rejected with `409` while any session job is queued/running.
+- **Recording status events are emitted in job transactions**: `complete_assembly`,
+  `complete_transcription`, and `fail`/expired-lease job failure derive the recording
+  status from durable state and append a `status` event when it changes.
+- **Retention treats recordings as atomic units**: recording-linked session jobs are only
+  pruned when every job in the session is eligible, at which point the recording/session
+  are deleted with their audio/chunk objects. Jobs for sessions without a recording keep
+  the prior per-job pruning behavior.
+- **`/v1/audio` links uploaded audio to a recording session**: `audio_objects.session_id`
+  records the upload's session so the legacy upload + `POST /v1/jobs` flow attaches the
+  created job to its published recording rather than leaving an unlinked job.
+- **SDK transport seam**: `SdkTransport.fetch` is exposed so fallback HTTP uses
+  the transport's injected fetch and `getHeaders`; WebSocket ticket handshakes remain
+  deferred until the auth pass defines `/v1/live-tickets` (the current server has no auth
+  enforcement and accepts query `access_token`).
+
+### Merging recordings hardening with auth foundation
+
+- **Migration versions**: PR #3's `0011_recording_integrity.sql` now runs after the
+  foundation migrations; auth/ownership migrations were renumbered to `0012` through
+  `0019` so every migration version stays unique and ordered.
+- **Combined repository semantics**: recording/session/job/event/draft queries keep
+  `tenant_id`/`app_id` ownership filters and quota reservations while adopting linked
+  `/v1/audio` sessions, atomic `finalize_session_with` (owner-aware), unique chunk keys,
+  revision history, draft-hint filtering, terminal status events, and retention cleanup of
+  linked recordings. The SDK keeps both live-ticket minting over `SdkTransport.fetch` and
+  injectable `openWebSocket`/transport seams.
+
+## PR #2 review fixes
+
+- **Stored bytes include staged chunks and user scopes**: migration `0020_stored_bytes_chunks.sql` adds `user_ref` snapshots to `audio_objects`/`session_chunks`, accounts both tables in the database triggers, and only increments the user-scope gauge when a session first gains a grant user reference. Assembly now deletes the staged chunk rows and inserts the assembled audio object in the same transaction, so bytes move from chunks to the final object without double charging; the worker deletes the chunk blobs after that transaction commits.
+- **Quota settlement and reservation ownership**: reservations can settle actual usage (`settle_quota`/`Reservation::settle`), and transaction-scoped reservations (`reserve_quota_in_tx`) roll back with the work transaction instead of leaking from a separate pool connection. Conversation LLM calls reserve an input estimate before the provider and settle actual input+output estimate; conversation TTS reserves characters before synthesis. Worker processed-audio reservations are created before decode/model calls and settled once inside `complete_transcription`; failed attempts release theirs, so retries do not double-charge.
+- **Live reservations and conversation cleanup**: recording/conversation creation prepares and validates inline grants before quota reservation, reserves `concurrent_live_sessions` with the grant `user_ref`, and cleans up sessions/conversations on failure. `stop_conversation` now closes the session and releases its reservation on both HTTP and socket stops; `/v1/sessions` creation and session WebSockets reserve their lifetime quotas too.
+- **Live tickets and events stream auth**: migration `0021_live_ticket_principals.sql` makes `grant_id` nullable and stores principal/role/scopes/user_ref snapshots on tickets, so app API keys can mint single-use tickets for owned resources while grants still work. Ticket consumption happens in middleware for recording streams, recording event streams, and conversation streams; ticket failures are throttled by source and ticket hash and successful ticket handshakes count against `requests_per_minute`. `attach_events_stream` accepts matching recording grants via `require_resource`.
+- **Worker/failed-auth details**: processed-audio estimation uses media-type byte-rate heuristics before model calls and settles actual transcript duration, with the settle operation idempotent on already-committed reservations. Failed-auth throttling keeps the credential-specific bucket but adds an independent per-source bucket so rotating guessed credentials still hits the source limit.
+- **SDK and model proxy**: `RecordingObserver` mints a single-use `events` ticket per connection using the transport credential provider; `createProxyAssetResolver` accepts a credential provider or injected headers; model manifest/file reads accept valid delegated grants with `ModelsRead` permission. Grant revocation now requires the new `grants:manage` scope.
+- **Deferred items documented**: `docs/auth-and-quotas.md` now states the implemented contract and explicitly lists OIDC mapping management/audit read/key-rotation overlap APIs, WebSocket message-rate and connect/minute limits, provider-reported token usage, and model circuit breakers as deferred.
+
+## Merging auth foundation fixes into backend SDK
+
+- **Migration ordering**: PR #2's `0011_recording_integrity.sql` shifted auth migrations to `0012`–`0021`; PR #4 idempotency and webhook migrations were renumbered from `0019`–`0024` to `0022`–`0027` so both branches' migrations remain unique and ordered.
+- **Idempotent mutation quota accounting**: quota-bearing idempotent paths (job/session/conversation/recording creation) reserve quota with `reserve_quota_in_tx` inside the idempotency transaction instead of creating an external reservation before replay detection. Replays therefore create no quota reservation and still cannot bypass quota checks on first execution; conversation/recording idempotent branches also create grants and set session `user_ref` in the same transaction.
+- **Live tickets in idempotent branches**: app-key and grant-backed tickets both have transactional store helpers (`issue_live_ticket_tx` / `issue_principal_live_ticket_tx`) carrying principal/role/scopes snapshots, so replaying a ticket request never mints a second ticket and app-key tickets support `events` and conversation `stream` operations.
+
+
+## PR #4 review fixes
+
+- **Idempotent response confidentiality**: idempotent response bodies are encrypted at rest with the configured `SAP_WEBHOOK_ENCRYPTION_KEY` (stored with a `sap-idem-v1:` prefix) and decrypted on replay. Responses containing `secret`, `token`, or `ticket` fields are refused with a configuration error when no key is configured, rolling back the mutation instead of persisting plaintext; legacy non-secret plaintext replay still works. An idempotency precheck now runs before JSON/semantic validation, so reusing a key with malformed or differently invalid input returns `409` instead of `400`, and completed responses replay before state-dependent validation.
+- **Newer route idempotency**: speaker, conversation, and TTS grant creation, TTS request creation, and grant revocation now participate in the same idempotency store and conflict/replay behavior as the older mutation routes.
+- **Session job events**: assembly jobs emit `job.created` with `audio_id: null`; retranscription jobs emit `job.created` with their assembled `audio_id`. `job.canceled` was removed from the advertised event set because there is no job cancellation endpoint or emitter yet; older receivers still acknowledge it as an unknown event.
+- **Webhook retry and retention**: delivery failure is time-based against a 72-hour window from delivery creation (no fixed 12-attempt cutoff), and receiver `Retry-After` is clamped to the remaining window. Periodic maintenance prunes expired idempotency records/abandoned claims and terminal webhook deliveries plus unreferenced events older than seven days while retaining pending deliveries and recent rows.
+- **Webhook SSE/SSRF hardening**: the outbound client disables system proxies with `.no_proxy()` so the pinned resolved address is always used; IPv6 checks reject NAT64, 6to4, Teredo, IPv4-compatible, and unspecified ranges. SDK webhook verification checks declared `Content-Length` early and stream-reads with a 1 MiB cap so chunked oversized bodies cannot exhaust memory.
+- **SDK transport boundary**: only requests marked `idempotent: true` honor caller `Idempotency-Key` headers, retry, or refresh credentials; raw safe GETs now retry/refresh too. Retry-After sleeps are capped by `maxDelayMs`, and the per-request timeout and caller abort listener stay attached to response body streaming instead of being cleared after headers.
+- **OpenAPI and generated client**: `/openapi/public.json` and `/openapi/admin.json` are documented, the route inventory is generated by the same macro that registers Axum routes and tested against both documents, live tickets are a recording/conversation union, webhook status codes and response schemas are corrected, Idempotency-Key headers are advertised only on idempotent operations, and binary uploads/streaming responses are typed as `BodyInit`/`Response`. WebSocket operations are documented with `101` + `x-websocket` and explicitly rejected by the generated HTTP client. Zod schemas are generated from `openapi/public.json` into `src/zod.ts` by `scripts/generate-zod.mjs` (`bun run generate:zod`), including webhook envelope/event payload schemas; the managed client and webhook verifier consume those generated schemas, request objects are strict where OpenAPI sets `additionalProperties: false`, and contract tests verify component coverage, validation behavior, and generated-source freshness via `generate-zod.mjs --check`.

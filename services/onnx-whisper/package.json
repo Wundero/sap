@@ -1,6 +1,7 @@
 {
   "name": "@sap/onnx-whisper",
   "private": true,
+  "license": "MIT OR Apache-2.0",
   "scripts": {
     "build": "cargo build -p onnx-whisper",
     "test": "cargo test -p onnx-whisper",

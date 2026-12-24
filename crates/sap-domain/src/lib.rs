@@ -1,8 +1,14 @@
 //! Shared domain types for the speech platform.
 
+mod identity;
+mod recording;
 mod session;
 mod transcript;
 
+pub use identity::{ApiKeyId, AppId, PrincipalId, ResourceKind, ResourceOwner, TenantId};
+pub use recording::{
+    RecordingId, RecordingPartStatus, RecordingSource, RecordingStatus, derive_recording_status,
+};
 pub use session::{ConversationState, DraftAnnotation, DraftMode, SessionId, SessionStatus};
 pub use transcript::{Speaker, Transcript, TranscriptStatus, Utterance, Word};
 

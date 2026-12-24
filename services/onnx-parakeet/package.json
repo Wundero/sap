@@ -1,6 +1,7 @@
 {
   "name": "@sap/onnx-parakeet",
   "private": true,
+  "license": "MIT OR Apache-2.0",
   "scripts": {
     "build": "cargo build -p onnx-parakeet",
     "test": "cargo test -p onnx-parakeet",

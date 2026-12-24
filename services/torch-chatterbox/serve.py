@@ -14,20 +14,37 @@ checkpoint plus dedicated single-language finetunes (zh-cmn, es-mx-latam,
 pt-br, es-es, pt-pt, hi). When the request language matches a finetune, the
 finetune is preferred over the general checkpoint (PRD §4.2).
 """
+import hmac
 import logging
 import os
 import struct
 from typing import Iterator, Optional
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+INTERNAL_TOKEN = os.environ.get("SAP_INTERNAL_TOKEN") or None
+
 app = FastAPI(title="torch-chatterbox")
+
+
+@app.middleware("http")
+async def require_internal_token(request: Request, call_next):
+    if INTERNAL_TOKEN and request.url.path != "/health":
+        auth = request.headers.get("authorization", "")
+        token = auth[len("Bearer "):] if auth.startswith("Bearer ") else ""
+        if not hmac.compare_digest(token.encode(), INTERNAL_TOKEN.encode()):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Unauthorized"},
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+    return await call_next(request)
 
 # Lazy-loaded Chatterbox engine. `chatterbox` is never imported at module
 # import time so the service (and its tests) can run without it installed.

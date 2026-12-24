@@ -8,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
-import serve
+import serve  # noqa: E402
 
 client = TestClient(serve.app)
 
@@ -281,3 +281,31 @@ def test_chat_completions_returns_text_and_logprobs(monkeypatch):
     assert body["choices"][0]["logprobs"] == [
         {"token": " bon", "logprob": -0.2, "top_logprobs": []}
     ]
+
+
+def test_internal_token_required_when_configured(monkeypatch):
+    monkeypatch.setattr(serve, "INTERNAL_TOKEN", "secret")
+    serve.model = object()
+    try:
+        assert client.get("/health").status_code == 200
+        assert (
+            client.post("/v1/chat/completions", content=b"{}").status_code == 401
+        )
+        assert (
+            client.post(
+                "/v1/chat/completions",
+                content=b"{}",
+                headers={"Authorization": "Bearer wrong"},
+            ).status_code
+            == 401
+        )
+        assert (
+            client.post(
+                "/v1/chat/completions",
+                content=b"{}",
+                headers={"Authorization": "Bearer secret"},
+            ).status_code
+            == 400
+        )
+    finally:
+        serve.model = None

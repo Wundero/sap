@@ -9,7 +9,7 @@
  * # Delivery model
  *
  * Background delivery ALWAYS uses the HTTP fallback path
- * (`POST {fallbackUrl}/v1/fallback-ingest/{sessionId}/chunks`): WebSockets in a
+ * (`POST {fallbackUrl}/v1/recordings/{sessionId}/chunks`): WebSockets in a
  * background service worker are unreliable (the worker may be killed between
  * events, tearing down the socket). Chunks are read from the OPFS store,
  * POSTed in sequence order, and pruned on server ack. Whatever cannot be
@@ -40,6 +40,7 @@
  */
 
 import { createStorage, type OPFSStore } from "./opfs-store";
+import { uploadFrameFromLocalFrame } from "./upload-frame";
 
 /**
  * Everything the flush loop needs to deliver one session's backlog.
@@ -261,13 +262,14 @@ async function postFrameToFallback(
   accessToken: string,
   frame: ArrayBuffer,
 ): Promise<number> {
-  const response = await fetch(`${fallbackUrl}/v1/fallback-ingest/${sessionId}/chunks`, {
+  const wireFrame = await uploadFrameFromLocalFrame(frame);
+  const response = await fetch(`${fallbackUrl}/v1/recordings/${sessionId}/chunks`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${accessToken}`,
       "Content-Type": "application/octet-stream",
     },
-    body: frame,
+    body: wireFrame,
   });
   if (!response.ok) {
     throw new Error(`fallback ingest POST failed: HTTP ${response.status}`);

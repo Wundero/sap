@@ -89,6 +89,70 @@ secret_access_key = "..."
 - Uploads select a destination with `POST /v1/audio?destination=archive`. Omission uses
   the default. The destination name and object key are stored with the audio metadata;
   workers resolve the same name from their own configuration.
+- `SAP_MODEL_MANIFEST` points to a JSON manifest of on-device models, each file declaring an
+  upstream URL and SHA-256. `SAP_MODEL_CACHE_DIR` (default system temp `sap-models`)
+  stores verified downloads. The API serves the manifest at `GET /v1/models` and files at
+  `GET /v1/models/{id}/files/{name}` with range and ETag support, so client pages do not
+  need to allow upstream model hosts in CSP.
+- Recording uploads and events live under `/v1/recordings`: create/list/get/delete,
+  `/transcript`, `/transcript/revisions`, `/audio`, `/transcriptions`, `/events`,
+  `/stream`, `/chunks`, and `/finalize`. Set `draft_hints: true` in a session/recording
+  policy to allow bounded client draft text as best-effort final ASR hints.
 
-Credentials currently live in the configuration file; protect its permissions. Secret
-references through an external secret manager are future work.
+## Authentication and application ownership
+
+- `SAP_AUTH_MODE` defaults to `api_key`; every `/v1/*` route except `/health` requires an
+  `Authorization: Bearer` credential. `disabled` is accepted only with
+  `SAP_ALLOW_INSECURE_LOCAL=1` and a loopback `SAP_BIND`.
+- Create the first sysadmin credential once with `SAP_BOOTSTRAP_CONFIRM=1
+  DATABASE_URL=... sap bootstrap-sysadmin`. It prints the key once and stores only a hash.
+- Use the sysadmin API to create tenants, apps, app API keys, allowed upload destinations,
+  OIDC mappings, and worker credentials. App resources are isolated by tenant and app;
+  resource routes require the caller's app ownership and scopes.
+- OIDC requires `SAP_OIDC_ISSUER`, `SAP_OIDC_AUDIENCE`, and `SAP_OIDC_JWKS_URL`.
+  `SAP_OIDC_JWKS_TTL_SECONDS` defaults to 300. Subjects must be bound to an existing app
+  principal before a token is accepted.
+- A worker role requires `SAP_WORKER_KEY` to be an active worker credential.
+- Webhook destinations require a 64-character hexadecimal AES-256 key. Configure exactly one source: `SAP_WEBHOOK_ENCRYPTION_KEY`, `SAP_WEBHOOK_ENCRYPTION_KEY_FILE` (a mounted secret file), or `SAP_WEBHOOK_ENCRYPTION_KEY_COMMAND` (a command whose stdout is the key). The command option lets a deployment fetch from a secret manager with its workload identity, for example `aws secretsmanager get-secret-value --secret-id sap/webhook-key --query SecretString --output text` or `aws ssm get-parameter --name /sap/webhook-key --with-decryption --query Parameter.Value --output text`. The command runs through the shell and is trusted deployment configuration. The API encrypts signing secrets at rest and workers need the same key to sign deliveries. Deployments without a key can still use every other API but cannot create or deliver webhooks or store/replay credential-bearing idempotent responses; non-secret idempotent responses remain available in plaintext.
+- Set `SAP_WEBHOOK_REQUIRE_DNS_CHALLENGE=true` to require a TXT record at `_sap-verification.<destination-host>.` in addition to the signed HTTP challenge. The verify endpoint returns the exact record name and value. Without the setting, the DNS value is still returned but is not required.
+- Failed authentication is limited per source and presented credential to 20 attempts per fixed UTC minute; the server must receive client addresses via the listener connect-info (enabled in the normal binary).
+- Model services must be reachable only on a trusted internal network. Do not publish
+  their ports publicly; use network policy or a gateway that authenticates service calls. Set the same
+  non-empty `SAP_INTERNAL_TOKEN` on SAP and every model service to require and send a
+  shared bearer token; unset keeps local development and tests open. `/health` stays open.
+- Include a `grant` object (`user_ref`, optional `role`, `scopes`, and `ttl_seconds`) when
+  creating a recording, conversation, speaker, or TTS request to receive a resource-bound
+  `sapg_` credential. Re-mint with `POST /v1/recordings/{id}/grants` or
+  `POST /v1/conversations/{id}/grants` and revoke with `DELETE /v1/grants/{id}` (requires
+  `grants:manage`). TTS requests can be pre-created at `POST /v1/tts/requests` and streamed
+  at `POST /v1/tts/requests/{id}/stream`. Browser WebSockets request a one-use `sapt_`
+  ticket with `POST /v1/live-tickets` (app API keys or grants for owned recordings,
+  conversations, and recording event streams); long-lived credentials are never placed in
+  URLs. Non-browser WebSocket clients may use the `Authorization` header. Direct-user
+  credentials work only on their bound resource and cannot list, delete, or manage
+  resources. The SDK `RecordingObserver` mints an events ticket per connection and
+  `createProxyAssetResolver` accepts a `CredentialProvider` or injected headers.
+- Sysadmins set durable limits with `POST /v1/admin/quotas` using
+  `{tenant_id, app_id?, user_ref?, dimension, limit_value}`. `limit_value: -1` is
+  unlimited. `requests_per_minute` is enforced as a fixed UTC-minute window on every
+  authenticated app/grant request and ticket-authenticated handshake; `uploaded_bytes_month`
+  is reserved before audio, chunk, and speaker sample storage (settled to actual stored
+  size for `/v1/audio`), `tts_characters_month` before synthesis starts (including
+  conversation turns and sockets), and `ws_connections` while a recording, session, or
+  conversation socket is open. `concurrent_jobs` and `concurrent_live_sessions` persist for
+  the job/session lifetime, including jobs created internally by session assembly and
+  transcription retries and user scope from inline grants; stopping a conversation closes
+  its session and releases its reservation. `processed_audio_seconds_month` is reserved
+  before worker model work and settled once in the successful completion transaction,
+  `llm_tokens_month` reserves an input estimate before provider calls and settles actual
+  input+output estimate, and `stored_bytes` is enforced transactionally by database
+  triggers over both audio objects and staged session chunks with tenant, app, and user
+  scopes. Reservations that are not settled are released after their expiry by the
+  periodic reconciler.
+
+API keys, grants, tickets, and OIDC mappings are stored hashed/durably in Postgres rather
+than in the configuration file. Protect process environment and config file permissions for
+secrets supplied at startup; external secret-manager references are future work. See
+[auth-and-quotas.md](auth-and-quotas.md) for the explicit deferred-items list (audit read
+API, OIDC mapping disable/key rotation overlap, WebSocket message-rate limits, connection
+rate limits, and model circuit breakers).

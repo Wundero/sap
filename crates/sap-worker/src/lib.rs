@@ -134,6 +134,24 @@ async fn execute_with_renewal<H: WorkHandler>(
                 if !renewed {
                     return Err(ExecutionError::LeaseLost);
                 }
+                if let Some(id) = store
+                    .job_quota_reservation(claim.job_id)
+                    .await
+                    .map_err(ExecutionError::Store)?
+                {
+                    let ttl = i64::try_from(options.lease.as_secs())
+                        .unwrap_or(300)
+                        .saturating_add(300);
+                    if !store
+                        .renew_quota(id, ttl)
+                        .await
+                        .map_err(ExecutionError::Store)?
+                    {
+                        return Err(ExecutionError::Store(sap_store::StoreError::Validation(
+                            "quota reservation expired".into(),
+                        )));
+                    }
+                }
             }
         }
     }
@@ -157,7 +175,7 @@ mod tests {
     #[async_trait]
     impl WorkHandler for SlowHandler {
         async fn handle(&self, _claim: &Claim) -> Result<HandlerOutcome, HandlerError> {
-            tokio::time::sleep(Duration::from_millis(80)).await;
+            tokio::time::sleep(Duration::from_millis(2_500)).await;
             self.ran.store(true, Ordering::SeqCst);
             Ok(HandlerOutcome::Complete(json!({"text": "done"})))
         }
@@ -178,6 +196,20 @@ mod tests {
             .await
             .unwrap();
 
+        let tenant = sap_domain::TenantId::new();
+        store
+            .create_tenant(tenant, &format!("worker-{}", uuid::Uuid::new_v4()))
+            .await
+            .unwrap();
+        let app = sap_domain::AppId::new();
+        store
+            .create_app(app, tenant, &format!("worker-{}", uuid::Uuid::new_v4()))
+            .await
+            .unwrap();
+        let owner = sap_domain::ResourceOwner {
+            tenant_id: tenant,
+            app_id: app,
+        };
         let audio = AudioObject {
             id: AudioObjectId::new(),
             destination: "local".into(),
@@ -185,22 +217,22 @@ mod tests {
             media_type: "audio/wav".into(),
             size_bytes: 1,
         };
-        store.create_audio(&audio).await.unwrap();
-        let job = store.create_job(audio.id, json!({})).await.unwrap();
+        store.create_audio(owner, &audio).await.unwrap();
+        let job = store.create_job(owner, audio.id, json!({})).await.unwrap();
 
         let ran = Arc::new(AtomicBool::new(false));
         let handler = SlowHandler { ran: ran.clone() };
         let options = WorkerOptions {
             worker_id: "worker-a".into(),
             kinds: vec![WorkKind::Transcribe],
-            lease: Duration::from_millis(30),
+            lease: Duration::from_secs(1),
             queues: vec!["default".into()],
             retry_delay: Duration::ZERO,
         };
 
         let worker_store = store.clone();
         let worker = tokio::spawn(async move { run_once(&worker_store, &handler, &options).await });
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(Duration::from_millis(600)).await;
         assert!(
             store
                 .claim("worker-b", &[WorkKind::Transcribe], Duration::from_secs(1))

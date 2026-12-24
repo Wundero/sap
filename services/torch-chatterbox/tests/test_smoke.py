@@ -171,3 +171,19 @@ def test_wav_header_is_44_byte_riff_wave():
     assert len(header) == 44
     assert header.startswith(b"RIFF")
     assert b"WAVE" in header
+
+
+def test_internal_token_required_when_configured(monkeypatch):
+    monkeypatch.setattr(serve, "INTERNAL_TOKEN", "secret")
+    assert client.get("/health").status_code == 200
+    assert client.post("/v1/audio/speech", content=b"{}").status_code == 401
+    assert client.post(
+        "/v1/audio/speech",
+        content=b"{}",
+        headers={"Authorization": "Bearer wrong"},
+    ).status_code == 401
+    assert client.post(
+        "/v1/audio/speech",
+        content=b"{}",
+        headers={"Authorization": "Bearer secret"},
+    ).status_code == 422

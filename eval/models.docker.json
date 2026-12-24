@@ -9,7 +9,7 @@
       "kind": "primary",
       "version": "Qwen3-ASR-1.7B",
       "url": "http://localhost:8085",
-      "weight": 1.5
+      "weight": 1.0
     },
     {
       "name": "parakeet",

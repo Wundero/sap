@@ -13,6 +13,7 @@ pub use speaker_match::{
 use std::io::Cursor;
 
 use async_trait::async_trait;
+use sap_audio::{io::AudioData, vad::VadDetector};
 use sap_domain::{Speaker, Transcript, TranscriptStatus, Utterance, Word};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -112,7 +113,8 @@ impl Transcriber for ChunkedTranscriber {
             decoder.push(chunk).await?;
             pending.extend(decoder.drain(std::time::Duration::from_millis(2)).await?);
             while pending.len() >= window_samples {
-                let window: Vec<i16> = pending.drain(..window_samples).collect();
+                let take = silence_aware_window_end(&pending, window_samples);
+                let window: Vec<i16> = pending.drain(..take).collect();
                 transcribe_window(
                     self.inner.as_ref(),
                     &window,
@@ -127,7 +129,11 @@ impl Transcriber for ChunkedTranscriber {
         }
         pending.extend(decoder.finish().await?);
         while !pending.is_empty() {
-            let take = pending.len().min(window_samples);
+            let take = if pending.len() > window_samples {
+                silence_aware_window_end(&pending, window_samples)
+            } else {
+                pending.len()
+            };
             let window: Vec<i16> = pending.drain(..take).collect();
             transcribe_window(
                 self.inner.as_ref(),
@@ -182,6 +188,48 @@ async fn transcribe_window(
         utterances.push(utterance);
     }
     Ok(())
+}
+
+const MIN_CHUNK_SILENCE_SECONDS: f64 = 0.10;
+
+fn silence_aware_window_end(samples: &[i16], window_samples: usize) -> usize {
+    let length = samples.len().min(window_samples);
+    if length == 0 {
+        return 0;
+    }
+    let floats: Vec<f32> = samples[..length]
+        .iter()
+        .map(|sample| f32::from(*sample) / 32768.0)
+        .collect();
+    let segments = VadDetector::new().detect_speech(&AudioData {
+        sample_rate: 16_000,
+        samples: floats,
+        channels: 1,
+    });
+    if segments.is_empty() {
+        return length;
+    }
+    let duration = length as f64 / 16_000.0;
+    let mut gaps = Vec::new();
+    let mut cursor = 0.0_f64;
+    for segment in segments {
+        let start = segment.start.clamp(cursor, duration);
+        if start - cursor >= MIN_CHUNK_SILENCE_SECONDS {
+            gaps.push((cursor, start));
+        }
+        cursor = cursor.max(segment.end.min(duration));
+    }
+    if duration - cursor >= MIN_CHUNK_SILENCE_SECONDS {
+        gaps.push((cursor, duration));
+    }
+    let min_cut = duration * 0.25;
+    gaps.into_iter()
+        .rev()
+        .find(|(start, _)| *start >= min_cut)
+        .map_or(length, |(start, end)| {
+            let midpoint = (start + end) / 2.0;
+            ((midpoint * 16_000.0).round() as usize).clamp(1, length)
+        })
 }
 
 /// Runs several transcribers concurrently and merges successes with ROVER voting.
@@ -1059,6 +1107,8 @@ struct ChatMessage {
 
 #[derive(Deserialize)]
 struct LogprobEntry {
+    #[serde(default)]
+    token: String,
     logprob: f64,
 }
 
@@ -1120,20 +1170,11 @@ impl Transcriber for PrimaryHttpTranscriber {
                 .join(""),
             _ => String::new(),
         };
-        let confidence = if choice.logprobs.is_empty() {
-            1.0
-        } else {
-            choice
-                .logprobs
-                .iter()
-                .map(|entry| entry.logprob.exp())
-                .sum::<f64>()
-                / choice.logprobs.len() as f64
-        };
         let duration_ms = audio_duration_ms(audio.bytes, audio.media_type)
             .await
             .unwrap_or(1000);
         let tokens: Vec<&str> = text.split_whitespace().collect();
+        let confidences = primary_word_confidences(&choice.logprobs, tokens.len());
         let step = if tokens.is_empty() {
             0
         } else {
@@ -1150,7 +1191,7 @@ impl Transcriber for PrimaryHttpTranscriber {
                 } else {
                     format!(" {token}")
                 },
-                confidence: Some(confidence as f32),
+                confidence: Some(confidences[index]),
             })
             .collect::<Vec<_>>();
         let utterance_end = words.last().map_or(duration_ms, |word| word.end_ms);
@@ -1167,6 +1208,38 @@ impl Transcriber for PrimaryHttpTranscriber {
             }],
         })
     }
+}
+
+fn primary_word_confidences(entries: &[LogprobEntry], word_count: usize) -> Vec<f32> {
+    if word_count == 0 {
+        return Vec::new();
+    }
+    let average = if entries.is_empty() {
+        1.0
+    } else {
+        entries.iter().map(|entry| entry.logprob.exp()).sum::<f64>() / entries.len() as f64
+    };
+    let mut groups: Vec<(f64, u32)> = Vec::new();
+    for entry in entries {
+        if entry.token.trim().is_empty() {
+            continue;
+        }
+        let starts_word =
+            entry.token.chars().next().is_some_and(char::is_whitespace) || groups.is_empty();
+        if starts_word {
+            groups.push((entry.logprob, 1));
+        } else if let Some((sum, count)) = groups.last_mut() {
+            *sum += entry.logprob;
+            *count += 1;
+        }
+    }
+    if groups.len() != word_count {
+        return vec![average as f32; word_count];
+    }
+    groups
+        .into_iter()
+        .map(|(sum, count)| ((sum / f64::from(count)).exp()) as f32)
+        .collect()
 }
 
 /// Client for the Parakeet-TDT tertiary ASR service.
@@ -1656,6 +1729,30 @@ mod tests {
         assert_eq!(values, vec![0.1, 0.2, 0.3]);
     }
 
+    #[test]
+    fn primary_word_confidences_follow_token_boundaries() {
+        let entries = vec![
+            LogprobEntry {
+                token: " W".into(),
+                logprob: 0.8_f64.ln(),
+            },
+            LogprobEntry {
+                token: "hen".into(),
+                logprob: 0.6_f64.ln(),
+            },
+            LogprobEntry {
+                token: " you".into(),
+                logprob: 0.5_f64.ln(),
+            },
+        ];
+        let confidence = primary_word_confidences(&entries, 2);
+        assert!((f64::from(confidence[0]) - (0.8_f64 * 0.6).sqrt()).abs() < 1e-5);
+        assert!((f64::from(confidence[1]) - 0.5).abs() < 1e-5);
+        let fallback = primary_word_confidences(&entries[..1], 2);
+        assert!((f64::from(fallback[0]) - 0.8).abs() < 1e-5);
+        assert_eq!(fallback[0], fallback[1]);
+    }
+
     #[tokio::test]
     async fn primary_client_parses_chat_completion_to_timed_words() {
         let server = MockServer::start().await;
@@ -1681,6 +1778,23 @@ mod tests {
             .unwrap();
         assert_eq!(transcript.utterances[0].text, "hello world");
         assert_eq!(transcript.utterances[0].words.len(), 2);
+    }
+
+    #[test]
+    fn vad_moves_chunk_boundary_into_silence() {
+        let mut samples = vec![0_i16; 5 * 16_000];
+        let first = sap_audio::io::generate_speech_like(16_000, 2.5);
+        for (index, sample) in first.iter().enumerate() {
+            samples[index] = (sample * 32767.0) as i16;
+        }
+        let second = sap_audio::io::generate_speech_like(16_000, 1.9);
+        let start = (3.1 * 16_000.0) as usize;
+        for (offset, sample) in second.iter().enumerate() {
+            samples[start + offset] = (sample * 32767.0) as i16;
+        }
+        let end = silence_aware_window_end(&samples, 5 * 16_000);
+        assert!(end > (2.5 * 16_000.0) as usize, "cut was {end}");
+        assert!(end < (3.1 * 16_000.0) as usize, "cut was {end}");
     }
 
     #[test]

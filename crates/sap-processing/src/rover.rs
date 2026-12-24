@@ -15,7 +15,6 @@ struct Vote {
 
 struct Slot {
     votes: Vec<Vote>,
-    absent_weight: f32,
 }
 
 impl Slot {
@@ -27,7 +26,7 @@ impl Slot {
         self.votes.push(vote);
     }
 
-    fn winner(&self) -> Option<Vote> {
+    fn winner(&self) -> Vote {
         let mut totals: Vec<(String, f32, f32)> = Vec::new();
         for vote in &self.votes {
             if let Some((_, weight, confidence)) = totals
@@ -58,9 +57,6 @@ impl Slot {
                 },
             )
             .expect("slot has votes");
-        if total_weight <= self.absent_weight {
-            return None;
-        }
         let representative = self
             .votes
             .iter()
@@ -76,14 +72,14 @@ impl Slot {
                     })
             })
             .expect("winner has representative");
-        Some(Vote {
+        Vote {
             text: representative.text.clone(),
             normalized,
             weight: total_weight,
             confidence: weighted_confidence / total_weight.max(f32::EPSILON),
             start_ms: representative.start_ms,
             end_ms: representative.end_ms,
-        })
+        }
     }
 }
 
@@ -107,10 +103,8 @@ pub fn rover_vote(hypotheses: Vec<(Transcript, f32)>) -> Result<Transcript, Tran
         .into_iter()
         .map(|word| Slot {
             votes: vec![vote_from_word(&word, first_weight)],
-            absent_weight: 0.0,
         })
         .collect();
-    let mut prior_weight = first_weight;
     for (transcript, weight) in inputs {
         let words = words(&transcript);
         let normalized: Vec<String> = words.iter().map(|word| normalize(&word.text)).collect();
@@ -121,9 +115,7 @@ pub fn rover_vote(hypotheses: Vec<(Transcript, f32)>) -> Result<Transcript, Tran
             match (old_index, new_index) {
                 (Some(old), Some(new)) => {
                     while existing < old {
-                        let mut slot = std::mem::replace(&mut slots[existing], empty_slot());
-                        slot.absent_weight += weight;
-                        merged.push(slot);
+                        merged.push(std::mem::replace(&mut slots[existing], empty_slot()));
                         existing += 1;
                     }
                     let mut slot = std::mem::replace(&mut slots[old], empty_slot());
@@ -134,37 +126,31 @@ pub fn rover_vote(hypotheses: Vec<(Transcript, f32)>) -> Result<Transcript, Tran
                 (None, Some(new)) => {
                     merged.push(Slot {
                         votes: vec![vote_from_word(&words[new], weight)],
-                        absent_weight: prior_weight,
                     });
                 }
                 (Some(old), None) => {
-                    let mut slot = std::mem::replace(&mut slots[old], empty_slot());
-                    slot.absent_weight += weight;
-                    merged.push(slot);
+                    merged.push(std::mem::replace(&mut slots[old], empty_slot()));
                     existing = old + 1;
                 }
                 (None, None) => {}
             }
         }
         while existing < slots.len() {
-            let mut slot = std::mem::replace(&mut slots[existing], empty_slot());
-            slot.absent_weight += weight;
-            merged.push(slot);
+            merged.push(std::mem::replace(&mut slots[existing], empty_slot()));
             existing += 1;
         }
-        prior_weight += weight;
         slots = merged;
     }
     let words_out: Vec<Word> = slots
         .iter()
-        .filter_map(|slot| {
-            let winner = slot.winner()?;
-            Some(Word {
+        .map(|slot| {
+            let winner = slot.winner();
+            Word {
                 start_ms: winner.start_ms,
                 end_ms: winner.end_ms,
                 text: winner.text.trim().to_owned(),
                 confidence: Some(winner.confidence),
-            })
+            }
         })
         .collect();
     let text = words_out
@@ -197,10 +183,7 @@ fn words(transcript: &Transcript) -> Vec<Word> {
 }
 
 fn empty_slot() -> Slot {
-    Slot {
-        votes: Vec::new(),
-        absent_weight: 0.0,
-    }
+    Slot { votes: Vec::new() }
 }
 
 fn vote_from_word(word: &Word, weight: f32) -> Vote {
@@ -308,14 +291,14 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_insertion_is_dropped() {
+    fn unconfirmed_insertion_is_kept() {
         let merged = rover_vote(vec![
             hypothesis(&["hello"], 1.0),
             hypothesis(&["hello", "extra"], 1.0),
             hypothesis(&["hello"], 1.0),
         ])
         .unwrap();
-        assert_eq!(merged.utterances[0].text, "hello");
+        assert_eq!(merged.utterances[0].text, "hello extra");
     }
 
     #[test]

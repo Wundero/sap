@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "version": "pilot-2",
+  "version": "pilot-3",
   "items": [
     {
       "id": "fleurs-en-01",
@@ -429,6 +429,52 @@
           }
         ]
       }
+    },
+    {
+      "id": "long-en-001",
+      "domain": "long",
+      "session": "long-en-001",
+      "split": "test",
+      "access": "public",
+      "origin": "composed",
+      "audio": {
+        "path": "audio/long-en-001.wav",
+        "sha256": "e015dfcaeb0eb35cb61dae542fa29cb371f65b118f72e8284ef02e322f8d326e"
+      },
+      "source": {
+        "description": "composed from fleurs-en-01, fleurs-en-01, fleurs-en-01, fleurs-en-01, fleurs-en-01",
+        "url": "https://huggingface.co/datasets/google/fleurs"
+      },
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "Google FLEURS speech corpus, CC BY 4.0"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "en",
+            "text": "When you call someone who is thousands of miles away, you are using a satellite."
+          },
+          {
+            "language": "en",
+            "text": "When you call someone who is thousands of miles away, you are using a satellite."
+          },
+          {
+            "language": "en",
+            "text": "When you call someone who is thousands of miles away, you are using a satellite."
+          },
+          {
+            "language": "en",
+            "text": "When you call someone who is thousands of miles away, you are using a satellite."
+          },
+          {
+            "language": "en",
+            "text": "When you call someone who is thousands of miles away, you are using a satellite."
+          }
+        ]
+      }
     }
   ],
   "coverage": {
@@ -437,7 +483,8 @@
       "classrooms",
       "therapy",
       "misc",
-      "mixed"
+      "mixed",
+      "long"
     ],
     "languages": [
       "en",

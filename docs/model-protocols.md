@@ -10,9 +10,11 @@
 
 Workers wrap model transcription in `ChunkedTranscriber` (config
 `worker.asr_window_ms` / `SAP_ASR_WINDOW_MS`, default 30000 ms). It incrementally decodes
-PCM as the input is fed, splits it into bounded windows, encodes each as WAV, calls the
-existing inline model endpoints with only that window, offsets timestamps, and merges
-utterances. This caps each model request body and avoids buffering the full decoded PCM.
+PCM as the input is fed, uses the earshot VAD to move a window boundary into a nearby
+silence gap when possible, encodes each bounded window as WAV, calls the existing inline
+model endpoints with only that window, offsets timestamps, and merges utterances. This caps
+each model request body, avoids cutting speech at fixed 30-second boundaries where silence
+exists, and avoids buffering the full decoded PCM.
 
 ## Storage-source protocol
 

@@ -1,7 +1,8 @@
 {
-  "corpus_version": "pilot-2",
+  "corpus_version": "pilot-3",
   "max_wer": {
     "meetings/en": 0.25,
+    "long/en": 0.10,
     "misc/en": 0.15,
     "misc/es": 0.10,
     "misc/fr": 0.10

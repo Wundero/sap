@@ -238,11 +238,12 @@ def acquire_composed(spec, fleurs_items, license_info, data_dir):
         if match is None:
             raise RuntimeError(f"no FLEURS item available for {language}")
         chosen.append(match)
+    sequence = chosen * int(spec.get("repeat", 1))
 
     params = None
     pieces = []
     silence = b""
-    for index, item in enumerate(chosen):
+    for index, item in enumerate(sequence):
         current, frames = read_wave(data_dir / item["audio"]["path"])
         if params is None:
             params = current
@@ -263,10 +264,10 @@ def acquire_composed(spec, fleurs_items, license_info, data_dir):
         wav.writeframes(media)
 
     item_id = spec["id"]
-    source_ids = [item["id"] for item in chosen]
+    source_ids = [item["id"] for item in sequence]
     item = {
         "id": item_id,
-        "domain": "mixed",
+        "domain": spec.get("domain", "mixed"),
         "session": spec["session"],
         "split": "test",
         "origin": "composed",
@@ -284,7 +285,7 @@ def acquire_composed(spec, fleurs_items, license_info, data_dir):
             "kind": "human_verified",
             "segments": [
                 segment
-                for item in chosen
+                for item in sequence
                 for segment in item["reference"]["segments"]
             ],
         },

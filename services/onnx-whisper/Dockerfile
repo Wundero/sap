@@ -8,7 +8,7 @@ RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS builder
 RUN curl -fsSL -o /tmp/sherpa-onnx.tar.bz2 \
-        "https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.12.30/sherpa-onnx-v1.12.30-linux-x64-shared-no-tts.tar.bz2" \
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-linux-x64-shared-lib.tar.bz2" \
     && mkdir -p /opt/sherpa-onnx \
     && tar -xjf /tmp/sherpa-onnx.tar.bz2 -C /opt/sherpa-onnx --strip-components=1 \
     && rm /tmp/sherpa-onnx.tar.bz2

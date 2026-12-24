@@ -17,8 +17,9 @@ WAV in a content item with `"type": "audio"`. An optional text item
 `"The language is en."` forces English (`fr` and `es` are mapped similarly); without it,
 Qwen3 detects the language.
 
-The response contains the recognized text at `choices[0].message.content`. The service does
-not currently return token logprobs, so consensus uses confidence 1.0 for this model.
+The response contains the recognized text at `choices[0].message.content` and generated
+token log-probabilities in `choices[0].logprobs`. The Rust client groups those tokens into
+words and uses the average token confidence for each word.
 
 ## Environment Variables
 

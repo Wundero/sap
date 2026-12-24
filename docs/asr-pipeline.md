@@ -7,29 +7,38 @@ with weighted ROVER voting.
 
 | Model | Service | Default weight | Role |
 |---|---|---:|---|
-| Qwen3-ASR | `services/vllm-qwen3-asr` | `1.5` | Highest quality primary |
-| Parakeet-TDT | `services/onnx-parakeet` | `1.0` | Mid-weight tertiary |
-| Whisper large-v3 | `services/onnx-whisper` | `0.8` | Fast/lowest-weight secondary |
+| Qwen3-ASR | `services/vllm-qwen3-asr` | `1.0` | Multilingual primary |
+| Parakeet-TDT | `services/onnx-parakeet` | `1.0` | Fast English/European tertiary |
+| Whisper large-v3 | `services/onnx-whisper` | `0.8` | Lowest-weight secondary |
 
 Configure URLs with `SAP_ASR_PRIMARY_URL`, `SAP_ASR_TERTIARY_URL`, and `SAP_ASR_URL`
 (secondary). Weights use `SAP_ASR_PRIMARY_WEIGHT`, `SAP_ASR_TERTIARY_WEIGHT`, and
 `SAP_ASR_SECONDARY_WEIGHT`. If only one model is configured it is used directly.
 
-Qwen3-ASR is the required highest-quality model for deployments that need maximum
-accuracy; Whisper remains supported but receives the lowest default voting weight.
+Qwen3-ASR and Parakeet-TDT have comparable public benchmark results: Qwen3-1.7B reports
+4.90 FLEURS and 8.55 MLS (Qwen model card), while Parakeet v3 reports 4.48 average FLEURS
+across English/Spanish/French and 1.93 LibriSpeech-clean (NVIDIA model card). Whisper
+large-v3 reports 5.27 FLEURS, 8.62 MLS, and 10.77 CommonVoice in the Qwen comparison table,
+so it receives the lower 0.8 weight. The weights are starting points and should be tuned
+on a development corpus.
 
 ## Voting
 
 The transcriber runs configured models concurrently. Successful hypotheses are aligned at
 the word level using normalized alphanumeric text and weighted Levenshtein alignment.
-Each aligned slot sums weights per word variant; models that omit a word add their weight
-to the slot's absence vote, and a word is emitted only when its support exceeds the absence
-weight. Ties break toward higher confidence and then model weight. A failed model attempt
-is omitted while remaining successes still produce a transcript; all models failing fails
-the work attempt.
+Each aligned slot sums model weights per word variant; the highest-weight variant wins,
+with confidence breaking ties. A word proposed by any model is retained so consensus stays
+inclusion-biased. A failed model attempt is omitted while remaining successes still
+produce a transcript; all models failing fails the work attempt.
 
 Primary ASR has no token timestamps, so its timestamps are distributed across decoded audio
 duration before voting. Secondary/tertiary token timestamps are used directly.
+
+Qwen3 returns generated token log-probabilities, which are converted to per-word confidence.
+Parakeet returns token log-probabilities through sherpa-onnx and converts them per token.
+The sherpa-onnx Whisper decoder does not expose log-probabilities, so Whisper tokens fall
+back to confidence 1.0. Confidence breaks equal-weight voting ties; model weights remain
+the primary ranking signal because confidence calibration differs between model families.
 
 The shared processing pipeline then runs optional diarization and snippet matching on the
 merged transcript.

@@ -1,13 +1,14 @@
 {
-  "corpus_version": "pilot-2",
-  "manifest_path": "eval/corpus/pilot-v2.json",
+  "corpus_version": "pilot-3",
+  "manifest_path": "eval/corpus/pilot-v3.json",
   "coverage": {
     "domains": [
       "meetings",
       "classrooms",
       "therapy",
       "misc",
-      "mixed"
+      "mixed",
+      "long"
     ],
     "languages": [
       "en",
@@ -71,6 +72,15 @@
         "fr",
         "es"
       ]
+    },
+    {
+      "id": "long-en-001",
+      "session": "long-en-001",
+      "languages": [
+        "en"
+      ],
+      "repeat": 5,
+      "domain": "long"
     }
   ],
   "licenses": {

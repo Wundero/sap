@@ -12,7 +12,8 @@ import numpy as np
 import torch
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
-from qwen_asr import Qwen3ASRModel
+from qwen_asr import Qwen3ASRModel, parse_asr_output
+from qwen_asr.inference.qwen3_asr import normalize_audios
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("qwen3-asr")
@@ -88,11 +89,44 @@ def extract_request(payload):
 
 def transcribe(audio_base64, language):
     samples, rate = decode_audio(audio_base64)
+    wav = normalize_audios((samples, rate))[0]
+    prompt = model._build_text_prompt(context="", force_language=language)
+    inputs = model.processor(
+        text=[prompt], audio=[wav], return_tensors="pt", padding=True
+    )
+    inputs = inputs.to(model.model.device).to(model.model.dtype)
     with inference_lock:
-        results = model.transcribe(audio=(samples, rate), language=language)
-    if not results:
-        return ""
-    return results[0].text
+        generated = model.model.generate(
+            **inputs,
+            max_new_tokens=model.max_new_tokens,
+            output_scores=True,
+        )
+    prompt_length = inputs["input_ids"].shape[1]
+    token_ids = generated.sequences[:, prompt_length:]
+    tokenizer = model.processor.tokenizer
+    decoded = tokenizer.batch_decode(
+        token_ids,
+        skip_special_tokens=True,
+        clean_up_tokenization_spaces=False,
+    )[0]
+    _, text = parse_asr_output(decoded, user_language=language)
+
+    logprobs = []
+    for step, logits in enumerate(generated.scores):
+        if step >= token_ids.shape[1]:
+            break
+        token_id = int(token_ids[0, step])
+        if tokenizer.eos_token_id is not None and token_id == tokenizer.eos_token_id:
+            continue
+        log_probability = torch.log_softmax(logits[0].float(), dim=-1)[token_id]
+        logprobs.append(
+            {
+                "token": tokenizer.decode([token_id], skip_special_tokens=False),
+                "logprob": float(log_probability.item()),
+                "top_logprobs": [],
+            }
+        )
+    return text, logprobs
 
 
 @app.post("/v1/chat/completions")
@@ -102,7 +136,7 @@ async def chat_completions(request: Request):
     try:
         payload = await request.json()
         audio_base64, language = extract_request(payload)
-        text = await asyncio.to_thread(transcribe, audio_base64, language)
+        text, logprobs = await asyncio.to_thread(transcribe, audio_base64, language)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except Exception as error:
@@ -118,7 +152,7 @@ async def chat_completions(request: Request):
             {
                 "index": 0,
                 "message": {"role": "assistant", "content": text},
-                "logprobs": [],
+                "logprobs": logprobs,
                 "finish_reason": "stop",
             }
         ],

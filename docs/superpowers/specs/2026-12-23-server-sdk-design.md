@@ -74,9 +74,11 @@ delivery. Receivers deduplicate by event ID and fetch canonical state when actin
 
 Initial events:
 
-- `job.created`, `job.started`, `job.succeeded`, `job.failed`, `job.canceled`
+- `job.created` (assembly jobs carry `audio_id: null` until assembled), `job.started`, `job.succeeded`, `job.failed`
 - `session.closed`
 - `transcript.ready`
+
+Cancellation is not exposed yet, so `job.canceled` is not advertised until a job cancellation operation exists.
 
 Pre-final transcript revisions, partial transcripts, audio chunks, turns, TTS streaming,
 and speaker changes are not webhook events. Events carry a stable envelope and the small

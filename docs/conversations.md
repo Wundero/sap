@@ -63,4 +63,5 @@ frames as a session stream. Text messages `{"type":"stop"}` stop the conversatio
 - Only one client stream is provided; the legacy separate admin stream is not ported.
 - Turns use the current provisional transcript since the previous turn; overlap and
   correction against the final session transcript are not handled.
-- LLM responses are non-streaming and block turn processing while generating.
+- LLM responses use SSE streaming and sentence-boundary accumulation; completed sentences
+  are sent to TTS while later sentences are still generating.

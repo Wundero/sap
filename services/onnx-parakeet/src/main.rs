@@ -10,7 +10,7 @@ use std::{env, sync::Arc};
 
 mod handler;
 
-use handler::{AppState, SherpaAsrEngine, health, transcribe};
+use handler::{AppState, SherpaAsrEngine, health, transcribe, transcribe_source};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -43,6 +43,7 @@ async fn main() -> anyhow::Result<()> {
     let app = Router::new()
         .route("/health", get(health))
         .route("/asr", post(transcribe))
+        .route("/asr/source", post(transcribe_source))
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}"))

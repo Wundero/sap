@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use sap_processing::{
-    Embedder, HttpDiarizer, HttpEmbedder, MultiModelTranscriber, PrimaryHttpTranscriber,
-    ProcessingPipeline, SecondaryHttpTranscriber, TertiaryHttpTranscriber, Transcriber,
+    ChunkedTranscriber, Embedder, HttpDiarizer, HttpEmbedder, MultiModelTranscriber,
+    PrimaryHttpTranscriber, ProcessingPipeline, SecondaryHttpTranscriber, TertiaryHttpTranscriber,
+    Transcriber,
 };
 use sap_server::agent::AgentService;
 use sap_server::api;
@@ -125,12 +126,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             Box::new(MultiModelTranscriber::new(models))
         };
+        let chunked: Box<dyn Transcriber> =
+            Box::new(ChunkedTranscriber::new(base, config.asr_window_ms));
         let transcriber: Arc<dyn Transcriber> = match config.diarization_url.clone() {
             Some(diarization_url) => Arc::new(ProcessingPipeline::new(
-                base,
+                chunked,
                 Some(Box::new(HttpDiarizer::new(diarization_url))),
             )),
-            None => Arc::from(base),
+            None => Arc::from(chunked),
         };
         for index in 0..config.worker_concurrency {
             let store = store.clone();

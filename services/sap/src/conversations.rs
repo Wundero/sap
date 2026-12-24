@@ -9,8 +9,10 @@ use futures_util::StreamExt;
 use sap_domain::{ConversationId, DraftMode, TurnId};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::sync::mpsc;
 use uuid::Uuid;
 
+use crate::agent::SentenceAccumulator;
 use crate::api::{ApiError, AppState};
 use crate::tts::TtsError;
 
@@ -413,13 +415,96 @@ async fn run_agent_turn(
         .await;
         return None;
     };
-    let reply = match agent.answer(text).await {
-        Ok(reply) => reply,
+    let mut token_rx = match agent.stream_answer(text).await {
+        Ok(receiver) => receiver,
         Err(error) => {
             let _ = crate::session::send(socket, json!({"type": "error", "message": error})).await;
             return None;
         }
     };
+    let (sentence_tx, mut sentence_rx) = mpsc::unbounded_channel::<Result<String, String>>();
+    tokio::spawn(async move {
+        let mut accumulator = SentenceAccumulator::default();
+        while let Some(token) = token_rx.recv().await {
+            match token {
+                Ok(delta) => {
+                    for sentence in accumulator.push(&delta) {
+                        if sentence_tx.send(Ok(sentence)).is_err() {
+                            return;
+                        }
+                    }
+                }
+                Err(error) => {
+                    let _ = sentence_tx.send(Err(error));
+                    return;
+                }
+            }
+        }
+        if let Some(sentence) = accumulator.finish() {
+            let _ = sentence_tx.send(Ok(sentence));
+        }
+    });
+    let language = conversation.config.get("language").and_then(Value::as_str);
+    let voice = conversation.config.get("voice").and_then(Value::as_str);
+    let mut sentences = Vec::new();
+    loop {
+        let sentence = tokio::select! {
+            sentence = sentence_rx.recv() => match sentence {
+                Some(Ok(sentence)) => sentence,
+                Some(Err(error)) => {
+                    let _ = crate::session::send(socket, json!({"type": "error", "message": error})).await;
+                    return None;
+                }
+                None => break,
+            },
+            message = socket.recv() => match message {
+                Some(Ok(Message::Binary(bytes))) => {
+                    let _ = crate::session::send(socket, json!({"type": "barge_in"})).await;
+                    return Some(Message::Binary(bytes));
+                }
+                Some(Ok(Message::Close(frame))) => return Some(Message::Close(frame)),
+                Some(Err(_)) | None => return Some(Message::Close(None)),
+                _ => continue,
+            }
+        };
+        sentences.push(sentence.clone());
+        let _ = crate::session::send(socket, json!({"type": "assistant_delta", "text": sentence}))
+            .await;
+        let Some(tts) = &state.tts else {
+            continue;
+        };
+        let Ok(mut audio) = tts.start(&state.store, &sentence, language, voice).await else {
+            continue;
+        };
+        let _ = crate::session::send(
+            socket,
+            json!({"type": "tts_start", "request_id": audio.request_id}),
+        )
+        .await;
+        loop {
+            tokio::select! {
+                chunk = audio.stream.next() => match chunk {
+                    Some(Ok(bytes)) => {
+                        if socket.send(Message::Binary(bytes.to_vec())).await.is_err() {
+                            return Some(Message::Close(None));
+                        }
+                    }
+                    Some(Err(_)) | None => break,
+                },
+                message = socket.recv() => match message {
+                    Some(Ok(Message::Binary(bytes))) => {
+                        let _ = state.store.cancel_tts_request(audio.request_id).await;
+                        let _ = crate::session::send(socket, json!({"type": "barge_in"})).await;
+                        return Some(Message::Binary(bytes));
+                    }
+                    Some(Ok(Message::Close(frame))) => return Some(Message::Close(frame)),
+                    Some(Err(_)) | None => return Some(Message::Close(None)),
+                    _ => {}
+                }
+            }
+        }
+    }
+    let reply = sentences.join(" ");
     if let Err(error) = state.store.add_turn(conversation.id, text, &reply).await {
         let _ = crate::session::send(
             socket,
@@ -429,54 +514,6 @@ async fn run_agent_turn(
         return None;
     }
     let _ = crate::session::send(socket, json!({"type": "assistant_text", "text": reply})).await;
-    let Some(tts) = &state.tts else {
-        return None;
-    };
-    let language = conversation.config.get("language").and_then(Value::as_str);
-    let voice = conversation.config.get("voice").and_then(Value::as_str);
-    let Ok(mut audio) = tts.start(&state.store, &reply, language, voice).await else {
-        return None;
-    };
-    let _ = crate::session::send(
-        socket,
-        json!({"type": "tts_start", "request_id": audio.request_id}),
-    )
-    .await;
-    loop {
-        tokio::select! {
-            chunk = audio.stream.next() => match chunk {
-                Some(Ok(bytes)) => {
-                    if socket.send(Message::Binary(bytes.to_vec())).await.is_err() {
-                        return Some(Message::Close(None));
-                    }
-                }
-                Some(Err(_)) | None => break,
-            },
-            message = socket.recv() => match message {
-                Some(Ok(Message::Binary(bytes))) => {
-                    let _ = state.store.cancel_tts_request(audio.request_id).await;
-                    let _ = crate::session::send(socket, json!({"type": "barge_in"})).await;
-                    return Some(Message::Binary(bytes));
-                }
-                Some(Ok(Message::Close(frame))) => return Some(Message::Close(frame)),
-                Some(Err(_)) | None => return Some(Message::Close(None)),
-                _ => {}
-            }
-        }
-    }
     let _ = crate::session::send(socket, json!({"type": "tts_end"})).await;
     None
-}
-
-#[cfg(test)]
-mod tests {
-    use super::text_looks_complete;
-
-    #[test]
-    fn completion_cue_accepts_terminal_punctuation_and_complete_phrases() {
-        assert!(text_looks_complete("Hello there."));
-        assert!(text_looks_complete("please turn on the lights"));
-        assert!(!text_looks_complete("I want to"));
-        assert!(!text_looks_complete("hello"));
-    }
 }

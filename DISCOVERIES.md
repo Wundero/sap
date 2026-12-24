@@ -1329,3 +1329,12 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - Assembled session chunk metadata and blobs are deleted after assembly; final audio remains an audio object subject to destination lifecycle/retention.
 - Added rate-limit and model-circuit-breaker design sections to auth/quota docs.
 - Renamed model services by runtime/model: `vllm-qwen3-asr`, `vllm-qwen3-tts`, `torch-chatterbox`, `onnx-whisper`, `onnx-parakeet`, `onnx-diarization`.
+
+### Streaming LLM, bounded live memory, Symphonia, window/source protocols, wake/listen
+
+- Conversations now stream OpenAI-compatible SSE tokens, accumulate sentences, and begin TTS per completed sentence while later tokens generate.
+- Live sessions keep only unprocessed PCM plus a temporary encoded spool file; reconnect skips already-transcribed samples. Persistent ffmpeg decoding remains for containers; Symphonia fallback handles delayed/unsupported streaming cases.
+- Non-live decoding now uses Symphonia + pure-Rust Opus (`symphonia-opus`) and Rubato resampling, falling back to ffmpeg on errors.
+- Workers use `ChunkedTranscriber` with bounded `asr_window_ms` (default 30s), invoking existing model APIs per window. ONNX ASR services added `/asr/source` storage-range fetch while retaining `/asr`.
+- Postgres queue priority/partition tests added; TTS cancellation uses LISTEN/NOTIFY with in-process broadcast, no per-chunk DB polling.
+- Model services renamed by runtime/model (`onnx-*`, `vllm-*`, `torch-*`).

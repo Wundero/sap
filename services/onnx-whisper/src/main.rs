@@ -45,6 +45,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = Router::new()
         .route("/health", get(handler::health))
         .route("/asr", post(handler::transcribe))
+        .route("/asr/source", post(handler::transcribe_source))
         .layer(TraceLayer::new_for_http())
         .with_state(state);
 

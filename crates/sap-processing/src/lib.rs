@@ -58,6 +58,71 @@ pub trait Transcriber: Send + Sync {
     ) -> Result<Transcript, TranscribeError>;
 }
 
+/// Splits audio into bounded windows and invokes a transcriber per window.
+///
+/// This keeps model request bodies bounded and reuses the existing model APIs.
+pub struct ChunkedTranscriber {
+    inner: Box<dyn Transcriber>,
+    window_ms: u64,
+}
+
+impl ChunkedTranscriber {
+    /// Wraps `inner` and enforces windows of at most `window_ms` milliseconds.
+    #[must_use]
+    pub fn new(inner: Box<dyn Transcriber>, window_ms: u64) -> Self {
+        Self {
+            inner,
+            window_ms: window_ms.max(1000),
+        }
+    }
+}
+
+#[async_trait]
+impl Transcriber for ChunkedTranscriber {
+    async fn transcribe(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        let pcm = decode_pcm16k(audio.bytes, audio.media_type).await?;
+        let window_samples = usize::try_from(self.window_ms * 16).unwrap_or(usize::MAX);
+        let mut utterances = Vec::new();
+        let mut language = None;
+        let mut offset_ms = 0_u64;
+        for chunk in pcm.chunks(window_samples.max(1)) {
+            let wav = pcm16k_to_wav(chunk)?;
+            let mut part = self
+                .inner
+                .transcribe(
+                    AudioInput {
+                        bytes: &wav,
+                        media_type: "audio/wav",
+                    },
+                    policy,
+                )
+                .await?;
+            if language.is_none() {
+                language = part.language.take();
+            }
+            for mut utterance in part.utterances {
+                utterance.start_ms += offset_ms;
+                utterance.end_ms += offset_ms;
+                for word in &mut utterance.words {
+                    word.start_ms += offset_ms;
+                    word.end_ms += offset_ms;
+                }
+                utterances.push(utterance);
+            }
+            offset_ms += u64::try_from(chunk.len() * 1000 / 16_000).unwrap_or(0);
+        }
+        Ok(Transcript {
+            status: TranscriptStatus::Final,
+            language,
+            utterances,
+        })
+    }
+}
+
 /// Runs several transcribers concurrently and merges successes with ROVER voting.
 pub struct MultiModelTranscriber {
     models: Vec<(Box<dyn Transcriber>, f32)>,
@@ -387,15 +452,13 @@ impl Embedder for HttpEmbedder {
 }
 
 /// Decodes encoded audio to mono 16 kHz WAV bytes using `ffmpeg`.
-pub async fn decode_to_wav(bytes: &[u8], _media_type: &str) -> Result<Vec<u8>, TranscribeError> {
-    run_ffmpeg(bytes, "wav").await
+pub async fn decode_to_wav(bytes: &[u8], media_type: &str) -> Result<Vec<u8>, TranscribeError> {
+    pcm16k_to_wav(&decode_pcm16k(bytes, media_type).await?)
 }
 
 /// Decodes encoded audio and returns its duration in milliseconds.
-pub async fn audio_duration_ms(bytes: &[u8], _media_type: &str) -> Result<u64, TranscribeError> {
-    let pcm = run_ffmpeg(bytes, "s16le").await?;
-    // Mono 16 kHz signed 16-bit PCM: two bytes per sample.
-    let samples = u64::try_from(pcm.len() / 2).unwrap_or(0);
+pub async fn audio_duration_ms(bytes: &[u8], media_type: &str) -> Result<u64, TranscribeError> {
+    let samples = u64::try_from(decode_pcm16k(bytes, media_type).await?.len()).unwrap_or(0);
     Ok(samples * 1000 / 16_000)
 }
 
@@ -467,6 +530,12 @@ async fn run_ffmpeg(bytes: &[u8], format: &str) -> Result<Vec<u8>, TranscribeErr
 
 /// Decodes encoded audio to mono 16 kHz signed 16-bit PCM samples.
 pub async fn decode_pcm16k(bytes: &[u8], _media_type: &str) -> Result<Vec<i16>, TranscribeError> {
+    let owned = bytes.to_vec();
+    if let Ok(Ok(samples)) =
+        tokio::task::spawn_blocking(move || symphonia_decode_pcm16k(&owned)).await
+    {
+        return Ok(samples);
+    }
     let pcm = run_ffmpeg(bytes, "s16le").await?;
     Ok(pcm
         .as_chunks::<2>()
@@ -890,6 +959,121 @@ fn wav_duration_ms(bytes: &[u8]) -> Option<u64> {
         return None;
     }
     Some(frames * 1000 / sample_rate)
+}
+
+fn symphonia_decode_mono(bytes: &[u8]) -> Result<(Vec<f32>, u32), String> {
+    use std::io::Cursor;
+
+    use symphonia::core::codecs::audio::AudioDecoderOptions;
+    use symphonia::core::codecs::registry::CodecRegistry;
+    use symphonia::core::common::Tier;
+    use symphonia::core::formats::probe::Hint;
+    use symphonia::core::formats::{FormatOptions, TrackType};
+    use symphonia::core::io::MediaSourceStream;
+    use symphonia::core::meta::MetadataOptions;
+    use symphonia_opus::OpusDecoder;
+
+    let mut codecs = CodecRegistry::new();
+    symphonia::default::register_enabled_codecs(&mut codecs);
+    codecs.register_audio_decoder_at_tier::<OpusDecoder>(Tier::Fallback);
+    let source = MediaSourceStream::new(Box::new(Cursor::new(bytes.to_vec())), Default::default());
+    let mut format = symphonia::default::get_probe()
+        .probe(
+            &Hint::new(),
+            source,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+        .map_err(|error| format!("symphonia probe failed: {error}"))?;
+    let track = format
+        .default_track(TrackType::Audio)
+        .ok_or_else(|| "symphonia found no audio track".to_owned())?;
+    let track_id = track.id;
+    let codec_params = track
+        .codec_params
+        .as_ref()
+        .and_then(|params| params.audio())
+        .ok_or_else(|| "symphonia track has no audio parameters".to_owned())?;
+    let mut decoder = codecs
+        .make_audio_decoder(codec_params, &AudioDecoderOptions::default())
+        .map_err(|error| format!("symphonia decoder failed: {error}"))?;
+    let mut interleaved = Vec::new();
+    let mut rate = 0_u32;
+    let mut channels = 0_usize;
+    let mut scratch = Vec::new();
+    while let Some(packet) = format
+        .next_packet()
+        .map_err(|error| format!("symphonia demux failed: {error}"))?
+    {
+        if packet.track_id != track_id {
+            continue;
+        }
+        let Ok(buffer) = decoder.decode(&packet) else {
+            continue;
+        };
+        let spec = buffer.spec();
+        rate = spec.rate();
+        channels = spec.channels().count();
+        scratch.resize(buffer.samples_interleaved(), 0.0_f32);
+        buffer.copy_to_slice_interleaved(&mut scratch);
+        interleaved.extend_from_slice(&scratch);
+    }
+    if rate == 0 || channels == 0 {
+        return Err("symphonia decoded no audio".into());
+    }
+    let mono = interleaved
+        .chunks_exact(channels)
+        .map(|frame| frame.iter().sum::<f32>() / channels as f32)
+        .collect();
+    Ok((mono, rate))
+}
+
+fn resample_to_16k(samples: Vec<f32>, rate: u32) -> Result<Vec<f32>, String> {
+    use rubato::{
+        Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
+    };
+
+    if rate == 16_000 {
+        return Ok(samples);
+    }
+    let params = SincInterpolationParameters {
+        sinc_len: 128,
+        f_cutoff: 0.95,
+        interpolation: SincInterpolationType::Linear,
+        oversampling_factor: 256,
+        window: WindowFunction::BlackmanHarris2,
+    };
+    let ratio = 16_000.0 / f64::from(rate);
+    let mut resampler = SincFixedIn::<f32>::new(ratio, 1.0, params, 1024, 1)
+        .map_err(|error| format!("rubato init failed: {error}"))?;
+    let mut output = Vec::new();
+    let chunk_size = resampler.input_frames_next();
+    let mut position = 0;
+    while position + chunk_size <= samples.len() {
+        let input = vec![samples[position..position + chunk_size].to_vec()];
+        let result = resampler
+            .process(&input, None)
+            .map_err(|error| format!("rubato resample failed: {error}"))?;
+        output.extend_from_slice(&result[0]);
+        position += chunk_size;
+    }
+    if position < samples.len() {
+        let input = vec![samples[position..].to_vec()];
+        let result = resampler
+            .process_partial(Some(&input), None)
+            .map_err(|error| format!("rubato final resample failed: {error}"))?;
+        output.extend_from_slice(&result[0]);
+    }
+    Ok(output)
+}
+
+fn symphonia_decode_pcm16k(bytes: &[u8]) -> Result<Vec<i16>, String> {
+    let (mono, rate) = symphonia_decode_mono(bytes)?;
+    let resampled = resample_to_16k(mono, rate)?;
+    Ok(resampled
+        .into_iter()
+        .map(|sample| (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16)
+        .collect())
 }
 
 #[cfg(test)]

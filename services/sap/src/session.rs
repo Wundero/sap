@@ -237,11 +237,18 @@ pub(crate) async fn send(socket: &mut WebSocket, value: Value) -> Result<(), axu
 
 pub(crate) struct LiveSession {
     record: sap_store::SessionRecord,
-    audio: Vec<u8>,
-    pcm: Vec<i16>,
+    spool_path: std::path::PathBuf,
+    spool: Option<tokio::fs::File>,
     decoder: Option<StreamingAudioDecoder>,
+    pending_pcm: Vec<i16>,
     processed_ms: u64,
     transcript: Transcript,
+}
+
+impl Drop for LiveSession {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.spool_path);
+    }
 }
 
 impl LiveSession {
@@ -249,38 +256,90 @@ impl LiveSession {
         state: &AppState,
         record: sap_store::SessionRecord,
     ) -> Result<Self, String> {
-        let audio = load_session_audio(state, &record).await.unwrap_or_default();
+        let spool_path = std::env::temp_dir().join(format!(
+            "sap-live-{}-{}.audio",
+            record.id,
+            uuid::Uuid::new_v4()
+        ));
+        let mut spool = tokio::fs::File::create(&spool_path)
+            .await
+            .map_err(|error| error.to_string())?;
         let mut decoder = StreamingAudioDecoder::new().ok();
-        let mut pcm = Vec::new();
-        let mut decoder_failed = false;
-        if let Some(decoder) = &mut decoder
-            && !audio.is_empty()
-        {
-            if decoder.push(&audio).await.is_err() {
-                decoder_failed = true;
-            } else {
-                pcm.extend(decoder.drain(Duration::from_millis(100)).await);
-            }
-        }
-        if decoder_failed {
-            decoder = None;
-        }
-        Ok(Self {
-            record,
-            audio,
-            pcm,
-            decoder,
-            processed_ms: 0,
-            transcript: Transcript {
+        let mut transcript = state
+            .store
+            .get_session_provisional_transcript(record.id)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or(Transcript {
                 status: TranscriptStatus::Provisional,
                 language: None,
                 utterances: Vec::new(),
-            },
+            });
+        let processed_ms = transcript
+            .utterances
+            .last()
+            .map_or(0, |utterance| utterance.end_ms);
+        let chunks = state
+            .store
+            .list_session_chunks(record.id)
+            .await
+            .unwrap_or_default();
+        if let Some(audio_store) = state.audio_stores.get(&record.destination) {
+            for chunk in chunks {
+                let Ok(mut reader) = audio_store.get(&chunk.object_key).await else {
+                    continue;
+                };
+                let mut buffer = vec![0_u8; 64 * 1024];
+                loop {
+                    let read = match tokio::io::AsyncReadExt::read(&mut reader, &mut buffer).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => read,
+                    };
+                    let bytes = &buffer[..read];
+                    tokio::io::AsyncWriteExt::write_all(&mut spool, bytes)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    let mut failed = false;
+                    if let Some(decoder) = &mut decoder
+                        && decoder.push(bytes).await.is_err()
+                    {
+                        failed = true;
+                    }
+                    if failed {
+                        decoder = None;
+                    }
+                }
+            }
+        }
+        let mut pending_pcm = Vec::new();
+        if let Some(decoder) = &mut decoder {
+            let drained = decoder.drain(Duration::from_millis(300)).await;
+            let skip = usize::try_from(processed_ms.min(1_000_000) * 16).unwrap_or(0);
+            if skip < drained.len() {
+                pending_pcm.extend_from_slice(&drained[skip..]);
+            }
+        }
+        transcript.status = TranscriptStatus::Provisional;
+        Ok(Self {
+            record,
+            spool_path,
+            spool: Some(spool),
+            decoder,
+            pending_pcm,
+            processed_ms,
+            transcript,
         })
     }
 
     pub(crate) async fn push(&mut self, bytes: &[u8]) {
-        self.audio.extend_from_slice(bytes);
+        if let Some(spool) = &mut self.spool
+            && tokio::io::AsyncWriteExt::write_all(spool, bytes)
+                .await
+                .is_err()
+        {
+            self.spool = None;
+        }
         if let Some(decoder) = &mut self.decoder
             && decoder.push(bytes).await.is_err()
         {
@@ -296,24 +355,44 @@ impl LiveSession {
             return Ok(None);
         };
         if let Some(decoder) = &mut self.decoder {
-            self.pcm
-                .extend(decoder.drain(Duration::from_millis(100)).await);
-        }
-        if self.pcm.is_empty() && !self.audio.is_empty() {
-            self.pcm = decode_pcm16k(&self.audio, &self.record.media_type)
+            self.pending_pcm
+                .extend(decoder.drain(Duration::from_millis(300)).await);
+        } else {
+            if let Some(spool) = &mut self.spool {
+                let _ = tokio::io::AsyncWriteExt::flush(spool).await;
+            }
+            let bytes = tokio::fs::read(&self.spool_path)
                 .await
                 .map_err(|error| error.to_string())?;
+            let pcm = decode_pcm16k(&bytes, &self.record.media_type)
+                .await
+                .map_err(|error| error.to_string())?;
+            let skip = usize::try_from(self.processed_ms * 16).unwrap_or(usize::MAX);
+            if skip < pcm.len() {
+                self.pending_pcm.extend_from_slice(&pcm[skip..]);
+            }
         }
-        let total_ms = u64::try_from(self.pcm.len() * 1000 / 16_000).unwrap_or(0);
-        let new_ms = total_ms.saturating_sub(self.processed_ms);
-        if total_ms < 500 || (self.processed_ms > 0 && new_ms < 500) {
+        if self.pending_pcm.is_empty() {
+            if let Some(spool) = &mut self.spool {
+                let _ = tokio::io::AsyncWriteExt::flush(spool).await;
+            }
+            let bytes = tokio::fs::read(&self.spool_path)
+                .await
+                .map_err(|error| error.to_string())?;
+            if !bytes.is_empty() {
+                let pcm = decode_pcm16k(&bytes, &self.record.media_type)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let skip = usize::try_from(self.processed_ms * 16).unwrap_or(usize::MAX);
+                if skip < pcm.len() {
+                    self.pending_pcm.extend_from_slice(&pcm[skip..]);
+                }
+            }
+        }
+        if self.pending_pcm.len() < 8_000 {
             return Ok(None);
         }
-        let start = usize::try_from(self.processed_ms * 16).unwrap_or(usize::MAX);
-        if start >= self.pcm.len() {
-            return Ok(None);
-        }
-        let new_pcm = self.pcm[start..].to_vec();
+        let new_pcm = std::mem::take(&mut self.pending_pcm);
         let wav = pcm16k_to_wav(&new_pcm).map_err(|error| error.to_string())?;
         let policy: TranscribePolicy =
             serde_json::from_value(self.record.policy.clone()).unwrap_or_default();
@@ -340,7 +419,7 @@ impl LiveSession {
             self.transcript.language = window.language;
         }
         self.transcript.status = TranscriptStatus::Provisional;
-        self.processed_ms = total_ms;
+        self.processed_ms += u64::try_from(new_pcm.len() * 1000 / 16_000).unwrap_or(0);
         state
             .store
             .publish_provisional_transcript(self.record.id, &self.transcript)
@@ -393,32 +472,6 @@ async fn validate_draft(
         ));
     }
     Ok(())
-}
-
-pub(crate) async fn load_session_audio(
-    state: &AppState,
-    record: &sap_store::SessionRecord,
-) -> Result<Vec<u8>, String> {
-    let chunks = state
-        .store
-        .list_session_chunks(record.id)
-        .await
-        .map_err(|error| error.to_string())?;
-    let store = state
-        .audio_stores
-        .get(&record.destination)
-        .ok_or_else(|| "destination unavailable".to_owned())?;
-    let mut audio = Vec::new();
-    for chunk in chunks {
-        let mut reader = store
-            .get(&chunk.object_key)
-            .await
-            .map_err(|error| error.to_string())?;
-        tokio::io::AsyncReadExt::read_to_end(&mut reader, &mut audio)
-            .await
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(audio)
 }
 
 pub(crate) fn chunk_ack(bytes: &[u8]) -> Option<Value> {

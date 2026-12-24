@@ -56,9 +56,13 @@ async fn conversation_ws_wakes_answers_and_streams_audio() {
     let llm = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "choices": [{"message": {"content": "Hello back"}}]
-        })))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"Hello back\"}}]}\n\ndata: [DONE]\n\n",
+                ),
+        )
         .mount(&llm)
         .await;
     let tts = MockServer::start().await;
@@ -145,7 +149,10 @@ async fn conversation_ws_wakes_answers_and_streams_audio() {
             _ => {}
         }
     }
-    assert!(saw_wake && saw_assistant && saw_audio);
+    assert!(
+        saw_wake && saw_assistant && saw_audio,
+        "{saw_wake} {saw_assistant} {saw_audio}"
+    );
     server.abort();
     let _ = tokio::fs::remove_dir_all(root).await;
 }

@@ -18,6 +18,7 @@ pub struct Config {
     pub asr_primary_weight: f32,
     pub asr_secondary_weight: f32,
     pub asr_tertiary_weight: f32,
+    pub asr_window_ms: u64,
     pub diarization_url: Option<String>,
     pub embedding_url: Option<String>,
     pub tts_primary_url: Option<String>,
@@ -130,6 +131,7 @@ struct WorkerConfig {
     asr_primary_weight: Option<f32>,
     asr_secondary_weight: Option<f32>,
     asr_tertiary_weight: Option<f32>,
+    asr_window_ms: Option<u64>,
     diarization_url: Option<String>,
     id: Option<String>,
     concurrency: Option<usize>,
@@ -219,6 +221,9 @@ impl Config {
         let asr_tertiary_weight = env_parse("SAP_ASR_TERTIARY_WEIGHT")?
             .or(file.worker.asr_tertiary_weight)
             .unwrap_or(1.0);
+        let asr_window_ms = env_parse("SAP_ASR_WINDOW_MS")?
+            .or(file.worker.asr_window_ms)
+            .unwrap_or(30_000);
         let diarization_url = std::env::var("SAP_DIARIZATION_URL")
             .ok()
             .or(file.worker.diarization_url);
@@ -240,6 +245,7 @@ impl Config {
             asr_primary_weight,
             asr_secondary_weight,
             asr_tertiary_weight,
+            asr_window_ms,
             diarization_url,
             embedding_url,
             tts_primary_url,

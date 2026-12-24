@@ -37,4 +37,4 @@ Status: **implemented foundation.** `@sap/client-sdk` now exposes recordings as 
 - Successful upload finalization and successful live sync remove the corresponding local durable session; deleting a recording also clears its local durable session when the storage handle is available. Unsynced live uploads retain local data for recovery instead of finalizing a partial recording.
 - Model downloads are verified by the server proxy before caching. Client queued work stays separate from untrusted local drafts.
 
-Authentication enforcement is still a future pass; the SDK includes a credential-provider seam (`getAccessToken`, `getHeaders`, `refresh`) without inventing server enforcement.
+Authentication enforcement is implemented server-side (API keys, OIDC, delegated grants, and single-use WebSocket tickets). The SDK's credential-provider seam (`getAccessToken`, `getHeaders`, `refresh`) supplies HTTP auth, WebSocket ticket minting for uploads and event observation, and authenticated model-proxy reads. Non-browser WebSocket clients may send the bearer header directly; query-string access tokens are rejected.

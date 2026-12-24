@@ -118,24 +118,38 @@ secret_access_key = "..."
   non-empty `SAP_INTERNAL_TOKEN` on SAP and every model service to require and send a
   shared bearer token; unset keeps local development and tests open. `/health` stays open.
 - Include a `grant` object (`user_ref`, optional `role`, `scopes`, and `ttl_seconds`) when
-  creating a recording, conversation, speaker, or TTS request to receive a resource-bound `sapg_` credential.
-  Re-mint with `POST /v1/recordings/{id}/grants` or `POST /v1/conversations/{id}/grants`
-  and revoke with `DELETE /v1/grants/{id}`. TTS requests can be pre-created at
-  `POST /v1/tts/requests` and streamed at `POST /v1/tts/requests/{id}/stream`. Browser
-  WebSockets request a one-use `sapt_` ticket with `POST /v1/live-tickets`; the grant
-  itself is never placed in a URL. Direct-user credentials work only on their bound
-  recording and cannot list, delete, or manage resources.
+  creating a recording, conversation, speaker, or TTS request to receive a resource-bound
+  `sapg_` credential. Re-mint with `POST /v1/recordings/{id}/grants` or
+  `POST /v1/conversations/{id}/grants` and revoke with `DELETE /v1/grants/{id}` (requires
+  `grants:manage`). TTS requests can be pre-created at `POST /v1/tts/requests` and streamed
+  at `POST /v1/tts/requests/{id}/stream`. Browser WebSockets request a one-use `sapt_`
+  ticket with `POST /v1/live-tickets` (app API keys or grants for owned recordings,
+  conversations, and recording event streams); long-lived credentials are never placed in
+  URLs. Non-browser WebSocket clients may use the `Authorization` header. Direct-user
+  credentials work only on their bound resource and cannot list, delete, or manage
+  resources. The SDK `RecordingObserver` mints an events ticket per connection and
+  `createProxyAssetResolver` accepts a `CredentialProvider` or injected headers.
 - Sysadmins set durable limits with `POST /v1/admin/quotas` using
   `{tenant_id, app_id?, user_ref?, dimension, limit_value}`. `limit_value: -1` is
   unlimited. `requests_per_minute` is enforced as a fixed UTC-minute window on every
-  authenticated app/grant request; `uploaded_bytes_month` is charged before audio and
-  recording chunks are stored, `tts_characters_month` before synthesis starts, and
-  `ws_connections` while a recording or conversation socket is open. `concurrent_jobs`
-  and `concurrent_live_sessions` persist for the job/session lifetime, including jobs created internally by session assembly and transcription retries, `processed_audio_seconds_month`
-  is charged after successful transcription, `llm_tokens_month` uses a four-characters-per-token
-  estimate until provider usage is available, and `stored_bytes` is enforced transactionally
-  by audio-object database triggers. Reservations that are not settled are released after their
-  expiry by the periodic reconciler.
+  authenticated app/grant request and ticket-authenticated handshake; `uploaded_bytes_month`
+  is reserved before audio, chunk, and speaker sample storage (settled to actual stored
+  size for `/v1/audio`), `tts_characters_month` before synthesis starts (including
+  conversation turns and sockets), and `ws_connections` while a recording, session, or
+  conversation socket is open. `concurrent_jobs` and `concurrent_live_sessions` persist for
+  the job/session lifetime, including jobs created internally by session assembly and
+  transcription retries and user scope from inline grants; stopping a conversation closes
+  its session and releases its reservation. `processed_audio_seconds_month` is reserved
+  before worker model work and settled once in the successful completion transaction,
+  `llm_tokens_month` reserves an input estimate before provider calls and settles actual
+  input+output estimate, and `stored_bytes` is enforced transactionally by database
+  triggers over both audio objects and staged session chunks with tenant, app, and user
+  scopes. Reservations that are not settled are released after their expiry by the
+  periodic reconciler.
 
-Credentials currently live in the configuration file; protect its permissions. Secret
-references through an external secret manager are future work.
+API keys, grants, tickets, and OIDC mappings are stored hashed/durably in Postgres rather
+than in the configuration file. Protect process environment and config file permissions for
+secrets supplied at startup; external secret-manager references are future work. See
+[auth-and-quotas.md](auth-and-quotas.md) for the explicit deferred-items list (audit read
+API, OIDC mapping disable/key rotation overlap, WebSocket message-rate limits, connection
+rate limits, and model circuit breakers).

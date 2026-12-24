@@ -39,20 +39,25 @@ ID, assistant reply, and a URL that streams the spoken reply.
 Connect to `GET /v1/conversations/{id}/stream` and send the same sequenced binary audio
 frames as a session stream. Text messages `{"type":"stop"}` stop the conversation.
 
-- When wake phrases are configured the conversation starts inactive; a provisional
-  transcript containing a configured phrase emits `wake_detected` and activates it.
-- Provisional transcripts are sent as `transcript` events. Audio is decoded with `ffmpeg`.
-- After `end_of_thought_silence_ms` without new audio while active, the latest transcript
-  becomes a turn: the LLM reply is sent as `assistant_text`, TTS starts (`tts_start`), and
-  synthesized audio is sent as binary WebSocket messages followed by `tts_end`.
+- When wake phrases are configured the conversation starts inactive. Wake matching uses
+  normalized edit distance against each configured phrase with `wake_phrase_tolerance`
+  (default `0.3`), so minor ASR spelling differences match without substring-only matching.
+- Provisional transcripts are sent as `transcript` events and are produced incrementally
+  by the session live processor.
+- Turn-taking waits for transcript stability (300 ms) plus a completion cue (terminal
+  punctuation or a non-continuation final word). `end_of_thought_silence_ms` is only the
+  maximum-wait fallback, not the sole detector. The LLM reply is sent as `assistant_text`,
+  TTS starts (`tts_start`), and synthesized audio is sent as binary WebSocket messages
+  followed by `tts_end`.
 - Audio arriving while TTS is streaming triggers `barge_in`, cancels the TTS request in
   Postgres, and is processed as new user audio.
 
 ## Current limits
 
-- Wake matching is simple case-insensitive substring matching on provisional text, not a
-  dedicated streaming wake model.
-- End-of-thought is silence-based, not semantic detection.
+- Wake matching is text edit-distance over custom phrases, not a dedicated acoustic wake
+  model.
+- Completion cues are lightweight linguistic heuristics rather than a learned semantic
+  endpointing model; the maximum-silence fallback still guarantees turn completion.
 - Only one client stream is provided; the legacy separate admin stream is not ported.
 - Turns use the current provisional transcript since the previous turn; overlap and
   correction against the final session transcript are not handled.

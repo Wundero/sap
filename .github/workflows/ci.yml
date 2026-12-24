@@ -11,102 +11,72 @@ env:
   RUST_BACKTRACE: 1
 
 jobs:
-  rust:
-    name: Rust (test + lint + fmt)
+  platform:
+    name: Platform (test + lint)
     runs-on: ubuntu-latest
 
     services:
-      redis:
-        image: redis:7-alpine
-        ports: ["6379:6379"]
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 3s
-          --health-retries 5
-
       postgres:
         image: pgvector/pgvector:pg16
         env:
           POSTGRES_DB: sap
           POSTGRES_USER: sap
-          POSTGRES_PASSWORD: sap_test
+          POSTGRES_PASSWORD: sap
         ports: ["5432:5432"]
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -U sap -d sap"
           --health-interval 5s
           --health-timeout 3s
-          --health-retries 5
+          --health-retries 10
+
+      s3:
+        image: chrislusf/seaweedfs:4.59
+        env:
+          AWS_ACCESS_KEY_ID: admin
+          AWS_SECRET_ACCESS_KEY: secret
+          S3_BUCKET: my-bucket
+        ports: ["8333:8333"]
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
-
-      - name: Cache cargo registry
-        uses: actions/cache@v4
+      - uses: actions/cache@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
-
-      - name: Set up database schema
-        run: |
-          sudo apt-get update && sudo apt-get install -y postgresql-client
-          psql -h localhost -U sap -d sap \
-            -f migrations/001_pgvector.sql \
-            -f migrations/002_sap_schema.sql
-        env:
-          PGPASSWORD: sap_test
-
-      - name: Check formatting
-        run: cargo fmt --check
-
+      - name: Format
+        run: cargo fmt -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server -- --check
       - name: Clippy
-        run: cargo clippy --workspace -- -D warnings
-
-      - name: Run tests
-        run: cargo test --workspace
+        run: cargo clippy -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server --all-targets --all-features -- -D warnings
+      - name: Platform tests
+        run: cargo test -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server
         env:
-          SAP_REDIS_URL: redis://localhost:6379
-          SAP_POSTGRES_URL: postgres://sap:sap_test@localhost:5432/sap
-          SAP_AUTH_SECRET: sap-ci-test-secret-do-not-use-in-production
+          TEST_DATABASE_URL: postgres://sap:sap@localhost:5432/sap
+      - name: S3 integration test
+        run: cargo test -p sap-audio-store --features s3 --test s3_integration
+        env:
+          TEST_S3_ENDPOINT: http://localhost:8333
+          REQUIRE_S3_TESTS: "1"
+      - name: Check model services
+        run: cargo check -p asr-secondary -p asr-tertiary -p diarization
 
-  js:
-    name: JS (lint + typecheck)
+  sdk:
+    name: Client SDK (test + lint)
     runs-on: ubuntu-latest
-
+    defaults:
+      run:
+        working-directory: packages/sap-client-sdk
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v1
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v1
         with:
           bun-version: latest
-
-      - name: Cache bun dependencies
-        uses: actions/cache@v4
-        with:
-          path: ~/.bun/install/cache
-          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lockb') }}
-          restore-keys: ${{ runner.os }}-bun-
-
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
-      - name: Lint
-        run: bun run lint
-
-      - name: Typecheck
-        run: bun run typecheck
-
-      - name: Test (JS)
-        run: bun run test
+      - run: bun install --frozen-lockfile
+      - run: bun run test
+      - run: bun run typecheck
+      - run: bun run lint

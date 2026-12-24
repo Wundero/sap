@@ -1304,3 +1304,10 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - Speaker matching policies may restrict matching to `speaker_ids`.
 - Postgres-backed tests use a shared advisory lock so concurrently running test binaries do not truncate or claim each other's rows.
 - `TranscribePolicy.speaker_ids` needs `#[serde(default)]`; older job policies omit it.
+
+### v1 blockers — wake, turn detection, incremental live ASR, remaining legacy cleanup
+
+- Wake matching now uses normalized Levenshtein distance over phrase windows with configurable `wake_phrase_tolerance` (default 0.3), not substring matching.
+- Turn-taking requires transcript stability plus a completion cue; maximum silence is only a fallback, not the primary detector.
+- Live provisional transcription now decodes PCM and sends only the new 500 ms+ segment to ASR, offsets timestamps, and appends to the accumulated provisional transcript. Decoding still reads the accumulated container each window.
+- Removed legacy `admin/`, `admin-packages/`, old CI Redis setup, and old admin workspaces. CI now provisions Postgres and SeaweedFS for platform tests.

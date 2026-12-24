@@ -409,6 +409,39 @@ async fn run_ffmpeg(bytes: &[u8], format: &str) -> Result<Vec<u8>, TranscribeErr
     Ok(output)
 }
 
+/// Decodes encoded audio to mono 16 kHz signed 16-bit PCM samples.
+pub async fn decode_pcm16k(bytes: &[u8], _media_type: &str) -> Result<Vec<i16>, TranscribeError> {
+    let pcm = run_ffmpeg(bytes, "s16le").await?;
+    Ok(pcm
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| i16::from_le_bytes(*pair))
+        .collect())
+}
+
+/// Encodes mono 16 kHz signed 16-bit PCM samples as WAV bytes.
+pub fn pcm16k_to_wav(samples: &[i16]) -> Result<Vec<u8>, TranscribeError> {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 16_000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut bytes = Vec::new();
+    let mut writer = hound::WavWriter::new(Cursor::new(&mut bytes), spec)
+        .map_err(|error| TranscribeError::new(format!("cannot encode wav: {error}")))?;
+    for sample in samples {
+        writer
+            .write_sample(*sample)
+            .map_err(|error| TranscribeError::new(format!("cannot encode wav: {error}")))?;
+    }
+    writer
+        .finalize()
+        .map_err(|error| TranscribeError::new(format!("cannot encode wav: {error}")))?;
+    Ok(bytes)
+}
+
 /// Client for the existing sherpa-onnx secondary ASR HTTP service.
 pub struct SecondaryHttpTranscriber {
     client: reqwest::Client,

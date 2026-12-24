@@ -30,6 +30,8 @@ pub(crate) struct CreateConversation {
     wake_phrases: Vec<String>,
     #[serde(default)]
     end_of_thought_silence_ms: Option<u64>,
+    #[serde(default)]
+    wake_phrase_tolerance: Option<f64>,
 }
 
 fn default_media_type() -> String {
@@ -62,6 +64,7 @@ pub(crate) async fn create_conversation(
         "language": request.language,
         "wake_phrases": request.wake_phrases,
         "end_of_thought_silence_ms": request.end_of_thought_silence_ms.unwrap_or(1000),
+        "wake_phrase_tolerance": request.wake_phrase_tolerance.unwrap_or(0.3),
     });
     let id = state.store.create_conversation(session_id, config).await?;
     Ok(Json(json!({
@@ -205,22 +208,30 @@ async fn handle_conversation_socket(
             values
                 .iter()
                 .filter_map(Value::as_str)
-                .map(|value| value.to_lowercase())
+                .map(str::to_owned)
                 .filter(|value| !value.is_empty())
                 .collect()
         })
         .unwrap_or_default();
+    let wake_tolerance = conversation
+        .config
+        .get("wake_phrase_tolerance")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.3);
+    let wake_matcher = crate::wake::WakeMatcher::new(&wake_phrases, wake_tolerance);
     let silence_ms = conversation
         .config
         .get("end_of_thought_silence_ms")
         .and_then(Value::as_u64)
         .unwrap_or(1000);
-    let mut active = wake_phrases.is_empty();
-    let mut audio = crate::session::load_session_audio(&state, &session)
+    let mut active = wake_matcher.is_empty();
+    let mut live = crate::session::LiveSession::new(&state, session.clone())
         .await
-        .unwrap_or_default();
+        .ok();
     let mut last_audio = Instant::now();
     let mut last_transcript = None;
+    let mut last_transcript_change = Instant::now();
+    let mut last_transcript_text = String::new();
     let mut last_live: Option<Instant> = None;
     let mut pending: Option<Message> = None;
 
@@ -250,13 +261,15 @@ async fn handle_conversation_socket(
                 if let Some(ack) = crate::session::chunk_ack(&bytes) {
                     let _ = crate::session::send(&mut socket, ack).await;
                 }
-                audio.extend_from_slice(&bytes[12..]);
+                if let Some(live) = &mut live {
+                    live.push(&bytes[12..]);
+                }
                 last_audio = Instant::now();
                 let due =
                     last_live.is_none_or(|instant| instant.elapsed() >= Duration::from_millis(500));
                 if due
-                    && let Ok(transcript) =
-                        crate::session::publish_live(&state, &session, &audio).await
+                    && let Some(live) = &mut live
+                    && let Ok(Some(transcript)) = live.publish(&state).await
                 {
                     last_live = Some(Instant::now());
                     let text = transcript_text(&transcript);
@@ -265,19 +278,17 @@ async fn handle_conversation_socket(
                         json!({"type": "transcript", "transcript": transcript}),
                     )
                     .await;
-                    if !active {
-                        let lower = text.to_lowercase();
-                        if let Some(matched) = wake_phrases
-                            .iter()
-                            .find(|phrase| lower.contains(phrase.as_str()))
-                        {
-                            active = true;
-                            let _ = crate::session::send(
-                                &mut socket,
-                                json!({"type": "wake_detected", "matched_phrase": matched}),
-                            )
-                            .await;
-                        }
+                    if !active && let Some(matched) = wake_matcher.matches(&text) {
+                        active = true;
+                        let _ = crate::session::send(
+                            &mut socket,
+                            json!({"type": "wake_detected", "matched_phrase": matched}),
+                        )
+                        .await;
+                    }
+                    if text != last_transcript_text {
+                        last_transcript_text = text.clone();
+                        last_transcript_change = Instant::now();
                     }
                     last_transcript = (!text.trim().is_empty()).then_some(text);
                 }
@@ -296,12 +307,17 @@ async fn handle_conversation_socket(
             }
             Some(Message::Close(_)) => break,
             _ => {
+                let stable = last_transcript_change.elapsed() >= Duration::from_millis(300);
+                let complete = last_transcript.as_deref().is_some_and(text_looks_complete);
+                let max_wait = last_audio.elapsed() >= Duration::from_millis(silence_ms);
                 if active
-                    && last_audio.elapsed() >= Duration::from_millis(silence_ms)
+                    && ((stable && complete) || max_wait)
                     && let Some(text) = last_transcript.take()
                 {
                     pending = run_agent_turn(&mut socket, &state, &conversation, &text).await;
                     last_audio = Instant::now();
+                    last_transcript_change = Instant::now();
+                    last_transcript_text.clear();
                 }
             }
         }
@@ -312,6 +328,43 @@ async fn handle_conversation_socket(
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Control {
     Stop,
+}
+
+fn text_looks_complete(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if trimmed
+        .chars()
+        .last()
+        .is_some_and(|c| matches!(c, '.' | '?' | '!' | '。' | '？' | '！'))
+    {
+        return true;
+    }
+    let lower = trimmed.to_lowercase();
+    let words: Vec<&str> = lower.split_whitespace().collect();
+    if words.len() < 2 {
+        return false;
+    }
+    let last = words.last().copied().unwrap_or("");
+    !matches!(
+        last,
+        "and"
+            | "or"
+            | "but"
+            | "because"
+            | "so"
+            | "the"
+            | "a"
+            | "an"
+            | "to"
+            | "of"
+            | "for"
+            | "with"
+            | "um"
+            | "uh"
+    )
 }
 
 fn transcript_text(transcript: &sap_domain::Transcript) -> String {
@@ -390,4 +443,17 @@ async fn run_agent_turn(
     }
     let _ = crate::session::send(socket, json!({"type": "tts_end"})).await;
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::text_looks_complete;
+
+    #[test]
+    fn completion_cue_accepts_terminal_punctuation_and_complete_phrases() {
+        assert!(text_looks_complete("Hello there."));
+        assert!(text_looks_complete("please turn on the lights"));
+        assert!(!text_looks_complete("I want to"));
+        assert!(!text_looks_complete("hello"));
+    }
 }

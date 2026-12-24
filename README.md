@@ -79,7 +79,6 @@ crates/      sap-domain, sap-store, sap-worker, sap-audio-store, sap-processing,
 services/    sap (API+worker binary), asr-secondary, asr-tertiary, diarization,
              plus separately built model services (asr-primary, tts-primary, tts-fallback)
 packages/    sap-client-sdk (reliable browser capture)
-admin/       legacy admin application (not part of the unified runtime)
 docker/      platform-compose.yml with Postgres and SeaweedFS
 docs/        unified platform documentation
 ```

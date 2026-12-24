@@ -30,8 +30,10 @@ transcript, and latest provisional transcript. Either transcript is `null` while
 ## Provisional transcripts
 
 For `draft_mode = "server"`, the WebSocket accumulates committed chunks and, at most once
-per second, decodes the accumulated audio with `ffmpeg` to 16 kHz mono WAV, runs the
-configured ASR, and publishes a provisional transcript. It is stored in Postgres and sent
+per 500 ms, decodes audio with `ffmpeg` to 16 kHz mono PCM, transcribes only the new
+500 ms+ segment since the previous window, offsets its timestamps, appends it to the
+provisional transcript, and publishes the updated transcript. Previously transcribed audio
+is not re-sent to ASR. It is stored in Postgres and sent
 as:
 
 ```json
@@ -93,8 +95,8 @@ and `channel_index`, plus `transcript` as the first entry for single-stream clie
 ## Current limits
 
 - Assembly requires each stream/channel sequence to start at zero; gaps fail the attempt.
-- Provisional processing re-transcribes all accumulated audio at most once per second,
-  so long sessions incur growing cost and latency. Incremental windows are future work.
+- ASR runs only on new windows, but decoding currently still runs `ffmpeg` over the
+  accumulated container on each publish. Long sessions still incur growing decode cost.
 - Draft ranges are now validated against the decoded duration of committed audio and its
   stream/channel, but they are still not used as hints by the final transcription pass.
 - `ffmpeg` must be installed wherever the API role processes live audio.

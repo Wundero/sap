@@ -5,7 +5,9 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Response};
 use sap_domain::{DraftAnnotation, DraftMode, SessionId, Transcript, TranscriptStatus};
-use sap_processing::{AudioInput, TranscribePolicy, audio_duration_ms, decode_to_wav};
+use sap_processing::{
+    AudioInput, TranscribePolicy, audio_duration_ms, decode_pcm16k, pcm16k_to_wav,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -135,12 +137,10 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, session_id: Sessi
         return;
     };
     let server_live = record.draft_mode == DraftMode::Server && state.live_transcriber.is_some();
-    let mut audio = if server_live {
-        load_session_audio(&state, &record)
-            .await
-            .unwrap_or_default()
+    let mut live = if server_live {
+        LiveSession::new(&state, record.clone()).await.ok()
     } else {
-        Vec::new()
+        None
     };
     let mut last_live: Option<Instant> = None;
     loop {
@@ -159,13 +159,13 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, session_id: Sessi
                     if let Some(ack) = chunk_ack(&bytes) {
                         let _ = send(&mut socket, ack).await;
                     }
-                    if server_live {
-                        audio.extend_from_slice(&bytes[12..]);
+                    if let Some(live) = &mut live {
+                        live.push(&bytes[12..]);
                         let due = last_live
-                            .is_none_or(|instant| instant.elapsed() >= Duration::from_secs(1));
+                            .is_none_or(|instant| instant.elapsed() >= Duration::from_millis(500));
                         if due {
-                            match publish_live(&state, &record, &audio).await {
-                                Ok(transcript) => {
+                            match live.publish(&state).await {
+                                Ok(Some(transcript)) => {
                                     last_live = Some(Instant::now());
                                     let _ = send(
                                         &mut socket,
@@ -173,6 +173,7 @@ async fn handle_socket(mut socket: WebSocket, state: AppState, session_id: Sessi
                                     )
                                     .await;
                                 }
+                                Ok(None) => {}
                                 Err(error) => {
                                     tracing::debug!(%error, "live provisional transcription deferred");
                                 }
@@ -233,40 +234,88 @@ pub(crate) async fn send(socket: &mut WebSocket, value: Value) -> Result<(), axu
     socket.send(Message::Text(value.to_string())).await
 }
 
-pub(crate) async fn publish_live(
-    state: &AppState,
-    record: &sap_store::SessionRecord,
-    audio: &[u8],
-) -> Result<Transcript, String> {
-    let transcriber = state
-        .live_transcriber
-        .as_ref()
-        .ok_or_else(|| "live transcriber unavailable".to_owned())?;
-    let wav = decode_to_wav(audio, &record.media_type)
-        .await
-        .map_err(|error| error.to_string())?;
-    let policy: TranscribePolicy =
-        serde_json::from_value(record.policy.clone()).unwrap_or_default();
-    let mut transcript = transcriber
-        .transcribe(
-            AudioInput {
-                bytes: &wav,
-                media_type: "audio/wav",
-            },
-            &policy,
-        )
-        .await
-        .map_err(|error| error.to_string())?;
-    transcript.status = TranscriptStatus::Provisional;
-    state
-        .store
-        .publish_provisional_transcript(record.id, &transcript)
-        .await
-        .map_err(|error| error.to_string())?;
-    Ok(transcript)
+pub(crate) struct LiveSession {
+    record: sap_store::SessionRecord,
+    audio: Vec<u8>,
+    processed_ms: u64,
+    transcript: Transcript,
 }
 
-pub(crate) async fn validate_draft(
+impl LiveSession {
+    pub(crate) async fn new(
+        state: &AppState,
+        record: sap_store::SessionRecord,
+    ) -> Result<Self, String> {
+        let audio = load_session_audio(state, &record).await.unwrap_or_default();
+        Ok(Self {
+            record,
+            audio,
+            processed_ms: 0,
+            transcript: Transcript {
+                status: TranscriptStatus::Provisional,
+                language: None,
+                utterances: Vec::new(),
+            },
+        })
+    }
+
+    pub(crate) fn push(&mut self, bytes: &[u8]) {
+        self.audio.extend_from_slice(bytes);
+    }
+
+    pub(crate) async fn publish(&mut self, state: &AppState) -> Result<Option<Transcript>, String> {
+        let Some(transcriber) = state.live_transcriber.as_ref() else {
+            return Ok(None);
+        };
+        let pcm = decode_pcm16k(&self.audio, &self.record.media_type)
+            .await
+            .map_err(|error| error.to_string())?;
+        let total_ms = u64::try_from(pcm.len() * 1000 / 16_000).unwrap_or(0);
+        let new_ms = total_ms.saturating_sub(self.processed_ms);
+        if total_ms < 500 || (self.processed_ms > 0 && new_ms < 500) {
+            return Ok(None);
+        }
+        let start = usize::try_from(self.processed_ms * 16).unwrap_or(usize::MAX);
+        if start >= pcm.len() {
+            return Ok(None);
+        }
+        let wav = pcm16k_to_wav(&pcm[start..]).map_err(|error| error.to_string())?;
+        let policy: TranscribePolicy =
+            serde_json::from_value(self.record.policy.clone()).unwrap_or_default();
+        let window = transcriber
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &policy,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        for mut utterance in window.utterances {
+            utterance.start_ms += self.processed_ms;
+            utterance.end_ms += self.processed_ms;
+            for word in &mut utterance.words {
+                word.start_ms += self.processed_ms;
+                word.end_ms += self.processed_ms;
+            }
+            self.transcript.utterances.push(utterance);
+        }
+        if self.transcript.language.is_none() {
+            self.transcript.language = window.language;
+        }
+        self.transcript.status = TranscriptStatus::Provisional;
+        self.processed_ms = total_ms;
+        state
+            .store
+            .publish_provisional_transcript(self.record.id, &self.transcript)
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(Some(self.transcript.clone()))
+    }
+}
+
+async fn validate_draft(
     state: &AppState,
     record: &sap_store::SessionRecord,
     draft: &DraftAnnotation,

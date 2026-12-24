@@ -102,8 +102,14 @@ pub(crate) async fn attach_session_stream(
     };
     let after = query.after.unwrap_or(0);
     let _ = session;
+    let reservation =
+        crate::quotas::Reservation::create(&state, owner, None, "ws_connections", 1, 86_400)
+            .await?;
     Ok(upgrade
-        .on_upgrade(move |socket| serve_stream(socket, state, owner, None, record, after, None))
+        .on_upgrade(move |socket| async move {
+            let _reservation = reservation;
+            serve_stream(socket, state, owner, None, record, after, None).await;
+        })
         .into_response())
 }
 
@@ -114,7 +120,7 @@ pub(crate) async fn attach_events_stream(
     Query(query): Query<StreamQuery>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    caller.require(Action::JobsRead)?;
+    caller.require_resource(Action::JobsRead, ResourceKind::Recording, id)?;
     let owner = caller.owner()?;
     let Some(record) = state.store.get_recording(owner, RecordingId(id)).await? else {
         return Err(ApiError::NotFound("recording not found".into()));

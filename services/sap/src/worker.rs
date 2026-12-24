@@ -58,119 +58,135 @@ impl WorkHandler for TranscriptionHandler {
             Vec::new()
         };
         apply_draft_hints(&mut policy, &drafts);
-        let source_url = if self.embedder.is_none() && self.transcriber.supports_source() {
-            audio_store
-                .signed_get_url(&audio.object_key)
-                .await
-                .ok()
-                .flatten()
-        } else {
-            None
-        };
-        let transcript = if let Some(url) = source_url {
-            self.transcriber
-                .transcribe_source(&url, &policy)
-                .await
-                .map_err(|error| HandlerError::new(error.to_string()))?
-        } else {
-            let mut reader = audio_store
-                .get(&audio.object_key)
-                .await
-                .map_err(|error| HandlerError::new(error.to_string()))?;
-            let mut bytes = Vec::new();
-            reader
-                .read_to_end(&mut bytes)
-                .await
-                .map_err(|error| HandlerError::new(error.to_string()))?;
-            let mut transcript = self
-                .transcriber
-                .transcribe(
-                    AudioInput {
-                        bytes: &bytes,
-                        media_type: &audio.media_type,
-                    },
-                    &policy,
-                )
-                .await
-                .map_err(|error| HandlerError::new(error.to_string()))?;
-            if let Some(embedder) = &self.embedder {
-                let speakers = self
-                    .store
-                    .list_speakers_with_embeddings(owner)
-                    .await
-                    .map_err(|error| HandlerError::new(error.to_string()))?;
-                let candidates: Vec<SpeakerCandidate> = speakers
-                    .into_iter()
-                    .filter(|entry| {
-                        policy.speaker_ids.is_empty()
-                            || policy.speaker_ids.contains(&entry.speaker.external_id)
-                    })
-                    .map(|entry| SpeakerCandidate {
-                        external_id: entry.speaker.external_id,
-                        display_name: entry.speaker.display_name,
-                        embeddings: entry.embeddings,
-                    })
-                    .collect();
-                let threshold = policy
-                    .speaker_match_threshold
-                    .unwrap_or(DEFAULT_MATCH_THRESHOLD);
-                if !(0.0..=1.0).contains(&threshold) {
-                    return Err(HandlerError::new(
-                        "speaker_match_threshold must be between 0 and 1",
-                    ));
-                }
-                match_speakers(
-                    AudioInput {
-                        bytes: &bytes,
-                        media_type: &audio.media_type,
-                    },
-                    &mut transcript,
-                    &candidates,
-                    embedder.as_ref(),
-                    threshold,
-                )
-                .await
-                .map_err(|error| HandlerError::new(error.to_string()))?;
-            }
-            transcript
-        };
-        let duration_ms = transcript
-            .utterances
-            .iter()
-            .map(|utterance| utterance.end_ms)
-            .max()
-            .unwrap_or(0);
-        if duration_ms > 0 {
-            let id = uuid::Uuid::new_v4();
-            let user_ref = self
-                .store
-                .job_user_ref(claim.job_id)
-                .await
-                .map_err(|error| HandlerError::new(error.to_string()))?;
-            self.store
-                .reserve_quota(
-                    id,
-                    owner,
-                    user_ref.as_deref(),
-                    &[sap_store::QuotaRequest {
-                        dimension: "processed_audio_seconds_month".into(),
-                        amount: i64::try_from(duration_ms.div_ceil(1000)).unwrap_or(i64::MAX),
-                    }],
-                    300,
-                )
-                .await
-                .map_err(|error| HandlerError::new(error.to_string()))?;
-            self.store
-                .commit_quota(id)
-                .await
-                .map_err(|error| HandlerError::new(error.to_string()))?;
-        }
-        self.store
-            .complete_transcription(claim, &transcript)
+        let user_ref = self
+            .store
+            .job_user_ref(claim.job_id)
             .await
             .map_err(|error| HandlerError::new(error.to_string()))?;
-        Ok(HandlerOutcome::Committed)
+        let quota_id = uuid::Uuid::new_v4();
+        let estimate = estimate_processed_audio_seconds(audio.size_bytes, &audio.media_type);
+        self.store
+            .reserve_quota(
+                quota_id,
+                owner,
+                user_ref.as_deref(),
+                &[sap_store::QuotaRequest {
+                    dimension: "processed_audio_seconds_month".into(),
+                    amount: estimate,
+                }],
+                300,
+            )
+            .await
+            .map_err(|error| HandlerError::new(error.to_string()))?;
+        let outcome: Result<HandlerOutcome, HandlerError> = async {
+            let source_url = if self.embedder.is_none() && self.transcriber.supports_source() {
+                audio_store
+                    .signed_get_url(&audio.object_key)
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            let transcript = if let Some(url) = source_url {
+                self.transcriber
+                    .transcribe_source(&url, &policy)
+                    .await
+                    .map_err(|error| HandlerError::new(error.to_string()))?
+            } else {
+                let mut reader = audio_store
+                    .get(&audio.object_key)
+                    .await
+                    .map_err(|error| HandlerError::new(error.to_string()))?;
+                let mut bytes = Vec::new();
+                reader
+                    .read_to_end(&mut bytes)
+                    .await
+                    .map_err(|error| HandlerError::new(error.to_string()))?;
+                let mut transcript = self
+                    .transcriber
+                    .transcribe(
+                        AudioInput {
+                            bytes: &bytes,
+                            media_type: &audio.media_type,
+                        },
+                        &policy,
+                    )
+                    .await
+                    .map_err(|error| HandlerError::new(error.to_string()))?;
+                if let Some(embedder) = &self.embedder {
+                    let speakers = self
+                        .store
+                        .list_speakers_with_embeddings(owner)
+                        .await
+                        .map_err(|error| HandlerError::new(error.to_string()))?;
+                    let candidates: Vec<SpeakerCandidate> = speakers
+                        .into_iter()
+                        .filter(|entry| {
+                            policy.speaker_ids.is_empty()
+                                || policy.speaker_ids.contains(&entry.speaker.external_id)
+                        })
+                        .map(|entry| SpeakerCandidate {
+                            external_id: entry.speaker.external_id,
+                            display_name: entry.speaker.display_name,
+                            embeddings: entry.embeddings,
+                        })
+                        .collect();
+                    let threshold = policy
+                        .speaker_match_threshold
+                        .unwrap_or(DEFAULT_MATCH_THRESHOLD);
+                    if !(0.0..=1.0).contains(&threshold) {
+                        return Err(HandlerError::new(
+                            "speaker_match_threshold must be between 0 and 1",
+                        ));
+                    }
+                    match_speakers(
+                        AudioInput {
+                            bytes: &bytes,
+                            media_type: &audio.media_type,
+                        },
+                        &mut transcript,
+                        &candidates,
+                        embedder.as_ref(),
+                        threshold,
+                    )
+                    .await
+                    .map_err(|error| HandlerError::new(error.to_string()))?;
+                }
+                transcript
+            };
+            let duration_ms = transcript
+                .utterances
+                .iter()
+                .map(|utterance| utterance.end_ms)
+                .max()
+                .unwrap_or(0);
+            let actual_seconds = i64::try_from(duration_ms.div_ceil(1000)).unwrap_or(i64::MAX);
+            self.store
+                .complete_transcription_with_quota(
+                    claim,
+                    &transcript,
+                    Some((quota_id, actual_seconds)),
+                )
+                .await
+                .map_err(|error| HandlerError::new(error.to_string()))?;
+            Ok(HandlerOutcome::Committed)
+        }
+        .await;
+        if outcome.is_err() {
+            let _ = self.store.release_quota(quota_id).await;
+        }
+        outcome
     }
+}
+
+fn estimate_processed_audio_seconds(size_bytes: i64, media_type: &str) -> i64 {
+    let bytes_per_second = if media_type.contains("wav") || media_type.contains("pcm") {
+        32_000
+    } else {
+        4_000
+    };
+    (size_bytes.max(0) + bytes_per_second - 1) / bytes_per_second.max(1)
 }
 
 fn apply_draft_hints(policy: &mut TranscribePolicy, drafts: &[DraftAnnotation]) {
@@ -290,9 +306,10 @@ impl WorkHandler for AssembleSessionHandler {
             .map(|chunk| chunk.object_key.clone())
             .collect();
         let source_store = audio_store.clone();
+        let stream_keys = keys.clone();
         let stream: Pin<Box<dyn Stream<Item = Result<bytes::Bytes, std::io::Error>> + Send>> =
             Box::pin(async_stream::try_stream! {
-                for key in keys {
+                for key in stream_keys {
                     let mut reader = source_store
                         .get(&key)
                         .await
@@ -329,24 +346,10 @@ impl WorkHandler for AssembleSessionHandler {
             .complete_assembly(claim, &audio)
             .await
             .map_err(|error| HandlerError::new(error.to_string()))?;
-        match self
-            .store
-            .delete_session_chunks(
-                owner,
-                input.session_id,
-                input.stream_id,
-                input.channel_index,
-            )
-            .await
-        {
-            Ok(keys) => {
-                for key in keys {
-                    if let Err(error) = audio_store.delete(&key).await {
-                        tracing::warn!(%error, "failed to delete assembled chunk object");
-                    }
-                }
+        for key in keys {
+            if let Err(error) = audio_store.delete(&key).await {
+                tracing::warn!(%error, "failed to delete assembled chunk object");
             }
-            Err(error) => tracing::warn!(%error, "failed to clear assembled session chunks"),
         }
         Ok(HandlerOutcome::Committed)
     }
@@ -424,6 +427,211 @@ mod tests {
             .await
             .unwrap();
         (guard, store, db_lock)
+    }
+
+    struct FlakyTranscriber {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl Transcriber for FlakyTranscriber {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<sap_domain::Transcript, sap_processing::TranscribeError> {
+            let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if call == 0 {
+                return Err(sap_processing::TranscribeError(
+                    "first attempt failed".into(),
+                ));
+            }
+            Ok(sap_domain::Transcript {
+                status: sap_domain::TranscriptStatus::Final,
+                language: Some("en".into()),
+                utterances: vec![sap_domain::Utterance {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: 500,
+                    text: "ok".into(),
+                    speaker: None,
+                    words: Vec::new(),
+                }],
+            })
+        }
+    }
+
+    async fn queue_local_audio_job(
+        store: &Store,
+        local: &Arc<LocalAudioStore>,
+        label: &str,
+    ) -> sap_domain::JobId {
+        let id = AudioObjectId::new();
+        let key = format!("{label}-{id}");
+        let mut bytes: &[u8] = b"audio";
+        local.put(&key, &mut bytes).await.unwrap();
+        store
+            .create_audio(
+                crate::auth::LOCAL_OWNER,
+                &AudioObject {
+                    id,
+                    destination: "local".into(),
+                    object_key: key,
+                    media_type: "audio/wav".into(),
+                    size_bytes: 5,
+                },
+            )
+            .await
+            .unwrap();
+        store
+            .create_job(
+                crate::auth::LOCAL_OWNER,
+                id,
+                serde_json::json!({"language": "en"}),
+            )
+            .await
+            .unwrap()
+    }
+
+    async fn clear_local_quota(store: &Store) {
+        for statement in [
+            "DELETE FROM quota_policies WHERE tenant_id = $1",
+            "DELETE FROM quota_usage WHERE tenant_id = $1",
+            "DELETE FROM quota_reservation_items WHERE reservation_id IN \
+                 (SELECT id FROM quota_reservations WHERE tenant_id = $1)",
+            "DELETE FROM usage_events WHERE tenant_id = $1",
+            "DELETE FROM quota_reservations WHERE tenant_id = $1",
+        ] {
+            sqlx::query(statement)
+                .bind(crate::auth::LOCAL_TENANT_ID.0)
+                .execute(store.pool())
+                .await
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn processed_audio_quota_reserves_before_model_and_retries_are_charged_once() {
+        let (_guard, store, _db_lock) = test_store().await;
+        clear_local_quota(&store).await;
+        let root = std::env::temp_dir().join(format!("sap-worker-quota-{}", uuid::Uuid::new_v4()));
+        let local = Arc::new(LocalAudioStore::new(&root));
+        let audio_stores = AudioStoreRegistry::new(
+            "local",
+            std::collections::HashMap::from([(
+                "local".to_owned(),
+                local.clone() as Arc<dyn sap_audio_store::AudioStore>,
+            )]),
+        )
+        .unwrap();
+        store
+            .set_quota_policy(
+                crate::auth::LOCAL_TENANT_ID,
+                "tenant",
+                &crate::auth::LOCAL_TENANT_ID.to_string(),
+                "processed_audio_seconds_month",
+                100,
+            )
+            .await
+            .unwrap();
+        let job = queue_local_audio_job(&store, &local, "retry").await;
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let handler = TranscriptionHandler {
+            store: store.clone(),
+            audio_stores,
+            transcriber: Arc::new(FlakyTranscriber {
+                calls: calls.clone(),
+            }),
+            embedder: None,
+        };
+        let options = WorkerOptions {
+            worker_id: "quota-test".into(),
+            kinds: vec![WorkKind::Transcribe],
+            lease: Duration::from_secs(10),
+            queues: vec!["default".into()],
+            retry_delay: Duration::ZERO,
+        };
+        assert!(run_once(&store, &handler, &options).await.unwrap());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let reserved: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(reserved), 0)::bigint FROM quota_usage WHERE tenant_id = $1",
+        )
+        .bind(crate::auth::LOCAL_TENANT_ID.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(reserved, 0);
+        let used: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(used), 0)::bigint FROM quota_usage WHERE tenant_id = $1",
+        )
+        .bind(crate::auth::LOCAL_TENANT_ID.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(used, 0);
+
+        assert!(run_once(&store, &handler, &options).await.unwrap());
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        let snapshot = store
+            .get_job(crate::auth::LOCAL_OWNER, job)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.job.status, sap_domain::JobStatus::Succeeded);
+        let used: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(SUM(used), 0)::bigint FROM quota_usage \
+             WHERE tenant_id = $1 AND dimension = 'processed_audio_seconds_month'",
+        )
+        .bind(crate::auth::LOCAL_TENANT_ID.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(used, 1);
+        let audit_rows: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM usage_events \
+             WHERE tenant_id = $1 AND dimension = 'processed_audio_seconds_month'",
+        )
+        .bind(crate::auth::LOCAL_TENANT_ID.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(audit_rows, 1);
+
+        store
+            .set_quota_policy(
+                crate::auth::LOCAL_TENANT_ID,
+                "tenant",
+                &crate::auth::LOCAL_TENANT_ID.to_string(),
+                "processed_audio_seconds_month",
+                0,
+            )
+            .await
+            .unwrap();
+        let _denied_job = queue_local_audio_job(&store, &local, "denied").await;
+        let denied_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let denied_handler = TranscriptionHandler {
+            store: store.clone(),
+            audio_stores: AudioStoreRegistry::new(
+                "local",
+                std::collections::HashMap::from([(
+                    "local".to_owned(),
+                    local.clone() as Arc<dyn sap_audio_store::AudioStore>,
+                )]),
+            )
+            .unwrap(),
+            transcriber: Arc::new(FlakyTranscriber {
+                calls: denied_calls.clone(),
+            }),
+            embedder: None,
+        };
+        assert!(run_once(&store, &denied_handler, &options).await.unwrap());
+        assert_eq!(
+            denied_calls.load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "quota denial must happen before model invocation"
+        );
+        clear_local_quota(&store).await;
+        let _ = tokio::fs::remove_dir_all(root).await;
     }
 
     #[tokio::test]

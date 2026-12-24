@@ -29,11 +29,27 @@ pub struct GrantPrincipal {
     pub expires_in: i64,
 }
 
-/// A consumed live ticket bound to a still-active grant.
+/// A consumed live ticket and the connection identity it grants.
 #[derive(Debug, Clone)]
 pub struct ConsumedTicket {
-    /// Authenticated grant behind the connection.
-    pub grant: GrantPrincipal,
+    /// Grant identifier for grant-backed tickets.
+    pub grant_id: Option<Uuid>,
+    /// Principal that issued or backs the ticket.
+    pub principal_id: PrincipalId,
+    /// Owning tenant and app.
+    pub owner: ResourceOwner,
+    /// Bound resource kind.
+    pub resource_kind: ResourceKind,
+    /// Bound resource id.
+    pub resource_id: Uuid,
+    /// App-local user reference, when bound.
+    pub user_ref: Option<String>,
+    /// Aggregate role for the connection.
+    pub role: String,
+    /// Allowed scopes for the connection.
+    pub scopes: Vec<String>,
+    /// Remaining grant lifetime in seconds, absent for app-owned tickets.
+    pub expires_in: Option<i64>,
     /// Origin recorded when the ticket was issued.
     pub origin: Option<String>,
 }
@@ -175,11 +191,13 @@ impl Store {
     ) -> Result<bool, StoreError> {
         let result = sqlx::query(
             "INSERT INTO live_tickets \
-             (id, grant_id, tenant_id, app_id, resource_kind, resource_id, operation, \
-              origin, ticket_hash, expires_at) \
-             SELECT $1, g.id, g.tenant_id, g.app_id, g.resource_kind, g.resource_id, $2, $3, \
-                    $4, now() + ($5 * interval '1 second') \
+             (id, grant_id, principal_id, tenant_id, app_id, resource_kind, resource_id, \
+              operation, origin, ticket_hash, expires_at, user_ref, role, scopes) \
+             SELECT $1, g.id, p.id, g.tenant_id, g.app_id, g.resource_kind, g.resource_id, \
+                    $2, $3, $4, now() + ($5 * interval '1 second'), \
+                    g.user_ref, g.role, g.scopes \
              FROM resource_grants g \
+             JOIN principals p ON p.app_id = g.app_id AND p.kind = 'app' \
              WHERE g.id = $6 AND g.tenant_id = $7 AND g.app_id = $8 \
                AND g.resource_kind = $9 AND g.resource_id = $10 \
                AND g.revoked_at IS NULL AND g.expires_at > now()",
@@ -199,7 +217,55 @@ impl Store {
         Ok(result.rows_affected() == 1)
     }
 
-    /// Consumes a ticket atomically and resolves its still-active grant.
+    /// Issues a short-lived ticket bound directly to an app principal.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn issue_principal_live_ticket(
+        &self,
+        id: Uuid,
+        ticket_hash: &[u8],
+        owner: ResourceOwner,
+        principal_id: PrincipalId,
+        resource_kind: ResourceKind,
+        resource_id: Uuid,
+        operation: &str,
+        origin: Option<&str>,
+        role: &str,
+        scopes: &[String],
+        user_ref: Option<&str>,
+        ttl_seconds: i64,
+    ) -> Result<bool, StoreError> {
+        if !self
+            .resource_owned(owner, resource_kind, resource_id)
+            .await?
+        {
+            return Ok(false);
+        }
+        sqlx::query(
+            "INSERT INTO live_tickets \
+             (id, grant_id, principal_id, tenant_id, app_id, resource_kind, resource_id, \
+              operation, origin, ticket_hash, expires_at, user_ref, role, scopes) \
+             VALUES ($1, NULL, $2, $3, $4, $5, $6, $7, $8, $9, \
+                     now() + ($10 * interval '1 second'), $11, $12, $13)",
+        )
+        .bind(id)
+        .bind(principal_id.0)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .bind(resource_kind.as_str())
+        .bind(resource_id)
+        .bind(operation)
+        .bind(origin)
+        .bind(ticket_hash)
+        .bind(ttl_seconds)
+        .bind(user_ref)
+        .bind(role)
+        .bind(scopes)
+        .execute(&self.pool)
+        .await?;
+        Ok(true)
+    }
+
+    /// Consumes a ticket atomically and resolves its still-active identity.
     pub async fn consume_live_ticket(
         &self,
         ticket_hash: &[u8],
@@ -208,34 +274,97 @@ impl Store {
         operation: &str,
         origin: Option<&str>,
     ) -> Result<Option<ConsumedTicket>, StoreError> {
+        let mut tx = self.pool.begin().await?;
         let row = sqlx::query(
-            "UPDATE live_tickets t SET consumed_at = now() \
-             FROM resource_grants g \
-             WHERE t.ticket_hash = $1 AND t.resource_kind = $2 AND t.resource_id = $3 \
-               AND t.operation = $4 AND t.consumed_at IS NULL AND t.expires_at > now() \
-               AND (t.origin IS NULL OR t.origin = $5) \
-               AND g.id = t.grant_id AND g.revoked_at IS NULL AND g.expires_at > now() \
-             RETURNING t.origin, g.id, g.tenant_id, g.app_id, g.resource_kind, g.resource_id, \
-                       g.user_ref, g.role, g.scopes, \
-                       (SELECT p.id FROM principals p \
-                        WHERE p.app_id = g.app_id AND p.kind = 'app') AS principal_id, \
-                       GREATEST(EXTRACT(EPOCH FROM (g.expires_at - now()))::bigint, 0) \
-                           AS expires_in",
+            "SELECT id, grant_id, principal_id, tenant_id, app_id, resource_kind, resource_id, \
+                    origin, user_ref, role, scopes \
+             FROM live_tickets \
+             WHERE ticket_hash = $1 AND resource_kind = $2 AND resource_id = $3 \
+               AND operation = $4 AND consumed_at IS NULL AND expires_at > now() \
+               AND (origin IS NULL OR origin = $5) \
+             FOR UPDATE",
         )
         .bind(ticket_hash)
         .bind(resource_kind.as_str())
         .bind(resource_id)
         .bind(operation)
         .bind(origin)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
         let Some(row) = row else {
             return Ok(None);
         };
-        Ok(Some(ConsumedTicket {
-            grant: grant_from_row(&row)?,
-            origin: row.try_get("origin")?,
-        }))
+        let ticket_id: Uuid = row.try_get("id")?;
+        let grant_id: Option<Uuid> = row.try_get("grant_id")?;
+        let ticket_origin: Option<String> = row.try_get("origin")?;
+        let consumed = if let Some(grant_id) = grant_id {
+            let tenant_id: Uuid = row.try_get("tenant_id")?;
+            let app_id: Uuid = row.try_get("app_id")?;
+            let grant_row = sqlx::query(
+                "SELECT g.id, g.tenant_id, g.app_id, g.resource_kind, g.resource_id, \
+                        g.user_ref, g.role, g.scopes, p.id AS principal_id, \
+                        GREATEST(EXTRACT(EPOCH FROM (g.expires_at - now()))::bigint, 0) \
+                            AS expires_in \
+                 FROM resource_grants g \
+                 JOIN principals p ON p.app_id = g.app_id AND p.kind = 'app' \
+                 WHERE g.id = $1 AND g.tenant_id = $2 AND g.app_id = $3 \
+                   AND g.resource_kind = $4 AND g.resource_id = $5 \
+                   AND g.revoked_at IS NULL AND g.expires_at > now() \
+                 FOR UPDATE OF g",
+            )
+            .bind(grant_id)
+            .bind(tenant_id)
+            .bind(app_id)
+            .bind(resource_kind.as_str())
+            .bind(resource_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some(grant_row) = grant_row else {
+                return Ok(None);
+            };
+            let grant = grant_from_row(&grant_row)?;
+            ConsumedTicket {
+                grant_id: Some(grant.grant_id),
+                principal_id: grant.principal_id,
+                owner: grant.owner,
+                resource_kind: grant.resource_kind,
+                resource_id: grant.resource_id,
+                user_ref: Some(grant.user_ref),
+                role: grant.role,
+                scopes: grant.scopes,
+                expires_in: Some(grant.expires_in),
+                origin: ticket_origin,
+            }
+        } else {
+            let principal_id: Option<Uuid> = row.try_get("principal_id")?;
+            let role: Option<String> = row.try_get("role")?;
+            let kind: String = row.try_get("resource_kind")?;
+            ConsumedTicket {
+                grant_id: None,
+                principal_id: PrincipalId(principal_id.ok_or_else(|| {
+                    StoreError::InvalidData("ticket is missing its principal".into())
+                })?),
+                owner: ResourceOwner {
+                    tenant_id: TenantId(row.try_get("tenant_id")?),
+                    app_id: AppId(row.try_get("app_id")?),
+                },
+                resource_kind: ResourceKind::parse(&kind)
+                    .ok_or_else(|| StoreError::InvalidData("invalid resource kind".into()))?,
+                resource_id: row.try_get("resource_id")?,
+                user_ref: row.try_get("user_ref")?,
+                role: role
+                    .ok_or_else(|| StoreError::InvalidData("ticket is missing its role".into()))?,
+                scopes: row.try_get("scopes")?,
+                expires_in: None,
+                origin: ticket_origin,
+            }
+        };
+        sqlx::query("UPDATE live_tickets SET consumed_at = now() WHERE id = $1")
+            .bind(ticket_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(Some(consumed))
     }
 }
 

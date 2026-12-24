@@ -28,6 +28,11 @@ pub(crate) async fn create_speaker(
 ) -> Result<Json<Value>, ApiError> {
     caller.require(Action::SnippetsWrite)?;
     let owner = caller.owner()?;
+    let prepared_grant = request
+        .grant
+        .as_ref()
+        .map(|request_grant| crate::grants::prepare_speaker_grant(&caller, request_grant))
+        .transpose()?;
     let id = state
         .store
         .create_speaker(owner, &request.external_id, request.display_name.as_deref())
@@ -37,9 +42,15 @@ pub(crate) async fn create_speaker(
             other => ApiError::from(other),
         })?;
     let mut body = json!({"id": id, "external_id": request.external_id});
-    if let Some(request_grant) = &request.grant {
+    if let (Some(prepared), Some(request_grant)) = (prepared_grant, &request.grant) {
         let (grant_id, token) =
-            crate::grants::issue_speaker_grant(&state, &caller, id.0, request_grant).await?;
+            match crate::grants::insert_speaker_grant(&state, prepared, id.0).await {
+                Ok(grant) => grant,
+                Err(error) => {
+                    let _ = state.store.delete_speaker(owner, id).await;
+                    return Err(error);
+                }
+            };
         body["grant"] = json!({"id": grant_id, "token": token, "user_ref": request_grant.user_ref});
     }
     Ok(Json(body))
@@ -141,6 +152,16 @@ pub(crate) async fn add_sample(
         .audio_stores
         .get(&destination)
         .ok_or_else(|| ApiError::BadRequest(format!("unknown destination '{destination}'")))?;
+    let user_ref = caller.grant().map(|grant| grant.user_ref.clone());
+    let reservation = crate::quotas::Reservation::create(
+        &state,
+        owner,
+        user_ref.as_deref(),
+        "uploaded_bytes_month",
+        i64::try_from(bytes.len()).unwrap_or(i64::MAX),
+        300,
+    )
+    .await?;
     let audio_id = AudioObjectId::new();
     let key = format!("speakers/{speaker_id}/samples/{audio_id}");
     let mut reader: &[u8] = &bytes;
@@ -180,6 +201,7 @@ pub(crate) async fn add_sample(
             return Err(ApiError::from(error));
         }
     };
+    reservation.commit().await?;
     Ok(Json(json!({"id": sample_id, "audio_id": audio_id})))
 }
 

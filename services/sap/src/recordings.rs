@@ -99,12 +99,22 @@ pub(crate) async fn create_recording(
         RecordingSource::Live => DraftMode::Server,
         RecordingSource::Upload => DraftMode::Server,
     });
+    let prepared_grant = request
+        .grant
+        .as_ref()
+        .map(|request_grant| {
+            crate::grants::prepare_recording_grant(&caller, request.source, request_grant)
+        })
+        .transpose()?;
+    let grant_user_ref = prepared_grant
+        .as_ref()
+        .map(|grant| grant.user_ref().to_owned());
     let live_reservation = if request.source == RecordingSource::Live {
         Some(
             crate::quotas::Reservation::create(
                 &state,
                 owner,
-                None,
+                grant_user_ref.as_deref(),
                 "concurrent_live_sessions",
                 1,
                 86_400,
@@ -119,13 +129,26 @@ pub(crate) async fn create_recording(
         .create_session(owner, &destination, draft_mode, &media_type, policy)
         .await?;
     if let Some(reservation) = live_reservation {
-        state
+        if let Err(error) = state
             .store
             .set_session_quota_reservation(owner, session_id, reservation.id())
-            .await?;
+            .await
+        {
+            let _ = state.store.delete_session(owner, session_id).await;
+            return Err(error.into());
+        }
         let _ = reservation.disarm();
     }
-    let recording_id = state
+    if let Some(user_ref) = grant_user_ref.as_deref()
+        && let Err(error) = state
+            .store
+            .set_session_user_ref(owner, session_id, user_ref)
+            .await
+    {
+        let _ = state.store.delete_session(owner, session_id).await;
+        return Err(error.into());
+    }
+    let recording_id = match state
         .store
         .create_recording(
             owner,
@@ -135,33 +158,29 @@ pub(crate) async fn create_recording(
             request.expected_size_bytes,
             request.checksum_sha256.as_deref(),
         )
-        .await?;
+        .await
+    {
+        Ok(recording_id) => recording_id,
+        Err(error) => {
+            let _ = state.store.delete_session(owner, session_id).await;
+            return Err(error.into());
+        }
+    };
     let record = state
         .store
         .get_recording(owner, recording_id)
         .await?
         .ok_or_else(|| ApiError::Internal("recording disappeared".into()))?;
     let mut body = snapshot(&state, owner, &record).await?;
-    if let Some(request_grant) = &request.grant {
-        let (grant_id, token) = match crate::grants::issue_recording_grant(
-            &state,
-            &caller,
-            recording_id,
-            request.source,
-            request_grant,
-        )
-        .await
-        {
-            Ok(grant) => grant,
-            Err(error) => {
-                let _ = state.store.delete_recording(owner, recording_id).await;
-                return Err(error);
-            }
-        };
-        state
-            .store
-            .set_session_user_ref(owner, record.session_id, &request_grant.user_ref)
-            .await?;
+    if let (Some(prepared), Some(request_grant)) = (prepared_grant, &request.grant) {
+        let (grant_id, token) =
+            match crate::grants::insert_recording_grant(&state, prepared, recording_id).await {
+                Ok(grant) => grant,
+                Err(error) => {
+                    let _ = state.store.delete_recording(owner, recording_id).await;
+                    return Err(error);
+                }
+            };
         body["grant"] = json!({
             "id": grant_id,
             "token": token,
@@ -183,18 +202,13 @@ pub(crate) async fn create_grant(
     let owner = caller.owner()?;
     let recording_id = RecordingId(id);
     let record = require_recording(&state, owner, recording_id).await?;
-    let (grant_id, token) = crate::grants::issue_recording_grant(
-        &state,
-        &caller,
-        recording_id,
-        record.source,
-        &request,
-    )
-    .await?;
+    let prepared = crate::grants::prepare_recording_grant(&caller, record.source, &request)?;
     state
         .store
         .set_session_user_ref(owner, record.session_id, &request.user_ref)
         .await?;
+    let (grant_id, token) =
+        crate::grants::insert_recording_grant(&state, prepared, recording_id).await?;
     Ok(Json(json!({
         "id": grant_id,
         "token": token,

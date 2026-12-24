@@ -640,7 +640,8 @@ impl Store {
         session_id: SessionId,
         user_ref: &str,
     ) -> Result<(), StoreError> {
-        sqlx::query(
+        let mut tx = self.pool.begin().await?;
+        let updated = sqlx::query(
             "UPDATE sessions SET user_ref = $3 \
              WHERE id = $1 AND tenant_id = $2 AND app_id = $4 AND user_ref IS NULL",
         )
@@ -648,8 +649,61 @@ impl Store {
         .bind(owner.tenant_id.0)
         .bind(user_ref)
         .bind(owner.app_id.0)
-        .execute(&self.pool)
-        .await?;
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            == 1;
+        if updated {
+            sqlx::query(
+                "UPDATE session_chunks SET user_ref = $3 \
+                 WHERE session_id = $1 AND tenant_id = $2 AND app_id = $4",
+            )
+            .bind(session_id.0)
+            .bind(owner.tenant_id.0)
+            .bind(user_ref)
+            .bind(owner.app_id.0)
+            .execute(&mut *tx)
+            .await?;
+            sqlx::query(
+                "UPDATE audio_objects SET user_ref = $3 \
+                 WHERE session_id = $1 AND tenant_id = $2 AND app_id = $4",
+            )
+            .bind(session_id.0)
+            .bind(owner.tenant_id.0)
+            .bind(user_ref)
+            .bind(owner.app_id.0)
+            .execute(&mut *tx)
+            .await?;
+            let chunk_bytes: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(SUM(size_bytes), 0)::bigint FROM session_chunks \
+                 WHERE session_id = $1 AND tenant_id = $2 AND app_id = $3",
+            )
+            .bind(session_id.0)
+            .bind(owner.tenant_id.0)
+            .bind(owner.app_id.0)
+            .fetch_one(&mut *tx)
+            .await?;
+            let audio_bytes: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(SUM(size_bytes), 0)::bigint FROM audio_objects \
+                 WHERE session_id = $1 AND tenant_id = $2 AND app_id = $3",
+            )
+            .bind(session_id.0)
+            .bind(owner.tenant_id.0)
+            .bind(owner.app_id.0)
+            .fetch_one(&mut *tx)
+            .await?;
+            let total = chunk_bytes.saturating_add(audio_bytes);
+            if total > 0 {
+                sqlx::query("SELECT account_user_stored_bytes($1, $2, $3, $4)")
+                    .bind(owner.tenant_id.0)
+                    .bind(owner.app_id.0)
+                    .bind(user_ref)
+                    .bind(total)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        tx.commit().await?;
         Ok(())
     }
 
@@ -827,6 +881,17 @@ impl Store {
         claim: &Claim,
         transcript: &Transcript,
     ) -> Result<TranscriptId, StoreError> {
+        self.complete_transcription_with_quota(claim, transcript, None)
+            .await
+    }
+
+    /// Stores a transcript and settles processed-audio quota in the completion transaction.
+    pub async fn complete_transcription_with_quota(
+        &self,
+        claim: &Claim,
+        transcript: &Transcript,
+        processed_audio_quota: Option<(Uuid, i64)>,
+    ) -> Result<TranscriptId, StoreError> {
         let content = serde_json::to_value(transcript)
             .map_err(|error| StoreError::InvalidData(format!("invalid transcript: {error}")))?;
         let transcript_id = TranscriptId::new();
@@ -930,6 +995,17 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         emit_recording_status_event(&mut tx, claim.job_id.0).await?;
+        if let Some((reservation_id, seconds)) = processed_audio_quota {
+            quotas::settle_quota_in_tx(
+                &mut tx,
+                reservation_id,
+                &[QuotaRequest {
+                    dimension: "processed_audio_seconds_month".into(),
+                    amount: seconds.max(0),
+                }],
+            )
+            .await?;
+        }
         tx.commit().await?;
         self.release_job_quota(claim.job_id.0).await?;
         Ok(transcript_id)
@@ -1517,7 +1593,8 @@ impl Store {
         }
         let session_user_ref: Option<String> = row.try_get("user_ref")?;
         let quota_reservation = Uuid::new_v4();
-        self.reserve_quota(
+        quotas::reserve_quota_in_tx(
+            &mut tx,
             quota_reservation,
             owner,
             session_user_ref.as_deref(),
@@ -1633,7 +1710,8 @@ impl Store {
             Vec::new()
         } else {
             let quota_reservation = Uuid::new_v4();
-            self.reserve_quota(
+            quotas::reserve_quota_in_tx(
+                &mut tx,
                 quota_reservation,
                 owner,
                 session_user_ref.as_deref(),
@@ -1689,32 +1767,6 @@ impl Store {
         if completed.rows_affected() != 1 {
             return Err(StoreError::LeaseLost);
         }
-        let audio_id: Uuid = sqlx::query_scalar(
-            "INSERT INTO audio_objects \
-             (id, destination, object_key, media_type, size_bytes, tenant_id, app_id) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7) \
-             ON CONFLICT (destination, object_key) DO UPDATE \
-             SET size_bytes = EXCLUDED.size_bytes, media_type = EXCLUDED.media_type \
-             WHERE audio_objects.tenant_id = EXCLUDED.tenant_id \
-               AND audio_objects.app_id = EXCLUDED.app_id \
-             RETURNING id",
-        )
-        .bind(audio.id.0)
-        .bind(&audio.destination)
-        .bind(&audio.object_key)
-        .bind(&audio.media_type)
-        .bind(audio.size_bytes)
-        .bind(claim.resource_owner.tenant_id.0)
-        .bind(claim.resource_owner.app_id.0)
-        .fetch_one(&mut *tx)
-        .await?;
-        sqlx::query(
-            "UPDATE jobs SET audio_id = $1, status = 'running', updated_at = now() WHERE id = $2",
-        )
-        .bind(audio_id)
-        .bind(claim.job_id.0)
-        .execute(&mut *tx)
-        .await?;
         let stream_id = claim
             .input
             .get("stream_id")
@@ -1725,6 +1777,58 @@ impl Store {
             .get("channel_index")
             .and_then(Value::as_i64)
             .unwrap_or(0);
+        let session_id: Option<Uuid> = sqlx::query_scalar(
+            "SELECT session_id FROM jobs \
+             WHERE id = $1 AND tenant_id = $2 AND app_id = $3",
+        )
+        .bind(claim.job_id.0)
+        .bind(claim.resource_owner.tenant_id.0)
+        .bind(claim.resource_owner.app_id.0)
+        .fetch_optional(&mut *tx)
+        .await?
+        .flatten();
+        if let Some(session_id) = session_id {
+            sqlx::query(
+                "DELETE FROM session_chunks \
+                 WHERE session_id = $1 AND stream_id = $2 AND channel_index = $3 \
+                   AND tenant_id = $4 AND app_id = $5",
+            )
+            .bind(session_id)
+            .bind(i32::try_from(stream_id).unwrap_or(i32::MAX))
+            .bind(i32::try_from(channel_index).unwrap_or(i32::MAX))
+            .bind(claim.resource_owner.tenant_id.0)
+            .bind(claim.resource_owner.app_id.0)
+            .execute(&mut *tx)
+            .await?;
+        }
+        let audio_id: Uuid = sqlx::query_scalar(
+            "INSERT INTO audio_objects \
+             (id, destination, object_key, media_type, size_bytes, session_id, tenant_id, app_id) \
+             SELECT $1, $2, $3, $4, $5, j.session_id, j.tenant_id, j.app_id \
+             FROM jobs j WHERE j.id = $6 \
+             ON CONFLICT (destination, object_key) DO UPDATE \
+             SET size_bytes = EXCLUDED.size_bytes, media_type = EXCLUDED.media_type, \
+                 session_id = COALESCE(audio_objects.session_id, EXCLUDED.session_id), \
+                 user_ref = COALESCE(audio_objects.user_ref, EXCLUDED.user_ref) \
+             WHERE audio_objects.tenant_id = EXCLUDED.tenant_id \
+               AND audio_objects.app_id = EXCLUDED.app_id \
+             RETURNING id",
+        )
+        .bind(audio.id.0)
+        .bind(&audio.destination)
+        .bind(&audio.object_key)
+        .bind(&audio.media_type)
+        .bind(audio.size_bytes)
+        .bind(claim.job_id.0)
+        .fetch_one(&mut *tx)
+        .await?;
+        sqlx::query(
+            "UPDATE jobs SET audio_id = $1, status = 'running', updated_at = now() WHERE id = $2",
+        )
+        .bind(audio_id)
+        .bind(claim.job_id.0)
+        .execute(&mut *tx)
+        .await?;
         sqlx::query(
             "INSERT INTO work_items \
              (id, job_id, kind, input, status, max_attempts, queue, priority, tenant_id, app_id) \
@@ -1924,17 +2028,128 @@ impl Store {
         }))
     }
 
-    /// Stops a conversation. Returns false when it was already stopped or missing.
+    /// Stops a conversation and closes its live session. Returns false when already stopped or missing.
     pub async fn stop_conversation(
         &self,
         owner: ResourceOwner,
         id: ConversationId,
     ) -> Result<bool, StoreError> {
-        let result = sqlx::query(
-            "UPDATE conversations SET state = 'stopped', stopped_at = now() \
-             WHERE id = $1 AND state = 'active' AND tenant_id = $2 AND app_id = $3",
+        let mut tx = self.pool.begin().await?;
+        let session_id: Option<Uuid> = sqlx::query_scalar(
+            "SELECT session_id FROM conversations \
+             WHERE id = $1 AND state = 'active' AND tenant_id = $2 AND app_id = $3 \
+             FOR UPDATE",
         )
         .bind(id.0)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(session_id) = session_id else {
+            tx.commit().await?;
+            return Ok(false);
+        };
+        sqlx::query(
+            "UPDATE conversations SET state = 'stopped', stopped_at = now() \
+             WHERE id = $1 AND tenant_id = $2 AND app_id = $3",
+        )
+        .bind(id.0)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .execute(&mut *tx)
+        .await?;
+        let status: Option<String> = sqlx::query_scalar(
+            "SELECT status FROM sessions \
+             WHERE id = $1 AND tenant_id = $2 AND app_id = $3 FOR UPDATE",
+        )
+        .bind(session_id)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if status.as_deref() == Some("open") {
+            close_session_input(&mut tx, owner, SessionId(session_id)).await?;
+        }
+        tx.commit().await?;
+        self.release_session_quota(session_id).await?;
+        Ok(true)
+    }
+
+    /// Deletes a conversation and its session, releasing the session reservation.
+    pub async fn delete_conversation(
+        &self,
+        owner: ResourceOwner,
+        id: ConversationId,
+    ) -> Result<bool, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let session_id: Option<Uuid> = sqlx::query_scalar(
+            "DELETE FROM conversations \
+             WHERE id = $1 AND tenant_id = $2 AND app_id = $3 \
+             RETURNING session_id",
+        )
+        .bind(id.0)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(session_id) = session_id else {
+            tx.commit().await?;
+            return Ok(false);
+        };
+        let quota: Option<Uuid> = sqlx::query_scalar(
+            "DELETE FROM sessions \
+             WHERE id = $1 AND tenant_id = $2 AND app_id = $3 \
+             RETURNING quota_reservation_id",
+        )
+        .bind(session_id)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .fetch_optional(&mut *tx)
+        .await?
+        .flatten();
+        tx.commit().await?;
+        if let Some(quota) = quota {
+            self.release_quota(quota).await?;
+        }
+        Ok(true)
+    }
+
+    /// Deletes a session and releases its live reservation.
+    pub async fn delete_session(
+        &self,
+        owner: ResourceOwner,
+        session_id: SessionId,
+    ) -> Result<bool, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        let quota: Option<Uuid> = sqlx::query_scalar(
+            "DELETE FROM sessions \
+             WHERE id = $1 AND tenant_id = $2 AND app_id = $3 \
+             RETURNING quota_reservation_id",
+        )
+        .bind(session_id.0)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .fetch_optional(&mut *tx)
+        .await?
+        .flatten();
+        tx.commit().await?;
+        if let Some(quota) = quota {
+            self.release_quota(quota).await?;
+        }
+        Ok(true)
+    }
+
+    /// Deletes a TTS request owned by an app.
+    pub async fn delete_tts_request(
+        &self,
+        owner: ResourceOwner,
+        id: Uuid,
+    ) -> Result<bool, StoreError> {
+        let result = sqlx::query(
+            "DELETE FROM tts_requests \
+             WHERE id = $1 AND tenant_id = $2 AND app_id = $3",
+        )
+        .bind(id)
         .bind(owner.tenant_id.0)
         .bind(owner.app_id.0)
         .execute(&self.pool)
@@ -3321,6 +3536,6 @@ mod tests {
         assert!(store.get_session(owner(), session).await.unwrap().is_none());
         assert!(store.get_job(owner(), job).await.unwrap().is_none());
         assert_eq!(pruned.audio.len(), 1);
-        assert_eq!(pruned.chunk_keys.len(), 1);
+        assert!(pruned.chunk_keys.is_empty());
     }
 }

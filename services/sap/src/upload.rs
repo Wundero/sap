@@ -272,6 +272,14 @@ pub async fn store_chunk(
             let _ = audio_store.delete(&key).await;
             return Err(match error {
                 sap_store::StoreError::Validation(message) => UploadError::fatal("closed", message),
+                sap_store::StoreError::Database(ref database)
+                    if database
+                        .as_database_error()
+                        .map(|db| db.message())
+                        .is_some_and(|message| message.starts_with("quota_exceeded:")) =>
+                {
+                    UploadError::protocol("quota_exceeded", "recording upload quota exceeded")
+                }
                 other => UploadError::fatal("store_error", other.to_string()),
             });
         }

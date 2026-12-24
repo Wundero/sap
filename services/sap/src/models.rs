@@ -259,7 +259,7 @@ pub(crate) async fn manifest(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
 ) -> Result<Json<Value>, ApiError> {
-    caller.require(Action::ModelsRead)?;
+    caller.require_delegated(Action::ModelsRead)?;
     let Some(store) = &state.models else {
         return Ok(Json(json!({"models": []})));
     };
@@ -275,7 +275,7 @@ pub(crate) async fn serve_file(
     AxumPath((model_id, file_name)): AxumPath<(String, String)>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    caller.require(Action::ModelsRead)?;
+    caller.require_delegated(Action::ModelsRead)?;
     let store = state
         .models
         .as_ref()

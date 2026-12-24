@@ -64,6 +64,15 @@ pub(crate) async fn create_session(
     } else {
         request.policy
     };
+    let reservation = crate::quotas::Reservation::create(
+        &state,
+        owner,
+        None,
+        "concurrent_live_sessions",
+        1,
+        86_400,
+    )
+    .await?;
     let id = state
         .store
         .create_session(
@@ -74,7 +83,16 @@ pub(crate) async fn create_session(
             policy,
         )
         .await?;
-    let recording_id = state
+    if let Err(error) = state
+        .store
+        .set_session_quota_reservation(owner, id, reservation.id())
+        .await
+    {
+        let _ = state.store.delete_session(owner, id).await;
+        return Err(error.into());
+    }
+    let _ = reservation.disarm();
+    let recording_id = match state
         .store
         .create_recording(
             owner,
@@ -84,7 +102,14 @@ pub(crate) async fn create_session(
             None,
             None,
         )
-        .await?;
+        .await
+    {
+        Ok(recording_id) => recording_id,
+        Err(error) => {
+            let _ = state.store.delete_session(owner, id).await;
+            return Err(error.into());
+        }
+    };
     Ok(Json(json!({
         "id": id,
         "recording_id": recording_id,

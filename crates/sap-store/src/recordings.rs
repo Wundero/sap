@@ -288,7 +288,8 @@ impl Store {
             ));
         }
         let quota_reservation = Uuid::new_v4();
-        self.reserve_quota(
+        crate::quotas::reserve_quota_in_tx(
+            &mut tx,
             quota_reservation,
             owner,
             session_user_ref.as_deref(),

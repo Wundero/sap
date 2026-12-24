@@ -53,6 +53,8 @@ pub enum Action {
     ConversationUse,
     /// Read conversations.
     ConversationRead,
+    /// Revoke delegated resource grants.
+    GrantsManage,
     /// Manage platform configuration.
     Admin,
 }
@@ -61,6 +63,7 @@ impl Action {
     fn scope(self) -> Option<&'static str> {
         match self {
             Self::ModelsRead | Self::Admin => None,
+            Self::GrantsManage => Some("grants:manage"),
             Self::AudioWrite => Some("audio:write"),
             Self::JobsCreate => Some("audio:write"),
             Self::JobsRead | Self::TranscriptRead => Some("jobs:read"),
@@ -97,6 +100,15 @@ impl Role {
             "member" => Some(Self::Member),
             "viewer" => Some(Self::Viewer),
             _ => None,
+        }
+    }
+
+    /// Returns the stored role name.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Sysadmin => "sysadmin",
+            Self::Member => "member",
+            Self::Viewer => "viewer",
         }
     }
 }
@@ -152,6 +164,11 @@ impl Caller {
         if self.grant.is_some() {
             return Err(AuthError::Forbidden);
         }
+        self.check_permission(action)
+    }
+
+    /// Checks an operation that allows any valid delegated grant with permission.
+    pub fn require_delegated(&self, action: Action) -> Result<(), AuthError> {
         self.check_permission(action)
     }
 
@@ -432,7 +449,26 @@ impl AuthService {
             .await
             .map_err(|_| AuthError::Unauthorized)?
             .ok_or(AuthError::Unauthorized)?;
-        caller_from_grant(ticket.grant)
+        let role = Role::parse(&ticket.role).ok_or(AuthError::Unauthorized)?;
+        let grant = match (ticket.grant_id, ticket.expires_in) {
+            (Some(id), Some(expires_in)) => Some(GrantBinding {
+                id,
+                resource_kind: ticket.resource_kind,
+                resource_id: ticket.resource_id,
+                user_ref: ticket.user_ref.unwrap_or_default(),
+                expires_in: Duration::from_secs(u64::try_from(expires_in).unwrap_or(0)),
+            }),
+            (None, None) => None,
+            _ => return Err(AuthError::Unauthorized),
+        };
+        Ok(Caller {
+            principal_id: ticket.principal_id,
+            tenant_id: Some(ticket.owner.tenant_id),
+            app_id: Some(ticket.owner.app_id),
+            role,
+            scopes: ticket.scopes.into_iter().collect(),
+            grant,
+        })
     }
 
     /// Ensures rows exist for explicit loopback development mode.
@@ -523,6 +559,7 @@ pub fn all_scopes() -> HashSet<String> {
         "tts:use",
         "conversation:use",
         "metrics:read",
+        "grants:manage",
     ]
     .into_iter()
     .map(str::to_owned)

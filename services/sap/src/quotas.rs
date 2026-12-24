@@ -28,29 +28,30 @@ pub fn valid_dimension(dimension: &str) -> bool {
     DIMENSIONS.contains(&dimension)
 }
 
-/// Estimates and charges LLM tokens for a completed reply.
+/// Estimates LLM tokens from character counts using a four-characters-per-token shortcut.
 // shortcut: provider usage counts are unavailable, so tokens are estimated at four characters each; switch when agent responses expose usage.
-pub(crate) async fn account_llm_estimate(
+#[must_use]
+pub(crate) fn estimate_llm_tokens(input: &str, output: &str) -> i64 {
+    let characters = input.chars().count().saturating_add(output.chars().count());
+    i64::try_from(characters.div_ceil(4)).unwrap_or(i64::MAX)
+}
+
+/// Reserves an input-based LLM token estimate before calling the provider.
+pub(crate) async fn reserve_llm_tokens(
     state: &AppState,
     owner: ResourceOwner,
     user_ref: Option<&str>,
     input: &str,
-    output: &str,
-) -> Result<(), ApiError> {
-    let characters = input.chars().count().saturating_add(output.chars().count());
-    let tokens = i64::try_from(characters.div_ceil(4)).unwrap_or(i64::MAX);
-    if tokens == 0 {
-        return Ok(());
-    }
-    let reservation =
-        Reservation::create(state, owner, user_ref, "llm_tokens_month", tokens, 300).await?;
-    reservation.commit().await
+) -> Result<Reservation, ApiError> {
+    let estimate = estimate_llm_tokens(input, "").max(1);
+    Reservation::create(state, owner, user_ref, "llm_tokens_month", estimate, 300).await
 }
 
 /// Reservation guard used by operations that learn their actual amount after work.
 pub(crate) struct Reservation {
     state: AppState,
     id: Uuid,
+    dimension: String,
     settled: bool,
 }
 
@@ -81,6 +82,7 @@ impl Reservation {
         Ok(Self {
             state: state.clone(),
             id,
+            dimension: dimension.to_owned(),
             settled: false,
         })
     }
@@ -100,6 +102,22 @@ impl Reservation {
     pub(crate) async fn commit(mut self) -> Result<(), ApiError> {
         self.settled = true;
         self.state.store.commit_quota(self.id).await?;
+        Ok(())
+    }
+
+    /// Converts the reservation to actual consumption.
+    pub(crate) async fn settle(mut self, amount: i64) -> Result<(), ApiError> {
+        self.settled = true;
+        self.state
+            .store
+            .settle_quota(
+                self.id,
+                &[QuotaRequest {
+                    dimension: self.dimension.clone(),
+                    amount: amount.max(0),
+                }],
+            )
+            .await?;
         Ok(())
     }
 }

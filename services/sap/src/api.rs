@@ -193,36 +193,96 @@ async fn authenticate(
     mut request: Request,
     next: Next,
 ) -> Response {
+    let source = connect_info
+        .map(|ConnectInfo(address)| address.ip().to_string())
+        .unwrap_or_else(|| "unknown".into());
+    let source_key = format!("source:{source}");
     let path = request.uri().path();
-    let has_ticket = request
-        .uri()
-        .query()
-        .is_some_and(|query| query.split('&').any(|pair| pair.starts_with("ticket=")));
-    if has_ticket
-        && (path.starts_with("/v1/recordings/") || path.starts_with("/v1/conversations/"))
-        && path.ends_with("/stream")
+    let ticket = request.uri().query().and_then(|query| {
+        query.split('&').find_map(|pair| {
+            pair.strip_prefix("ticket=")
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        })
+    });
+    let ticket_target = ticket.as_deref().and_then(|_| ticket_target(path));
+    let failure_key = if ticket_target.is_some() {
+        format!(
+            "{source}:ticket:{:?}",
+            crate::auth::hash_credential(ticket.as_deref().unwrap_or("missing"))
+        )
+    } else {
+        let authorization = request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok());
+        format!(
+            "{source}:{:?}",
+            crate::auth::hash_credential(authorization.unwrap_or("missing"))
+        )
+    };
+    for key in [&source_key, &failure_key] {
+        if state
+            .store
+            .auth_failure_limited(key, 20)
+            .await
+            .unwrap_or(false)
+        {
+            return ApiError::RateLimited.into_response();
+        }
+    }
+    if let (Some(ticket), Some((resource_kind, resource_id, operation))) =
+        (ticket.as_deref(), ticket_target)
     {
-        return next.run(request).await;
+        let origin = request
+            .headers()
+            .get(header::ORIGIN)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        match state
+            .auth
+            .authenticate_ticket(
+                ticket,
+                resource_kind,
+                resource_id,
+                operation,
+                origin.as_deref(),
+            )
+            .await
+        {
+            Ok(caller) => {
+                if let Ok(owner) = caller.owner() {
+                    let user_ref = caller.grant().map(|grant| grant.user_ref.clone());
+                    match state
+                        .store
+                        .check_rate_limit(
+                            owner,
+                            user_ref.as_deref(),
+                            crate::quotas::REQUESTS_PER_MINUTE,
+                        )
+                        .await
+                    {
+                        Ok(sap_store::RateLimitDecision::Allowed) => {}
+                        Ok(sap_store::RateLimitDecision::Limited) => {
+                            return ApiError::RateLimited.into_response();
+                        }
+                        Err(error) => return ApiError::from(error).into_response(),
+                    }
+                }
+                request.extensions_mut().insert(caller);
+                return next.run(request).await;
+            }
+            Err(error) => {
+                let _ = state.store.record_auth_failure(&source_key).await;
+                let _ = state.store.record_auth_failure(&failure_key).await;
+                return error.into_response();
+            }
+        }
     }
     let authorization = request
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok());
-    let source = connect_info
-        .map(|ConnectInfo(address)| address.ip().to_string())
-        .unwrap_or_else(|| "unknown".into());
-    let failure_key = format!(
-        "{source}:{:?}",
-        crate::auth::hash_credential(authorization.unwrap_or("missing"))
-    );
-    if state
-        .store
-        .auth_failure_limited(&failure_key, 20)
-        .await
-        .unwrap_or(false)
-    {
-        return ApiError::RateLimited.into_response();
-    }
     match state.auth.authenticate(authorization).await {
         Ok(caller) => {
             if let Ok(owner) = caller.owner() {
@@ -247,9 +307,32 @@ async fn authenticate(
             next.run(request).await
         }
         Err(error) => {
+            let _ = state.store.record_auth_failure(&source_key).await;
             let _ = state.store.record_auth_failure(&failure_key).await;
             error.into_response()
         }
+    }
+}
+
+fn ticket_target(path: &str) -> Option<(sap_domain::ResourceKind, Uuid, &'static str)> {
+    let segments: Vec<&str> = path.trim_matches('/').split('/').collect();
+    match segments.as_slice() {
+        ["v1", "recordings", id, "stream"] => Some((
+            sap_domain::ResourceKind::Recording,
+            id.parse().ok()?,
+            "stream",
+        )),
+        ["v1", "recordings", id, "events", "stream"] => Some((
+            sap_domain::ResourceKind::Recording,
+            id.parse().ok()?,
+            "events",
+        )),
+        ["v1", "conversations", id, "stream"] => Some((
+            sap_domain::ResourceKind::Conversation,
+            id.parse().ok()?,
+            "stream",
+        )),
+        _ => None,
     }
 }
 
@@ -355,6 +438,7 @@ async fn upload_audio(
     {
         Ok(recording_id) => recording_id,
         Err(error) => {
+            let _ = state.store.delete_session(owner, session_id).await;
             let _ = audio_store.delete(&key).await;
             return Err(error.into());
         }
@@ -364,10 +448,11 @@ async fn upload_audio(
         .create_audio_linked(owner, &audio, session_id)
         .await
     {
+        let _ = state.store.delete_recording(owner, recording_id).await;
         let _ = audio_store.delete(&key).await;
         return Err(error.into());
     }
-    reservation.commit().await?;
+    reservation.settle(size_bytes).await?;
     Ok(Json(json!({
         "id": id,
         "size_bytes": size_bytes,

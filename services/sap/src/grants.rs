@@ -3,7 +3,7 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::HeaderMap;
-use sap_domain::{RecordingId, RecordingSource, ResourceKind};
+use sap_domain::{RecordingId, RecordingSource, ResourceKind, ResourceOwner};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -34,46 +34,84 @@ pub(crate) struct NewGrant {
     pub ttl_seconds: Option<i64>,
 }
 
-/// Issues a recording grant for a recording owned by the caller's app.
-pub(crate) async fn issue_recording_grant(
-    state: &AppState,
+/// A validated grant ready to insert after its resource exists.
+pub(crate) struct PreparedGrant {
+    grant_id: Uuid,
+    token: String,
+    secret_hash: Vec<u8>,
+    owner: ResourceOwner,
+    user_ref: String,
+    role: String,
+    scopes: Vec<String>,
+    ttl_seconds: i64,
+}
+
+impl PreparedGrant {
+    /// Returns the billing user reference bound to the future grant.
+    pub(crate) fn user_ref(&self) -> &str {
+        &self.user_ref
+    }
+}
+
+/// Validates a recording grant request before reserving or creating resources.
+pub(crate) fn prepare_recording_grant(
     caller: &Caller,
-    recording_id: RecordingId,
     source: RecordingSource,
     request: &NewGrant,
-) -> Result<(Uuid, String), ApiError> {
+) -> Result<PreparedGrant, ApiError> {
     let (action, defaults): (Action, &[&str]) = match source {
         RecordingSource::Live => (Action::LiveUse, &["jobs:read", "live:use", "audio:write"]),
         RecordingSource::Upload => (Action::AudioWrite, &["jobs:read", "audio:write"]),
     };
-    issue_grant(
-        state,
-        caller,
-        ResourceKind::Recording,
-        recording_id.0,
-        action,
-        defaults,
-        request,
-    )
-    .await
+    prepare_grant(caller, action, defaults, request)
 }
 
-pub(crate) async fn issue_conversation_grant(
+/// Inserts a prepared recording grant after the recording exists.
+pub(crate) async fn insert_recording_grant(
     state: &AppState,
-    caller: &Caller,
-    conversation_id: Uuid,
-    request: &NewGrant,
+    prepared: PreparedGrant,
+    recording_id: RecordingId,
 ) -> Result<(Uuid, String), ApiError> {
-    issue_grant(
-        state,
+    insert_prepared_grant(state, prepared, ResourceKind::Recording, recording_id.0).await
+}
+
+/// Validates a conversation grant request before reserving or creating resources.
+pub(crate) fn prepare_conversation_grant(
+    caller: &Caller,
+    request: &NewGrant,
+) -> Result<PreparedGrant, ApiError> {
+    prepare_grant(
         caller,
-        ResourceKind::Conversation,
-        conversation_id,
         Action::ConversationUse,
         &["jobs:read", "live:use", "conversation:use", "tts:use"],
         request,
     )
-    .await
+}
+
+/// Inserts a prepared conversation grant after the conversation exists.
+pub(crate) async fn insert_conversation_grant(
+    state: &AppState,
+    prepared: PreparedGrant,
+    conversation_id: Uuid,
+) -> Result<(Uuid, String), ApiError> {
+    insert_prepared_grant(state, prepared, ResourceKind::Conversation, conversation_id).await
+}
+
+/// Validates a speaker grant request before creating the speaker.
+pub(crate) fn prepare_speaker_grant(
+    caller: &Caller,
+    request: &NewGrant,
+) -> Result<PreparedGrant, ApiError> {
+    prepare_grant(caller, Action::SnippetsWrite, &["snippets:write"], request)
+}
+
+/// Inserts a prepared speaker grant after the speaker exists.
+pub(crate) async fn insert_speaker_grant(
+    state: &AppState,
+    prepared: PreparedGrant,
+    speaker_id: Uuid,
+) -> Result<(Uuid, String), ApiError> {
+    insert_prepared_grant(state, prepared, ResourceKind::Speaker, speaker_id).await
 }
 
 pub(crate) async fn issue_speaker_grant(
@@ -82,16 +120,25 @@ pub(crate) async fn issue_speaker_grant(
     speaker_id: Uuid,
     request: &NewGrant,
 ) -> Result<(Uuid, String), ApiError> {
-    issue_grant(
-        state,
-        caller,
-        ResourceKind::Speaker,
-        speaker_id,
-        Action::SnippetsWrite,
-        &["snippets:write"],
-        request,
-    )
-    .await
+    let prepared = prepare_speaker_grant(caller, request)?;
+    insert_speaker_grant(state, prepared, speaker_id).await
+}
+
+/// Validates a TTS grant request before creating the TTS request.
+pub(crate) fn prepare_tts_grant(
+    caller: &Caller,
+    request: &NewGrant,
+) -> Result<PreparedGrant, ApiError> {
+    prepare_grant(caller, Action::TtsUse, &["tts:use"], request)
+}
+
+/// Inserts a prepared TTS grant after the TTS request exists.
+pub(crate) async fn insert_tts_grant(
+    state: &AppState,
+    prepared: PreparedGrant,
+    request_id: Uuid,
+) -> Result<(Uuid, String), ApiError> {
+    insert_prepared_grant(state, prepared, ResourceKind::TtsRequest, request_id).await
 }
 
 pub(crate) async fn issue_tts_grant(
@@ -100,27 +147,16 @@ pub(crate) async fn issue_tts_grant(
     request_id: Uuid,
     request: &NewGrant,
 ) -> Result<(Uuid, String), ApiError> {
-    issue_grant(
-        state,
-        caller,
-        ResourceKind::TtsRequest,
-        request_id,
-        Action::TtsUse,
-        &["tts:use"],
-        request,
-    )
-    .await
+    let prepared = prepare_tts_grant(caller, request)?;
+    insert_tts_grant(state, prepared, request_id).await
 }
 
-async fn issue_grant(
-    state: &AppState,
+fn prepare_grant(
     caller: &Caller,
-    resource_kind: ResourceKind,
-    resource_id: Uuid,
     action: Action,
     default_scopes: &[&str],
     request: &NewGrant,
-) -> Result<(Uuid, String), ApiError> {
+) -> Result<PreparedGrant, ApiError> {
     caller.require(action)?;
     if caller.role == Role::Viewer {
         return Err(ApiError::Forbidden);
@@ -163,26 +199,44 @@ async fn issue_grant(
         .ttl_seconds
         .unwrap_or(DEFAULT_GRANT_TTL_SECONDS)
         .clamp(MIN_GRANT_TTL_SECONDS, MAX_GRANT_TTL_SECONDS);
-    let secret = generate_api_key("sapg_");
-    let grant_id = Uuid::new_v4();
+    let token = generate_api_key("sapg_");
+    let secret_hash = hash_credential(&token);
+    Ok(PreparedGrant {
+        grant_id: Uuid::new_v4(),
+        token,
+        secret_hash,
+        owner,
+        user_ref: request.user_ref.clone(),
+        role: role.to_owned(),
+        scopes,
+        ttl_seconds: ttl,
+    })
+}
+
+async fn insert_prepared_grant(
+    state: &AppState,
+    prepared: PreparedGrant,
+    resource_kind: ResourceKind,
+    resource_id: Uuid,
+) -> Result<(Uuid, String), ApiError> {
     let created = state
         .store
         .create_resource_grant(
-            grant_id,
-            owner,
+            prepared.grant_id,
+            prepared.owner,
             resource_kind,
             resource_id,
-            &request.user_ref,
-            role,
-            &scopes,
-            &hash_credential(&secret),
-            ttl,
+            &prepared.user_ref,
+            &prepared.role,
+            &prepared.scopes,
+            &prepared.secret_hash,
+            prepared.ttl_seconds,
         )
         .await?;
     if !created {
         return Err(ApiError::NotFound("resource not found".into()));
     }
-    Ok((grant_id, secret))
+    Ok((prepared.grant_id, prepared.token))
 }
 
 /// Revokes one grant belonging to the caller's app.
@@ -191,7 +245,7 @@ pub(crate) async fn revoke_grant(
     AuthCaller(caller): AuthCaller,
     Path(grant_id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
-    caller.require(Action::JobsRead)?;
+    caller.require(Action::GrantsManage)?;
     if caller.role == Role::Viewer {
         return Err(ApiError::Forbidden);
     }
@@ -217,31 +271,40 @@ pub(crate) async fn create_live_ticket(
     headers: HeaderMap,
     Json(request): Json<CreateTicket>,
 ) -> Result<Json<Value>, ApiError> {
-    let grant = caller.grant().ok_or(ApiError::Forbidden)?.clone();
-    if request.operation != "stream" {
-        return Err(ApiError::BadRequest(
-            "only stream tickets are supported".into(),
-        ));
-    }
     let owner = caller.owner()?;
-    let path = match request.resource_kind {
-        ResourceKind::Recording => {
+    let (action, path, operation) = match (request.resource_kind, request.operation.as_str()) {
+        (ResourceKind::Recording, "stream") => {
             let record = state
                 .store
                 .get_recording(owner, RecordingId(request.resource_id))
                 .await?
                 .ok_or_else(|| ApiError::NotFound("recording not found".into()))?;
-            caller.require_resource(
-                match record.source {
-                    RecordingSource::Live => Action::LiveUse,
-                    RecordingSource::Upload => Action::AudioWrite,
-                },
-                ResourceKind::Recording,
-                request.resource_id,
-            )?;
-            format!("/v1/recordings/{}/stream", request.resource_id)
+            let action = match record.source {
+                RecordingSource::Live => Action::LiveUse,
+                RecordingSource::Upload => Action::AudioWrite,
+            };
+            (
+                action,
+                format!("/v1/recordings/{}/stream", request.resource_id),
+                "stream",
+            )
         }
-        ResourceKind::Conversation => {
+        (ResourceKind::Recording, "events") => {
+            if state
+                .store
+                .get_recording(owner, RecordingId(request.resource_id))
+                .await?
+                .is_none()
+            {
+                return Err(ApiError::NotFound("recording not found".into()));
+            }
+            (
+                Action::JobsRead,
+                format!("/v1/recordings/{}/events/stream", request.resource_id),
+                "events",
+            )
+        }
+        (ResourceKind::Conversation, "stream") => {
             let conversation_id = sap_domain::ConversationId(request.resource_id);
             if state
                 .store
@@ -251,37 +314,66 @@ pub(crate) async fn create_live_ticket(
             {
                 return Err(ApiError::NotFound("conversation not found".into()));
             }
-            caller.require_resource(
+            (
                 Action::ConversationUse,
-                ResourceKind::Conversation,
-                request.resource_id,
-            )?;
-            format!("/v1/conversations/{}/stream", request.resource_id)
+                format!("/v1/conversations/{}/stream", request.resource_id),
+                "stream",
+            )
+        }
+        (ResourceKind::Recording | ResourceKind::Conversation, _) => {
+            return Err(ApiError::BadRequest("unsupported ticket operation".into()));
         }
         _ => {
             return Err(ApiError::BadRequest("unsupported ticket resource".into()));
         }
     };
+    if caller.grant().is_some() {
+        caller.require_resource(action, request.resource_kind, request.resource_id)?;
+    } else {
+        caller.require(action)?;
+    }
     let origin = headers
         .get(axum::http::header::ORIGIN)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
     let ticket = generate_api_key("sapt_");
     let id = Uuid::new_v4();
-    let created = state
-        .store
-        .issue_live_ticket(
-            id,
-            &hash_credential(&ticket),
-            owner,
-            grant.id,
-            request.resource_kind,
-            request.resource_id,
-            "stream",
-            origin.as_deref(),
-            TICKET_TTL_SECONDS,
-        )
-        .await?;
+    let ticket_hash = hash_credential(&ticket);
+    let created = if let Some(grant) = caller.grant() {
+        state
+            .store
+            .issue_live_ticket(
+                id,
+                &ticket_hash,
+                owner,
+                grant.id,
+                request.resource_kind,
+                request.resource_id,
+                operation,
+                origin.as_deref(),
+                TICKET_TTL_SECONDS,
+            )
+            .await?
+    } else {
+        let scopes: Vec<String> = caller.scopes.iter().cloned().collect();
+        state
+            .store
+            .issue_principal_live_ticket(
+                id,
+                &ticket_hash,
+                owner,
+                caller.principal_id,
+                request.resource_kind,
+                request.resource_id,
+                operation,
+                origin.as_deref(),
+                caller.role.as_str(),
+                &scopes,
+                None,
+                TICKET_TTL_SECONDS,
+            )
+            .await?
+    };
     if !created {
         return Err(ApiError::Forbidden);
     }

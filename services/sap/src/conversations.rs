@@ -72,16 +72,24 @@ pub(crate) async fn create_conversation(
     } else {
         request.policy
     };
+    let prepared_grant = request
+        .grant
+        .as_ref()
+        .map(|request_grant| crate::grants::prepare_conversation_grant(&caller, request_grant))
+        .transpose()?;
+    let user_ref = prepared_grant
+        .as_ref()
+        .map(crate::grants::PreparedGrant::user_ref);
     let reservation = crate::quotas::Reservation::create(
         &state,
         owner,
-        None,
+        user_ref,
         "concurrent_live_sessions",
         1,
         86_400,
     )
     .await?;
-    let session_id = state
+    let session_id = match state
         .store
         .create_session(
             owner,
@@ -90,12 +98,29 @@ pub(crate) async fn create_conversation(
             &request.media_type,
             policy,
         )
-        .await?;
-    state
+        .await
+    {
+        Ok(session_id) => session_id,
+        Err(error) => return Err(error.into()),
+    };
+    if let Err(error) = state
         .store
         .set_session_quota_reservation(owner, session_id, reservation.id())
-        .await?;
+        .await
+    {
+        let _ = state.store.delete_session(owner, session_id).await;
+        return Err(error.into());
+    }
     let _ = reservation.disarm();
+    if let Some(user_ref) = user_ref
+        && let Err(error) = state
+            .store
+            .set_session_user_ref(owner, session_id, user_ref)
+            .await
+    {
+        let _ = state.store.delete_session(owner, session_id).await;
+        return Err(error.into());
+    }
     let config = json!({
         "voice": request.voice,
         "language": request.language,
@@ -104,10 +129,17 @@ pub(crate) async fn create_conversation(
         "wake_phrase_tolerance": request.wake_phrase_tolerance.unwrap_or(0.3),
         "wake_backend": request.wake_backend.unwrap_or_else(|| "text".into()),
     });
-    let id = state
+    let id = match state
         .store
         .create_conversation(owner, session_id, config)
-        .await?;
+        .await
+    {
+        Ok(id) => id,
+        Err(error) => {
+            let _ = state.store.delete_session(owner, session_id).await;
+            return Err(error.into());
+        }
+    };
     let mut body = json!({
         "id": id,
         "session_id": session_id,
@@ -115,26 +147,20 @@ pub(crate) async fn create_conversation(
         "session_stream_url": format!("/v1/sessions/{session_id}/stream"),
         "stop_url": format!("/v1/conversations/{id}/stop"),
     });
-    if let Some(request_grant) = &request.grant {
-        let (grant_id, token) =
-            match crate::grants::issue_conversation_grant(&state, &caller, id.0, request_grant)
-                .await
-            {
-                Ok(grant) => grant,
-                Err(error) => {
-                    let _ = state.store.stop_conversation(owner, id).await;
-                    return Err(error);
-                }
-            };
-        state
-            .store
-            .set_session_user_ref(owner, session_id, &request_grant.user_ref)
-            .await?;
-        body["grant"] = json!({
-            "id": grant_id,
-            "token": token,
-            "user_ref": request_grant.user_ref,
-        });
+    if let (Some(prepared), Some(request_grant)) = (prepared_grant, &request.grant) {
+        match crate::grants::insert_conversation_grant(&state, prepared, id.0).await {
+            Ok((grant_id, token)) => {
+                body["grant"] = json!({
+                    "id": grant_id,
+                    "token": token,
+                    "user_ref": request_grant.user_ref,
+                });
+            }
+            Err(error) => {
+                let _ = state.store.delete_conversation(owner, id).await;
+                return Err(error);
+            }
+        }
     }
     Ok(Json(body))
 }
@@ -155,12 +181,13 @@ pub(crate) async fn create_conversation_grant(
         .get_conversation(owner, id)
         .await?
         .ok_or_else(|| ApiError::NotFound("conversation not found".into()))?;
-    let (grant_id, token) =
-        crate::grants::issue_conversation_grant(&state, &caller, conversation_id, &request).await?;
+    let prepared = crate::grants::prepare_conversation_grant(&caller, &request)?;
     state
         .store
         .set_session_user_ref(owner, conversation.session_id, &request.user_ref)
         .await?;
+    let (grant_id, token) =
+        crate::grants::insert_conversation_grant(&state, prepared, conversation_id).await?;
     Ok(Json(json!({
         "id": grant_id,
         "token": token,
@@ -243,13 +270,16 @@ pub(crate) async fn create_turn(
         .agent
         .as_ref()
         .ok_or_else(|| ApiError::Unavailable("LLM is not configured".into()))?;
+    let user_ref = caller.grant().map(|grant| grant.user_ref.clone());
+    let llm_reservation =
+        crate::quotas::reserve_llm_tokens(&state, owner, user_ref.as_deref(), &request.text)
+            .await?;
     let reply = agent
         .answer(&request.text)
         .await
         .map_err(ApiError::Upstream)?;
-    let user_ref = caller.grant().map(|grant| grant.user_ref.clone());
-    crate::quotas::account_llm_estimate(&state, owner, user_ref.as_deref(), &request.text, &reply)
-        .await?;
+    let tokens = crate::quotas::estimate_llm_tokens(&request.text, &reply);
+    llm_reservation.settle(tokens).await?;
     let turn_id = state
         .store
         .add_turn(owner, conversation.id, &request.text, &reply)
@@ -284,6 +314,16 @@ pub(crate) async fn turn_audio(
         .ok_or_else(|| ApiError::Unavailable("TTS is not configured".into()))?;
     let voice = conversation.config.get("voice").and_then(Value::as_str);
     let language = conversation.config.get("language").and_then(Value::as_str);
+    let user_ref = caller.grant().map(|grant| grant.user_ref.clone());
+    let reservation = crate::quotas::Reservation::create(
+        &state,
+        owner,
+        user_ref.as_deref(),
+        "tts_characters_month",
+        i64::try_from(turn.assistant_text.chars().count()).unwrap_or(i64::MAX),
+        300,
+    )
+    .await?;
     let result = tts
         .start(&state.store, owner, &turn.assistant_text, language, voice)
         .await
@@ -293,6 +333,7 @@ pub(crate) async fn turn_audio(
             }
             TtsError::Store(error) => ApiError::from(error),
         })?;
+    reservation.commit().await?;
     Ok(crate::tts::tts_response(result))
 }
 
@@ -465,7 +506,15 @@ async fn handle_conversation_socket(
                         continue;
                     }
                 };
-                match crate::upload::store_chunk(&state, owner, None, session.id, &chunk).await {
+                match crate::upload::store_chunk(
+                    &state,
+                    owner,
+                    user_ref.as_deref(),
+                    session.id,
+                    &chunk,
+                )
+                .await
+                {
                     Ok(ack) => {
                         let _ = crate::session::send(&mut socket, ack).await;
                     }
@@ -631,6 +680,18 @@ async fn run_agent_turn(
         .await;
         return None;
     };
+    let llm_reservation =
+        match crate::quotas::reserve_llm_tokens(state, owner, user_ref, text).await {
+            Ok(reservation) => reservation,
+            Err(error) => {
+                let _ = crate::session::send(
+                    socket,
+                    json!({"type": "error", "message": error.to_string()}),
+                )
+                .await;
+                return None;
+            }
+        };
     let mut token_rx = match agent.stream_answer(text).await {
         Ok(receiver) => receiver,
         Err(error) => {
@@ -689,12 +750,39 @@ async fn run_agent_turn(
         let Some(tts) = &state.tts else {
             continue;
         };
+        let tts_reservation = match crate::quotas::Reservation::create(
+            state,
+            owner,
+            user_ref,
+            "tts_characters_month",
+            i64::try_from(sentence.chars().count()).unwrap_or(i64::MAX),
+            300,
+        )
+        .await
+        {
+            Ok(reservation) => reservation,
+            Err(error) => {
+                let _ = crate::session::send(
+                    socket,
+                    json!({"type": "error", "message": error.to_string()}),
+                )
+                .await;
+                continue;
+            }
+        };
         let Ok(mut audio) = tts
             .start(&state.store, owner, &sentence, language, voice)
             .await
         else {
             continue;
         };
+        if let Err(error) = tts_reservation.commit().await {
+            let _ = crate::session::send(
+                socket,
+                json!({"type": "error", "message": error.to_string()}),
+            )
+            .await;
+        }
         let _ = crate::session::send(
             socket,
             json!({"type": "tts_start", "request_id": audio.request_id}),
@@ -724,12 +812,11 @@ async fn run_agent_turn(
         }
     }
     let reply = sentences.join(" ");
-    if let Err(error) =
-        crate::quotas::account_llm_estimate(state, owner, user_ref, text, &reply).await
-    {
+    let tokens = crate::quotas::estimate_llm_tokens(text, &reply);
+    if let Err(error) = llm_reservation.settle(tokens).await {
         let _ = crate::session::send(
             socket,
-            json!({"type": "error", "message": format!("{error:?}")}),
+            json!({"type": "error", "message": error.to_string()}),
         )
         .await;
         return None;

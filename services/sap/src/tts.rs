@@ -284,12 +284,22 @@ pub(crate) async fn create_tts_resource(
 ) -> Result<Json<Value>, ApiError> {
     caller.require(Action::TtsUse)?;
     let owner = caller.owner()?;
+    let prepared_grant = request
+        .grant
+        .as_ref()
+        .map(|request_grant| crate::grants::prepare_tts_grant(&caller, request_grant))
+        .transpose()?;
     let id = Uuid::new_v4();
     state.store.create_tts_request(owner, id).await?;
     let mut body = json!({"id": id});
-    if let Some(request_grant) = &request.grant {
-        let (grant_id, token) =
-            crate::grants::issue_tts_grant(&state, &caller, id, request_grant).await?;
+    if let (Some(prepared), Some(request_grant)) = (prepared_grant, &request.grant) {
+        let (grant_id, token) = match crate::grants::insert_tts_grant(&state, prepared, id).await {
+            Ok(grant) => grant,
+            Err(error) => {
+                let _ = state.store.delete_tts_request(owner, id).await;
+                return Err(error);
+            }
+        };
         body["grant"] = json!({"id": grant_id, "token": token, "user_ref": request_grant.user_ref});
     }
     Ok(Json(body))

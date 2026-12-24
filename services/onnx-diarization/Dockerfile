@@ -20,7 +20,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Download pre-built sherpa-onnx shared libraries so the Rust crate can link.
-ENV SHERPA_ONNX_VERSION=1.13.4
+ENV SHERPA_ONNX_VERSION=2.0.4
 RUN curl -sL -o sherpa-onnx-lib.tar.bz2 \
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/v${SHERPA_ONNX_VERSION}/sherpa-onnx-v${SHERPA_ONNX_VERSION}-linux-x64-shared-lib.tar.bz2" \
     && tar -xjf sherpa-onnx-lib.tar.bz2 \

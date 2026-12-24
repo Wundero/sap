@@ -1,69 +1,37 @@
-# Client SDK gaps (future work)
+# Client SDK capabilities
 
-Status: **future, not implemented.** The current `@sap/client-sdk` is capture-only:
-`ReliableAudioRecorder` captures audio with durable OPFS/IndexedDB buffering and
-delivers framed chunks over WebSocket with HTTP fallback. Callers must already know
-the session ID, access token, and gateway/fallback URLs. No other platform features
-are exposed by the SDK today.
+Status: **implemented foundation.** `@sap/client-sdk` now exposes recordings as the primary resource, with durable checksummed uploads over WebSocket and HTTP, transcript/draft events, audio retrieval, delete/retry, async job and speaker snippet clients, and an opt-in on-device transcription registry. `@sap/client-sdk-react` provides thin React bindings over the same controllers.
 
-The items below describe future client capabilities aligned with
-[the unified platform design](specs/2026-12-23-unified-platform-design.md). They are
-not part of the current work and may change as the server API is built.
+## Live session and event client
 
-## Live session bootstrap and event client
-
-- **Bootstrap/auth flow:** create or resume a live session, select audio policy and
-  multichannel layout, and obtain short-lived credentials or token refresh without
-  callers assembling raw URLs and tokens.
-- **Session event client:** consume server session events (provisional/revised
-  transcripts, status, errors, session closure) over the WebSocket, with reconnect
-  and resume semantics matching the server's durable session model.
-- Existing capture/delivery stays the audio-upload path; it should gain the
-  bootstrap/event integration rather than duplicate it.
+- Recording creation bootstraps the underlying live session. Callers no longer assemble `session_id`, gateway URLs, and upload endpoints themselves.
+- `RecordingObserver` follows `/v1/recordings/{id}/events/stream` with reconnect and durable `after` cursors; `GET /events?after=` is available for polling clients.
+- Session endpoints remain for conversation internals but delegate to the same recording upload/stream implementation.
 
 ## Async upload, job, and result client
 
-- **Audio upload client:** upload complete or progressively completed audio objects,
-  including checksum/metadata and destination selection where allowed.
-- **Job client:** submit a transcription request with policy (model quality, language,
-  diarization, speaker matching, destination), then enqueue and inspect jobs.
-- **Result client:** fetch canonical transcripts (provisional and final) and revisions,
-  with consistent status/provenance handling.
+- `RecordingsClient` supports complete file uploads with resumable, checksummed chunks and progress.
+- `AsyncJobsClient` covers low-level audio upload, job creation, and job inspection.
+- Transcripts distinguish current provisional display from retained final revision history. No client-side transcript editing is exposed.
 
-## Speaker snippet upload and management client
+## Speaker snippets
 
-- Create speakers by caller-owned external identity, add samples from uploaded or
-  existing audio ranges, list samples, and delete speakers or samples.
-- Client-side convenience only; consent, tenancy, and authorization of speaker
-  identities remain the caller's responsibility, as on the server API.
+- `SpeakersClient` creates/lists speakers, adds audio samples, and deletes speakers or samples. Consent and tenancy remain caller responsibilities.
 
-## Optional on-device transcription drafts
+## On-device drafts
 
-Future, opt-in only, and **requires a future session protocol and design first**.
-Server-side draft input (session opt-in, draft ranges validated against uploaded
-audio, provenance/status) must exist and be planned before any client local-model
-integration.
+- Local transcription is per-recording opt-in and models load lazily through a registry containing Cactus Whistle (default), Moonshine Tiny/Small Streaming, and Parakeet v3.
+- Unknown languages use Whistle detection for the whole recording. Known languages use the fast/high profile selection, with automatic fallback to server live transcription.
+- Custom providers may accept PCM segments, PCM streams, or streaming update iterators. Drafts are gated on committed audio.
+- Drafts remain untrusted annotations. Final processing may use them as best-effort hints when the recording policy sets `draft_hints: true`.
 
-- Candidate local models: Moonshine or other on-device speech models, chosen per
-  platform/device capability; never required.
-- When a session opts into client drafts, local drafts may replace the displayed
-  server live transcription output.
-- Drafts are untrusted annotations from a client source: they never become or
-  overwrite final transcripts, and they must never be passed into agent or
-  tool-calling input. Agent/tool paths read final server transcripts or wait for
-  them.
-- Drafts cannot set speaker identity, language, or job state. Final text and timings
-  always come from server processing; drafts are at most bounded hints.
-- Draft ranges require committed uploaded audio; without it the session cannot
-  produce a final transcript.
+## Model hosting
+
+- The server can proxy models: configure `SAP_MODEL_MANIFEST` and `SAP_MODEL_CACHE_DIR`. The server downloads upstream files once, verifies SHA-256, caches them, and serves range-capable model URLs so client CSP does not need upstream hosts. Direct upstream URLs remain an explicit alternative.
 
 ## Offline and queued behavior
 
-- Existing capture delivery already queues unacked chunks durably (OPFS/IndexedDB,
-  service-worker flush) for live audio.
-- Future async/upload and snippet clients should queue work locally while offline
-  and resume idempotently, using explicit retry/backoff and server conflict/error
-  semantics (for example checksum mismatch, expired credentials, or missing audio).
-- Local transcription drafts must not create a queued job that claims final output;
-  queued commands act on server APIs and remain clearly separate from draft
-  annotations.
+- Client chunks remain in the durable store until server acknowledgement; WebSocket reconnect resumes from server progress, and HTTP uses the same acknowledgement state. Both transports validate SHA-256 per chunk.
+- Model downloads are verified by the server proxy before caching. Client queued work stays separate from untrusted local drafts.
+
+Authentication enforcement is still a future pass; the SDK includes a credential-provider seam (`getAccessToken`, `getHeaders`, `refresh`) without inventing server enforcement.

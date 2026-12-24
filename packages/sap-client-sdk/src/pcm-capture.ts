@@ -80,62 +80,78 @@ export class PcmAudioCapture {
     if (AudioCtx === undefined) throw new Error("AudioContext is not supported");
     const context = new AudioCtx();
     this.context = context;
-    await context.resume().catch(() => undefined);
-    this.resampler = new LinearResampler(context.sampleRate);
-    this.source = context.createMediaStreamSource(this.stream);
-    this.sink = context.createGain();
-    this.sink.gain.value = 0;
+    let workletUrl: string | null = null;
+    try {
+      await context.resume().catch(() => undefined);
+      this.resampler = new LinearResampler(context.sampleRate);
+      this.source = context.createMediaStreamSource(this.stream);
+      this.sink = context.createGain();
+      this.sink.gain.value = 0;
 
-    let connected = false;
-    if (typeof AudioWorkletNode !== "undefined" && context.audioWorklet !== undefined) {
-      try {
-        const workletUrl = URL.createObjectURL(
-          new Blob(
-            [
-              `class SapPcmProcessor extends AudioWorkletProcessor {
-                process(inputs) {
-                  const channel = inputs[0] && inputs[0][0];
-                  if (channel && channel.length > 0) this.port.postMessage(channel.slice());
-                  return true;
+      let connected = false;
+      if (typeof AudioWorkletNode !== "undefined" && context.audioWorklet !== undefined) {
+        try {
+          workletUrl = URL.createObjectURL(
+            new Blob(
+              [
+                `class SapPcmProcessor extends AudioWorkletProcessor {
+                  process(inputs) {
+                    const channel = inputs[0] && inputs[0][0];
+                    if (channel && channel.length > 0) this.port.postMessage(channel.slice());
+                    return true;
+                  }
                 }
-              }
-              registerProcessor("sap-pcm-processor", SapPcmProcessor);`,
-            ],
-            { type: "application/javascript" },
-          ),
-        );
-        await context.audioWorklet.addModule(workletUrl);
-        URL.revokeObjectURL(workletUrl);
-        const worklet = new AudioWorkletNode(context, "sap-pcm-processor");
-        worklet.port.onmessage = (event: MessageEvent) => {
-          if (event.data instanceof Float32Array) this.pushSamples(event.data);
-        };
-        this.source.connect(worklet);
-        worklet.connect(this.sink);
-        this.sink.connect(context.destination);
-        this.worklet = worklet;
-        connected = true;
-      } catch (error) {
-        this.onError?.(error instanceof Error ? error : new Error(String(error)));
+                registerProcessor("sap-pcm-processor", SapPcmProcessor);`,
+              ],
+              { type: "application/javascript" },
+            ),
+          );
+          await context.audioWorklet.addModule(workletUrl);
+          const worklet = new AudioWorkletNode(context, "sap-pcm-processor");
+          worklet.port.onmessage = (event: MessageEvent) => {
+            if (event.data instanceof Float32Array) this.pushSamples(event.data);
+          };
+          this.source.connect(worklet);
+          worklet.connect(this.sink);
+          this.sink.connect(context.destination);
+          this.worklet = worklet;
+          connected = true;
+        } catch {
+          try {
+            this.worklet?.disconnect();
+          } catch {
+            // Already disconnected.
+          }
+          this.worklet = null;
+        } finally {
+          if (workletUrl !== null) URL.revokeObjectURL(workletUrl);
+        }
       }
+      if (!connected) {
+        const processor = context.createScriptProcessor(4096, 1, 1);
+        processor.onaudioprocess = (event) => {
+          const channel = event.inputBuffer.getChannelData(0);
+          this.pushSamples(new Float32Array(channel));
+        };
+        this.source.connect(processor);
+        processor.connect(this.sink);
+        this.sink.connect(context.destination);
+        this.processor = processor;
+      }
+      this.running = true;
+    } catch (error) {
+      await this.teardown(false);
+      throw error instanceof Error ? error : new Error(String(error));
     }
-    if (!connected) {
-      const processor = context.createScriptProcessor(4096, 1, 1);
-      processor.onaudioprocess = (event) => {
-        const channel = event.inputBuffer.getChannelData(0);
-        this.pushSamples(new Float32Array(channel));
-      };
-      this.source.connect(processor);
-      processor.connect(this.sink);
-      this.sink.connect(context.destination);
-      this.processor = processor;
-    }
-    this.running = true;
   }
 
   public async stop(): Promise<void> {
-    if (!this.running) return;
+    if (!this.running && this.context === null) return;
     this.running = false;
+    await this.teardown(true);
+  }
+
+  private async teardown(emitRemaining: boolean): Promise<void> {
     try {
       this.worklet?.disconnect();
       this.processor?.disconnect();
@@ -144,14 +160,20 @@ export class PcmAudioCapture {
     } catch {
       // Already disconnected.
     }
+    if (this.worklet !== null) this.worklet.port.onmessage = null;
     this.worklet = null;
     this.processor = null;
     this.source = null;
     this.sink = null;
+    this.resampler = null;
     if (this.buffered.length > 0) {
-      const remaining = this.buffered;
-      this.buffered = [];
-      this.emitFrame(Float32Array.from(remaining));
+      if (emitRemaining) {
+        const remaining = this.buffered;
+        this.buffered = [];
+        this.emitFrame(Float32Array.from(remaining));
+      } else {
+        this.buffered = [];
+      }
     }
     const context = this.context;
     this.context = null;

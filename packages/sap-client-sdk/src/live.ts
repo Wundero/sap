@@ -112,61 +112,95 @@ export class LiveRecordingController {
     });
     this.localMode = localRequested ? "local" : "disabled";
 
-    if (localRequested) {
-      this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      this.ownsStream = true;
-      this.localSession = new LocalTranscriptionSession(
-        this.options.localTranscription as LocalProviderOptions,
-        (update) => this.submitLocalDraft(update),
-      );
-      this.pcmCapture = new PcmAudioCapture(
-        this.stream,
-        (frame) => this.enqueueFrame(frame),
-        {
-          frameMs: this.options.localFrameMs ?? 100,
-          onError: (error) => void this.fallbackToServer(error.message),
-        },
-      );
-    }
-
-    const token = (await this.client.sdkTransport.config.credentials?.getAccessToken?.()) ?? "";
-    const { ReliableAudioRecorder } = await import("./index");
-    const recorder = new ReliableAudioRecorder({
-      sessionId: recording.id,
-      accessToken: token,
-      refreshToken: "",
-      primaryUrl: this.client.sdkTransport.webSocketBaseUrl,
-      fallbackUrl: this.client.sdkTransport.baseUrl,
-      codec: this.options.codec,
-      channels: this.options.channels,
-      timesliceMs: this.options.timesliceMs,
-      mediaStream: this.stream ?? undefined,
-      onChunkAcked: (sequence, channel) => this.onAck(sequence, channel ?? 0),
-      onSyncComplete: () => {
-        this.synced = true;
-      },
-      onEvent: (event) => this.onServerEvent(event),
-      onError: (error) => this.update({ error: error.message }),
-    });
-    this.recorder = recorder;
-    await recorder.start();
-    if (this.pcmCapture !== null) {
-      try {
-        await this.pcmCapture.start();
-      } catch (error) {
-        await this.fallbackToServer(
-          error instanceof Error ? error.message : String(error),
+    try {
+      if (localRequested) {
+        this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        this.ownsStream = true;
+        this.localSession = new LocalTranscriptionSession(
+          this.options.localTranscription as LocalProviderOptions,
+          (update) => this.submitLocalDraft(update),
+        );
+        this.pcmCapture = new PcmAudioCapture(
+          this.stream,
+          (frame) => this.enqueueFrame(frame),
+          {
+            frameMs: this.options.localFrameMs ?? 100,
+          },
         );
       }
-    }
-    const maxLagMs = this.options.maxLocalLagMs ?? 5000;
-    if (this.localMode === "local") {
-      this.lagTimer = setInterval(() => {
-        if (this.localMode !== "local") return;
-        if (this.oldestFrameAt !== null && Date.now() - this.oldestFrameAt > maxLagMs) {
-          void this.fallbackToServer("local transcription fell behind");
+
+      const token = (await this.client.sdkTransport.config.credentials?.getAccessToken?.()) ?? "";
+      const { ReliableAudioRecorder } = await import("./index");
+      const recorder = new ReliableAudioRecorder({
+        sessionId: recording.id,
+        accessToken: token,
+        refreshToken: "",
+        primaryUrl: this.client.sdkTransport.webSocketBaseUrl,
+        fallbackUrl: this.client.sdkTransport.baseUrl,
+        codec: this.options.codec,
+        channels: this.options.channels,
+        timesliceMs: this.options.timesliceMs,
+        mediaStream: this.stream ?? undefined,
+        transport: this.client.sdkTransport,
+        onChunkAcked: (sequence, channel) => this.onAck(sequence, channel ?? 0),
+        onSyncComplete: () => {
+          this.synced = true;
+        },
+        onEvent: (event) => this.onServerEvent(event),
+        onError: (error) => this.update({ error: error.message }),
+      });
+      this.recorder = recorder;
+      await recorder.start();
+      if (this.pcmCapture !== null) {
+        try {
+          await this.pcmCapture.start();
+        } catch (error) {
+          await this.fallbackToServer(
+            error instanceof Error ? error.message : String(error),
+          );
         }
-      }, Math.min(250, Math.max(50, Math.floor(maxLagMs / 4))));
+      }
+      const maxLagMs = this.options.maxLocalLagMs ?? 5000;
+      if (this.localMode === "local") {
+        this.lagTimer = setInterval(() => {
+          if (this.localMode !== "local") return;
+          if (this.oldestFrameAt !== null && Date.now() - this.oldestFrameAt > maxLagMs) {
+            void this.fallbackToServer("local transcription fell behind");
+          }
+        }, Math.min(250, Math.max(50, Math.floor(maxLagMs / 4))));
+      }
+    } catch (error) {
+      this.clearTimers();
+      const pcm = this.pcmCapture;
+      this.pcmCapture = null;
+      await pcm?.stop().catch(() => undefined);
+      await this.localSession?.close().catch(() => undefined);
+      this.localSession = null;
+      const recorder = this.recorder;
+      this.recorder = null;
+      if (recorder !== null) {
+        try {
+          await recorder.stop();
+        } catch {
+          // Best-effort teardown after a failed start.
+        }
+        recorder.destroy();
+      }
+      this.stopOwnedStream();
+      this.localMode = "disabled";
+      try {
+        await this.client.delete(recording.id);
+      } catch {
+        // The recording may not have been persisted; retain the original failure.
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      this.update({
+        status: "error",
+        recordingId: null,
+        snapshot: null,
+        error: message,
+      });
+      throw error;
     }
   }
 
@@ -179,17 +213,15 @@ export class LiveRecordingController {
     this.stopping = true;
     this.update({ status: "stopping", error: null });
     this.clearTimers();
-    this.pcmCapture?.stop().catch(() => undefined);
+    const pcm = this.pcmCapture;
     this.pcmCapture = null;
+    await pcm?.stop().catch(() => undefined);
     this.frameQueue = [];
     this.oldestFrameAt = null;
     await this.localSession?.close().catch(() => undefined);
     this.localSession = null;
     try {
       await this.recorder?.stop();
-      if (this.stream !== null && this.ownsStream) {
-        for (const track of this.stream.getTracks()) track.stop();
-      }
       if (!this.synced) {
         throw new Error(
           "live audio did not fully sync; local durable data was preserved for resume",
@@ -210,6 +242,7 @@ export class LiveRecordingController {
     } finally {
       this.stopping = false;
       this.recorder = null;
+      this.stopOwnedStream();
     }
   }
 
@@ -226,10 +259,13 @@ export class LiveRecordingController {
   private async fallbackToServer(reason: string): Promise<void> {
     if (this.localMode !== "local") return;
     this.localMode = "fallback";
+    if (this.lagTimer !== null) clearInterval(this.lagTimer);
+    this.lagTimer = null;
     this.update({ localTranscription: "fallback", error: reason });
     this.clearFramePump();
-    this.pcmCapture?.stop().catch(() => undefined);
+    const pcm = this.pcmCapture;
     this.pcmCapture = null;
+    await pcm?.stop().catch(() => undefined);
     await this.localSession?.close().catch(() => undefined);
     this.localSession = null;
     this.pendingServerTranscription = true;
@@ -353,6 +389,14 @@ export class LiveRecordingController {
     if (this.draftTimer !== null) clearTimeout(this.draftTimer);
     this.lagTimer = null;
     this.draftTimer = null;
+  }
+
+  private stopOwnedStream(): void {
+    if (this.stream !== null && this.ownsStream) {
+      for (const track of this.stream.getTracks()) track.stop();
+    }
+    this.stream = null;
+    this.ownsStream = false;
   }
 
   private update(patch: Partial<LiveRecordingState>): void {

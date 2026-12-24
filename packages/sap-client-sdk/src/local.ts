@@ -76,6 +76,8 @@ export interface LocalProviderOptions {
   registry?: LocalModelRegistry;
   assets?: LocalModelAssetResolver;
   loadOptions?: Record<string, unknown>;
+  /** Override WebGPU capability detection (test seam). */
+  hasWebGpu?: boolean;
 }
 
 export type SegmentTranscriberFn = (
@@ -137,8 +139,16 @@ export function fromPcmStream(
       const queue: ArrayBufferLike[] = [];
       let ended = false;
       let wake: (() => void) | null = null;
+      let firstMs: number | undefined;
+      let lastMs = 0;
+      let streamId = 0;
+      let channelIndex = 0;
       const readerTask = (async () => {
         for await (const frame of input.frames) {
+          firstMs ??= frame.startMs;
+          lastMs = frame.endMs;
+          streamId = frame.streamId;
+          channelIndex = frame.channelIndex;
           // Convert frame samples to little-endian 16-bit PCM for custom adapters.
           const pcm = new Int16Array(frame.samples.length);
           for (let index = 0; index < frame.samples.length; index++) {
@@ -168,8 +178,15 @@ export function fromPcmStream(
       if (typeof result === "string" || result instanceof Promise) {
         const text = await result;
         await readerTask;
-        if (typeof text === "string") {
-          yield { text, startMs: 0, endMs: 0, final: true };
+        if (typeof text === "string" && firstMs !== undefined) {
+          yield {
+            text,
+            startMs: firstMs,
+            endMs: lastMs,
+            final: true,
+            streamId,
+            channelIndex,
+          };
         }
         return;
       }
@@ -177,6 +194,20 @@ export function fromPcmStream(
       await readerTask;
     },
   };
+}
+
+/** Detects whether a usable WebGPU adapter is available in this runtime. */
+export async function detectWebGpuCapability(): Promise<boolean> {
+  const navigatorWithGpu = globalThis.navigator as
+    | { gpu?: { requestAdapter?: () => Promise<unknown> } }
+    | undefined;
+  const requestAdapter = navigatorWithGpu?.gpu?.requestAdapter;
+  if (typeof requestAdapter !== "function") return false;
+  try {
+    return (await requestAdapter.call(navigatorWithGpu!.gpu)) !== null;
+  } catch {
+    return false;
+  }
 }
 
 export interface RegistrySelection {
@@ -324,6 +355,7 @@ export function builtInModels(): LocalModelDescriptor[] {
 export class LocalTranscriptionSession {
   private readonly listeners = new Set<(update: LocalTranscriptUpdate) => void>();
   private instance: LocalTranscriberInstance | null = null;
+  private readonly attemptedModels = new Set<string>();
   private committedMs = 0;
   private readonly pending: LocalTranscriptUpdate[] = [];
   private readonly revisions = new Map<string, number>();
@@ -350,20 +382,79 @@ export class LocalTranscriptionSession {
       return this.instance;
     }
     const registry = this.options.registry ?? new LocalModelRegistry();
+    const hasWebGpu = this.options.hasWebGpu ?? (await detectWebGpuCapability());
     const selection = registry.select({
       modelId: this.options.modelId,
       language: this.options.language,
       profile: this.options.profile,
+      hasWebGpu,
     });
-    if (selection.model.load === undefined) {
-      throw new Error(`local model '${selection.model.id}' has no runtime loader configured`);
+    try {
+      this.instance = await this.loadSelection(selection);
+      return this.instance;
+    } catch (error) {
+      const fallback = await this.loadFastFallback(registry, hasWebGpu);
+      if (fallback !== null) return fallback;
+      throw error;
     }
-    this.instance = await selection.model.load({
+  }
+
+  /** Try the fast model once after a model load or runtime failure. */
+  public async fallbackToFastModel(): Promise<boolean> {
+    if (this.options.provider !== undefined) return false;
+    const registry = this.options.registry ?? new LocalModelRegistry();
+    const hasWebGpu = this.options.hasWebGpu ?? (await detectWebGpuCapability());
+    const selection = this.selectFastFallback(registry, hasWebGpu);
+    if (selection === null) return false;
+    const previous = this.instance;
+    this.instance = null;
+    await previous?.close?.();
+    try {
+      this.instance = await this.loadSelection(selection);
+      return true;
+    } catch {
+      this.instance = null;
+      return false;
+    }
+  }
+
+  private selectFastFallback(
+    registry: LocalModelRegistry,
+    hasWebGpu: boolean,
+  ): RegistrySelection | null {
+    const selection = registry.select({
+      language: this.options.language,
+      profile: "fast",
+      hasWebGpu,
+    });
+    return this.attemptedModels.has(selection.model.id) ? null : selection;
+  }
+
+  private async loadFastFallback(
+    registry: LocalModelRegistry,
+    hasWebGpu: boolean,
+  ): Promise<LocalTranscriberInstance | null> {
+    const selection = this.selectFastFallback(registry, hasWebGpu);
+    if (selection === null) return null;
+    try {
+      this.instance = await this.loadSelection(selection);
+      return this.instance;
+    } catch {
+      return null;
+    }
+  }
+
+  private async loadSelection(selection: RegistrySelection): Promise<LocalTranscriberInstance> {
+    const model = selection.model;
+    if (model.load === undefined) {
+      throw new Error(`local model '${model.id}' has no runtime loader configured`);
+    }
+    this.attemptedModels.add(model.id);
+    return model.load({
       language: selection.language,
-      assets: this.options.assets ?? directAssetsResolver(selection.model),
+      assets: this.options.assets ?? directAssetsResolver(model),
       options: this.options.loadOptions,
     });
-    return this.instance;
   }
 
   public setCommittedMs(ms: number): void {
@@ -378,7 +469,17 @@ export class LocalTranscriptionSession {
   /** Feed one PCM segment/frame through the loaded provider. */
   public async transcribeFrame(frame: LocalPcmFrame): Promise<void> {
     const instance = await this.load();
-    await this.consume(instance.transcribe({ frames: singleFrame(frame), language: this.options.language }));
+    try {
+      await this.consume(
+        instance.transcribe({ frames: singleFrame(frame), language: this.options.language }),
+      );
+    } catch (error) {
+      if (!(await this.fallbackToFastModel())) throw error;
+      const fallback = this.instance!;
+      await this.consume(
+        fallback.transcribe({ frames: singleFrame(frame), language: this.options.language }),
+      );
+    }
   }
 
   public async transcribeFrames(frames: AsyncIterable<LocalPcmFrame>): Promise<void> {

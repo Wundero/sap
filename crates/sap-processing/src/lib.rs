@@ -1271,16 +1271,7 @@ impl Transcriber for SecondaryHttpTranscriber {
             .await
             .map_err(|error| TranscribeError::new(format!("invalid ASR response: {error}")))?;
 
-        let words: Vec<Word> = parsed
-            .tokens
-            .iter()
-            .map(|token| Word {
-                start_ms: seconds_to_ms(token.start),
-                end_ms: seconds_to_ms(token.end),
-                text: token.text.clone(),
-                confidence: Some(token.confidence as f32),
-            })
-            .collect();
+        let words = response_words(&parsed.tokens);
         let end_ms = wav_duration_ms(audio.bytes)
             .or_else(|| words.iter().map(|word| word.end_ms).max())
             .unwrap_or(0);
@@ -1325,16 +1316,7 @@ impl Transcriber for SecondaryHttpTranscriber {
         let parsed: Response = response.json().await.map_err(|error| {
             TranscribeError::new(format!("invalid source ASR response: {error}"))
         })?;
-        let words: Vec<Word> = parsed
-            .tokens
-            .iter()
-            .map(|token| Word {
-                start_ms: seconds_to_ms(token.start),
-                end_ms: seconds_to_ms(token.end),
-                text: token.text.clone(),
-                confidence: Some(token.confidence as f32),
-            })
-            .collect();
+        let words = response_words(&parsed.tokens);
         let end_ms = words.iter().map(|word| word.end_ms).max().unwrap_or(0);
         let language = (!parsed.language.is_empty()).then_some(parsed.language);
         Ok(Transcript {
@@ -1350,6 +1332,48 @@ impl Transcriber for SecondaryHttpTranscriber {
             }],
         })
     }
+}
+
+fn response_words(tokens: &[Token]) -> Vec<Word> {
+    let mut words: Vec<(Word, u32)> = Vec::new();
+    let mut boundary = true;
+    for token in tokens {
+        let trimmed = token.text.trim();
+        if trimmed.is_empty() {
+            boundary = true;
+            continue;
+        }
+        let starts_word = boundary || token.text.chars().next().is_some_and(char::is_whitespace);
+        let punctuation_only = !trimmed.chars().any(char::is_alphanumeric);
+        let start_ms = seconds_to_ms(token.start);
+        let end_ms = seconds_to_ms(token.end);
+        if punctuation_only && words.is_empty() {
+            continue;
+        }
+        if (punctuation_only || (!starts_word && !words.is_empty()))
+            && let Some((word, count)) = words.last_mut()
+        {
+            word.text.push_str(trimmed);
+            word.end_ms = word.end_ms.max(end_ms);
+            let old_count = *count;
+            *count += 1;
+            let old_confidence = word.confidence.unwrap_or(1.0);
+            word.confidence =
+                Some((old_confidence * old_count as f32 + token.confidence as f32) / *count as f32);
+            continue;
+        }
+        boundary = false;
+        words.push((
+            Word {
+                start_ms,
+                end_ms,
+                text: trimmed.to_owned(),
+                confidence: Some(token.confidence as f32),
+            },
+            1,
+        ));
+    }
+    words.into_iter().map(|(word, _)| word).collect()
 }
 
 fn seconds_to_ms(seconds: f64) -> u64 {
@@ -1657,5 +1681,108 @@ mod tests {
             .unwrap();
         assert_eq!(transcript.utterances[0].text, "hello world");
         assert_eq!(transcript.utterances[0].words.len(), 2);
+    }
+
+    #[test]
+    fn token_word_pieces_join_into_words() {
+        let tokens = vec![
+            Token {
+                text: " W".into(),
+                confidence: 1.0,
+                start: 0.0,
+                end: 0.2,
+            },
+            Token {
+                text: "hen".into(),
+                confidence: 1.0,
+                start: 0.2,
+                end: 0.4,
+            },
+            Token {
+                text: " you".into(),
+                confidence: 1.0,
+                start: 0.4,
+                end: 0.6,
+            },
+            Token {
+                text: ",".into(),
+                confidence: 1.0,
+                start: 0.6,
+                end: 0.7,
+            },
+        ];
+        let words = response_words(&tokens);
+        assert_eq!(
+            words
+                .iter()
+                .map(|word| word.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["When", "you,"]
+        );
+        assert_eq!(words[0].end_ms, 400);
+    }
+
+    #[test]
+    fn whitespace_token_separates_number_words() {
+        let tokens = vec![
+            Token {
+                text: " es".into(),
+                confidence: 1.0,
+                start: 0.0,
+                end: 0.2,
+            },
+            Token {
+                text: " ".into(),
+                confidence: 1.0,
+                start: 0.2,
+                end: 0.3,
+            },
+            Token {
+                text: "8".into(),
+                confidence: 1.0,
+                start: 0.3,
+                end: 0.4,
+            },
+        ];
+        let words = response_words(&tokens);
+        assert_eq!(
+            words
+                .iter()
+                .map(|word| word.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["es", "8"]
+        );
+    }
+
+    #[test]
+    fn whole_word_tokens_stay_separate() {
+        let tokens = vec![
+            Token {
+                text: " When".into(),
+                confidence: 1.0,
+                start: 0.0,
+                end: 0.2,
+            },
+            Token {
+                text: " you".into(),
+                confidence: 1.0,
+                start: 0.2,
+                end: 0.4,
+            },
+            Token {
+                text: ".".into(),
+                confidence: 1.0,
+                start: 0.4,
+                end: 0.5,
+            },
+        ];
+        let words = response_words(&tokens);
+        assert_eq!(
+            words
+                .iter()
+                .map(|word| word.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["When", "you."]
+        );
     }
 }

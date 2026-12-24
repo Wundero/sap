@@ -52,12 +52,13 @@ and JSON reports contain only aggregate counts and scores.
 
 ## Local Docker acceptance
 
-The ASR profile builds the ONNX Whisper and Parakeet services and mounts weights from
-`docker/models`. Fetch weights first with `scripts/fetch-models.sh`, then:
+The ASR profile builds Qwen3, ONNX Whisper, and ONNX Parakeet and mounts weights from
+`docker/models`. Qwen3 needs an NVIDIA GPU visible to Docker. Fetch weights first with
+`scripts/fetch-models.sh`, then:
 
 ```bash
 docker compose -f docker/platform-compose.yml --profile asr up -d --build \
-  onnx-whisper onnx-parakeet
+  vllm-qwen3-asr onnx-whisper onnx-parakeet
 
 cargo run -q -p sap-asr-eval -- run \
   --corpus eval/corpus/pilot-v2.json --data-dir /srv/sap-eval \
@@ -73,14 +74,16 @@ python3 eval/tools/check_local_acceptance.py \
   --report /srv/sap-eval/runs/local-report.json
 ```
 
-The check uses [acceptance.json](acceptance.json): every natural pilot item must have a
-consensus result, English/French/Spanish misc and English meeting WER must stay under their
-thresholds, and consensus must not trail the best individual model by more than two
-percentage points. It also prints consensus transcripts beside their references.
+The check uses [acceptance.json](acceptance.json): Qwen3, Whisper, and Parakeet must all
+produce results, every natural pilot item must have a consensus result, English/French/Spanish
+misc and English meeting WER must stay under their thresholds, and consensus must not trail
+the best individual model by more than two percentage points. It also prints consensus
+transcripts beside their references.
 
-The composed mixed-language recording is excluded from that threshold. A single request is
-currently assigned one language by the Whisper and Parakeet services, so the mixed group is
-reported separately as a known system limitation.
+The composed mixed-language recording is excluded from that threshold and reported
+separately. In the current services a request is effectively assigned one language: Qwen3
+transcribes the French and Spanish turns but drops the English turn, Parakeet returns only
+the first turn, and Whisper picks one language.
 
 ## Manifest
 

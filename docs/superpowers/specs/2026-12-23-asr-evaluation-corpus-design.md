@@ -81,6 +81,7 @@ The mechanism is not complete until an actual local Docker run succeeds. The acc
 run starts the ASR profile, runs the pilot through individual models and consensus, and
 checks natural single-language groups before considering a mixed composed recording.
 
+- Qwen3, Whisper, and Parakeet must each run and produce usable results.
 - Every human-referenced pilot item must have a usable consensus result.
 - `meetings/en`, `misc/en`, `misc/es`, and `misc/fr` must meet the thresholds in
   `eval/acceptance.json`.

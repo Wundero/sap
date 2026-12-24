@@ -32,10 +32,32 @@ def main():
             f"{criteria['corpus_version']!r}"
         )
 
-    consensus = next(
-        (system for system in report["systems"] if system["name"] == "consensus"),
-        None,
-    )
+    systems = {system["name"]: system for system in report["systems"]}
+    run_models = {model["name"] for model in run["models"]}
+    for name in criteria.get("required_models", []):
+        if name not in run_models:
+            failures.append(f"required model {name} was not run")
+            continue
+        system = systems.get(name)
+        if system is None:
+            failures.append(f"required model {name} has no report")
+            continue
+        if system["missing_items"]:
+            failures.append(
+                f"required model {name} has {system['missing_items']} missing item(s)"
+            )
+        model_groups = {
+            f"{group['domain']}/{group['language']}"
+            for group in system["groups"]
+        }
+        for group_name in criteria["max_wer"]:
+            if group_name not in model_groups:
+                failures.append(
+                    f"required model {name} has no score for {group_name}"
+                )
+        print(f"model {name}: {len(system['groups'])} scored group(s) OK")
+
+    consensus = systems.get("consensus")
     if consensus is None:
         failures.append("report has no consensus system")
         consensus = {"groups": [], "missing_items": 0}

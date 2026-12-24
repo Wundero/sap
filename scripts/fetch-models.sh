@@ -134,11 +134,22 @@ fi
 
 # --- Qwen3-ASR (vllm-qwen3-asr) ---
 QWEN_DIR="$MODELS_DIR/qwen3-asr-1.7b"
-echo ""
-echo "NOTE: Qwen3-ASR-1.7B must be downloaded from Hugging Face."
-echo "  huggingface-cli download Qwen/Qwen3-ASR-1.7B --local-dir $QWEN_DIR"
-echo "  This step requires an internet-connected machine with huggingface-cli installed."
-echo "  NEVER download at runtime — models must be baked into Docker images."
+QWEN_REVISION="7278e1e70fe206f11671096ffdd38061171dd6e5"
+if [ ! -f "$QWEN_DIR/model.safetensors.index.json" ]; then
+    echo "Downloading Qwen3-ASR-1.7B from Hugging Face..."
+    mkdir -p "$QWEN_DIR"
+    for file in \
+        chat_template.json config.json generation_config.json merges.txt \
+        model.safetensors.index.json preprocessor_config.json \
+        tokenizer_config.json vocab.json \
+        model-00001-of-00002.safetensors model-00002-of-00002.safetensors; do
+        curl -fSL --retry 3 -o "$QWEN_DIR/$file" \
+            "https://huggingface.co/Qwen/Qwen3-ASR-1.7B/resolve/$QWEN_REVISION/$file"
+    done
+    echo "Qwen3-ASR → $QWEN_DIR"
+else
+    echo "Qwen3-ASR already present at $QWEN_DIR"
+fi
 
 # --- TTS model services (Phase 20) ---
 TTS_QWEN_DIR="$MODELS_DIR/qwen3-tts-1.7b"

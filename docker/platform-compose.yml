@@ -47,6 +47,23 @@ services:
     volumes:
       - ./models/parakeet-tdt:/models/parakeet-tdt:ro
 
+  vllm-qwen3-asr:
+    profiles: ["asr"]
+    build:
+      context: ../services/vllm-qwen3-asr
+      dockerfile: Dockerfile
+    ports:
+      - "8085:8000"
+    volumes:
+      - ./models/qwen3-asr-1.7b:/models/qwen3-asr-1.7b:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
 volumes:
   platform_pg_data:
   platform_s3_data:

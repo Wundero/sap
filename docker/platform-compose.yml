@@ -33,7 +33,7 @@ services:
       context: ..
       dockerfile: services/onnx-whisper/Dockerfile
     ports:
-      - "8081:8080"
+      - "127.0.0.1:8081:8080"
     volumes:
       - ./models/whisper-large-v3:/models/whisper-large-v3:ro
 
@@ -43,7 +43,7 @@ services:
       context: ..
       dockerfile: services/onnx-parakeet/Dockerfile
     ports:
-      - "8084:8080"
+      - "127.0.0.1:8084:8080"
     volumes:
       - ./models/parakeet-tdt:/models/parakeet-tdt:ro
 
@@ -53,7 +53,7 @@ services:
       context: ../services/vllm-qwen3-asr
       dockerfile: Dockerfile
     ports:
-      - "8085:8000"
+      - "127.0.0.1:8085:8000"
     volumes:
       - ./models/qwen3-asr-1.7b:/models/qwen3-asr-1.7b:ro
     deploy:

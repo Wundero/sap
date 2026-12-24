@@ -27,6 +27,7 @@ Point [models.example.json](models.example.json) at the running model services, 
 report:
 
 ```bash
+mkdir -p /srv/sap-eval/runs
 target/debug/sap-asr-eval run \
   --corpus eval/corpus/pilot-v3.json --data-dir /srv/sap-eval \
   --models eval/models.example.json --output /srv/sap-eval/runs/current.json
@@ -36,16 +37,31 @@ target/debug/sap-asr-eval report \
   --baseline /srv/sap-eval/runs/baseline.json
 ```
 
-Reports use the `test` split by default; use `--split dev` while choosing settings or
-`--split all` for a combined view. `--tolerance 0.005` sets the allowed regression band to
-half a percentage point. With no baseline, the report still shows each model and compares
-consensus with the best individual model in each group. `--json` emits the aggregate report
-as JSON.
+Reports use the `test` split by default; use `--split dev` for corpora that define
+development items, or `--split all` for a combined view. The checked-in `pilot-v3` manifest
+has no dev split and is acceptance-only: do not tune settings on it. `--tolerance 0.005`
+sets the allowed regression band to half a percentage point. With no baseline, the report
+still shows each model and compares consensus with every individual model and with the best
+individual model in each group. `--json` emits the aggregate report as JSON.
 
 A run uses the production HTTP transcribers, `MultiModelTranscriber`, and
 `ChunkedTranscriber`. Recording wrappers save each model's output during the same run that
 produces consensus, so all scores share the same audio and chunking. A model failure does
 not fail an item when consensus succeeds. A failed consensus does fail the item.
+
+Run files include word-level hypotheses for every model chunk, so voting weights can be
+changed without rerunning model services. The replacement models file must name the same
+models as the saved run; only its weights are used:
+
+```bash
+target/debug/sap-asr-eval rescore \
+  --run /srv/sap-eval/runs/current.json \
+  --models eval/models.example.json --output /srv/sap-eval/runs/reweighted.json
+
+target/debug/sap-asr-eval report \
+  --corpus eval/corpus/pilot-v3.json --run /srv/sap-eval/runs/current.json \
+  --models eval/models.example.json
+```
 
 Run files contain item-level hypotheses. Do not share them for restricted corpora. The text
 and JSON reports contain only aggregate counts and scores.
@@ -60,6 +76,7 @@ The ASR profile builds Qwen3, ONNX Whisper, and ONNX Parakeet and mounts weights
 docker compose -f docker/platform-compose.yml --profile asr up -d --build \
   vllm-qwen3-asr onnx-whisper onnx-parakeet
 
+mkdir -p /srv/sap-eval/runs
 cargo run -q -p sap-asr-eval -- run \
   --corpus eval/corpus/pilot-v3.json --data-dir /srv/sap-eval \
   --models eval/models.docker.json --output /srv/sap-eval/runs/local.json
@@ -78,7 +95,8 @@ The check uses [acceptance.json](acceptance.json): Qwen3, Whisper, and Parakeet 
 produce results, every natural pilot item must have a consensus result, the long English
 recording and English/French/Spanish misc and English meeting groups must stay under their
 WER thresholds, and consensus must not trail the best individual model by more than two
-percentage points. It also prints consensus transcripts beside their references.
+percentage points. It also prints consensus transcripts beside their references. The ASR
+profile publishes its endpoints on `127.0.0.1` only.
 
 The composed mixed-language recording is excluded from that threshold and reported
 separately. In the current services a request is effectively assigned one language: Qwen3
@@ -159,8 +177,14 @@ profile changes the intended comparison, and bump `NORMALIZATION_VERSION` when r
 
 ## Corpus sourcing status
 
-The checked-in `pilot-v3` corpus has 14 short items and exists to exercise acquisition,
-scoring, and model wiring. It is too small to decide whether one model is better.
+The checked-in `pilot-v3` corpus has 15 items: 14 short items plus one composed 33-second
+long English item. It exists only for acceptance checks of acquisition, scoring, and model
+wiring; it has no dev split and is too small and correlated to decide whether one model is
+better. The composed mixed-language and long items reuse FLEURS clips from `fleurs-en-01`,
+`fleurs-fr-01`, and `fleurs-es-01` under new session IDs, so they are not independent
+sessions for uncertainty estimates. Keep them for acceptance/wiring checks; a corpus for
+quality comparison needs separate recordings, a dev split, and linked source-session
+provenance in a new manifest version.
 
 | Domain | Acquired pilot | Terms | Notes |
 |---|---|---|---|

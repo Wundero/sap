@@ -1318,7 +1318,7 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - Added `speaker_match_threshold` to job policy; worker validates 0..=1 and passes it to snippet matching.
 - Added `sap-wake` acoustic abstraction with a sherpa-onnx streaming keyword-spotter backend behind the `sherpa` feature and server `acoustic-wake` feature. Text fuzzy matching remains the default cheap backend.
 - Live sessions now use a persistent streaming ffmpeg PCM decoder to avoid re-decoding accumulated container audio; full decode remains a fallback and reconnect replay.
-- Added Qwen3 primary and Parakeet tertiary HTTP clients, concurrent multi-model transcription, and weighted word-level ROVER reconciliation. Default weights: primary 1.5, tertiary 1.0, Whisper secondary 0.8.
+- Added Qwen3 primary and Parakeet tertiary HTTP clients, concurrent multi-model transcription, and weighted word-level ROVER reconciliation. Default weights: primary 1.0, tertiary 1.0, Whisper secondary 0.8.
 - Primary timestamps are approximated across audio duration because Qwen3-ASR emits no token timestamps.
 
 ### Queues, priority, cancellation, retention, and runtime-based service names
@@ -1364,6 +1364,11 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - Confidence is now returned by Qwen3 (generated token log-probabilities) and Parakeet (sherpa-onnx token log-probabilities); the Whisper sherpa-onnx decoder does not expose log-probabilities and falls back to confidence 1.0.
 - ChunkedTranscriber uses earshot VAD to move 30-second boundaries into nearby silence gaps while preserving bounded streaming; the pilot includes a 33-second composed long-audio item to exercise this path.
 - Default ROVER weights were recalibrated to Qwen3 1.0, Parakeet 1.0, Whisper 0.8 from public FLEURS/MLS/CommonVoice/LibriSpeech/TEDLIUM/VoxPopuli figures; Qwen3 and Parakeet are comparable and Whisper is consistently behind on shared benchmarks.
+- Saved evaluation runs now persist word-level hypotheses per model chunk, and `sap-asr-eval rescore` (or `report --models`) re-votes consensus from saved data with changed weights. Models that were never invoked (for example when chunk decoding failed) have no chunk results and are excluded as unusable rather than scored as empty transcripts.
+- Chunk boundary selection considers silence gaps that overlap the 25% window mark, not only gaps starting after it, so a long silence beginning before the mark still moves the cut.
+- Whisper responses use sherpa-onnx's detected language when present; the Rust client maps `auto` and empty language responses to no language instead of treating `auto` as a detected tag.
+- Consensus reports compare against every individual model as well as the best model, and text reports flag unparseable/empty-reference items as unscoreable.
+- The ASR Docker profile binds its published ports to `127.0.0.1`; Qwen weight downloads are staged in a temporary directory and renamed only when complete. Pilot AMI acquisition verifies the dataset revision and manifest versions are immutable once written.
 
 ### Python model services on uv
 

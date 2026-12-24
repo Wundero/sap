@@ -12,42 +12,35 @@ exclude = [
 
 [workspace.dependencies]
 tokio = { version = "1", features = ["full"] }
-axum = { version = "0.7", features = ["macros", "ws", "multipart"] }
+axum = { version = "0.8", features = ["macros", "ws", "multipart"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
-thiserror = "1"
+thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-uuid = { version = "1", features = ["v4", "serde"] }
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 url = "2"
-reqwest = { version = "0.12", features = ["json", "stream"] }
+reqwest = { version = "0.13", features = ["json", "stream"] }
 hound = "3"
 sherpa-onnx = { version = "2.0.4", default-features = false, features = ["shared"] }
-earshot = "1"
-tokio-tungstenite = "0.21"
-hmac = "0.12"
-sha2 = "0.10"
-rand = "0.8"
-base64 = "0.22"
-getrandom = "0.2"
-tower = "0.4"
-tower-http = { version = "0.5", features = ["cors", "trace", "auth"] }
+earshot = "2"
+tokio-tungstenite = "0.30"
+hmac = "0.13"
+sha2 = "0.11"
+base64 = "0.23"
+tower = "0.5"
+tower-http = { version = "0.7", features = ["cors", "trace", "auth"] }
 
 # dev dependencies
 wiremock = "0.6"
-tokio-test = "0.4"
-
-# Config
-figment = { version = "0.10", features = ["env", "toml"] }
 
 # Async traits
 async-trait = "0.1"
 
-# Postgres / pgvector
+# Postgres
 sqlx = { version = "0.9", features = ["runtime-tokio", "postgres", "uuid"] }
-pgvector = { version = "0.4", features = ["sqlx"] }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

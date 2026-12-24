@@ -119,7 +119,7 @@ async fn conversation_ws_wakes_answers_and_streams_audio() {
             .await
             .unwrap();
     let frame = sap_server::upload::encode_chunk(0, 0, 0, &wav_bytes());
-    socket.send(Message::Binary(frame)).await.unwrap();
+    socket.send(Message::binary(frame)).await.unwrap();
 
     let mut saw_wake = false;
     let mut saw_assistant = false;
@@ -144,7 +144,7 @@ async fn conversation_ws_wakes_answers_and_streams_audio() {
                 }
             }
             Some(Message::Binary(bytes)) => {
-                assert_eq!(bytes.as_slice(), b"spoken");
+                assert_eq!(&bytes[..], b"spoken");
                 saw_audio = true;
             }
             _ => {}

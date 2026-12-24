@@ -9,10 +9,10 @@ use uuid::Uuid;
 pub struct RecordingId(pub Uuid);
 
 impl RecordingId {
-    /// Creates a new random recording identifier.
+    /// Creates a new time-ordered recording identifier.
     #[must_use]
     pub fn new() -> Self {
-        Self(Uuid::new_v4())
+        Self(Uuid::now_v7())
     }
 }
 

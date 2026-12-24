@@ -194,7 +194,7 @@ fn prepare_grant(
     let token = generate_api_key("sapg_");
     let secret_hash = hash_credential(&token);
     Ok(PreparedGrant {
-        id: Uuid::new_v4(),
+        id: Uuid::now_v7(),
         token,
         secret_hash,
         owner,
@@ -371,7 +371,7 @@ pub(crate) async fn create_live_ticket(
         .map(str::to_owned);
     let ticket = generate_api_key("sapt_");
     let ticket_hash = hash_credential(&ticket);
-    let id = Uuid::new_v4();
+    let id = Uuid::now_v7();
     let url = format!("{path}?ticket={ticket}");
     let response = json!({
         "ticket": ticket,

@@ -172,7 +172,7 @@ pub(crate) async fn create_conversation(
     let session_id = sap_domain::SessionId::new();
     let id = ConversationId::new();
     let media_type = request.media_type.clone();
-    let reservation_id = Uuid::new_v4();
+    let reservation_id = Uuid::now_v7();
     let result = state
         .store
         .idempotent(owner, "conversations.create", &key, &fingerprint, |tx| {
@@ -1176,7 +1176,7 @@ async fn run_agent_turn(
             tokio::select! {
                 chunk = audio.stream.next() => match chunk {
                     Some(Ok(bytes)) => {
-                        if socket.send(Message::Binary(bytes.to_vec())).await.is_err() {
+                        if socket.send(Message::Binary(bytes)).await.is_err() {
                             return Some(Message::Close(None));
                         }
                     }

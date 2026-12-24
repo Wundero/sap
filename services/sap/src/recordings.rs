@@ -217,7 +217,7 @@ pub(crate) async fn create_recording(
     let title = request.title;
     let expected_size_bytes = request.expected_size_bytes;
     let checksum_sha256 = request.checksum_sha256;
-    let live_reservation_id = (source == RecordingSource::Live).then(Uuid::new_v4);
+    let live_reservation_id = (source == RecordingSource::Live).then(Uuid::now_v7);
     let result = state
         .store
         .idempotent(owner, "recordings.create", &key, &fingerprint, |tx| {

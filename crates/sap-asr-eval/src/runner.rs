@@ -146,6 +146,7 @@ pub struct RunRecord {
 }
 
 /// Runs an openly configured model set against every corpus item.
+#[tracing::instrument(skip_all, level = "debug", fields(items = corpus.items.len(), models = config.models.len()))]
 pub async fn run_corpus(
     corpus: &Corpus,
     data_dir: impl AsRef<Path>,
@@ -182,6 +183,7 @@ pub async fn run_corpus(
 }
 
 /// Runs supplied transcribers, allowing tests to avoid network model services.
+#[tracing::instrument(skip_all, level = "debug", fields(models = models.len(), window_ms))]
 pub async fn run_with_transcribers(
     corpus: &Corpus,
     data_dir: &Path,
@@ -276,6 +278,7 @@ pub async fn run_with_transcribers(
 }
 
 /// Recomputes consensus from saved word-level hypotheses with new voting weights.
+#[tracing::instrument(skip_all, level = "debug")]
 pub fn rescore_with_config(
     run: &RunRecord,
     config: &RunnerConfig,

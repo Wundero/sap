@@ -7,16 +7,6 @@ use sap_server::auth::{AuthMode, AuthService};
 use sap_server::openapi::{admin_document, public_document};
 use sap_store::Store;
 
-fn normalize_router_path(path: &str) -> String {
-    path.split('/')
-        .map(|segment| match segment.strip_prefix(':') {
-            Some(name) => format!("{{{name}}}"),
-            None => segment.to_owned(),
-        })
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
 #[tokio::test]
 async fn router_routes_and_openapi_documents_stay_in_sync() {
     let url = std::env::var("TEST_DATABASE_URL")
@@ -40,7 +30,7 @@ async fn router_routes_and_openapi_documents_stay_in_sync() {
     let (_router, inventory) = api::router_with_inventory(state);
     let router_routes: BTreeSet<(String, String)> = inventory
         .into_iter()
-        .map(|(path, method)| (method.to_ascii_uppercase(), normalize_router_path(path)))
+        .map(|(path, method)| (method.to_ascii_uppercase(), path.to_owned()))
         .collect();
     let mut documented = BTreeSet::new();
     for document in [public_document(), admin_document()] {

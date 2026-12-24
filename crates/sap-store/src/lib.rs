@@ -235,12 +235,14 @@ pub struct Store {
 
 impl Store {
     /// Connects to Postgres and applies embedded migrations.
+    #[tracing::instrument(level = "debug", skip_all)]
     pub async fn connect(database_url: &str) -> Result<Self, StoreError> {
         let key = webhooks::encryption_key_from_environment()?;
         Self::connect_with_webhook_key(database_url, key).await
     }
 
     /// Connects with an explicit key for encrypting webhook signing secrets.
+    #[tracing::instrument(level = "debug", skip_all)]
     pub async fn connect_with_webhook_key(
         database_url: &str,
         webhook_key: Option<[u8; 32]>,
@@ -345,6 +347,7 @@ impl Store {
     }
 
     /// Creates a job in the default queue and priority.
+    #[tracing::instrument(level = "debug", skip_all)]
     pub async fn create_job(
         &self,
         owner: ResourceOwner,
@@ -356,6 +359,7 @@ impl Store {
     }
 
     /// Creates a job and its first pending work item in a queue/priority class.
+    #[tracing::instrument(level = "debug", skip_all)]
     pub async fn create_job_in(
         &self,
         owner: ResourceOwner,
@@ -618,6 +622,7 @@ impl Store {
     }
 
     /// Claims one available or expired work item from the default queue.
+    #[tracing::instrument(level = "debug", skip_all)]
     pub async fn claim(
         &self,
         worker: &str,
@@ -629,6 +634,7 @@ impl Store {
     }
 
     /// Claims the highest-priority available work item from configured queues.
+    #[tracing::instrument(level = "debug", skip_all, fields(worker, kinds = kinds.len(), queues = queues.len()))]
     pub async fn claim_from(
         &self,
         worker: &str,
@@ -721,6 +727,7 @@ impl Store {
     }
 
     /// Extends a lease. Returns false if the caller no longer owns an active lease.
+    #[tracing::instrument(level = "trace", skip_all, fields(work_id = %claim.work_id, job_id = %claim.job_id))]
     pub async fn renew(&self, claim: &Claim, lease: Duration) -> Result<bool, StoreError> {
         let lease_ms = i64::try_from(lease.as_millis())
             .map_err(|_| StoreError::InvalidData("lease is too long".into()))?;
@@ -740,6 +747,7 @@ impl Store {
     }
 
     /// Stores a result and completes the work item if this claim still owns it.
+    #[tracing::instrument(level = "debug", skip_all, fields(work_id = %claim.work_id, job_id = %claim.job_id))]
     pub async fn complete(&self, claim: &Claim, result: Value) -> Result<(), StoreError> {
         let mut tx = self.pool.begin().await?;
         let result_update = sqlx::query(
@@ -794,6 +802,7 @@ impl Store {
     }
 
     /// Stores a transcript and settles processed-audio quota in the completion transaction.
+    #[tracing::instrument(level = "debug", skip_all, fields(work_id = %claim.work_id, job_id = %claim.job_id))]
     pub async fn complete_transcription_with_quota(
         &self,
         claim: &Claim,
@@ -939,6 +948,7 @@ impl Store {
     }
 
     /// Records a failed attempt, either scheduling a retry or failing the work.
+    #[tracing::instrument(level = "debug", skip_all, fields(work_id = %claim.work_id, job_id = %claim.job_id))]
     pub async fn fail(
         &self,
         claim: &Claim,
@@ -1102,6 +1112,7 @@ impl Store {
 
     /// Records a stored audio chunk. Returns false when the sequence was already recorded.
     #[allow(clippy::too_many_arguments)]
+    #[tracing::instrument(level = "trace", skip_all, fields(session_id = %session_id))]
     pub async fn add_session_chunk(
         &self,
         owner: ResourceOwner,
@@ -1151,6 +1162,7 @@ impl Store {
 
     /// Records a stored audio chunk with a payload checksum.
     #[allow(clippy::too_many_arguments)]
+    #[tracing::instrument(level = "debug", skip_all, fields(session_id = %session_id))]
     pub async fn add_session_chunk_checked(
         &self,
         owner: ResourceOwner,
@@ -1468,7 +1480,7 @@ impl Store {
              (id, session_id, stream_id, channel_index, start_ms, end_ms, text, tenant_id, app_id) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
         )
-        .bind(Uuid::new_v4())
+        .bind(Uuid::now_v7())
         .bind(session_id.0)
         .bind(i32::from(draft.stream_id))
         .bind(i32::from(draft.channel_index))
@@ -1569,7 +1581,7 @@ impl Store {
             return Ok(Vec::new());
         }
         let session_user_ref: Option<String> = row.try_get("user_ref")?;
-        let quota_reservation = Uuid::new_v4();
+        let quota_reservation = Uuid::now_v7();
         quotas::reserve_quota_in_tx(
             &mut tx,
             quota_reservation,
@@ -1599,6 +1611,7 @@ impl Store {
     }
 
     /// Locks a session, runs `verify` against committed chunks, then closes it.
+    #[tracing::instrument(level = "debug", skip_all)]
     pub async fn finalize_session_with<F, Fut, E>(
         &self,
         owner: ResourceOwner,
@@ -1686,7 +1699,7 @@ impl Store {
         let job_ids = if combos.is_empty() {
             Vec::new()
         } else {
-            let quota_reservation = Uuid::new_v4();
+            let quota_reservation = Uuid::now_v7();
             quotas::reserve_quota_in_tx(
                 &mut tx,
                 quota_reservation,
@@ -1722,6 +1735,7 @@ impl Store {
     }
 
     /// Records assembled audio and schedules transcription within the same job.
+    #[tracing::instrument(level = "debug", skip_all, fields(job_id = %claim.job_id))]
     pub async fn complete_assembly(
         &self,
         claim: &Claim,
@@ -1826,6 +1840,7 @@ impl Store {
     }
 
     /// Deletes finished jobs older than `retention` and returns audio objects to remove.
+    #[tracing::instrument(level = "debug", skip_all)]
     pub async fn prune_finished_jobs(
         &self,
         retention: Duration,
@@ -2262,6 +2277,7 @@ impl Store {
     }
 
     /// Creates a speaker identity supplied by the caller.
+    #[tracing::instrument(level = "debug", skip_all)]
     pub async fn create_speaker(
         &self,
         owner: ResourceOwner,
@@ -2301,6 +2317,7 @@ impl Store {
     }
 
     /// Stores a speaker sample's audio metadata and embedding atomically.
+    #[tracing::instrument(level = "debug", skip_all, fields(speaker_id = %speaker_id, embedding_dim = embedding.len()))]
     pub async fn add_speaker_sample(
         &self,
         owner: ResourceOwner,
@@ -2402,6 +2419,7 @@ impl Store {
     }
 
     /// Lists every speaker with its sample embeddings for matching.
+    #[tracing::instrument(level = "debug", skip_all)]
     pub async fn list_speakers_with_embeddings(
         &self,
         owner: ResourceOwner,
@@ -2436,6 +2454,7 @@ impl Store {
     }
 
     /// Removes one sample and returns the audio object whose bytes should be deleted.
+    #[tracing::instrument(level = "debug", skip_all, fields(speaker_id = %speaker_id, sample_id = %sample_id))]
     pub async fn delete_speaker_sample(
         &self,
         owner: ResourceOwner,
@@ -2480,6 +2499,7 @@ impl Store {
     }
 
     /// Deletes a speaker and returns the audio objects whose bytes should be deleted.
+    #[tracing::instrument(level = "debug", skip_all, fields(speaker_id = %speaker_id))]
     pub async fn delete_speaker(
         &self,
         owner: ResourceOwner,

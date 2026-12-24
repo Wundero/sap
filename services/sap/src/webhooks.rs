@@ -7,7 +7,7 @@ use axum::body::{Body, Bytes};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sap_store::{ClaimedDelivery, ClaimedVerification, Store};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -52,7 +52,7 @@ pub(crate) async fn create_endpoint(
     let request: CreateEndpoint = crate::idempotency::parse_json(&headers, &body)
         .map_err(|message| ApiError::BadRequest(message.into()))?;
     validate_endpoint_url(&request.url)?;
-    let id = Uuid::new_v4();
+    let id = Uuid::now_v7();
     let secret = new_secret();
     let Some(key) = key else {
         let endpoint = state
@@ -604,14 +604,18 @@ async fn dns_record_matches(url: &str, token: &str) -> Result<bool, String> {
     let name = format!("_sap-verification.{host}.");
     let resolver = hickory_resolver::TokioResolver::builder_tokio()
         .map_err(|error| error.to_string())?
-        .build();
+        .build()
+        .map_err(|error| error.to_string())?;
     let records = resolver
         .txt_lookup(name)
         .await
         .map_err(|error| error.to_string())?;
-    Ok(records.iter().any(|record| {
-        let value: Vec<u8> = record
-            .txt_data()
+    Ok(records.answers().iter().any(|record| {
+        let hickory_resolver::proto::rr::RData::TXT(txt) = &record.data else {
+            return false;
+        };
+        let value: Vec<u8> = txt
+            .txt_data
             .iter()
             .flat_map(|part| part.iter().copied())
             .collect();
@@ -650,7 +654,7 @@ async fn deliver_verification(
             }
         }
     }
-    let event_id = Uuid::new_v4();
+    let event_id = Uuid::now_v7();
     let body = serde_json::to_vec(&json!({
         "id": event_id,
         "type": "webhook.endpoint.verification",

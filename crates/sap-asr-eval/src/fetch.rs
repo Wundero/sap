@@ -20,6 +20,7 @@ pub struct FetchSummary {
 }
 
 /// Downloads missing public media and verifies every present file.
+#[tracing::instrument(skip_all, level = "debug", fields(items = corpus.items.len()))]
 pub async fn fetch_corpus(
     corpus: &Corpus,
     data_dir: impl AsRef<Path>,
@@ -49,6 +50,7 @@ pub async fn fetch_corpus(
     Ok(summary)
 }
 
+#[tracing::instrument(level = "debug", skip_all, fields(id, url))]
 async fn download(
     id: &str,
     url: &str,
@@ -80,6 +82,7 @@ async fn download(
     Ok(())
 }
 
+#[tracing::instrument(level = "trace", skip_all, fields(id))]
 async fn write_download(
     id: &str,
     response: reqwest::Response,
@@ -98,7 +101,7 @@ async fn write_download(
         file.write_all(&chunk).await?;
     }
     file.flush().await?;
-    let actual = format!("{:x}", hasher.finalize());
+    let actual = digest_hex(&hasher.finalize());
     if actual != expected {
         return Err(FetchError::Checksum {
             id: id.to_owned(),
@@ -109,6 +112,17 @@ async fn write_download(
     Ok(())
 }
 
+fn digest_hex(digest: &[u8]) -> String {
+    use std::fmt::Write as _;
+
+    let mut encoded = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        let _ = write!(encoded, "{byte:02x}");
+    }
+    encoded
+}
+
+#[tracing::instrument(level = "trace", skip_all, fields(path = %path.display()))]
 async fn verify_file(path: &Path, expected: &str) -> Result<(), FetchError> {
     use tokio::io::AsyncReadExt;
 
@@ -122,7 +136,7 @@ async fn verify_file(path: &Path, expected: &str) -> Result<(), FetchError> {
         }
         hasher.update(&buffer[..read]);
     }
-    let actual = format!("{:x}", hasher.finalize());
+    let actual = digest_hex(&hasher.finalize());
     if actual != expected {
         return Err(FetchError::Checksum {
             id: path.display().to_string(),
@@ -230,7 +244,7 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, b"hello").unwrap();
         let mut item = item(Access::Restricted);
-        item.audio.sha256 = format!("{:x}", Sha256::digest(b"hello"));
+        item.audio.sha256 = digest_hex(&Sha256::digest(b"hello"));
         let corpus = Corpus {
             schema: 1,
             version: "v1".into(),

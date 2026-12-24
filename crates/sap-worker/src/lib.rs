@@ -8,7 +8,8 @@ use sap_store::{Claim, Store, StoreError};
 use serde_json::Value;
 
 /// A failure reported by a work handler.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("{message}")]
 pub struct HandlerError {
     /// Text recorded on the failed attempt.
     pub message: String,
@@ -76,6 +77,7 @@ impl WorkerOptions {
 ///
 /// Returns `true` when an item was claimed and an outcome was recorded, including a
 /// handler failure scheduled for retry. Returns `false` when no work was available.
+#[tracing::instrument(skip_all, level = "debug", fields(worker_id = %options.worker_id, kinds = options.kinds.len(), queues = options.queues.len()))]
 pub async fn run_once<H: WorkHandler>(
     store: &Store,
     handler: &H,
@@ -90,8 +92,10 @@ pub async fn run_once<H: WorkHandler>(
         .claim_from(&options.worker_id, &options.kinds, &queues, options.lease)
         .await?
     else {
+        tracing::trace!(worker_id = %options.worker_id, "no work available");
         return Ok(false);
     };
+    tracing::debug!(worker_id = %options.worker_id, job_id = %claim.job_id, kind = ?claim.kind, "claimed work");
     let outcome = execute_with_renewal(store, handler, &claim, options).await;
     match outcome {
         Ok(HandlerOutcome::Complete(result)) => {
@@ -100,8 +104,12 @@ pub async fn run_once<H: WorkHandler>(
         }
         Ok(HandlerOutcome::Committed) => Ok(true),
         Err(ExecutionError::Store(error)) => Err(WorkerError::Store(error)),
-        Err(ExecutionError::LeaseLost) => Err(WorkerError::LeaseLost),
+        Err(ExecutionError::LeaseLost) => {
+            tracing::warn!(worker_id = %options.worker_id, job_id = %claim.job_id, "work lease lost");
+            Err(WorkerError::LeaseLost)
+        }
         Err(ExecutionError::Handler(error)) => {
+            tracing::warn!(worker_id = %options.worker_id, job_id = %claim.job_id, %error, "work handler failed");
             store
                 .fail(&claim, &error.message, options.retry_delay)
                 .await?;
@@ -116,6 +124,7 @@ enum ExecutionError {
     Handler(HandlerError),
 }
 
+#[tracing::instrument(skip_all, level = "debug", fields(worker_id = %options.worker_id, work_id = %claim.work_id, job_id = %claim.job_id))]
 async fn execute_with_renewal<H: WorkHandler>(
     store: &Store,
     handler: &H,

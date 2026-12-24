@@ -38,16 +38,14 @@ pub struct TtsStream {
     pub stream: Pin<Box<dyn Stream<Item = Result<Bytes, std::io::Error>> + Send>>,
 }
 
+#[derive(Debug, thiserror::Error)]
 pub enum TtsError {
+    #[error("{0}")]
     BadRequest(String),
+    #[error("{0}")]
     Unavailable(String),
-    Store(sap_store::StoreError),
-}
-
-impl From<sap_store::StoreError> for TtsError {
-    fn from(error: sap_store::StoreError) -> Self {
-        Self::Store(error)
-    }
+    #[error(transparent)]
+    Store(#[from] sap_store::StoreError),
 }
 
 #[derive(Debug, Deserialize)]
@@ -141,7 +139,7 @@ impl TtsService {
         language: Option<&str>,
         voice: Option<&str>,
     ) -> Result<TtsStream, TtsError> {
-        self.start_inner(store, owner, Uuid::new_v4(), true, text, language, voice)
+        self.start_inner(store, owner, Uuid::now_v7(), true, text, language, voice)
             .await
     }
 
@@ -303,7 +301,7 @@ pub(crate) async fn create_tts_resource(
         .as_ref()
         .map(|request_grant| crate::grants::prepare_tts_grant(&caller, request_grant))
         .transpose()?;
-    let id = Uuid::new_v4();
+    let id = Uuid::now_v7();
     let Some(key) = key else {
         state.store.create_tts_request(owner, id).await?;
         let mut body = json!({"id": id});

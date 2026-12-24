@@ -102,6 +102,7 @@ impl ChunkedTranscriber {
 
 #[async_trait]
 impl Transcriber for ChunkedTranscriber {
+    #[tracing::instrument(skip_all, level = "debug", fields(bytes = audio.bytes.len(), window_ms = self.window_ms))]
     async fn transcribe(
         &self,
         audio: AudioInput<'_>,
@@ -253,6 +254,7 @@ impl MultiModelTranscriber {
 
 #[async_trait]
 impl Transcriber for MultiModelTranscriber {
+    #[tracing::instrument(skip_all, level = "debug", fields(models = self.models.len(), bytes = audio.bytes.len()))]
     async fn transcribe(
         &self,
         audio: AudioInput<'_>,
@@ -290,6 +292,7 @@ impl Transcriber for MultiModelTranscriber {
         !self.models.is_empty() && self.models.iter().all(|(model, _)| model.supports_source())
     }
 
+    #[tracing::instrument(skip_all, level = "debug", fields(models = self.models.len()))]
     async fn transcribe_source(
         &self,
         url: &str,
@@ -402,6 +405,7 @@ struct DiarizeTurnResponse {
 
 #[async_trait]
 impl Diarizer for HttpDiarizer {
+    #[tracing::instrument(skip_all, level = "debug", fields(bytes = audio.bytes.len(), min_speakers = ?policy.min_speakers, max_speakers = ?policy.max_speakers))]
     async fn diarize(
         &self,
         audio: AudioInput<'_>,
@@ -462,6 +466,7 @@ impl ProcessingPipeline {
 
 #[async_trait]
 impl Transcriber for ProcessingPipeline {
+    #[tracing::instrument(skip_all, level = "debug", fields(bytes = audio.bytes.len(), diarization = self.diarizer.is_some()))]
     async fn transcribe(
         &self,
         audio: AudioInput<'_>,
@@ -617,6 +622,7 @@ struct EmbedResponse {
 
 #[async_trait]
 impl Embedder for HttpEmbedder {
+    #[tracing::instrument(skip_all, level = "debug", fields(bytes = audio.bytes.len(), media_type = audio.media_type))]
     async fn embed(&self, audio: AudioInput<'_>) -> Result<Vec<f32>, TranscribeError> {
         let response = apply_bearer(
             self.client
@@ -642,6 +648,7 @@ impl Embedder for HttpEmbedder {
 }
 
 /// Decodes encoded audio to mono 16 kHz WAV bytes using `ffmpeg`.
+#[tracing::instrument(skip_all, level = "debug", fields(bytes = bytes.len(), media_type))]
 pub async fn decode_to_wav(bytes: &[u8], media_type: &str) -> Result<Vec<u8>, TranscribeError> {
     pcm16k_to_wav(&decode_pcm16k(bytes, media_type).await?)
 }
@@ -719,6 +726,7 @@ async fn run_ffmpeg(bytes: &[u8], format: &str) -> Result<Vec<u8>, TranscribeErr
 }
 
 /// Decodes encoded audio to mono 16 kHz signed 16-bit PCM samples.
+#[tracing::instrument(skip_all, level = "debug", fields(bytes = bytes.len(), media_type = _media_type))]
 pub async fn decode_pcm16k(bytes: &[u8], _media_type: &str) -> Result<Vec<i16>, TranscribeError> {
     let owned = bytes.to_vec();
     if let Ok(Ok(samples)) =
@@ -736,6 +744,7 @@ pub async fn decode_pcm16k(bytes: &[u8], _media_type: &str) -> Result<Vec<i16>, 
 }
 
 /// Encodes mono 16 kHz signed 16-bit PCM samples as WAV bytes.
+#[tracing::instrument(skip_all, level = "trace", fields(samples = samples.len()))]
 pub fn pcm16k_to_wav(samples: &[i16]) -> Result<Vec<u8>, TranscribeError> {
     let spec = hound::WavSpec {
         channels: 1,
@@ -770,13 +779,14 @@ enum StreamingBackend {
     Ffmpeg {
         stdin: Option<tokio::process::ChildStdin>,
         receiver: tokio::sync::mpsc::UnboundedReceiver<Result<Vec<i16>, String>>,
-        child: tokio::process::Child,
+        child: Box<tokio::process::Child>,
         reader: tokio::task::JoinHandle<()>,
     },
 }
 
 impl StreamingAudioDecoder {
     /// Starts the preferred streaming decoder (Symphonia/Opus + Rubato).
+    #[tracing::instrument(level = "debug")]
     pub fn new() -> Result<Self, TranscribeError> {
         let (sender, receiver) = start_symphonia_stream().map_err(TranscribeError::new)?;
         Ok(Self {
@@ -788,6 +798,7 @@ impl StreamingAudioDecoder {
     }
 
     /// Starts the ffmpeg streaming fallback explicitly.
+    #[tracing::instrument(level = "debug")]
     pub fn new_ffmpeg() -> Result<Self, TranscribeError> {
         use std::process::Stdio;
 
@@ -854,13 +865,14 @@ impl StreamingAudioDecoder {
             backend: StreamingBackend::Ffmpeg {
                 stdin: Some(stdin),
                 receiver,
-                child,
+                child: Box::new(child),
                 reader,
             },
         })
     }
 
     /// Pushes encoded audio bytes into the decoder.
+    #[tracing::instrument(skip_all, level = "trace", fields(bytes = bytes.len()))]
     pub async fn push(&mut self, bytes: &[u8]) -> Result<(), TranscribeError> {
         use tokio::io::AsyncWriteExt;
 
@@ -885,6 +897,7 @@ impl StreamingAudioDecoder {
     }
 
     /// Signals end of input and collects all remaining PCM until the decoder exits.
+    #[tracing::instrument(skip_all, level = "debug")]
     pub async fn finish(&mut self) -> Result<Vec<i16>, TranscribeError> {
         let receiver = match &mut self.backend {
             StreamingBackend::Symphonia { sender, receiver } => {
@@ -909,6 +922,7 @@ impl StreamingAudioDecoder {
     }
 
     /// Collects PCM produced so far, waiting briefly for available output.
+    #[tracing::instrument(skip_all, level = "trace", fields(wait_ms = wait.as_millis()))]
     pub async fn drain(&mut self, wait: std::time::Duration) -> Result<Vec<i16>, TranscribeError> {
         let mut output = Vec::new();
         let mut wait = wait;
@@ -1033,7 +1047,7 @@ fn decode_symphonia_stream(
         .map_err(|error| format!("symphonia stream decoder failed: {error}"))?;
     let mut rate = 0_u32;
     let mut input = Vec::<f32>::new();
-    let mut resampler: Option<rubato::SincFixedIn<f32>> = None;
+    let mut resampler: Option<rubato::Async<f32>> = None;
     let mut scratch = Vec::new();
     while let Some(packet) = format
         .next_packet()
@@ -1060,29 +1074,16 @@ fn decode_symphonia_stream(
             let _ = pcm_tx.send(Ok(samples));
         } else {
             if resampler.is_none() {
-                use rubato::{
-                    SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
-                };
-                let params = SincInterpolationParameters {
-                    sinc_len: 128,
-                    f_cutoff: 0.95,
-                    interpolation: SincInterpolationType::Linear,
-                    oversampling_factor: 256,
-                    window: WindowFunction::BlackmanHarris2,
-                };
-                resampler = Some(
-                    SincFixedIn::<f32>::new(16_000.0 / f64::from(rate), 1.0, params, 1024, 1)
-                        .map_err(|error| format!("rubato stream init failed: {error}"))?,
-                );
+                resampler = Some(sinc_resampler(16_000.0 / f64::from(rate))?);
             }
             if let Some(resampler) = &mut resampler {
                 let needed = resampler.input_frames_next();
                 while input.len() >= needed {
                     let chunk: Vec<f32> = input.drain(..needed).collect();
-                    let output = resampler
-                        .process(&[chunk], None)
-                        .map_err(|error| format!("rubato stream failed: {error}"))?;
-                    let samples = output[0].iter().copied().map(to_i16).collect();
+                    let samples = process_resample_chunk(resampler, chunk, false)?
+                        .into_iter()
+                        .map(to_i16)
+                        .collect();
                     let _ = pcm_tx.send(Ok(samples));
                 }
             }
@@ -1093,13 +1094,46 @@ fn decode_symphonia_stream(
         && rate != 16_000
         && let Some(resampler) = &mut resampler
     {
-        let output = resampler
-            .process_partial(Some(&[input]), None)
-            .map_err(|error| format!("rubato stream final failed: {error}"))?;
-        let samples = output[0].iter().copied().map(to_i16).collect();
+        let samples = process_resample_chunk(resampler, input, true)?
+            .into_iter()
+            .map(to_i16)
+            .collect();
         let _ = pcm_tx.send(Ok(samples));
     }
     Ok(())
+}
+
+fn sinc_resampler(ratio: f64) -> Result<rubato::Async<f32>, String> {
+    use rubato::{
+        Async, FixedAsync, SincInterpolationParameters, SincInterpolationType, WindowFunction,
+    };
+    let params = SincInterpolationParameters {
+        sinc_len: 128,
+        f_cutoff: Some(0.95),
+        interpolation: SincInterpolationType::Linear,
+        oversampling_factor: 256,
+        window: WindowFunction::BlackmanHarris2,
+    };
+    Async::<f32>::new_sinc(ratio, 1.0, &params, 1024, 1, FixedAsync::Input)
+        .map_err(|error| format!("rubato init failed: {error}"))
+}
+
+fn process_resample_chunk(
+    resampler: &mut rubato::Async<f32>,
+    chunk: Vec<f32>,
+    partial: bool,
+) -> Result<Vec<f32>, String> {
+    use rubato::audioadapter_buffers::direct::SequentialSliceOfVecs;
+    use rubato::{Indexing, Resampler};
+    let frames = chunk.len();
+    let channels = vec![chunk];
+    let input = SequentialSliceOfVecs::new(&channels, 1, frames)
+        .map_err(|error| format!("rubato input failed: {error}"))?;
+    let indexing = partial.then(|| Indexing::new().partial_len(frames));
+    let output = resampler
+        .process(&input, indexing.as_ref())
+        .map_err(|error| format!("rubato resample failed: {error}"))?;
+    Ok(output.take_data())
 }
 
 fn to_i16(sample: f32) -> i16 {
@@ -1158,6 +1192,7 @@ struct LogprobEntry {
 
 #[async_trait]
 impl Transcriber for PrimaryHttpTranscriber {
+    #[tracing::instrument(skip_all, level = "debug", fields(bytes = audio.bytes.len(), language = ?policy.language))]
     async fn transcribe(
         &self,
         audio: AudioInput<'_>,
@@ -1321,6 +1356,7 @@ impl TertiaryHttpTranscriber {
 
 #[async_trait]
 impl Transcriber for TertiaryHttpTranscriber {
+    #[tracing::instrument(skip_all, level = "debug", fields(bytes = audio.bytes.len()))]
     async fn transcribe(
         &self,
         audio: AudioInput<'_>,
@@ -1391,6 +1427,7 @@ struct Token {
 
 #[async_trait]
 impl Transcriber for SecondaryHttpTranscriber {
+    #[tracing::instrument(skip_all, level = "debug", fields(bytes = audio.bytes.len(), language = ?policy.language))]
     async fn transcribe(
         &self,
         audio: AudioInput<'_>,
@@ -1630,40 +1667,24 @@ fn symphonia_decode_mono(bytes: &[u8]) -> Result<(Vec<f32>, u32), String> {
 }
 
 fn resample_to_16k(samples: Vec<f32>, rate: u32) -> Result<Vec<f32>, String> {
-    use rubato::{
-        Resampler, SincFixedIn, SincInterpolationParameters, SincInterpolationType, WindowFunction,
-    };
+    use rubato::Resampler;
 
     if rate == 16_000 {
         return Ok(samples);
     }
-    let params = SincInterpolationParameters {
-        sinc_len: 128,
-        f_cutoff: 0.95,
-        interpolation: SincInterpolationType::Linear,
-        oversampling_factor: 256,
-        window: WindowFunction::BlackmanHarris2,
-    };
     let ratio = 16_000.0 / f64::from(rate);
-    let mut resampler = SincFixedIn::<f32>::new(ratio, 1.0, params, 1024, 1)
-        .map_err(|error| format!("rubato init failed: {error}"))?;
+    let mut resampler = sinc_resampler(ratio)?;
     let mut output = Vec::new();
     let chunk_size = resampler.input_frames_next();
     let mut position = 0;
     while position + chunk_size <= samples.len() {
-        let input = vec![samples[position..position + chunk_size].to_vec()];
-        let result = resampler
-            .process(&input, None)
-            .map_err(|error| format!("rubato resample failed: {error}"))?;
-        output.extend_from_slice(&result[0]);
+        let input = samples[position..position + chunk_size].to_vec();
+        output.extend(process_resample_chunk(&mut resampler, input, false)?);
         position += chunk_size;
     }
     if position < samples.len() {
-        let input = vec![samples[position..].to_vec()];
-        let result = resampler
-            .process_partial(Some(&input), None)
-            .map_err(|error| format!("rubato final resample failed: {error}"))?;
-        output.extend_from_slice(&result[0]);
+        let input = samples[position..].to_vec();
+        output.extend(process_resample_chunk(&mut resampler, input, true)?);
     }
     Ok(output)
 }
@@ -2125,5 +2146,19 @@ mod tests {
             .transcribe_source("http://example.invalid/audio", &policy)
             .await
             .unwrap();
+    }
+
+    #[test]
+    fn resamples_audio_to_16k() {
+        let samples: Vec<f32> = (0..4410)
+            .map(|index| (index as f32 * 0.05).sin() * 0.5)
+            .collect();
+        let output = resample_to_16k(samples, 44_100).unwrap();
+        assert!(output.len() >= 1600, "len {}", output.len());
+        assert!(
+            output
+                .iter()
+                .all(|sample| sample.is_finite() && sample.abs() <= 0.51)
+        );
     }
 }

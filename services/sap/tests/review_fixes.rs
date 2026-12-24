@@ -599,7 +599,7 @@ async fn conversation_socket_reserves_tts_before_synthesis() {
     );
     let (mut socket, _) = tokio_tungstenite::connect_async(ws_url).await.unwrap();
     let frame = sap_server::upload::encode_chunk(0, 0, 0, &wav_bytes());
-    socket.send(Message::Binary(frame)).await.unwrap();
+    socket.send(Message::binary(frame)).await.unwrap();
     let mut saw_assistant = false;
     let mut saw_quota_error = false;
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -992,7 +992,7 @@ async fn upload_flow_app_key_tickets_and_events_ticket_work_against_real_server(
     );
     let (mut socket, _) = tokio_tungstenite::connect_async(ws_url).await.unwrap();
     let frame = sap_server::upload::encode_chunk(0, 0, 0, &payload);
-    socket.send(Message::Binary(frame)).await.unwrap();
+    socket.send(Message::binary(frame)).await.unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     let mut acked = false;
     while std::time::Instant::now() < deadline && !acked {
@@ -1010,7 +1010,7 @@ async fn upload_flow_app_key_tickets_and_events_ticket_work_against_real_server(
     }
     assert!(acked);
     socket
-        .send(Message::Text(
+        .send(Message::text(
             json!({"type": "finalize", "checksum_sha256": checksum}).to_string(),
         ))
         .await

@@ -1318,7 +1318,7 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - Added `speaker_match_threshold` to job policy; worker validates 0..=1 and passes it to snippet matching.
 - Added `sap-wake` acoustic abstraction with a sherpa-onnx streaming keyword-spotter backend behind the `sherpa` feature and server `acoustic-wake` feature. Text fuzzy matching remains the default cheap backend.
 - Live sessions now use a persistent streaming ffmpeg PCM decoder to avoid re-decoding accumulated container audio; full decode remains a fallback and reconnect replay.
-- Added Qwen3 primary and Parakeet tertiary HTTP clients, concurrent multi-model transcription, and weighted word-level ROVER reconciliation. Default weights: primary 1.5, tertiary 1.0, Whisper secondary 0.8.
+- Added Qwen3 primary and Parakeet tertiary HTTP clients, concurrent multi-model transcription, and weighted word-level ROVER reconciliation. Default weights: primary 1.0, tertiary 1.0, Whisper secondary 0.8.
 - Primary timestamps are approximated across audio duration because Qwen3-ASR emits no token timestamps.
 
 ### Queues, priority, cancellation, retention, and runtime-based service names
@@ -1346,6 +1346,29 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - Worker windowing incrementally decodes into windows instead of decoding all PCM first.
 - Audio stores can expose signed GET URLs; S3 implements them. Workers automatically use model `/asr/source` when signed URL exists, all configured models support sources, and no diarizer/embedding comparison needs local bytes.
 - ONNX ASR services expose `/asr/source` for storage URL/range fetches while keeping legacy `/asr`.
+
+### ASR evaluation corpus and scoring
+
+- Evaluation normalization is independent of ROVER voting normalization: English folds diacritics while French and Spanish retain them, and apostrophes join adjoining letters.
+- Per-model and consensus scores are captured from the same production `ChunkedTranscriber` run by wrapping each transcriber; model failures are excluded while successful consensus is scored.
+- Mixed-language references have no timestamps: language is attributed from the word alignment, with insertions charged to the next reference language (or previous at the end).
+- The pilot corpus uses pinned FLEURS development archives (float WAV, converted to mono PCM16) and AMI rows from the Hugging Face dataset viewer; a composed recording joins English, French, and Spanish turns for mixed-language scoring. Classroom and therapy audio remain uncovered.
+- ONNX ASR responses contain subword tokens, not words. ROVER must reconstruct words from leading whitespace, whitespace-only boundary tokens, and attached punctuation before voting; voting on raw tokens split words into pieces and made consensus WER exceed 100%.
+- Whisper large-v3 must be configured without a fixed language for multilingual scoring; auto-detection transcribes English, French, and Spanish natively, while the old fixed `en` setting translated French and Spanish to English.
+- Composed recordings that switch languages inside one model request are not handled by the single-language ONNX services: Parakeet returns only the first turn while Whisper selects one language. Such recordings are reported separately as a known limitation.
+- The ONNX services use the `sherpa-onnx` 2.0.4 crate with shared libraries; the older 0.1.13 crate had a C API layout mismatch with newer runtimes and segfaulted during recognizer creation. The upgrade also exposes token log-probabilities.
+- Qwen3-ASR is served through the official `qwen-asr` package with its transformers backend; the previous custom vLLM adapter was never runnable. On CUDA it needs `gcc` and `python3-dev` in the runtime image because current Torch uses Triton for some ops.
+- Qwen3-ASR, Whisper, and Parakeet all run through the ASR Docker profile. Qwen3 produces the best/equal natural-group scores and improves French consensus, but still drops the English turn in a single composed mixed-language request.
+- ROVER is inclusion-biased: absence votes are not used to remove words because missing words can remove context an LLM could resolve. Model weights and confidence pick the winning variant and alignment but do not drop a proposed word.
+- Evaluation normalization v2 collapses dotted initialisms (`U.N.` → `un`, `e.g.` → `eg`) before tokenizing; the previous split into `u n` charged two false errors for a correct acronym.
+- Confidence is now returned by Qwen3 (generated token log-probabilities) and Parakeet (sherpa-onnx token log-probabilities); the Whisper sherpa-onnx decoder does not expose log-probabilities and falls back to confidence 1.0.
+- ChunkedTranscriber uses earshot VAD to move 30-second boundaries into nearby silence gaps while preserving bounded streaming; the pilot includes a 33-second composed long-audio item to exercise this path.
+- Default ROVER weights were recalibrated to Qwen3 1.0, Parakeet 1.0, Whisper 0.8 from public FLEURS/MLS/CommonVoice/LibriSpeech/TEDLIUM/VoxPopuli figures; Qwen3 and Parakeet are comparable and Whisper is consistently behind on shared benchmarks.
+- Saved evaluation runs now persist word-level hypotheses per model chunk, and `sap-asr-eval rescore` (or `report --models`) re-votes consensus from saved data with changed weights. Models that were never invoked (for example when chunk decoding failed) have no chunk results and are excluded as unusable rather than scored as empty transcripts.
+- Chunk boundary selection considers silence gaps that overlap the 25% window mark, not only gaps starting after it, so a long silence beginning before the mark still moves the cut.
+- Whisper responses use sherpa-onnx's detected language when present; the Rust client maps `auto` and empty language responses to no language instead of treating `auto` as a detected tag.
+- Consensus reports compare against every individual model as well as the best model, and text reports flag unparseable/empty-reference items as unscoreable.
+- The ASR Docker profile binds its published ports to `127.0.0.1`; Qwen weight downloads are staged in a temporary directory and renamed only when complete. Pilot AMI acquisition verifies the dataset revision and manifest versions are immutable once written.
 
 ### Recordings API and client SDK foundation
 

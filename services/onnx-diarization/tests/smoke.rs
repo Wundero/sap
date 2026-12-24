@@ -10,7 +10,7 @@ use axum::{
     http::{Request, StatusCode},
     routing::{get, post},
 };
-use onnx_diarization::handler::{AppState, MockDiarizer, diarize, health};
+use onnx_diarization::handler::{AppState, MockDiarizer, SpeakerEmbedder, diarize, health};
 use std::io::Cursor;
 use std::sync::Arc;
 use tower::util::ServiceExt;

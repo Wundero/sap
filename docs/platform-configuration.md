@@ -34,10 +34,10 @@ default_voice = "default"
 
 [worker]
 asr_url = "http://onnx-whisper:8081" # Whisper, weight 0.8
-asr_primary_url = "http://vllm-qwen3-asr:8000" # Qwen3-ASR, weight 1.5
+asr_primary_url = "http://vllm-qwen3-asr:8000" # Qwen3-ASR, weight 1.0
 asr_tertiary_url = "http://onnx-parakeet:8084" # Parakeet, weight 1.0
 asr_window_ms = 30000
-asr_primary_weight = 1.5
+asr_primary_weight = 1.0
 asr_secondary_weight = 0.8
 asr_tertiary_weight = 1.0
 diarization_url = "http://onnx-diarization:8082" # optional

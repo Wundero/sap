@@ -1,17 +1,39 @@
-"""vllm-qwen3-asr: Qwen3-ASR served via vLLM with OpenAI-compatible endpoint."""
+"""vllm-qwen3-asr: Qwen3-ASR served through the official qwen-asr runtime."""
+import asyncio
+import base64
 import hmac
-import os
-import time
+import io
 import logging
-from typing import Optional
+import os
+import threading
+import time
+import wave
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
 
 logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
+logger = logging.getLogger("qwen3-asr")
+
+MODEL_PATH = os.environ.get("MODEL_PATH", "/models/qwen3-asr-1.7b")
+LANGUAGE_NAMES = {
+    "ar": "Arabic",
+    "de": "German",
+    "en": "English",
+    "es": "Spanish",
+    "fr": "French",
+    "hi": "Hindi",
+    "it": "Italian",
+    "ja": "Japanese",
+    "ko": "Korean",
+    "nl": "Dutch",
+    "pl": "Polish",
+    "pt": "Portuguese",
+    "ru": "Russian",
+    "tr": "Turkish",
+    "zh": "Chinese",
+}
 
 INTERNAL_TOKEN = os.environ.get("SAP_INTERNAL_TOKEN") or None
 
@@ -31,188 +53,159 @@ async def require_internal_token(request: Request, call_next):
             )
     return await call_next(request)
 
-# Lazy-loaded vLLM instance
-llm = None
-model_loaded = False
+
+model = None
+inference_lock = threading.Lock()
 
 
-class MessageContent(BaseModel):
-    type: str  # "text" or "audio"
-    text: Optional[str] = None
-    audio: Optional[str] = None  # base64-encoded audio
-
-
-class Message(BaseModel):
-    role: str
-    content: list[MessageContent]
-
-
-class ChatCompletionRequest(BaseModel):
-    model: str = "qwen3-asr"
-    messages: list[Message]
-    max_tokens: Optional[int] = 1024
-    temperature: Optional[float] = 0.0
-    logprobs: Optional[bool] = True
-    top_logprobs: Optional[int] = 5
-
-
-class LogprobInfo(BaseModel):
-    token: str
-    logprob: float
-    bytes: Optional[list[int]] = None
-
-
-class TokenLogprob(BaseModel):
-    token: str
-    logprob: float
-    top_logprobs: list[LogprobInfo]
-
-
-class Choice(BaseModel):
-    index: int
-    message: Message
-    logprobs: Optional[list[TokenLogprob]] = None
-    finish_reason: str
-
-
-class Usage(BaseModel):
-    prompt_tokens: int
-    completion_tokens: int
-    total_tokens: int
-
-
-class ChatCompletionResponse(BaseModel):
-    id: str
-    object: str = "chat.completion"
-    created: int
-    model: str
-    choices: list[Choice]
-    usage: Usage
-
-
+@app.on_event("startup")
 def load_model():
-    """Load vLLM model from MODEL_PATH. Called lazily on first request."""
-    global llm, model_loaded
-    model_path = os.environ.get("MODEL_PATH", "/models/qwen3-asr-1.7b")
-    logger.info(f"Loading vLLM model from {model_path}...")
-    try:
-        from vllm import LLM
-        llm = LLM(
-            model=model_path,
-            trust_remote_code=True,
-            enforce_eager=True,  # Disable CUDA graphs for audio models
-        )
-        model_loaded = True
-        logger.info("Model loaded successfully")
-    except Exception as e:
-        logger.error(f"Failed to load model: {e}")
-        raise
+    global model
+    import torch
+    from qwen_asr import Qwen3ASRModel
+
+    device = "cuda:0" if torch.cuda.is_available() else "cpu"
+    dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
+    logger.info("loading %s on %s", MODEL_PATH, device)
+    model = Qwen3ASRModel.from_pretrained(
+        MODEL_PATH,
+        dtype=dtype,
+        device_map=device,
+        max_inference_batch_size=1,
+        max_new_tokens=1024,
+    )
+    logger.info("model loaded")
 
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "model_loaded": model_loaded}
+    if model is None:
+        raise HTTPException(status_code=503, detail="Model not loaded")
+    return {"status": "ok"}
+
+
+def decode_audio(audio_base64):
+    try:
+        raw = base64.b64decode(audio_base64)
+        with wave.open(io.BytesIO(raw), "rb") as wav:
+            channels = wav.getnchannels()
+            rate = wav.getframerate()
+            width = wav.getsampwidth()
+            frames = wav.readframes(wav.getnframes())
+    except Exception as error:
+        raise ValueError(f"invalid WAV audio: {error}") from error
+    if width != 2:
+        raise ValueError("only 16-bit PCM WAV is supported")
+    import numpy as np
+
+    samples = np.frombuffer(frames, dtype="<i2").astype(np.float32) / 32768.0
+    if channels > 1:
+        samples = samples.reshape(-1, channels).mean(axis=1)
+    return samples, rate
+
+
+def language_name(code):
+    normalized = code.strip().lower()
+    return LANGUAGE_NAMES.get(normalized) or LANGUAGE_NAMES.get(
+        normalized.split("-")[0]
+    )
+
+
+def extract_request(payload):
+    audio_base64 = None
+    language = None
+    for message in payload.get("messages", []):
+        for item in message.get("content", []):
+            if item.get("type") == "audio" and item.get("audio"):
+                audio_base64 = item["audio"]
+            elif item.get("type") == "text" and item.get("text"):
+                text = item["text"]
+                prefix = "The language is "
+                if text.startswith(prefix):
+                    code = text[len(prefix) :].strip().rstrip(".")
+                    language = language_name(code)
+                elif audio_base64 is None:
+                    language = None
+    if not audio_base64:
+        raise ValueError("no audio content found")
+    return audio_base64, language
+
+
+def transcribe(audio_base64, language):
+    import torch
+    from qwen_asr import parse_asr_output
+    from qwen_asr.inference.qwen3_asr import normalize_audios
+
+    samples, rate = decode_audio(audio_base64)
+    wav = normalize_audios((samples, rate))[0]
+    prompt = model._build_text_prompt(context="", force_language=language)
+    inputs = model.processor(
+        text=[prompt], audio=[wav], return_tensors="pt", padding=True
+    )
+    inputs = inputs.to(model.model.device).to(model.model.dtype)
+    with inference_lock:
+        generated = model.model.generate(
+            **inputs,
+            max_new_tokens=model.max_new_tokens,
+            output_scores=True,
+        )
+    prompt_length = inputs["input_ids"].shape[1]
+    token_ids = generated.sequences[:, prompt_length:]
+    tokenizer = model.processor.tokenizer
+    decoded = tokenizer.batch_decode(
+        token_ids,
+        skip_special_tokens=True,
+        clean_up_tokenization_spaces=False,
+    )[0]
+    _, text = parse_asr_output(decoded, user_language=language)
+
+    logprobs = []
+    for step, logits in enumerate(generated.scores):
+        if step >= token_ids.shape[1]:
+            break
+        token_id = int(token_ids[0, step])
+        if tokenizer.eos_token_id is not None and token_id == tokenizer.eos_token_id:
+            continue
+        log_probability = torch.log_softmax(logits[0].float(), dim=-1)[token_id]
+        logprobs.append(
+            {
+                "token": tokenizer.decode([token_id], skip_special_tokens=False),
+                "logprob": float(log_probability.item()),
+                "top_logprobs": [],
+            }
+        )
+    return text, logprobs
 
 
 @app.post("/v1/chat/completions")
-async def chat_completions(request: ChatCompletionRequest):
-    if not model_loaded:
-        try:
-            load_model()
-        except Exception:
-            pass
-
-    if not model_loaded:
+async def chat_completions(request: Request):
+    if model is None:
         raise HTTPException(status_code=503, detail="Model not loaded")
-
-    # Extract audio from messages
-    audio_base64 = None
-    prompt_text = None
-    for msg in request.messages:
-        for content in msg.content:
-            if content.type == "audio" and content.audio:
-                audio_base64 = content.audio
-            elif content.type == "text" and content.text:
-                prompt_text = content.text
-
-    if not audio_base64:
-        raise HTTPException(status_code=400, detail="No audio content found in messages")
-
-    import base64
-    audio_bytes = base64.b64decode(audio_base64)
-
-    # Use vLLM to generate with logprobs
-    # Qwen3-ASR is a multimodal model that can accept audio in chat format
     try:
-        sampling_params = {
-            "max_tokens": request.max_tokens or 1024,
-            "temperature": request.temperature or 0.0,
-            "logprobs": 1 if request.logprobs else None,
-            "top_logprobs": request.top_logprobs if request.logprobs else None,
-        }
+        payload = await request.json()
+        audio_base64, language = extract_request(payload)
+        text, logprobs = await asyncio.to_thread(transcribe, audio_base64, language)
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
+    except Exception as error:
+        logger.exception("transcription failed")
+        raise HTTPException(status_code=500, detail=str(error)) from error
 
-        # Build prompt in Qwen3-ASR format
-        # The model expects a specific chat template with audio token
-        from transformers import AutoProcessor
-        processor = AutoProcessor.from_pretrained(
-            os.environ.get("MODEL_PATH", "/models/qwen3-asr-1.7b"),
-            trust_remote_code=True,
-        )
-
-        # Process audio + text into model inputs
-        inputs = processor(
-            audio=audio_bytes,
-            text=prompt_text or "Transcribe the audio.",
-            return_tensors="pt",
-        )
-
-        # vLLM generate
-        outputs = llm.generate(
-            prompt_token_ids=inputs.input_ids[0].tolist(),
-            sampling_params=sampling_params,
-        )
-
-        result = outputs[0]
-
-        # Build logprobs
-        logprobs_list = None
-        if request.logprobs and hasattr(result, 'logprobs') and result.logprobs:
-            logprobs_list = []
-            for token_logprob in result.logprobs:
-                top_lps = []
-                for lp in (token_logprob.get("top_logprobs") or []):
-                    top_lps.append(LogprobInfo(
-                        token=lp.get("token", ""),
-                        logprob=lp.get("logprob", 0.0),
-                        bytes=lp.get("bytes"),
-                    ))
-                logprobs_list.append(TokenLogprob(
-                    token=token_logprob.get("token", ""),
-                    logprob=token_logprob.get("logprob", 0.0),
-                    top_logprobs=top_lps,
-                ))
-
-        return ChatCompletionResponse(
-            id=f"chatcmpl-{int(time.time())}",
-            created=int(time.time()),
-            model=request.model,
-            choices=[Choice(
-                index=0,
-                message=Message(role="assistant", content=[
-                    MessageContent(type="text", text=result.outputs[0].text)
-                ]),
-                logprobs=logprobs_list,
-                finish_reason=result.outputs[0].finish_reason or "stop",
-            )],
-            usage=Usage(
-                prompt_tokens=len(result.prompt_token_ids),
-                completion_tokens=len(result.outputs[0].token_ids),
-                total_tokens=len(result.prompt_token_ids) + len(result.outputs[0].token_ids),
-            ),
-        )
-    except Exception as e:
-        logger.error(f"Transcription failed: {e}")
-        raise HTTPException(status_code=500, detail=f"Transcription failed: {str(e)}")
+    return {
+        "id": f"chatcmpl-{int(time.time())}",
+        "object": "chat.completion",
+        "created": int(time.time()),
+        "model": payload.get("model", "qwen3-asr"),
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": text},
+                "logprobs": logprobs,
+                "finish_reason": "stop",
+            }
+        ],
+        "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+    }
 
 
 if __name__ == "__main__":

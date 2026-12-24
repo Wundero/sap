@@ -1,0 +1,495 @@
+{
+  "schema": 1,
+  "version": "pilot-3",
+  "items": [
+    {
+      "id": "fleurs-en-01",
+      "domain": "misc",
+      "session": "fleurs-en-1548",
+      "split": "test",
+      "access": "public",
+      "origin": "natural",
+      "audio": {
+        "path": "audio/fleurs-en-01.wav",
+        "sha256": "35f3dec5fbe9d6135a900d815a69015e40c92b5a17cac5ddf8c312a6a88c1d3d"
+      },
+      "source": {
+        "description": "google/fleurs en_us dev archive member 10010138729160973689.wav; speaker 1548; transcoded to mono PCM16; revision 70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+        "url": "https://huggingface.co/datasets/google/fleurs"
+      },
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "Google FLEURS speech corpus, CC BY 4.0"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "en",
+            "text": "When you call someone who is thousands of miles away, you are using a satellite."
+          }
+        ]
+      }
+    },
+    {
+      "id": "fleurs-en-02",
+      "domain": "misc",
+      "session": "fleurs-en-1620",
+      "split": "test",
+      "access": "public",
+      "origin": "natural",
+      "audio": {
+        "path": "audio/fleurs-en-02.wav",
+        "sha256": "a9c3895868b8330655de17f7dd077437c10a8cb48b55b4bac445412654d530f9"
+      },
+      "source": {
+        "description": "google/fleurs en_us dev archive member 10035998729701048400.wav; speaker 1620; transcoded to mono PCM16; revision 70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+        "url": "https://huggingface.co/datasets/google/fleurs"
+      },
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "Google FLEURS speech corpus, CC BY 4.0"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "en",
+            "text": "Now widely available throughout the archipelago, Javanese cuisine features an array of simply seasoned dishes, the predominant flavorings the Javanese favor being peanuts, chillies, sugar (especially Javanese coconut sugar) and various aromatic spices."
+          }
+        ]
+      }
+    },
+    {
+      "id": "fleurs-en-03",
+      "domain": "misc",
+      "session": "fleurs-en-1510",
+      "split": "test",
+      "access": "public",
+      "origin": "natural",
+      "audio": {
+        "path": "audio/fleurs-en-03.wav",
+        "sha256": "1b1d0da1128e2cab41499183c6e85efc8ef7ff0e347f6f794f65e9ceda5d05a9"
+      },
+      "source": {
+        "description": "google/fleurs en_us dev archive member 1009709090964908274.wav; speaker 1510; transcoded to mono PCM16; revision 70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+        "url": "https://huggingface.co/datasets/google/fleurs"
+      },
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "Google FLEURS speech corpus, CC BY 4.0"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "en",
+            "text": "The U.N. also hopes to finalize a fund to help countries affected by global warming to cope with the impacts."
+          }
+        ]
+      }
+    },
+    {
+      "id": "fleurs-fr-01",
+      "domain": "misc",
+      "session": "fleurs-fr-1524",
+      "split": "test",
+      "access": "public",
+      "origin": "natural",
+      "audio": {
+        "path": "audio/fleurs-fr-01.wav",
+        "sha256": "4ac958c42b718e68ec920d7dd14037f108f51c3ddea58b51e8699b6a2ac54d0e"
+      },
+      "source": {
+        "description": "google/fleurs fr_fr dev archive member 10132087162443371989.wav; speaker 1524; transcoded to mono PCM16; revision 70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+        "url": "https://huggingface.co/datasets/google/fleurs"
+      },
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "Google FLEURS speech corpus, CC BY 4.0"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "fr",
+            "text": "Il y a de nombreuses répercussions sociales et politiques telles que l'utilisation du système métrique, le passage de l'absolutisme au républicanisme, le nationalisme et la conviction que le pays appartient au peuple et non à un seul dirigeant."
+          }
+        ]
+      }
+    },
+    {
+      "id": "fleurs-fr-02",
+      "domain": "misc",
+      "session": "fleurs-fr-1570",
+      "split": "test",
+      "access": "public",
+      "origin": "natural",
+      "audio": {
+        "path": "audio/fleurs-fr-02.wav",
+        "sha256": "024c3ba8e4184065ef10e79ee62bfa0ebecc3004ab362e19a5fb50cbc637464f"
+      },
+      "source": {
+        "description": "google/fleurs fr_fr dev archive member 10198958753510138668.wav; speaker 1570; transcoded to mono PCM16; revision 70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+        "url": "https://huggingface.co/datasets/google/fleurs"
+      },
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "Google FLEURS speech corpus, CC BY 4.0"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "fr",
+            "text": "Il n'avait pas non plus le pouvoir de déroger aux lois fiscales ni à celles sur les droits de douane entre les États."
+          }
+        ]
+      }
+    },
+    {
+      "id": "fleurs-fr-03",
+      "domain": "misc",
+      "session": "fleurs-fr-1620",
+      "split": "test",
+      "access": "public",
+      "origin": "natural",
+      "audio": {
+        "path": "audio/fleurs-fr-03.wav",
+        "sha256": "15d9ad7a822e83833d131ea4ee31565804da3ec92791f8cd41d9d0c8a3aa5c27"
+      },
+      "source": {
+        "description": "google/fleurs fr_fr dev archive member 10231054783949933111.wav; speaker 1620; transcoded to mono PCM16; revision 70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+        "url": "https://huggingface.co/datasets/google/fleurs"
+      },
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "Google FLEURS speech corpus, CC BY 4.0"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "fr",
+            "text": "Maintenant, largement disponible dans tout l’archipel, la cuisine javanaise propose un éventail de plats simplement assaisonnés, les saveurs prédominantes que les Javanais privilégient étant les cacahuètes, les piments, le sucre (en particulier le sucre de coco javanais) et diverses épices aromatiques."
+          }
+        ]
+      }
+    },
+    {
+      "id": "fleurs-es-01",
+      "domain": "misc",
+      "session": "fleurs-es-1615",
+      "split": "test",
+      "access": "public",
+      "origin": "natural",
+      "audio": {
+        "path": "audio/fleurs-es-01.wav",
+        "sha256": "823b41c99cef70a11480f0c45fc9fe596a28280940e5493245157f8163a3306c"
+      },
+      "source": {
+        "description": "google/fleurs es_419 dev archive member 10027710469591428283.wav; speaker 1615; transcoded to mono PCM16; revision 70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+        "url": "https://huggingface.co/datasets/google/fleurs"
+      },
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "Google FLEURS speech corpus, CC BY 4.0"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "es",
+            "text": "Milenios atrás, un hombre llamado Aristarco comentó que el Sistema Solar giraba en torno al Sol."
+          }
+        ]
+      }
+    },
+    {
+      "id": "fleurs-es-02",
+      "domain": "misc",
+      "session": "fleurs-es-1629",
+      "split": "test",
+      "access": "public",
+      "origin": "natural",
+      "audio": {
+        "path": "audio/fleurs-es-02.wav",
+        "sha256": "7467d18efcb52361ffb1266647afe661bb676581f95600866ff38ce8067579e9"
+      },
+      "source": {
+        "description": "google/fleurs es_419 dev archive member 10037731174859378340.wav; speaker 1629; transcoded to mono PCM16; revision 70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+        "url": "https://huggingface.co/datasets/google/fleurs"
+      },
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "Google FLEURS speech corpus, CC BY 4.0"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "es",
+            "text": "Si bien existen informes que señalan que el número oficial de muertos es ocho y las autoridades han confirmado que cerca de 30 personas resultaron herida, aún se desconocen las cifras oficiales."
+          }
+        ]
+      }
+    },
+    {
+      "id": "fleurs-es-03",
+      "domain": "misc",
+      "session": "fleurs-es-1602",
+      "split": "test",
+      "access": "public",
+      "origin": "natural",
+      "audio": {
+        "path": "audio/fleurs-es-03.wav",
+        "sha256": "04b351a4878f4fa9a86f956f3b1962b237785aa8e8bb5bfcfd4862d9276c31bd"
+      },
+      "source": {
+        "description": "google/fleurs es_419 dev archive member 10040732815262830552.wav; speaker 1602; transcoded to mono PCM16; revision 70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+        "url": "https://huggingface.co/datasets/google/fleurs"
+      },
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "Google FLEURS speech corpus, CC BY 4.0"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "es",
+            "text": "La gastronomía de Mayorca, como la de otras regiones similares del Mediterráneo, se basa en el pan, los vegetales y la carne (especialmente la porcina), y utiliza aceite de oliva en todas sus recetas."
+          }
+        ]
+      }
+    },
+    {
+      "id": "ami-meeting-en-001",
+      "domain": "meetings",
+      "session": "ami-EN2002a",
+      "split": "test",
+      "access": "public",
+      "origin": "natural",
+      "audio": {
+        "path": "audio/ami-meeting-en-001.wav",
+        "sha256": "685216d9f6ef0d0c7111d2d207f64a85e49a2143ea6985b2938914959d6c4236"
+      },
+      "source": {
+        "description": "edinburghcstr/ami ihm test row 3; meeting EN2002a; speaker FEO072; transcoded to mono PCM16; revision 46f28f2503e2ec48f8867a84eef356c70476beab",
+        "url": "https://huggingface.co/datasets/edinburghcstr/ami"
+      },
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "AMI Meeting Corpus, CC BY 4.0"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "en",
+            "text": "I MEAN WE'RE NOT EVEN THERE YET"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ami-meeting-en-002",
+      "domain": "meetings",
+      "session": "ami-EN2002a",
+      "split": "test",
+      "access": "public",
+      "origin": "natural",
+      "audio": {
+        "path": "audio/ami-meeting-en-002.wav",
+        "sha256": "a9800fe2b1baf4e2a5ae59dd0ef8ac577c6a9269efba75b1a57671efb0a468ba"
+      },
+      "source": {
+        "description": "edinburghcstr/ami ihm test row 10; meeting EN2002a; speaker MEE071; transcoded to mono PCM16; revision 46f28f2503e2ec48f8867a84eef356c70476beab",
+        "url": "https://huggingface.co/datasets/edinburghcstr/ami"
+      },
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "AMI Meeting Corpus, CC BY 4.0"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "en",
+            "text": "YEAH THAT'S WHAT WE NEED YEAH"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ami-meeting-en-003",
+      "domain": "meetings",
+      "session": "ami-EN2002b",
+      "split": "test",
+      "access": "public",
+      "origin": "natural",
+      "audio": {
+        "path": "audio/ami-meeting-en-003.wav",
+        "sha256": "714435fe19fc17aad86cd541953c51f3be39840e1f62eb2eb4413648e6b295af"
+      },
+      "source": {
+        "description": "edinburghcstr/ami ihm test row 2002; meeting EN2002b; speaker MEE071; transcoded to mono PCM16; revision 46f28f2503e2ec48f8867a84eef356c70476beab",
+        "url": "https://huggingface.co/datasets/edinburghcstr/ami"
+      },
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "AMI Meeting Corpus, CC BY 4.0"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "en",
+            "text": "YEAH WE WON'T MAKE IT DISAPPEAR BUT WE MIGHT THIN IT DOWN A BIT"
+          }
+        ]
+      }
+    },
+    {
+      "id": "ami-meeting-en-004",
+      "domain": "meetings",
+      "session": "ami-EN2002b",
+      "split": "test",
+      "access": "public",
+      "origin": "natural",
+      "audio": {
+        "path": "audio/ami-meeting-en-004.wav",
+        "sha256": "7a3e168d4e56a075778ab7e4f107ba400e3949a49db3d762fe66954d762235c5"
+      },
+      "source": {
+        "description": "edinburghcstr/ami ihm test row 2003; meeting EN2002b; speaker MEE071; transcoded to mono PCM16; revision 46f28f2503e2ec48f8867a84eef356c70476beab",
+        "url": "https://huggingface.co/datasets/edinburghcstr/ami"
+      },
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "AMI Meeting Corpus, CC BY 4.0"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "en",
+            "text": "SO YOU TALK ABOUT SPEAKER CHARACTERISATION YOU SAY WHAT YOU'VE DONE AND"
+          }
+        ]
+      }
+    },
+    {
+      "id": "mixed-en-fr-es-001",
+      "domain": "mixed",
+      "session": "mixed-pilot-001",
+      "split": "test",
+      "access": "public",
+      "origin": "composed",
+      "audio": {
+        "path": "audio/mixed-en-fr-es-001.wav",
+        "sha256": "d18cece21532fc10b15c0c33f1cbafb14b25d138b6c4a6b0805d5956a48bf195"
+      },
+      "source": {
+        "description": "composed from fleurs-en-01, fleurs-fr-01, fleurs-es-01",
+        "url": "https://huggingface.co/datasets/google/fleurs"
+      },
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "Google FLEURS speech corpus, CC BY 4.0"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "en",
+            "text": "When you call someone who is thousands of miles away, you are using a satellite."
+          },
+          {
+            "language": "fr",
+            "text": "Il y a de nombreuses répercussions sociales et politiques telles que l'utilisation du système métrique, le passage de l'absolutisme au républicanisme, le nationalisme et la conviction que le pays appartient au peuple et non à un seul dirigeant."
+          },
+          {
+            "language": "es",
+            "text": "Milenios atrás, un hombre llamado Aristarco comentó que el Sistema Solar giraba en torno al Sol."
+          }
+        ]
+      }
+    },
+    {
+      "id": "long-en-001",
+      "domain": "long",
+      "session": "long-en-001",
+      "split": "test",
+      "access": "public",
+      "origin": "composed",
+      "audio": {
+        "path": "audio/long-en-001.wav",
+        "sha256": "e015dfcaeb0eb35cb61dae542fa29cb371f65b118f72e8284ef02e322f8d326e"
+      },
+      "source": {
+        "description": "composed from fleurs-en-01, fleurs-en-01, fleurs-en-01, fleurs-en-01, fleurs-en-01",
+        "url": "https://huggingface.co/datasets/google/fleurs"
+      },
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "Google FLEURS speech corpus, CC BY 4.0"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "en",
+            "text": "When you call someone who is thousands of miles away, you are using a satellite."
+          },
+          {
+            "language": "en",
+            "text": "When you call someone who is thousands of miles away, you are using a satellite."
+          },
+          {
+            "language": "en",
+            "text": "When you call someone who is thousands of miles away, you are using a satellite."
+          },
+          {
+            "language": "en",
+            "text": "When you call someone who is thousands of miles away, you are using a satellite."
+          },
+          {
+            "language": "en",
+            "text": "When you call someone who is thousands of miles away, you are using a satellite."
+          }
+        ]
+      }
+    }
+  ],
+  "coverage": {
+    "domains": [
+      "meetings",
+      "classrooms",
+      "therapy",
+      "misc",
+      "mixed",
+      "long"
+    ],
+    "languages": [
+      "en",
+      "fr",
+      "es"
+    ]
+  }
+}

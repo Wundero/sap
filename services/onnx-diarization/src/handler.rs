@@ -85,6 +85,7 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
 
 /// Extracts a fixed-dimension speaker embedding from mono `f32` samples.
 #[async_trait]
+#[allow(clippy::double_must_use)]
 pub trait SpeakerEmbedder: Send + Sync {
     /// Returns the embedding for the supplied samples.
     async fn embed(&self, samples: &[f32], sample_rate: u32) -> Result<Vec<f32>, String>;
@@ -140,6 +141,7 @@ fn extract_embedding(
 
 /// Abstraction over speaker diarization engines.
 #[async_trait]
+#[allow(clippy::double_must_use)]
 pub trait Diarizer: Send + Sync {
     /// Run diarization on mono f32 samples, constraining the speaker count
     /// to `[min_speakers, max_speakers]` where present.

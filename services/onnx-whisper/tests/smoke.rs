@@ -35,11 +35,10 @@ async fn smoke_transcribe_sine_wave() {
             .get(format!("http://127.0.0.1:{port}/health"))
             .send()
             .await
+            && resp.status().is_success()
         {
-            if resp.status().is_success() {
-                healthy = true;
-                break;
-            }
+            healthy = true;
+            break;
         }
     }
     assert!(healthy, "server did not become healthy");
@@ -61,4 +60,5 @@ async fn smoke_transcribe_sine_wave() {
     assert!(body.get("language").is_some(), "response missing language");
 
     let _ = child.kill();
+    let _ = child.wait();
 }

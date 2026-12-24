@@ -135,17 +135,40 @@ fi
 # --- Qwen3-ASR (vllm-qwen3-asr) ---
 QWEN_DIR="$MODELS_DIR/qwen3-asr-1.7b"
 QWEN_REVISION="7278e1e70fe206f11671096ffdd38061171dd6e5"
-if [ ! -f "$QWEN_DIR/model.safetensors.index.json" ]; then
-    echo "Downloading Qwen3-ASR-1.7B from Hugging Face..."
-    mkdir -p "$QWEN_DIR"
-    for file in \
-        chat_template.json config.json generation_config.json merges.txt \
-        model.safetensors.index.json preprocessor_config.json \
-        tokenizer_config.json vocab.json \
-        model-00001-of-00002.safetensors model-00002-of-00002.safetensors; do
-        curl -fSL --retry 3 -o "$QWEN_DIR/$file" \
-            "https://huggingface.co/Qwen/Qwen3-ASR-1.7B/resolve/$QWEN_REVISION/$file"
+QWEN_FILES=(
+    chat_template.json config.json generation_config.json merges.txt
+    model.safetensors.index.json preprocessor_config.json
+    tokenizer_config.json vocab.json
+    model-00001-of-00002.safetensors model-00002-of-00002.safetensors
+)
+qwen_complete() {
+    local file
+    for file in "${QWEN_FILES[@]}"; do
+        [ -s "$QWEN_DIR/$file" ] || return 1
     done
+}
+if ! qwen_complete; then
+    echo "Downloading Qwen3-ASR-1.7B from Hugging Face..."
+    TMP="$(mktemp -d "$MODELS_DIR/.qwen3-asr.XXXXXX")"
+    download_ok=1
+    for file in "${QWEN_FILES[@]}"; do
+        if ! curl -fSL --retry 3 -o "$TMP/$file" \
+            "https://huggingface.co/Qwen/Qwen3-ASR-1.7B/resolve/$QWEN_REVISION/$file"; then
+            download_ok=0
+            break
+        fi
+        if [ ! -s "$TMP/$file" ]; then
+            download_ok=0
+            break
+        fi
+    done
+    if [ "$download_ok" -ne 1 ]; then
+        rm -rf "$TMP"
+        echo "ERROR: Qwen3-ASR download failed; existing directory left untouched" >&2
+        exit 1
+    fi
+    rm -rf "$QWEN_DIR"
+    mv "$TMP" "$QWEN_DIR"
     echo "Qwen3-ASR → $QWEN_DIR"
 else
     echo "Qwen3-ASR already present at $QWEN_DIR"
@@ -176,7 +199,8 @@ for dir in \
     "$FUNASR_DIR" \
     "$ZIPF_DIR" \
     "$VAD_DIR" \
-    "$LID_DIR"; do
+    "$LID_DIR" \
+    "$QWEN_DIR"; do
     if [ -d "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
         file_count=$(find "$dir" -type f | wc -l)
         echo "  OK: $dir ($file_count files)"

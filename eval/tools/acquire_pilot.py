@@ -25,6 +25,48 @@ def fetch_bytes(url):
         return response.read()
 
 
+def verify_dataset_revision(dataset, revision):
+    info = json.loads(fetch_bytes(f"https://huggingface.co/api/datasets/{dataset}"))
+    current = info.get("sha")
+    if current != revision:
+        raise RuntimeError(
+            f"{dataset} is at revision {current}, expected pinned {revision}; "
+            "update the acquisition spec and corpus version before reacquiring"
+        )
+
+
+def require_pinned_audio_url(audio_url, revision):
+    path = urllib.parse.urlparse(audio_url).path
+    if f"/{revision}/" not in path:
+        raise RuntimeError(
+            f"AMI audio URL is not pinned to revision {revision}: {audio_url}"
+        )
+
+
+def write_manifest(manifest_path, manifest):
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    if manifest_path.exists():
+        existing = json.loads(manifest_path.read_text())
+        if existing == manifest:
+            print(f"manifest {manifest_path} already matches")
+            return
+        if existing.get("version") == manifest.get("version"):
+            raise RuntimeError(
+                f"refusing to overwrite {manifest_path}: version "
+                f"{manifest.get('version')!r} already exists with different content; "
+                "bump the corpus version"
+            )
+        raise RuntimeError(
+            f"refusing to overwrite {manifest_path}: existing version "
+            f"{existing.get('version')!r} differs from {manifest.get('version')!r}"
+        )
+    content = json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
+    temporary = manifest_path.with_name(manifest_path.name + ".tmp")
+    temporary.write_text(content)
+    temporary.replace(manifest_path)
+    print(f"wrote {manifest_path} with {len(manifest['items'])} items")
+
+
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -179,6 +221,7 @@ def acquire_ami_row(row_spec, configuration, license_info, data_dir):
             "split": configuration["split"],
             "offset": row_spec["offset"],
             "length": 1,
+            "revision": configuration["revision"],
         }
     )
     payload = json.loads(
@@ -187,6 +230,7 @@ def acquire_ami_row(row_spec, configuration, license_info, data_dir):
     row = payload["rows"][0]["row"]
     audio = row["audio"]
     audio_url = audio[0]["src"] if isinstance(audio, list) else audio["src"]
+    require_pinned_audio_url(audio_url, configuration["revision"])
     _, _, _, media = transcode_to_pcm16(fetch_bytes(audio_url))
     item_id = row_spec["id"]
     item = {
@@ -305,6 +349,12 @@ def main():
     data_dir = Path(args.data_dir).resolve()
     data_dir.mkdir(parents=True, exist_ok=True)
 
+    if spec.get("ami_rows"):
+        configuration = spec["ami"]
+        verify_dataset_revision(
+            configuration["dataset"], configuration["revision"]
+        )
+
     items = []
     fleurs_items = []
     for source in spec["fleurs"]:
@@ -337,9 +387,7 @@ def main():
     if "coverage" in spec:
         manifest["coverage"] = spec["coverage"]
     manifest_path = repo / spec["manifest_path"]
-    manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    manifest_path.write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n")
-    print(f"wrote {manifest_path} with {len(items)} items")
+    write_manifest(manifest_path, manifest)
 
 
 if __name__ == "__main__":

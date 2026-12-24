@@ -4,11 +4,11 @@
 //! - `GET /health` — liveness probe.
 //! - `POST /asr` — offline transcription of raw WAV bytes.
 
-use onnx_whisper::handler::{self, AppState, SherpaAsrEngine};
 use axum::{
-    Router,
+    Router, middleware,
     routing::{get, post},
 };
+use onnx_whisper::handler::{self, AppState, SherpaAsrEngine};
 use sherpa_onnx::{OfflineRecognizerConfig, OfflineWhisperModelConfig};
 use std::sync::Arc;
 use tower_http::trace::TraceLayer;
@@ -42,12 +42,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         engine: Arc::new(engine),
     };
 
-    let app = Router::new()
-        .route("/health", get(handler::health))
+    let internal_token = std::env::var("SAP_INTERNAL_TOKEN")
+        .ok()
+        .filter(|value| !value.is_empty());
+    let protected = Router::new()
         .route("/asr", post(handler::transcribe))
         .route("/asr/source", post(handler::transcribe_source))
-        .layer(TraceLayer::new_for_http())
+        .route_layer(middleware::from_fn_with_state(
+            internal_token,
+            handler::require_bearer,
+        ))
         .with_state(state);
+    let app = Router::new()
+        .route("/health", get(handler::health))
+        .merge(protected)
+        .layer(TraceLayer::new_for_http());
 
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await?;
     tracing::info!(addr = %listener.local_addr()?, "server listening");

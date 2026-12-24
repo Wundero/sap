@@ -493,6 +493,9 @@ function listRecordings(url: URL): Response {
 }
 
 async function handleApi(request: Request, path: string, url: URL, legacyChunkIngest = false): Promise<Response | null> {
+  if (path === "/v1/live-tickets" && request.method === "POST") {
+    return Response.json({ ticket: "mock-live-ticket" });
+  }
   if (path === "/v1/models" && request.method === "GET") {
     return Response.json({
       models: [

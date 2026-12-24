@@ -7,13 +7,15 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
+use sap_domain::{ResourceKind, ResourceOwner};
 use sap_store::Store;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use uuid::Uuid;
 
 use crate::api::{ApiError, AppState};
+use crate::auth::{Action, AuthCaller};
 use crate::lid;
 
 const PRIMARY_LANGUAGES: &[&str] = &["en", "zh", "ja", "ko", "de", "fr", "ru", "pt", "es", "it"];
@@ -27,6 +29,7 @@ pub struct TtsService {
     primary_url: Option<String>,
     fallback_url: Option<String>,
     default_voice: String,
+    internal_token: Option<String>,
     cancel_tx: broadcast::Sender<Uuid>,
 }
 
@@ -69,8 +72,15 @@ impl TtsService {
             primary_url,
             fallback_url,
             default_voice,
+            internal_token: None,
             cancel_tx,
         }
+    }
+
+    /// Sends a service bearer token to internal model services.
+    pub fn with_internal_token(mut self, token: Option<String>) -> Self {
+        self.internal_token = token;
+        self
     }
 
     /// Returns the sender fed by Postgres TTS cancellation notifications.
@@ -99,9 +109,13 @@ impl TtsService {
         language: &str,
         voice: &str,
     ) -> Result<reqwest::Response, String> {
-        let response = self
+        let mut request = self
             .client
-            .post(format!("{}/v1/audio/speech", url.trim_end_matches('/')))
+            .post(format!("{}/v1/audio/speech", url.trim_end_matches('/')));
+        if let Some(token) = &self.internal_token {
+            request = request.bearer_auth(token);
+        }
+        let response = request
             .json(&json!({
                 "input": text,
                 "language": language,
@@ -122,6 +136,36 @@ impl TtsService {
     pub async fn start(
         &self,
         store: &Store,
+        owner: ResourceOwner,
+        text: &str,
+        language: Option<&str>,
+        voice: Option<&str>,
+    ) -> Result<TtsStream, TtsError> {
+        self.start_inner(store, owner, Uuid::new_v4(), true, text, language, voice)
+            .await
+    }
+
+    /// Starts synthesis for a pre-created, grant-addressable TTS request.
+    pub async fn start_existing(
+        &self,
+        store: &Store,
+        owner: ResourceOwner,
+        id: Uuid,
+        text: &str,
+        language: Option<&str>,
+        voice: Option<&str>,
+    ) -> Result<TtsStream, TtsError> {
+        self.start_inner(store, owner, id, false, text, language, voice)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn start_inner(
+        &self,
+        store: &Store,
+        owner: ResourceOwner,
+        id: Uuid,
+        create_record: bool,
         text: &str,
         language: Option<&str>,
         voice: Option<&str>,
@@ -141,8 +185,9 @@ impl TtsService {
         let voice = voice
             .map(str::to_owned)
             .unwrap_or_else(|| self.default_voice.clone());
-        let id = Uuid::new_v4();
-        store.create_tts_request(id).await?;
+        if create_record {
+            store.create_tts_request(owner, id).await?;
+        }
         let upstream = match self.open_upstream(&url, text, &language, &voice).await {
             Ok(response) => response,
             Err(primary_error) => {
@@ -188,15 +233,29 @@ impl TtsService {
 
 pub(crate) async fn tts_stream(
     State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
     Json(request): Json<TtsRequest>,
 ) -> Result<Response, ApiError> {
+    caller.require(Action::TtsUse)?;
+    let owner = caller.owner()?;
     let tts = state
         .tts
         .as_ref()
         .ok_or_else(|| ApiError::Unavailable("TTS is not configured".into()))?;
+    let user_ref = caller.grant().map(|grant| grant.user_ref.clone());
+    let reservation = crate::quotas::Reservation::create(
+        &state,
+        owner,
+        user_ref.as_deref(),
+        "tts_characters_month",
+        i64::try_from(request.text.chars().count()).unwrap_or(i64::MAX),
+        300,
+    )
+    .await?;
     let result = tts
         .start(
             &state.store,
+            owner,
             &request.text,
             request.language.as_deref(),
             request.voice.as_deref(),
@@ -208,6 +267,95 @@ pub(crate) async fn tts_stream(
             }
             TtsError::Store(error) => ApiError::from(error),
         })?;
+    reservation.commit().await?;
+    Ok(tts_response(result))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct CreateTtsResource {
+    #[serde(default)]
+    grant: Option<crate::grants::NewGrant>,
+}
+
+pub(crate) async fn create_tts_resource(
+    State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
+    Json(request): Json<CreateTtsResource>,
+) -> Result<Json<Value>, ApiError> {
+    caller.require(Action::TtsUse)?;
+    let owner = caller.owner()?;
+    let id = Uuid::new_v4();
+    state.store.create_tts_request(owner, id).await?;
+    let mut body = json!({"id": id});
+    if let Some(request_grant) = &request.grant {
+        let (grant_id, token) =
+            crate::grants::issue_tts_grant(&state, &caller, id, request_grant).await?;
+        body["grant"] = json!({"id": grant_id, "token": token, "user_ref": request_grant.user_ref});
+    }
+    Ok(Json(body))
+}
+
+pub(crate) async fn create_tts_grant(
+    State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
+    Path(request_id): Path<Uuid>,
+    Json(request): Json<crate::grants::NewGrant>,
+) -> Result<Json<Value>, ApiError> {
+    if caller.grant().is_some() {
+        return Err(ApiError::Forbidden);
+    }
+    let owner = caller.owner()?;
+    if !state.store.tts_request_owned(owner, request_id).await? {
+        return Err(ApiError::NotFound("TTS request not found".into()));
+    }
+    let (grant_id, token) =
+        crate::grants::issue_tts_grant(&state, &caller, request_id, &request).await?;
+    Ok(Json(
+        json!({"id": grant_id, "token": token, "user_ref": request.user_ref}),
+    ))
+}
+
+pub(crate) async fn tts_stream_existing(
+    State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
+    Path(request_id): Path<Uuid>,
+    Json(request): Json<TtsRequest>,
+) -> Result<Response, ApiError> {
+    caller.require_resource(Action::TtsUse, ResourceKind::TtsRequest, request_id)?;
+    let owner = caller.owner()?;
+    if !state.store.tts_request_owned(owner, request_id).await? {
+        return Err(ApiError::NotFound("TTS request not found".into()));
+    }
+    let tts = state
+        .tts
+        .as_ref()
+        .ok_or_else(|| ApiError::Unavailable("TTS is not configured".into()))?;
+    let reservation = crate::quotas::Reservation::create(
+        &state,
+        owner,
+        caller.grant().map(|grant| grant.user_ref.as_str()),
+        "tts_characters_month",
+        i64::try_from(request.text.chars().count()).unwrap_or(i64::MAX),
+        300,
+    )
+    .await?;
+    let result = tts
+        .start_existing(
+            &state.store,
+            owner,
+            request_id,
+            &request.text,
+            request.language.as_deref(),
+            request.voice.as_deref(),
+        )
+        .await
+        .map_err(|error| match error {
+            TtsError::BadRequest(message) | TtsError::Unavailable(message) => {
+                ApiError::BadRequest(message)
+            }
+            TtsError::Store(error) => ApiError::from(error),
+        })?;
+    reservation.commit().await?;
     Ok(tts_response(result))
 }
 
@@ -227,9 +375,12 @@ pub(crate) fn tts_response(result: TtsStream) -> Response {
 
 pub(crate) async fn cancel_tts(
     State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
     Path(request_id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
-    if state.store.cancel_tts_request(request_id).await? {
+    caller.require_resource(Action::TtsUse, ResourceKind::TtsRequest, request_id)?;
+    let owner = caller.owner()?;
+    if state.store.cancel_tts_request(owner, request_id).await? {
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(ApiError::NotFound("TTS request not found".into()))

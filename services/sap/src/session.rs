@@ -4,7 +4,9 @@ use axum::Json;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::response::Response;
-use sap_domain::{DraftAnnotation, DraftMode, SessionId, Transcript, TranscriptStatus};
+use sap_domain::{
+    DraftAnnotation, DraftMode, ResourceOwner, SessionId, Transcript, TranscriptStatus,
+};
 use sap_processing::{
     AudioInput, StreamingAudioDecoder, TranscribePolicy, audio_duration_ms, decode_pcm16k,
     pcm16k_to_wav,
@@ -14,6 +16,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::api::{ApiError, AppState};
+use crate::auth::{Action, AuthCaller};
 
 #[derive(Deserialize)]
 pub(crate) struct CreateSession {
@@ -36,8 +39,11 @@ fn default_media_type() -> String {
 
 pub(crate) async fn create_session(
     State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
     Json(request): Json<CreateSession>,
 ) -> Result<Json<Value>, ApiError> {
+    caller.require(Action::LiveUse)?;
+    let owner = caller.owner()?;
     let destination = request
         .destination
         .unwrap_or_else(|| state.audio_stores.default_name().to_owned());
@@ -45,6 +51,13 @@ pub(crate) async fn create_session(
         return Err(ApiError::BadRequest(format!(
             "unknown destination '{destination}'"
         )));
+    }
+    if !state
+        .store
+        .destination_allowed(owner.app_id, &destination)
+        .await?
+    {
+        return Err(ApiError::Forbidden);
     }
     let policy = if request.policy.is_null() {
         json!({})
@@ -54,6 +67,7 @@ pub(crate) async fn create_session(
     let id = state
         .store
         .create_session(
+            owner,
             &destination,
             request.draft_mode,
             &request.media_type,
@@ -62,7 +76,14 @@ pub(crate) async fn create_session(
         .await?;
     let recording_id = state
         .store
-        .create_recording(id, sap_domain::RecordingSource::Live, None, None, None)
+        .create_recording(
+            owner,
+            id,
+            sap_domain::RecordingSource::Live,
+            None,
+            None,
+            None,
+        )
         .await?;
     Ok(Json(json!({
         "id": id,
@@ -74,11 +95,14 @@ pub(crate) async fn create_session(
 
 pub(crate) async fn get_session(
     State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
     Path(session_id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
+    caller.require(Action::JobsRead)?;
+    let owner = caller.owner()?;
     let record = state
         .store
-        .get_session(SessionId(session_id))
+        .get_session(owner, SessionId(session_id))
         .await?
         .ok_or_else(|| ApiError::NotFound("session not found".into()))?;
     Ok(Json(json!({
@@ -92,16 +116,22 @@ pub(crate) async fn get_session(
 
 pub(crate) async fn get_transcript(
     State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
     Path(session_id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
+    caller.require(Action::TranscriptRead)?;
+    let owner = caller.owner()?;
     let id = SessionId(session_id);
     let record = state
         .store
-        .get_session(id)
+        .get_session(owner, id)
         .await?
         .ok_or_else(|| ApiError::NotFound("session not found".into()))?;
-    let transcripts = state.store.get_session_transcripts(id).await?;
-    let provisional = state.store.get_session_provisional_transcript(id).await?;
+    let transcripts = state.store.get_session_transcripts(owner, id).await?;
+    let provisional = state
+        .store
+        .get_session_provisional_transcript(owner, id)
+        .await?;
     let transcript = transcripts.first().map(|entry| entry.transcript.clone());
     Ok(Json(json!({
         "session_id": id,
@@ -119,14 +149,17 @@ pub(crate) async fn get_transcript(
 
 pub(crate) async fn attach_stream(
     state: State<AppState>,
+    AuthCaller(caller): AuthCaller,
     path: Path<Uuid>,
     query: axum::extract::Query<crate::recording_stream::StreamQuery>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
+    caller.require(Action::LiveUse)?;
+    let owner = caller.owner()?;
     let id = SessionId(path.0);
     let record = state
         .store
-        .get_session(id)
+        .get_session(owner, id)
         .await?
         .ok_or_else(|| ApiError::NotFound("session not found".into()))?;
     if !state.audio_stores.contains(&record.destination) {
@@ -135,7 +168,7 @@ pub(crate) async fn attach_stream(
             record.destination
         )));
     }
-    crate::recording_stream::attach_session_stream(state, path, query, upgrade).await
+    crate::recording_stream::attach_session_stream(state, owner, path, query, upgrade).await
 }
 
 pub(crate) async fn send(socket: &mut WebSocket, value: Value) -> Result<(), axum::Error> {
@@ -143,6 +176,7 @@ pub(crate) async fn send(socket: &mut WebSocket, value: Value) -> Result<(), axu
 }
 
 pub(crate) struct LiveSession {
+    owner: ResourceOwner,
     record: sap_store::SessionRecord,
     spool_path: std::path::PathBuf,
     spool: Option<tokio::fs::File>,
@@ -161,6 +195,7 @@ impl Drop for LiveSession {
 impl LiveSession {
     pub(crate) async fn new(
         state: &AppState,
+        owner: ResourceOwner,
         record: sap_store::SessionRecord,
     ) -> Result<Self, String> {
         let spool_path = std::env::temp_dir().join(format!(
@@ -174,7 +209,7 @@ impl LiveSession {
         let mut decoder = StreamingAudioDecoder::new().ok();
         let mut transcript = state
             .store
-            .get_session_provisional_transcript(record.id)
+            .get_session_provisional_transcript(owner, record.id)
             .await
             .ok()
             .flatten()
@@ -189,7 +224,7 @@ impl LiveSession {
             .map_or(0, |utterance| utterance.end_ms);
         let chunks = state
             .store
-            .list_session_chunks(record.id)
+            .list_session_chunks(owner, record.id)
             .await
             .unwrap_or_default();
         if let Some(audio_store) = state.audio_stores.get(&record.destination) {
@@ -236,6 +271,7 @@ impl LiveSession {
         }
         transcript.status = TranscriptStatus::Provisional;
         Ok(Self {
+            owner,
             record,
             spool_path,
             spool: Some(spool),
@@ -322,7 +358,7 @@ impl LiveSession {
         self.processed_ms += u64::try_from(new_pcm.len() * 1000 / 16_000).unwrap_or(0);
         state
             .store
-            .publish_provisional_transcript(self.record.id, &self.transcript)
+            .publish_provisional_transcript(self.owner, self.record.id, &self.transcript)
             .await
             .map_err(|error| error.to_string())?;
         Ok(Some((self.transcript.clone(), new_pcm)))
@@ -331,12 +367,13 @@ impl LiveSession {
 
 pub(crate) async fn validate_draft(
     state: &AppState,
+    owner: ResourceOwner,
     record: &sap_store::SessionRecord,
     draft: &DraftAnnotation,
 ) -> Result<(), String> {
     let chunks = state
         .store
-        .list_session_chunks(record.id)
+        .list_session_chunks(owner, record.id)
         .await
         .map_err(|error| error.to_string())?;
     let matching: Vec<_> = chunks

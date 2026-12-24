@@ -70,6 +70,12 @@ test("uploader sends checksummed frames, resumes, and finalizes", async () => {
   const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     calls.push({ url, body: typeof init?.body === "string" ? init.body : undefined });
+    if (url.endsWith("/v1/live-tickets")) {
+      return new Response(JSON.stringify({ ticket: "t1" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
     if (url.endsWith("/finalize")) {
       return new Response(JSON.stringify({ job_ids: ["j1"] }), {
         status: 200,
@@ -232,6 +238,12 @@ test("uploader fallback uses the transport fetch and getHeaders seam", async () 
     const headers = new Headers(init?.headers);
     for (const [key, value] of headers) {
       if (key === "x-tenant" || key === "authorization") headersSeen.push([key, value]);
+    }
+    if (url.endsWith("/v1/live-tickets")) {
+      return new Response(JSON.stringify({ ticket: "t1" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
     }
     if (url.endsWith("/finalize")) {
       return new Response(JSON.stringify({ job_ids: ["j1"] }), {

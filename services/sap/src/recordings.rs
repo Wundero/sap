@@ -8,8 +8,8 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::Response;
 use sap_domain::{
-    DraftMode, JobId, RecordingId, RecordingPartStatus, RecordingSource, SessionId, SessionStatus,
-    derive_recording_status,
+    DraftMode, JobId, RecordingId, RecordingPartStatus, RecordingSource, ResourceKind,
+    ResourceOwner, SessionId, SessionStatus, derive_recording_status,
 };
 use sap_store::{RecordingRecord, SessionRecord};
 use serde::Deserialize;
@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::api::{ApiError, AppState};
+use crate::auth::{Action, AuthCaller};
 use crate::upload::{parse_chunk, store_chunk};
 
 /// Creates a recording and its internal input session.
@@ -38,12 +39,20 @@ pub(crate) struct CreateRecording {
     expected_size_bytes: Option<i64>,
     #[serde(default)]
     checksum_sha256: Option<String>,
+    #[serde(default)]
+    grant: Option<crate::grants::NewGrant>,
 }
 
 pub(crate) async fn create_recording(
     State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
     Json(request): Json<CreateRecording>,
 ) -> Result<Json<Value>, ApiError> {
+    caller.require(match request.source {
+        RecordingSource::Upload => Action::AudioWrite,
+        RecordingSource::Live => Action::LiveUse,
+    })?;
+    let owner = caller.owner()?;
     if request.source == RecordingSource::Upload && request.expected_size_bytes.is_none() {
         return Err(ApiError::BadRequest(
             "upload recordings must declare expected_size_bytes".into(),
@@ -71,6 +80,13 @@ pub(crate) async fn create_recording(
             "unknown destination '{destination}'"
         )));
     }
+    if !state
+        .store
+        .destination_allowed(owner.app_id, &destination)
+        .await?
+    {
+        return Err(ApiError::Forbidden);
+    }
     let media_type = request
         .media_type
         .unwrap_or_else(|| "audio/webm".to_owned());
@@ -83,13 +99,36 @@ pub(crate) async fn create_recording(
         RecordingSource::Live => DraftMode::Server,
         RecordingSource::Upload => DraftMode::Server,
     });
+    let live_reservation = if request.source == RecordingSource::Live {
+        Some(
+            crate::quotas::Reservation::create(
+                &state,
+                owner,
+                None,
+                "concurrent_live_sessions",
+                1,
+                86_400,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
     let session_id = state
         .store
-        .create_session(&destination, draft_mode, &media_type, policy)
+        .create_session(owner, &destination, draft_mode, &media_type, policy)
         .await?;
+    if let Some(reservation) = live_reservation {
+        state
+            .store
+            .set_session_quota_reservation(owner, session_id, reservation.id())
+            .await?;
+        let _ = reservation.disarm();
+    }
     let recording_id = state
         .store
         .create_recording(
+            owner,
             session_id,
             request.source,
             request.title.as_deref(),
@@ -99,10 +138,68 @@ pub(crate) async fn create_recording(
         .await?;
     let record = state
         .store
-        .get_recording(recording_id)
+        .get_recording(owner, recording_id)
         .await?
         .ok_or_else(|| ApiError::Internal("recording disappeared".into()))?;
-    Ok(Json(snapshot(&state, &record).await?))
+    let mut body = snapshot(&state, owner, &record).await?;
+    if let Some(request_grant) = &request.grant {
+        let (grant_id, token) = match crate::grants::issue_recording_grant(
+            &state,
+            &caller,
+            recording_id,
+            request.source,
+            request_grant,
+        )
+        .await
+        {
+            Ok(grant) => grant,
+            Err(error) => {
+                let _ = state.store.delete_recording(owner, recording_id).await;
+                return Err(error);
+            }
+        };
+        state
+            .store
+            .set_session_user_ref(owner, record.session_id, &request_grant.user_ref)
+            .await?;
+        body["grant"] = json!({
+            "id": grant_id,
+            "token": token,
+            "user_ref": request_grant.user_ref,
+        });
+    }
+    Ok(Json(body))
+}
+
+pub(crate) async fn create_grant(
+    State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
+    Path(id): Path<Uuid>,
+    Json(request): Json<crate::grants::NewGrant>,
+) -> Result<Json<Value>, ApiError> {
+    if caller.grant().is_some() {
+        return Err(ApiError::Forbidden);
+    }
+    let owner = caller.owner()?;
+    let recording_id = RecordingId(id);
+    let record = require_recording(&state, owner, recording_id).await?;
+    let (grant_id, token) = crate::grants::issue_recording_grant(
+        &state,
+        &caller,
+        recording_id,
+        record.source,
+        &request,
+    )
+    .await?;
+    state
+        .store
+        .set_session_user_ref(owner, record.session_id, &request.user_ref)
+        .await?;
+    Ok(Json(json!({
+        "id": grant_id,
+        "token": token,
+        "user_ref": request.user_ref,
+    })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -115,16 +212,19 @@ pub(crate) struct ListQuery {
 
 pub(crate) async fn list_recordings(
     State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
     Query(query): Query<ListQuery>,
 ) -> Result<Json<Value>, ApiError> {
+    caller.require(Action::JobsRead)?;
+    let owner = caller.owner()?;
     let limit = query.limit.unwrap_or(20).clamp(1, 100);
     let records = state
         .store
-        .list_recordings(limit, query.cursor.map(RecordingId))
+        .list_recordings(owner, limit, query.cursor.map(RecordingId))
         .await?;
     let mut items = Vec::with_capacity(records.len());
     for record in &records {
-        let full = snapshot(&state, record).await?;
+        let full = snapshot(&state, owner, record).await?;
         items.push(json!({
             "id": full["id"],
             "source": full["source"],
@@ -147,17 +247,23 @@ pub(crate) async fn list_recordings(
 
 pub(crate) async fn get_recording(
     State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
-    let record = require_recording(&state, RecordingId(id)).await?;
-    Ok(Json(snapshot(&state, &record).await?))
+    caller.require_resource(Action::JobsRead, ResourceKind::Recording, id)?;
+    let owner = caller.owner()?;
+    let record = require_recording(&state, owner, RecordingId(id)).await?;
+    Ok(Json(snapshot(&state, owner, &record).await?))
 }
 
 pub(crate) async fn delete_recording(
     State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
-    let deletion = state.store.delete_recording(RecordingId(id)).await?;
+    caller.require(Action::AudioWrite)?;
+    let owner = caller.owner()?;
+    let deletion = state.store.delete_recording(owner, RecordingId(id)).await?;
     if let Some(deletion) = deletion {
         for audio in deletion.audio {
             if let Some(store) = state.audio_stores.get(&audio.destination) {
@@ -175,10 +281,13 @@ pub(crate) async fn delete_recording(
 
 pub(crate) async fn get_transcript(
     State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
-    let record = require_recording(&state, RecordingId(id)).await?;
-    let snapshot = snapshot(&state, &record).await?;
+    caller.require_resource(Action::TranscriptRead, ResourceKind::Recording, id)?;
+    let owner = caller.owner()?;
+    let record = require_recording(&state, owner, RecordingId(id)).await?;
+    let snapshot = snapshot(&state, owner, &record).await?;
     Ok(Json(json!({
         "recording_id": record.id,
         "status": snapshot["status"],
@@ -196,13 +305,16 @@ pub(crate) async fn get_transcript(
 
 pub(crate) async fn get_revisions(
     State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
     Path(id): Path<Uuid>,
     Query(query): Query<RevisionQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let record = require_recording(&state, RecordingId(id)).await?;
+    caller.require_resource(Action::TranscriptRead, ResourceKind::Recording, id)?;
+    let owner = caller.owner()?;
+    let record = require_recording(&state, owner, RecordingId(id)).await?;
     let history = state
         .store
-        .list_final_transcript_history(record.session_id)
+        .list_final_transcript_history(owner, record.session_id)
         .await?;
     let grouped = final_revisions(history);
     let mut revisions = Vec::new();
@@ -249,12 +361,15 @@ pub(crate) struct AudioQuery {
 
 pub(crate) async fn get_audio(
     State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
     Path(id): Path<Uuid>,
     Query(query): Query<AudioQuery>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let record = require_recording(&state, RecordingId(id)).await?;
-    let snapshot = snapshot(&state, &record).await?;
+    caller.require_resource(Action::JobsRead, ResourceKind::Recording, id)?;
+    let owner = caller.owner()?;
+    let record = require_recording(&state, owner, RecordingId(id)).await?;
+    let snapshot = snapshot(&state, owner, &record).await?;
     let audio_id = snapshot["parts"]
         .as_array()
         .and_then(|parts| {
@@ -275,7 +390,7 @@ pub(crate) async fn get_audio(
         .map_err(|_| ApiError::Internal("invalid audio id".into()))?;
     let audio = state
         .store
-        .get_audio(sap_domain::AudioObjectId(audio_id))
+        .get_audio(owner, sap_domain::AudioObjectId(audio_id))
         .await?
         .ok_or_else(|| ApiError::NotFound("recording audio not available".into()))?;
     let store = state
@@ -393,11 +508,14 @@ pub(crate) struct RetryRequest {
 
 pub(crate) async fn transcribe_again(
     State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
     Path(id): Path<Uuid>,
     Json(request): Json<RetryRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    let record = require_recording(&state, RecordingId(id)).await?;
-    let session = require_session(&state, record.session_id).await?;
+    caller.require(Action::AudioWrite)?;
+    let owner = caller.owner()?;
+    let record = require_recording(&state, owner, RecordingId(id)).await?;
+    let session = require_session(&state, owner, record.session_id).await?;
     if session.status == SessionStatus::Open {
         return Err(ApiError::Conflict(
             "cannot reprocess an open recording".into(),
@@ -406,7 +524,7 @@ pub(crate) async fn transcribe_again(
     let policy = request.policy.unwrap_or(session.policy);
     let jobs = state
         .store
-        .create_session_transcription_jobs(record.session_id, &policy)
+        .create_session_transcription_jobs(owner, record.session_id, &policy)
         .await
         .map_err(|error| match error {
             sap_store::StoreError::Validation(message) => ApiError::Conflict(message),
@@ -425,14 +543,17 @@ pub(crate) struct EventsQuery {
 
 pub(crate) async fn get_events(
     State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
     Path(id): Path<Uuid>,
     Query(query): Query<EventsQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let record = require_recording(&state, RecordingId(id)).await?;
+    caller.require_resource(Action::JobsRead, ResourceKind::Recording, id)?;
+    let owner = caller.owner()?;
+    let record = require_recording(&state, owner, RecordingId(id)).await?;
     let after = query.after.unwrap_or(0);
     let events = state
         .store
-        .list_recording_events(record.id, after, query.limit.unwrap_or(100))
+        .list_recording_events(owner, record.id, after, query.limit.unwrap_or(100))
         .await?;
     let cursor = events.last().map(|event| event.id).unwrap_or(after);
     Ok(Json(json!({
@@ -447,10 +568,13 @@ pub(crate) async fn get_events(
 
 pub(crate) async fn upload_http_chunk(
     State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
     Path(id): Path<Uuid>,
     body: bytes::Bytes,
 ) -> Result<Json<Value>, ApiError> {
-    let record = require_recording(&state, RecordingId(id)).await?;
+    caller.require_resource(Action::AudioWrite, ResourceKind::Recording, id)?;
+    let owner = caller.owner()?;
+    let record = require_recording(&state, owner, RecordingId(id)).await?;
     let chunk = parse_chunk(&body).map_err(|error| {
         if error.fatal {
             ApiError::NotFound(error.message)
@@ -458,15 +582,22 @@ pub(crate) async fn upload_http_chunk(
             ApiError::BadRequest(format!("{}: {}", error.code, error.message))
         }
     })?;
-    let ack = store_chunk(&state, record.session_id, &chunk)
-        .await
-        .map_err(|error| {
-            if error.fatal {
-                ApiError::Unavailable(error.message)
-            } else {
-                ApiError::BadRequest(format!("{}: {}", error.code, error.message))
-            }
-        })?;
+    let user_ref = caller.grant().map(|grant| grant.user_ref.clone());
+    let ack = store_chunk(
+        &state,
+        owner,
+        user_ref.as_deref(),
+        record.session_id,
+        &chunk,
+    )
+    .await
+    .map_err(|error| {
+        if error.fatal {
+            ApiError::Unavailable(error.message)
+        } else {
+            ApiError::BadRequest(format!("{}: {}", error.code, error.message))
+        }
+    })?;
     Ok(Json(ack))
 }
 
@@ -478,17 +609,22 @@ pub(crate) struct FinalizeRequest {
 
 pub(crate) async fn finalize_http(
     State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
     Path(id): Path<Uuid>,
     Json(request): Json<FinalizeRequest>,
 ) -> Result<Json<Value>, ApiError> {
-    let record = require_recording(&state, RecordingId(id)).await?;
-    let jobs = finalize_recording(&state, &record, request.checksum_sha256.as_deref()).await?;
+    caller.require_resource(Action::AudioWrite, ResourceKind::Recording, id)?;
+    let owner = caller.owner()?;
+    let record = require_recording(&state, owner, RecordingId(id)).await?;
+    let jobs =
+        finalize_recording(&state, owner, &record, request.checksum_sha256.as_deref()).await?;
     Ok(Json(json!({"job_ids": jobs})))
 }
 
 /// Verifies upload size/checksum and closes the recording input session atomically.
 pub(crate) async fn finalize_recording(
     state: &AppState,
+    owner: ResourceOwner,
     record: &RecordingRecord,
     final_checksum: Option<&str>,
 ) -> Result<Vec<JobId>, ApiError> {
@@ -499,7 +635,7 @@ pub(crate) async fn finalize_recording(
             "checksum_sha256 must be a 64-character hex digest".into(),
         ));
     }
-    let session = require_session(state, record.session_id).await?;
+    let session = require_session(state, owner, record.session_id).await?;
     let destination = session.destination.clone();
     let expected_size = record.expected_size_bytes;
     let recorded_checksum = record.checksum_sha256.clone();
@@ -509,7 +645,7 @@ pub(crate) async fn finalize_recording(
     let state = state.clone();
     let store = state.store.clone();
     store
-        .finalize_session_with::<_, _, ApiError>(record.session_id, move |chunks| {
+        .finalize_session_with::<_, _, ApiError>(owner, record.session_id, move |chunks| {
             let state = state.clone();
             async move {
                 if chunks.is_empty() {
@@ -578,18 +714,26 @@ fn is_sha256_hex(value: &str) -> bool {
     value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
-async fn require_recording(state: &AppState, id: RecordingId) -> Result<RecordingRecord, ApiError> {
+async fn require_recording(
+    state: &AppState,
+    owner: ResourceOwner,
+    id: RecordingId,
+) -> Result<RecordingRecord, ApiError> {
     state
         .store
-        .get_recording(id)
+        .get_recording(owner, id)
         .await?
         .ok_or_else(|| ApiError::NotFound("recording not found".into()))
 }
 
-async fn require_session(state: &AppState, id: SessionId) -> Result<SessionRecord, ApiError> {
+async fn require_session(
+    state: &AppState,
+    owner: ResourceOwner,
+    id: SessionId,
+) -> Result<SessionRecord, ApiError> {
     state
         .store
-        .get_session(id)
+        .get_session(owner, id)
         .await?
         .ok_or_else(|| ApiError::NotFound("session not found".into()))
 }
@@ -631,16 +775,23 @@ fn final_revisions(history: Vec<FinalHistoryRow>) -> BTreeMap<(u16, u16), Vec<Pa
 /// Builds the full recording state snapshot shared by REST and WebSocket clients.
 pub(crate) async fn snapshot(
     state: &AppState,
+    owner: ResourceOwner,
     record: &RecordingRecord,
 ) -> Result<Value, ApiError> {
-    let session = require_session(state, record.session_id).await?;
-    let progress = state.store.upload_progress(record.session_id).await?;
+    let session = require_session(state, owner, record.session_id).await?;
+    let progress = state
+        .store
+        .upload_progress(owner, record.session_id)
+        .await?;
     let job_rows = sqlx::query(
         "SELECT sj.stream_id, sj.channel_index, j.id, j.status, j.audio_id \
          FROM session_jobs sj JOIN jobs j ON j.id = sj.job_id \
-         WHERE sj.session_id = $1 ORDER BY sj.stream_id, sj.channel_index",
+         WHERE sj.session_id = $1 AND sj.tenant_id = $2 AND sj.app_id = $3 \
+         ORDER BY sj.stream_id, sj.channel_index",
     )
     .bind(record.session_id.0)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
     .fetch_all(state.store.pool())
     .await
     .map_err(sap_store::StoreError::Database)?;
@@ -666,7 +817,7 @@ pub(crate) async fn snapshot(
     }
     let history = state
         .store
-        .list_final_transcript_history(record.session_id)
+        .list_final_transcript_history(owner, record.session_id)
         .await?;
     let revision_map = final_revisions(history);
     let progress_map: BTreeMap<(u16, u16), &sap_store::UploadPartProgress> = progress
@@ -723,10 +874,13 @@ pub(crate) async fn snapshot(
     let status = derive_recording_status(input_open, record.source, &part_statuses, processing);
     let provisional = state
         .store
-        .get_session_provisional_transcript(record.session_id)
+        .get_session_provisional_transcript(owner, record.session_id)
         .await?;
-    let drafts = state.store.list_drafts(record.session_id).await?;
-    let event_cursor = state.store.latest_recording_event_id(record.id).await?;
+    let drafts = state.store.list_drafts(owner, record.session_id).await?;
+    let event_cursor = state
+        .store
+        .latest_recording_event_id(owner, record.id)
+        .await?;
     Ok(json!({
         "id": record.id,
         "source": record.source,

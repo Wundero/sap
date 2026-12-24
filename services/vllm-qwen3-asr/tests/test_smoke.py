@@ -7,6 +7,7 @@ import sys
 import os
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+import serve  # noqa: E402
 from serve import app
 
 client = TestClient(app)
@@ -83,3 +84,19 @@ def test_chat_completions_with_mock(mock_llm, mock_load):
     assert response.status_code in (200, 500)
     if response.status_code == 200:
         assert "choices" in response.json()
+
+
+def test_internal_token_required_when_configured(monkeypatch):
+    monkeypatch.setattr(serve, "INTERNAL_TOKEN", "secret")
+    assert client.get("/health").status_code == 200
+    assert client.post("/v1/chat/completions", content=b"{}").status_code == 401
+    assert client.post(
+        "/v1/chat/completions",
+        content=b"{}",
+        headers={"Authorization": "Bearer wrong"},
+    ).status_code == 401
+    assert client.post(
+        "/v1/chat/completions",
+        content=b"{}",
+        headers={"Authorization": "Bearer secret"},
+    ).status_code == 422

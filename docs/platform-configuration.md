@@ -99,5 +99,43 @@ secret_access_key = "..."
   `/stream`, `/chunks`, and `/finalize`. Set `draft_hints: true` in a session/recording
   policy to allow bounded client draft text as best-effort final ASR hints.
 
+## Authentication and application ownership
+
+- `SAP_AUTH_MODE` defaults to `api_key`; every `/v1/*` route except `/health` requires an
+  `Authorization: Bearer` credential. `disabled` is accepted only with
+  `SAP_ALLOW_INSECURE_LOCAL=1` and a loopback `SAP_BIND`.
+- Create the first sysadmin credential once with `SAP_BOOTSTRAP_CONFIRM=1
+  DATABASE_URL=... sap bootstrap-sysadmin`. It prints the key once and stores only a hash.
+- Use the sysadmin API to create tenants, apps, app API keys, allowed upload destinations,
+  OIDC mappings, and worker credentials. App resources are isolated by tenant and app;
+  resource routes require the caller's app ownership and scopes.
+- OIDC requires `SAP_OIDC_ISSUER`, `SAP_OIDC_AUDIENCE`, and `SAP_OIDC_JWKS_URL`.
+  `SAP_OIDC_JWKS_TTL_SECONDS` defaults to 300. Subjects must be bound to an existing app
+  principal before a token is accepted.
+- A worker role requires `SAP_WORKER_KEY` to be an active worker credential.
+- Failed authentication is limited per source and presented credential to 20 attempts per fixed UTC minute; the server must receive client addresses via the listener connect-info (enabled in the normal binary).
+- Model services must be reachable only on a trusted internal network. Set the same
+  non-empty `SAP_INTERNAL_TOKEN` on SAP and every model service to require and send a
+  shared bearer token; unset keeps local development and tests open. `/health` stays open.
+- Include a `grant` object (`user_ref`, optional `role`, `scopes`, and `ttl_seconds`) when
+  creating a recording, conversation, speaker, or TTS request to receive a resource-bound `sapg_` credential.
+  Re-mint with `POST /v1/recordings/{id}/grants` or `POST /v1/conversations/{id}/grants`
+  and revoke with `DELETE /v1/grants/{id}`. TTS requests can be pre-created at
+  `POST /v1/tts/requests` and streamed at `POST /v1/tts/requests/{id}/stream`. Browser
+  WebSockets request a one-use `sapt_` ticket with `POST /v1/live-tickets`; the grant
+  itself is never placed in a URL. Direct-user credentials work only on their bound
+  recording and cannot list, delete, or manage resources.
+- Sysadmins set durable limits with `POST /v1/admin/quotas` using
+  `{tenant_id, app_id?, user_ref?, dimension, limit_value}`. `limit_value: -1` is
+  unlimited. `requests_per_minute` is enforced as a fixed UTC-minute window on every
+  authenticated app/grant request; `uploaded_bytes_month` is charged before audio and
+  recording chunks are stored, `tts_characters_month` before synthesis starts, and
+  `ws_connections` while a recording or conversation socket is open. `concurrent_jobs`
+  and `concurrent_live_sessions` persist for the job/session lifetime, including jobs created internally by session assembly and transcription retries, `processed_audio_seconds_month`
+  is charged after successful transcription, `llm_tokens_month` uses a four-characters-per-token
+  estimate until provider usage is available, and `stored_bytes` is enforced transactionally
+  by audio-object database triggers. Reservations that are not settled are released after their
+  expiry by the periodic reconciler.
+
 Credentials currently live in the configuration file; protect its permissions. Secret
 references through an external secret manager are future work.

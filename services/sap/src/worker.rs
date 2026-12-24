@@ -27,15 +27,16 @@ struct TranscriptionHandler {
 #[async_trait]
 impl WorkHandler for TranscriptionHandler {
     async fn handle(&self, claim: &Claim) -> Result<HandlerOutcome, HandlerError> {
+        let owner = claim.resource_owner;
         let snapshot = self
             .store
-            .get_job(claim.job_id)
+            .get_job(owner, claim.job_id)
             .await
             .map_err(|error| HandlerError::new(error.to_string()))?
             .ok_or_else(|| HandlerError::new("job disappeared"))?;
         let audio = self
             .store
-            .get_audio(snapshot.job.audio_id)
+            .get_audio(owner, snapshot.job.audio_id)
             .await
             .map_err(|error| HandlerError::new(error.to_string()))?
             .ok_or_else(|| HandlerError::new("audio object disappeared"))?;
@@ -45,10 +46,12 @@ impl WorkHandler for TranscriptionHandler {
         let mut policy: TranscribePolicy = serde_json::from_value(claim.input.clone())
             .map_err(|error| HandlerError::new(format!("invalid policy: {error}")))?;
         let drafts = if policy.draft_hints {
-            match self.store.get_job_session_id(claim.job_id).await {
-                Ok(Some(session_id)) => {
-                    self.store.list_drafts(session_id).await.unwrap_or_default()
-                }
+            match self.store.get_job_session_id(owner, claim.job_id).await {
+                Ok(Some(session_id)) => self
+                    .store
+                    .list_drafts(owner, session_id)
+                    .await
+                    .unwrap_or_default(),
                 _ => Vec::new(),
             }
         } else {
@@ -93,7 +96,7 @@ impl WorkHandler for TranscriptionHandler {
             if let Some(embedder) = &self.embedder {
                 let speakers = self
                     .store
-                    .list_speakers_with_embeddings()
+                    .list_speakers_with_embeddings(owner)
                     .await
                     .map_err(|error| HandlerError::new(error.to_string()))?;
                 let candidates: Vec<SpeakerCandidate> = speakers
@@ -131,6 +134,37 @@ impl WorkHandler for TranscriptionHandler {
             }
             transcript
         };
+        let duration_ms = transcript
+            .utterances
+            .iter()
+            .map(|utterance| utterance.end_ms)
+            .max()
+            .unwrap_or(0);
+        if duration_ms > 0 {
+            let id = uuid::Uuid::new_v4();
+            let user_ref = self
+                .store
+                .job_user_ref(claim.job_id)
+                .await
+                .map_err(|error| HandlerError::new(error.to_string()))?;
+            self.store
+                .reserve_quota(
+                    id,
+                    owner,
+                    user_ref.as_deref(),
+                    &[sap_store::QuotaRequest {
+                        dimension: "processed_audio_seconds_month".into(),
+                        amount: i64::try_from(duration_ms.div_ceil(1000)).unwrap_or(i64::MAX),
+                    }],
+                    300,
+                )
+                .await
+                .map_err(|error| HandlerError::new(error.to_string()))?;
+            self.store
+                .commit_quota(id)
+                .await
+                .map_err(|error| HandlerError::new(error.to_string()))?;
+        }
         self.store
             .complete_transcription(claim, &transcript)
             .await
@@ -214,11 +248,12 @@ struct AssemblyInput {
 #[async_trait]
 impl WorkHandler for AssembleSessionHandler {
     async fn handle(&self, claim: &Claim) -> Result<HandlerOutcome, HandlerError> {
+        let owner = claim.resource_owner;
         let input: AssemblyInput = serde_json::from_value(claim.input.clone())
             .map_err(|error| HandlerError::new(format!("invalid assembly input: {error}")))?;
         let session = self
             .store
-            .get_session(input.session_id)
+            .get_session(owner, input.session_id)
             .await
             .map_err(|error| HandlerError::new(error.to_string()))?
             .ok_or_else(|| HandlerError::new("session disappeared"))?;
@@ -227,7 +262,7 @@ impl WorkHandler for AssembleSessionHandler {
         }
         let chunks: Vec<_> = self
             .store
-            .list_session_chunks(input.session_id)
+            .list_session_chunks(owner, input.session_id)
             .await
             .map_err(|error| HandlerError::new(error.to_string()))?
             .into_iter()
@@ -296,7 +331,12 @@ impl WorkHandler for AssembleSessionHandler {
             .map_err(|error| HandlerError::new(error.to_string()))?;
         match self
             .store
-            .delete_session_chunks(input.session_id, input.stream_id, input.channel_index)
+            .delete_session_chunks(
+                owner,
+                input.session_id,
+                input.stream_id,
+                input.channel_index,
+            )
             .await
         {
             Ok(keys) => {
@@ -375,6 +415,14 @@ mod tests {
             .execute(store.pool())
             .await
             .unwrap();
+        store
+            .ensure_local_owner(
+                crate::auth::LOCAL_TENANT_ID,
+                crate::auth::LOCAL_APP_ID,
+                crate::auth::LOCAL_PRINCIPAL_ID,
+            )
+            .await
+            .unwrap();
         (guard, store, db_lock)
     }
 
@@ -407,17 +455,24 @@ mod tests {
         let mut bytes: &[u8] = b"audio";
         local.put(&key, &mut bytes).await.unwrap();
         store
-            .create_audio(&AudioObject {
-                id,
-                destination: "local".into(),
-                object_key: key,
-                media_type: "audio/wav".into(),
-                size_bytes: 5,
-            })
+            .create_audio(
+                crate::auth::LOCAL_OWNER,
+                &AudioObject {
+                    id,
+                    destination: "local".into(),
+                    object_key: key,
+                    media_type: "audio/wav".into(),
+                    size_bytes: 5,
+                },
+            )
             .await
             .unwrap();
         let job = store
-            .create_job(id, serde_json::json!({"language": "en"}))
+            .create_job(
+                crate::auth::LOCAL_OWNER,
+                id,
+                serde_json::json!({"language": "en"}),
+            )
             .await
             .unwrap();
 
@@ -436,7 +491,11 @@ mod tests {
         };
         assert!(run_once(&store, &handler, &options).await.unwrap());
 
-        let snapshot = store.get_job(job).await.unwrap().unwrap();
+        let snapshot = store
+            .get_job(crate::auth::LOCAL_OWNER, job)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(snapshot.job.status, sap_domain::JobStatus::Succeeded);
         assert_eq!(snapshot.result.unwrap()["utterances"][0]["text"], "hello");
         let final_transcripts: i64 = sqlx::query_scalar(
@@ -463,6 +522,7 @@ mod tests {
         let registry = AudioStoreRegistry::new("local", stores).unwrap();
         let session = store
             .create_session(
+                crate::auth::LOCAL_OWNER,
                 "local",
                 DraftMode::Client,
                 "audio/wav",
@@ -475,11 +535,22 @@ mod tests {
             let mut reader: &[u8] = payload;
             local.put(&key, &mut reader).await.unwrap();
             store
-                .add_session_chunk(session, 0, 0, sequence, &key, payload.len() as i64)
+                .add_session_chunk(
+                    crate::auth::LOCAL_OWNER,
+                    session,
+                    0,
+                    0,
+                    sequence,
+                    &key,
+                    payload.len() as i64,
+                )
                 .await
                 .unwrap();
         }
-        let job = store.close_session(session).await.unwrap()[0];
+        let job = store
+            .close_session(crate::auth::LOCAL_OWNER, session)
+            .await
+            .unwrap()[0];
 
         let registry_for_assembly = registry.clone();
         let handler = AssembleSessionHandler {
@@ -495,7 +566,11 @@ mod tests {
         };
         assert!(run_once(&store, &handler, &options).await.unwrap());
 
-        let snapshot = store.get_job(job).await.unwrap().unwrap();
+        let snapshot = store
+            .get_job(crate::auth::LOCAL_OWNER, job)
+            .await
+            .unwrap()
+            .unwrap();
         assert!(!snapshot.job.audio_id.0.is_nil());
         assert_eq!(snapshot.job.status, sap_domain::JobStatus::Running);
         let mut reader = local
@@ -541,7 +616,7 @@ mod tests {
                 .unwrap()
         );
         let transcript = store
-            .get_session_transcript(session)
+            .get_session_transcript(crate::auth::LOCAL_OWNER, session)
             .await
             .unwrap()
             .unwrap();

@@ -1,9 +1,11 @@
 use std::io;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::extract::{ConnectInfo, Path, Query, Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -17,9 +19,12 @@ use serde_json::{Value, json};
 use tokio_util::io::StreamReader;
 use uuid::Uuid;
 
+use crate::auth::{Action, AuthCaller, AuthError, AuthService};
+
 #[derive(Clone)]
 pub struct AppState {
     pub store: Store,
+    pub auth: AuthService,
     pub audio_stores: AudioStoreRegistry,
     pub embedder: Option<Arc<dyn Embedder>>,
     pub live_transcriber: Option<Arc<dyn Transcriber>>,
@@ -30,8 +35,7 @@ pub struct AppState {
 }
 
 pub fn router(state: AppState) -> Router {
-    Router::new()
-        .route("/health", get(health))
+    let protected = Router::new()
         .route("/v1/models", get(crate::models::manifest))
         .route(
             "/v1/models/:model_id/files/:file_name",
@@ -100,6 +104,10 @@ pub fn router(state: AppState) -> Router {
             get(crate::snippets::get_speaker).delete(crate::snippets::delete_speaker),
         )
         .route(
+            "/v1/speakers/:speaker_id/grants",
+            post(crate::snippets::create_speaker_grant),
+        )
+        .route(
             "/v1/speakers/:speaker_id/samples",
             post(crate::snippets::add_sample),
         )
@@ -108,6 +116,15 @@ pub fn router(state: AppState) -> Router {
             delete(crate::snippets::delete_sample),
         )
         .route("/v1/tts/stream", post(crate::tts::tts_stream))
+        .route("/v1/tts/requests", post(crate::tts::create_tts_resource))
+        .route(
+            "/v1/tts/requests/:request_id/grants",
+            post(crate::tts::create_tts_grant),
+        )
+        .route(
+            "/v1/tts/requests/:request_id/stream",
+            post(crate::tts::tts_stream_existing),
+        )
         .route(
             "/v1/tts/stream/:request_id/cancel",
             post(crate::tts::cancel_tts),
@@ -136,7 +153,104 @@ pub fn router(state: AppState) -> Router {
             "/v1/conversations/:conversation_id/turns/:turn_id/audio",
             post(crate::conversations::turn_audio),
         )
+        .route(
+            "/v1/recordings/:recording_id/grants",
+            post(crate::recordings::create_grant),
+        )
+        .route(
+            "/v1/conversations/:conversation_id/grants",
+            post(crate::conversations::create_conversation_grant),
+        )
+        .route("/v1/grants/:grant_id", delete(crate::grants::revoke_grant))
+        .route("/v1/live-tickets", post(crate::grants::create_live_ticket))
+        .route("/v1/admin/tenants", post(crate::admin::create_tenant))
+        .route("/v1/admin/apps", post(crate::admin::create_app))
+        .route(
+            "/v1/admin/apps/:app_id/keys",
+            post(crate::admin::create_app_key),
+        )
+        .route("/v1/admin/keys/:key_id", delete(crate::admin::revoke_key))
+        .route(
+            "/v1/admin/apps/:app_id/destinations",
+            post(crate::admin::allow_destination),
+        )
+        .route("/v1/admin/oidc-identities", post(crate::admin::bind_oidc))
+        .route(
+            "/v1/admin/worker-keys",
+            post(crate::admin::create_worker_key),
+        )
+        .route("/v1/admin/quotas", post(crate::admin::set_quota))
+        .route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
+    Router::new()
+        .route("/health", get(health))
+        .merge(protected)
         .with_state(state)
+}
+
+async fn authenticate(
+    State(state): State<AppState>,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let path = request.uri().path();
+    let has_ticket = request
+        .uri()
+        .query()
+        .is_some_and(|query| query.split('&').any(|pair| pair.starts_with("ticket=")));
+    if has_ticket
+        && (path.starts_with("/v1/recordings/") || path.starts_with("/v1/conversations/"))
+        && path.ends_with("/stream")
+    {
+        return next.run(request).await;
+    }
+    let authorization = request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok());
+    let source = connect_info
+        .map(|ConnectInfo(address)| address.ip().to_string())
+        .unwrap_or_else(|| "unknown".into());
+    let failure_key = format!(
+        "{source}:{:?}",
+        crate::auth::hash_credential(authorization.unwrap_or("missing"))
+    );
+    if state
+        .store
+        .auth_failure_limited(&failure_key, 20)
+        .await
+        .unwrap_or(false)
+    {
+        return ApiError::RateLimited.into_response();
+    }
+    match state.auth.authenticate(authorization).await {
+        Ok(caller) => {
+            if let Ok(owner) = caller.owner() {
+                let user_ref = caller.grant().map(|grant| grant.user_ref.clone());
+                match state
+                    .store
+                    .check_rate_limit(
+                        owner,
+                        user_ref.as_deref(),
+                        crate::quotas::REQUESTS_PER_MINUTE,
+                    )
+                    .await
+                {
+                    Ok(sap_store::RateLimitDecision::Allowed) => {}
+                    Ok(sap_store::RateLimitDecision::Limited) => {
+                        return ApiError::RateLimited.into_response();
+                    }
+                    Err(error) => return ApiError::from(error).into_response(),
+                }
+            }
+            request.extensions_mut().insert(caller);
+            next.run(request).await
+        }
+        Err(error) => {
+            let _ = state.store.record_auth_failure(&failure_key).await;
+            error.into_response()
+        }
+    }
 }
 
 async fn health() -> &'static str {
@@ -150,13 +264,38 @@ struct UploadQuery {
 
 async fn upload_audio(
     State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
     Query(query): Query<UploadQuery>,
     headers: HeaderMap,
     body: Body,
 ) -> Result<Json<Value>, ApiError> {
+    caller.require(Action::AudioWrite)?;
+    let owner = caller.owner()?;
     let destination = query
         .destination
         .unwrap_or_else(|| state.audio_stores.default_name().to_owned());
+    if !state
+        .store
+        .destination_allowed(owner.app_id, &destination)
+        .await?
+    {
+        return Err(ApiError::Forbidden);
+    }
+    let content_length = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<i64>().ok())
+        .filter(|value| *value >= 0)
+        .ok_or_else(|| ApiError::BadRequest("content-length is required".into()))?;
+    let reservation = crate::quotas::Reservation::create(
+        &state,
+        owner,
+        None,
+        "uploaded_bytes_month",
+        content_length,
+        300,
+    )
+    .await?;
     let audio_store = state
         .audio_stores
         .get(&destination)
@@ -188,6 +327,7 @@ async fn upload_audio(
     let session_id = match state
         .store
         .create_session(
+            owner,
             &destination,
             sap_domain::DraftMode::Server,
             &media_type,
@@ -204,6 +344,7 @@ async fn upload_audio(
     let recording_id = match state
         .store
         .create_recording(
+            owner,
             session_id,
             sap_domain::RecordingSource::Upload,
             None,
@@ -218,10 +359,15 @@ async fn upload_audio(
             return Err(error.into());
         }
     };
-    if let Err(error) = state.store.create_audio_linked(&audio, session_id).await {
+    if let Err(error) = state
+        .store
+        .create_audio_linked(owner, &audio, session_id)
+        .await
+    {
         let _ = audio_store.delete(&key).await;
         return Err(error.into());
     }
+    reservation.commit().await?;
     Ok(Json(json!({
         "id": id,
         "size_bytes": size_bytes,
@@ -242,9 +388,17 @@ struct CreateJob {
 
 async fn create_job(
     State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
     Json(request): Json<CreateJob>,
 ) -> Result<Json<Value>, ApiError> {
-    if state.store.get_audio(request.audio_id).await?.is_none() {
+    caller.require(Action::JobsCreate)?;
+    let owner = caller.owner()?;
+    if state
+        .store
+        .get_audio(owner, request.audio_id)
+        .await?
+        .is_none()
+    {
         return Err(ApiError::NotFound("audio object not found".into()));
     }
     let policy = if request.policy.is_null() {
@@ -254,14 +408,22 @@ async fn create_job(
     };
     let queue = request.queue.unwrap_or_else(|| "default".into());
     let priority = request.priority.unwrap_or(0);
+    let reservation =
+        crate::quotas::Reservation::create(&state, owner, None, "concurrent_jobs", 1, 86_400)
+            .await?;
     let id = state
         .store
-        .create_job_in(request.audio_id, policy, &queue, priority)
+        .create_job_in(owner, request.audio_id, policy, &queue, priority)
         .await
         .map_err(|error| match error {
             sap_store::StoreError::Validation(message) => ApiError::BadRequest(message),
             other => ApiError::from(other),
         })?;
+    state
+        .store
+        .set_job_quota_reservation(owner, id, reservation.id())
+        .await?;
+    let _ = reservation.disarm();
     Ok(Json(
         json!({"id": id, "queue": queue, "priority": priority}),
     ))
@@ -269,11 +431,14 @@ async fn create_job(
 
 async fn get_job(
     State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
     Path(job_id): Path<Uuid>,
 ) -> Result<Json<Value>, ApiError> {
+    caller.require(Action::JobsRead)?;
+    let owner = caller.owner()?;
     let snapshot = state
         .store
-        .get_job(JobId(job_id))
+        .get_job(owner, JobId(job_id))
         .await?
         .ok_or_else(|| ApiError::NotFound("job not found".into()))?;
     Ok(Json(json!({
@@ -287,9 +452,17 @@ async fn get_job(
 
 #[derive(Debug)]
 pub(crate) enum ApiError {
+    Unauthorized,
+    Forbidden,
     BadRequest(String),
     Conflict(String),
     NotFound(String),
+    QuotaExceeded {
+        dimension: String,
+        retry_at: Option<String>,
+        hard: bool,
+    },
+    RateLimited,
     Unavailable(String),
     Upstream(String),
     Internal(String),
@@ -298,11 +471,17 @@ pub(crate) enum ApiError {
 impl std::fmt::Display for ApiError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Unauthorized => formatter.write_str("unauthorized"),
+            Self::Forbidden => formatter.write_str("forbidden"),
             Self::BadRequest(message)
             | Self::Conflict(message)
             | Self::NotFound(message)
             | Self::Unavailable(message)
             | Self::Upstream(message) => formatter.write_str(message),
+            Self::QuotaExceeded { dimension, .. } => {
+                write!(formatter, "quota exceeded: {dimension}")
+            }
+            Self::RateLimited => formatter.write_str("rate limited"),
             Self::Internal(_) => formatter.write_str("internal server error"),
         }
     }
@@ -310,26 +489,104 @@ impl std::fmt::Display for ApiError {
 
 impl From<sap_store::StoreError> for ApiError {
     fn from(error: sap_store::StoreError) -> Self {
-        Self::Internal(error.to_string())
+        match error {
+            sap_store::StoreError::NotFound(message) => Self::NotFound(message),
+            sap_store::StoreError::Validation(message) => Self::BadRequest(message),
+            sap_store::StoreError::QuotaExceeded {
+                dimension,
+                retry_at,
+                hard,
+            } => Self::QuotaExceeded {
+                dimension,
+                retry_at,
+                hard,
+            },
+            sap_store::StoreError::Database(error) => {
+                if let Some(message) = error.as_database_error().map(|db| db.message())
+                    && let Some(dimension) = message.strip_prefix("quota_exceeded:")
+                {
+                    return Self::QuotaExceeded {
+                        dimension: dimension.to_owned(),
+                        retry_at: None,
+                        hard: false,
+                    };
+                }
+                Self::Internal(error.to_string())
+            }
+            other => Self::Internal(other.to_string()),
+        }
+    }
+}
+
+impl From<AuthError> for ApiError {
+    fn from(error: AuthError) -> Self {
+        match error {
+            AuthError::Unauthorized => Self::Unauthorized,
+            AuthError::Forbidden => Self::Forbidden,
+        }
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let (status, message) = match self {
-            Self::BadRequest(message) => (StatusCode::BAD_REQUEST, message),
-            Self::Conflict(message) => (StatusCode::CONFLICT, message),
-            Self::NotFound(message) => (StatusCode::NOT_FOUND, message),
-            Self::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message),
-            Self::Upstream(message) => (StatusCode::BAD_GATEWAY, message),
-            Self::Internal(message) => {
-                tracing::error!(%message, "API request failed");
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "internal server error".to_owned(),
+        match self {
+            Self::QuotaExceeded {
+                dimension,
+                retry_at,
+                hard,
+            } => {
+                let status = if hard {
+                    StatusCode::FORBIDDEN
+                } else {
+                    StatusCode::TOO_MANY_REQUESTS
+                };
+                let mut response = (
+                    status,
+                    Json(json!({
+                        "error": "quota_exceeded",
+                        "dimension": dimension,
+                        "retry_at": retry_at,
+                    })),
                 )
+                    .into_response();
+                if !hard {
+                    response
+                        .headers_mut()
+                        .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+                }
+                response
             }
-        };
-        (status, Json(json!({"error": message}))).into_response()
+            Self::RateLimited => {
+                let mut response = (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(json!({"error": "rate_limited"})),
+                )
+                    .into_response();
+                response
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+                response
+            }
+            other => {
+                let (status, message) = match other {
+                    Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized".to_owned()),
+                    Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden".to_owned()),
+                    Self::BadRequest(message) => (StatusCode::BAD_REQUEST, message),
+                    Self::Conflict(message) => (StatusCode::CONFLICT, message),
+                    Self::NotFound(message) => (StatusCode::NOT_FOUND, message),
+                    Self::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message),
+                    Self::Upstream(message) => (StatusCode::BAD_GATEWAY, message),
+                    Self::Internal(message) => {
+                        tracing::error!(%message, "API request failed");
+                        (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "internal server error".to_owned(),
+                        )
+                    }
+                    Self::QuotaExceeded { .. } | Self::RateLimited => unreachable!(),
+                };
+                (status, Json(json!({"error": message}))).into_response()
+            }
+        }
     }
 }

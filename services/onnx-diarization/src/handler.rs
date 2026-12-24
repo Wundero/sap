@@ -4,8 +4,13 @@ use async_trait::async_trait;
 use axum::{
     Json,
     body::Bytes,
-    extract::State,
-    http::{HeaderMap, StatusCode},
+    extract::{Request, State},
+    http::{
+        HeaderMap, HeaderValue, StatusCode,
+        header::{AUTHORIZATION, WWW_AUTHENTICATE},
+    },
+    middleware::Next,
+    response::{IntoResponse, Response},
 };
 use serde::Serialize;
 use sherpa_onnx::{OfflineSpeakerDiarization, OfflineSpeakerDiarizationConfig};
@@ -39,6 +44,43 @@ pub struct AppState {
     pub diarizer: Arc<dyn Diarizer>,
     /// Speaker embedding extractor used for snippet enrollment.
     pub embedder: Arc<dyn SpeakerEmbedder>,
+}
+
+/// Rejects requests without the configured internal bearer token.
+pub async fn require_bearer(
+    State(expected): State<Option<String>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let Some(expected) = expected.as_deref() else {
+        return next.run(request).await;
+    };
+    let authorized = request
+        .headers()
+        .get(AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .is_some_and(|token| constant_time_eq(token.as_bytes(), expected.as_bytes()));
+    if authorized {
+        next.run(request).await
+    } else {
+        let mut response = StatusCode::UNAUTHORIZED.into_response();
+        response
+            .headers_mut()
+            .insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        response
+    }
+}
+
+fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
+    if left.len() != right.len() {
+        return false;
+    }
+    let mut difference = 0_u8;
+    for (a, b) in left.iter().zip(right) {
+        difference |= a ^ b;
+    }
+    difference == 0
 }
 
 /// Extracts a fixed-dimension speaker embedding from mono `f32` samples.
@@ -424,5 +466,76 @@ mod tests {
         let wav = make_test_wav();
         let _ = diarize(State(state), HeaderMap::new(), Bytes::from(wav)).await;
         assert_eq!(*recorder.seen.lock().unwrap(), Some((None, None)));
+    }
+
+    #[tokio::test]
+    async fn require_bearer_enforces_configured_token() {
+        use axum::{Router, http::Request, middleware, routing::post};
+        use tower::ServiceExt;
+
+        let protected = Router::new()
+            .route("/diarize", post(diarize))
+            .route_layer(middleware::from_fn_with_state(
+                Some("secret".to_string()),
+                require_bearer,
+            ))
+            .with_state(state(Arc::new(MockDiarizer)));
+        let open = Router::new()
+            .route("/diarize", post(diarize))
+            .route_layer(middleware::from_fn_with_state(None, require_bearer))
+            .with_state(state(Arc::new(MockDiarizer)));
+        let wav = make_test_wav();
+
+        let missing = protected
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/diarize")
+                    .body(axum::body::Body::from(wav.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::UNAUTHORIZED);
+
+        let wrong = protected
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/diarize")
+                    .header("Authorization", "Bearer wrong")
+                    .body(axum::body::Body::from(wav.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+
+        let accepted = protected
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/diarize")
+                    .header("Authorization", "Bearer secret")
+                    .body(axum::body::Body::from(wav.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(accepted.status(), StatusCode::OK);
+
+        let unconfigured = open
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/diarize")
+                    .body(axum::body::Body::from(wav))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unconfigured.status(), StatusCode::OK);
     }
 }

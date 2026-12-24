@@ -1364,6 +1364,27 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - **Partial enqueue resume**: if a tab reloads while `RecordingUploader.start()` is still persisting source chunks, the durable store contains only a prefix. Resume now computes the full chunk count, fills every missing sequence from the source before delivery, and waits for the full end sequence rather than trusting pending-only state.
 - **Browser coverage**: the recordings Playwright suite runs on Chromium, Firefox, and WebKit against an in-memory recordings mock server covering REST, WebSocket/HTTP chunks, checksums, events, drafts, reload resume, model proxy assets, and React hook updates. Legacy MediaRecorder capture specs remain Chromium-only.
 
+### Authentication and app ownership foundation
+
+- **Ownership in repositories**: every app-facing store query now takes `ResourceOwner { tenant_id, app_id }`; cross-app IDs behave as missing rather than forbidden, while missing action scopes return `403`. Workers obtain ownership from the claimed work row, so speaker matching and worker writes cannot cross apps.
+- **Credential lookup**: API keys are random 256-bit secrets with a recognizable prefix, stored as SHA-256 hashes. They are not passwords, so a slow hash only adds per-request cost without meaningful brute-force resistance.
+- **OIDC mapping**: validated subjects must already map to a stored principal. Token claims never create tenant or app membership. JWKS refresh is throttled for unknown key ids so random-kid requests cannot force an upstream fetch per request.
+- **Local development**: `SAP_AUTH_MODE=disabled` requires both an explicit flag and a loopback bind, creates a fixed local tenant/app/principal, and allows only the configured default audio destination.
+- **Delegated recording grants**: grants are app-issued capabilities bound to one recording and user reference. Normal handlers reject grants by default; only recording read/upload/stream operations explicitly opt in through `require_resource`. Ticket consumption updates the row before transfer, so concurrent reconnects cannot both succeed.
+- **SDK WebSocket tickets**: the SDK mints a fresh ticket for each WebSocket attempt using the current access token. Refreshing a token while that ticket request is in flight marks the attempt for immediate retry, because otherwise the refreshed connect call would attach to the already-failing attempt.
+- **SDK ticket fetch binding**: native `fetch` must be bound to `globalThis` before storing it in a class field; calling an unbound fetch as a method throws in browsers and forces primary delivery onto the HTTP fallback.
+- **Quota scopes**: policy/usage keys use `tenant`, `app`, or `user` with namespaced scope ids. User scope ids include the app id because external user references are app-local. A reservation checks every configured scope independently, so a tighter app or user limit cannot raise a tenant cap.
+- **Quota settlement**: usage updates are set-based over reservation items; no timestamp values need decoding in Rust. Dropped reservation guards release asynchronously, and a periodic reconciler releases reservations left by crashed processes. Rate limits use a separate fixed-minute counter table and never consume quota.
+
+- **Conversation grants and connection quota**: conversation grants use the same opaque grant/ticket mechanism as recordings; conversation WebSockets accept only tickets and close when the grant expires. Open sockets hold a `ws_connections` reservation for their full lifetime, so concurrency is released on every disconnect path.
+
+- **Failed-auth throttling**: failed attempts are counted in a durable per-minute table keyed by source IP plus a hash of the presented credential. The normal binary serves with connect-info so the source is the socket address; test servers without connect-info share the `unknown` source key.
+
+- **Lifetime quotas**: job and session rows reference their concurrency reservation. Workers renew it with the lease, terminal job paths release it, and close/delete paths release session reservations. Stored bytes are enforced by audio-object triggers so every upload, assembly, speaker sample, delete, and retention path updates the same gauge.
+- **Internal model auth**: processing clients accept an optional bearer token builder and model services read `SAP_INTERNAL_TOKEN` at startup. Health remains open for container probes; All 34 Python smoke/auth tests run through each service's uv environment (`uv run --frozen pytest`).
+
+- **Job/session billing attribution**: sessions record the first grant user reference and internal assembly/transcription jobs inherit it; worker completion/renewal and quota charges use the job row, so per-user limits apply to background processing too. Jobs created together share one concurrency reservation and the last terminal job releases it.
+
 ### Live controller, capture wiring, and cleanup
 
 - **PCM capture path**: `PcmAudioCapture` prefers an AudioWorklet with a ScriptProcessor fallback, resamples with a streaming linear resampler to 16 kHz mono, and emits fixed-duration timed frames. `LiveRecordingController` drives the local provider sequentially and uses server chunk acknowledgements to gate drafts (`acknowledgedSequence * timesliceMs`, conservatively one chunk behind the upload tail).
@@ -1411,3 +1432,15 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
   the transport's injected fetch and `getHeaders`; WebSocket ticket handshakes remain
   deferred until the auth pass defines `/v1/live-tickets` (the current server has no auth
   enforcement and accepts query `access_token`).
+
+### Merging recordings hardening with auth foundation
+
+- **Migration versions**: PR #3's `0011_recording_integrity.sql` now runs after the
+  foundation migrations; auth/ownership migrations were renumbered to `0012` through
+  `0019` so every migration version stays unique and ordered.
+- **Combined repository semantics**: recording/session/job/event/draft queries keep
+  `tenant_id`/`app_id` ownership filters and quota reservations while adopting linked
+  `/v1/audio` sessions, atomic `finalize_session_with` (owner-aware), unique chunk keys,
+  revision history, draft-hint filtering, terminal status events, and retention cleanup of
+  linked recordings. The SDK keeps both live-ticket minting over `SdkTransport.fetch` and
+  injectable `openWebSocket`/transport seams.

@@ -1,6 +1,6 @@
 //! Shared checked chunk upload path for WebSocket and HTTP transports.
 
-use sap_domain::SessionId;
+use sap_domain::{ResourceOwner, SessionId};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -136,12 +136,14 @@ fn checksum_hex(bytes: &[u8; 32]) -> String {
 /// Stores one checked chunk after validating sequence and duplicate equality.
 pub async fn store_chunk(
     state: &AppState,
+    owner: ResourceOwner,
+    user_ref: Option<&str>,
     session_id: SessionId,
     chunk: &UploadChunk<'_>,
 ) -> Result<Value, UploadError> {
     let session = state
         .store
-        .get_session(session_id)
+        .get_session(owner, session_id)
         .await
         .map_err(|error| UploadError::fatal("store_error", error.to_string()))?
         .ok_or_else(|| UploadError::fatal("not_found", "session not found"))?;
@@ -152,6 +154,7 @@ pub async fn store_chunk(
     let existing = state
         .store
         .get_session_chunk(
+            owner,
             session_id,
             chunk.stream_id,
             chunk.channel_index,
@@ -163,7 +166,7 @@ pub async fn store_chunk(
         if existing.size_bytes == i64::try_from(chunk.payload.len()).unwrap_or(-1)
             && existing.checksum_sha256.as_deref() == Some(expected_checksum.as_str())
         {
-            return ack_for_progress(state, session_id, chunk).await;
+            return ack_for_progress(state, owner, session_id, chunk).await;
         }
         return Err(UploadError::protocol(
             "sequence_conflict",
@@ -172,7 +175,7 @@ pub async fn store_chunk(
     }
     let progress = state
         .store
-        .upload_progress(session_id)
+        .upload_progress(owner, session_id)
         .await
         .map_err(|error| UploadError::fatal("store_error", error.to_string()))?;
     let next = progress
@@ -188,6 +191,16 @@ pub async fn store_chunk(
             ),
         ));
     }
+    let reservation = crate::quotas::Reservation::create(
+        state,
+        owner,
+        user_ref,
+        "uploaded_bytes_month",
+        i64::try_from(chunk.payload.len()).unwrap_or(i64::MAX),
+        300,
+    )
+    .await
+    .map_err(upload_error)?;
     let audio_store = state
         .audio_stores
         .get(&session.destination)
@@ -219,6 +232,7 @@ pub async fn store_chunk(
     match state
         .store
         .add_session_chunk_checked(
+            owner,
             session_id,
             chunk.stream_id,
             chunk.channel_index,
@@ -235,6 +249,7 @@ pub async fn store_chunk(
             let existing = state
                 .store
                 .get_session_chunk(
+                    owner,
                     session_id,
                     chunk.stream_id,
                     chunk.channel_index,
@@ -246,7 +261,7 @@ pub async fn store_chunk(
                 && existing.size_bytes == size
                 && existing.checksum_sha256.as_deref() == Some(expected_checksum.as_str())
             {
-                return ack_for_progress(state, session_id, chunk).await;
+                return ack_for_progress(state, owner, session_id, chunk).await;
             }
             return Err(UploadError::protocol(
                 "sequence_conflict",
@@ -261,17 +276,27 @@ pub async fn store_chunk(
             });
         }
     }
-    ack_for_progress(state, session_id, chunk).await
+    reservation.commit().await.map_err(upload_error)?;
+    ack_for_progress(state, owner, session_id, chunk).await
+}
+
+fn upload_error(error: crate::api::ApiError) -> UploadError {
+    if matches!(error, crate::api::ApiError::QuotaExceeded { .. }) {
+        UploadError::protocol("quota_exceeded", "recording upload quota exceeded")
+    } else {
+        UploadError::fatal("store_error", "quota accounting failed")
+    }
 }
 
 async fn ack_for_progress(
     state: &AppState,
+    owner: ResourceOwner,
     session_id: SessionId,
     chunk: &UploadChunk<'_>,
 ) -> Result<Value, UploadError> {
     let progress = state
         .store
-        .upload_progress(session_id)
+        .upload_progress(owner, session_id)
         .await
         .map_err(|error| UploadError::fatal("store_error", error.to_string()))?;
     let part = progress

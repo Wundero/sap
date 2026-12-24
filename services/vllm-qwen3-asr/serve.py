@@ -1,17 +1,35 @@
 """vllm-qwen3-asr: Qwen3-ASR served via vLLM with OpenAI-compatible endpoint."""
+import hmac
 import os
 import time
 import logging
 from typing import Optional
 
 import uvicorn
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
+INTERNAL_TOKEN = os.environ.get("SAP_INTERNAL_TOKEN") or None
+
 app = FastAPI(title="vllm-qwen3-asr")
+
+
+@app.middleware("http")
+async def require_internal_token(request: Request, call_next):
+    if INTERNAL_TOKEN and request.url.path != "/health":
+        auth = request.headers.get("authorization", "")
+        token = auth[len("Bearer "):] if auth.startswith("Bearer ") else ""
+        if not hmac.compare_digest(token.encode(), INTERNAL_TOKEN.encode()):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "Unauthorized"},
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+    return await call_next(request)
 
 # Lazy-loaded vLLM instance
 llm = None

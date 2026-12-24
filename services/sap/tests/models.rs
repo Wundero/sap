@@ -14,6 +14,9 @@ async fn model_proxy_downloads_verifies_caches_and_serves_ranges() {
     let url = std::env::var("TEST_DATABASE_URL")
         .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
     let store = Store::connect(&url).await.unwrap();
+    let auth = sap_server::auth::AuthService::for_local_tests(store.clone())
+        .await
+        .unwrap();
     let upstream = MockServer::start().await;
     let bytes = b"hello model bytes".to_vec();
     let checksum = sap_server::upload::sha256_hex(&bytes);
@@ -51,6 +54,7 @@ async fn model_proxy_downloads_verifies_caches_and_serves_ranges() {
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let app = api::router(api::AppState {
         store,
+        auth,
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
@@ -68,6 +72,8 @@ async fn model_proxy_downloads_verifies_caches_and_serves_ranges() {
         .get(format!("http://{address}/v1/models"))
         .send()
         .await
+        .unwrap()
+        .error_for_status()
         .unwrap()
         .json()
         .await

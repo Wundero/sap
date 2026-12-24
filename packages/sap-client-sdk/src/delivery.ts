@@ -51,7 +51,7 @@ export interface DeliveryConfig {
   refreshAccessToken?: () => Promise<string>;
   /** The durable chunk store shared by both paths. */
   opfsStore: OPFSStore;
-  /** Injectable fetch implementation for the fallback path. */
+  /** Injectable fetch implementation used for ticket minting and fallback. */
   fetch?: FetchLike;
   /** Additional fallback headers sourced from the shared transport seam. */
   getHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
@@ -134,7 +134,11 @@ export class DeliveryManager {
       this.currentToken,
       (watermark, channel) => this.handleAck(watermark, channel),
       (error) => this.handlePrimaryError(error),
-      { sleep: this.sleep, openWebSocket: this.config.openWebSocket },
+      {
+        sleep: this.sleep,
+        fetch: this.config.fetch,
+        openWebSocket: this.config.openWebSocket,
+      },
       (event) => this.config.onEvent?.(event),
     );
     this.fallback = new FallbackPath(

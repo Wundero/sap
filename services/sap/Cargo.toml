@@ -16,6 +16,7 @@ async-trait.workspace = true
 axum.workspace = true
 bytes = "1"
 futures-util = "0.3"
+jsonwebtoken = "9"
 sap-audio-store = { path = "../../crates/sap-audio-store", features = ["s3"] }
 sap-domain = { path = "../../crates/sap-domain" }
 sap-processing = { path = "../../crates/sap-processing" }

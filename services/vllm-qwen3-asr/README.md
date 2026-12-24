@@ -14,8 +14,10 @@ Returns `{"status":"ok"}` after model loading completes.
 
 Accepts the speech-platform chat-completions request. Audio is base64-encoded 16-bit PCM
 WAV in a content item with `"type": "audio"`. An optional text item
-`"The language is en."` forces English (`fr` and `es` are mapped similarly); without it,
-Qwen3 detects the language.
+`"The language is en."` forces English; common language codes (including `ar`, `de`, `en`,
+`es`, `fr`, `hi`, `it`, `ja`, `ko`, `nl`, `pl`, `pt`, `ru`, `tr`, and `zh`, with optional
+region suffixes) map to Qwen language names. Unmapped codes fall back to automatic language
+detection.
 
 The response contains the recognized text at `choices[0].message.content` and generated
 token log-probabilities in `choices[0].logprobs`. The Rust client groups those tokens into

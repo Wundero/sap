@@ -15,7 +15,23 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("qwen3-asr")
 
 MODEL_PATH = os.environ.get("MODEL_PATH", "/models/qwen3-asr-1.7b")
-LANGUAGE_NAMES = {"en": "English", "fr": "French", "es": "Spanish"}
+LANGUAGE_NAMES = {
+    "ar": "Arabic",
+    "de": "German",
+    "en": "English",
+    "es": "Spanish",
+    "fr": "French",
+    "hi": "Hindi",
+    "it": "Italian",
+    "ja": "Japanese",
+    "ko": "Korean",
+    "nl": "Dutch",
+    "pl": "Polish",
+    "pt": "Portuguese",
+    "ru": "Russian",
+    "tr": "Turkish",
+    "zh": "Chinese",
+}
 
 app = FastAPI(title="vllm-qwen3-asr")
 model = None
@@ -68,6 +84,13 @@ def decode_audio(audio_base64):
     return samples, rate
 
 
+def language_name(code):
+    normalized = code.strip().lower()
+    return LANGUAGE_NAMES.get(normalized) or LANGUAGE_NAMES.get(
+        normalized.split("-")[0]
+    )
+
+
 def extract_request(payload):
     audio_base64 = None
     language = None
@@ -79,8 +102,8 @@ def extract_request(payload):
                 text = item["text"]
                 prefix = "The language is "
                 if text.startswith(prefix):
-                    code = text[len(prefix) :].strip().rstrip(".").lower()
-                    language = LANGUAGE_NAMES.get(code)
+                    code = text[len(prefix) :].strip().rstrip(".")
+                    language = language_name(code)
                 elif audio_base64 is None:
                     language = None
     if not audio_base64:

@@ -225,9 +225,9 @@ fn silence_aware_window_end(samples: &[i16], window_samples: usize) -> usize {
     let min_cut = duration * 0.25;
     gaps.into_iter()
         .rev()
-        .find(|(start, _)| *start >= min_cut)
+        .find(|(_, end)| *end > min_cut)
         .map_or(length, |(start, end)| {
-            let midpoint = (start + end) / 2.0;
+            let midpoint = ((start + end) / 2.0).max(min_cut);
             ((midpoint * 16_000.0).round() as usize).clamp(1, length)
         })
 }
@@ -1348,7 +1348,7 @@ impl Transcriber for SecondaryHttpTranscriber {
         let end_ms = wav_duration_ms(audio.bytes)
             .or_else(|| words.iter().map(|word| word.end_ms).max())
             .unwrap_or(0);
-        let language = (!parsed.language.is_empty()).then_some(parsed.language);
+        let language = response_language(&parsed.language);
         Ok(Transcript {
             status: TranscriptStatus::Final,
             language,
@@ -1391,7 +1391,7 @@ impl Transcriber for SecondaryHttpTranscriber {
         })?;
         let words = response_words(&parsed.tokens);
         let end_ms = words.iter().map(|word| word.end_ms).max().unwrap_or(0);
-        let language = (!parsed.language.is_empty()).then_some(parsed.language);
+        let language = response_language(&parsed.language);
         Ok(Transcript {
             status: TranscriptStatus::Final,
             language,
@@ -1405,6 +1405,11 @@ impl Transcriber for SecondaryHttpTranscriber {
             }],
         })
     }
+}
+
+fn response_language(language: &str) -> Option<String> {
+    let trimmed = language.trim();
+    (!trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("auto")).then(|| trimmed.to_owned())
 }
 
 fn response_words(tokens: &[Token]) -> Vec<Word> {
@@ -1795,6 +1800,60 @@ mod tests {
         let end = silence_aware_window_end(&samples, 5 * 16_000);
         assert!(end > (2.5 * 16_000.0) as usize, "cut was {end}");
         assert!(end < (3.1 * 16_000.0) as usize, "cut was {end}");
+    }
+
+    #[test]
+    fn vad_uses_gap_starting_before_quarter_mark() {
+        let mut samples = vec![0_i16; 20 * 16_000];
+        let first = sap_audio::io::generate_speech_like(16_000, 2.0);
+        for (index, sample) in first.iter().enumerate() {
+            samples[index] = (sample * 32767.0) as i16;
+        }
+        let second = sap_audio::io::generate_speech_like(16_000, 0.8);
+        let start = (19.0 * 16_000.0) as usize;
+        for (offset, sample) in second.iter().enumerate() {
+            samples[start + offset] = (sample * 32767.0) as i16;
+        }
+        let end = silence_aware_window_end(&samples, 20 * 16_000);
+        let min_cut = (5.0 * 16_000.0) as usize;
+        let speech_start = (19.0 * 16_000.0) as usize;
+        assert!(end > min_cut, "cut was {end}");
+        assert!(end < speech_start, "cut was {end}");
+    }
+
+    #[test]
+    fn response_language_ignores_auto_and_empty() {
+        assert_eq!(response_language("en"), Some("en".into()));
+        assert_eq!(response_language(" fr "), Some("fr".into()));
+        assert_eq!(response_language("auto"), None);
+        assert_eq!(response_language("AUTO"), None);
+        assert_eq!(response_language(""), None);
+    }
+
+    #[tokio::test]
+    async fn maps_auto_language_response_to_none() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/asr"))
+            .and(header("X-Language", "auto"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "text": "bonjour",
+                "language": "auto",
+                "tokens": []
+            })))
+            .mount(&server)
+            .await;
+        let result = SecondaryHttpTranscriber::new(server.uri())
+            .transcribe(
+                AudioInput {
+                    bytes: b"not wav",
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.language, None);
     }
 
     #[test]

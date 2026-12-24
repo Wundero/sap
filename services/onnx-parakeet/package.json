@@ -1,5 +1,5 @@
 {
-  "name": "@sap/onnx-parakeet",
+  "name": "@sam-audio/onnx-parakeet",
   "private": true,
   "license": "MIT OR Apache-2.0",
   "scripts": {

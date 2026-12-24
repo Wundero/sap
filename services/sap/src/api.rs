@@ -174,6 +174,8 @@ pub fn router_with_inventory(state: AppState) -> (Router, Vec<(&'static str, &'s
     let router = Router::new()
         .merge(public)
         .merge(protected)
+        .route("/docs", get(crate::docs::public_docs))
+        .route("/admin/docs", get(crate::docs::admin_docs))
         .with_state(state);
     (router, inventory)
 }
@@ -331,15 +333,34 @@ fn ticket_target(path: &str) -> Option<(sap_domain::ResourceKind, Uuid, &'static
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/health",
+    operation_id = "health",
+    tag = "system",
+    summary = "Check server health",
+    responses((status = 200, description = "Successful response"))
+)]
 async fn health() -> &'static str {
     "ok"
 }
 
-#[derive(Deserialize)]
-struct UploadQuery {
-    destination: Option<String>,
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct UploadQuery {
+    pub destination: Option<String>,
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/audio",
+    operation_id = "uploadAudio",
+    tag = "audio",
+    summary = "Upload complete audio",
+    params(UploadQuery),
+    request_body(content = inline(crate::wire::BinaryBody), content_type = "application/octet-stream"),
+    responses((status = 200, description = "Successful response", body = crate::wire::UploadedAudio))
+)]
 async fn upload_audio(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -455,17 +476,32 @@ async fn upload_audio(
     })))
 }
 
-#[derive(Deserialize)]
-struct CreateJob {
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreateJob {
+    #[schema(value_type = Uuid)]
     audio_id: AudioObjectId,
     #[serde(default)]
+    #[schema(schema_with = crate::wire::free_form_object)]
     policy: Value,
     #[serde(default)]
+    #[schema(nullable = false)]
     queue: Option<String>,
     #[serde(default)]
+    #[schema(nullable = false)]
     priority: Option<i16>,
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/jobs",
+    operation_id = "createJob",
+    tag = "jobs",
+    summary = "Create a transcription job",
+    params(crate::wire::IdempotencyKeyHeader),
+    request_body = CreateJob,
+    responses((status = 200, description = "Successful response", body = crate::wire::CreatedJob))
+)]
 async fn create_job(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -559,6 +595,15 @@ fn map_job_error(error: sap_store::StoreError) -> ApiError {
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/jobs/{job_id}",
+    operation_id = "getJob",
+    tag = "jobs",
+    summary = "Get a job",
+    params(("job_id" = Uuid, Path)),
+    responses((status = 200, description = "Successful response", body = crate::wire::Job))
+)]
 async fn get_job(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,

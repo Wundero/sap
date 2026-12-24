@@ -1,1679 +1,250 @@
+//! OpenAPI documents for the public app API and the separate admin API.
+
 use axum::Json;
 use axum::extract::State;
-use serde_json::{Value, json};
+use serde_json::Value;
+use utoipa::openapi::response::Response;
+use utoipa::openapi::security::{Http, HttpAuthScheme, SecurityRequirement, SecurityScheme};
+use utoipa::{Modify, OpenApi};
 
 use crate::api::{ApiError, AppState};
 use crate::auth::{Action, AuthCaller};
 
-#[derive(Clone, Copy)]
-enum BodySpec<'a> {
-    Json(&'a str),
-    Binary(&'a str),
-}
+#[derive(OpenApi)]
+#[openapi(
+    info(title = "SAP API", version = "1.0.0"),
+    servers((url = "/")),
+    paths(
+        crate::api::health,
+        crate::openapi::public_openapi,
+        crate::models::manifest,
+        crate::models::serve_file,
+        crate::api::upload_audio,
+        crate::api::create_job,
+        crate::api::get_job,
+        crate::session::create_session,
+        crate::session::get_session,
+        crate::session::attach_stream,
+        crate::session::get_transcript,
+        crate::recordings::create_recording,
+        crate::recordings::create_grant,
+        crate::recordings::list_recordings,
+        crate::recordings::get_recording,
+        crate::recordings::delete_recording,
+        crate::recordings::get_transcript,
+        crate::recordings::get_revisions,
+        crate::recordings::get_audio,
+        crate::recordings::transcribe_again,
+        crate::recordings::get_events,
+        crate::recordings::upload_http_chunk,
+        crate::recordings::finalize_http,
+        crate::recording_stream::attach_recording_stream,
+        crate::recording_stream::attach_events_stream,
+        crate::snippets::create_speaker,
+        crate::snippets::create_speaker_grant,
+        crate::snippets::get_speaker,
+        crate::snippets::add_sample,
+        crate::snippets::delete_sample,
+        crate::snippets::delete_speaker,
+        crate::tts::tts_stream,
+        crate::tts::create_tts_resource,
+        crate::tts::create_tts_grant,
+        crate::tts::tts_stream_existing,
+        crate::tts::cancel_tts,
+        crate::conversations::create_conversation,
+        crate::conversations::create_conversation_grant,
+        crate::conversations::get_conversation,
+        crate::conversations::stop_conversation,
+        crate::conversations::create_turn,
+        crate::conversations::turn_audio,
+        crate::conversations::attach_stream,
+        crate::grants::revoke_grant,
+        crate::grants::create_live_ticket,
+        crate::webhooks::create_endpoint,
+        crate::webhooks::list_endpoints,
+        crate::webhooks::delete_endpoint,
+        crate::webhooks::verify_endpoint,
+        crate::webhooks::rotate_secret,
+        crate::webhooks::list_deliveries,
+        crate::webhooks::redeliver
+    ),
+    components(schemas(
+        crate::api::CreateJob,
+        crate::session::CreateSession,
+        crate::recordings::CreateRecording,
+        crate::recordings::RetryRequest,
+        crate::recordings::FinalizeRequest,
+        crate::snippets::CreateSpeaker,
+        crate::conversations::CreateConversation,
+        crate::conversations::CreateTurn,
+        crate::tts::TtsRequest,
+        crate::tts::CreateTtsResource,
+        crate::grants::NewGrant,
+        crate::wire::CreateWebhookEndpoint,
+        crate::wire::CreateLiveTicket,
+        crate::wire::WebhookEventType,
+        crate::wire::AddedSpeakerSample,
+        crate::wire::ChunkAck,
+        crate::wire::Conversation,
+        crate::wire::CreatedConversation,
+        crate::wire::CreatedGrant,
+        crate::wire::CreatedJob,
+        crate::wire::CreatedRecording,
+        crate::wire::CreatedSession,
+        crate::wire::CreatedSpeaker,
+        crate::wire::CreatedTtsResource,
+        crate::wire::CreatedTurn,
+        crate::wire::CreatedWebhookEndpoint,
+        sap_domain::DraftAnnotation,
+        crate::wire::Job,
+        crate::wire::JobCreatedEventData,
+        crate::wire::JobEventData,
+        crate::wire::JobIds,
+        crate::wire::LiveTicket,
+        crate::wire::ModelDescriptor,
+        crate::wire::ModelFileDescriptor,
+        crate::wire::ModelManifest,
+        crate::wire::OpenApiDocument,
+        crate::wire::Recording,
+        crate::wire::RecordingEvent,
+        crate::wire::RecordingEvents,
+        crate::wire::RecordingPage,
+        crate::wire::RecordingPart,
+        crate::wire::RecordingSummary,
+        crate::wire::RecordingTranscript,
+        crate::wire::RecordingTranscriptPart,
+        crate::wire::RedeliveredWebhook,
+        crate::wire::RevokedGrant,
+        crate::wire::RotateWebhookSecretResult,
+        crate::wire::Session,
+        crate::wire::SessionClosedEventData,
+        crate::wire::SessionTranscript,
+        crate::wire::SessionTranscriptEntry,
+        crate::wire::SpeakerRecord,
+        sap_domain::Transcript,
+        crate::wire::TranscriptRevision,
+        crate::wire::TranscriptRevisions,
+        sap_domain::Speaker,
+        sap_domain::Utterance,
+        sap_domain::Word,
+        crate::wire::TranscriptReadyEventData,
+        crate::wire::UploadedAudio,
+        crate::wire::VerifiedWebhookEndpoint,
+        crate::wire::WebhookDelivery,
+        crate::wire::WebhookDeliveryList,
+        crate::wire::WebhookEndpoint,
+        crate::wire::WebhookEndpointList,
+        crate::wire::WebhookEndpointVerificationData,
+        crate::wire::WebhookEventEnvelope
+    )),
+    modifiers(&ApiContract)
+)]
+pub(crate) struct PublicApi;
 
-#[derive(Clone, Copy)]
-struct OperationSpec<'a> {
-    path: &'a str,
-    method: &'a str,
-    id: &'a str,
-    summary: &'a str,
-    tag: &'a str,
-    request: Option<BodySpec<'a>>,
-    response: Option<BodySpec<'a>>,
-    success_status: u16,
-    idempotent: bool,
-    websocket: bool,
-}
+#[derive(OpenApi)]
+#[openapi(
+    info(title = "SAP Admin API", version = "1.0.0"),
+    servers((url = "/")),
+    paths(
+        crate::openapi::admin_openapi,
+        crate::admin::create_tenant,
+        crate::admin::create_app,
+        crate::admin::create_app_key,
+        crate::admin::revoke_key,
+        crate::admin::allow_destination,
+        crate::admin::bind_oidc,
+        crate::admin::set_quota,
+        crate::admin::create_worker_key
+    ),
+    components(schemas(
+        crate::wire::CreateTenant,
+        crate::wire::CreatedTenant,
+        crate::wire::CreateApp,
+        crate::wire::CreatedApp,
+        crate::wire::CreateAppKey,
+        crate::wire::AllowDestination,
+        crate::wire::BindOidcIdentity,
+        crate::wire::SetQuota,
+        crate::wire::CreatedKey,
+        crate::wire::RevokedKey,
+        crate::wire::AllowedDestination,
+        crate::wire::BoundOidcIdentity,
+        crate::wire::QuotaUpdated,
+        crate::wire::OpenApiDocument
+    )),
+    modifiers(&ApiContract)
+)]
+pub(crate) struct AdminApi;
 
-impl<'a> OperationSpec<'a> {
-    fn new(path: &'a str, method: &'a str, id: &'a str, summary: &'a str, tag: &'a str) -> Self {
-        Self {
-            path,
-            method,
-            id,
-            summary,
-            tag,
-            request: None,
-            response: None,
-            success_status: 200,
-            idempotent: false,
-            websocket: false,
-        }
-    }
+struct ApiContract;
 
-    fn json_request(mut self, schema: &'a str) -> Self {
-        self.request = Some(BodySpec::Json(schema));
-        self
-    }
-
-    fn binary_request(mut self, media_type: &'a str) -> Self {
-        self.request = Some(BodySpec::Binary(media_type));
-        self
-    }
-
-    fn json_response(mut self, schema: &'a str) -> Self {
-        self.response = Some(BodySpec::Json(schema));
-        self
-    }
-
-    fn binary_response(mut self, media_type: &'a str) -> Self {
-        self.response = Some(BodySpec::Binary(media_type));
-        self
-    }
-
-    fn status(mut self, status: u16) -> Self {
-        self.success_status = status;
-        self
-    }
-
-    fn idempotent(mut self) -> Self {
-        self.idempotent = true;
-        self
-    }
-
-    fn websocket(mut self) -> Self {
-        self.websocket = true;
-        self
-    }
-}
-
-fn operation(paths: &mut Value, spec: &OperationSpec<'_>) {
-    let mut responses = json!({
-        "400": {"description": "Invalid request"},
-        "401": {"description": "Authentication failed"},
-        "403": {"description": "Permission denied"}
-    });
-    if spec.websocket {
-        responses["101"] = json!({"description": "WebSocket upgrade"});
-    } else {
-        let status = spec.success_status.to_string();
-        let description = if spec.success_status == 204 {
-            "No content"
-        } else {
-            "Successful response"
-        };
-        responses[status] = match spec.response {
-            Some(BodySpec::Json(schema)) => json!({
-                "description": description,
-                "content": {
-                    "application/json": {
-                        "schema": {"$ref": format!("#/components/schemas/{schema}")}
-                    }
-                }
-            }),
-            Some(BodySpec::Binary(media_type)) => json!({
-                "description": description,
-                "content": {
-                    media_type: {"schema": {"type": "string", "format": "binary"}}
-                }
-            }),
-            None => json!({"description": description}),
-        };
-    }
-    let mut op = json!({
-        "operationId": spec.id,
-        "summary": spec.summary,
-        "tags": [spec.tag],
-        "responses": responses
-    });
-    if spec.websocket {
-        op["x-websocket"] = json!(true);
-    }
-    match spec.request {
-        Some(BodySpec::Json(schema)) => {
-            op["requestBody"] = json!({
-                "required": true,
-                "content": {
-                    "application/json": {
-                        "schema": {"$ref": format!("#/components/schemas/{schema}")}
-                    }
-                }
-            });
-        }
-        Some(BodySpec::Binary(media_type)) => {
-            op["requestBody"] = json!({
-                "required": true,
-                "content": {
-                    media_type: {"schema": {"type": "string", "format": "binary"}}
-                }
-            });
-        }
-        None => {}
-    }
-    let mut parameters = Vec::new();
-    let mut rest = spec.path;
-    while let Some(start) = rest.find('{') {
-        rest = &rest[start + 1..];
-        let Some(end) = rest.find('}') else { break };
-        parameters.push(json!({
-            "name": &rest[..end],
-            "in": "path",
-            "required": true,
-            "schema": {"type": "string", "format": "uuid"}
-        }));
-        rest = &rest[end + 1..];
-    }
-    if spec.idempotent {
-        parameters.push(json!({
-            "name": "Idempotency-Key",
-            "in": "header",
-            "required": false,
-            "schema": {"type": "string", "maxLength": 255}
-        }));
-    }
-    if !parameters.is_empty() {
-        op["parameters"] = Value::Array(parameters);
-    }
-    paths[spec.path][spec.method] = op;
-}
-
-fn document(operations: &[OperationSpec<'_>]) -> Value {
-    let mut paths = json!({});
-    for operation_spec in operations {
-        operation(&mut paths, operation_spec);
-    }
-    json!({
-        "openapi": "3.1.0",
-        "info": {"title": "SAP API", "version": "1.0.0"},
-        "servers": [{"url": "/"}],
-        "security": [{"bearerAuth": []}],
-        "paths": paths,
-        "components": {
-            "securitySchemes": {
-                "bearerAuth": {"type": "http", "scheme": "bearer"}
-            },
-            "schemas": schemas()
-        }
-    })
-}
-
-fn schemas() -> Value {
-    let mut schemas = json!({
-                        "CreateJob": {
-                            "type": "object",
-                            "additionalProperties": false,
-                            "required": ["audio_id"],
-                            "properties": {
-                                "audio_id": {"type": "string", "format": "uuid"},
-                                "policy": {"type": "object", "additionalProperties": true},
-                                "queue": {"type": "string"},
-                                "priority": {"type": "integer"}
-                            }
-                        },
-                        "CreatedJob": {
-                            "type": "object",
-                            "required": ["id", "queue", "priority"],
-                            "properties": {
-                                "id": {"type": "string", "format": "uuid"},
-                                "queue": {"type": "string"},
-                                "priority": {"type": "integer"}
-                            }
-                        },
-                        "Job": {
-                            "type": "object",
-                            "required": ["id", "audio_id", "status", "result", "error"],
-                            "properties": {
-                                "id": {"type": "string", "format": "uuid"},
-                                "audio_id": {"type": "string", "format": "uuid"},
-                                "status": {"type": "string", "enum": ["queued", "running", "succeeded", "failed"]},
-                                "result": {},
-                                "error": {"type": ["string", "null"]}
-                            }
-                        },
-                        "CreateWebhookEndpoint": {
-                            "type": "object",
-                            "required": ["url", "event_types"],
-                            "additionalProperties": false,
-                            "properties": {
-                                "url": {"type": "string", "format": "uri"},
-                                "event_types": {
-                                    "type": "array",
-                                    "minItems": 1,
-                                    "items": {"$ref": "#/components/schemas/WebhookEventType"}
-                                }
-                            }
-                        },
-                        "CreatedWebhookEndpoint": {
-                            "type": "object",
-                            "required": ["id", "url", "event_types", "status", "secret"],
-                            "properties": {
-                                "id": {"type": "string", "format": "uuid"},
-                                "url": {"type": "string", "format": "uri"},
-                                "event_types": {
-                                    "type": "array",
-                                    "items": {"$ref": "#/components/schemas/WebhookEventType"}
-                                },
-                                "status": {"type": "string", "enum": ["pending", "active", "disabled"]},
-                                "secret": {"type": "string"}
-                            }
-                        },
-                        "CreateSession": {
-                            "type": "object",
-                            "additionalProperties": false,
-                            "properties": {
-                                "destination": {"type": "string"},
-                                "draft_mode": {"type": "string", "enum": ["server", "client"]},
-                                "media_type": {"type": "string"},
-                                "policy": {"type": "object", "additionalProperties": true}
-                            }
-                        },
-                        "CreatedSession": {
-                            "type": "object",
-                            "required": ["id", "recording_id", "stream_url", "session_stream_url"],
-                            "properties": {
-                                "id": {"type": "string", "format": "uuid"},
-                                "recording_id": {"type": "string", "format": "uuid"},
-                                "stream_url": {"type": "string"},
-                                "session_stream_url": {"type": "string"}
-                            }
-                        },
-                        "Session": {
-                            "type": "object",
-                            "required": ["id", "destination", "draft_mode", "status", "final_job_id"],
-                            "properties": {
-                                "id": {"type": "string", "format": "uuid"},
-                                "destination": {"type": "string"},
-                                "draft_mode": {"type": "string"},
-                                "status": {"type": "string", "enum": ["open", "closed"]},
-                                "final_job_id": {"type": ["string", "null"], "format": "uuid"}
-                            }
-                        },
-                        "CreateSpeaker": {
-                            "type": "object",
-                            "required": ["external_id"],
-                            "additionalProperties": false,
-                            "properties": {
-                                "external_id": {"type": "string", "minLength": 1},
-                                "display_name": {"type": ["string", "null"]},
-                                "grant": {
-                                    "anyOf": [
-                                        {"$ref": "#/components/schemas/NewGrant"},
-                                        {"type": "null"}
-                                    ]
-                                }
-                            }
-                        },
-                        "CreatedSpeaker": {
-                            "type": "object",
-                            "required": ["id", "external_id"],
-                            "properties": {
-                                "id": {"type": "string", "format": "uuid"},
-                                "external_id": {"type": "string"},
-                                "grant": {"$ref": "#/components/schemas/CreatedGrant"}
-                            }
-                        },
-                        "Speaker": {
-                            "type": "object",
-                            "required": ["id", "external_id", "display_name", "samples"],
-                            "properties": {
-                                "id": {"type": "string", "format": "uuid"},
-                                "external_id": {"type": "string"},
-                                "display_name": {"type": ["string", "null"]},
-                                "samples": {
-                                    "type": "array",
-                                    "items": {
-                                        "type": "object",
-                                        "required": ["id", "audio_id", "media_type", "size_bytes"],
-                                        "properties": {
-                                            "id": {"type": "string", "format": "uuid"},
-                                            "audio_id": {"type": "string", "format": "uuid"},
-                                            "media_type": {"type": "string"},
-                                            "size_bytes": {"type": "integer"}
-                                        }
-                                    }
-                                }
-                            }
-                        },
-                        "CreateConversation": {
-                            "type": "object",
-                            "additionalProperties": false,
-                            "properties": {
-                                "destination": {"type": "string"},
-                                "media_type": {"type": "string"},
-                                "policy": {"type": "object", "additionalProperties": true},
-                                "voice": {"type": "string"},
-                                "language": {"type": "string"},
-                                "wake_phrases": {"type": "array", "items": {"type": "string"}},
-                                "end_of_thought_silence_ms": {"type": "integer"},
-                                "wake_phrase_tolerance": {"type": "number"},
-                                "wake_backend": {"type": "string"},
-                                "grant": {
-                                    "anyOf": [
-                                        {"$ref": "#/components/schemas/NewGrant"},
-                                        {"type": "null"}
-                                    ]
-                                }
-                            }
-                        },
-                        "CreatedConversation": {
-                            "type": "object",
-                            "required": ["id", "session_id", "stream_url", "session_stream_url", "stop_url"],
-                            "properties": {
-                                "id": {"type": "string", "format": "uuid"},
-                                "session_id": {"type": "string", "format": "uuid"},
-                                "stream_url": {"type": "string"},
-                                "session_stream_url": {"type": "string"},
-                                "stop_url": {"type": "string"},
-                                "grant": {"$ref": "#/components/schemas/CreatedGrant"}
-                            }
-                        }
-    });
-    let extra = [
-        json!({
-                            "WebhookEventType": {
-                                "type": "string",
-                                "enum": [
-                                    "job.created",
-                                    "job.started",
-                                    "job.succeeded",
-                                    "job.failed",
-                                    "session.closed",
-                                    "transcript.ready"
-                                ]
-                            },
-                            "WebhookEventEnvelope": {
-                                "type": "object",
-                                "additionalProperties": false,
-                                "required": ["id", "type", "createdAt", "data"],
-                                "properties": {
-                                    "id": {"type": "string", "minLength": 1},
-                                    "type": {"type": "string", "minLength": 1},
-                                    "createdAt": {"type": "string", "minLength": 1},
-                                    "data": {}
-                                }
-                            },
-                            "WebhookEndpointVerificationData": {
-                                "type": "object",
-                                "additionalProperties": false,
-                                "required": ["challenge"],
-                                "properties": {
-                                    "challenge": {"type": "string", "minLength": 1}
-                                }
-                            },
-                            "JobCreatedEventData": {
-                                "type": "object",
-                                "additionalProperties": false,
-                                "required": ["job_id", "audio_id"],
-                                "properties": {
-                                    "job_id": {"type": "string", "minLength": 1},
-                                    "audio_id": {"type": ["string", "null"], "minLength": 1}
-                                }
-                            },
-                            "JobEventData": {
-                                "type": "object",
-                                "additionalProperties": false,
-                                "required": ["job_id"],
-                                "properties": {
-                                    "job_id": {"type": "string", "minLength": 1}
-                                }
-                            },
-                            "SessionClosedEventData": {
-                                "type": "object",
-                                "additionalProperties": false,
-                                "required": ["session_id"],
-                                "properties": {
-                                    "session_id": {"type": "string", "minLength": 1}
-                                }
-                            },
-                            "TranscriptReadyEventData": {
-                                "type": "object",
-                                "additionalProperties": false,
-                                "required": ["transcript_id", "job_id"],
-                                "properties": {
-                                    "transcript_id": {"type": "string", "minLength": 1},
-                                    "job_id": {"type": "string", "minLength": 1}
-                                }
-                            },
-                            "WebhookEndpoint": {
-                                "type": "object",
-                                "required": ["id", "url", "event_types", "status"],
-                                "properties": {
-                                    "id": {"type": "string", "format": "uuid"},
-                                    "url": {"type": "string", "format": "uri"},
-                                    "event_types": {
-                                        "type": "array",
-                                        "items": {"$ref": "#/components/schemas/WebhookEventType"}
-                                    },
-                                    "status": {"type": "string", "enum": ["pending", "active", "disabled"]}
-                                }
-                            },
-                            "WebhookDelivery": {
-                                "type": "object",
-                                "required": ["id", "event_id", "event_type", "endpoint_id", "status", "attempts"],
-                                "properties": {
-                                    "id": {"type": "string", "format": "uuid"},
-                                    "event_id": {"type": "string", "format": "uuid"},
-                                    "event_type": {"$ref": "#/components/schemas/WebhookEventType"},
-                                    "endpoint_id": {"type": "string", "format": "uuid"},
-                                    "status": {"type": "string", "enum": ["pending", "succeeded", "failed"]},
-                                    "attempts": {"type": "integer"},
-                                    "last_status": {"type": ["integer", "null"]},
-                                    "last_error": {"type": ["string", "null"]}
-                                }
-                            },
-                            "WebhookEndpointList": {
-                                "type": "array",
-                                "items": {"$ref": "#/components/schemas/WebhookEndpoint"}
-                            },
-                            "WebhookDeliveryList": {
-                                "type": "array",
-                                "items": {"$ref": "#/components/schemas/WebhookDelivery"}
-                            },
-                            "TranscriptSpeaker": {
-                                "type": "object",
-                                "required": ["id", "external_id", "name"],
-                                "properties": {
-                                    "id": {"type": "string"},
-                                    "external_id": {"type": ["string", "null"]},
-                                    "name": {"type": ["string", "null"]}
-                                }
-                            },
-                            "TranscriptWord": {
-                                "type": "object",
-                                "required": ["start_ms", "end_ms", "text", "confidence"],
-                                "properties": {
-                                    "start_ms": {"type": "integer"},
-                                    "end_ms": {"type": "integer"},
-                                    "text": {"type": "string"},
-                                    "confidence": {"type": ["number", "null"]}
-                                }
-                            },
-                            "TranscriptUtterance": {
-                                "type": "object",
-                                "required": ["id", "start_ms", "end_ms", "text", "speaker", "words"],
-                                "properties": {
-                                    "id": {"type": "string", "format": "uuid"},
-                                    "start_ms": {"type": "integer"},
-                                    "end_ms": {"type": "integer"},
-                                    "text": {"type": "string"},
-                                    "speaker": {
-                                        "anyOf": [
-                                            {"$ref": "#/components/schemas/TranscriptSpeaker"},
-                                            {"type": "null"}
-                                        ]
-                                    },
-                                    "words": {
-                                        "type": "array",
-                                        "items": {"$ref": "#/components/schemas/TranscriptWord"}
-                                    }
-                                }
-                            },
-                            "Transcript": {
-                                "type": "object",
-                                "required": ["status", "language", "utterances"],
-                                "properties": {
-                                    "status": {"type": "string", "enum": ["provisional", "final", "superseded"]},
-                                    "language": {"type": ["string", "null"]},
-                                    "utterances": {
-                                        "type": "array",
-                                        "items": {"$ref": "#/components/schemas/TranscriptUtterance"}
-                                    }
-                                }
-                            },
-                            "DraftAnnotation": {
-                                "type": "object",
-                                "required": ["draft_id", "revision", "stream_id", "channel_index", "start_ms", "end_ms", "text"],
-                                "properties": {
-                                    "draft_id": {"type": ["string", "null"], "format": "uuid"},
-                                    "revision": {"type": ["integer", "null"]},
-                                    "stream_id": {"type": "integer"},
-                                    "channel_index": {"type": "integer"},
-                                    "start_ms": {"type": "integer"},
-                                    "end_ms": {"type": "integer"},
-                                    "text": {"type": "string"}
-                                }
-                            }
-        }),
-        json!({
-                            "NewGrant": {
-                                "type": "object",
-                                "additionalProperties": false,
-                                "required": ["user_ref"],
-                                "properties": {
-                                    "user_ref": {"type": "string", "minLength": 1, "maxLength": 512},
-                                    "role": {"type": "string", "enum": ["member", "viewer"]},
-                                    "scopes": {"type": "array", "items": {"type": "string"}},
-                                    "ttl_seconds": {"type": "integer"}
-                                }
-                            },
-                            "CreatedGrant": {
-                                "type": "object",
-                                "required": ["id", "token", "user_ref"],
-                                "properties": {
-                                    "id": {"type": "string", "format": "uuid"},
-                                    "token": {"type": "string"},
-                                    "user_ref": {"type": "string"}
-                                }
-                            },
-                            "RevokedGrant": {
-                                "type": "object",
-                                "required": ["revoked"],
-                                "properties": {
-                                    "revoked": {"type": "boolean"}
-                                }
-                            },
-                            "CreateRecording": {
-                                "type": "object",
-                                "additionalProperties": false,
-                                "required": ["source"],
-                                "properties": {
-                                    "source": {"type": "string", "enum": ["live", "upload"]},
-                                    "title": {"type": ["string", "null"]},
-                                    "destination": {"type": "string"},
-                                    "media_type": {"type": "string"},
-                                    "policy": {"type": "object", "additionalProperties": true},
-                                    "draft_mode": {"type": "string", "enum": ["server", "client"]},
-                                    "expected_size_bytes": {"type": ["integer", "null"], "minimum": 0},
-                                    "checksum_sha256": {
-                                        "type": ["string", "null"],
-                                        "pattern": "^[0-9a-fA-F]{64}$"
-                                    },
-                                    "grant": {
-                                        "anyOf": [
-                                            {"$ref": "#/components/schemas/NewGrant"},
-                                            {"type": "null"}
-                                        ]
-                                    }
-                                }
-                            },
-                            "RecordingPart": {
-                                "type": "object",
-                                "required": [
-                                    "stream_id",
-                                    "channel_index",
-                                    "status",
-                                    "audio_id",
-                                    "job_id",
-                                    "job_status",
-                                    "acked_chunks",
-                                    "next_sequence",
-                                    "bytes_acked",
-                                    "revision",
-                                    "transcript"
-                                ],
-                                "properties": {
-                                    "stream_id": {"type": "integer"},
-                                    "channel_index": {"type": "integer"},
-                                    "status": {
-                                        "type": "string",
-                                        "enum": ["awaiting_upload", "uploading", "processing", "ready", "failed"]
-                                    },
-                                    "audio_id": {"type": ["string", "null"], "format": "uuid"},
-                                    "job_id": {"type": ["string", "null"], "format": "uuid"},
-                                    "job_status": {"type": ["string", "null"]},
-                                    "acked_chunks": {"type": "integer"},
-                                    "next_sequence": {"type": "integer"},
-                                    "bytes_acked": {"type": "integer"},
-                                    "revision": {"type": "integer"},
-                                    "transcript": {
-                                        "anyOf": [
-                                            {"$ref": "#/components/schemas/Transcript"},
-                                            {"type": "null"}
-                                        ]
-                                    }
-                                }
-                            },
-                            "Recording": {
-                                "type": "object",
-                                "required": [
-                                    "id",
-                                    "source",
-                                    "title",
-                                    "created_at",
-                                    "status",
-                                    "session_id",
-                                    "destination",
-                                    "media_type",
-                                    "policy",
-                                    "draft_mode",
-                                    "expected_size_bytes",
-                                    "checksum_sha256",
-                                    "uploaded_bytes",
-                                    "parts",
-                                    "provisional",
-                                    "drafts",
-                                    "event_cursor",
-                                    "stream_url",
-                                    "events_url",
-                                    "chunk_url",
-                                    "finalize_url"
-                                ],
-                                "properties": {
-                                    "id": {"type": "string", "format": "uuid"},
-                                    "source": {"type": "string", "enum": ["live", "upload"]},
-                                    "title": {"type": ["string", "null"]},
-                                    "created_at": {"type": "string", "format": "date-time"},
-                                    "status": {
-                                        "type": "string",
-                                        "enum": ["recording", "uploading", "processing", "ready", "partial", "failed"]
-                                    },
-                                    "session_id": {"type": "string", "format": "uuid"},
-                                    "destination": {"type": "string"},
-                                    "media_type": {"type": "string"},
-                                    "policy": {"type": "object", "additionalProperties": true},
-                                    "draft_mode": {"type": "string", "enum": ["server", "client"]},
-                                    "expected_size_bytes": {"type": ["integer", "null"]},
-                                    "checksum_sha256": {"type": ["string", "null"]},
-                                    "uploaded_bytes": {"type": "integer"},
-                                    "parts": {
-                                        "type": "array",
-                                        "items": {"$ref": "#/components/schemas/RecordingPart"}
-                                    },
-                                    "provisional": {
-                                        "anyOf": [
-                                            {"$ref": "#/components/schemas/Transcript"},
-                                            {"type": "null"}
-                                        ]
-                                    },
-                                    "drafts": {
-                                        "type": "array",
-                                        "items": {"$ref": "#/components/schemas/DraftAnnotation"}
-                                    },
-                                    "event_cursor": {"type": "integer"},
-                                    "stream_url": {"type": "string"},
-                                    "events_url": {"type": "string"},
-                                    "chunk_url": {"type": "string"},
-                                    "finalize_url": {"type": "string"}
-                                }
-                            }
-        }),
-        json!({
-                            "CreatedRecording": {
-                                "type": "object",
-                                "required": [
-                                    "id",
-                                    "source",
-                                    "title",
-                                    "created_at",
-                                    "status",
-                                    "session_id",
-                                    "destination",
-                                    "media_type",
-                                    "policy",
-                                    "draft_mode",
-                                    "expected_size_bytes",
-                                    "checksum_sha256",
-                                    "uploaded_bytes",
-                                    "parts",
-                                    "provisional",
-                                    "drafts",
-                                    "event_cursor",
-                                    "stream_url",
-                                    "events_url",
-                                    "chunk_url",
-                                    "finalize_url"
-                                ],
-                                "properties": {
-                                    "id": {"type": "string", "format": "uuid"},
-                                    "source": {"type": "string", "enum": ["live", "upload"]},
-                                    "title": {"type": ["string", "null"]},
-                                    "created_at": {"type": "string", "format": "date-time"},
-                                    "status": {
-                                        "type": "string",
-                                        "enum": ["recording", "uploading", "processing", "ready", "partial", "failed"]
-                                    },
-                                    "session_id": {"type": "string", "format": "uuid"},
-                                    "destination": {"type": "string"},
-                                    "media_type": {"type": "string"},
-                                    "policy": {"type": "object", "additionalProperties": true},
-                                    "draft_mode": {"type": "string", "enum": ["server", "client"]},
-                                    "expected_size_bytes": {"type": ["integer", "null"]},
-                                    "checksum_sha256": {"type": ["string", "null"]},
-                                    "uploaded_bytes": {"type": "integer"},
-                                    "parts": {
-                                        "type": "array",
-                                        "items": {"$ref": "#/components/schemas/RecordingPart"}
-                                    },
-                                    "provisional": {
-                                        "anyOf": [
-                                            {"$ref": "#/components/schemas/Transcript"},
-                                            {"type": "null"}
-                                        ]
-                                    },
-                                    "drafts": {
-                                        "type": "array",
-                                        "items": {"$ref": "#/components/schemas/DraftAnnotation"}
-                                    },
-                                    "event_cursor": {"type": "integer"},
-                                    "stream_url": {"type": "string"},
-                                    "events_url": {"type": "string"},
-                                    "chunk_url": {"type": "string"},
-                                    "finalize_url": {"type": "string"},
-                                    "grant": {"$ref": "#/components/schemas/CreatedGrant"}
-                                }
-                            },
-                            "RecordingSummary": {
-                                "type": "object",
-                                "required": ["id", "source", "title", "status", "created_at", "parts", "event_cursor"],
-                                "properties": {
-                                    "id": {"type": "string", "format": "uuid"},
-                                    "source": {"type": "string", "enum": ["live", "upload"]},
-                                    "title": {"type": ["string", "null"]},
-                                    "status": {
-                                        "type": "string",
-                                        "enum": ["recording", "uploading", "processing", "ready", "partial", "failed"]
-                                    },
-                                    "created_at": {"type": "string", "format": "date-time"},
-                                    "parts": {
-                                        "type": "array",
-                                        "items": {
-                                            "type": "object",
-                                            "required": ["stream_id", "channel_index", "status"],
-                                            "properties": {
-                                                "stream_id": {"type": "integer"},
-                                                "channel_index": {"type": "integer"},
-                                                "status": {
-                                                    "type": "string",
-                                                    "enum": ["awaiting_upload", "uploading", "processing", "ready", "failed"]
-                                                }
-                                            }
-                                        }
-                                    },
-                                    "event_cursor": {"type": "integer"}
-                                }
-                            },
-                            "RecordingPage": {
-                                "type": "object",
-                                "required": ["items", "next_cursor"],
-                                "properties": {
-                                    "items": {
-                                        "type": "array",
-                                        "items": {"$ref": "#/components/schemas/RecordingSummary"}
-                                    },
-                                    "next_cursor": {"type": ["string", "null"], "format": "uuid"}
-                                }
-                            },
-                            "RecordingTranscriptPart": {
-                                "type": "object",
-                                "required": ["stream_id", "channel_index", "status", "revision", "transcript"],
-                                "properties": {
-                                    "stream_id": {"type": "integer"},
-                                    "channel_index": {"type": "integer"},
-                                    "status": {
-                                        "type": "string",
-                                        "enum": ["awaiting_upload", "uploading", "processing", "ready", "failed"]
-                                    },
-                                    "revision": {"type": "integer"},
-                                    "transcript": {
-                                        "anyOf": [
-                                            {"$ref": "#/components/schemas/Transcript"},
-                                            {"type": "null"}
-                                        ]
-                                    }
-                                }
-                            },
-                            "RecordingTranscript": {
-                                "type": "object",
-                                "required": ["recording_id", "status", "parts", "provisional", "drafts"],
-                                "properties": {
-                                    "recording_id": {"type": "string", "format": "uuid"},
-                                    "status": {
-                                        "type": "string",
-                                        "enum": ["recording", "uploading", "processing", "ready", "partial", "failed"]
-                                    },
-                                    "parts": {
-                                        "type": "array",
-                                        "items": {"$ref": "#/components/schemas/RecordingTranscriptPart"}
-                                    },
-                                    "provisional": {
-                                        "anyOf": [
-                                            {"$ref": "#/components/schemas/Transcript"},
-                                            {"type": "null"}
-                                        ]
-                                    },
-                                    "drafts": {
-                                        "type": "array",
-                                        "items": {"$ref": "#/components/schemas/DraftAnnotation"}
-                                    }
-                                }
-                            }
-        }),
-        json!({
-                            "TranscriptRevision": {
-                                "type": "object",
-                                "required": ["stream_id", "channel_index", "revision", "status", "transcript", "created_at"],
-                                "properties": {
-                                    "stream_id": {"type": "integer"},
-                                    "channel_index": {"type": "integer"},
-                                    "revision": {"type": "integer"},
-                                    "status": {"type": "string", "enum": ["final", "superseded"]},
-                                    "transcript": {"$ref": "#/components/schemas/Transcript"},
-                                    "created_at": {"type": "string", "format": "date-time"}
-                                }
-                            },
-                            "TranscriptRevisions": {
-                                "type": "object",
-                                "required": ["revisions"],
-                                "properties": {
-                                    "revisions": {
-                                        "type": "array",
-                                        "items": {"$ref": "#/components/schemas/TranscriptRevision"}
-                                    }
-                                }
-                            },
-                            "RetryRecordingTranscription": {
-                                "type": "object",
-                                "additionalProperties": false,
-                                "properties": {
-                                    "policy": {"type": "object", "additionalProperties": true}
-                                }
-                            },
-                            "FinalizeRecording": {
-                                "type": "object",
-                                "additionalProperties": false,
-                                "properties": {
-                                    "checksum_sha256": {"type": "string", "pattern": "^[0-9a-fA-F]{64}$"}
-                                }
-                            },
-                            "JobIds": {
-                                "type": "object",
-                                "required": ["job_ids"],
-                                "properties": {
-                                    "job_ids": {
-                                        "type": "array",
-                                        "items": {"type": "string", "format": "uuid"}
-                                    }
-                                }
-                            },
-                            "RecordingEvent": {
-                                "type": "object",
-                                "required": ["id", "type", "data"],
-                                "properties": {
-                                    "id": {"type": "integer"},
-                                    "type": {"type": "string"},
-                                    "data": {}
-                                }
-                            },
-                            "RecordingEvents": {
-                                "type": "object",
-                                "required": ["event_cursor", "events"],
-                                "properties": {
-                                    "event_cursor": {"type": "integer"},
-                                    "events": {
-                                        "type": "array",
-                                        "items": {"$ref": "#/components/schemas/RecordingEvent"}
-                                    }
-                                }
-                            },
-                            "ChunkAck": {
-                                "type": "object",
-                                "required": [
-                                    "type",
-                                    "stream_id",
-                                    "channel_index",
-                                    "sequence_index",
-                                    "watermark",
-                                    "bytes_acked"
-                                ],
-                                "properties": {
-                                    "type": {"type": "string", "enum": ["chunk_ack"]},
-                                    "stream_id": {"type": "integer"},
-                                    "channel_index": {"type": "integer"},
-                                    "sequence_index": {"type": "integer"},
-                                    "watermark": {"type": "integer"},
-                                    "bytes_acked": {"type": "integer"}
-                                }
-                            },
-                            "CreateLiveTicket": {
-                                "oneOf": [
-                                    {
-                                        "type": "object",
-                                        "required": ["resource_kind", "resource_id", "operation"],
-                                        "additionalProperties": false,
-                                        "properties": {
-                                            "resource_kind": {"const": "recording"},
-                                            "resource_id": {"type": "string", "format": "uuid"},
-                                            "operation": {"type": "string", "enum": ["stream", "events"]}
-                                        }
-                                    },
-                                    {
-                                        "type": "object",
-                                        "required": ["resource_kind", "resource_id", "operation"],
-                                        "additionalProperties": false,
-                                        "properties": {
-                                            "resource_kind": {"const": "conversation"},
-                                            "resource_id": {"type": "string", "format": "uuid"},
-                                            "operation": {"const": "stream"}
-                                        }
-                                    }
-                                ]
-                            },
-                            "LiveTicket": {
-                                "type": "object",
-                                "required": ["ticket", "url", "expires_in_seconds"],
-                                "properties": {
-                                    "ticket": {"type": "string"},
-                                    "url": {"type": "string"},
-                                    "expires_in_seconds": {"type": "integer"}
-                                }
-                            },
-                            "AddedSpeakerSample": {
-                                "type": "object",
-                                "required": ["id", "audio_id"],
-                                "properties": {
-                                    "id": {"type": "string", "format": "uuid"},
-                                    "audio_id": {"type": "string", "format": "uuid"}
-                                }
-                            }
-        }),
-        json!({
-                            "TtsRequest": {
-                                "type": "object",
-                                "required": ["text"],
-                                "additionalProperties": false,
-                                "properties": {
-                                    "text": {"type": "string", "minLength": 1, "maxLength": 10000},
-                                    "language": {"type": "string"},
-                                    "voice": {"type": "string"}
-                                }
-                            },
-                            "SessionTranscriptEntry": {
-                                "type": "object",
-                                "required": ["stream_id", "channel_index", "transcript"],
-                                "properties": {
-                                    "stream_id": {"type": ["integer", "null"]},
-                                    "channel_index": {"type": ["integer", "null"]},
-                                    "transcript": {"$ref": "#/components/schemas/Transcript"}
-                                }
-                            },
-                            "SessionTranscript": {
-                                "type": "object",
-                                "required": [
-                                    "session_id",
-                                    "status",
-                                    "final_job_id",
-                                    "transcript",
-                                    "transcripts",
-                                    "provisional"
-                                ],
-                                "properties": {
-                                    "session_id": {"type": "string", "format": "uuid"},
-                                    "status": {"type": "string", "enum": ["open", "closed"]},
-                                    "final_job_id": {"type": ["string", "null"], "format": "uuid"},
-                                    "transcript": {
-                                        "anyOf": [
-                                            {"$ref": "#/components/schemas/Transcript"},
-                                            {"type": "null"}
-                                        ]
-                                    },
-                                    "transcripts": {
-                                        "type": "array",
-                                        "items": {"$ref": "#/components/schemas/SessionTranscriptEntry"}
-                                    },
-                                    "provisional": {
-                                        "anyOf": [
-                                            {"$ref": "#/components/schemas/Transcript"},
-                                            {"type": "null"}
-                                        ]
-                                    }
-                                }
-                            },
-                            "Conversation": {
-                                "type": "object",
-                                "required": ["id", "session_id", "state", "config"],
-                                "properties": {
-                                    "id": {"type": "string", "format": "uuid"},
-                                    "session_id": {"type": "string", "format": "uuid"},
-                                    "state": {"type": "string", "enum": ["active", "stopped"]},
-                                    "config": {"type": "object", "additionalProperties": true}
-                                }
-                            },
-                            "CreateTurn": {
-                                "type": "object",
-                                "additionalProperties": false,
-                                "required": ["text"],
-                                "properties": {
-                                    "text": {"type": "string", "minLength": 1, "pattern": "\\S"}
-                                }
-                            },
-                            "CreatedTurn": {
-                                "type": "object",
-                                "required": ["turn_id", "reply", "audio_url"],
-                                "properties": {
-                                    "turn_id": {"type": "string", "format": "uuid"},
-                                    "reply": {"type": "string"},
-                                    "audio_url": {"type": "string"}
-                                }
-                            }
-        }),
-        json!({
-            "OpenApiDocument": {
-                "type": "object",
-                "additionalProperties": true
-            },
-            "UploadedAudio": {
-                "type": "object",
-                "required": ["id", "size_bytes", "recording_id"],
-                "properties": {
-                    "id": {"type": "string", "format": "uuid"},
-                    "size_bytes": {"type": "integer"},
-                    "recording_id": {"type": "string", "format": "uuid"}
-                }
-            },
-            "ModelFileDescriptor": {
-                "type": "object",
-                "required": ["name", "url", "sha256", "media_type", "size_bytes"],
-                "properties": {
-                    "name": {"type": "string"},
-                    "url": {"type": "string"},
-                    "sha256": {"type": "string"},
-                    "media_type": {"type": "string"},
-                    "size_bytes": {"type": ["integer", "null"]}
-                }
-            },
-            "ModelDescriptor": {
-                "type": "object",
-                "required": ["id", "name", "version", "languages", "detects_language", "memory_bytes", "files"],
-                "properties": {
-                    "id": {"type": "string"},
-                    "name": {"type": "string"},
-                    "version": {"type": "string"},
-                    "languages": {"type": "array", "items": {"type": "string"}},
-                    "detects_language": {"type": "boolean"},
-                    "memory_bytes": {"type": ["integer", "null"]},
-                    "files": {
-                        "type": "array",
-                        "items": {"$ref": "#/components/schemas/ModelFileDescriptor"}
-                    }
-                }
-            },
-            "ModelManifest": {
-                "type": "object",
-                "required": ["models"],
-                "properties": {
-                    "models": {
-                        "type": "array",
-                        "items": {"$ref": "#/components/schemas/ModelDescriptor"}
-                    }
-                }
-            },
-            "CreateTtsResource": {
-                "type": "object",
-                "additionalProperties": false,
-                "properties": {
-                    "grant": {
-                        "anyOf": [
-                            {"$ref": "#/components/schemas/NewGrant"},
-                            {"type": "null"}
-                        ]
-                    }
-                }
-            },
-            "CreatedTtsResource": {
-                "type": "object",
-                "required": ["id"],
-                "properties": {
-                    "id": {"type": "string", "format": "uuid"},
-                    "grant": {"$ref": "#/components/schemas/CreatedGrant"}
-                }
-            },
-            "VerifiedWebhookEndpoint": {
-                "type": "object",
-                "required": ["dns_challenge"],
-                "properties": {
-                    "dns_challenge": {
-                        "type": "object",
-                        "required": ["name", "value", "required"],
-                        "properties": {
-                            "name": {"type": "string"},
-                            "value": {"type": "string"},
-                            "required": {"type": "boolean"}
-                        }
-                    }
-                }
-            },
-            "RotateWebhookSecretResult": {
-                "type": "object",
-                "required": ["secret", "previous_secret_expires_in"],
-                "properties": {
-                    "secret": {"type": "string"},
-                    "previous_secret_expires_in": {"type": "integer"}
-                }
-            },
-            "RedeliveredWebhook": {
-                "type": "object",
-                "required": ["id"],
-                "properties": {
-                    "id": {"type": "string", "format": "uuid"}
+impl Modify for ApiContract {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        let components = openapi.components.get_or_insert_with(Default::default);
+        components.security_schemes.insert(
+            "bearerAuth".to_owned(),
+            SecurityScheme::Http(Http::new(HttpAuthScheme::Bearer)),
+        );
+        openapi.security = Some(vec![SecurityRequirement::new(
+            "bearerAuth",
+            Vec::<String>::new(),
+        )]);
+        for path_item in openapi.paths.paths.values_mut() {
+            for operation in operations_mut(path_item) {
+                for (status, description) in [
+                    ("400", "Invalid request"),
+                    ("401", "Authentication failed"),
+                    ("403", "Permission denied"),
+                ] {
+                    operation
+                        .responses
+                        .responses
+                        .entry(status.to_owned())
+                        .or_insert_with(|| Response::new(description).into());
                 }
             }
-        }),
-    ];
-    for chunk in extra {
-        if let (Some(target), Some(source)) = (schemas.as_object_mut(), chunk.as_object()) {
-            target.extend(source.clone());
         }
     }
-    schemas
 }
 
-pub fn public_document() -> Value {
-    use OperationSpec as Op;
-    document(&[
-        Op::new("/health", "get", "health", "Check server health", "system"),
-        Op::new(
-            "/openapi/public.json",
-            "get",
-            "openapiPublic",
-            "Fetch the public OpenAPI document",
-            "system",
-        )
-        .json_response("OpenApiDocument"),
-        Op::new(
-            "/v1/models",
-            "get",
-            "listModels",
-            "List model downloads",
-            "models",
-        )
-        .json_response("ModelManifest"),
-        Op::new(
-            "/v1/models/{model_id}/files/{file_name}",
-            "get",
-            "getModelFile",
-            "Download a model file",
-            "models",
-        )
-        .binary_response("application/octet-stream"),
-        Op::new(
-            "/v1/audio",
-            "post",
-            "uploadAudio",
-            "Upload complete audio",
-            "audio",
-        )
-        .binary_request("application/octet-stream")
-        .json_response("UploadedAudio"),
-        Op::new(
-            "/v1/jobs",
-            "post",
-            "createJob",
-            "Create a transcription job",
-            "jobs",
-        )
-        .json_request("CreateJob")
-        .json_response("CreatedJob")
-        .idempotent(),
-        Op::new("/v1/jobs/{job_id}", "get", "getJob", "Get a job", "jobs").json_response("Job"),
-        Op::new(
-            "/v1/sessions",
-            "post",
-            "createSession",
-            "Create a live session",
-            "sessions",
-        )
-        .json_request("CreateSession")
-        .json_response("CreatedSession")
-        .idempotent(),
-        Op::new(
-            "/v1/sessions/{session_id}",
-            "get",
-            "getSession",
-            "Get a session",
-            "sessions",
-        )
-        .json_response("Session"),
-        Op::new(
-            "/v1/sessions/{session_id}/stream",
-            "get",
-            "attachSessionStream",
-            "Attach the session WebSocket",
-            "sessions",
-        )
-        .websocket(),
-        Op::new(
-            "/v1/sessions/{session_id}/transcript",
-            "get",
-            "getSessionTranscript",
-            "Get a session transcript",
-            "sessions",
-        )
-        .json_response("SessionTranscript"),
-        Op::new(
-            "/v1/recordings",
-            "get",
-            "listRecordings",
-            "List recordings",
-            "recordings",
-        )
-        .json_response("RecordingPage"),
-        Op::new(
-            "/v1/recordings",
-            "post",
-            "createRecording",
-            "Create a recording",
-            "recordings",
-        )
-        .json_request("CreateRecording")
-        .json_response("CreatedRecording")
-        .idempotent(),
-        Op::new(
-            "/v1/recordings/{recording_id}",
-            "get",
-            "getRecording",
-            "Get a recording",
-            "recordings",
-        )
-        .json_response("Recording"),
-        Op::new(
-            "/v1/recordings/{recording_id}",
-            "delete",
-            "deleteRecording",
-            "Delete a recording",
-            "recordings",
-        )
-        .status(204),
-        Op::new(
-            "/v1/recordings/{recording_id}/transcript",
-            "get",
-            "getRecordingTranscript",
-            "Get a canonical transcript",
-            "transcripts",
-        )
-        .json_response("RecordingTranscript"),
-        Op::new(
-            "/v1/recordings/{recording_id}/transcript/revisions",
-            "get",
-            "listTranscriptRevisions",
-            "List final transcript revisions",
-            "transcripts",
-        )
-        .json_response("TranscriptRevisions"),
-        Op::new(
-            "/v1/recordings/{recording_id}/audio",
-            "get",
-            "getRecordingAudio",
-            "Read or download recording audio",
-            "recordings",
-        )
-        .binary_response("application/octet-stream"),
-        Op::new(
-            "/v1/recordings/{recording_id}/transcriptions",
-            "post",
-            "retranscribeRecording",
-            "Request another transcription",
-            "transcripts",
-        )
-        .json_request("RetryRecordingTranscription")
-        .json_response("JobIds")
-        .idempotent(),
-        Op::new(
-            "/v1/recordings/{recording_id}/events",
-            "get",
-            "listRecordingEvents",
-            "List recording events",
-            "recordings",
-        )
-        .json_response("RecordingEvents"),
-        Op::new(
-            "/v1/recordings/{recording_id}/events/stream",
-            "get",
-            "streamRecordingEvents",
-            "Stream recording events over WebSocket",
-            "recordings",
-        )
-        .websocket(),
-        Op::new(
-            "/v1/recordings/{recording_id}/stream",
-            "get",
-            "streamRecordingInput",
-            "Stream recording input over WebSocket",
-            "recordings",
-        )
-        .websocket(),
-        Op::new(
-            "/v1/recordings/{recording_id}/chunks",
-            "post",
-            "uploadRecordingChunk",
-            "Upload a framed audio chunk",
-            "recordings",
-        )
-        .binary_request("application/octet-stream")
-        .json_response("ChunkAck"),
-        Op::new(
-            "/v1/recordings/{recording_id}/finalize",
-            "post",
-            "finalizeRecording",
-            "Finalize a recording",
-            "recordings",
-        )
-        .json_request("FinalizeRecording")
-        .json_response("JobIds"),
-        Op::new(
-            "/v1/recordings/{recording_id}/grants",
-            "post",
-            "createRecordingGrant",
-            "Create a resource grant",
-            "grants",
-        )
-        .json_request("NewGrant")
-        .json_response("CreatedGrant")
-        .idempotent(),
-        Op::new(
-            "/v1/grants/{grant_id}",
-            "delete",
-            "revokeGrant",
-            "Revoke a resource grant",
-            "grants",
-        )
-        .json_response("RevokedGrant")
-        .idempotent(),
-        Op::new(
-            "/v1/live-tickets",
-            "post",
-            "createLiveTicket",
-            "Create a single-use WebSocket ticket",
-            "grants",
-        )
-        .json_request("CreateLiveTicket")
-        .json_response("LiveTicket")
-        .idempotent(),
-        Op::new(
-            "/v1/speakers",
-            "post",
-            "createSpeaker",
-            "Create a speaker",
-            "speakers",
-        )
-        .json_request("CreateSpeaker")
-        .json_response("CreatedSpeaker")
-        .idempotent(),
-        Op::new(
-            "/v1/speakers/{speaker_id}",
-            "get",
-            "getSpeaker",
-            "Get a speaker",
-            "speakers",
-        )
-        .json_response("Speaker"),
-        Op::new(
-            "/v1/speakers/{speaker_id}",
-            "delete",
-            "deleteSpeaker",
-            "Delete a speaker",
-            "speakers",
-        )
-        .status(204),
-        Op::new(
-            "/v1/speakers/{speaker_id}/grants",
-            "post",
-            "createSpeakerGrant",
-            "Create a speaker grant",
-            "grants",
-        )
-        .json_request("NewGrant")
-        .json_response("CreatedGrant")
-        .idempotent(),
-        Op::new(
-            "/v1/speakers/{speaker_id}/samples",
-            "post",
-            "addSpeakerSample",
-            "Add a speaker sample",
-            "speakers",
-        )
-        .binary_request("application/octet-stream")
-        .json_response("AddedSpeakerSample"),
-        Op::new(
-            "/v1/speakers/{speaker_id}/samples/{sample_id}",
-            "delete",
-            "deleteSpeakerSample",
-            "Delete a speaker sample",
-            "speakers",
-        )
-        .status(204),
-        Op::new(
-            "/v1/tts/stream",
-            "post",
-            "streamTts",
-            "Synthesize speech",
-            "tts",
-        )
-        .json_request("TtsRequest")
-        .binary_response("audio/wav")
-        .status(202),
-        Op::new(
-            "/v1/tts/requests",
-            "post",
-            "createTtsResource",
-            "Create a grant-addressable TTS request",
-            "tts",
-        )
-        .json_request("CreateTtsResource")
-        .json_response("CreatedTtsResource")
-        .idempotent(),
-        Op::new(
-            "/v1/tts/requests/{request_id}/grants",
-            "post",
-            "createTtsGrant",
-            "Create a TTS request grant",
-            "grants",
-        )
-        .json_request("NewGrant")
-        .json_response("CreatedGrant")
-        .idempotent(),
-        Op::new(
-            "/v1/tts/requests/{request_id}/stream",
-            "post",
-            "streamExistingTts",
-            "Synthesize speech for an existing TTS request",
-            "tts",
-        )
-        .json_request("TtsRequest")
-        .binary_response("audio/wav")
-        .status(202),
-        Op::new(
-            "/v1/tts/stream/{request_id}/cancel",
-            "post",
-            "cancelTts",
-            "Cancel synthesis",
-            "tts",
-        )
-        .status(204),
-        Op::new(
-            "/v1/conversations",
-            "post",
-            "createConversation",
-            "Create a conversation",
-            "conversations",
-        )
-        .json_request("CreateConversation")
-        .json_response("CreatedConversation")
-        .idempotent(),
-        Op::new(
-            "/v1/conversations/{conversation_id}",
-            "get",
-            "getConversation",
-            "Get a conversation",
-            "conversations",
-        )
-        .json_response("Conversation"),
-        Op::new(
-            "/v1/conversations/{conversation_id}/stop",
-            "post",
-            "stopConversation",
-            "Stop a conversation",
-            "conversations",
-        )
-        .status(204)
-        .idempotent(),
-        Op::new(
-            "/v1/conversations/{conversation_id}/stream",
-            "get",
-            "attachConversationStream",
-            "Attach the conversation WebSocket",
-            "conversations",
-        )
-        .websocket(),
-        Op::new(
-            "/v1/conversations/{conversation_id}/turns",
-            "post",
-            "createTurn",
-            "Create a conversation turn",
-            "conversations",
-        )
-        .json_request("CreateTurn")
-        .json_response("CreatedTurn")
-        .idempotent(),
-        Op::new(
-            "/v1/conversations/{conversation_id}/turns/{turn_id}/audio",
-            "post",
-            "uploadTurnAudio",
-            "Synthesize spoken audio for a turn",
-            "conversations",
-        )
-        .binary_response("audio/wav")
-        .status(202),
-        Op::new(
-            "/v1/conversations/{conversation_id}/grants",
-            "post",
-            "createConversationGrant",
-            "Create a conversation grant",
-            "grants",
-        )
-        .json_request("NewGrant")
-        .json_response("CreatedGrant")
-        .idempotent(),
-        Op::new(
-            "/v1/webhook-endpoints",
-            "get",
-            "listWebhookEndpoints",
-            "List webhook destinations",
-            "webhooks",
-        )
-        .json_response("WebhookEndpointList"),
-        Op::new(
-            "/v1/webhook-endpoints",
-            "post",
-            "createWebhookEndpoint",
-            "Create a webhook destination",
-            "webhooks",
-        )
-        .json_request("CreateWebhookEndpoint")
-        .json_response("CreatedWebhookEndpoint")
-        .status(201)
-        .idempotent(),
-        Op::new(
-            "/v1/webhook-endpoints/{endpoint_id}",
-            "delete",
-            "deleteWebhookEndpoint",
-            "Delete a webhook destination",
-            "webhooks",
-        )
-        .status(204),
-        Op::new(
-            "/v1/webhook-endpoints/{endpoint_id}/verify",
-            "post",
-            "verifyWebhookEndpoint",
-            "Send an endpoint verification challenge",
-            "webhooks",
-        )
-        .json_response("VerifiedWebhookEndpoint")
-        .status(202)
-        .idempotent(),
-        Op::new(
-            "/v1/webhook-endpoints/{endpoint_id}/rotate-secret",
-            "post",
-            "rotateWebhookSecret",
-            "Rotate a destination signing secret",
-            "webhooks",
-        )
-        .json_response("RotateWebhookSecretResult")
-        .idempotent(),
-        Op::new(
-            "/v1/webhook-deliveries",
-            "get",
-            "listWebhookDeliveries",
-            "List recent webhook deliveries",
-            "webhooks",
-        )
-        .json_response("WebhookDeliveryList"),
-        Op::new(
-            "/v1/webhook-deliveries/{delivery_id}/redeliver",
-            "post",
-            "redeliverWebhook",
-            "Create a fresh delivery for an event",
-            "webhooks",
-        )
-        .json_response("RedeliveredWebhook")
-        .status(202)
-        .idempotent(),
-    ])
+fn operations_mut(
+    item: &mut utoipa::openapi::path::PathItem,
+) -> Vec<&mut utoipa::openapi::path::Operation> {
+    [
+        &mut item.get,
+        &mut item.put,
+        &mut item.post,
+        &mut item.delete,
+        &mut item.options,
+        &mut item.head,
+        &mut item.patch,
+        &mut item.trace,
+    ]
+    .into_iter()
+    .filter_map(Option::as_mut)
+    .collect()
 }
 
-pub fn admin_document() -> Value {
-    use OperationSpec as Op;
-    document(&[
-        Op::new(
-            "/openapi/admin.json",
-            "get",
-            "openapiAdmin",
-            "Fetch the admin OpenAPI document",
-            "admin",
-        )
-        .json_response("OpenApiDocument"),
-        Op::new(
-            "/v1/admin/tenants",
-            "post",
-            "createTenant",
-            "Create a tenant",
-            "admin",
-        ),
-        Op::new(
-            "/v1/admin/apps",
-            "post",
-            "createApp",
-            "Create an app",
-            "admin",
-        ),
-        Op::new(
-            "/v1/admin/apps/{app_id}/keys",
-            "post",
-            "createAppKey",
-            "Create an app API key",
-            "admin",
-        ),
-        Op::new(
-            "/v1/admin/keys/{key_id}",
-            "delete",
-            "revokeKey",
-            "Revoke an API key",
-            "admin",
-        ),
-        Op::new(
-            "/v1/admin/apps/{app_id}/destinations",
-            "post",
-            "allowDestination",
-            "Allow an audio destination",
-            "admin",
-        ),
-        Op::new(
-            "/v1/admin/oidc-identities",
-            "post",
-            "bindOidcIdentity",
-            "Bind an OIDC identity",
-            "admin",
-        ),
-        Op::new(
-            "/v1/admin/worker-keys",
-            "post",
-            "createWorkerKey",
-            "Create a worker credential",
-            "admin",
-        ),
-        Op::new(
-            "/v1/admin/quotas",
-            "post",
-            "setQuota",
-            "Set a quota policy",
-            "admin",
-        ),
-    ])
-}
-
+#[utoipa::path(
+    get,
+    path = "/openapi/public.json",
+    operation_id = "openapiPublic",
+    tag = "system",
+    summary = "Fetch the public OpenAPI document",
+    responses((status = 200, description = "Successful response", body = crate::wire::OpenApiDocument))
+)]
 pub(crate) async fn public_openapi() -> Json<Value> {
     Json(public_document())
 }
 
+#[utoipa::path(
+    get,
+    path = "/openapi/admin.json",
+    operation_id = "openapiAdmin",
+    tag = "admin",
+    summary = "Fetch the admin OpenAPI document",
+    responses((status = 200, description = "Successful response", body = crate::wire::OpenApiDocument))
+)]
 pub(crate) async fn admin_openapi(
     State(_state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -1682,9 +253,19 @@ pub(crate) async fn admin_openapi(
     Ok(Json(admin_document()))
 }
 
+pub fn public_document() -> Value {
+    let document = PublicApi::openapi();
+    serde_json::to_value(document).expect("OpenAPI document serializes")
+}
+
+pub fn admin_document() -> Value {
+    let document = AdminApi::openapi();
+    serde_json::to_value(document).expect("OpenAPI document serializes")
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn schema<'a>(doc: &'a Value, reference: &str) -> &'a Value {
         let name = reference
@@ -2098,18 +679,23 @@ mod tests {
         assert_required(&options[0], &["resource_kind", "resource_id", "operation"]);
         assert_required(&options[1], &["resource_kind", "resource_id", "operation"]);
         assert_eq!(
-            options[0]["properties"]["resource_kind"]["const"],
-            "recording"
+            options[0]["properties"]["resource_kind"]["enum"],
+            json!(["recording"])
         );
+        assert_eq!(options[0]["additionalProperties"], false);
         assert_eq!(
             options[0]["properties"]["operation"]["enum"],
             json!(["stream", "events"])
         );
         assert_eq!(
-            options[1]["properties"]["resource_kind"]["const"],
-            "conversation"
+            options[1]["properties"]["resource_kind"]["enum"],
+            json!(["conversation"])
         );
-        assert_eq!(options[1]["properties"]["operation"]["const"], "stream");
+        assert_eq!(options[1]["additionalProperties"], false);
+        assert_eq!(
+            options[1]["properties"]["operation"]["enum"],
+            json!(["stream"])
+        );
         assert_required(
             &schemas["LiveTicket"],
             &["ticket", "url", "expires_in_seconds"],
@@ -2218,6 +804,105 @@ mod tests {
             );
             assert!(operation["responses"]["101"].is_object());
         }
+    }
+
+    #[test]
+    fn public_and_admin_documents_are_separate() {
+        let public = public_document();
+        let admin = admin_document();
+        assert!(public["paths"].get("/v1/admin/tenants").is_none());
+        assert!(public["paths"].get("/openapi/admin.json").is_none());
+        assert!(admin["paths"].get("/v1/admin/tenants").is_some());
+        assert!(admin["paths"].get("/v1/jobs").is_none());
+        assert!(admin["paths"].get("/openapi/public.json").is_none());
+        assert!(
+            public["components"]["schemas"]
+                .get("CreateTenant")
+                .is_none()
+        );
+        assert!(admin["components"]["schemas"].get("CreateTenant").is_some());
+        assert!(admin["components"]["schemas"].get("CreateJob").is_none());
+    }
+
+    #[test]
+    fn admin_operations_reference_typed_contracts() {
+        let doc = admin_document();
+        let contracts = [
+            (
+                "/v1/admin/tenants",
+                "post",
+                Some("CreateTenant"),
+                "CreatedTenant",
+            ),
+            ("/v1/admin/apps", "post", Some("CreateApp"), "CreatedApp"),
+            (
+                "/v1/admin/apps/{app_id}/keys",
+                "post",
+                Some("CreateAppKey"),
+                "CreatedKey",
+            ),
+            ("/v1/admin/keys/{key_id}", "delete", None, "RevokedKey"),
+            (
+                "/v1/admin/apps/{app_id}/destinations",
+                "post",
+                Some("AllowDestination"),
+                "AllowedDestination",
+            ),
+            (
+                "/v1/admin/oidc-identities",
+                "post",
+                Some("BindOidcIdentity"),
+                "BoundOidcIdentity",
+            ),
+            ("/v1/admin/quotas", "post", Some("SetQuota"), "QuotaUpdated"),
+            ("/v1/admin/worker-keys", "post", None, "CreatedKey"),
+        ];
+        for (path, method, request, response) in contracts {
+            match request {
+                Some(name) => assert_eq!(
+                    request_ref(&doc, path, method),
+                    format!("#/components/schemas/{name}").as_str()
+                ),
+                None => assert!(doc["paths"][path][method].get("requestBody").is_none()),
+            }
+            assert_eq!(
+                response_ref(&doc, path, method),
+                format!("#/components/schemas/{response}").as_str()
+            );
+        }
+    }
+
+    #[test]
+    fn query_and_header_parameters_are_documented() {
+        let doc = public_document();
+        let parameters = |path: &str, method: &str| {
+            doc["paths"][path][method]["parameters"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        };
+        let query_names = |path: &str, method: &str| {
+            parameters(path, method)
+                .into_iter()
+                .filter(|parameter| parameter["in"] == "query")
+                .filter_map(|parameter| parameter["name"].as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(query_names("/v1/recordings", "get"), ["limit", "cursor"]);
+        assert_eq!(
+            query_names("/v1/recordings/{recording_id}/events", "get"),
+            ["after", "limit"]
+        );
+        assert!(query_names("/v1/audio", "post").contains(&"destination".to_owned()));
+        assert!(query_names("/v1/webhook-deliveries", "get").contains(&"endpoint_id".to_owned()));
+        assert!(parameters("/v1/jobs", "post").iter().any(|parameter| {
+            parameter["in"] == "header" && parameter["name"] == "Idempotency-Key"
+        }));
+        assert!(
+            !parameters("/v1/recordings/{recording_id}/finalize", "post")
+                .iter()
+                .any(|parameter| parameter["name"] == "Idempotency-Key")
+        );
     }
 
     #[test]

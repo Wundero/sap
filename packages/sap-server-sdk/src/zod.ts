@@ -10,12 +10,12 @@ export const AddedSpeakerSampleSchema = z.object({
 }).loose();
 
 export const ChunkAckSchema = z.object({
-  bytes_acked: z.number().int(),
-  channel_index: z.number().int(),
-  sequence_index: z.number().int(),
-  stream_id: z.number().int(),
+  bytes_acked: z.number().int().min(0),
+  channel_index: z.number().int().min(0),
+  sequence_index: z.number().int().min(0),
+  stream_id: z.number().int().min(0),
   type: z.enum(["chunk_ack"]),
-  watermark: z.number().int()
+  watermark: z.number().int().min(0)
 }).loose();
 
 export const ConversationSchema = z.object({
@@ -34,7 +34,7 @@ export const NewGrantSchema = z.object({
 
 export const CreateConversationSchema = z.object({
   destination: z.string().optional(),
-  end_of_thought_silence_ms: z.number().int().optional(),
+  end_of_thought_silence_ms: z.number().int().min(0).optional(),
   grant: NewGrantSchema.nullable().optional(),
   language: z.string().optional(),
   media_type: z.string().optional(),
@@ -55,11 +55,11 @@ export const CreateJobSchema = z.object({
 export const CreateLiveTicketSchema = z.union([z.object({
   operation: z.enum(["stream","events"]),
   resource_id: z.uuid(),
-  resource_kind: z.literal("recording")
+  resource_kind: z.enum(["recording"])
 }).strict(), z.object({
-  operation: z.literal("stream"),
+  operation: z.enum(["stream"]),
   resource_id: z.uuid(),
-  resource_kind: z.literal("conversation")
+  resource_kind: z.enum(["conversation"])
 }).strict()]);
 
 export const CreateRecordingSchema = z.object({
@@ -124,12 +124,12 @@ export const CreatedJobSchema = z.object({
 }).loose();
 
 export const DraftAnnotationSchema = z.object({
-  channel_index: z.number().int(),
+  channel_index: z.number().int().min(0),
   draft_id: z.uuid().nullable(),
-  end_ms: z.number().int(),
-  revision: z.number().int().nullable(),
-  start_ms: z.number().int(),
-  stream_id: z.number().int(),
+  end_ms: z.number().int().min(0),
+  revision: z.number().int().min(0).nullable(),
+  start_ms: z.number().int().min(0),
+  stream_id: z.number().int().min(0),
   text: z.string()
 }).loose();
 
@@ -141,16 +141,16 @@ export const TranscriptSpeakerSchema = z.object({
 
 export const TranscriptWordSchema = z.object({
   confidence: z.number().nullable(),
-  end_ms: z.number().int(),
-  start_ms: z.number().int(),
+  end_ms: z.number().int().min(0),
+  start_ms: z.number().int().min(0),
   text: z.string()
 }).loose();
 
 export const TranscriptUtteranceSchema = z.object({
-  end_ms: z.number().int(),
+  end_ms: z.number().int().min(0),
   id: z.uuid(),
   speaker: TranscriptSpeakerSchema.nullable(),
-  start_ms: z.number().int(),
+  start_ms: z.number().int().min(0),
   text: z.string(),
   words: z.array(TranscriptWordSchema)
 }).loose();
@@ -165,13 +165,13 @@ export const RecordingPartSchema = z.object({
   acked_chunks: z.number().int(),
   audio_id: z.uuid().nullable(),
   bytes_acked: z.number().int(),
-  channel_index: z.number().int(),
+  channel_index: z.number().int().min(0),
   job_id: z.uuid().nullable(),
   job_status: z.string().nullable(),
   next_sequence: z.number().int(),
   revision: z.number().int(),
   status: z.enum(["awaiting_upload","uploading","processing","ready","failed"]),
-  stream_id: z.number().int(),
+  stream_id: z.number().int().min(0),
   transcript: TranscriptSchema.nullable()
 }).loose();
 
@@ -327,9 +327,9 @@ export const RecordingSummarySchema = z.object({
   event_cursor: z.number().int(),
   id: z.uuid(),
   parts: z.array(z.object({
-    channel_index: z.number().int(),
+    channel_index: z.number().int().min(0),
     status: z.enum(["awaiting_upload","uploading","processing","ready","failed"]),
-    stream_id: z.number().int()
+    stream_id: z.number().int().min(0)
   }).loose()),
   source: z.enum(["live","upload"]),
   status: z.enum(["recording","uploading","processing","ready","partial","failed"]),
@@ -342,10 +342,10 @@ export const RecordingPageSchema = z.object({
 }).loose();
 
 export const RecordingTranscriptPartSchema = z.object({
-  channel_index: z.number().int(),
+  channel_index: z.number().int().min(0),
   revision: z.number().int(),
   status: z.enum(["awaiting_upload","uploading","processing","ready","failed"]),
-  stream_id: z.number().int(),
+  stream_id: z.number().int().min(0),
   transcript: TranscriptSchema.nullable()
 }).loose();
 
@@ -387,8 +387,8 @@ export const SessionClosedEventDataSchema = z.object({
 }).strict();
 
 export const SessionTranscriptEntrySchema = z.object({
-  channel_index: z.number().int().nullable(),
-  stream_id: z.number().int().nullable(),
+  channel_index: z.number().int().min(0).nullable(),
+  stream_id: z.number().int().min(0).nullable(),
   transcript: TranscriptSchema
 }).loose();
 
@@ -419,11 +419,11 @@ export const TranscriptReadyEventDataSchema = z.object({
 }).strict();
 
 export const TranscriptRevisionSchema = z.object({
-  channel_index: z.number().int(),
+  channel_index: z.number().int().min(0),
   created_at: z.iso.datetime(),
   revision: z.number().int(),
   status: z.enum(["final","superseded"]),
-  stream_id: z.number().int(),
+  stream_id: z.number().int().min(0),
   transcript: TranscriptSchema
 }).loose();
 

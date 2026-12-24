@@ -255,6 +255,14 @@ async fn verified_marker(path: &Path, marker: &Path, expected: &str) -> bool {
 }
 
 /// Serves the configured manifest.
+#[utoipa::path(
+    get,
+    path = "/v1/models",
+    operation_id = "listModels",
+    tag = "models",
+    summary = "List model downloads",
+    responses((status = 200, description = "Successful response", body = crate::wire::ModelManifest))
+)]
 pub(crate) async fn manifest(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -269,6 +277,15 @@ pub(crate) async fn manifest(
 }
 
 /// Serves one verified model file, including single byte ranges.
+#[utoipa::path(
+    get,
+    path = "/v1/models/{model_id}/files/{file_name}",
+    operation_id = "getModelFile",
+    tag = "models",
+    summary = "Download a model file",
+    params(("model_id" = String, Path), ("file_name" = String, Path)),
+    responses((status = 200, description = "Successful response", body = inline(crate::wire::BinaryBody), content_type = "application/octet-stream"))
+)]
 pub(crate) async fn serve_file(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,

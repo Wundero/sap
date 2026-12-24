@@ -16,20 +16,27 @@ use uuid::Uuid;
 
 use crate::api::{ApiError, AppState};
 use crate::auth::{Action, AuthCaller};
+use crate::wire::CreateWebhookEndpoint;
 
 type HmacSha256 = Hmac<Sha256>;
 
-#[derive(Deserialize)]
-pub(crate) struct CreateEndpoint {
-    url: String,
-    event_types: Vec<String>,
-}
-
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub(crate) struct DeliveryQuery {
-    endpoint_id: Option<Uuid>,
+    #[serde(default)]
+    pub endpoint_id: Option<Uuid>,
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/webhook-endpoints",
+    operation_id = "createWebhookEndpoint",
+    tag = "webhooks",
+    summary = "Create a webhook destination",
+    params(crate::wire::IdempotencyKeyHeader),
+    request_body = CreateWebhookEndpoint,
+    responses((status = 201, description = "Successful response", body = crate::wire::CreatedWebhookEndpoint))
+)]
 pub(crate) async fn create_endpoint(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -49,15 +56,20 @@ pub(crate) async fn create_endpoint(
         &fingerprint,
     )
     .await?;
-    let request: CreateEndpoint = crate::idempotency::parse_json(&headers, &body)
+    let request: CreateWebhookEndpoint = crate::idempotency::parse_json(&headers, &body)
         .map_err(|message| ApiError::BadRequest(message.into()))?;
     validate_endpoint_url(&request.url)?;
+    let event_types: Vec<String> = request
+        .event_types
+        .iter()
+        .map(|event_type| event_type.as_str().to_owned())
+        .collect();
     let id = Uuid::new_v4();
     let secret = new_secret();
     let Some(key) = key else {
         let endpoint = state
             .store
-            .create_webhook_endpoint(owner, id, &request.url, &request.event_types, &secret)
+            .create_webhook_endpoint(owner, id, &request.url, &event_types, &secret)
             .await?;
         return Ok((
             StatusCode::CREATED,
@@ -87,14 +99,14 @@ pub(crate) async fn create_endpoint(
                         owner,
                         id,
                         &request.url,
-                        &request.event_types,
+                        &event_types,
                         &encrypted,
                     )
                     .await?;
                     let body = serde_json::to_vec(&json!({
                         "id": id,
                         "url": request.url,
-                        "event_types": request.event_types,
+                        "event_types": event_types,
                         "status": "pending",
                         "secret": secret,
                     }))
@@ -118,6 +130,14 @@ fn json_bytes_response(status: u16, body: Vec<u8>) -> Result<Response, ApiError>
     Ok(response)
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/webhook-endpoints",
+    operation_id = "listWebhookEndpoints",
+    tag = "webhooks",
+    summary = "List webhook destinations",
+    responses((status = 200, description = "Successful response", body = crate::wire::WebhookEndpointList))
+)]
 pub(crate) async fn list_endpoints(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -138,6 +158,15 @@ pub(crate) async fn list_endpoints(
     )))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/v1/webhook-endpoints/{endpoint_id}",
+    operation_id = "deleteWebhookEndpoint",
+    tag = "webhooks",
+    summary = "Delete a webhook destination",
+    params(("endpoint_id" = Uuid, Path)),
+    responses((status = 204, description = "No content"))
+)]
 pub(crate) async fn delete_endpoint(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -152,6 +181,15 @@ pub(crate) async fn delete_endpoint(
     }
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/webhook-endpoints/{endpoint_id}/verify",
+    operation_id = "verifyWebhookEndpoint",
+    tag = "webhooks",
+    summary = "Send an endpoint verification challenge",
+    params(("endpoint_id" = Uuid, Path), crate::wire::IdempotencyKeyHeader),
+    responses((status = 202, description = "Successful response", body = crate::wire::VerifiedWebhookEndpoint))
+)]
 pub(crate) async fn verify_endpoint(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -236,6 +274,15 @@ fn verification_body(
     .map_err(|error| sap_store::StoreError::InvalidData(error.to_string()))
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/webhook-endpoints/{endpoint_id}/rotate-secret",
+    operation_id = "rotateWebhookSecret",
+    tag = "webhooks",
+    summary = "Rotate a destination signing secret",
+    params(("endpoint_id" = Uuid, Path), crate::wire::IdempotencyKeyHeader),
+    responses((status = 200, description = "Successful response", body = crate::wire::RotateWebhookSecretResult))
+)]
 pub(crate) async fn rotate_secret(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -293,6 +340,15 @@ pub(crate) async fn rotate_secret(
     crate::idempotency::json_response(result.status, result.body)
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/webhook-deliveries",
+    operation_id = "listWebhookDeliveries",
+    tag = "webhooks",
+    summary = "List recent webhook deliveries",
+    params(DeliveryQuery),
+    responses((status = 200, description = "Successful response", body = crate::wire::WebhookDeliveryList))
+)]
 pub(crate) async fn list_deliveries(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -321,6 +377,15 @@ pub(crate) async fn list_deliveries(
     )))
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/webhook-deliveries/{delivery_id}/redeliver",
+    operation_id = "redeliverWebhook",
+    tag = "webhooks",
+    summary = "Create a fresh delivery for an event",
+    params(("delivery_id" = Uuid, Path), crate::wire::IdempotencyKeyHeader),
+    responses((status = 202, description = "Successful response", body = crate::wire::RedeliveredWebhook))
+)]
 pub(crate) async fn redeliver(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,

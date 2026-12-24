@@ -21,15 +21,23 @@
       "ChunkAck": {
         "properties": {
           "bytes_acked": {
+            "format": "int64",
+            "minimum": 0,
             "type": "integer"
           },
           "channel_index": {
+            "format": "int32",
+            "minimum": 0,
             "type": "integer"
           },
           "sequence_index": {
+            "format": "int64",
+            "minimum": 0,
             "type": "integer"
           },
           "stream_id": {
+            "format": "int32",
+            "minimum": 0,
             "type": "integer"
           },
           "type": {
@@ -39,6 +47,8 @@
             "type": "string"
           },
           "watermark": {
+            "format": "int64",
+            "minimum": 0,
             "type": "integer"
           }
         },
@@ -67,6 +77,7 @@
             "type": "string"
           },
           "state": {
+            "description": "Lifecycle of a conversational agent session.",
             "enum": [
               "active",
               "stopped"
@@ -75,10 +86,10 @@
           }
         },
         "required": [
+          "config",
           "id",
           "session_id",
-          "state",
-          "config"
+          "state"
         ],
         "type": "object"
       },
@@ -89,15 +100,17 @@
             "type": "string"
           },
           "end_of_thought_silence_ms": {
+            "format": "int64",
+            "minimum": 0,
             "type": "integer"
           },
           "grant": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/NewGrant"
-              },
+            "oneOf": [
               {
                 "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NewGrant"
               }
             ]
           },
@@ -118,6 +131,7 @@
             "type": "string"
           },
           "wake_phrase_tolerance": {
+            "format": "double",
             "type": "number"
           },
           "wake_phrases": {
@@ -141,6 +155,7 @@
             "type": "object"
           },
           "priority": {
+            "format": "int32",
             "type": "integer"
           },
           "queue": {
@@ -169,7 +184,10 @@
                 "type": "string"
               },
               "resource_kind": {
-                "const": "recording"
+                "enum": [
+                  "recording"
+                ],
+                "type": "string"
               }
             },
             "required": [
@@ -183,14 +201,20 @@
             "additionalProperties": false,
             "properties": {
               "operation": {
-                "const": "stream"
+                "enum": [
+                  "stream"
+                ],
+                "type": "string"
               },
               "resource_id": {
                 "format": "uuid",
                 "type": "string"
               },
               "resource_kind": {
-                "const": "conversation"
+                "enum": [
+                  "conversation"
+                ],
+                "type": "string"
               }
             },
             "required": [
@@ -204,6 +228,7 @@
       },
       "CreateRecording": {
         "additionalProperties": false,
+        "description": "Creates a recording and its internal input session.",
         "properties": {
           "checksum_sha256": {
             "pattern": "^[0-9a-fA-F]{64}$",
@@ -216,6 +241,7 @@
             "type": "string"
           },
           "draft_mode": {
+            "description": "Who supplies provisional transcript text for a session.",
             "enum": [
               "server",
               "client"
@@ -223,6 +249,7 @@
             "type": "string"
           },
           "expected_size_bytes": {
+            "format": "int64",
             "minimum": 0,
             "type": [
               "integer",
@@ -230,12 +257,12 @@
             ]
           },
           "grant": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/NewGrant"
-              },
+            "oneOf": [
               {
                 "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NewGrant"
               }
             ]
           },
@@ -247,6 +274,7 @@
             "type": "object"
           },
           "source": {
+            "description": "Where a recording's audio came from.",
             "enum": [
               "live",
               "upload"
@@ -272,6 +300,7 @@
             "type": "string"
           },
           "draft_mode": {
+            "description": "Who supplies provisional transcript text for a session.",
             "enum": [
               "server",
               "client"
@@ -302,12 +331,12 @@
             "type": "string"
           },
           "grant": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/NewGrant"
-              },
+            "oneOf": [
               {
                 "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NewGrant"
               }
             ]
           }
@@ -321,12 +350,12 @@
         "additionalProperties": false,
         "properties": {
           "grant": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/NewGrant"
-              },
+            "oneOf": [
               {
                 "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NewGrant"
               }
             ]
           }
@@ -427,6 +456,7 @@
             "type": "string"
           },
           "priority": {
+            "format": "int32",
             "type": "integer"
           },
           "queue": {
@@ -459,6 +489,7 @@
             "type": "string"
           },
           "draft_mode": {
+            "description": "Who supplies provisional transcript text for a session.",
             "enum": [
               "server",
               "client"
@@ -472,12 +503,14 @@
             "type": "array"
           },
           "event_cursor": {
+            "format": "int64",
             "type": "integer"
           },
           "events_url": {
             "type": "string"
           },
           "expected_size_bytes": {
+            "format": "int64",
             "type": [
               "integer",
               "null"
@@ -507,12 +540,12 @@
             "type": "object"
           },
           "provisional": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Transcript"
-              },
+            "oneOf": [
               {
                 "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Transcript"
               }
             ]
           },
@@ -521,6 +554,7 @@
             "type": "string"
           },
           "source": {
+            "description": "Where a recording's audio came from.",
             "enum": [
               "live",
               "upload"
@@ -528,6 +562,7 @@
             "type": "string"
           },
           "status": {
+            "description": "Overall recording lifecycle.",
             "enum": [
               "recording",
               "uploading",
@@ -548,6 +583,7 @@
             ]
           },
           "uploaded_bytes": {
+            "format": "int64",
             "type": "integer"
           }
         },
@@ -693,11 +729,16 @@
         "type": "object"
       },
       "DraftAnnotation": {
+        "description": "An untrusted provisional transcript range supplied by a client.",
         "properties": {
           "channel_index": {
+            "description": "Channel within the stream.",
+            "format": "int32",
+            "minimum": 0,
             "type": "integer"
           },
           "draft_id": {
+            "description": "Stable client-owned draft identifier. Older clients may omit it.",
             "format": "uuid",
             "type": [
               "string",
@@ -705,21 +746,34 @@
             ]
           },
           "end_ms": {
+            "description": "End offset in milliseconds.",
+            "format": "int64",
+            "minimum": 0,
             "type": "integer"
           },
           "revision": {
+            "description": "Replaces the previous content for this draft when greater.",
+            "format": "int64",
+            "minimum": 0,
             "type": [
               "integer",
               "null"
             ]
           },
           "start_ms": {
+            "description": "Start offset in milliseconds from the start of the session audio.",
+            "format": "int64",
+            "minimum": 0,
             "type": "integer"
           },
           "stream_id": {
+            "description": "Stream within the session.",
+            "format": "int32",
+            "minimum": 0,
             "type": "integer"
           },
           "text": {
+            "description": "Draft text. Never authoritative and never passed to agent tools.",
             "type": "string"
           }
         },
@@ -762,6 +816,7 @@
           },
           "result": {},
           "status": {
+            "description": "Lifecycle of a durable job.",
             "enum": [
               "queued",
               "running",
@@ -832,6 +887,7 @@
       "LiveTicket": {
         "properties": {
           "expires_in_seconds": {
+            "format": "int64",
             "type": "integer"
           },
           "ticket": {
@@ -869,6 +925,7 @@
             "type": "array"
           },
           "memory_bytes": {
+            "format": "int64",
             "type": [
               "integer",
               "null"
@@ -904,6 +961,7 @@
             "type": "string"
           },
           "size_bytes": {
+            "format": "int64",
             "type": [
               "integer",
               "null"
@@ -938,24 +996,34 @@
       },
       "NewGrant": {
         "additionalProperties": false,
+        "description": "Parameters for issuing a delegated resource grant.",
         "properties": {
           "role": {
-            "enum": [
-              "member",
-              "viewer"
-            ],
-            "type": "string"
+            "description": "Optional grant role; defaults to member.",
+            "oneOf": [
+              {
+                "enum": [
+                  "member",
+                  "viewer"
+                ],
+                "type": "string"
+              }
+            ]
           },
           "scopes": {
+            "description": "Optional scopes; defaults depend on the resource.",
             "items": {
               "type": "string"
             },
             "type": "array"
           },
           "ttl_seconds": {
+            "description": "Optional lifetime in seconds, clamped to one minute through one day.",
+            "format": "int64",
             "type": "integer"
           },
           "user_ref": {
+            "description": "App-local user reference.",
             "maxLength": 512,
             "minLength": 1,
             "type": "string"
@@ -989,6 +1057,7 @@
             "type": "string"
           },
           "draft_mode": {
+            "description": "Who supplies provisional transcript text for a session.",
             "enum": [
               "server",
               "client"
@@ -1002,12 +1071,14 @@
             "type": "array"
           },
           "event_cursor": {
+            "format": "int64",
             "type": "integer"
           },
           "events_url": {
             "type": "string"
           },
           "expected_size_bytes": {
+            "format": "int64",
             "type": [
               "integer",
               "null"
@@ -1034,12 +1105,12 @@
             "type": "object"
           },
           "provisional": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Transcript"
-              },
+            "oneOf": [
               {
                 "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Transcript"
               }
             ]
           },
@@ -1048,6 +1119,7 @@
             "type": "string"
           },
           "source": {
+            "description": "Where a recording's audio came from.",
             "enum": [
               "live",
               "upload"
@@ -1055,6 +1127,7 @@
             "type": "string"
           },
           "status": {
+            "description": "Overall recording lifecycle.",
             "enum": [
               "recording",
               "uploading",
@@ -1075,6 +1148,7 @@
             ]
           },
           "uploaded_bytes": {
+            "format": "int64",
             "type": "integer"
           }
         },
@@ -1107,6 +1181,7 @@
         "properties": {
           "data": {},
           "id": {
+            "format": "int64",
             "type": "integer"
           },
           "type": {
@@ -1123,6 +1198,7 @@
       "RecordingEvents": {
         "properties": {
           "event_cursor": {
+            "format": "int64",
             "type": "integer"
           },
           "events": {
@@ -1163,6 +1239,7 @@
       "RecordingPart": {
         "properties": {
           "acked_chunks": {
+            "format": "int64",
             "type": "integer"
           },
           "audio_id": {
@@ -1173,9 +1250,12 @@
             ]
           },
           "bytes_acked": {
+            "format": "int64",
             "type": "integer"
           },
           "channel_index": {
+            "format": "int32",
+            "minimum": 0,
             "type": "integer"
           },
           "job_id": {
@@ -1192,12 +1272,15 @@
             ]
           },
           "next_sequence": {
+            "format": "int64",
             "type": "integer"
           },
           "revision": {
+            "format": "int64",
             "type": "integer"
           },
           "status": {
+            "description": "Lifecycle of one recording stream/channel part.",
             "enum": [
               "awaiting_upload",
               "uploading",
@@ -1208,15 +1291,17 @@
             "type": "string"
           },
           "stream_id": {
+            "format": "int32",
+            "minimum": 0,
             "type": "integer"
           },
           "transcript": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Transcript"
-              },
+            "oneOf": [
               {
                 "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Transcript"
               }
             ]
           }
@@ -1243,6 +1328,7 @@
             "type": "string"
           },
           "event_cursor": {
+            "format": "int64",
             "type": "integer"
           },
           "id": {
@@ -1253,9 +1339,12 @@
             "items": {
               "properties": {
                 "channel_index": {
+                  "format": "int32",
+                  "minimum": 0,
                   "type": "integer"
                 },
                 "status": {
+                  "description": "Lifecycle of one recording stream/channel part.",
                   "enum": [
                     "awaiting_upload",
                     "uploading",
@@ -1266,6 +1355,8 @@
                   "type": "string"
                 },
                 "stream_id": {
+                  "format": "int32",
+                  "minimum": 0,
                   "type": "integer"
                 }
               },
@@ -1279,6 +1370,7 @@
             "type": "array"
           },
           "source": {
+            "description": "Where a recording's audio came from.",
             "enum": [
               "live",
               "upload"
@@ -1286,6 +1378,7 @@
             "type": "string"
           },
           "status": {
+            "description": "Overall recording lifecycle.",
             "enum": [
               "recording",
               "uploading",
@@ -1329,12 +1422,12 @@
             "type": "array"
           },
           "provisional": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Transcript"
-              },
+            "oneOf": [
               {
                 "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Transcript"
               }
             ]
           },
@@ -1343,6 +1436,7 @@
             "type": "string"
           },
           "status": {
+            "description": "Overall recording lifecycle.",
             "enum": [
               "recording",
               "uploading",
@@ -1366,12 +1460,16 @@
       "RecordingTranscriptPart": {
         "properties": {
           "channel_index": {
+            "format": "int32",
+            "minimum": 0,
             "type": "integer"
           },
           "revision": {
+            "format": "int64",
             "type": "integer"
           },
           "status": {
+            "description": "Lifecycle of one recording stream/channel part.",
             "enum": [
               "awaiting_upload",
               "uploading",
@@ -1382,15 +1480,17 @@
             "type": "string"
           },
           "stream_id": {
+            "format": "int32",
+            "minimum": 0,
             "type": "integer"
           },
           "transcript": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Transcript"
-              },
+            "oneOf": [
               {
                 "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Transcript"
               }
             ]
           }
@@ -1440,6 +1540,7 @@
       "RotateWebhookSecretResult": {
         "properties": {
           "previous_secret_expires_in": {
+            "format": "int64",
             "type": "integer"
           },
           "secret": {
@@ -1472,6 +1573,7 @@
             "type": "string"
           },
           "status": {
+            "description": "Lifecycle of a live session.",
             "enum": [
               "open",
               "closed"
@@ -1511,12 +1613,12 @@
             ]
           },
           "provisional": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Transcript"
-              },
+            "oneOf": [
               {
                 "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Transcript"
               }
             ]
           },
@@ -1525,6 +1627,7 @@
             "type": "string"
           },
           "status": {
+            "description": "Lifecycle of a live session.",
             "enum": [
               "open",
               "closed"
@@ -1532,12 +1635,12 @@
             "type": "string"
           },
           "transcript": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/Transcript"
-              },
+            "oneOf": [
               {
                 "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Transcript"
               }
             ]
           },
@@ -1561,12 +1664,16 @@
       "SessionTranscriptEntry": {
         "properties": {
           "channel_index": {
+            "format": "int32",
+            "minimum": 0,
             "type": [
               "integer",
               "null"
             ]
           },
           "stream_id": {
+            "format": "int32",
+            "minimum": 0,
             "type": [
               "integer",
               "null"
@@ -1613,6 +1720,7 @@
                   "type": "string"
                 },
                 "size_bytes": {
+                  "format": "int64",
                   "type": "integer"
                 }
               },
@@ -1636,22 +1744,31 @@
         "type": "object"
       },
       "Transcript": {
+        "description": "A complete transcript for an audio object or session.",
         "properties": {
           "language": {
+            "description": "Detected or requested language.",
             "type": [
               "string",
               "null"
             ]
           },
           "status": {
-            "enum": [
-              "provisional",
-              "final",
-              "superseded"
-            ],
-            "type": "string"
+            "description": "Lifecycle of this result.",
+            "oneOf": [
+              {
+                "description": "Whether a transcript is still a live estimate or an authoritative result.",
+                "enum": [
+                  "provisional",
+                  "final",
+                  "superseded"
+                ],
+                "type": "string"
+              }
+            ]
           },
           "utterances": {
+            "description": "Ordered spoken units.",
             "items": {
               "$ref": "#/components/schemas/TranscriptUtterance"
             },
@@ -1686,6 +1803,8 @@
       "TranscriptRevision": {
         "properties": {
           "channel_index": {
+            "format": "int32",
+            "minimum": 0,
             "type": "integer"
           },
           "created_at": {
@@ -1693,6 +1812,7 @@
             "type": "string"
           },
           "revision": {
+            "format": "int64",
             "type": "integer"
           },
           "status": {
@@ -1703,6 +1823,8 @@
             "type": "string"
           },
           "stream_id": {
+            "format": "int32",
+            "minimum": 0,
             "type": "integer"
           },
           "transcript": {
@@ -1734,17 +1856,21 @@
         "type": "object"
       },
       "TranscriptSpeaker": {
+        "description": "How a speaker is identified in a transcript.",
         "properties": {
           "external_id": {
+            "description": "Optional caller-owned external identity resolved from snippets.",
             "type": [
               "string",
               "null"
             ]
           },
           "id": {
+            "description": "Cluster or identity label, stable within this transcript.",
             "type": "string"
           },
           "name": {
+            "description": "Optional display name resolved from a known speaker.",
             "type": [
               "string",
               "null"
@@ -1759,31 +1885,42 @@
         "type": "object"
       },
       "TranscriptUtterance": {
+        "description": "One contiguous spoken unit.",
         "properties": {
           "end_ms": {
+            "description": "End offset in milliseconds.",
+            "format": "int64",
+            "minimum": 0,
             "type": "integer"
           },
           "id": {
+            "description": "Stable identifier used to revise this unit without replacing the transcript.",
             "format": "uuid",
             "type": "string"
           },
           "speaker": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/TranscriptSpeaker"
-              },
+            "oneOf": [
               {
                 "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/TranscriptSpeaker",
+                "description": "Speaker assigned to this unit, when known."
               }
             ]
           },
           "start_ms": {
+            "description": "Start offset in milliseconds.",
+            "format": "int64",
+            "minimum": 0,
             "type": "integer"
           },
           "text": {
+            "description": "Transcript text for this unit.",
             "type": "string"
           },
           "words": {
+            "description": "Words belonging to this unit.",
             "items": {
               "$ref": "#/components/schemas/TranscriptWord"
             },
@@ -1801,20 +1938,30 @@
         "type": "object"
       },
       "TranscriptWord": {
+        "description": "A recognized word with its time range.",
         "properties": {
           "confidence": {
+            "description": "Optional model confidence.",
+            "format": "float",
             "type": [
               "number",
               "null"
             ]
           },
           "end_ms": {
+            "description": "End offset in milliseconds.",
+            "format": "int64",
+            "minimum": 0,
             "type": "integer"
           },
           "start_ms": {
+            "description": "Start offset in milliseconds from the start of the audio object.",
+            "format": "int64",
+            "minimum": 0,
             "type": "integer"
           },
           "text": {
+            "description": "Recognized text, including leading whitespace when supplied by the model.",
             "type": "string"
           }
         },
@@ -1857,6 +2004,7 @@
             "type": "string"
           },
           "size_bytes": {
+            "format": "int64",
             "type": "integer"
           }
         },
@@ -1897,6 +2045,7 @@
       "WebhookDelivery": {
         "properties": {
           "attempts": {
+            "format": "int64",
             "type": "integer"
           },
           "endpoint_id": {
@@ -1921,6 +2070,7 @@
             ]
           },
           "last_status": {
+            "format": "int64",
             "type": [
               "integer",
               "null"
@@ -2048,6 +2198,11 @@
     }
   },
   "info": {
+    "description": "",
+    "license": {
+      "identifier": "MIT OR Apache-2.0",
+      "name": "MIT OR Apache-2.0"
+    },
     "title": "SAP API",
     "version": "1.0.0"
   },
@@ -2109,6 +2264,16 @@
     "/v1/audio": {
       "post": {
         "operationId": "uploadAudio",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "destination",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/octet-stream": {
@@ -2352,6 +2517,14 @@
             "required": true,
             "schema": {
               "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "ticket",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -2720,7 +2893,6 @@
             "name": "model_id",
             "required": true,
             "schema": {
-              "format": "uuid",
               "type": "string"
             }
           },
@@ -2729,7 +2901,6 @@
             "name": "file_name",
             "required": true,
             "schema": {
-              "format": "uuid",
               "type": "string"
             }
           }
@@ -2765,6 +2936,26 @@
     "/v1/recordings": {
       "get": {
         "operationId": "listRecordings",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {
@@ -2926,6 +3117,26 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "stream_id",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "channel_index",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
           }
         ],
         "responses": {
@@ -3020,6 +3231,24 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
           }
         ],
         "responses": {
@@ -3059,6 +3288,23 @@
             "required": true,
             "schema": {
               "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "ticket",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -3207,6 +3453,23 @@
               "format": "uuid",
               "type": "string"
             }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "ticket",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -3282,6 +3545,26 @@
             "schema": {
               "format": "uuid",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "stream_id",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "channel_index",
+            "required": false,
+            "schema": {
+              "format": "int32",
+              "minimum": 0,
+              "type": "integer"
             }
           }
         ],
@@ -3474,6 +3757,23 @@
             "required": true,
             "schema": {
               "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "ticket",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -3734,6 +4034,14 @@
             "required": true,
             "schema": {
               "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "destination",
+            "required": false,
+            "schema": {
               "type": "string"
             }
           }
@@ -4060,6 +4368,17 @@
     "/v1/webhook-deliveries": {
       "get": {
         "operationId": "listWebhookDeliveries",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "endpoint_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "content": {

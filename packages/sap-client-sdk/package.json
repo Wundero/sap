@@ -11,19 +11,31 @@
       "types": "./src/index.ts",
       "import": "./dist/index.js"
     },
-    "./sw": "./dist/sw.js"
+    "./sw": "./dist/sw.js",
+    "./zod": {
+      "types": "./src/zod.ts",
+      "import": "./dist/zod.js"
+    },
+    "./api-types": "./src/api-types.ts"
   },
   "scripts": {
-    "build": "bun build ./src/index.ts --outdir ./dist --target browser && bun build ./src/sw.ts --outdir ./dist --target browser",
+    "build": "bun build ./src/index.ts ./src/sw.ts ./src/zod.ts --outdir ./dist --target browser",
     "test": "bun test ./tests/*.test.ts",
     "test:browser": "playwright test",
     "typecheck": "tsc --noEmit",
-    "lint": "oxlint src/"
+    "lint": "oxlint src/",
+    "generate:api": "openapi-typescript ../sap-server-sdk/openapi/public.json -o src/api-types.ts",
+    "generate:zod": "bun ../sap-server-sdk/scripts/generate-zod.mjs --input ../sap-server-sdk/openapi/public.json --output src/zod.ts",
+    "generate": "bun run generate:api && bun run generate:zod"
   },
   "devDependencies": {
     "@playwright/test": "1.62.1",
     "@types/bun": "latest",
     "oxlint": "^0.6.0",
-    "typescript": "^5.6.0"
+    "typescript": "^5.6.0",
+    "openapi-typescript": "^7.13.0"
+  },
+  "dependencies": {
+    "zod": "catalog:"
   }
 }

@@ -1346,3 +1346,9 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - Worker windowing incrementally decodes into windows instead of decoding all PCM first.
 - Audio stores can expose signed GET URLs; S3 implements them. Workers automatically use model `/asr/source` when signed URL exists, all configured models support sources, and no diarizer/embedding comparison needs local bytes.
 - ONNX ASR services expose `/asr/source` for storage URL/range fetches while keeping legacy `/asr`.
+
+### Python model services on uv
+
+- `vllm-qwen3-asr`, `vllm-qwen3-tts`, and `torch-chatterbox` now each have a `pyproject.toml`, `uv.lock`, `.python-version`, and local `.venv`; `requirements.txt` files are removed.
+- Model/GPU dependencies (vLLM, vLLM-Omni, Torch, Chatterbox) live in the `model` optional extra. Default `uv sync` installs only the HTTP-layer dependencies plus the `dev` group, so smoke tests run without GPUs or model weights; Dockerfiles install `--extra model`.
+- All 31 Python smoke tests pass via `uv run --frozen pytest`, and each service starts under `uv run uvicorn serve:app` and returns `{"status":"ok","model_loaded":false}` on `/health`. Full model inference still requires GPU hardware and weights.

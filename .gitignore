@@ -8,3 +8,7 @@ admin-tmp/
 .env
 test-results/
 dist/
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc

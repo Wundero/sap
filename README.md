@@ -95,3 +95,14 @@ TEST_DATABASE_URL=postgres://sap:sap@localhost:5432/sap cargo test -p sap-server
 cargo fmt -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server
 cargo clippy -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server --all-targets -- -D warnings
 ```
+
+Python model services use `uv` for dependency management and a per-service virtual environment:
+
+```bash
+(cd services/vllm-qwen3-asr && uv sync && uv run pytest)
+(cd services/vllm-qwen3-tts && uv sync && uv run pytest)
+(cd services/torch-chatterbox && uv sync && uv run pytest)
+```
+
+Run a service locally with `uv run uvicorn serve:app --host 0.0.0.0 --port 8000`.
+The GPU/model runtime dependencies are in the `model` extra: `uv sync --extra model`.

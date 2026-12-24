@@ -39,7 +39,7 @@ pub struct TranscribePolicy {
     #[serde(default)]
     pub draft_hints: bool,
     /// Bounded untrusted hints assembled by the worker; never authoritative text.
-    #[serde(default)]
+    #[serde(skip)]
     pub hints: Vec<String>,
 }
 

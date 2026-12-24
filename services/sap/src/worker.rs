@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use sap_audio_store::AudioStoreRegistry;
-use sap_domain::{AudioObject, AudioObjectId, SessionId, SessionStatus, WorkKind};
+use sap_domain::{AudioObject, AudioObjectId, DraftAnnotation, SessionId, SessionStatus, WorkKind};
 use sap_processing::{
     AudioInput, DEFAULT_MATCH_THRESHOLD, Embedder, SpeakerCandidate, TranscribePolicy, Transcriber,
     match_speakers,
@@ -44,26 +44,17 @@ impl WorkHandler for TranscriptionHandler {
         })?;
         let mut policy: TranscribePolicy = serde_json::from_value(claim.input.clone())
             .map_err(|error| HandlerError::new(format!("invalid policy: {error}")))?;
-        if policy.draft_hints {
-            policy.hints.clear();
-            if let Ok(Some(session_id)) = self.store.get_job_session_id(claim.job_id).await
-                && let Ok(drafts) = self.store.list_drafts(session_id).await
-            {
-                let mut total = 0_usize;
-                for draft in drafts {
-                    let text = draft.text.trim();
-                    if text.is_empty() {
-                        continue;
-                    }
-                    let bounded: String = text.chars().take(512).collect();
-                    if total + bounded.chars().count() > 2048 {
-                        break;
-                    }
-                    total += bounded.chars().count();
-                    policy.hints.push(bounded);
+        let drafts = if policy.draft_hints {
+            match self.store.get_job_session_id(claim.job_id).await {
+                Ok(Some(session_id)) => {
+                    self.store.list_drafts(session_id).await.unwrap_or_default()
                 }
+                _ => Vec::new(),
             }
-        }
+        } else {
+            Vec::new()
+        };
+        apply_draft_hints(&mut policy, &drafts);
         let source_url = if self.embedder.is_none() && self.transcriber.supports_source() {
             audio_store
                 .signed_get_url(&audio.object_key)
@@ -145,6 +136,31 @@ impl WorkHandler for TranscriptionHandler {
             .await
             .map_err(|error| HandlerError::new(error.to_string()))?;
         Ok(HandlerOutcome::Committed)
+    }
+}
+
+fn apply_draft_hints(policy: &mut TranscribePolicy, drafts: &[DraftAnnotation]) {
+    policy.hints.clear();
+    if !policy.draft_hints {
+        return;
+    }
+    let stream_id = policy.stream_id.unwrap_or(0);
+    let channel_index = policy.channel_index.unwrap_or(0);
+    let mut total = 0_usize;
+    for draft in drafts {
+        if draft.stream_id != stream_id || draft.channel_index != channel_index {
+            continue;
+        }
+        let text = draft.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let bounded: String = text.chars().take(512).collect();
+        if total + bounded.chars().count() > 2048 {
+            break;
+        }
+        total += bounded.chars().count();
+        policy.hints.push(bounded);
     }
 }
 
@@ -531,5 +547,51 @@ mod tests {
             .unwrap();
         assert_eq!(transcript.utterances[0].text, "hello world");
         let _ = tokio::fs::remove_dir_all(root).await;
+    }
+}
+
+#[cfg(test)]
+mod hint_tests {
+    use super::*;
+
+    fn draft(stream_id: u16, channel_index: u16, text: &str) -> DraftAnnotation {
+        DraftAnnotation {
+            draft_id: None,
+            revision: None,
+            stream_id,
+            channel_index,
+            start_ms: 0,
+            end_ms: 100,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn client_supplied_hints_are_ignored_and_only_matching_part_drafts_apply() {
+        let policy = serde_json::json!({
+            "draft_hints": true,
+            "stream_id": 1,
+            "channel_index": 0,
+            "hints": ["injected client hint"],
+        });
+        let mut policy: TranscribePolicy = serde_json::from_value(policy).unwrap();
+        assert!(policy.hints.is_empty());
+        apply_draft_hints(
+            &mut policy,
+            &[
+                draft(0, 0, "other stream"),
+                draft(1, 1, "other channel"),
+                draft(1, 0, "matching draft"),
+            ],
+        );
+        assert_eq!(policy.hints, vec!["matching draft".to_owned()]);
+    }
+
+    #[test]
+    fn hints_are_cleared_when_disabled() {
+        let json = serde_json::json!({"draft_hints": false, "hints": ["injected"]});
+        let mut policy: TranscribePolicy = serde_json::from_value(json).unwrap();
+        apply_draft_hints(&mut policy, &[draft(0, 0, "draft")]);
+        assert!(policy.hints.is_empty());
     }
 }

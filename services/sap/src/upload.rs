@@ -195,19 +195,28 @@ pub async fn store_chunk(
             UploadError::fatal("destination_unavailable", "destination is unavailable")
         })?;
     let key = format!(
-        "sessions/{session_id}/chunks/{}/{}/{sequence:020}",
+        "sessions/{session_id}/chunks/{}/{}/{sequence:020}-{id}",
         chunk.stream_id,
         chunk.channel_index,
-        sequence = chunk.sequence_index
+        sequence = chunk.sequence_index,
+        id = uuid::Uuid::new_v4()
     );
     let mut reader = chunk.payload;
-    let stored = audio_store
-        .put(&key, &mut reader)
-        .await
-        .map_err(|error| UploadError::protocol("store_failed", error.to_string()))?;
-    let size = i64::try_from(stored.size)
-        .map_err(|_| UploadError::fatal("chunk_too_large", "chunk is too large"))?;
-    let inserted = state
+    let stored = match audio_store.put(&key, &mut reader).await {
+        Ok(stored) => stored,
+        Err(error) => {
+            let _ = audio_store.delete(&key).await;
+            return Err(UploadError::protocol("store_failed", error.to_string()));
+        }
+    };
+    let size = match i64::try_from(stored.size) {
+        Ok(size) => size,
+        Err(_) => {
+            let _ = audio_store.delete(&key).await;
+            return Err(UploadError::fatal("chunk_too_large", "chunk is too large"));
+        }
+    };
+    match state
         .store
         .add_session_chunk_checked(
             session_id,
@@ -219,12 +228,38 @@ pub async fn store_chunk(
             Some(&expected_checksum),
         )
         .await
-        .map_err(|error| UploadError::protocol("store_failed", error.to_string()))?;
-    if !inserted {
-        return Err(UploadError::protocol(
-            "sequence_conflict",
-            "chunk sequence was recorded concurrently",
-        ));
+    {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = audio_store.delete(&key).await;
+            let existing = state
+                .store
+                .get_session_chunk(
+                    session_id,
+                    chunk.stream_id,
+                    chunk.channel_index,
+                    chunk.sequence_index,
+                )
+                .await
+                .map_err(|error| UploadError::fatal("store_error", error.to_string()))?;
+            if let Some(existing) = existing
+                && existing.size_bytes == size
+                && existing.checksum_sha256.as_deref() == Some(expected_checksum.as_str())
+            {
+                return ack_for_progress(state, session_id, chunk).await;
+            }
+            return Err(UploadError::protocol(
+                "sequence_conflict",
+                "chunk sequence was recorded concurrently",
+            ));
+        }
+        Err(error) => {
+            let _ = audio_store.delete(&key).await;
+            return Err(match error {
+                sap_store::StoreError::Validation(message) => UploadError::fatal("closed", message),
+                other => UploadError::fatal("store_error", other.to_string()),
+            });
+        }
     }
     ack_for_progress(state, session_id, chunk).await
 }

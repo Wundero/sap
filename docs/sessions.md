@@ -98,7 +98,8 @@ and `channel_index`, plus `transcript` as the first entry for single-stream clie
 - Live connections decode with Symphonia/Opus plus Rubato resampling; ffmpeg is used as
   fallback on decode failure. Only unprocessed PCM and a temporary disk spool for encoded
   input are retained; reconnect replay skips already-transcribed audio.
-- Draft ranges are now validated against the decoded duration of committed audio and its
-  stream/channel, but they are still not used as hints by the final transcription pass.
+- Draft ranges are validated against the decoded duration of committed audio and its
+  stream/channel. With policy `draft_hints: true`, matching part drafts are passed as
+  bounded, best-effort hints to final transcription backends that accept them.
 - `ffmpeg` must be installed wherever the API role processes live audio.
 - There is no authentication or per-session quota yet.

@@ -47,6 +47,15 @@ pub struct RecordingDeletion {
     pub chunk_keys: Vec<(String, String)>,
 }
 
+/// Objects that must be removed from audio stores after retention pruning.
+#[derive(Debug, Clone, Default)]
+pub struct PrunedObjects {
+    /// Retained audio objects.
+    pub audio: Vec<AudioObject>,
+    /// Staged input chunks by destination.
+    pub chunk_keys: Vec<(String, String)>,
+}
+
 /// One part of an upload and its contiguous acknowledgement progress.
 #[derive(Debug, Clone)]
 pub struct UploadPartProgress {
@@ -198,6 +207,18 @@ impl Store {
         if status != "closed" {
             return Err(StoreError::Validation(
                 "recording input is still open".into(),
+            ));
+        }
+        let active: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM jobs WHERE session_id = $1 \
+             AND status IN ('queued', 'running'))",
+        )
+        .bind(session_id.0)
+        .fetch_one(&mut *tx)
+        .await?;
+        if active {
+            return Err(StoreError::Validation(
+                "recording already has active transcription".into(),
             ));
         }
         let rows = sqlx::query(
@@ -516,81 +537,9 @@ impl Store {
         id: RecordingId,
     ) -> Result<Option<RecordingDeletion>, StoreError> {
         let mut tx = self.pool.begin().await?;
-        let row = sqlx::query("SELECT session_id FROM recordings WHERE id = $1 FOR UPDATE")
-            .bind(id.0)
-            .fetch_optional(&mut *tx)
-            .await?;
-        let Some(row) = row else {
-            return Ok(None);
-        };
-        let session_id: Uuid = row.try_get("session_id")?;
-        let destination: String =
-            sqlx::query_scalar("SELECT destination FROM sessions WHERE id = $1")
-                .bind(session_id)
-                .fetch_one(&mut *tx)
-                .await?;
-        let chunk_keys: Vec<String> =
-            sqlx::query_scalar("SELECT object_key FROM session_chunks WHERE session_id = $1")
-                .bind(session_id)
-                .fetch_all(&mut *tx)
-                .await?;
-        let audio_rows = sqlx::query(
-            "SELECT DISTINCT a.id, a.destination, a.object_key, a.media_type, a.size_bytes \
-             FROM audio_objects a JOIN jobs j ON j.audio_id = a.id WHERE j.session_id = $1",
-        )
-        .bind(session_id)
-        .fetch_all(&mut *tx)
-        .await?;
-        let mut audio = Vec::new();
-        for audio_row in audio_rows {
-            audio.push(AudioObject {
-                id: AudioObjectId(audio_row.try_get("id")?),
-                destination: audio_row.try_get("destination")?,
-                object_key: audio_row.try_get("object_key")?,
-                media_type: audio_row.try_get("media_type")?,
-                size_bytes: audio_row.try_get("size_bytes")?,
-            });
-        }
-        let job_ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM jobs WHERE session_id = $1")
-            .bind(session_id)
-            .fetch_all(&mut *tx)
-            .await?;
-        if !job_ids.is_empty() {
-            sqlx::query("DELETE FROM transcripts WHERE job_id = ANY($1)")
-                .bind(&job_ids)
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query("DELETE FROM jobs WHERE id = ANY($1)")
-                .bind(&job_ids)
-                .execute(&mut *tx)
-                .await?;
-        }
-        sqlx::query("DELETE FROM transcripts WHERE session_id = $1")
-            .bind(session_id)
-            .execute(&mut *tx)
-            .await?;
-        for object in &audio {
-            sqlx::query("DELETE FROM audio_objects WHERE id = $1")
-                .bind(object.id.0)
-                .execute(&mut *tx)
-                .await?;
-        }
-        sqlx::query("DELETE FROM recordings WHERE id = $1")
-            .bind(id.0)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("DELETE FROM sessions WHERE id = $1")
-            .bind(session_id)
-            .execute(&mut *tx)
-            .await?;
+        let deletion = delete_recording_in_tx(&mut tx, id).await?;
         tx.commit().await?;
-        Ok(Some(RecordingDeletion {
-            audio,
-            chunk_keys: chunk_keys
-                .into_iter()
-                .map(|key| (destination.clone(), key))
-                .collect(),
-        }))
+        Ok(deletion)
     }
 
     /// Returns final transcript rows (including superseded finals) for a session.
@@ -602,7 +551,8 @@ impl Store {
             "SELECT t.stream_id, t.channel_index, t.status, t.content, t.created_at::text \
              FROM transcripts t JOIN jobs j ON j.id = t.job_id \
              WHERE j.session_id = $1 AND t.status IN ('final', 'superseded') \
-             ORDER BY t.stream_id NULLS FIRST, t.channel_index NULLS FIRST, t.created_at DESC",
+             ORDER BY t.stream_id NULLS FIRST, t.channel_index NULLS FIRST, \
+                      t.created_at DESC, t.id DESC",
         )
         .bind(session_id.0)
         .fetch_all(&self.pool)
@@ -621,6 +571,88 @@ impl Store {
             })
             .collect()
     }
+}
+
+pub(crate) async fn delete_recording_in_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    id: RecordingId,
+) -> Result<Option<RecordingDeletion>, StoreError> {
+    let row = sqlx::query("SELECT session_id FROM recordings WHERE id = $1 FOR UPDATE")
+        .bind(id.0)
+        .fetch_optional(&mut **tx)
+        .await?;
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let session_id: Uuid = row.try_get("session_id")?;
+    let destination: String = sqlx::query_scalar("SELECT destination FROM sessions WHERE id = $1")
+        .bind(session_id)
+        .fetch_one(&mut **tx)
+        .await?;
+    let chunk_keys: Vec<String> =
+        sqlx::query_scalar("SELECT object_key FROM session_chunks WHERE session_id = $1")
+            .bind(session_id)
+            .fetch_all(&mut **tx)
+            .await?;
+    let audio_rows = sqlx::query(
+        "SELECT DISTINCT a.id, a.destination, a.object_key, a.media_type, a.size_bytes \
+         FROM audio_objects a \
+         WHERE a.session_id = $1 \
+            OR a.id IN (SELECT j.audio_id FROM jobs j \
+                        WHERE j.session_id = $1 AND j.audio_id IS NOT NULL)",
+    )
+    .bind(session_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut audio = Vec::new();
+    for audio_row in audio_rows {
+        audio.push(AudioObject {
+            id: AudioObjectId(audio_row.try_get("id")?),
+            destination: audio_row.try_get("destination")?,
+            object_key: audio_row.try_get("object_key")?,
+            media_type: audio_row.try_get("media_type")?,
+            size_bytes: audio_row.try_get("size_bytes")?,
+        });
+    }
+    let job_ids: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM jobs WHERE session_id = $1")
+        .bind(session_id)
+        .fetch_all(&mut **tx)
+        .await?;
+    if !job_ids.is_empty() {
+        sqlx::query("DELETE FROM transcripts WHERE job_id = ANY($1)")
+            .bind(&job_ids)
+            .execute(&mut **tx)
+            .await?;
+        sqlx::query("DELETE FROM jobs WHERE id = ANY($1)")
+            .bind(&job_ids)
+            .execute(&mut **tx)
+            .await?;
+    }
+    sqlx::query("DELETE FROM transcripts WHERE session_id = $1")
+        .bind(session_id)
+        .execute(&mut **tx)
+        .await?;
+    for object in &audio {
+        sqlx::query("DELETE FROM audio_objects WHERE id = $1")
+            .bind(object.id.0)
+            .execute(&mut **tx)
+            .await?;
+    }
+    sqlx::query("DELETE FROM recordings WHERE id = $1")
+        .bind(id.0)
+        .execute(&mut **tx)
+        .await?;
+    sqlx::query("DELETE FROM sessions WHERE id = $1")
+        .bind(session_id)
+        .execute(&mut **tx)
+        .await?;
+    Ok(Some(RecordingDeletion {
+        audio,
+        chunk_keys: chunk_keys
+            .into_iter()
+            .map(|key| (destination.clone(), key))
+            .collect(),
+    }))
 }
 
 fn recording_from_row(row: sqlx::postgres::PgRow) -> Result<RecordingRecord, StoreError> {

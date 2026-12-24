@@ -140,8 +140,11 @@ async fn serve_stream(
         }
     }
 
+    let mut tick = tokio::time::interval(Duration::from_millis(300));
     loop {
-        let message = match socket.recv().await {
+        tokio::select! {
+            message = socket.recv() => {
+        let message = match message {
             Some(Ok(message)) => message,
             _ => break,
         };
@@ -262,7 +265,7 @@ async fn serve_stream(
                         Err(error) => {
                             let _ = send(
                                 &mut socket,
-                                json!({"type": "error", "code": "finalize_failed", "message": error}),
+                                json!({"type": "error", "code": "finalize_failed", "message": error.to_string()}),
                             )
                             .await;
                         }
@@ -305,8 +308,33 @@ async fn serve_stream(
         if let Ok(Some(updated)) = state.store.get_session(session.id).await {
             session = updated;
         }
+            }
+            _ = tick.tick() => {
+                if matches!(state.store.get_recording(record.id).await, Ok(None)) {
+                    let _ = send(&mut socket, json!({"type": "deleted"})).await;
+                    break;
+                }
+                if let Ok(events) = state
+                    .store
+                    .list_recording_events(record.id, cursor, 100)
+                    .await
+                {
+                    for event in events {
+                        cursor = cursor.max(event.id);
+                        if send(
+                            &mut socket,
+                            json!({"type": "event", "id": event.id, "event_type": event.event_type, "data": event.payload}),
+                        )
+                        .await
+                        .is_err()
+                        {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
     }
-    let _ = cursor;
 }
 
 async fn handle_draft(

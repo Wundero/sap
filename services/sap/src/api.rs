@@ -180,13 +180,53 @@ async fn upload_audio(
         .map_err(|_| ApiError::Internal("audio object is too large".into()))?;
     let audio = AudioObject {
         id,
-        destination,
-        object_key: key,
-        media_type,
+        destination: destination.clone(),
+        object_key: key.clone(),
+        media_type: media_type.clone(),
         size_bytes,
     };
-    state.store.create_audio(&audio).await?;
-    Ok(Json(json!({"id": id, "size_bytes": size_bytes})))
+    let session_id = match state
+        .store
+        .create_session(
+            &destination,
+            sap_domain::DraftMode::Server,
+            &media_type,
+            json!({}),
+        )
+        .await
+    {
+        Ok(session_id) => session_id,
+        Err(error) => {
+            let _ = audio_store.delete(&key).await;
+            return Err(error.into());
+        }
+    };
+    let recording_id = match state
+        .store
+        .create_recording(
+            session_id,
+            sap_domain::RecordingSource::Upload,
+            None,
+            Some(size_bytes),
+            None,
+        )
+        .await
+    {
+        Ok(recording_id) => recording_id,
+        Err(error) => {
+            let _ = audio_store.delete(&key).await;
+            return Err(error.into());
+        }
+    };
+    if let Err(error) = state.store.create_audio_linked(&audio, session_id).await {
+        let _ = audio_store.delete(&key).await;
+        return Err(error.into());
+    }
+    Ok(Json(json!({
+        "id": id,
+        "size_bytes": size_bytes,
+        "recording_id": recording_id,
+    })))
 }
 
 #[derive(Deserialize)]
@@ -248,10 +288,24 @@ async fn get_job(
 #[derive(Debug)]
 pub(crate) enum ApiError {
     BadRequest(String),
+    Conflict(String),
     NotFound(String),
     Unavailable(String),
     Upstream(String),
     Internal(String),
+}
+
+impl std::fmt::Display for ApiError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BadRequest(message)
+            | Self::Conflict(message)
+            | Self::NotFound(message)
+            | Self::Unavailable(message)
+            | Self::Upstream(message) => formatter.write_str(message),
+            Self::Internal(_) => formatter.write_str("internal server error"),
+        }
+    }
 }
 
 impl From<sap_store::StoreError> for ApiError {
@@ -264,6 +318,7 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, message) = match self {
             Self::BadRequest(message) => (StatusCode::BAD_REQUEST, message),
+            Self::Conflict(message) => (StatusCode::CONFLICT, message),
             Self::NotFound(message) => (StatusCode::NOT_FOUND, message),
             Self::Unavailable(message) => (StatusCode::SERVICE_UNAVAILABLE, message),
             Self::Upstream(message) => (StatusCode::BAD_GATEWAY, message),

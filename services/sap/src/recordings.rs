@@ -204,38 +204,29 @@ pub(crate) async fn get_revisions(
         .store
         .list_final_transcript_history(record.session_id)
         .await?;
-    let mut totals: BTreeMap<(u16, u16), usize> = BTreeMap::new();
-    for (stream, channel, _, _, _) in &history {
-        *totals
-            .entry((stream.unwrap_or(0), channel.unwrap_or(0)))
-            .or_default() += 1;
-    }
-    let mut seen: BTreeMap<(u16, u16), usize> = BTreeMap::new();
-    let mut revisions = Vec::with_capacity(history.len());
-    for (stream, channel, status, content, created_at) in history {
-        let key = (stream.unwrap_or(0), channel.unwrap_or(0));
+    let grouped = final_revisions(history);
+    let mut revisions = Vec::new();
+    for ((stream, channel), entries) in grouped {
         if let Some(filter_stream) = query.stream_id
-            && filter_stream != key.0
+            && filter_stream != stream
         {
             continue;
         }
         if let Some(filter_channel) = query.channel_index
-            && filter_channel != key.1
+            && filter_channel != channel
         {
             continue;
         }
-        let index = seen.entry(key).or_default();
-        let total = totals.get(&key).copied().unwrap_or(1);
-        let revision = total.saturating_sub(*index);
-        *index += 1;
-        revisions.push(json!({
-            "stream_id": key.0,
-            "channel_index": key.1,
-            "revision": revision,
-            "status": status,
-            "transcript": content,
-            "created_at": created_at,
-        }));
+        for entry in entries {
+            revisions.push(json!({
+                "stream_id": stream,
+                "channel_index": channel,
+                "revision": entry.revision,
+                "status": entry.status,
+                "transcript": entry.transcript,
+                "created_at": entry.created_at,
+            }));
+        }
     }
     Ok(Json(json!({"revisions": revisions})))
 }
@@ -408,7 +399,7 @@ pub(crate) async fn transcribe_again(
     let record = require_recording(&state, RecordingId(id)).await?;
     let session = require_session(&state, record.session_id).await?;
     if session.status == SessionStatus::Open {
-        return Err(ApiError::BadRequest(
+        return Err(ApiError::Conflict(
             "cannot reprocess an open recording".into(),
         ));
     }
@@ -418,7 +409,7 @@ pub(crate) async fn transcribe_again(
         .create_session_transcription_jobs(record.session_id, &policy)
         .await
         .map_err(|error| match error {
-            sap_store::StoreError::Validation(message) => ApiError::BadRequest(message),
+            sap_store::StoreError::Validation(message) => ApiError::Conflict(message),
             other => ApiError::from(other),
         })?;
     Ok(Json(json!({"job_ids": jobs})))
@@ -491,103 +482,87 @@ pub(crate) async fn finalize_http(
     Json(request): Json<FinalizeRequest>,
 ) -> Result<Json<Value>, ApiError> {
     let record = require_recording(&state, RecordingId(id)).await?;
-    let jobs = finalize_recording(&state, &record, request.checksum_sha256.as_deref())
-        .await
-        .map_err(ApiError::BadRequest)?;
+    let jobs = finalize_recording(&state, &record, request.checksum_sha256.as_deref()).await?;
     Ok(Json(json!({"job_ids": jobs})))
 }
 
-/// Verifies upload size/checksum and closes the recording input session.
+/// Verifies upload size/checksum and closes the recording input session atomically.
 pub(crate) async fn finalize_recording(
     state: &AppState,
     record: &RecordingRecord,
     final_checksum: Option<&str>,
-) -> Result<Vec<JobId>, String> {
-    let session = require_session(state, record.session_id)
-        .await
-        .map_err(|_| "session not found".to_owned())?;
-    if session.status == SessionStatus::Closed {
-        return state
-            .store
-            .close_session(record.session_id)
-            .await
-            .map_err(|error| error.to_string());
-    }
+) -> Result<Vec<JobId>, ApiError> {
     if let Some(checksum) = final_checksum
         && !is_sha256_hex(checksum)
     {
-        return Err("checksum_sha256 must be a 64-character hex digest".into());
-    }
-    let chunks = state
-        .store
-        .list_session_chunks(record.session_id)
-        .await
-        .map_err(|error| error.to_string())?;
-    if chunks.is_empty() {
-        return Err("recording has no committed audio".into());
-    }
-    let total_size: i64 = chunks.iter().map(|chunk| chunk.size_bytes).sum();
-    if let Some(expected) = record.expected_size_bytes
-        && expected != total_size
-    {
-        return Err(format!(
-            "uploaded size {total_size} does not match declared size {expected}"
+        return Err(ApiError::BadRequest(
+            "checksum_sha256 must be a 64-character hex digest".into(),
         ));
     }
-    let checksum = final_checksum.or(record.checksum_sha256.as_deref());
-    if let Some(expected) = checksum {
-        let actual = checksum_for_chunks(state, record.session_id).await?;
-        if !actual.eq_ignore_ascii_case(expected) {
-            return Err(format!(
-                "uploaded checksum {actual} does not match declared checksum {expected}"
-            ));
-        }
-        if record.checksum_sha256.is_none() {
-            state
-                .store
-                .set_recording_checksum(record.id, &actual)
-                .await
-                .map_err(|error| error.to_string())?;
-        }
-    }
-    state
-        .store
-        .close_session(record.session_id)
-        .await
-        .map_err(|error| error.to_string())
-}
-
-async fn checksum_for_chunks(state: &AppState, session_id: SessionId) -> Result<String, String> {
-    let session = require_session(state, session_id)
-        .await
-        .map_err(|_| "session not found".to_owned())?;
-    let store = state
-        .audio_stores
-        .get(&session.destination)
-        .ok_or_else(|| "destination unavailable".to_owned())?;
-    let chunks = state
-        .store
-        .list_session_chunks(session_id)
-        .await
-        .map_err(|error| error.to_string())?;
-    let mut hasher = Sha256::new();
-    for chunk in chunks {
-        let mut reader = store
-            .get(&chunk.object_key)
-            .await
-            .map_err(|error| error.to_string())?;
-        let mut buffer = vec![0_u8; 64 * 1024];
-        loop {
-            let read = tokio::io::AsyncReadExt::read(&mut reader, &mut buffer)
-                .await
-                .map_err(|error| error.to_string())?;
-            if read == 0 {
-                break;
+    let session = require_session(state, record.session_id).await?;
+    let destination = session.destination.clone();
+    let expected_size = record.expected_size_bytes;
+    let recorded_checksum = record.checksum_sha256.clone();
+    let expected_checksum = final_checksum
+        .map(str::to_owned)
+        .or_else(|| recorded_checksum.clone());
+    let state = state.clone();
+    let store = state.store.clone();
+    store
+        .finalize_session_with::<_, _, ApiError>(record.session_id, move |chunks| {
+            let state = state.clone();
+            async move {
+                if chunks.is_empty() {
+                    return Err(ApiError::BadRequest(
+                        "recording has no committed audio".into(),
+                    ));
+                }
+                let total_size: i64 = chunks.iter().map(|chunk| chunk.size_bytes).sum();
+                if let Some(expected) = expected_size
+                    && expected != total_size
+                {
+                    return Err(ApiError::BadRequest(format!(
+                        "uploaded size {total_size} does not match declared size {expected}"
+                    )));
+                }
+                let mut computed_checksum = None;
+                if let Some(expected) = expected_checksum.as_deref() {
+                    let store = state
+                        .audio_stores
+                        .get(&destination)
+                        .ok_or_else(|| ApiError::Unavailable("destination unavailable".into()))?;
+                    let mut hasher = Sha256::new();
+                    for chunk in &chunks {
+                        let mut reader = store.get(&chunk.object_key).await.map_err(|error| {
+                            ApiError::Internal(format!("failed to read chunk: {error}"))
+                        })?;
+                        let mut buffer = vec![0_u8; 64 * 1024];
+                        loop {
+                            let read = tokio::io::AsyncReadExt::read(&mut reader, &mut buffer)
+                                .await
+                                .map_err(|error| {
+                                    ApiError::Internal(format!("failed to read chunk: {error}"))
+                                })?;
+                            if read == 0 {
+                                break;
+                            }
+                            hasher.update(&buffer[..read]);
+                        }
+                    }
+                    let actual = hex_digest(&hasher.finalize());
+                    if !actual.eq_ignore_ascii_case(expected) {
+                        return Err(ApiError::BadRequest(format!(
+                            "uploaded checksum {actual} does not match declared checksum {expected}"
+                        )));
+                    }
+                    if recorded_checksum.is_none() {
+                        computed_checksum = Some(actual);
+                    }
+                }
+                Ok(computed_checksum)
             }
-            hasher.update(&buffer[..read]);
-        }
-    }
-    Ok(hex_digest(&hasher.finalize()))
+        })
+        .await
 }
 
 fn hex_digest(bytes: &[u8]) -> String {
@@ -617,6 +592,40 @@ async fn require_session(state: &AppState, id: SessionId) -> Result<SessionRecor
         .get_session(id)
         .await?
         .ok_or_else(|| ApiError::NotFound("session not found".into()))
+}
+
+type FinalHistoryRow = (Option<u16>, Option<u16>, String, Value, String);
+
+struct PartRevision {
+    revision: usize,
+    status: String,
+    transcript: Value,
+    created_at: String,
+}
+
+fn final_revisions(history: Vec<FinalHistoryRow>) -> BTreeMap<(u16, u16), Vec<PartRevision>> {
+    let mut totals: BTreeMap<(u16, u16), usize> = BTreeMap::new();
+    for (stream, channel, _, _, _) in &history {
+        *totals
+            .entry((stream.unwrap_or(0), channel.unwrap_or(0)))
+            .or_default() += 1;
+    }
+    let mut seen: BTreeMap<(u16, u16), usize> = BTreeMap::new();
+    let mut grouped: BTreeMap<(u16, u16), Vec<PartRevision>> = BTreeMap::new();
+    for (stream, channel, status, transcript, created_at) in history {
+        let key = (stream.unwrap_or(0), channel.unwrap_or(0));
+        let index = seen.entry(key).or_default();
+        let total = totals.get(&key).copied().unwrap_or(1);
+        let revision = total.saturating_sub(*index);
+        *index += 1;
+        grouped.entry(key).or_default().push(PartRevision {
+            revision,
+            status,
+            transcript,
+            created_at,
+        });
+    }
+    grouped
 }
 
 /// Builds the full recording state snapshot shared by REST and WebSocket clients.
@@ -655,30 +664,11 @@ pub(crate) async fn snapshot(
             },
         );
     }
-    let finals = state
-        .store
-        .get_session_transcripts(record.session_id)
-        .await?;
-    let mut finals_map: BTreeMap<(u16, u16), (Value, usize)> = BTreeMap::new();
-    for entry in finals {
-        let key = (
-            entry.stream_id.unwrap_or(0),
-            entry.channel_index.unwrap_or(0),
-        );
-        let value = serde_json::to_value(&entry.transcript)
-            .map_err(|error| ApiError::Internal(error.to_string()))?;
-        finals_map.insert(key, (value, 1));
-    }
     let history = state
         .store
         .list_final_transcript_history(record.session_id)
         .await?;
-    for (stream, channel, _, _, _) in history {
-        let key = (stream.unwrap_or(0), channel.unwrap_or(0));
-        if let Some(entry) = finals_map.get_mut(&key) {
-            entry.1 += 1;
-        }
-    }
+    let revision_map = final_revisions(history);
     let progress_map: BTreeMap<(u16, u16), &sap_store::UploadPartProgress> = progress
         .iter()
         .map(|part| ((part.stream_id, part.channel_index), part))
@@ -696,7 +686,9 @@ pub(crate) async fn snapshot(
         if job_active {
             processing = true;
         }
-        let final_entry = finals_map.get(&key);
+        let revisions = revision_map.get(&key);
+        let final_entry =
+            revisions.and_then(|entries| entries.iter().find(|entry| entry.status == "final"));
         let status = if final_entry.is_some() {
             RecordingPartStatus::Ready
         } else if job.is_some_and(|job| job.status == "failed") {
@@ -724,8 +716,8 @@ pub(crate) async fn snapshot(
             "acked_chunks": progress.map_or(0, |part| part.acked_chunks),
             "next_sequence": progress.map_or(0, |part| part.next_sequence),
             "bytes_acked": progress.map_or(0, |part| part.bytes_acked),
-            "revision": final_entry.map_or(0, |entry| entry.1),
-            "transcript": final_entry.map(|entry| &entry.0),
+            "revision": revisions.map_or(0, Vec::len),
+            "transcript": final_entry.map(|entry| &entry.transcript),
         }));
     }
     let status = derive_recording_status(input_open, record.source, &part_statuses, processing);

@@ -47,11 +47,14 @@ jobs:
             ${{ runner.os }}-cargo-
       - name: Format
         run: cargo fmt -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server -- --check
-      - name: Clippy
-        run: cargo clippy -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server --all-targets --all-features -- -D warnings
-      - name: Platform tests
-        run: cargo test -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server
+      - name: Clippy feature-gated code
+        run: cargo clippy -p sap-server --features acoustic-wake --bin sap -- -D warnings
+      # Lint workspace crates during the test build so clippy and tests share compilation output.
+      - name: Platform tests (with clippy)
+        run: cargo test --all-targets -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server
         env:
+          RUSTC_WORKSPACE_WRAPPER: clippy-driver
+          CLIPPY_ARGS: -Dwarnings
           TEST_DATABASE_URL: postgres://sap:sap@localhost:5432/sap
       - name: Start SeaweedFS S3 service
         run: |
@@ -74,6 +77,8 @@ jobs:
       - name: S3 integration test
         run: cargo test -p sap-audio-store --features s3 --test s3_integration
         env:
+          RUSTC_WORKSPACE_WRAPPER: clippy-driver
+          CLIPPY_ARGS: -Dwarnings
           TEST_S3_ENDPOINT: http://localhost:8333
           REQUIRE_S3_TESTS: "1"
       - name: Check model services

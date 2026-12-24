@@ -74,10 +74,11 @@ Review the release pull request before merging. Pull requests are checked by the
 modifying the repository. The release PR commit is created through GitHub's API so
 it is signed like a change made in the web UI.
 
-The workflow uses the `release` environment, which is restricted to `main`. Store
-`RELEASE_TOKEN` as a secret on that environment, not at repository level; do not
-keep a repository-level copy. Use a fine-grained token limited to this repository
-with read/write access to contents and pull requests. The default `GITHUB_TOKEN`
+The workflow uses the `release` environment, which is restricted to `main`. It
+mints a short-lived token from a GitHub App installed only on this repository.
+Store the app ID and private key as `RELEASE_APP_ID` and
+`RELEASE_APP_PRIVATE_KEY` secrets on that environment. The app needs contents
+and pull-request write permissions; no PAT is required. The default `GITHUB_TOKEN`
 is not used because pull requests it creates do not trigger CI. Required reviewers
 can be added to the environment to approve each release run.
 

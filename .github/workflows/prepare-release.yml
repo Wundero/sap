@@ -32,8 +32,18 @@ jobs:
       - name: Prepare versions and changelogs
         id: prepare
         run: scripts/prepare-release.sh
+      - uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        id: app-token
+        if: steps.prepare.outputs.changed == 'true'
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: Wundero
+          repositories: sap
+          permission-contents: write
+          permission-pull-requests: write
       - name: Open or update release PR
         if: steps.prepare.outputs.changed == 'true'
         env:
-          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          RELEASE_TOKEN: ${{ steps.app-token.outputs.token }}
         run: bun scripts/create-release-pr.mjs

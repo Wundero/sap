@@ -74,9 +74,12 @@ Review the release pull request before merging. Pull requests are checked by the
 modifying the repository. The release PR commit is created through GitHub's API so
 it is signed like a change made in the web UI.
 
-The workflow needs a repository secret named `RELEASE_TOKEN`. Use a fine-grained
-token with read/write access to contents and pull requests. The default
-`GITHUB_TOKEN` is not used because pull requests it creates do not trigger CI.
+The workflow uses the `release` environment, which is restricted to `main`. Store
+`RELEASE_TOKEN` as a secret on that environment, not at repository level; do not
+keep a repository-level copy. Use a fine-grained token limited to this repository
+with read/write access to contents and pull requests. The default `GITHUB_TOKEN`
+is not used because pull requests it creates do not trigger CI. Required reviewers
+can be added to the environment to approve each release run.
 
 After a release pull request merges, the consumed change files are gone, so the
 workflow makes no further changes until new change files are added.

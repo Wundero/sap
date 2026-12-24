@@ -72,21 +72,21 @@ async fn upload_recording_resumes_checks_checksums_and_deletes() {
             .unwrap();
     assert_eq!(next_json(&mut socket).await["type"], "snapshot");
     let frame = sap_server::upload::encode_chunk(0, 0, 0, &wav);
-    socket.send(Message::Binary(frame.clone())).await.unwrap();
+    socket.send(Message::binary(frame.clone())).await.unwrap();
     let ack = next_json(&mut socket).await;
     assert_eq!(ack["type"], "chunk_ack");
     assert_eq!(ack["watermark"], 1);
-    socket.send(Message::Binary(frame.clone())).await.unwrap();
+    socket.send(Message::binary(frame.clone())).await.unwrap();
     assert_eq!(next_json(&mut socket).await["watermark"], 1);
 
     let conflict = sap_server::upload::encode_chunk(0, 0, 0, b"different");
-    socket.send(Message::Binary(conflict)).await.unwrap();
+    socket.send(Message::binary(conflict)).await.unwrap();
     let error = next_json(&mut socket).await;
     assert_eq!(error["type"], "error");
     assert_eq!(error["code"], "sequence_conflict");
 
     let gap = sap_server::upload::encode_chunk(0, 0, 2, b"gap");
-    socket.send(Message::Binary(gap)).await.unwrap();
+    socket.send(Message::binary(gap)).await.unwrap();
     assert_eq!(next_json(&mut socket).await["code"], "sequence_gap");
 
     let feedback: Value = client

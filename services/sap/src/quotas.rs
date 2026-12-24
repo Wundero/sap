@@ -65,7 +65,7 @@ impl Reservation {
         amount: i64,
         ttl_seconds: i64,
     ) -> Result<Self, ApiError> {
-        let id = Uuid::new_v4();
+        let id = Uuid::now_v7();
         state
             .store
             .reserve_quota(

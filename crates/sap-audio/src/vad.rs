@@ -27,6 +27,7 @@ impl VadDetector {
     /// Hysteresis requires at least 7 consecutive speech frames to open a
     /// segment and at least 13 consecutive silence frames to close one.
     #[must_use]
+    #[tracing::instrument(level = "debug", skip_all, fields(samples = audio.samples.len(), sample_rate = audio.sample_rate))]
     pub fn detect_speech(&self, audio: &AudioData) -> Vec<SpeechSegment> {
         const FRAME_LEN: usize = 256;
         const FRAME_SECONDS: f64 = 0.016;
@@ -60,7 +61,7 @@ impl VadDetector {
             frame.fill(0.0);
             frame[..end - start].copy_from_slice(&samples[start..end]);
 
-            let is_speech = detector.predict_f32(&frame) >= 0.5;
+            let is_speech = detector.predict(&frame[..]).as_f32() >= 0.5;
 
             if is_speech {
                 if !in_speech {

@@ -1,48 +1,42 @@
-# vllm-qwen3-asr — Qwen3-ASR via vLLM
+# vllm-qwen3-asr — Qwen3-ASR service
 
-Model-serving service for Qwen3-ASR (1.7B) using vLLM's serving backend.
+Qwen3-ASR (1.7B) served with the official `qwen-asr` runtime using its transformers backend.
+The service directory name is retained for compatibility with existing deployment config.
+It requires an NVIDIA GPU with CUDA.
 
 ## Endpoints
 
 ### GET /health
-Returns model loading status.
+
+Returns `{"status":"ok"}` after model loading completes.
 
 ### POST /v1/chat/completions
-OpenAI-compatible chat completions endpoint with audio input support.
 
-**Request format:**
-```json
-{
-  "model": "qwen3-asr",
-  "messages": [
-    {
-      "role": "user",
-      "content": [
-        {"type": "audio", "audio": "<base64-encoded-audio>"},
-        {"type": "text", "text": "Transcribe the audio."}
-      ]
-    }
-  ],
-  "max_tokens": 1024,
-  "temperature": 0.0,
-  "logprobs": true,
-  "top_logprobs": 5
-}
-```
+Accepts the speech-platform chat-completions request. Audio is base64-encoded 16-bit PCM
+WAV in a content item with `"type": "audio"`. An optional text item
+`"The language is en."` forces English; common language codes (including `ar`, `de`, `en`,
+`es`, `fr`, `hi`, `it`, `ja`, `ko`, `nl`, `pl`, `pt`, `ru`, `tr`, and `zh`, with optional
+region suffixes) map to Qwen language names. Unmapped codes fall back to automatic language
+detection.
 
-**Response format:**
-Standard OpenAI chat completion response with `choices[0].message.content` containing transcript
-and `choices[0].logprobs` containing per-token log probabilities.
+The response contains the recognized text at `choices[0].message.content` and generated
+token log-probabilities in `choices[0].logprobs`. The Rust client groups those tokens into
+words and uses the average token confidence for each word.
 
 ## Environment Variables
 
 | Variable | Default | Description |
-|----------|---------|-------------|
-| `MODEL_PATH` | `/models/qwen3-asr-1.7b` | Path to Qwen3-ASR model weights |
-| `PORT` | `8000` | HTTP server port |
+|---|---|---|
+| `MODEL_PATH` | `/models/qwen3-asr-1.7b` | Path to the downloaded model directory |
+| `PORT` | `8000` | HTTP port inside the container |
 
-## GPU Requirements
+## Local setup
 
-- NVIDIA GPU with CUDA 12.4+
-- Minimum 8GB VRAM for 1.7B model
-- 16GB+ recommended for 0.6B quantized variant
+Download the pinned weights with `scripts/fetch-models.sh`, then start the ASR profile:
+
+```bash
+docker compose -f docker/platform-compose.yml --profile asr up -d --build \
+  vllm-qwen3-asr onnx-whisper onnx-parakeet
+```
+
+The service is published as `http://localhost:8085` by the compose file.

@@ -12,15 +12,16 @@ name = "sap"
 path = "src/main.rs"
 
 [dependencies]
+thiserror.workspace = true
 async-stream = "0.3"
 async-trait.workspace = true
 axum.workspace = true
 bytes = "1"
-chrono = "0.4"
+chrono.workspace = true
 futures-util = "0.3"
-hmac = "0.12"
-hickory-resolver = "0.25"
-jsonwebtoken = "9"
+hmac = "0.13"
+hickory-resolver = "0.26"
+jsonwebtoken = { version = "12", features = ["rust_crypto"] }
 sap-audio-store = { path = "../../crates/sap-audio-store", features = ["s3"] }
 sap-domain = { path = "../../crates/sap-domain" }
 sap-processing = { path = "../../crates/sap-processing" }
@@ -34,11 +35,11 @@ serde_json.workspace = true
 sha2.workspace = true
 tokio.workspace = true
 tokio-util = { version = "0.7", features = ["io"] }
-toml = "0.9"
+toml = "1"
 tracing.workspace = true
 tracing-subscriber.workspace = true
-utoipa = { version = "5", features = ["uuid", "chrono"] }
 uuid.workspace = true
+utoipa = { version = "5", features = ["uuid", "chrono"] }
 
 [dev-dependencies]
 hyper = { version = "1", features = ["server", "http1"] }

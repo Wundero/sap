@@ -63,7 +63,7 @@ impl WorkHandler for TranscriptionHandler {
             .job_user_ref(claim.job_id)
             .await
             .map_err(|error| HandlerError::new(error.to_string()))?;
-        let quota_id = uuid::Uuid::new_v4();
+        let quota_id = uuid::Uuid::now_v7();
         let estimate = estimate_processed_audio_seconds(audio.size_bytes, &audio.media_type);
         self.store
             .reserve_quota(

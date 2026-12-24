@@ -85,9 +85,11 @@ impl Store {
         let cipher = Aes256Gcm::new_from_slice(&key)
             .map_err(|error| StoreError::Configuration(error.to_string()))?;
         let nonce_uuid = Uuid::new_v4();
-        let nonce = Nonce::from_slice(&nonce_uuid.as_bytes()[..12]);
+        let nonce_bytes = &nonce_uuid.as_bytes()[..12];
+        let nonce = Nonce::try_from(nonce_bytes)
+            .map_err(|_| StoreError::InvalidData("invalid idempotency nonce".into()))?;
         let encrypted = cipher
-            .encrypt(nonce, body)
+            .encrypt(&nonce, body)
             .map_err(|_| StoreError::InvalidData("failed to encrypt idempotent response".into()))?;
         let mut stored = Vec::with_capacity(RESPONSE_PREFIX.len() + 12 + encrypted.len());
         stored.extend_from_slice(RESPONSE_PREFIX);
@@ -119,8 +121,10 @@ impl Store {
         }
         let cipher = Aes256Gcm::new_from_slice(&key)
             .map_err(|error| StoreError::Configuration(error.to_string()))?;
+        let nonce = Nonce::try_from(&ciphertext[..12])
+            .map_err(|_| StoreError::InvalidData("invalid idempotency nonce".into()))?;
         let plain = cipher
-            .decrypt(Nonce::from_slice(&ciphertext[..12]), &ciphertext[12..])
+            .decrypt(&nonce, &ciphertext[12..])
             .map_err(|_| StoreError::InvalidData("failed to decrypt idempotent response".into()))?;
         Ok(plain)
     }

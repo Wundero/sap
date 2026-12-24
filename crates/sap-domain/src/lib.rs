@@ -23,10 +23,10 @@ macro_rules! id_type {
         pub struct $name(pub Uuid);
 
         impl $name {
-            /// Creates a new random identifier.
+            /// Creates a new time-ordered identifier.
             #[must_use]
             pub fn new() -> Self {
-                Self(Uuid::new_v4())
+                Self(Uuid::now_v7())
             }
         }
 
@@ -152,4 +152,16 @@ pub struct Job {
     pub policy: serde_json::Value,
     /// Current lifecycle state.
     pub status: JobStatus,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identifiers_use_time_ordered_uuid_v7() {
+        assert_eq!(JobId::new().0.get_version_num(), 7);
+        assert_eq!(SessionId::new().0.get_version_num(), 7);
+        assert_eq!(RecordingId::new().0.get_version_num(), 7);
+    }
 }

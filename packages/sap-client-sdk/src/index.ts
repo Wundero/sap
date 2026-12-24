@@ -13,7 +13,6 @@ import { createStorage, frameKey } from "./opfs-store";
 import type { OPFSStore } from "./opfs-store";
 import { registerServiceWorker, unregisterServiceWorker } from "./sw-register";
 import type {
-  DeliveryError,
   DeliveryPath,
   RecorderState,
   ReliableAudioRecorderConfig,

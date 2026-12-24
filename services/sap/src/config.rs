@@ -36,6 +36,8 @@ pub struct Config {
     pub worker_id: String,
     pub worker_concurrency: usize,
     pub worker_queues: Vec<String>,
+    pub log_filter: Option<String>,
+    pub log_format: String,
 }
 
 #[derive(Default, Deserialize)]
@@ -58,6 +60,8 @@ struct FileConfig {
     wake: WakeConfig,
     #[serde(default)]
     retention: RetentionConfig,
+    #[serde(default)]
+    logging: LoggingConfig,
 }
 
 #[derive(Default, Deserialize)]
@@ -123,6 +127,12 @@ struct WakeConfig {
 #[derive(Default, Deserialize)]
 struct RetentionConfig {
     seconds: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+struct LoggingConfig {
+    filter: Option<String>,
+    format: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -239,6 +249,14 @@ impl Config {
         let retention_seconds = env_parse("SAP_RETENTION_SECONDS")?
             .or(file.retention.seconds)
             .unwrap_or(0);
+        let log_filter = std::env::var("SAP_LOG_FILTER").ok().or(file.logging.filter);
+        let log_format = std::env::var("SAP_LOG_FORMAT")
+            .ok()
+            .or(file.logging.format)
+            .unwrap_or_else(|| "text".into());
+        if !log_format.eq_ignore_ascii_case("text") && !log_format.eq_ignore_ascii_case("json") {
+            return Err("SAP_LOG_FORMAT/logging.format must be 'text' or 'json'".into());
+        }
         let worker_concurrency = env_parse("SAP_WORKER_CONCURRENCY")?
             .or(file.worker.concurrency)
             .unwrap_or(1);
@@ -254,7 +272,7 @@ impl Config {
             .or(file.worker.asr_tertiary_url);
         let asr_primary_weight = env_parse("SAP_ASR_PRIMARY_WEIGHT")?
             .or(file.worker.asr_primary_weight)
-            .unwrap_or(1.5);
+            .unwrap_or(1.0);
         let asr_secondary_weight = env_parse("SAP_ASR_SECONDARY_WEIGHT")?
             .or(file.worker.asr_secondary_weight)
             .unwrap_or(0.8);
@@ -306,6 +324,8 @@ impl Config {
                 .unwrap_or_else(|| format!("worker-{}", std::process::id())),
             worker_concurrency,
             worker_queues,
+            log_filter,
+            log_format,
         })
     }
 }

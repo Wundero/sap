@@ -1,0 +1,25 @@
+[package]
+name = "sap-asr-eval"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+tracing.workspace = true
+tracing-subscriber.workspace = true
+async-trait.workspace = true
+futures-util = "0.3"
+reqwest.workspace = true
+sap-domain = { path = "../sap-domain" }
+sap-processing = { path = "../sap-processing" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+unicode-normalization = "0.1"
+url.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+hound.workspace = true
+tempfile = "3"

@@ -24,6 +24,7 @@ pub const DEFAULT_MATCH_THRESHOLD: f32 = 0.7;
 /// Labels matching diarization speakers in `transcript` from snippet candidates.
 ///
 /// Non-WAV input and transcripts without diarization speakers are left unchanged.
+#[tracing::instrument(skip_all, level = "debug", fields(bytes = audio.bytes.len(), candidates = candidates.len(), threshold))]
 pub async fn match_speakers(
     audio: AudioInput<'_>,
     transcript: &mut Transcript,

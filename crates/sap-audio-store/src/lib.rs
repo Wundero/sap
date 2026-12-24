@@ -146,6 +146,7 @@ fn temp_suffix() -> String {
 
 #[async_trait]
 impl AudioStore for LocalAudioStore {
+    #[tracing::instrument(level = "debug", skip_all, fields(key))]
     async fn put(
         &self,
         key: &str,
@@ -178,6 +179,7 @@ impl AudioStore for LocalAudioStore {
         }
     }
 
+    #[tracing::instrument(level = "debug", skip_all, fields(key))]
     async fn get(&self, key: &str) -> Result<ByteStream, AudioStoreError> {
         let path = self.resolve(key)?;
         let file = tokio::fs::File::open(&path)
@@ -186,6 +188,7 @@ impl AudioStore for LocalAudioStore {
         Ok(Box::new(file))
     }
 
+    #[tracing::instrument(level = "debug", skip_all, fields(key))]
     async fn head(&self, key: &str) -> Result<AudioMetadata, AudioStoreError> {
         let path = self.resolve(key)?;
         let meta = tokio::fs::metadata(&path)
@@ -197,6 +200,7 @@ impl AudioStore for LocalAudioStore {
         })
     }
 
+    #[tracing::instrument(level = "debug", skip_all, fields(key))]
     async fn delete(&self, key: &str) -> Result<(), AudioStoreError> {
         let path = self.resolve(key)?;
         tokio::fs::remove_file(&path)

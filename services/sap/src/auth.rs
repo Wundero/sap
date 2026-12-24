@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use sap_domain::ResourceKind;
 
 use axum::Json;
-use axum::extract::FromRequestParts;
+use axum::extract::{FromRequestParts, OptionalFromRequestParts};
 use axum::http::header::WWW_AUTHENTICATE;
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, StatusCode};
@@ -214,11 +214,13 @@ impl Caller {
 }
 
 /// Authentication or authorization failure.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum AuthError {
     /// Missing or invalid credential.
+    #[error("unauthorized")]
     Unauthorized,
     /// Valid credential without permission.
+    #[error("forbidden")]
     Forbidden,
 }
 
@@ -515,7 +517,6 @@ impl IntoResponse for AuthError {
 /// Extractor for the caller inserted by the authentication middleware.
 pub struct AuthCaller(pub Caller);
 
-#[async_trait::async_trait]
 impl<S> FromRequestParts<S> for AuthCaller
 where
     S: Send + Sync,
@@ -529,6 +530,24 @@ where
             .cloned()
             .map(Self)
             .ok_or(AuthError::Unauthorized)
+    }
+}
+
+impl<S> OptionalFromRequestParts<S> for AuthCaller
+where
+    S: Send + Sync,
+{
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &S,
+    ) -> Result<Option<Self>, Self::Rejection> {
+        Ok(
+            <Self as FromRequestParts<S>>::from_request_parts(parts, state)
+                .await
+                .ok(),
+        )
     }
 }
 

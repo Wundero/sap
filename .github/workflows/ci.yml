@@ -16,6 +16,10 @@ jobs:
   platform:
     name: Platform (test + lint)
     runs-on: ubuntu-latest
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
 
     services:
       postgres:
@@ -32,27 +36,60 @@ jobs:
           --health-retries 10
 
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
-      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      - name: Restore Cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ~/.cargo/registry
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-v2-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-v2-
       - name: Format
         run: cargo fmt -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server -- --check
-      - name: Clippy
-        run: cargo clippy -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server --all-targets --all-features -- -D warnings
-      - name: Platform tests
-        run: cargo test -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server
+      - name: Install sherpa-onnx shared libraries
+        run: |
+          curl -fsSL -o /tmp/sherpa-onnx.tar.bz2 \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-linux-x64-shared-lib.tar.bz2"
+          sudo mkdir -p /opt/sherpa-onnx
+          sudo tar -xjf /tmp/sherpa-onnx.tar.bz2 -C /opt/sherpa-onnx --strip-components=1
+          rm /tmp/sherpa-onnx.tar.bz2
+          echo "SHERPA_ONNX_LIB_DIR=/opt/sherpa-onnx/lib" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=/opt/sherpa-onnx/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+      # Compile all platform tests once with clippy-driver so later test steps reuse the binaries.
+      - name: Clippy and compile platform tests
+        run: cargo test --all-features --all-targets --no-run -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server
         env:
+          RUSTC_WORKSPACE_WRAPPER: clippy-driver
+          CLIPPY_ARGS: -Dwarnings
+      - name: Platform tests
+        run: cargo test --all-features --all-targets -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server
+        env:
+          RUSTC_WORKSPACE_WRAPPER: clippy-driver
+          CLIPPY_ARGS: -Dwarnings
           TEST_DATABASE_URL: postgres://sap:sap@localhost:5432/sap
+      - name: Restore SeaweedFS image cache
+        id: seaweedfs-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/seaweedfs-4.59.tar
+          key: ${{ runner.os }}-seaweedfs-4.59
       - name: Start SeaweedFS S3 service
         run: |
+          if [ -f /tmp/seaweedfs-4.59.tar ]; then
+            docker load -i /tmp/seaweedfs-4.59.tar
+          else
+            docker image inspect chrislusf/seaweedfs:4.59 >/dev/null 2>&1 \
+              || docker pull chrislusf/seaweedfs:4.59
+            docker save -o /tmp/seaweedfs-4.59.tar chrislusf/seaweedfs:4.59
+          fi
           docker rm -f sap-s3 >/dev/null 2>&1 || true
           docker run --rm -d --name sap-s3 \
             -p 8333:8333 \
@@ -69,13 +106,31 @@ jobs:
           done
           docker logs sap-s3
           exit 1
+      - name: Save SeaweedFS image cache
+        if: github.ref == 'refs/heads/main' && steps.seaweedfs-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/seaweedfs-4.59.tar
+          key: ${{ runner.os }}-seaweedfs-4.59
       - name: S3 integration test
-        run: cargo test -p sap-audio-store --features s3 --test s3_integration
+        run: cargo test --all-features -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server --test s3_integration
         env:
+          RUSTC_WORKSPACE_WRAPPER: clippy-driver
+          CLIPPY_ARGS: -Dwarnings
           TEST_S3_ENDPOINT: http://localhost:8333
           REQUIRE_S3_TESTS: "1"
       - name: Check model services
         run: cargo check -p onnx-whisper -p onnx-parakeet -p onnx-diarization
+      - name: Save Cargo cache
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-v2-${{ hashFiles('**/Cargo.lock') }}
 
   python-services:
     name: Python model services (${{ matrix.service }})
@@ -91,8 +146,8 @@ jobs:
       run:
         working-directory: services/${{ matrix.service }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
       - run: uv sync --frozen
@@ -105,16 +160,45 @@ jobs:
       run:
         working-directory: packages/sap-client-sdk
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      - uses: oven-sh/setup-bun@f4d14e03ff726c06358e5557344e1da148b56cf7 # v1.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: latest
+      - name: Restore Bun packages
+        id: bun-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
       - run: bun install --frozen-lockfile
+      # Save from one Bun job so parallel main-branch jobs do not race on the shared key.
+      - name: Save Bun packages
+        if: github.ref == 'refs/heads/main' && steps.bun-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
       - run: bun run test
       - run: bun run typecheck
       - run: bun run lint
+      - name: Restore Playwright browsers
+        id: playwright-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-playwright-
       - name: Install Playwright browsers
         run: bunx playwright install --with-deps chromium firefox webkit
+      - name: Save Playwright browsers
+        if: github.ref == 'refs/heads/main' && steps.playwright-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('bun.lock') }}
       - name: Browser end-to-end tests
         run: bun run test:browser
 
@@ -122,10 +206,18 @@ jobs:
     name: Client SDK React (test + lint)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: latest
+      - name: Restore Bun packages
+        id: bun-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
       - run: bun install --frozen-lockfile
       - run: bun run --cwd packages/sap-client-sdk build
       - run: bun run test
@@ -142,10 +234,18 @@ jobs:
       run:
         working-directory: packages/sap-server-sdk
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: latest
+      - name: Restore Bun packages
+        id: bun-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
       - run: bun install --frozen-lockfile
       - run: bun run test
       - run: bun run typecheck

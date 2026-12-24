@@ -141,7 +141,9 @@ export class PcmAudioCapture {
       this.running = true;
     } catch (error) {
       await this.teardown(false);
-      throw error instanceof Error ? error : new Error(String(error));
+      const failure = error instanceof Error ? error : new Error(String(error));
+      this.onError?.(failure);
+      throw failure;
     }
   }
 

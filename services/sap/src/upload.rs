@@ -25,7 +25,8 @@ pub struct UploadChunk<'a> {
 }
 
 /// Upload failure with whether the connection should terminate.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, thiserror::Error)]
+#[error("{message}")]
 pub struct UploadError {
     /// Whether continuing the connection is pointless.
     pub fatal: bool,

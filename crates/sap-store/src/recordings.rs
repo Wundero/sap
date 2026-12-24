@@ -397,7 +397,7 @@ impl Store {
                 "draft text exceeds 4096 characters".into(),
             ));
         }
-        let draft_id = draft.draft_id.unwrap_or_else(Uuid::new_v4);
+        let draft_id = draft.draft_id.unwrap_or_else(Uuid::now_v7);
         let revision = i64::try_from(draft.revision.unwrap_or(1))
             .map_err(|_| StoreError::Validation("draft revision is too large".into()))?;
         if revision <= 0 {
@@ -438,7 +438,7 @@ impl Store {
                      end_ms = EXCLUDED.end_ms, text = EXCLUDED.text, received_at = now() \
                  WHERE EXCLUDED.revision > session_drafts.revision",
             )
-            .bind(Uuid::new_v4())
+            .bind(Uuid::now_v7())
             .bind(session_id.0)
             .bind(draft_id)
             .bind(revision)
@@ -465,7 +465,7 @@ impl Store {
                   text, tenant_id, app_id) \
                  VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
             )
-            .bind(Uuid::new_v4())
+            .bind(Uuid::now_v7())
             .bind(session_id.0)
             .bind(draft_id)
             .bind(revision)
@@ -650,7 +650,7 @@ pub async fn create_session_transcription_jobs_tx(
             "recording has no assembled audio".into(),
         ));
     }
-    let quota_reservation = Uuid::new_v4();
+    let quota_reservation = Uuid::now_v7();
     crate::quotas::reserve_quota_in_tx(
         tx,
         quota_reservation,

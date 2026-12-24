@@ -5,6 +5,7 @@ license = "MIT OR Apache-2.0"
 edition = "2024"
 
 [dependencies]
+tracing.workspace = true
 async-trait.workspace = true
 sap-domain = { path = "../sap-domain" }
 sap-store = { path = "../sap-store" }

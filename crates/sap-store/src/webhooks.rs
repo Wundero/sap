@@ -191,11 +191,13 @@ impl Store {
         let cipher = Aes256Gcm::new_from_slice(&key)
             .map_err(|error| StoreError::Configuration(error.to_string()))?;
         let uuid = Uuid::new_v4();
-        let nonce = Nonce::from_slice(&uuid.as_bytes()[..12]);
+        let nonce_bytes = &uuid.as_bytes()[..12];
+        let nonce = Nonce::try_from(nonce_bytes)
+            .map_err(|_| StoreError::InvalidData("invalid webhook secret nonce".into()))?;
         let encrypted = cipher
-            .encrypt(nonce, secret.as_bytes())
+            .encrypt(&nonce, secret.as_bytes())
             .map_err(|_| StoreError::InvalidData("failed to encrypt webhook secret".into()))?;
-        let mut bytes = nonce.to_vec();
+        let mut bytes = nonce_bytes.to_vec();
         bytes.extend_from_slice(&encrypted);
         Ok(format!("v1:{}", encode_hex(&bytes)))
     }
@@ -217,14 +219,17 @@ impl Store {
         }
         let cipher = Aes256Gcm::new_from_slice(&key)
             .map_err(|error| StoreError::Configuration(error.to_string()))?;
+        let nonce = Nonce::try_from(&bytes[..12])
+            .map_err(|_| StoreError::InvalidData("invalid webhook secret nonce".into()))?;
         let plain = cipher
-            .decrypt(Nonce::from_slice(&bytes[..12]), &bytes[12..])
+            .decrypt(&nonce, &bytes[12..])
             .map_err(|_| StoreError::InvalidData("failed to decrypt webhook secret".into()))?;
         String::from_utf8(plain)
             .map_err(|_| StoreError::InvalidData("webhook secret was not UTF-8".into()))
     }
 
     /// Creates a pending destination and its first signing secret.
+    #[tracing::instrument(level = "debug", skip_all, fields(endpoint_id = %id))]
     pub async fn create_webhook_endpoint(
         &self,
         owner: ResourceOwner,
@@ -467,6 +472,7 @@ impl Store {
     }
 
     /// Claims and leases the next due delivery.
+    #[tracing::instrument(level = "debug", skip_all)]
     pub async fn claim_webhook_delivery(&self) -> Result<Option<ClaimedDelivery>, StoreError> {
         let row = sqlx::query(
             "WITH next AS ( \
@@ -514,6 +520,7 @@ impl Store {
     }
 
     /// Records a successful delivery attempt.
+    #[tracing::instrument(level = "debug", skip_all, fields(delivery_id = %delivery_id))]
     pub async fn succeed_webhook_delivery(
         &self,
         delivery_id: Uuid,
@@ -535,6 +542,7 @@ impl Store {
     /// Records a failed delivery attempt and schedules another attempt.
     ///
     /// Retries are bounded by a 72-hour window from delivery creation.
+    #[tracing::instrument(level = "debug", skip_all, fields(delivery_id = %delivery_id))]
     pub async fn fail_webhook_delivery(
         &self,
         delivery_id: Uuid,
@@ -585,6 +593,7 @@ impl Store {
     }
 
     /// Deletes terminal webhook deliveries and unreferenced events older than `retention`.
+    #[tracing::instrument(level = "debug", skip_all)]
     pub async fn prune_webhook_history(&self, retention: Duration) -> Result<u64, StoreError> {
         let seconds = i64::try_from(retention.as_secs())
             .map_err(|_| StoreError::Validation("webhook retention is too long".into()))?;
@@ -637,7 +646,7 @@ pub async fn create_webhook_endpoint_tx(
     .execute(&mut **tx)
     .await?;
     sqlx::query("INSERT INTO webhook_secrets (id, endpoint_id, secret) VALUES ($1, $2, $3)")
-        .bind(Uuid::new_v4())
+        .bind(Uuid::now_v7())
         .bind(id)
         .bind(encrypted_secret)
         .execute(&mut **tx)
@@ -711,7 +720,7 @@ pub async fn rotate_webhook_secret_tx(
     .execute(&mut **tx)
     .await?;
     sqlx::query("INSERT INTO webhook_secrets (id, endpoint_id, secret) VALUES ($1, $2, $3)")
-        .bind(Uuid::new_v4())
+        .bind(Uuid::now_v7())
         .bind(id)
         .bind(encrypted_secret)
         .execute(&mut **tx)
@@ -738,7 +747,7 @@ pub async fn redeliver_webhook_tx(
     let Some(row) = row else {
         return Ok(None);
     };
-    let id = Uuid::new_v4();
+    let id = Uuid::now_v7();
     sqlx::query("INSERT INTO webhook_deliveries (id, event_id, endpoint_id) VALUES ($1, $2, $3)")
         .bind(id)
         .bind(row.try_get::<Uuid, _>("event_id")?)
@@ -755,7 +764,7 @@ pub async fn emit_webhook_event_tx(
     event_type: &str,
     data: Value,
 ) -> Result<Uuid, StoreError> {
-    let event_id = Uuid::new_v4();
+    let event_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO webhook_events (id, tenant_id, app_id, event_type, data) \
          VALUES ($1, $2, $3, $4, $5)",
@@ -767,18 +776,26 @@ pub async fn emit_webhook_event_tx(
     .bind(data)
     .execute(&mut **tx)
     .await?;
-    sqlx::query(
-        "INSERT INTO webhook_deliveries (id, event_id, endpoint_id) \
-         SELECT gen_random_uuid(), $1, id FROM webhook_endpoints \
-         WHERE tenant_id = $2 AND app_id = $3 AND status = 'active' \
-           AND $4 = ANY(event_types)",
+    let endpoint_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM webhook_endpoints \
+         WHERE tenant_id = $1 AND app_id = $2 AND status = 'active' \
+           AND $3 = ANY(event_types)",
     )
-    .bind(event_id)
     .bind(owner.tenant_id.0)
     .bind(owner.app_id.0)
     .bind(event_type)
-    .execute(&mut **tx)
+    .fetch_all(&mut **tx)
     .await?;
+    for endpoint_id in endpoint_ids {
+        sqlx::query(
+            "INSERT INTO webhook_deliveries (id, event_id, endpoint_id) VALUES ($1, $2, $3)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(event_id)
+        .bind(endpoint_id)
+        .execute(&mut **tx)
+        .await?;
+    }
     Ok(event_id)
 }
 

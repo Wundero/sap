@@ -264,7 +264,7 @@ impl Store {
             "INSERT INTO oidc_identities (id, issuer, subject, principal_id, role, scopes) \
              VALUES ($1, $2, $3, $4, $5, $6)",
         )
-        .bind(Uuid::new_v4())
+        .bind(Uuid::now_v7())
         .bind(issuer)
         .bind(subject)
         .bind(principal_id.0)

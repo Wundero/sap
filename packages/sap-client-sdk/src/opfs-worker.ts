@@ -29,7 +29,7 @@
  * only via a worker URL, never by importing it.
  */
 
-import { cloneStoreState, createInitialStoreState, isStoreState, pendingChannel, pendingKey, highestAckedForChannel } from "./opfs-store";
+import { cloneStoreState, createInitialStoreState, isStoreState, pendingChannel, highestAckedForChannel } from "./opfs-store";
 import type { StoreState } from "./opfs-store";
 
 /** Requests the main thread sends to the worker (id correlates the response). */

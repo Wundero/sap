@@ -87,6 +87,7 @@ impl S3AudioStore {
     /// or `https://s3.example.com`). Plain HTTP is allowed for local providers;
     /// credentials are validated as non-empty. Path-style requests are used so
     /// custom endpoints work across S3-compatible providers.
+    #[tracing::instrument(level = "debug", skip_all, fields(endpoint, bucket, region))]
     pub fn new(
         endpoint: impl Into<String>,
         bucket: impl Into<String>,
@@ -157,6 +158,7 @@ fn map_object_store_error(key: &str, err: object_store::Error) -> AudioStoreErro
 
 #[async_trait]
 impl AudioStore for S3AudioStore {
+    #[tracing::instrument(level = "debug", skip_all, fields(key))]
     async fn put(
         &self,
         key: &str,
@@ -236,6 +238,7 @@ impl AudioStore for S3AudioStore {
         })
     }
 
+    #[tracing::instrument(level = "debug", skip_all, fields(key))]
     async fn get(&self, key: &str) -> Result<ByteStream, AudioStoreError> {
         let path = Self::object_path(key)?;
         let result = self
@@ -251,6 +254,7 @@ impl AudioStore for S3AudioStore {
         }))
     }
 
+    #[tracing::instrument(level = "debug", skip_all, fields(key))]
     async fn head(&self, key: &str) -> Result<AudioMetadata, AudioStoreError> {
         let path = Self::object_path(key)?;
         let meta = self
@@ -264,6 +268,7 @@ impl AudioStore for S3AudioStore {
         })
     }
 
+    #[tracing::instrument(level = "debug", skip_all, fields(key))]
     async fn delete(&self, key: &str) -> Result<(), AudioStoreError> {
         let path = Self::object_path(key)?;
         // S3 DELETE succeeds for absent keys; check first so callers see NotFound.
@@ -277,6 +282,7 @@ impl AudioStore for S3AudioStore {
             .map_err(|err| map_object_store_error(key, err))
     }
 
+    #[tracing::instrument(level = "debug", skip_all, fields(key))]
     async fn signed_get_url(&self, key: &str) -> Result<Option<String>, AudioStoreError> {
         let path = Self::object_path(key)?;
         let url = self

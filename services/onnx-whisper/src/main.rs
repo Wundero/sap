@@ -13,9 +13,28 @@ use sherpa_onnx::{OfflineRecognizerConfig, OfflineWhisperModelConfig};
 use std::sync::Arc;
 use tower_http::trace::TraceLayer;
 
+fn init_tracing() {
+    let filter = std::env::var("SAP_LOG_FILTER")
+        .or_else(|_| std::env::var("RUST_LOG"))
+        .unwrap_or_else(|_| "info".to_owned());
+    let filter = tracing_subscriber::EnvFilter::try_new(filter).unwrap_or_else(|error| {
+        eprintln!("invalid log filter: {error}");
+        tracing_subscriber::EnvFilter::new("info")
+    });
+    let format = std::env::var("SAP_LOG_FORMAT").unwrap_or_else(|_| "text".to_owned());
+    if format.eq_ignore_ascii_case("json") {
+        tracing_subscriber::fmt()
+            .json()
+            .with_env_filter(filter)
+            .init();
+    } else {
+        tracing_subscriber::fmt().with_env_filter(filter).init();
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    tracing_subscriber::fmt().init();
+    init_tracing();
 
     let model_path = std::env::var("WHISPER_MODEL_PATH")
         .unwrap_or_else(|_| "/models/whisper-large-v3".to_string());
@@ -28,14 +47,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut config = OfflineRecognizerConfig::default();
     config.model_config.whisper = OfflineWhisperModelConfig {
-        encoder: Some(format!("{model_path}/encoder.onnx")),
-        decoder: Some(format!("{model_path}/decoder.onnx")),
-        language: Some("en".into()),
+        encoder: Some(resolve_model_file(
+            &model_path,
+            &[
+                "encoder.onnx",
+                "large-v3-encoder.int8.onnx",
+                "large-v3-encoder.onnx",
+            ],
+        )),
+        decoder: Some(resolve_model_file(
+            &model_path,
+            &[
+                "decoder.onnx",
+                "large-v3-decoder.int8.onnx",
+                "large-v3-decoder.onnx",
+            ],
+        )),
+        // Auto-detect; a fixed language makes Whisper translate other languages.
+        language: None,
         task: Some("transcribe".into()),
         enable_token_timestamps: true,
         ..Default::default()
     };
-    config.model_config.tokens = Some(format!("{model_path}/tokens.txt"));
+    config.model_config.tokens = Some(resolve_model_file(
+        &model_path,
+        &["tokens.txt", "large-v3-tokens.txt"],
+    ));
 
     let engine = SherpaAsrEngine::create(config)?;
     let state = AppState {
@@ -63,4 +100,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     axum::serve(listener, app).await?;
     Ok(())
+}
+
+fn resolve_model_file(model_path: &str, candidates: &[&str]) -> String {
+    let mut paths = candidates.iter().map(|name| format!("{model_path}/{name}"));
+    let first = paths.next().unwrap_or_default();
+    std::iter::once(first.clone())
+        .chain(paths)
+        .find(|path| std::path::Path::new(path).is_file())
+        .unwrap_or(first)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_known_model_archive_names() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("large-v3-encoder.int8.onnx");
+        std::fs::write(&path, b"model").unwrap();
+        assert_eq!(
+            resolve_model_file(
+                directory.path().to_str().unwrap(),
+                &["encoder.onnx", "large-v3-encoder.int8.onnx"]
+            ),
+            path.to_str().unwrap()
+        );
+    }
 }

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 pub struct TokenInfo {
     /// Token text.
     pub text: String,
-    /// Confidence score (1.0 for greedy search; sherpa-onnx does not expose per-token scores).
+    /// Confidence score derived from token log-probability (1.0 when unavailable).
     pub confidence: f64,
     /// Start time in seconds.
     pub start: f64,

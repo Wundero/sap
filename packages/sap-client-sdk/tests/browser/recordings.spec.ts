@@ -20,10 +20,22 @@ test.describe("recordings end-to-end (browser)", () => {
         chunkSizeBytes: 1024,
       });
       const audio = new Uint8Array(await client.audio(snapshot.id));
+      const probe = sdk.createStorage();
+      await probe.init(snapshot.id);
+      const localAfterUpload = await probe.getState();
+      probe.dispose?.();
+      const dirty = sdk.createStorage();
+      await dirty.init(snapshot.id);
+      await dirty.appendChunk(sdk.encodeFrame(0, new Uint8Array(4).buffer, sdk.FRAME_AUDIO), 0);
+      dirty.dispose?.();
       const server = await fetch(`/__recordings/${snapshot.id}`).then((response) => response.json());
       const list = await client.list();
       await client.delete(snapshot.id);
       const deleted = await fetch(`/v1/recordings/${snapshot.id}`).then((response) => response.status);
+      const probeAfterDelete = sdk.createStorage();
+      await probeAfterDelete.init(snapshot.id);
+      const localAfterDelete = await probeAfterDelete.getState();
+      probeAfterDelete.dispose?.();
       return {
         id: snapshot.id,
         serverBytes: server.bytes,
@@ -32,6 +44,9 @@ test.describe("recordings end-to-end (browser)", () => {
           audio.length === bytes.length && audio.every((value, index) => value === bytes[index]),
         listed: list.items.some((item: { id: string }) => item.id === snapshot.id),
         deleted,
+        localPendingAfterUpload: localAfterUpload.pendingChunks.length,
+        localHighestAfterUpload: localAfterUpload.highestAckedSequence,
+        localPendingAfterDelete: localAfterDelete.pendingChunks.length,
       };
     });
     expect(result.id).toMatch(/^rec-/);
@@ -40,6 +55,9 @@ test.describe("recordings end-to-end (browser)", () => {
     expect(result.audioMatches).toBe(true);
     expect(result.listed).toBe(true);
     expect(result.deleted).toBe(404);
+    expect(result.localPendingAfterUpload).toBe(0);
+    expect(result.localHighestAfterUpload).toBe(-1);
+    expect(result.localPendingAfterDelete).toBe(0);
   });
 
   test("falls back to HTTP chunks when the WebSocket is unreachable", async ({ page }) => {

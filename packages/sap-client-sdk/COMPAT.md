@@ -44,8 +44,11 @@ an in-memory recordings mock server:
 - draft revision upsert and stale-revision rejection;
 - local provider committed-audio gating and same-origin model proxy assets.
 
-Legacy capture/delivery specs (`capture.spec.ts`, `delivery.spec.ts`) and
-`opfs.spec.ts` run on Chromium only. Chromium headless has no real microphone,
+Legacy capture/delivery specs (`capture.spec.ts`, `delivery.spec.ts`),
+`opfs.spec.ts`, and the live controller suite (`live.spec.ts`, which needs
+`MediaRecorder` plus host audio) run on Chromium only. The live controller
+tests cover PCM capture, committed local draft submission, lag/error fallback,
+finalization, and successful local cleanup. Chromium headless has no real microphone,
 so the harness captures audio through a fake `AudioContext` oscillator stream.
 WebKit headless lacks `MediaRecorder`, and Safari's `navigator.storage.persist`
 is not exposed in the same way in headless CI, so those legacy specs are not

@@ -42,6 +42,10 @@ export { AsyncJobsClient, SpeakersClient } from "./clients";
 export type { AsyncJob, Speaker } from "./clients";
 export type { ClientConfig, CredentialProvider } from "./transport";
 export { RecordingsClient, RecordingObserver, RecordingUploader } from "./recordings";
+export { LiveRecordingController } from "./live";
+export type { LiveRecordingOptions, LiveRecordingState, LocalTranscriptionMode } from "./live";
+export { LinearResampler, PcmAudioCapture } from "./pcm-capture";
+export type { PcmCaptureOptions } from "./pcm-capture";
 export type {
   ClientDraft,
   CreateRecordingRequest,
@@ -56,6 +60,7 @@ export type {
   RecordingUploadOptions,
   RecordingUploadState,
   RecordingUploaderOptions,
+  RecordingsClientOptions,
 } from "./recordings";
 export {
   encodeUploadFrame,
@@ -144,7 +149,9 @@ export class ReliableAudioRecorder {
       // Service worker registration is best-effort; delivery still works.
     });
 
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const stream =
+      this.config.mediaStream ??
+      (await navigator.mediaDevices.getUserMedia({ audio: true }));
     const mimeType = mimeTypeForCodec(this.config.codec ?? "opus");
     const requested = Math.max(1, Math.floor(this.config.channels ?? 1));
     const streams = requested > 1 ? splitChannels(stream, requested) : [stream];
@@ -182,6 +189,7 @@ export class ReliableAudioRecorder {
         onAck: (watermark, channel) => this.onAck(watermark, channel ?? 0),
         onPathChanged: (path) => this.config.onPathChanged?.(path),
         onError: (error) => this.config.onError?.(error),
+        onEvent: (event) => this.config.onEvent?.(event),
       },
       this.config.deliveryManagerOptions,
     );
@@ -231,6 +239,11 @@ export class ReliableAudioRecorder {
 
     await this.delivery?.stop();
     if (this.synced) await this.store.deleteSession();
+  }
+
+  /** Send a JSON control message on the primary WebSocket, when connected. */
+  public sendControl(value: Record<string, unknown>): boolean {
+    return this.delivery?.sendControl(value) ?? false;
   }
 
   /** Snapshot of current recorder state. */

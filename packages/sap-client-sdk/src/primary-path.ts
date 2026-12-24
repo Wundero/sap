@@ -74,6 +74,7 @@ export class PrimaryPath {
   private readonly sessionId: string;
   private readonly onAck: (watermark: number, channel?: number) => void;
   private readonly onError: (error: DeliveryError) => void;
+  private readonly onEvent?: (event: Record<string, unknown>) => void;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly backoffBaseMs: number;
   private readonly backoffMaxMs: number;
@@ -104,12 +105,14 @@ export class PrimaryPath {
     onAck: (watermark: number, channel?: number) => void,
     onError: (error: DeliveryError) => void,
     options: PrimaryPathOptions = {},
+    onEvent?: (event: Record<string, unknown>) => void,
   ) {
     this.primaryUrl = primaryUrl;
     this.sessionId = sessionId;
     this.accessToken = accessToken;
     this.onAck = onAck;
     this.onError = onError;
+    this.onEvent = onEvent;
     this.sleep = options.sleep ?? defaultSleep;
     this.backoffBaseMs = options.backoffBaseMs ?? DEFAULT_BACKOFF_BASE_MS;
     this.backoffMaxMs = options.backoffMaxMs ?? DEFAULT_BACKOFF_MAX_MS;
@@ -266,7 +269,9 @@ export class PrimaryPath {
     }
     if (record.type === "error" && record.code === "auth_expired") {
       this.onError(new DeliveryError("primary access token expired", "primary", "auth_expired", true));
+      return;
     }
+    this.onEvent?.(record);
   }
 
   private async flushQueue(): Promise<void> {

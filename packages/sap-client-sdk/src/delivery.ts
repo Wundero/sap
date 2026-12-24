@@ -60,6 +60,8 @@ export interface DeliveryConfig {
   onPathChanged?: (path: DeliveryPath) => void;
   /** Called on delivery errors (after auth handling). */
   onError?: (error: DeliveryError) => void;
+  /** Called for JSON events received on the primary WebSocket. */
+  onEvent?: (event: Record<string, unknown>) => void;
 }
 
 /** Optional knobs for deterministic testing and tuning. */
@@ -126,6 +128,7 @@ export class DeliveryManager {
       (watermark, channel) => this.handleAck(watermark, channel),
       (error) => this.handlePrimaryError(error),
       { sleep: this.sleep },
+      (event) => this.config.onEvent?.(event),
     );
     this.fallback = new FallbackPath(
       this.config.fallbackUrl,

@@ -8,6 +8,7 @@ class AckingWebSocket {
   public static instances: AckingWebSocket[] = [];
   public readyState = 0;
   public readonly url: string;
+  public readonly texts: string[] = [];
   public onopen: ((event: unknown) => void) | null = null;
   public onmessage: ((event: MessageEvent) => void) | null = null;
   public onerror: ((event: unknown) => void) | null = null;
@@ -24,7 +25,10 @@ class AckingWebSocket {
   }
 
   public send(data: ArrayBuffer | string): void {
-    if (typeof data === "string") return;
+    if (typeof data === "string") {
+      this.texts.push(data);
+      return;
+    }
     void decodeUploadFrame(data).then((frame) => {
       this.nextSequence = Math.max(this.nextSequence, frame.sequenceIndex + 1);
       this.onmessage?.({
@@ -92,12 +96,51 @@ test("uploader sends checksummed frames, resumes, and finalizes", async () => {
   });
   await uploader.start();
   expect(AckingWebSocket.instances[0]?.url).toContain("/v1/recordings/r1/stream");
+  expect(
+    uploader.sendDraft({
+      draft_id: "11111111-1111-4111-8111-111111111111",
+      revision: 1,
+      stream_id: 0,
+      channel_index: 0,
+      start_ms: 0,
+      end_ms: 100,
+      text: "draft",
+    }),
+  ).toBe(true);
+  expect(
+    AckingWebSocket.instances[0]?.texts.some(
+      (text) => JSON.parse(text).type === "draft" && JSON.parse(text).draft.text === "draft",
+    ),
+  ).toBe(true);
   expect(await storage.getUnackedChunks()).toHaveLength(0);
   expect((await storage.getState()).highestAckedSequence).toBe(2);
   await uploader.finalize();
   expect(calls.some((call) => call.url.endsWith("/finalize"))).toBe(true);
   expect(uploader.getState().status).toBe("done");
   expect(uploader.getState().uploadedBytes).toBe(3000);
+  await storage.init("r1");
+  expect(await storage.getState()).toMatchObject({
+    highestAckedSequence: -1,
+    pendingChunks: [],
+  });
+});
+
+test("recording deletion clears the matching local durable session", async () => {
+  const calls: string[] = [];
+  const fakeFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push(`${init?.method ?? "GET"} ${String(input)}`);
+    return new Response(null, { status: 204 });
+  }) as typeof fetch;
+  const storage = new MemoryStore();
+  const client = new RecordingsClient(new SdkTransport({ baseUrl: "https://sap.test", fetch: fakeFetch }), {
+    createStorage: () => storage,
+  });
+  await storage.init("r-delete");
+  await storage.appendChunk(new Uint8Array(16).buffer, 0);
+  await client.delete("r-delete");
+  expect(calls).toContain("DELETE https://sap.test/v1/recordings/r-delete");
+  await storage.init("r-delete");
+  expect((await storage.getState()).pendingChunks).toEqual([]);
 });
 
 test("recordings client maps REST endpoints and auth headers", async () => {

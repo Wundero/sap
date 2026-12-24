@@ -5,6 +5,7 @@ import { encodeFrame, FRAME_AUDIO } from "./framing";
 import { createStorage, frameKey, highestAckedForChannel } from "./opfs-store";
 import type { OPFSStore } from "./opfs-store";
 import { SdkRequestError, type SdkTransport } from "./transport";
+import { LiveRecordingController, type LiveRecordingOptions } from "./live";
 import type { DeliveryPath, FallbackState } from "./types";
 import { hex, sha256 } from "./upload-frame";
 
@@ -117,8 +118,20 @@ export interface RecordingMessage {
   [key: string]: unknown;
 }
 
+export interface RecordingsClientOptions {
+  /** Durable storage factory; tests can inject MemoryStore. */
+  createStorage?: () => OPFSStore;
+}
+
 export class RecordingsClient {
-  public constructor(private readonly transport: SdkTransport) {}
+  public constructor(
+    private readonly transport: SdkTransport,
+    private readonly options: RecordingsClientOptions = {},
+  ) {}
+
+  private makeStorage(): OPFSStore {
+    return this.options.createStorage?.() ?? createStorage();
+  }
 
   public async create(request: CreateRecordingRequest): Promise<RecordingSnapshot> {
     return this.transport.json<RecordingSnapshot>("/v1/recordings", {
@@ -145,6 +158,15 @@ export class RecordingsClient {
     });
     if (!response.ok && response.status !== 404) {
       throw await SdkRequestError.fromResponse(response);
+    }
+    const storage = this.makeStorage();
+    try {
+      await storage.init(id);
+      await storage.deleteSession();
+    } catch {
+      // An active worker may still hold the local handle; server deletion won.
+    } finally {
+      storage.dispose?.();
     }
   }
 
@@ -209,11 +231,20 @@ export class RecordingsClient {
     recordingId: string,
     options: RecordingUploaderOptions,
   ): RecordingUploader {
-    return new RecordingUploader(this, recordingId, options);
+    return new RecordingUploader(this, recordingId, {
+      ...options,
+      storage: options.storage ?? this.makeStorage(),
+    });
   }
 
   public observe(id: string, options: { after?: number } = {}): RecordingObserver {
     return new RecordingObserver(this, id, options.after ?? 0);
+  }
+
+  public async startLive(options: LiveRecordingOptions = {}): Promise<LiveRecordingController> {
+    const controller = new LiveRecordingController(this, options);
+    await controller.start();
+    return controller;
   }
 
   public async uploadRecording(
@@ -236,7 +267,7 @@ export class RecordingsClient {
       checksumSha256: checksum,
       chunkSizeBytes: options.chunkSizeBytes,
       fallbackFailureThreshold: options.fallbackFailureThreshold,
-      storage: options.storage,
+      storage: options.storage ?? this.makeStorage(),
       signal: options.signal,
       onProgress: options.onProgress,
     });
@@ -450,6 +481,8 @@ export class RecordingUploader {
   private storage: OPFSStore;
   private bytes: Uint8Array | null = null;
   private lastSequence = -1;
+  private readonly controls = new Map<string, Record<string, unknown>>();
+  private controlTimer: ReturnType<typeof setTimeout> | null = null;
 
   public constructor(
     private readonly client: RecordingsClient,
@@ -505,6 +538,7 @@ export class RecordingUploader {
     };
     this.manager = new DeliveryManager(config);
     await this.manager.start();
+    this.flushControls();
     await this.waitUntilAcknowledged();
   }
 
@@ -516,6 +550,10 @@ export class RecordingUploader {
       });
       await this.manager?.stop();
       this.manager = null;
+      this.clearControlTimer();
+      this.controls.clear();
+      await this.storage.deleteSession();
+      this.storage.dispose?.();
       this.update({ status: "done", pendingChunks: 0 });
     } catch (error) {
       this.update({
@@ -526,12 +564,51 @@ export class RecordingUploader {
     }
   }
 
+  /** Submit a client draft over the primary socket, queueing while disconnected. */
+  public sendDraft(draft: ClientDraft): boolean {
+    const key = `draft:${draft.draft_id ?? `${draft.stream_id}:${draft.channel_index}:${draft.start_ms}:${draft.end_ms}`}`;
+    return this.sendOrQueue({ type: "draft", draft }, key);
+  }
+
   /** Ask the server to take over live transcription after a local-model failure. */
   public requestServerTranscription(): boolean {
-    return this.manager?.sendControl({ type: "server_transcription" }) ?? false;
+    return this.sendOrQueue(
+      { type: "server_transcription" },
+      "control:server_transcription",
+    );
+  }
+
+  private sendOrQueue(message: Record<string, unknown>, key: string): boolean {
+    if (this.manager?.sendControl(message) === true) return true;
+    this.controls.set(key, message);
+    this.scheduleControlFlush();
+    return false;
+  }
+
+  private scheduleControlFlush(): void {
+    if (this.controlTimer !== null) return;
+    this.controlTimer = setTimeout(() => {
+      this.controlTimer = null;
+      this.flushControls();
+    }, 250);
+  }
+
+  private flushControls(): void {
+    if (this.manager === null || this.controls.size === 0) return;
+    for (const [key, message] of this.controls) {
+      if (this.manager.sendControl(message)) this.controls.delete(key);
+    }
+    if (this.controls.size > 0) this.scheduleControlFlush();
+  }
+
+  private clearControlTimer(): void {
+    if (this.controlTimer !== null) clearTimeout(this.controlTimer);
+    this.controlTimer = null;
   }
 
   public dispose(): void {
+    this.clearControlTimer();
+    this.controls.clear();
     if (this.manager !== null) {
       void this.manager.stop();
       this.manager = null;

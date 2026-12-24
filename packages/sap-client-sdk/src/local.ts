@@ -327,6 +327,7 @@ export class LocalTranscriptionSession {
   private committedMs = 0;
   private readonly pending: LocalTranscriptUpdate[] = [];
   private readonly revisions = new Map<string, number>();
+  private readonly rangeDraftIds = new Map<string, string>();
 
   public constructor(
     private readonly options: LocalProviderOptions = {},
@@ -399,9 +400,15 @@ export class LocalTranscriptionSession {
   }
 
   private normalize(raw: LocalTranscriptUpdate): LocalTranscriptUpdate {
-    const draftId =
-      raw.draftId ??
-      `${raw.streamId ?? 0}:${raw.channelIndex ?? 0}:${raw.startMs}:${raw.endMs}`;
+    const rangeKey = `${raw.streamId ?? 0}:${raw.channelIndex ?? 0}:${raw.startMs}:${raw.endMs}`;
+    let draftId = raw.draftId;
+    if (draftId === undefined) {
+      draftId = this.rangeDraftIds.get(rangeKey);
+      if (draftId === undefined) {
+        draftId = crypto.randomUUID();
+        this.rangeDraftIds.set(rangeKey, draftId);
+      }
+    }
     const revision = raw.revision ?? (this.revisions.get(draftId) ?? 0) + 1;
     if (revision <= (this.revisions.get(draftId) ?? 0)) return { ...raw, text: "" };
     this.revisions.set(draftId, revision);

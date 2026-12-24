@@ -21,9 +21,11 @@ Status: **implemented foundation.** `@sap/client-sdk` now exposes recordings as 
 ## On-device drafts
 
 - Local transcription is per-recording opt-in and models load lazily through a registry containing Cactus Whistle (default), Moonshine Tiny/Small Streaming, and Parakeet v3.
+- `LiveRecordingController` (`client.startLive`) captures microphone PCM through `PcmAudioCapture`, feeds local providers, submits drafts over the recording WebSocket only after the corresponding audio chunks are acknowledged by the server, and automatically sends `server_transcription` when a provider errors or falls behind.
 - Unknown languages use Whistle detection for the whole recording. Known languages use the fast/high profile selection, with automatic fallback to server live transcription.
 - Custom providers may accept PCM segments, PCM streams, or streaming update iterators. Drafts are gated on committed audio.
 - Drafts remain untrusted annotations. Final processing may use them as best-effort hints when the recording policy sets `draft_hints: true`.
+- Built-in runtime adapters still need validation against the real Cactus/Moonshine/Parakeet packages and pinned model manifests; see [model-loader-gaps.md](model-loader-gaps.md).
 
 ## Model hosting
 
@@ -32,6 +34,7 @@ Status: **implemented foundation.** `@sap/client-sdk` now exposes recordings as 
 ## Offline and queued behavior
 
 - Client chunks remain in the durable store until server acknowledgement; WebSocket reconnect resumes from server progress, and HTTP uses the same acknowledgement state. Both transports validate SHA-256 per chunk.
+- Successful upload finalization and successful live sync remove the corresponding local durable session; deleting a recording also clears its local durable session when the storage handle is available. Unsynced live uploads retain local data for recovery instead of finalizing a partial recording.
 - Model downloads are verified by the server proxy before caching. Client queued work stays separate from untrusted local drafts.
 
 Authentication enforcement is still a future pass; the SDK includes a credential-provider seam (`getAccessToken`, `getHeaders`, `refresh`) without inventing server enforcement.

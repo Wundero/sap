@@ -104,6 +104,10 @@ export interface ReliableAudioRecorderConfig {
   deliveryManagerOptions?: DeliveryManagerOptions;
   /** Durable chunk store to use instead of auto-detecting (test seam). */
   opfsStore?: OPFSStore;
+  /** Use an already-open stream instead of requesting a new microphone. */
+  mediaStream?: MediaStream;
+  /** Called for JSON events on the primary WebSocket (e.g. live transcripts). */
+  onEvent?: (event: Record<string, unknown>) => void;
   /** Called when a chunk is queued to the OPFS store. */
   onChunkQueued?: (sequenceIndex: number, channelIndex?: number) => void;
   /** Called when a chunk is acknowledged by the server. */

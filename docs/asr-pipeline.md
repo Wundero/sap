@@ -22,9 +22,11 @@ accuracy; Whisper remains supported but receives the lowest default voting weigh
 
 The transcriber runs configured models concurrently. Successful hypotheses are aligned at
 the word level using normalized alphanumeric text and weighted Levenshtein alignment.
-Each aligned slot sums weights per word variant; ties break toward higher confidence and
-then model weight. A failed model attempt is omitted while remaining successes still
-produce a transcript; all models failing fails the work attempt.
+Each aligned slot sums weights per word variant; models that omit a word add their weight
+to the slot's absence vote, and a word is emitted only when its support exceeds the absence
+weight. Ties break toward higher confidence and then model weight. A failed model attempt
+is omitted while remaining successes still produce a transcript; all models failing fails
+the work attempt.
 
 Primary ASR has no token timestamps, so its timestamps are distributed across decoded audio
 duration before voting. Secondary/tertiary token timestamps are used directly.

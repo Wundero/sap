@@ -3,7 +3,7 @@
 use unicode_normalization::UnicodeNormalization;
 
 /// Version of the normalization rules used in reports.
-pub const NORMALIZATION_VERSION: &str = "1";
+pub const NORMALIZATION_VERSION: &str = "2";
 
 /// Normalizes text into comparable word tokens.
 ///
@@ -19,7 +19,7 @@ pub fn normalize(text: &str, language: &str) -> Vec<String> {
         .to_ascii_lowercase();
     let fold_diacritics = language == "en";
 
-    let composed: String = text.nfkc().collect::<String>().to_lowercase();
+    let composed = collapse_dotted_initialisms(&text.nfkc().collect::<String>().to_lowercase());
     if fold_diacritics {
         let mut tokens = Vec::new();
         let mut current = String::new();
@@ -59,6 +59,35 @@ pub fn normalize(text: &str, language: &str) -> Vec<String> {
     tokens
 }
 
+fn collapse_dotted_initialisms(text: &str) -> String {
+    let characters: Vec<char> = text.chars().collect();
+    let mut output = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < characters.len() {
+        if characters[index].is_alphabetic() && characters.get(index + 1) == Some(&'.') {
+            let mut cursor = index;
+            let mut letters = 0;
+            while cursor + 1 < characters.len()
+                && characters[cursor].is_alphabetic()
+                && characters[cursor + 1] == '.'
+            {
+                letters += 1;
+                cursor += 2;
+            }
+            if letters >= 2 {
+                for letter in (index..cursor).step_by(2) {
+                    output.push(characters[letter]);
+                }
+                index = cursor;
+                continue;
+            }
+        }
+        output.push(characters[index]);
+        index += 1;
+    }
+    output
+}
+
 fn is_apostrophe(character: char) -> bool {
     matches!(character, '\'' | '\u{2019}' | '\u{02bc}')
 }
@@ -74,6 +103,10 @@ mod tests {
             vec!["cafe", "dont", "stop"]
         );
         assert_eq!(normalize("naïve", "en"), vec!["naive"]);
+        assert_eq!(
+            normalize("The U.N. and U.S. e.g. examples.", "en"),
+            vec!["the", "un", "and", "us", "eg", "examples"]
+        );
     }
 
     #[test]

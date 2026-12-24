@@ -152,8 +152,8 @@ an item; the validator cannot decide whether a license is suitable.
 ## Languages
 
 Scoring does not depend on the language list. Normalization composes Unicode, lowercases,
-removes punctuation, and joins apostrophes. English additionally folds diacritics; French,
-Spanish, and unknown tags keep them. Add a language tag to a reference segment and it works
+removes punctuation, joins apostrophes, and collapses dotted initialisms such as `U.N.` to
+`un`. English additionally folds diacritics; French, Spanish, and unknown tags keep them. Add a language tag to a reference segment and it works
 with this generic profile immediately. Add language-specific rules only when the generic
 profile changes the intended comparison, and bump `NORMALIZATION_VERSION` when rules change.
 

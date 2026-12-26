@@ -107,8 +107,7 @@ target/debug/sap-asr-eval compare \
 
 `compare` selects each run's `consensus` system when present, otherwise its sole model;
 use `--system <name>` to select another system. `--json` emits the same table as structured
-data. The CLI option parser and corpus filter helpers are public so the end-to-end mode
-(#58) can reuse the same commands, filters, and report structures.
+data. End-to-end run files use the same record, command, filter, and report structures.
 
 Reports use the `test` split by default; use `--split dev` for corpora that define
 development items, or `--split all` for a combined view. The checked-in `pilot-v3` manifest
@@ -156,6 +155,69 @@ target/debug/sap-asr-eval report \
 
 Run files contain item-level hypotheses. Do not share them for restricted corpora. The text
 and JSON reports contain only aggregate counts and scores.
+
+### End-to-end runs through sap-server
+
+The `e2e` command exercises the whole platform through the public API. It checks
+readiness of `sap-server`, Postgres (both a TCP check and an authenticated API request),
+and every configured model service `/health` endpoint before creating any test data,
+then uploads and streams the selected corpus recordings and reads the final transcripts,
+audio, speaker labels, and turns back through the API. This is a local RTX 4090 workflow,
+not a CI test.
+
+Start Postgres, the model services, and `sap-server` with matching model configuration.
+For local loopback-only development the server may run with
+`SAP_AUTH_MODE=disabled SAP_ALLOW_INSECURE_LOCAL=1`; for an authenticated server pass
+`--api-key <key>` (or set `SAP_API_KEY`). `--server-url` defaults to
+`http://127.0.0.1:8080` and `--database-url` defaults to `DATABASE_URL`. Pass
+`--diarization-url` and `--embedding-url` (or set `SAP_DIARIZATION_URL` and
+`SAP_EMBEDDING_URL`) so readiness also checks those services when the server uses them.
+
+A quick run selects the named `quick` subset and uses the same filters as `run` and
+`report` (`--language`, `--length`, `--speaker-count`, `--noise`, `--format`,
+`--subset`, `--quick`):
+
+```bash
+target/debug/sap-asr-eval e2e \
+  --corpus eval/corpus/corpus-v1.json --data-dir /srv/sap-eval \
+  --models eval/models.docker.json --model qwen3 \
+  --server-url http://127.0.0.1:8080 \
+  --database-url postgres://sap:sap@localhost:5432/sap \
+  --diarization-url http://127.0.0.1:8082 \
+  --embedding-url http://127.0.0.1:8082 \
+  --output /srv/sap-eval/runs/e2e.json \
+  --report-output /srv/sap-eval/runs/e2e-report.json \
+  --quick
+```
+
+Every selected item is uploaded as a file in bounded chunks with streaming checksum
+verification, so long recordings do not need to fit in one request. Live sessions are
+also covered over the session WebSocket for the selected quick subset (or the first
+selected item when no quick subset applies). A WebM/Opus variant is tested from the
+manifest when present, otherwise the first short item is transcoded to WebM/Opus with
+`ffmpeg`; long corpus specs request generated `webm_opus` variants as well. When a
+selected item has timed multi-speaker reference turns, the run enrolls each reference
+speaker through `/v1/speakers` and a reference-turn audio sample, transcribes the
+recording with matching restricted to those enrolled speakers, and checks the resolved
+`external_id` labels. If no selected item has that metadata, the speaker-matching scenario
+is reported as skipped.
+
+Results are compared with the reference using allowed margins: word error rate
+(`--max-wer`, default 25%), language, speaker count (`--speaker-count-margin`, default 0),
+speaker turns (`--turn-overlap`, default 0.5) and reference timing (`--timing-margin-ms`,
+default 2000 ms). Structural problems always fail: failed jobs or parts, missing audio,
+empty transcripts, and output times that are out of order or past the audio end. The
+report names every failed recording and the stage that failed; `--json` prints the
+structured report and `--report-output` saves it. The saved `--output` is a standard run
+record, so `report`, `compare`, `rescore`, and `check_local_acceptance.py` work with it
+exactly as with single-model runs (#57). Runs save progress after each item and resume by
+default; pass `--overwrite` to start fresh. Each run uses a unique title, speaker id and
+policy marker, writes temporary variants outside the repository, and deletes every
+created recording, speaker, and temporary file when done.
+
+Expect these runs to fail on long audio or WebM/Opus until #20 and #21 are fixed. The
+full corpus includes the composed long recordings; the #29 long-session scenario runs
+through this mode when its WebM/Opus recording is present in the corpus.
 
 ## Local Docker acceptance
 

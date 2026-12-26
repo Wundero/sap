@@ -86,18 +86,25 @@ impl Slot {
 /// Merges transcripts with weighted word voting. Higher weights break ties toward
 /// the preferred model (for example primary ASR over Whisper).
 pub fn rover_vote(hypotheses: Vec<(Transcript, f32)>) -> Result<Transcript, TranscribeError> {
+    if hypotheses.is_empty() {
+        return Err(TranscribeError::new(
+            "no ASR hypothesis contained recognized words",
+        ));
+    }
+    let language = hypotheses
+        .iter()
+        .find_map(|(transcript, _)| transcript.language.clone());
     let mut inputs = hypotheses
         .into_iter()
         .filter(|(transcript, _)| !words(transcript).is_empty())
         .collect::<Vec<_>>();
     if inputs.is_empty() {
-        return Err(TranscribeError::new(
-            "no ASR hypothesis contained recognized words",
-        ));
+        return Ok(Transcript {
+            status: TranscriptStatus::Final,
+            language,
+            utterances: Vec::new(),
+        });
     }
-    let language = inputs
-        .iter()
-        .find_map(|(transcript, _)| transcript.language.clone());
     let (first, first_weight) = inputs.remove(0);
     let mut slots: Vec<Slot> = words(&first)
         .into_iter()
@@ -277,6 +284,24 @@ mod tests {
             },
             weight,
         )
+    }
+
+    #[test]
+    fn all_empty_hypotheses_produce_an_empty_transcript() {
+        let empty = |language: Option<&str>| {
+            (
+                Transcript {
+                    status: TranscriptStatus::Final,
+                    language: language.map(str::to_owned),
+                    utterances: Vec::new(),
+                },
+                1.0,
+            )
+        };
+        let merged = rover_vote(vec![empty(Some("en")), empty(None)]).unwrap();
+        assert_eq!(merged.language.as_deref(), Some("en"));
+        assert!(merged.utterances.is_empty());
+        assert!(rover_vote(Vec::new()).is_err());
     }
 
     #[test]

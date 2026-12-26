@@ -17,11 +17,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
         run: |
-          if gh pr view "$PR" --json labels --jq '.labels[].name' | grep -qx 'no-release'; then
+          if gh pr view "$PR" --repo "$REPO" --json labels --jq '.labels[].name' | grep -qx 'no-release'; then
             exit 0
           fi
-          if gh pr diff "$PR" --name-only | grep -q '^\.changeset/.*\.md$'; then
+          if gh pr diff "$PR" --repo "$REPO" --name-only | grep -q '^\.changeset/.*\.md$'; then
             exit 0
           fi
           echo "::error::Add a .changeset change file, or apply the no-release label."

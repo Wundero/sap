@@ -1563,3 +1563,34 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
   times never go backwards or overlap, including when different models contribute
   conflicting real timings. Primary-only single-model transcripts bypass ROVER and remain
   marked estimated.
+
+## Language-aware ROVER consensus (issue #25)
+
+- **Model language capabilities live on `Transcriber`**: `supported_languages()` returns
+  static lowercase language code lists for Qwen3-ASR (`QWEN3_LANGUAGES`, 30 languages),
+  Whisper large-v3 (`WHISPER_LANGUAGES`, 99 languages), and Parakeet-TDT 0.6B v3
+  (`PARAKEET_LANGUAGES`, the 25 European languages; it excludes `zh`, `hi`, and `ko`).
+  `None` means unrestricted for test/custom transcribers. `ChunkedTranscriber`,
+  `ProcessingPipeline`, and the evaluation `RecordingTranscriber` forward the declaration.
+  `MultiModelTranscriber` skips calling a model when an explicitly requested language is
+  outside its declaration, and `rover_vote_hypotheses` drops a model whose reported
+  language or consensus language is outside its declaration.
+- **Hypotheses are merged only within one detected language**: language labels are
+  normalized to a base code (`zh-CN`/`zh` and a few aliases like `fil`/`tl` match), weighted
+  language voting picks the consensus language, and only hypotheses in that language merge.
+  A hypothesis with no detected language may merge only when its model declares support for
+  the consensus language. `rover_vote` remains as an unrestricted-capability wrapper around
+  `rover_vote_hypotheses`. Evaluation rescoring maps saved `ModelKind` values to the same
+  capability lists so re-voting matches production.
+- **Parakeet/Whisper services no longer default a missing `X-Language` to `en`**; missing
+  or `auto` headers stay unknown, so Parakeet does not falsely report English for source
+  requests without a language hint.
+- **No-space text aligns per character**: words containing Han, kana, Thai, Lao, Khmer,
+  Myanmar, or Tibetan characters are split into character alignment tokens with distributed
+  timing, voted per character, then regrouped into words that concatenate without spaces.
+  Space-delimited scripts keep word-level alignment. This fixes Mandarin whole-sentence
+  slots and mixed-script output such as `Watching 我今天感觉很焦虑`.
+- **Single-model-word policy confirmed**: consensus stays inclusion-biased within the
+  consensus language. A word or character proposed by only one eligible model is kept;
+  tests cover word-level and character-level single-model insertions, while cross-language
+  hypotheses and unsupported-language models are excluded.

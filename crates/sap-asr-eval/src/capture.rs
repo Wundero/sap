@@ -165,4 +165,8 @@ impl Transcriber for RecordingTranscriber {
             }
         }
     }
+
+    fn supported_languages(&self) -> Option<&'static [&'static str]> {
+        self.inner.supported_languages()
+    }
 }

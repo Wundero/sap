@@ -4,6 +4,43 @@ use sap_domain::{Transcript, TranscriptStatus, Utterance, Word};
 
 use crate::TranscribeError;
 
+/// Language codes supported by Qwen3-ASR.
+pub const QWEN3_LANGUAGES: &[&str] = &[
+    "ar", "cs", "da", "de", "el", "en", "es", "fa", "fi", "fil", "fr", "hi", "hu", "id", "it",
+    "ja", "ko", "mk", "ms", "nl", "pl", "pt", "ro", "ru", "sv", "th", "tr", "vi", "yue", "zh",
+];
+
+/// Language codes supported by Parakeet-TDT 0.6B v3 (European languages only).
+pub const PARAKEET_LANGUAGES: &[&str] = &[
+    "bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it", "lt", "lv", "mt",
+    "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "uk",
+];
+
+/// Language codes supported by Whisper large-v3.
+pub const WHISPER_LANGUAGES: &[&str] = &[
+    "af", "am", "ar", "as", "az", "ba", "be", "bg", "bn", "bo", "br", "bs", "ca", "cs", "cy", "da",
+    "de", "el", "en", "es", "et", "eu", "fa", "fi", "fo", "fr", "gl", "gu", "ha", "haw", "he",
+    "hi", "hr", "ht", "hu", "hy", "id", "is", "it", "ja", "jw", "ka", "kk", "km", "kn", "ko", "la",
+    "lb", "ln", "lo", "lt", "lv", "mg", "mi", "mk", "ml", "mn", "mr", "ms", "mt", "my", "ne", "nl",
+    "nn", "no", "oc", "pa", "pl", "ps", "pt", "ro", "ru", "sa", "sd", "si", "sk", "sl", "sn", "so",
+    "sq", "sr", "su", "sv", "sw", "ta", "te", "tg", "th", "tk", "tl", "tt", "uk", "ur", "uz", "vi",
+    "yi", "yo", "yue", "zh",
+];
+
+/// A weighted ASR hypothesis together with the model's declared language support.
+#[derive(Debug, Clone)]
+pub struct WeightedHypothesis {
+    /// Transcript produced by the model.
+    pub transcript: Transcript,
+    /// Voting weight for this model.
+    pub weight: f32,
+    /// Lowercase language codes the model supports, or `None` when unrestricted.
+    pub supported_languages: Option<&'static [&'static str]>,
+}
+
+const LANGUAGE_ALIASES: &[(&str, &str)] =
+    &[("cmn", "zh"), ("fil", "tl"), ("in", "id"), ("iw", "he")];
+
 struct Vote {
     text: String,
     normalized: String,
@@ -100,9 +137,35 @@ impl Slot {
 /// Merges transcripts with weighted word voting. Higher weights break ties toward
 /// the preferred model (for example primary ASR over Whisper).
 pub fn rover_vote(hypotheses: Vec<(Transcript, f32)>) -> Result<Transcript, TranscribeError> {
+    rover_vote_hypotheses(
+        hypotheses
+            .into_iter()
+            .map(|(transcript, weight)| WeightedHypothesis {
+                transcript,
+                weight,
+                supported_languages: None,
+            })
+            .collect(),
+    )
+}
+
+/// Merges weighted hypotheses with language-aware ROVER voting.
+///
+/// A model only votes when its declared languages include the consensus detected
+/// language, and hypotheses are only merged within that language.
+pub fn rover_vote_hypotheses(
+    hypotheses: Vec<WeightedHypothesis>,
+) -> Result<Transcript, TranscribeError> {
     let mut inputs = hypotheses
         .into_iter()
-        .filter(|(transcript, _)| !words(transcript).is_empty())
+        .filter(|hypothesis| !words(&hypothesis.transcript).is_empty())
+        .filter(|hypothesis| {
+            detected_language(&hypothesis.transcript).is_none_or(|language| {
+                hypothesis
+                    .supported_languages
+                    .is_none_or(|supported| language_supported(supported, &language))
+            })
+        })
         .collect::<Vec<_>>();
     if inputs.is_empty() {
         return Err(TranscribeError::new(
@@ -110,30 +173,47 @@ pub fn rover_vote(hypotheses: Vec<(Transcript, f32)>) -> Result<Transcript, Tran
         ));
     }
     let language = weighted_language(&inputs);
+    let target = language.as_deref().and_then(normalize_language);
+    inputs.retain(|hypothesis| {
+        let detected = detected_language(&hypothesis.transcript);
+        match (detected.as_deref(), target.as_deref()) {
+            (Some(detected), Some(target)) => detected == target,
+            (None, Some(target)) => hypothesis
+                .supported_languages
+                .is_some_and(|supported| language_supported(supported, target)),
+            (Some(_), None) => false,
+            (None, None) => true,
+        }
+    });
+    if inputs.is_empty() {
+        return Err(TranscribeError::new(
+            "no ASR hypothesis matched the consensus language",
+        ));
+    }
     let timeline_end = inputs
         .iter()
-        .flat_map(|(transcript, _)| transcript.utterances.iter())
+        .flat_map(|hypothesis| hypothesis.transcript.utterances.iter())
         .map(|utterance| utterance.end_ms)
         .chain(
             inputs
                 .iter()
-                .flat_map(|(transcript, _)| words(transcript))
+                .flat_map(|hypothesis| words(&hypothesis.transcript))
                 .map(|word| word.end_ms),
         )
         .max()
         .unwrap_or(0);
-    let (first, first_weight) = inputs.remove(0);
-    let mut slots: Vec<Slot> = words(&first)
+    let first = inputs.remove(0);
+    let mut slots: Vec<Slot> = tokenized_words(&first.transcript)
         .into_iter()
         .map(|word| Slot {
-            votes: vec![vote_from_word(&word, first_weight)],
+            votes: vec![vote_from_word(&word, first.weight)],
         })
         .collect();
-    for (transcript, weight) in inputs {
-        let words = words(&transcript);
-        let normalized: Vec<String> = words.iter().map(|word| normalize(&word.text)).collect();
+    for hypothesis in inputs {
+        let incoming = tokenized_words(&hypothesis.transcript);
+        let normalized: Vec<String> = incoming.iter().map(|word| normalize(&word.text)).collect();
         let alignment = align(&slots, &normalized);
-        let mut merged = Vec::with_capacity(slots.len().max(words.len()));
+        let mut merged = Vec::with_capacity(slots.len().max(incoming.len()));
         let mut existing = 0_usize;
         for (old_index, new_index) in alignment {
             match (old_index, new_index) {
@@ -143,13 +223,13 @@ pub fn rover_vote(hypotheses: Vec<(Transcript, f32)>) -> Result<Transcript, Tran
                         existing += 1;
                     }
                     let mut slot = std::mem::replace(&mut slots[old], empty_slot());
-                    slot.add(vote_from_word(&words[new], weight));
+                    slot.add(vote_from_word(&incoming[new], hypothesis.weight));
                     merged.push(slot);
                     existing = old + 1;
                 }
                 (None, Some(new)) => {
                     merged.push(Slot {
-                        votes: vec![vote_from_word(&words[new], weight)],
+                        votes: vec![vote_from_word(&incoming[new], hypothesis.weight)],
                     });
                 }
                 (Some(old), None) => {
@@ -165,7 +245,7 @@ pub fn rover_vote(hypotheses: Vec<(Transcript, f32)>) -> Result<Transcript, Tran
         }
         slots = merged;
     }
-    let mut words_out: Vec<Word> = slots
+    let mut unit_words: Vec<Word> = slots
         .iter()
         .map(|slot| {
             let winner = slot.winner();
@@ -178,8 +258,9 @@ pub fn rover_vote(hypotheses: Vec<(Transcript, f32)>) -> Result<Transcript, Tran
             }
         })
         .collect();
-    place_estimated_words(&mut words_out, timeline_end);
-    enforce_monotonic_times(&mut words_out);
+    place_estimated_words(&mut unit_words, timeline_end);
+    enforce_monotonic_times(&mut unit_words);
+    let words_out = group_words(unit_words);
     let text = words_out
         .iter()
         .map(|word| word.text.as_str())
@@ -201,10 +282,11 @@ pub fn rover_vote(hypotheses: Vec<(Transcript, f32)>) -> Result<Transcript, Tran
     })
 }
 
-fn weighted_language(inputs: &[(Transcript, f32)]) -> Option<String> {
-    let mut totals: Vec<(String, f32)> = Vec::new();
-    for (transcript, weight) in inputs {
-        let Some(language) = transcript
+fn weighted_language(inputs: &[WeightedHypothesis]) -> Option<String> {
+    let mut totals: Vec<(String, String, f32)> = Vec::new();
+    for hypothesis in inputs {
+        let Some(raw) = hypothesis
+            .transcript
             .language
             .as_deref()
             .map(str::trim)
@@ -212,22 +294,51 @@ fn weighted_language(inputs: &[(Transcript, f32)]) -> Option<String> {
         else {
             continue;
         };
-        if let Some((_, total)) = totals
+        let Some(normalized) = normalize_language(raw) else {
+            continue;
+        };
+        if let Some((_, _, total)) = totals
             .iter_mut()
-            .find(|(candidate, _)| candidate == language)
+            .find(|(candidate, _, _)| candidate == &normalized)
         {
-            *total += weight;
+            *total += hypothesis.weight;
         } else {
-            totals.push((language.to_owned(), *weight));
+            totals.push((normalized, raw.to_owned(), hypothesis.weight));
         }
     }
     totals
         .into_iter()
-        .fold(None, |best: Option<(String, f32)>, current| match best {
-            Some(best) if best.1 >= current.1 => Some(best),
-            _ => Some(current),
-        })
-        .map(|(language, _)| language)
+        .fold(
+            None,
+            |best: Option<(String, String, f32)>, current| match best {
+                Some(best) if best.2 >= current.2 => Some(best),
+                _ => Some(current),
+            },
+        )
+        .map(|(_, language, _)| language)
+}
+
+fn detected_language(transcript: &Transcript) -> Option<String> {
+    transcript.language.as_deref().and_then(normalize_language)
+}
+
+pub(crate) fn normalize_language(raw: &str) -> Option<String> {
+    let lowered = raw.trim().to_ascii_lowercase().replace('_', "-");
+    let primary = lowered.split('-').next().unwrap_or_default();
+    if primary.is_empty() || matches!(primary, "auto" | "unknown") {
+        return None;
+    }
+    let canonical = LANGUAGE_ALIASES
+        .iter()
+        .find(|(alias, _)| *alias == primary)
+        .map_or(primary, |(_, target)| *target);
+    Some(canonical.to_owned())
+}
+
+pub(crate) fn language_supported(supported: &[&str], target: &str) -> bool {
+    supported
+        .iter()
+        .any(|code| normalize_language(code).as_deref() == Some(target))
 }
 
 fn words(transcript: &Transcript) -> Vec<Word> {
@@ -317,6 +428,150 @@ fn normalize(text: &str) -> String {
         .filter(|character| character.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect()
+}
+
+fn tokenized_words(transcript: &Transcript) -> Vec<Word> {
+    words(transcript)
+        .into_iter()
+        .flat_map(|word| split_word(&word))
+        .collect()
+}
+
+fn split_word(word: &Word) -> Vec<Word> {
+    if !word.text.chars().any(is_unspaced_char) {
+        return vec![word.clone()];
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for character in word.text.chars() {
+        let Some(last) = parts.last_mut() else {
+            parts.push(character.to_string());
+            continue;
+        };
+        let last_alphanumeric = last.chars().find(|value| value.is_alphanumeric());
+        let last_is_unspaced = last_alphanumeric.is_some_and(is_unspaced_char);
+        if is_unspaced_char(character) {
+            if last_alphanumeric.is_some() {
+                parts.push(character.to_string());
+            } else {
+                last.push(character);
+            }
+        } else if character.is_alphanumeric() {
+            if last_alphanumeric.is_some() && !last_is_unspaced {
+                last.push(character);
+            } else {
+                parts.push(character.to_string());
+            }
+        } else {
+            last.push(character);
+        }
+    }
+    let count = parts.len();
+    let total = u64::try_from(count).unwrap_or(u64::MAX);
+    let span = word.end_ms.saturating_sub(word.start_ms);
+    parts
+        .into_iter()
+        .enumerate()
+        .map(|(index, text)| {
+            let offset = u64::try_from(index).unwrap_or(u64::MAX);
+            let start_ms = word
+                .start_ms
+                .saturating_add(span.saturating_mul(offset) / total);
+            let end_ms = if index + 1 == count {
+                word.end_ms
+            } else {
+                word.start_ms
+                    .saturating_add(span.saturating_mul(offset.saturating_add(1)) / total)
+            };
+            Word {
+                start_ms,
+                end_ms: end_ms.max(start_ms),
+                text,
+                confidence: word.confidence,
+                estimated: word.estimated,
+            }
+        })
+        .collect()
+}
+
+fn group_words(units: Vec<Word>) -> Vec<Word> {
+    struct Group {
+        start_ms: u64,
+        end_ms: u64,
+        text: String,
+        confidence: f32,
+        count: f32,
+        estimated: bool,
+    }
+
+    let mut groups: Vec<Group> = Vec::new();
+    for unit in units {
+        let text = unit.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        if let Some(group) = groups.last_mut()
+            && joins_without_space(&group.text, text)
+        {
+            group.text.push_str(text);
+            group.end_ms = group.end_ms.max(unit.end_ms);
+            group.confidence += unit.confidence.unwrap_or(1.0);
+            group.count += 1.0;
+            group.estimated &= unit.estimated;
+            continue;
+        }
+        groups.push(Group {
+            start_ms: unit.start_ms,
+            end_ms: unit.end_ms,
+            text: text.to_owned(),
+            confidence: unit.confidence.unwrap_or(1.0),
+            count: 1.0,
+            estimated: unit.estimated,
+        });
+    }
+    groups
+        .into_iter()
+        .map(|group| Word {
+            start_ms: group.start_ms,
+            end_ms: group.end_ms,
+            text: group.text,
+            confidence: Some(group.confidence / group.count),
+            estimated: group.estimated,
+        })
+        .collect()
+}
+
+fn joins_without_space(previous: &str, current: &str) -> bool {
+    let previous_char = previous
+        .chars()
+        .rev()
+        .find(|character| character.is_alphanumeric());
+    let current_char = current
+        .chars()
+        .find(|character| character.is_alphanumeric());
+    match (previous_char, current_char) {
+        (Some(previous), Some(current)) => is_unspaced_char(previous) && is_unspaced_char(current),
+        (Some(previous), None) => is_unspaced_char(previous),
+        (None, Some(current)) => is_unspaced_char(current),
+        (None, None) => false,
+    }
+}
+
+fn is_unspaced_char(character: char) -> bool {
+    matches!(
+        character,
+        '\u{0E00}'..='\u{0E7F}' // Thai
+            | '\u{0E80}'..='\u{0EFF}' // Lao
+            | '\u{0F00}'..='\u{0FFF}' // Tibetan
+            | '\u{1000}'..='\u{109F}' // Myanmar
+            | '\u{1780}'..='\u{17FF}' // Khmer
+            | '\u{3040}'..='\u{30FF}' // Hiragana and Katakana
+            | '\u{31F0}'..='\u{31FF}' // Katakana phonetic extensions
+            | '\u{3400}'..='\u{4DBF}' // CJK extension A
+            | '\u{4E00}'..='\u{9FFF}' // CJK unified ideographs
+            | '\u{F900}'..='\u{FAFF}' // CJK compatibility ideographs
+            | '\u{FF66}'..='\u{FF9D}' // Halfwidth Katakana
+            | '\u{20000}'..='\u{2FA1F}' // CJK extensions B-F
+    )
 }
 
 fn align(slots: &[Slot], incoming: &[String]) -> Vec<(Option<usize>, Option<usize>)> {
@@ -595,6 +850,180 @@ mod tests {
         }
         for word in words {
             assert!(word.start_ms <= word.end_ms);
+        }
+    }
+
+    fn weighted_hypothesis(
+        words: &[&str],
+        weight: f32,
+        language: Option<&str>,
+        supported_languages: Option<&'static [&'static str]>,
+    ) -> WeightedHypothesis {
+        let (transcript, weight) = hypothesis_with_language(words, weight, language);
+        WeightedHypothesis {
+            transcript,
+            weight,
+            supported_languages,
+        }
+    }
+
+    #[test]
+    fn hypotheses_in_different_languages_are_not_merged() {
+        let merged = rover_vote(vec![
+            hypothesis_with_language(&["hello"], 2.0, Some("en")),
+            hypothesis_with_language(&["bonjour"], 1.0, Some("fr")),
+        ])
+        .unwrap();
+        assert_eq!(merged.language.as_deref(), Some("en"));
+        assert_eq!(merged.utterances[0].text, "hello");
+        assert_eq!(merged.utterances[0].words.len(), 1);
+    }
+
+    #[test]
+    fn language_tags_with_regions_merge_with_their_base_language() {
+        let merged = rover_vote_hypotheses(vec![
+            weighted_hypothesis(&["我今天很焦虑"], 1.0, Some("zh-CN"), Some(QWEN3_LANGUAGES)),
+            weighted_hypothesis(
+                &["我今天感觉很焦虑"],
+                0.8,
+                Some("zh"),
+                Some(WHISPER_LANGUAGES),
+            ),
+        ])
+        .unwrap();
+        assert_eq!(merged.language.as_deref(), Some("zh-CN"));
+        assert_eq!(merged.utterances[0].text, "我今天感觉很焦虑");
+    }
+
+    #[test]
+    fn wrong_language_model_does_not_vote() {
+        let merged = rover_vote_hypotheses(vec![
+            weighted_hypothesis(
+                &["我今天感觉很焦虑"],
+                1.0,
+                Some("zh"),
+                Some(QWEN3_LANGUAGES),
+            ),
+            weighted_hypothesis(
+                &["我今天感觉很焦虑"],
+                0.8,
+                Some("zh"),
+                Some(WHISPER_LANGUAGES),
+            ),
+            weighted_hypothesis(
+                &["Watching", "tender"],
+                1.0,
+                Some("en"),
+                Some(PARAKEET_LANGUAGES),
+            ),
+        ])
+        .unwrap();
+        assert_eq!(merged.language.as_deref(), Some("zh"));
+        assert_eq!(merged.utterances[0].text, "我今天感觉很焦虑");
+        assert!(
+            merged.utterances[0]
+                .words
+                .iter()
+                .all(|word| word.text != "Watching" && word.text != "tender")
+        );
+    }
+
+    #[test]
+    fn model_without_language_support_does_not_vote_in_unsupported_language() {
+        let merged = rover_vote_hypotheses(vec![
+            weighted_hypothesis(
+                &["我今天感觉很焦虑"],
+                1.0,
+                Some("zh"),
+                Some(QWEN3_LANGUAGES),
+            ),
+            weighted_hypothesis(&["Watching", "tender"], 2.0, None, Some(PARAKEET_LANGUAGES)),
+        ])
+        .unwrap();
+        assert_eq!(merged.language.as_deref(), Some("zh"));
+        assert_eq!(merged.utterances[0].text, "我今天感觉很焦虑");
+    }
+
+    #[test]
+    fn model_reporting_an_unsupported_language_is_ignored() {
+        let merged = rover_vote_hypotheses(vec![
+            weighted_hypothesis(&["你好"], 1.0, Some("zh"), Some(QWEN3_LANGUAGES)),
+            weighted_hypothesis(
+                &["Watching", "tender"],
+                2.0,
+                Some("zh"),
+                Some(PARAKEET_LANGUAGES),
+            ),
+        ])
+        .unwrap();
+        assert_eq!(merged.utterances[0].text, "你好");
+    }
+
+    #[test]
+    fn missing_language_can_merge_when_model_supports_consensus_language() {
+        let merged = rover_vote_hypotheses(vec![
+            weighted_hypothesis(&["hello"], 1.0, Some("en"), Some(QWEN3_LANGUAGES)),
+            weighted_hypothesis(&["world"], 2.0, None, Some(PARAKEET_LANGUAGES)),
+        ])
+        .unwrap();
+        assert_eq!(merged.language.as_deref(), Some("en"));
+        assert_eq!(merged.utterances[0].text, "world");
+    }
+
+    #[test]
+    fn mandarin_text_without_spaces_aligns_by_character() {
+        let merged = rover_vote(vec![
+            hypothesis_with_language(&["我今天感觉很焦虑"], 1.0, Some("zh")),
+            hypothesis_with_language(&["我", "今天", "感觉很", "焦虑"], 1.0, Some("zh")),
+            hypothesis_with_language(&["我今天感觉很焦绿"], 0.8, Some("zh")),
+        ])
+        .unwrap();
+        assert_eq!(merged.utterances[0].text, "我今天感觉很焦虑");
+        assert_eq!(merged.utterances[0].words.len(), 1);
+    }
+
+    #[test]
+    fn character_alignment_keeps_single_model_words_in_the_same_language() {
+        let merged = rover_vote(vec![
+            hypothesis_with_language(&["我今天很焦虑"], 1.0, Some("zh")),
+            hypothesis_with_language(&["我今天感觉很焦虑"], 1.0, Some("zh")),
+        ])
+        .unwrap();
+        assert_eq!(merged.utterances[0].text, "我今天感觉很焦虑");
+    }
+
+    #[test]
+    fn single_model_words_are_kept_within_the_same_language() {
+        let merged = rover_vote_hypotheses(vec![
+            weighted_hypothesis(&["hello"], 1.0, Some("en"), Some(QWEN3_LANGUAGES)),
+            weighted_hypothesis(
+                &["hello", "extra"],
+                1.0,
+                Some("en"),
+                Some(WHISPER_LANGUAGES),
+            ),
+        ])
+        .unwrap();
+        assert_eq!(merged.utterances[0].text, "hello extra");
+    }
+
+    #[test]
+    fn model_language_capabilities_cover_expected_languages() {
+        for language in ["en", "zh", "hi", "ko"] {
+            assert!(QWEN3_LANGUAGES.contains(&language), "qwen {language}");
+            assert!(WHISPER_LANGUAGES.contains(&language), "whisper {language}");
+        }
+        for language in ["en", "fr", "de", "es", "ru"] {
+            assert!(
+                PARAKEET_LANGUAGES.contains(&language),
+                "parakeet {language}"
+            );
+        }
+        for language in ["zh", "hi", "ko"] {
+            assert!(
+                !PARAKEET_LANGUAGES.contains(&language),
+                "parakeet {language}"
+            );
         }
     }
 }

@@ -286,7 +286,8 @@ pub async fn transcribe(
     let language = headers
         .get("X-Language")
         .and_then(|value| value.to_str().ok())
-        .unwrap_or("en");
+        .filter(|value| !value.trim().is_empty() && !value.trim().eq_ignore_ascii_case("auto"))
+        .unwrap_or("");
 
     let (samples, sample_rate) = decode_wav(&body).map_err(|err| (StatusCode::BAD_REQUEST, err))?;
 
@@ -420,6 +421,39 @@ mod tests {
         assert_eq!(json.tokens.len(), 1);
         assert_eq!(json.tokens[0].text, "hello world");
         assert!((json.tokens[0].confidence - 1.0).abs() < f64::EPSILON);
+    }
+
+    #[tokio::test]
+    async fn transcribe_treats_missing_or_auto_language_as_unknown() {
+        let state = AppState {
+            engine: Arc::new(MockAsrEngine::new(Ok(AsrResult {
+                text: "hello".to_string(),
+                tokens: Vec::new(),
+                language: "en".to_string(),
+            }))),
+        };
+        let app = Router::new()
+            .route("/asr", post(transcribe))
+            .with_state(state);
+        let bytes = synthetic_wav_bytes();
+        for header in [None, Some("auto")] {
+            let mut request = Request::builder().method("POST").uri("/asr");
+            if let Some(header) = header {
+                request = request.header("X-Language", header);
+            }
+            let response = app
+                .clone()
+                .oneshot(request.body(Body::from(bytes.clone())).expect("request"))
+                .await
+                .expect("router response");
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .expect("read body");
+            let json: TranscribeResponse =
+                serde_json::from_slice(&body).expect("deserialize response");
+            assert_eq!(json.language, "");
+        }
     }
 
     #[tokio::test]

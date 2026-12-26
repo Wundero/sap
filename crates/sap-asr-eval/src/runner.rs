@@ -5,8 +5,9 @@ use std::path::Path;
 
 use sap_domain::{Transcript, TranscriptStatus, Utterance};
 use sap_processing::{
-    AudioInput, ChunkedTranscriber, MultiModelTranscriber, PrimaryHttpTranscriber,
-    SecondaryHttpTranscriber, TertiaryHttpTranscriber, TranscribePolicy, Transcriber, rover_vote,
+    AudioInput, ChunkedTranscriber, MultiModelTranscriber, PARAKEET_LANGUAGES,
+    PrimaryHttpTranscriber, QWEN3_LANGUAGES, SecondaryHttpTranscriber, TertiaryHttpTranscriber,
+    TranscribePolicy, Transcriber, WHISPER_LANGUAGES, WeightedHypothesis, rover_vote_hypotheses,
 };
 use serde::{Deserialize, Serialize};
 
@@ -313,7 +314,7 @@ pub fn rescore_with_config(
         .collect();
     let mut consensus_results = BTreeMap::new();
     for item_id in item_ids {
-        let mut chunks_by_index: BTreeMap<usize, Vec<(Transcript, f32)>> = BTreeMap::new();
+        let mut chunks_by_index: BTreeMap<usize, Vec<WeightedHypothesis>> = BTreeMap::new();
         for spec in &rescored.models {
             let Some(result) = run
                 .systems
@@ -335,7 +336,11 @@ pub fn rescore_with_config(
                 chunks_by_index
                     .entry(chunk.index)
                     .or_default()
-                    .push((transcript_from_chunk(chunk), spec.weight));
+                    .push(WeightedHypothesis {
+                        transcript: transcript_from_chunk(chunk),
+                        weight: spec.weight,
+                        supported_languages: model_languages(spec.kind),
+                    });
             }
         }
 
@@ -351,15 +356,11 @@ pub fn rescore_with_config(
             let mut language = None;
             let mut failure = None;
             for hypotheses in chunks_by_index.into_values() {
-                let mut voted = if hypotheses.len() == 1 {
-                    hypotheses.into_iter().next().expect("single hypothesis").0
-                } else {
-                    match rover_vote(hypotheses) {
-                        Ok(transcript) => transcript,
-                        Err(error) => {
-                            failure = Some(error.to_string());
-                            break;
-                        }
+                let mut voted = match rover_vote_hypotheses(hypotheses) {
+                    Ok(transcript) => transcript,
+                    Err(error) => {
+                        failure = Some(error.to_string());
+                        break;
                     }
                 };
                 if language.is_none() {
@@ -397,6 +398,14 @@ pub fn rescore_with_config(
         .systems
         .insert("consensus".into(), consensus_results);
     Ok(rescored)
+}
+
+fn model_languages(kind: ModelKind) -> Option<&'static [&'static str]> {
+    Some(match kind {
+        ModelKind::Primary => QWEN3_LANGUAGES,
+        ModelKind::Secondary => WHISPER_LANGUAGES,
+        ModelKind::Tertiary => PARAKEET_LANGUAGES,
+    })
 }
 
 fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {

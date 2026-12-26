@@ -4,12 +4,14 @@ mod rover;
 
 pub use rover::rover_vote;
 
+mod benchmark;
 mod pipeline;
 mod registry;
 mod speaker_match;
 mod stages;
 mod weights;
 
+pub use benchmark::{BenchmarkReport, BenchmarkSample, benchmark_transcriber, report_row};
 pub use pipeline::{
     AsrSlotSpec, BuiltPipeline, DiarizationSpec, PipelineSpec, SubstageSpec, ValidatedAsrSlot,
     ValidatedDiarization, ValidatedPipeline, ValidatedSubstage, prepare_pipeline_weights,
@@ -21,8 +23,8 @@ pub use registry::{
 };
 pub use stages::{
     AsrStage, BackendFactory, BackendOptions, BackendRegistry, BoundAsr, BoundDiarizer,
-    ClusteringStage, DiarizationPipeline, DiarizationStage, SegmentationStage,
-    SidecarBackendFactory, SpeakerEmbeddingStage, SpeechSegment, StageIdentity,
+    ClusteringStage, DiarizationPipeline, DiarizationStage, FaultIsolatedTranscriber,
+    SegmentationStage, SidecarBackendFactory, SpeakerEmbeddingStage, SpeechSegment, StageIdentity,
 };
 pub use weights::{ModelCache, S3WeightConfig, S3WeightSource, WeightSource};
 

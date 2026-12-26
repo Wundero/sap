@@ -225,6 +225,9 @@ pub struct ModelBinding {
     pub id: String,
     /// Immutable model version.
     pub version: String,
+    /// Optional architecture label used by in-process backends.
+    #[serde(default)]
+    pub architecture: Option<String>,
     /// SHA-256 digest of the weight object.
     pub checksum: String,
     /// Execution backend kind.
@@ -246,6 +249,7 @@ impl From<&ModelManifest> for ModelBinding {
         Self {
             id: manifest.id.clone(),
             version: manifest.version.clone(),
+            architecture: manifest.architecture.clone(),
             checksum: manifest.weights.sha256.clone(),
             backend: manifest.backend,
             protocol: manifest.protocol,

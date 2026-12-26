@@ -209,12 +209,25 @@ impl ValidatedPipeline {
         internal_token: Option<&str>,
         window_ms: u64,
     ) -> Result<BuiltPipeline, ModelError> {
+        self.build_with_weights(backends, internal_token, window_ms, &BTreeMap::new())
+            .await
+    }
+
+    /// Builds runtime stages, supplying verified local weight paths for in-process backends.
+    pub async fn build_with_weights(
+        &self,
+        backends: &BackendRegistry,
+        internal_token: Option<&str>,
+        window_ms: u64,
+        weights: &BTreeMap<String, PathBuf>,
+    ) -> Result<BuiltPipeline, ModelError> {
         let mut asr_models = Vec::with_capacity(self.asr.len());
         for slot in &self.asr {
             let factory = bindings_factory(backends, &slot.model, StageKind::Asr)?;
             let options = BackendOptions {
                 internal_token: internal_token.map(str::to_owned),
                 base_url: slot.url.clone(),
+                weights_path: weights.get(&weight_key(&slot.model)).cloned(),
             };
             let stage = factory.build_asr(slot.model.clone(), &options).await?;
             let transcriber: Box<dyn Transcriber> = stage;
@@ -234,7 +247,7 @@ impl ValidatedPipeline {
             window_ms,
         ));
         let diarizer = if let Some(diarization) = &self.diarization {
-            Some(build_diarizer(diarization, backends, internal_token).await?)
+            Some(build_diarizer(diarization, backends, internal_token, weights).await?)
         } else {
             None
         };
@@ -275,6 +288,10 @@ impl Transcriber for SharedTranscriber {
     }
 }
 
+fn weight_key(binding: &ModelBinding) -> String {
+    format!("{}@{}", binding.id, binding.version)
+}
+
 /// Runtime stages built from a validated pipeline.
 pub struct BuiltPipeline {
     /// Immutable bindings used to build this pipeline snapshot.
@@ -292,7 +309,7 @@ pub async fn prepare_pipeline_weights(
 ) -> Result<BTreeMap<String, PathBuf>, ModelError> {
     let mut unique = BTreeMap::new();
     for binding in pipeline.model_bindings() {
-        let key = format!("{}@{}", binding.id, binding.version);
+        let key = weight_key(binding);
         unique.entry(key).or_insert_with(|| binding.clone());
     }
     let mut paths = BTreeMap::new();
@@ -444,12 +461,14 @@ async fn build_diarizer(
     diarization: &ValidatedDiarization,
     backends: &BackendRegistry,
     internal_token: Option<&str>,
+    weights: &BTreeMap<String, PathBuf>,
 ) -> Result<Box<dyn Diarizer>, ModelError> {
     if let Some(whole) = &diarization.model {
         let factory = bindings_factory(backends, &whole.model, StageKind::Diarization)?;
         let options = BackendOptions {
             internal_token: internal_token.map(str::to_owned),
             base_url: whole.url.clone(),
+            weights_path: weights.get(&weight_key(&whole.model)).cloned(),
         };
         let stage = factory
             .build_diarization(whole.model.clone(), &options)
@@ -468,6 +487,7 @@ async fn build_diarizer(
             &BackendOptions {
                 internal_token: internal_token.map(str::to_owned),
                 base_url: segmentation_spec.url.clone(),
+                weights_path: weights.get(&weight_key(&segmentation_spec.model)).cloned(),
             },
         )
         .await?;
@@ -482,6 +502,7 @@ async fn build_diarizer(
             &BackendOptions {
                 internal_token: internal_token.map(str::to_owned),
                 base_url: embedding_spec.url.clone(),
+                weights_path: weights.get(&weight_key(&embedding_spec.model)).cloned(),
             },
         )
         .await?;
@@ -497,6 +518,7 @@ async fn build_diarizer(
             &BackendOptions {
                 internal_token: internal_token.map(str::to_owned),
                 base_url: clustering_spec.url.clone(),
+                weights_path: weights.get(&weight_key(&clustering_spec.model)).cloned(),
             },
         )
         .await?;
@@ -832,7 +854,7 @@ clustering = { model = "native-cluster" }
         );
         // The composite sub-stage diarizer is still a Diarizer behind the same pipeline.
         let built_diarization = validated.diarization.as_ref().unwrap();
-        let boxed = build_diarizer(built_diarization, &backends, None)
+        let boxed = build_diarizer(built_diarization, &backends, None, &BTreeMap::new())
             .await
             .unwrap();
         let turns = boxed
@@ -848,6 +870,56 @@ clustering = { model = "native-cluster" }
         assert_eq!(turns.len(), 1);
         assert_eq!(turns[0].speaker, "speaker-0");
         assert_eq!(builds.load(Ordering::SeqCst), 9);
+    }
+
+    struct CapturingFactory {
+        seen: Arc<std::sync::Mutex<Option<PathBuf>>>,
+    }
+
+    #[async_trait]
+    impl BackendFactory for CapturingFactory {
+        fn kind(&self) -> BackendKind {
+            BackendKind::Native
+        }
+
+        fn validate_stage(
+            &self,
+            _binding: &ModelBinding,
+            _stage: StageKind,
+            _url: Option<&str>,
+        ) -> Result<(), ModelError> {
+            Ok(())
+        }
+
+        async fn build_asr(
+            &self,
+            binding: ModelBinding,
+            options: &BackendOptions,
+        ) -> Result<Box<dyn AsrStage>, ModelError> {
+            *self.seen.lock().unwrap() = options.weights_path.clone();
+            Ok(Box::new(FakeAsr(binding)))
+        }
+    }
+
+    #[tokio::test]
+    async fn build_with_weights_passes_cached_path_to_native_backend() {
+        let registry = registry(&[("native-asr", "native", None, &["asr"])]);
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        let mut backends = BackendRegistry::new();
+        backends.register(Arc::new(CapturingFactory { seen: seen.clone() }));
+        let validated = ValidatedPipeline::from_toml(
+            "asr = [{ model = \"native-asr\" }]",
+            &registry,
+            &backends,
+        )
+        .unwrap();
+        let path = PathBuf::from("/tmp/cached-model.tar");
+        let weights = BTreeMap::from([("native-asr@1.0.0".to_owned(), path.clone())]);
+        validated
+            .build_with_weights(&backends, None, 30_000, &weights)
+            .await
+            .unwrap();
+        assert_eq!(*seen.lock().unwrap(), Some(path));
     }
 
     #[test]

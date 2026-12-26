@@ -35,7 +35,7 @@ impl ModelPipelineRuntime {
         internal_token: Option<String>,
     ) -> Result<Self, ModelError> {
         let cache = Arc::new(ModelCache::from_s3(&config.cache_dir, &config.s3)?);
-        let backends = Arc::new(BackendRegistry::with_sidecar());
+        let backends = Arc::new(crate::backends::registry());
         let registry = ModelRegistry::load_paths(&config.manifests, config.compliance)?;
         let pipeline = ValidatedPipeline::from_spec(&config.spec, &registry, &backends)?;
         let built = build_snapshot_with_pipeline(
@@ -108,9 +108,9 @@ async fn build_snapshot_with_pipeline(
     backends: &BackendRegistry,
     internal_token: Option<&str>,
 ) -> Result<BuiltPipeline, ModelError> {
-    prepare_pipeline_weights(pipeline, cache).await?;
+    let weights = prepare_pipeline_weights(pipeline, cache).await?;
     pipeline
-        .build(backends, internal_token, config.window_ms)
+        .build_with_weights(backends, internal_token, config.window_ms, &weights)
         .await
 }
 

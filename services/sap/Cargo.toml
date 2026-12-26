@@ -6,6 +6,8 @@ edition = "2024"
 
 [features]
 acoustic-wake = ["sap-wake/sherpa"]
+candle-cuda = ["sap-candle/cuda"]
+candle-metal = ["sap-candle/metal"]
 
 [[bin]]
 name = "sap"
@@ -23,6 +25,7 @@ hmac = "0.13"
 hickory-resolver = "0.26"
 jsonwebtoken = { version = "12", features = ["rust_crypto"] }
 sap-audio-store = { path = "../../crates/sap-audio-store", features = ["s3"] }
+sap-candle = { path = "../../crates/sap-candle" }
 sap-domain = { path = "../../crates/sap-domain" }
 sap-processing = { path = "../../crates/sap-processing" }
 sap-store = { path = "../../crates/sap-store" }

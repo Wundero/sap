@@ -5,8 +5,7 @@ use std::sync::Arc;
 
 use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
 use sap_processing::{
-    BackendRegistry, CompliancePolicy, ModelRegistry, PipelineSpec, S3WeightConfig,
-    ValidatedPipeline,
+    CompliancePolicy, ModelRegistry, PipelineSpec, S3WeightConfig, ValidatedPipeline,
 };
 use serde::Deserialize;
 
@@ -438,7 +437,7 @@ fn build_model_pipeline(
         .ok_or("models.s3 is required to fetch model weights when [pipeline] is configured")?;
     let registry =
         ModelRegistry::load_paths(&paths, compliance).map_err(|error| error.to_string())?;
-    let backends = BackendRegistry::with_sidecar();
+    let backends = crate::backends::registry();
     let pipeline = ValidatedPipeline::from_spec(&spec, &registry, &backends)
         .map_err(|error| error.to_string())?;
     let cache_dir = match std::env::var_os("SAP_MODEL_CACHE_DIR") {
@@ -668,6 +667,33 @@ sha256 = "{}"
         .err()
         .unwrap();
         assert!(without_s3.contains("models.s3 is required"), "{without_s3}");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn accepts_native_whisper_pipeline_without_sidecar_url() {
+        let directory =
+            std::env::temp_dir().join(format!("sap-config-native-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let manifest = model_manifest("Apache-2.0", "allowed").replace(
+            "backend = \"sidecar\"",
+            "backend = \"native\"\narchitecture = \"whisper\"",
+        );
+        assert!(manifest.contains("backend = \"native\""));
+        std::fs::write(directory.join("asr.toml"), manifest).unwrap();
+        let pipeline: PipelineSpec = toml::from_str("asr = [{ model = \"asr\" }]").unwrap();
+        let config = build_model_pipeline(
+            model_config(&directory, None, true),
+            Some(pipeline),
+            None,
+            30_000,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            config.pipeline.asr[0].model.backend,
+            sap_processing::BackendKind::Native
+        );
         let _ = std::fs::remove_dir_all(directory);
     }
 

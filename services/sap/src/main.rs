@@ -107,14 +107,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(client) as Arc<dyn Embedder>
     });
     let model_runtime = match config.model_pipeline.clone() {
-        Some(model_config) => Some(Arc::new(
-            sap_server::model_pipeline::ModelPipelineRuntime::load(
-                model_config,
-                internal_token.clone(),
-            )
-            .await
-            .map_err(|error| format!("model pipeline: {error}"))?,
-        )),
+        Some(model_config) => match sap_server::model_pipeline::ModelPipelineRuntime::load(
+            model_config,
+            internal_token.clone(),
+        )
+        .await
+        {
+            Ok(runtime) => Some(Arc::new(runtime)),
+            Err(error) if config.api => {
+                tracing::error!(
+                    %error,
+                    "model pipeline failed to load; API role will stay up without it"
+                );
+                None
+            }
+            Err(error) => return Err(format!("model pipeline: {error}").into()),
+        },
         None => None,
     };
     let live_transcriber: Option<Arc<dyn Transcriber>> = if model_runtime.is_some() {

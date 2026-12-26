@@ -1001,6 +1001,27 @@ impl Store {
         Ok(outcome)
     }
 
+    /// Releases a claimed work item back to pending without consuming an attempt.
+    ///
+    /// Returns `false` when the caller no longer owns an active lease.
+    #[tracing::instrument(level = "debug", skip_all, fields(work_id = %claim.work_id, job_id = %claim.job_id))]
+    pub async fn release(&self, claim: &Claim) -> Result<bool, StoreError> {
+        let result = sqlx::query(
+            "UPDATE work_items \
+             SET status = 'pending', available_at = now(), lease_owner = NULL, \
+                 lease_expires_at = NULL, attempts = GREATEST(attempts - 1, 0), \
+                 updated_at = now() \
+             WHERE id = $1 AND status = 'leased' AND lease_owner = $2 \
+               AND fencing_token = $3 AND lease_expires_at > now()",
+        )
+        .bind(claim.work_id.0)
+        .bind(&claim.owner)
+        .bind(claim.fencing_token)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
     /// Creates an open session targeting a configured destination.
     pub async fn create_session(
         &self,

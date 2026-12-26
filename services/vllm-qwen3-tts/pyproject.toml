@@ -16,8 +16,8 @@ model = [
     "soundfile>=0.12",
     "torch>=2.4",
     "transformers>=4.44",
-    "vllm>=0.6.0",
-    "vllm-omni",
+    "vllm==0.34.0",
+    "vllm-omni==0.34.0",
 ]
 
 [dependency-groups]

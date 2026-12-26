@@ -292,6 +292,7 @@ mod tests {
             .split_whitespace()
             .enumerate()
             .map(|(index, word)| sap_domain::Word {
+                id: uuid::Uuid::new_v4(),
                 start_ms: index as u64 * 100,
                 end_ms: (index + 1) as u64 * 100,
                 text: format!(" {word}"),

@@ -1370,6 +1370,14 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - Consensus reports compare against every individual model as well as the best model, and text reports flag unparseable/empty-reference items as unscoreable.
 - The ASR Docker profile binds its published ports to `127.0.0.1`; Qwen weight downloads are staged in a temporary directory and renamed only when complete. Pilot AMI acquisition verifies the dataset revision and manifest versions are immutable once written.
 
+### Evaluation corpus format (issue #54)
+
+- **Schema 2 with legacy compatibility**: manifests now carry top-level `sources` (each with a non-empty `allowed_uses` list) and item `source_id`/optional narrowing `allowed_uses`. Items can add optional `speaker_count`, `tags`, segment `speaker`/`start_ms`/`end_ms`, and `words` timings, plus `audio.variants` and fetchable `reference.file` entries. Schema 1 manifests still validate as evaluation-only so existing baselines do not break; the pilot was migrated to schema 2 with FLEURS/AMI uses derived from their CC BY 4.0 terms (all four uses).
+- **Missing metadata is skipped, not passed**: `checks::item_checks` reports `Skipped` when a check's metadata is absent or only partially present, and `check_optional` centralizes the rule so future end-to-end checks cannot silently treat absent speaker/timing/word data as a pass.
+- **One manifest, filtered runs**: `ItemFilter` and `Corpus::filtered` select by language, length, speaker count, noise, format, extra tags, and named subsets; `--quick` selects the `quick` subset. Primary and variant formats and sample rates are folded into the effective format tags (for example `webm`, `mp3`, `48khz`). `run` and `report` accept the same filter flags.
+- **Variants and external references**: `acquire_pilot.py` is adapter-driven (`ADAPTERS` registry) with a `sources` array; presets generate WebM/Opus, MP3, and 48 kHz WAV from one source file with ffmpeg, and `reference_external` writes reference JSON under `references/` recording only path/checksum/URL in the manifest. `fetch` verifies and downloads variants and reference files; the runner resolves reference files before scoring.
+- **Allowed uses enforcement**: `Corpus::allowed_uses`/`item_allows` resolves inheritance and narrowing and refuses unlisted uses; mutation/tuning tool enforcement is intentionally left for #59.
+
 ### Recordings API and client SDK foundation
 
 - **Recording lifecycle composition**: recordings link to the durable session rather than duplicating audio/job/transcript state. Status is derived from session openness, session-assembly jobs, and final transcripts; `recording_events` is a monotonically increasing durable cursor used for reconnect replay.

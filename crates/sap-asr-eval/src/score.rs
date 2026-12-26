@@ -193,8 +193,13 @@ mod tests {
                 .map(|(language, text)| Segment {
                     language: (*language).into(),
                     text: (*text).into(),
+                    speaker: None,
+                    start_ms: None,
+                    end_ms: None,
+                    words: None,
                 })
                 .collect(),
+            file: None,
         }
     }
 

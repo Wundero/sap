@@ -1524,3 +1524,21 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - **`thiserror` for custom errors**: `ApiError`, `AuthError`, `TtsError`, `UploadError`, and worker `HandlerError` now derive `thiserror::Error` (replacing the remaining manual `Display` impl). `sap-audio` has no custom error enum—its public I/O helpers return `Box<dyn Error>`—so it does not need `thiserror`.
 - **Why the removed dependencies were invisible**: `tokio-test` is only a utility crate for mock time/IO; `#[tokio::test]` comes from `tokio`'s `macros` feature. `pgvector` was never referenced in the unified platform: migration `0004_speakers.sql` stores `embedding double precision[]` and matching is computed in Rust (`speaker_match.rs`), with `docs/speaker-snippets.md` listing pgvector as future work. `rand`/`getrandom` were not direct dependencies anywhere: randomness comes from `Uuid::new_v4()` (OS CSPRNG through `uuid`'s `v4` feature) for IDs, API keys/grants/tickets, webhook challenges, and AES-GCM nonces; evaluation bootstrap uses its own deterministic seeded RNG. `figment` belonged to old pre-unification config; `services/sap/src/config.rs` now layers `SAP_CONFIG` TOML with environment overrides using `toml` + `serde`. `utoipa` was also unused because `services/sap/src/openapi.rs` builds both OpenAPI documents and their shared schemas manually, covered by contract tests.
 - **UUIDv7 for entity identifiers**: `uuid` now enables the `v7` feature. Domain IDs, database entity IDs, quota reservations, webhook deliveries/events, and server resource IDs use `Uuid::now_v7()` so primary-key indexes receive time-ordered values. Security-sensitive random material stays UUIDv4: API key/grant/ticket generation (`generate_api_key`), webhook signing secrets/challenges, idempotency/AES-GCM nonces, temp-spool suffixes, and object-key uniqueness suffixes.
+
+## Auto-detected ASR language (issue #24)
+
+- **Qwen3-ASR already detects language**: the bundled `qwen-asr` runtime's
+  `parse_asr_output(decoded, user_language=...)` returns `(language_name, text)`. The
+  service previously discarded the first element and the OpenAI-style response had no
+  language field. It now maps Qwen's canonical names (all 30 supported languages, with the
+  existing ISO-code hint table expanded to match) back to lowercase language codes and
+  returns them in a top-level `language` field (`null` when unknown). This is additive, so
+  existing chat-completions fields are unchanged.
+- **Client no longer fabricates English**: `PrimaryHttpTranscriber` reads top-level
+  `language` (ignoring empty/`auto`) and only falls back to an explicitly requested
+  `TranscribePolicy.language`; with neither it reports `None`. The inference path's
+  language field is still the source of truth for ROVER.
+- **Language consensus is weighted**: `rover_vote` previously took the first non-empty
+  `Transcript.language` in input order, so the primary model's label always won. It now
+  sums model weights per reported language; ties keep the first-reported language. Empty
+  and blank labels are ignored.

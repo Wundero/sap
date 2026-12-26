@@ -27,7 +27,8 @@ on a development corpus.
 The transcriber runs configured models concurrently. Successful hypotheses are aligned at
 the word level using normalized alphanumeric text and weighted Levenshtein alignment.
 Each aligned slot sums model weights per word variant; the highest-weight variant wins,
-with confidence breaking ties. A word proposed by any model is retained so consensus stays
+with confidence breaking ties. Consensus language is chosen the same way: reported
+languages are tallied by model weight instead of taking the first non-empty model. A word proposed by any model is retained so consensus stays
 inclusion-biased. A failed model attempt is omitted while remaining successes still
 produce a transcript; all models failing fails the work attempt.
 

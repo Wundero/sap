@@ -1169,6 +1169,8 @@ impl PrimaryHttpTranscriber {
 #[derive(Deserialize)]
 struct ChatResponse {
     choices: Vec<ChatChoice>,
+    #[serde(default)]
+    language: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1246,6 +1248,11 @@ impl Transcriber for PrimaryHttpTranscriber {
             .json()
             .await
             .map_err(|error| TranscribeError::new(format!("invalid primary response: {error}")))?;
+        let language = parsed
+            .language
+            .as_deref()
+            .and_then(response_language)
+            .or_else(|| policy.language.clone());
         let choice = parsed
             .choices
             .into_iter()
@@ -1287,7 +1294,7 @@ impl Transcriber for PrimaryHttpTranscriber {
         let utterance_end = words.last().map_or(duration_ms, |word| word.end_ms);
         Ok(Transcript {
             status: TranscriptStatus::Final,
-            language: policy.language.clone().or_else(|| Some("en".into())),
+            language,
             utterances: vec![Utterance {
                 id: uuid::Uuid::new_v4(),
                 start_ms: 0,
@@ -1894,6 +1901,58 @@ mod tests {
             .unwrap();
         assert_eq!(transcript.utterances[0].text, "hello world");
         assert_eq!(transcript.utterances[0].words.len(), 2);
+        assert_eq!(transcript.language, None);
+    }
+
+    #[tokio::test]
+    async fn primary_client_reports_service_detected_language() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "language": "fr",
+                "choices": [{"message": {"content": "bonjour"}, "logprobs": []}]
+            })))
+            .mount(&server)
+            .await;
+        let transcript = PrimaryHttpTranscriber::new(server.uri())
+            .transcribe(
+                AudioInput {
+                    bytes: b"not wav",
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(transcript.language.as_deref(), Some("fr"));
+    }
+
+    #[tokio::test]
+    async fn primary_client_ignores_auto_and_falls_back_to_requested_language() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "language": "auto",
+                "choices": [{"message": {"content": "bonjour"}, "logprobs": []}]
+            })))
+            .mount(&server)
+            .await;
+        let transcript = PrimaryHttpTranscriber::new(server.uri())
+            .transcribe(
+                AudioInput {
+                    bytes: b"not wav",
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy {
+                    language: Some("de".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(transcript.language.as_deref(), Some("de"));
     }
 
     #[test]

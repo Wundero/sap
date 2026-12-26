@@ -2,15 +2,16 @@
 
 use async_trait::async_trait;
 use axum::{
-    Json,
+    Json, Router,
     body::Bytes,
-    extract::{Request, State},
+    extract::{DefaultBodyLimit, Request, State},
     http::{
         HeaderMap, HeaderValue, StatusCode,
         header::{AUTHORIZATION, WWW_AUTHENTICATE},
     },
-    middleware::Next,
+    middleware::{self, Next},
     response::{IntoResponse, Response},
+    routing::{get, post},
 };
 use serde::Serialize;
 use sherpa_onnx::{OfflineSpeakerDiarization, OfflineSpeakerDiarizationConfig};
@@ -18,6 +19,27 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use crate::clustering::{cluster_constrained, unique_speaker_count};
+
+/// Maximum accepted audio request body size, large enough for a 3-hour
+/// 16 kHz mono PCM16 WAV recording (~346 MB).
+pub const MAX_AUDIO_BODY_BYTES: usize = 512 * 1024 * 1024;
+
+/// Builds the diarization service router with an explicit audio body limit.
+pub fn router(state: AppState, internal_token: Option<String>) -> Router {
+    let protected = Router::new()
+        .route("/diarize", post(diarize))
+        .route("/embed", post(embed))
+        .route_layer(middleware::from_fn_with_state(
+            internal_token,
+            require_bearer,
+        ))
+        .with_state(state);
+
+    Router::new()
+        .route("/health", get(health))
+        .merge(protected)
+        .layer(DefaultBodyLimit::max(MAX_AUDIO_BODY_BYTES))
+}
 
 /// One speaker turn within a diarization result.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -396,6 +418,54 @@ mod tests {
         AppState {
             diarizer,
             embedder: Arc::new(MockEmbedder),
+        }
+    }
+
+    fn make_silence_wav(seconds: u32) -> Vec<u8> {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut buf = Vec::new();
+        {
+            let mut writer = hound::WavWriter::new(Cursor::new(&mut buf), spec).unwrap();
+            for _ in 0..(seconds * 16_000) {
+                writer.write_sample(0_i16).unwrap();
+            }
+            writer.finalize().unwrap();
+        }
+        buf
+    }
+
+    #[test]
+    fn audio_body_limit_fits_three_hour_pcm16_wav() {
+        let three_hours = 3 * 60 * 60 * 16_000 * 2;
+        assert!(MAX_AUDIO_BODY_BYTES > three_hours + 44);
+    }
+
+    #[tokio::test]
+    async fn router_accepts_bodies_over_two_megabytes_for_diarize_and_embed() {
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let app = router(state(Arc::new(MockDiarizer)), None);
+        let wav = make_silence_wav(120);
+        assert!(wav.len() > 2 * 1024 * 1024);
+        for path in ["/diarize", "/embed"] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(path)
+                        .body(axum::body::Body::from(wav.clone()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "path {path}");
         }
     }
 

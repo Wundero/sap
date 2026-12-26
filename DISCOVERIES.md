@@ -1524,3 +1524,16 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - **`thiserror` for custom errors**: `ApiError`, `AuthError`, `TtsError`, `UploadError`, and worker `HandlerError` now derive `thiserror::Error` (replacing the remaining manual `Display` impl). `sap-audio` has no custom error enum—its public I/O helpers return `Box<dyn Error>`—so it does not need `thiserror`.
 - **Why the removed dependencies were invisible**: `tokio-test` is only a utility crate for mock time/IO; `#[tokio::test]` comes from `tokio`'s `macros` feature. `pgvector` was never referenced in the unified platform: migration `0004_speakers.sql` stores `embedding double precision[]` and matching is computed in Rust (`speaker_match.rs`), with `docs/speaker-snippets.md` listing pgvector as future work. `rand`/`getrandom` were not direct dependencies anywhere: randomness comes from `Uuid::new_v4()` (OS CSPRNG through `uuid`'s `v4` feature) for IDs, API keys/grants/tickets, webhook challenges, and AES-GCM nonces; evaluation bootstrap uses its own deterministic seeded RNG. `figment` belonged to old pre-unification config; `services/sap/src/config.rs` now layers `SAP_CONFIG` TOML with environment overrides using `toml` + `serde`. `utoipa` was also unused because `services/sap/src/openapi.rs` builds both OpenAPI documents and their shared schemas manually, covered by contract tests.
 - **UUIDv7 for entity identifiers**: `uuid` now enables the `v7` feature. Domain IDs, database entity IDs, quota reservations, webhook deliveries/events, and server resource IDs use `Uuid::now_v7()` so primary-key indexes receive time-ordered values. Security-sensitive random material stays UUIDv4: API key/grant/ticket generation (`generate_api_key`), webhook signing secrets/challenges, idempotency/AES-GCM nonces, temp-spool suffixes, and object-key uniqueness suffixes.
+
+## Diarization audio body limit (issue #20)
+
+- **Explicit 512 MiB body limit**: `onnx-diarization` now builds its router through
+  `handler::router`, applying `DefaultBodyLimit::max(512 MiB)` to `/diarize` and `/embed`.
+  Axum's 2 MB default only allowed ~65 s of 16 kHz mono PCM16 audio (~32 KB/s); a 3-hour
+  WAV is ~346 MB. The full body is still buffered in memory and decoded to `f32` samples
+  (~691 MB), so the service needs roughly 1 GB of heap headroom per large request in
+  addition to model memory. Streaming/storage-source ingestion remains future work.
+- **Speaker matching clips are capped at 30 seconds**: `match_speakers` previously
+  concatenated every utterance for a speaker, so a long recording could exceed the old
+  `/embed` body limit and blow up embedding memory. `collect_ranges` now stops at
+  `MAX_EMBED_CLIP_SECONDS` (30 s) of audio per speaker cluster.

@@ -7,7 +7,8 @@ pub use rover::rover_vote;
 mod speaker_match;
 
 pub use speaker_match::{
-    DEFAULT_MATCH_THRESHOLD, SpeakerCandidate, cosine_similarity, match_speakers,
+    DEFAULT_MATCH_THRESHOLD, MAX_EMBED_CLIP_SECONDS, SpeakerCandidate, cosine_similarity,
+    match_speakers,
 };
 
 use std::io::Cursor;

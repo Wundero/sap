@@ -8,7 +8,7 @@ import {
   type LocalTranscriptUpdate,
 } from "./local";
 import { PcmAudioCapture } from "./pcm-capture";
-import type { ClientDraft, RecordingsClient, RecordingSnapshot } from "./recordings";
+import type { ClientDraft, RecordingsClient, RecordingSnapshot, TranscribePolicy } from "./recordings";
 import type { AudioCodec } from "./types";
 
 export type LocalTranscriptionMode = "disabled" | "local" | "fallback";
@@ -17,7 +17,7 @@ export interface LiveRecordingOptions {
   title?: string;
   destination?: string;
   mediaType?: string;
-  policy?: Record<string, unknown>;
+  policy?: TranscribePolicy;
   draftMode?: "server" | "client";
   codec?: AudioCodec;
   channels?: number;

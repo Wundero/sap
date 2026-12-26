@@ -195,7 +195,7 @@ fn schemas() -> Value {
                             "required": ["audio_id"],
                             "properties": {
                                 "audio_id": {"type": "string", "format": "uuid"},
-                                "policy": {"type": "object", "additionalProperties": true},
+                                "policy": {"$ref": "#/components/schemas/TranscribePolicy"},
                                 "queue": {"type": "string"},
                                 "priority": {"type": "integer"}
                             }
@@ -254,7 +254,7 @@ fn schemas() -> Value {
                                 "destination": {"type": "string"},
                                 "draft_mode": {"type": "string", "enum": ["server", "client"]},
                                 "media_type": {"type": "string"},
-                                "policy": {"type": "object", "additionalProperties": true}
+                                "policy": {"$ref": "#/components/schemas/TranscribePolicy"}
                             }
                         },
                         "CreatedSession": {
@@ -330,7 +330,7 @@ fn schemas() -> Value {
                             "properties": {
                                 "destination": {"type": "string"},
                                 "media_type": {"type": "string"},
-                                "policy": {"type": "object", "additionalProperties": true},
+                                "policy": {"$ref": "#/components/schemas/TranscribePolicy"},
                                 "voice": {"type": "string"},
                                 "language": {"type": "string"},
                                 "wake_phrases": {"type": "array", "items": {"type": "string"}},
@@ -495,7 +495,62 @@ fn schemas() -> Value {
                                     "words": {
                                         "type": "array",
                                         "items": {"$ref": "#/components/schemas/TranscriptWord"}
+                                    },
+                                    "keyterms": {
+                                        "type": "array",
+                                        "items": {"$ref": "#/components/schemas/KeytermMatch"}
                                     }
+                                }
+                            },
+                            "KeytermEntry": {
+                                "oneOf": [
+                                    {"type": "string", "maxLength": 128},
+                                    {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "required": ["keys"],
+                                        "properties": {
+                                            "keys": {
+                                                "type": "array",
+                                                "minItems": 1,
+                                                "maxItems": 128,
+                                                "items": {"type": "string", "maxLength": 128}
+                                            }
+                                        }
+                                    }
+                                ]
+                            },
+                            "KeytermMatch": {
+                                "type": "object",
+                                "required": ["key", "value", "start_index", "end_index", "confidence", "replaced"],
+                                "properties": {
+                                    "key": {"type": "string"},
+                                    "value": {"type": "string"},
+                                    "start_index": {"type": "integer"},
+                                    "end_index": {"type": "integer"},
+                                    "confidence": {"type": "number"},
+                                    "replaced": {"type": "boolean"}
+                                }
+                            },
+                            "TranscribePolicy": {
+                                "type": "object",
+                                "additionalProperties": true,
+                                "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total; prompt is limited to 512 characters.",
+                                "properties": {
+                                    "language": {"type": ["string", "null"]},
+                                    "min_speakers": {"type": ["integer", "null"], "minimum": 0},
+                                    "max_speakers": {"type": ["integer", "null"], "minimum": 0},
+                                    "stream_id": {"type": ["integer", "null"], "minimum": 0, "maximum": 65535},
+                                    "channel_index": {"type": ["integer", "null"], "minimum": 0, "maximum": 65535},
+                                    "speaker_ids": {"type": "array", "items": {"type": "string"}},
+                                    "speaker_match_threshold": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+                                    "draft_hints": {"type": "boolean", "default": false},
+                                    "keyterms": {
+                                        "type": ["array", "null"],
+                                        "maxItems": 128,
+                                        "items": {"$ref": "#/components/schemas/KeytermEntry"}
+                                    },
+                                    "prompt": {"type": ["string", "null"], "maxLength": 512}
                                 }
                             },
                             "Transcript": {
@@ -507,6 +562,10 @@ fn schemas() -> Value {
                                     "utterances": {
                                         "type": "array",
                                         "items": {"$ref": "#/components/schemas/TranscriptUtterance"}
+                                    },
+                                    "warnings": {
+                                        "type": "array",
+                                        "items": {"type": "string"}
                                     }
                                 }
                             },
@@ -561,7 +620,7 @@ fn schemas() -> Value {
                                     "title": {"type": ["string", "null"]},
                                     "destination": {"type": "string"},
                                     "media_type": {"type": "string"},
-                                    "policy": {"type": "object", "additionalProperties": true},
+                                    "policy": {"$ref": "#/components/schemas/TranscribePolicy"},
                                     "draft_mode": {"type": "string", "enum": ["server", "client"]},
                                     "expected_size_bytes": {"type": ["integer", "null"], "minimum": 0},
                                     "checksum_sha256": {
@@ -650,7 +709,7 @@ fn schemas() -> Value {
                                     "session_id": {"type": "string", "format": "uuid"},
                                     "destination": {"type": "string"},
                                     "media_type": {"type": "string"},
-                                    "policy": {"type": "object", "additionalProperties": true},
+                                    "policy": {"$ref": "#/components/schemas/TranscribePolicy"},
                                     "draft_mode": {"type": "string", "enum": ["server", "client"]},
                                     "expected_size_bytes": {"type": ["integer", "null"]},
                                     "checksum_sha256": {"type": ["string", "null"]},
@@ -715,7 +774,7 @@ fn schemas() -> Value {
                                     "session_id": {"type": "string", "format": "uuid"},
                                     "destination": {"type": "string"},
                                     "media_type": {"type": "string"},
-                                    "policy": {"type": "object", "additionalProperties": true},
+                                    "policy": {"$ref": "#/components/schemas/TranscribePolicy"},
                                     "draft_mode": {"type": "string", "enum": ["server", "client"]},
                                     "expected_size_bytes": {"type": ["integer", "null"]},
                                     "checksum_sha256": {"type": ["string", "null"]},
@@ -855,7 +914,7 @@ fn schemas() -> Value {
                                 "type": "object",
                                 "additionalProperties": false,
                                 "properties": {
-                                    "policy": {"type": "object", "additionalProperties": true}
+                                    "policy": {"$ref": "#/components/schemas/TranscribePolicy"}
                                 }
                             },
                             "FinalizeRecording": {
@@ -2043,6 +2102,29 @@ mod tests {
         assert_eq!(
             utterance["properties"]["words"]["items"]["$ref"],
             "#/components/schemas/TranscriptWord"
+        );
+        assert_eq!(
+            utterance["properties"]["keyterms"]["items"]["$ref"],
+            "#/components/schemas/KeytermMatch"
+        );
+
+        let policy = &schemas["TranscribePolicy"];
+        assert_eq!(
+            policy["properties"]["keyterms"]["items"]["$ref"],
+            "#/components/schemas/KeytermEntry"
+        );
+        assert_eq!(policy["properties"]["prompt"]["maxLength"], 512);
+        assert_eq!(
+            schemas["CreateJob"]["properties"]["policy"]["$ref"],
+            "#/components/schemas/TranscribePolicy"
+        );
+        assert_eq!(
+            schemas["CreateSession"]["properties"]["policy"]["$ref"],
+            "#/components/schemas/TranscribePolicy"
+        );
+        assert_eq!(
+            schemas["CreateRecording"]["properties"]["policy"]["$ref"],
+            "#/components/schemas/TranscribePolicy"
         );
 
         let recording_transcript = &schemas["RecordingTranscript"];

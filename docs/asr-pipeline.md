@@ -22,6 +22,28 @@ large-v3 reports 5.27 FLEURS, 8.62 MLS, and 10.77 CommonVoice in the Qwen compar
 so it receives the lower 0.8 weight. The weights are starting points and should be tuned
 on a development corpus.
 
+## Keyterms and prompts
+
+A processing policy (on jobs, sessions, recordings, and retry requests) may include:
+
+```json
+{
+  "prompt": "A clinical intake conversation.",
+  "keyterms": ["CBT", { "keys": ["CBT", "see BT"] }]
+}
+```
+
+`prompt` is a short scene-setting description (at most 512 characters). `keyterms`
+are correct spellings, optionally grouped as alternate spellings of one term: at most
+128 entries, 128 characters per spelling, and 2048 characters total. Qwen3-ASR
+receives the prompt and expanded keyterm guidance as chat context; it is the only
+configured model with contextual biasing. Whisper and Parakeet ignore both fields and
+report that in the transcript's `warnings` array (for example `secondary ASR does not
+support prompts; prompt ignored`). Every detected keyterm spelling is returned per
+utterance in `keyterms[]` with canonical `key`, `value`, character `start_index` /
+`end_index`, `confidence`, and `replaced: false`. Prompt, keyterms, and generated
+guidance are patient data and are never logged.
+
 ## Voting
 
 The transcriber runs configured models concurrently. Successful hypotheses are aligned at

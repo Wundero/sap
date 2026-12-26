@@ -1590,3 +1590,23 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
   repository's TypeScript 7.1.2 (`ts.factory` undefined). `api-types.ts` was regenerated
   using TypeScript 5.9.3 for that step; `generate-zod.mjs` and `generate-generated.mjs`
   work unchanged. Re-check this when upgrading SDK tooling.
+
+## Find/replace and premade modes (issue #45)
+
+- **Mode resolution happens before ASR and post-processing**: `TranscribePolicy::resolved()`
+  merges the selected `pharmaceutical`/`legal` bundle into the effective policy in both
+  the worker and live session window paths, so mode prompting/keyterms reach primary ASR
+  while merged find/replace rules reach final text post-processing. The merge keeps mode
+  keyterms first with exact-equality deduplication, lets request find/replace entries
+  override same-key mode entries in place, and lets a request prompt fully replace the mode
+  prompt. Unknown modes are rejected by policy validation.
+- **Shared rewrite helper preserves word consistency**: `sap_processing::rewrite` applies
+  char-based `TextEdit` spans to utterance text and words together. Single-word rewrites
+  keep word timestamps; multi-word replacements merge covered words with the first word's
+  start and last word's end; filler-style deletions remove covered words without retiming
+  neighbors. The same `remap_offset` helper maps keyterm/find-replace matches into final
+  post-rewrite coordinates, so published `keyterms[]` offsets always index final text.
+- **Standalone vs combined offsets**: `find_replace::apply_find_replace` retains the
+  pre-redesign contract of reporting pre-rewrite offsets while still updating text/words;
+  `postprocess::postprocess_with` is the published pipeline and remaps every match into
+  final text coordinates, reporting annotate-only and rewritten matches together.

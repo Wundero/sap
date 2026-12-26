@@ -1,10 +1,18 @@
 //! Shared speech processing operations used by live and asynchronous callers.
 
+pub mod find_replace;
 pub mod keyterms;
+pub mod modes;
+pub mod postprocess;
+pub mod rewrite;
 mod rover;
 pub mod text;
 
+pub use find_replace::{apply_find_replace, process_text};
 pub use keyterms::{annotate_keyterms, detect_keyterm_matches, expand_keyterms};
+pub use modes::{MergedRequest, ModeBundle, merge, resolve_policy};
+pub use postprocess::{postprocess_transcript, postprocess_with, process_utterance};
+pub use rewrite::{TextEdit, apply_text_edits, apply_utterance_edits, remap_offset};
 pub use rover::rover_vote;
 
 mod speaker_match;
@@ -19,8 +27,8 @@ use std::io::Cursor;
 use async_trait::async_trait;
 use sap_audio::{io::AudioData, vad::VadDetector};
 use sap_domain::{
-    KeytermEntry, Speaker, Transcript, TranscriptStatus, Utterance, Word, validate_keyterms,
-    validate_prompt,
+    FindReplaceEntry, KeytermEntry, Speaker, Transcript, TranscriptStatus, Utterance, Word,
+    validate_keyterms, validate_prompt,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -52,6 +60,12 @@ pub struct TranscribePolicy {
     /// Short scene-setting description of the recording, passed to the primary model.
     #[serde(default)]
     pub prompt: Option<String>,
+    /// Find/replace post-processing rules applied to final transcript text.
+    #[serde(default)]
+    pub find_replace: Option<Vec<FindReplaceEntry>>,
+    /// Premade mode name selecting a static prompt/keyterm/find-replace bundle.
+    #[serde(default)]
+    pub mode: Option<String>,
     /// Bounded untrusted hints assembled by the worker; never authoritative text.
     #[serde(skip)]
     pub hints: Vec<String>,
@@ -68,7 +82,14 @@ impl TranscribePolicy {
         if let Some(keyterms) = &self.keyterms {
             validate_keyterms(keyterms)?;
         }
+        modes::validate_mode(self.mode.as_deref())?;
         Ok(())
+    }
+
+    /// Returns an effective policy with the mode bundle merged into the request fields.
+    #[must_use]
+    pub fn resolved(&self) -> Self {
+        modes::resolve_policy(self)
     }
 
     /// Whether this policy requests keyterm biasing.
@@ -2109,9 +2130,24 @@ mod tests {
         assert_eq!(error, "invalid processing policy");
         assert!(!error.contains(secret));
 
+        let malformed_find_replace = serde_json::json!({"find_replace": secret});
+        let error = validate_policy_json(&malformed_find_replace).unwrap_err();
+        assert_eq!(error, "invalid processing policy");
+        assert!(!error.contains(secret));
+
+        let unknown_mode =
+            validate_policy_json(&serde_json::json!({"mode": "unknown"})).unwrap_err();
+        assert!(unknown_mode.contains("unknown mode"));
+        assert!(unknown_mode.contains("pharmaceutical, legal"));
+
         let valid = serde_json::json!({
             "keyterms": ["CBT", {"keys": ["CBT", "see BT"]}],
             "prompt": "A clinical intake conversation.",
+            "mode": "pharmaceutical",
+            "find_replace": [
+                {"key": "CBT", "value": "cognitive behavioural therapy", "replace": true},
+                {"key": "see BT", "value": "CBT", "replace": false, "keys": ["see bee tee"]}
+            ],
             "queue": "premium",
             "priority": 2
         });

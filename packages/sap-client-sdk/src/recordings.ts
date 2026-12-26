@@ -11,6 +11,13 @@ import { hex, sha256 } from "./upload-frame";
 
 export type KeytermEntry = string | { keys: string[] };
 
+export interface FindReplaceEntry {
+  key: string;
+  value: string;
+  replace?: boolean;
+  keys?: string[] | null;
+}
+
 export interface KeytermMatch {
   key: string;
   value: string;
@@ -33,6 +40,10 @@ export interface TranscribePolicy {
   keyterms?: KeytermEntry[] | null;
   /** Short scene-setting description, up to 512 characters. */
   prompt?: string | null;
+  /** Find/replace rules applied to final transcript text. */
+  find_replace?: FindReplaceEntry[] | null;
+  /** Premade mode name: "pharmaceutical" or "legal". */
+  mode?: string | null;
   [key: string]: unknown;
 }
 

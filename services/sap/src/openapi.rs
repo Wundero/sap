@@ -520,6 +520,20 @@ fn schemas() -> Value {
                                     }
                                 ]
                             },
+                            "FindReplaceEntry": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": ["key", "value"],
+                                "properties": {
+                                    "key": {"type": "string"},
+                                    "value": {"type": "string"},
+                                    "replace": {"type": "boolean", "default": false},
+                                    "keys": {
+                                        "type": ["array", "null"],
+                                        "items": {"type": "string"}
+                                    }
+                                }
+                            },
                             "KeytermMatch": {
                                 "type": "object",
                                 "required": ["key", "value", "start_index", "end_index", "confidence", "replaced"],
@@ -535,7 +549,7 @@ fn schemas() -> Value {
                             "TranscribePolicy": {
                                 "type": "object",
                                 "additionalProperties": true,
-                                "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total; prompt is limited to 512 characters.",
+                                "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total; prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings. Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry.",
                                 "properties": {
                                     "language": {"type": ["string", "null"]},
                                     "min_speakers": {"type": ["integer", "null"], "minimum": 0},
@@ -550,7 +564,15 @@ fn schemas() -> Value {
                                         "maxItems": 128,
                                         "items": {"$ref": "#/components/schemas/KeytermEntry"}
                                     },
-                                    "prompt": {"type": ["string", "null"], "maxLength": 512}
+                                    "prompt": {"type": ["string", "null"], "maxLength": 512},
+                                    "find_replace": {
+                                        "type": ["array", "null"],
+                                        "items": {"$ref": "#/components/schemas/FindReplaceEntry"}
+                                    },
+                                    "mode": {
+                                        "type": ["string", "null"],
+                                        "description": "Premade mode name: pharmaceutical or legal."
+                                    }
                                 }
                             },
                             "Transcript": {
@@ -2114,6 +2136,17 @@ mod tests {
             "#/components/schemas/KeytermEntry"
         );
         assert_eq!(policy["properties"]["prompt"]["maxLength"], 512);
+        assert_eq!(
+            policy["properties"]["find_replace"]["items"]["$ref"],
+            "#/components/schemas/FindReplaceEntry"
+        );
+        assert_eq!(
+            policy["properties"]["mode"]["type"],
+            serde_json::json!(["string", "null"])
+        );
+        let find_replace = &schemas["FindReplaceEntry"];
+        assert_required(find_replace, &["key", "value"]);
+        assert_eq!(find_replace["properties"]["replace"]["default"], false);
         assert_eq!(
             schemas["CreateJob"]["properties"]["policy"]["$ref"],
             "#/components/schemas/TranscribePolicy"

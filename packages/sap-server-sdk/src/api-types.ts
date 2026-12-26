@@ -1024,6 +1024,13 @@ export interface components {
         FinalizeRecording: {
             checksum_sha256?: string;
         };
+        FindReplaceEntry: {
+            key: string;
+            keys?: string[] | null;
+            /** @default false */
+            replace: boolean;
+            value: string;
+        };
         Job: {
             /** Format: uuid */
             audio_id: string;
@@ -1240,15 +1247,18 @@ export interface components {
                 size_bytes: number;
             }[];
         };
-        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total; prompt is limited to 512 characters. */
+        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total; prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings. Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. */
         TranscribePolicy: {
             channel_index?: number | null;
             /** @default false */
             draft_hints: boolean;
+            find_replace?: components["schemas"]["FindReplaceEntry"][] | null;
             keyterms?: components["schemas"]["KeytermEntry"][] | null;
             language?: string | null;
             max_speakers?: number | null;
             min_speakers?: number | null;
+            /** @description Premade mode name: pharmaceutical or legal. */
+            mode?: string | null;
             prompt?: string | null;
             speaker_ids?: string[];
             speaker_match_threshold?: number | null;

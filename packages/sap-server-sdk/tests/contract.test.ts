@@ -319,6 +319,11 @@ describe("generated Zod contracts", () => {
       generatedZod.TranscribePolicySchema.safeParse({
         prompt: "A board meeting about drug safety.",
         keyterms: ["CBT", { keys: ["CBT", "see BT"] }],
+        find_replace: [
+          { key: "CBT", value: "Cognitive Behavioral Therapy", replace: true, keys: ["see BT"] },
+          { key: "cf.", value: "compare" },
+        ],
+        mode: "legal",
       }).success,
     ).toBe(true);
     expect(
@@ -331,6 +336,16 @@ describe("generated Zod contracts", () => {
     ).toBe(false);
     expect(
       generatedZod.TranscribePolicySchema.safeParse({ keyterms: [{ keys: [] }] }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        find_replace: [{ key: "CBT", value: "Cognitive Behavioral Therapy" }],
+      }).success,
+    ).toBe(true);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        find_replace: [{ key: "CBT" }],
+      }).success,
     ).toBe(false);
   });
 

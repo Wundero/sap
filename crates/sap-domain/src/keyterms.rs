@@ -53,7 +53,52 @@ impl KeytermEntry {
     }
 }
 
-/// A detected keyterm match in one transcript utterance.
+/// Premade domain modes accepted by processing policies.
+pub const PREMADE_MODES: [&str; 2] = ["pharmaceutical", "legal"];
+
+/// One find/replace directive applied as a post-processing pass.
+///
+/// `key` is the canonical term to detect and `value` its replacement or display
+/// text. When `replace` is `true`, matched spans are rewritten to `value`; when
+/// `false`, text is left untouched and the match is only reported. `keys` holds
+/// optional alternate spellings of the same term.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FindReplaceEntry {
+    /// Canonical term text to detect.
+    pub key: String,
+    /// Replacement or display text associated with the match.
+    pub value: String,
+    /// Whether matched spans are rewritten (`true`) or annotation-only (`false`).
+    #[serde(default)]
+    pub replace: bool,
+    /// Alternate spellings of `key` that should also match.
+    #[serde(default)]
+    pub keys: Option<Vec<String>>,
+}
+
+impl FindReplaceEntry {
+    /// Returns every spelling that should be matched for this entry.
+    ///
+    /// The canonical `key` comes first, followed by non-empty alternates in
+    /// their original order.
+    #[must_use]
+    pub fn variants(&self) -> Vec<String> {
+        let mut variants = Vec::new();
+        if !self.key.is_empty() {
+            variants.push(self.key.clone());
+        }
+        if let Some(keys) = &self.keys {
+            for key in keys {
+                if !key.is_empty() && !variants.contains(key) {
+                    variants.push(key.clone());
+                }
+            }
+        }
+        variants
+    }
+}
+
+/// A detected keyterm or find/replace match in one transcript utterance.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KeytermMatch {
     /// Canonical keyterm text that was matched.
@@ -148,6 +193,27 @@ mod tests {
                 "cognitive behavioural therapy".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn find_replace_defaults_and_variants() {
+        let entry: FindReplaceEntry =
+            serde_json::from_str(r#"{"key":"CBT","value":"cognitive behavioural therapy"}"#)
+                .unwrap();
+        assert!(!entry.replace);
+        assert_eq!(entry.keys, None);
+        assert_eq!(entry.variants(), vec!["CBT".to_string()]);
+
+        let grouped: FindReplaceEntry = serde_json::from_str(
+            r#"{"key":"acme","value":"ACME Corp","replace":true,"keys":["acme co",""]}"#,
+        )
+        .unwrap();
+        assert!(grouped.replace);
+        assert_eq!(
+            grouped.variants(),
+            vec!["acme".to_string(), "acme co".to_string()]
+        );
+        assert_eq!(PREMADE_MODES, ["pharmaceutical", "legal"]);
     }
 
     #[test]

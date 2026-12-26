@@ -9,7 +9,7 @@ use sap_audio_store::AudioStoreRegistry;
 use sap_domain::{AudioObject, AudioObjectId, DraftAnnotation, SessionId, SessionStatus, WorkKind};
 use sap_processing::{
     AudioInput, DEFAULT_MATCH_THRESHOLD, Embedder, SpeakerCandidate, TranscribePolicy, Transcriber,
-    annotate_keyterms, decode_to_wav, match_speakers,
+    decode_to_wav, match_speakers, postprocess_with,
 };
 use sap_store::{Claim, Store};
 use sap_worker::{HandlerError, HandlerOutcome, WorkHandler, WorkerOptions, run_once};
@@ -43,9 +43,10 @@ impl WorkHandler for TranscriptionHandler {
         let audio_store = self.audio_stores.get(&audio.destination).ok_or_else(|| {
             HandlerError::new(format!("unknown destination {}", audio.destination))
         })?;
-        let mut policy: TranscribePolicy = serde_json::from_value(claim.input.clone())
+        let policy: TranscribePolicy = serde_json::from_value(claim.input.clone())
             .map_err(|_| HandlerError::new("invalid processing policy"))?;
         policy.validate().map_err(HandlerError::new)?;
+        let mut policy = policy.resolved();
         let drafts = if policy.draft_hints {
             match self.store.get_job_session_id(owner, claim.job_id).await {
                 Ok(Some(session_id)) => self
@@ -169,7 +170,11 @@ impl WorkHandler for TranscriptionHandler {
                 }
                 transcript
             };
-            annotate_keyterms(&mut transcript, policy.keyterms.as_deref());
+            postprocess_with(
+                &mut transcript,
+                policy.keyterms.as_deref(),
+                policy.find_replace.as_deref(),
+            );
             if !transcript.warnings.is_empty() {
                 tracing::warn!(
                     warnings = %transcript.warnings.join("; "),
@@ -793,7 +798,8 @@ mod tests {
                 serde_json::json!({
                     "language": "en",
                     "prompt": "A board meeting.",
-                    "keyterms": ["secretterm", {"keys": ["secretterm", "secret term"]}]
+                    "keyterms": ["secretterm", {"keys": ["secretterm", "secret term"]}],
+                    "find_replace": [{"key": "report", "value": "summary", "replace": true}]
                 }),
             )
             .await
@@ -821,14 +827,36 @@ mod tests {
             .unwrap();
         assert_eq!(snapshot.job.status, sap_domain::JobStatus::Succeeded);
         let result = snapshot.result.unwrap();
+        assert_eq!(result["utterances"][0]["text"], "the secretterm summary");
+        let words = result["utterances"][0]["words"].as_array().unwrap();
+        assert_eq!(
+            words
+                .iter()
+                .map(|word| word["text"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["the", "secretterm", "summary"]
+        );
+        assert_eq!(words[2]["start_ms"], 600);
+        assert_eq!(words[2]["end_ms"], 1000);
         let keyterms = result["utterances"][0]["keyterms"].as_array().unwrap();
-        assert_eq!(keyterms.len(), 1);
-        assert_eq!(keyterms[0]["key"], "secretterm");
-        assert_eq!(keyterms[0]["value"], "secretterm");
-        assert_eq!(keyterms[0]["start_index"], 4);
-        assert_eq!(keyterms[0]["end_index"], 14);
-        assert_eq!(keyterms[0]["confidence"], 1.0);
-        assert_eq!(keyterms[0]["replaced"], false);
+        assert_eq!(keyterms.len(), 2);
+        let keyterm = keyterms
+            .iter()
+            .find(|entry| entry["key"] == "secretterm")
+            .unwrap();
+        assert_eq!(keyterm["value"], "secretterm");
+        assert_eq!(keyterm["start_index"], 4);
+        assert_eq!(keyterm["end_index"], 14);
+        assert_eq!(keyterm["confidence"], 1.0);
+        assert_eq!(keyterm["replaced"], false);
+        let rewritten = keyterms
+            .iter()
+            .find(|entry| entry["key"] == "report")
+            .unwrap();
+        assert_eq!(rewritten["value"], "summary");
+        assert_eq!(rewritten["start_index"], 15);
+        assert_eq!(rewritten["end_index"], 22);
+        assert_eq!(rewritten["replaced"], true);
         let warnings = result["warnings"].as_array().unwrap();
         assert!(
             warnings

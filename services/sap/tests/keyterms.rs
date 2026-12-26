@@ -72,7 +72,12 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
     let policy = json!({
         "language": "en",
         "prompt": "A clinical intake conversation.",
-        "keyterms": ["CBT", {"keys": ["CBT", "see BT"]}, "Dr. Smith"]
+        "keyterms": ["CBT", {"keys": ["CBT", "see BT"]}, "Dr. Smith"],
+        "find_replace": [
+            {"key": "CBT", "value": "Cognitive Behavioral Therapy", "replace": true, "keys": ["see BT"]},
+            {"key": "cf.", "value": "compare", "replace": false}
+        ],
+        "mode": "legal"
     });
 
     // Jobs accept the fields through their policy and persist them.
@@ -111,6 +116,8 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
         .unwrap();
     assert_eq!(snapshot.job.policy["prompt"], policy["prompt"]);
     assert_eq!(snapshot.job.policy["keyterms"], policy["keyterms"]);
+    assert_eq!(snapshot.job.policy["find_replace"], policy["find_replace"]);
+    assert_eq!(snapshot.job.policy["mode"], policy["mode"]);
 
     // Sessions accept the fields through their policy and persist them.
     let session_response: Value = client
@@ -133,6 +140,8 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
         .unwrap();
     assert_eq!(session.policy["prompt"], policy["prompt"]);
     assert_eq!(session.policy["keyterms"], policy["keyterms"]);
+    assert_eq!(session.policy["find_replace"], policy["find_replace"]);
+    assert_eq!(session.policy["mode"], policy["mode"]);
 
     // Recordings accept the fields through their policy and persist them.
     let recording: Value = client
@@ -153,6 +162,8 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
         .unwrap();
     assert_eq!(recording["policy"]["prompt"], policy["prompt"]);
     assert_eq!(recording["policy"]["keyterms"], policy["keyterms"]);
+    assert_eq!(recording["policy"]["find_replace"], policy["find_replace"]);
+    assert_eq!(recording["policy"]["mode"], policy["mode"]);
 
     // Oversized and malformed fields are rejected with generic errors that do
     // not echo patient data, on every accepting endpoint.
@@ -160,7 +171,15 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
     let oversized_prompt = json!({"prompt": secret_term.repeat(100)});
     let oversized_keyterms = json!({"keyterms": [secret_term.repeat(20)]});
     let malformed_keyterms = json!({"keyterms": secret_term});
-    for invalid in [&oversized_prompt, &oversized_keyterms, &malformed_keyterms] {
+    let malformed_find_replace = json!({"find_replace": [{"key": secret_term}]});
+    let unknown_mode = json!({"mode": "unknown"});
+    for invalid in [
+        &oversized_prompt,
+        &oversized_keyterms,
+        &malformed_keyterms,
+        &malformed_find_replace,
+        &unknown_mode,
+    ] {
         let responses = [
             client
                 .post(format!("{base}/v1/jobs"))

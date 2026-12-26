@@ -1549,3 +1549,39 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - **Model language capabilities**: runner model configs now accept an optional `languages` list. Evaluation runs guard each model transcriber so unsupported languages are not called or voted on, and reports list `unsupported` domain/language groups without counting them as missing or scoring them. Omitting `languages` preserves legacy unrestricted behavior; this does not change production ROVER language voting (#25 remains separate).
 - **AISHELL-4 format and licensing**: OpenSLR SLR111 `test.tar.gz` (4.9 GiB, 20 test meetings) contains `test/TextGrid/<meeting>.TextGrid` long-format multi-tier TextGrids (tier name is the local speaker id, intervals carry Chinese text with inline `<sil>`/`<$>` non-speech markers) and `test/wav/<meeting>.flac` 8-channel 16 kHz recordings. The adapter streams the archive once, extracts channel 0 to mono PCM16 with ffmpeg (no beamforming/multi-channel mix), parses speaker turns, and externalizes reference text under `references/`; converted audio and transcripts never enter git, so the CC BY-SA 4.0 share-alike term does not apply to repository content. All included meetings are test-split because training archives are much larger.
 - **39-language FLEURS mapping**: the pinned FLEURS revision uses configs such as `cmn_hans_cn` for Mandarin `zh`, `yue_hant_hk` for Cantonese, `fil_ph` for Filipino, and `fa_ir` for Persian. The spec lists Mandarin, Hindi, and Korean first after the existing en/fr/es clips; each additional language gets 3 dev and 5 test clips. Parakeet v3 covers 25 European languages, Qwen covers 30, leaving multi-speaker gaps outside Mandarin (AISHELL-4) and the existing en/fr/es sources.
+
+### Single-model evaluation mode (issue #57)
+
+- **Protocols, not model families**: model `kind` values are now wire protocols
+  (`qwen_chat`, `onnx_asr`, `onnx_asr_source`, `onnx_diarization`) with the old
+  `primary`/`secondary`/`tertiary`/`diarization` names accepted as aliases. Unknown names
+  deserialize as `ModelKind::Custom` and resolve through the public `ModelProvider` trait;
+  `ModelConfig.manifest` is the clean selection hook for the model registry (#34), and the
+  built-in HTTP provider rejects it with an actionable error until a manifest-backed
+  provider is registered. A `ModelProvider` also supplies diarizers, so `run --task
+  diarization` uses the same corpus, filters, resume, and metric hooks.
+- **Single-model runs skip consensus**: `EvaluationMode::Single` runs the one selected model
+  and records only that model system, while `Consensus` stays the default for existing
+  configs. `run --model <name>` selects one model from a multi-model file and switches to
+  single mode. Old saved runs deserialize with defaults (`asr`, `consensus`, `given`,
+  no timings or diarization) so previous baselines still compare.
+- **Language detection is measured, not hidden**: `LanguageMode::Auto` omits the expected
+  language from `TranscribePolicy`. Reports compare the model-reported chunk language with
+  the single reference language and print per-language counts and accuracy. The current
+  Qwen client still invents `en` when no language is requested (#24), so auto-detection runs
+  now expose that failure instead of hiding it.
+- **Resume uses atomic per-item writes**: `run` writes the full record atomically after
+  every completed item and resumes by default when the output exists, skipping any item
+  present in every expected system. Resume refuses mismatched stage, mode, language mode,
+  window, settings, or model specs; `--overwrite` starts fresh. Peak GPU memory is sampled
+  in the background with `nvidia-smi` (global device maximum in MiB) and injected through a
+  probe hook in tests; the field is omitted when no probe is available. Latency and audio
+  duration are recorded per item so reports can compute RTF and mean/median/p95 latency
+  without rerunning models.
+- **Side-by-side comparison**: `compare --run a.json --run b.json ...` reuses the same
+  scoring function as `report`, picks each run's consensus when present or its sole model
+  otherwise, and emits per-group WER plus performance/detection summaries in text or JSON.
+  Shared CLI parsing and filter helpers are public for #58.
+- **Acceptance in single-model mode**: `check_local_acceptance.py` applies thresholds
+  directly to the sole model when the report has no consensus system, while full
+  multi-model acceptance still requires all configured models and the consensus gap.

@@ -6,7 +6,7 @@
   "models": [
     {
       "name": "qwen3",
-      "kind": "primary",
+      "kind": "qwen_chat",
       "version": "Qwen3-ASR-1.7B",
       "url": "http://localhost:8085",
       "weight": 1.0,
@@ -45,7 +45,7 @@
     },
     {
       "name": "parakeet",
-      "kind": "tertiary",
+      "kind": "onnx_asr_source",
       "version": "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
       "url": "http://localhost:8084",
       "weight": 1.0,
@@ -79,7 +79,7 @@
     },
     {
       "name": "whisper",
-      "kind": "secondary",
+      "kind": "onnx_asr",
       "version": "sherpa-onnx-whisper-large-v3-int8",
       "url": "http://localhost:8081",
       "weight": 0.8

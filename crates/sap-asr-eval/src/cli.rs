@@ -5,18 +5,25 @@ use std::path::Path;
 
 use crate::fetch::fetch_corpus;
 use crate::manifest::{Corpus, ItemFilter, Split};
-use crate::report::report_split;
-use crate::runner::{RunRecord, RunnerConfig, rescore_with_config, run_corpus};
+use crate::report::{compare_runs, report_split};
+use crate::runner::{
+    EvaluationMode, HttpModelProvider, LanguageMode, ModelStage, RunHooks, RunRecord, RunnerConfig,
+    default_gpu_memory_probe, rescore_with_config, run_corpus_resumable,
+};
 
 const USAGE: &str = "\
 Usage:
   sap-asr-eval validate --corpus <manifest.json>
   sap-asr-eval fetch    --corpus <manifest.json> --data-dir <directory>
   sap-asr-eval run      --corpus <manifest.json> --data-dir <directory> \
---models <models.json> --output <run.json> [filters]
+--models <models.json> --output <run.json> [--model <name>] \
+[--mode consensus|single] [--task asr|diarization] [--language-mode given|auto] \
+[--overwrite] [filters]
   sap-asr-eval report   --corpus <manifest.json> --run <run.json> \
 [--data-dir <directory>] [--baseline <run.json>] [--models <models.json>] \
 [--split test|dev|all] [--tolerance <fraction>] [--json] [filters]
+  sap-asr-eval compare  --corpus <manifest.json> --run <run.json> --run <run.json> ... \
+[--data-dir <directory>] [--system <name>] [--split test|dev|all] [--json] [filters]
   sap-asr-eval rescore  --run <run.json> --models <models.json> --output <run.json>
 Filters:
   --language <tag> --length <label> --speaker-count <n> --noise <label>
@@ -34,32 +41,58 @@ pub async fn execute(args: &[String]) -> Result<String, String> {
         "fetch" => fetch_command(rest).await,
         "run" => run_command(rest).await,
         "report" => report_command(rest),
+        "compare" => compare_command(rest),
         "rescore" => rescore_command(rest),
         "help" | "--help" | "-h" => Ok(USAGE.into()),
         other => Err(format!("unknown command {other:?}\n{USAGE}")),
     }
 }
 
+/// Parsed command-line options, shared by all evaluation commands.
 #[derive(Debug, Default)]
-struct Parsed {
-    values: BTreeMap<String, String>,
+pub struct Parsed {
+    values: BTreeMap<String, Vec<String>>,
     flags: BTreeSet<String>,
 }
 
 impl Parsed {
-    fn required(&self, name: &str) -> Result<&str, String> {
+    /// Returns the first value of a required option.
+    pub fn required(&self, name: &str) -> Result<&str, String> {
         self.values
             .get(name)
+            .and_then(|values| values.first())
             .map(String::as_str)
             .ok_or_else(|| format!("missing required option {name}"))
     }
 
-    fn optional(&self, name: &str) -> Option<&str> {
-        self.values.get(name).map(String::as_str)
+    /// Returns the first value of an optional option.
+    #[must_use]
+    pub fn optional(&self, name: &str) -> Option<&str> {
+        self.values
+            .get(name)
+            .and_then(|values| values.first())
+            .map(String::as_str)
+    }
+
+    /// Returns every value supplied for a repeatable option.
+    #[must_use]
+    pub fn all(&self, name: &str) -> &[String] {
+        self.values.get(name).map_or(&[], Vec::as_slice)
+    }
+
+    /// Returns whether a flag was supplied.
+    #[must_use]
+    pub fn has_flag(&self, name: &str) -> bool {
+        self.flags.contains(name)
     }
 }
 
-fn parse(args: &[String], value_options: &[&str], flag_options: &[&str]) -> Result<Parsed, String> {
+/// Parses command options, rejecting unknown options and missing values.
+pub fn parse(
+    args: &[String],
+    value_options: &[&str],
+    flag_options: &[&str],
+) -> Result<Parsed, String> {
     let mut parsed = Parsed::default();
     let mut index = 0;
     while index < args.len() {
@@ -71,7 +104,11 @@ fn parse(args: &[String], value_options: &[&str], flag_options: &[&str]) -> Resu
             let value = args
                 .get(index + 1)
                 .ok_or_else(|| format!("option {argument} needs a value"))?;
-            parsed.values.insert(argument.clone(), value.clone());
+            parsed
+                .values
+                .entry(argument.clone())
+                .or_default()
+                .push(value.clone());
             index += 2;
         } else {
             return Err(format!("unknown option {argument:?}\n{USAGE}"));
@@ -103,7 +140,8 @@ async fn fetch_command(args: &[String]) -> Result<String, String> {
     ))
 }
 
-const FILTER_VALUE_OPTIONS: &[&str] = &[
+/// Option names shared by run, report, and compare corpus filters.
+pub const FILTER_VALUE_OPTIONS: &[&str] = &[
     "--language",
     "--length",
     "--speaker-count",
@@ -112,7 +150,8 @@ const FILTER_VALUE_OPTIONS: &[&str] = &[
     "--subset",
 ];
 
-fn parse_filter(parsed: &Parsed) -> Result<ItemFilter, String> {
+/// Builds a corpus item filter from parsed command options.
+pub fn parse_filter(parsed: &Parsed) -> Result<ItemFilter, String> {
     let subset = match (
         parsed.optional("--subset"),
         parsed.flags.contains("--quick"),
@@ -140,26 +179,132 @@ fn parse_filter(parsed: &Parsed) -> Result<ItemFilter, String> {
     })
 }
 
+/// Parses `--mode` for reusable CLI commands.
+pub fn parse_mode(value: &str) -> Result<EvaluationMode, String> {
+    match value {
+        "consensus" => Ok(EvaluationMode::Consensus),
+        "single" => Ok(EvaluationMode::Single),
+        other => Err(format!(
+            "invalid --mode {other:?}; expected consensus or single"
+        )),
+    }
+}
+
+/// Parses `--task` for reusable CLI commands.
+pub fn parse_stage(value: &str) -> Result<ModelStage, String> {
+    match value {
+        "asr" => Ok(ModelStage::Asr),
+        "diarization" => Ok(ModelStage::Diarization),
+        other => Err(format!(
+            "invalid --task {other:?}; expected asr or diarization"
+        )),
+    }
+}
+
+/// Parses `--language-mode` for reusable CLI commands.
+pub fn parse_language_mode(value: &str) -> Result<LanguageMode, String> {
+    match value {
+        "given" => Ok(LanguageMode::Given),
+        "auto" => Ok(LanguageMode::Auto),
+        other => Err(format!(
+            "invalid --language-mode {other:?}; expected given or auto"
+        )),
+    }
+}
+
+/// Parses `--split` for report and compare commands.
+pub fn parse_split(value: &str) -> Result<Option<Split>, String> {
+    match value {
+        "dev" => Ok(Some(Split::Dev)),
+        "test" => Ok(Some(Split::Test)),
+        "all" => Ok(None),
+        other => Err(format!(
+            "invalid --split {other:?}; expected test, dev, or all"
+        )),
+    }
+}
+
 async fn run_command(args: &[String]) -> Result<String, String> {
-    let mut value_options = vec!["--corpus", "--data-dir", "--models", "--output"];
+    let mut value_options = vec![
+        "--corpus",
+        "--data-dir",
+        "--models",
+        "--output",
+        "--model",
+        "--mode",
+        "--task",
+        "--language-mode",
+    ];
     value_options.extend_from_slice(FILTER_VALUE_OPTIONS);
-    let parsed = parse(args, &value_options, &["--quick"])?;
+    let parsed = parse(args, &value_options, &["--quick", "--overwrite"])?;
     let corpus = Corpus::load(parsed.required("--corpus")?).map_err(|error| error.to_string())?;
     let corpus = corpus
         .filtered(&parse_filter(&parsed)?)
         .map_err(|error| error.to_string())?;
-    let config =
+    let mut config =
         RunnerConfig::load(parsed.required("--models")?).map_err(|error| error.to_string())?;
-    let record = run_corpus(&corpus, parsed.required("--data-dir")?, &config)
-        .await
-        .map_err(|error| error.to_string())?;
+    if let Some(mode) = parsed.optional("--mode") {
+        config.mode = parse_mode(mode)?;
+    }
+    if let Some(task) = parsed.optional("--task") {
+        config.stage = parse_stage(task)?;
+    }
+    if let Some(language_mode) = parsed.optional("--language-mode") {
+        config.language_mode = parse_language_mode(language_mode)?;
+    }
+    if let Some(model) = parsed.optional("--model") {
+        let selected = config
+            .models
+            .iter()
+            .find(|candidate| candidate.name == model)
+            .cloned()
+            .ok_or_else(|| format!("model {model:?} is not in the models file"))?;
+        config.models = vec![selected];
+        config.mode = EvaluationMode::Single;
+    }
+    config.validate().map_err(|error| error.to_string())?;
+    let output = parsed.required("--output")?;
+    let output_path = Path::new(output);
+    let existing = if parsed.has_flag("--overwrite") || !output_path.exists() {
+        None
+    } else {
+        let bytes = std::fs::read(output_path).map_err(|error| {
+            format!("cannot read existing run {output:?} (pass --overwrite to replace it): {error}")
+        })?;
+        let run: RunRecord = serde_json::from_slice(&bytes).map_err(|error| {
+            format!(
+                "cannot resume from existing run {output:?} (pass --overwrite to replace it): {error}"
+            )
+        })?;
+        Some(run)
+    };
+    let progress_output = output.to_owned();
+    let mut on_progress = move |record: &RunRecord| -> Result<(), String> {
+        let bytes = serde_json::to_vec_pretty(record).map_err(|error| error.to_string())?;
+        write_atomic(Path::new(&progress_output), &bytes)
+    };
+    let hooks = RunHooks {
+        memory_probe: Some(default_gpu_memory_probe()),
+        on_progress: Some(&mut on_progress),
+    };
+    let record = run_corpus_resumable(
+        &corpus,
+        parsed.required("--data-dir")?,
+        &config,
+        &HttpModelProvider,
+        existing,
+        hooks,
+    )
+    .await
+    .map_err(|error| error.to_string())?;
     let bytes = serde_json::to_vec_pretty(&record).map_err(|error| error.to_string())?;
-    write_atomic(Path::new(parsed.required("--output")?), &bytes)?;
+    write_atomic(output_path, &bytes)?;
+    let systems = record.systems.len() + record.diarization.len();
     Ok(format!(
         "wrote {} item(s) for {} system(s) to {}\n",
         corpus.items.len(),
-        record.systems.len(),
-        parsed.required("--output")?
+        systems,
+        output
     ))
 }
 
@@ -216,19 +361,72 @@ fn report_command(args: &[String]) -> Result<String, String> {
         .transpose()
         .map_err(|error| format!("invalid --tolerance: {error}"))?
         .unwrap_or(0.0);
-    let split = match parsed.optional("--split").unwrap_or("test") {
-        "dev" => Some(Split::Dev),
-        "test" => Some(Split::Test),
-        "all" => None,
-        other => {
-            return Err(format!(
-                "invalid --split {other:?}; expected test, dev, or all"
-            ));
-        }
-    };
+    let split = parse_split(parsed.optional("--split").unwrap_or("test"))?;
     let report = report_split(&corpus, &run, baseline.as_ref(), tolerance, split)
         .map_err(|error| error.to_string())?;
     if parsed.flags.contains("--json") {
+        serde_json::to_string_pretty(&report)
+            .map(|mut text| {
+                text.push('\n');
+                text
+            })
+            .map_err(|error| error.to_string())
+    } else {
+        Ok(report.render_text())
+    }
+}
+
+fn compare_command(args: &[String]) -> Result<String, String> {
+    let mut value_options = vec!["--corpus", "--data-dir", "--run", "--system", "--split"];
+    value_options.extend_from_slice(FILTER_VALUE_OPTIONS);
+    let parsed = parse(args, &value_options, &["--json", "--quick"])?;
+    let run_paths = parsed.all("--run");
+    if run_paths.len() < 2 {
+        return Err("compare requires at least two --run files".into());
+    }
+    let mut corpus =
+        Corpus::load(parsed.required("--corpus")?).map_err(|error| error.to_string())?;
+    if let Some(data_dir) = parsed.optional("--data-dir") {
+        corpus = corpus
+            .resolve_references(data_dir)
+            .map_err(|error| error.to_string())?;
+    }
+    corpus = corpus
+        .filtered(&parse_filter(&parsed)?)
+        .map_err(|error| error.to_string())?;
+    let split = parse_split(parsed.optional("--split").unwrap_or("test"))?;
+    let mut seen = BTreeMap::<String, usize>::new();
+    let mut runs = Vec::new();
+    for path in run_paths {
+        let run: RunRecord = read_json(path)?;
+        let base = Path::new(path)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .filter(|stem| !stem.is_empty())
+            .unwrap_or(path.as_str())
+            .to_owned();
+        let count = seen.entry(base.clone()).or_default();
+        *count += 1;
+        let label = if *count == 1 {
+            base
+        } else {
+            format!("{base}-{count}")
+        };
+        runs.push((label, run));
+    }
+    let references: Vec<(String, &RunRecord)> = runs
+        .iter()
+        .map(|(label, run)| (label.clone(), run))
+        .collect();
+    let report = compare_runs(
+        &corpus,
+        &references,
+        parsed.optional("--system"),
+        0.0,
+        split,
+    )
+    .map_err(|error| error.to_string())?;
+    if parsed.has_flag("--json") {
         serde_json::to_string_pretty(&report)
             .map(|mut text| {
                 text.push('\n');
@@ -275,6 +473,8 @@ mod tests {
         Access, AudioSource, Item, License, Origin, Reference, ReferenceKind, Segment, Split, Tags,
     };
     use crate::runner::{ModelConfig, ModelKind, ModelSpec};
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn corpus() -> Corpus {
         Corpus {
@@ -327,6 +527,10 @@ mod tests {
             corpus_version: "v1".into(),
             window_ms: 30_000,
             settings: serde_json::Value::Null,
+            stage: ModelStage::Asr,
+            mode: EvaluationMode::Consensus,
+            language_mode: LanguageMode::Given,
+            peak_gpu_memory_mb: None,
             models: vec![ModelSpec {
                 name: "one".into(),
                 kind: ModelKind::Secondary,
@@ -334,6 +538,7 @@ mod tests {
                 url: "http://example.test".into(),
                 weight: 1.0,
                 languages: None,
+                manifest: None,
             }],
             systems: BTreeMap::from([(
                 "consensus".into(),
@@ -343,9 +548,12 @@ mod tests {
                         transcript: Some("hello world".into()),
                         error: None,
                         chunks: Vec::new(),
+                        latency_ms: None,
+                        audio_ms: None,
                     },
                 )]),
             )]),
+            diarization: BTreeMap::new(),
         }
     }
 
@@ -372,6 +580,9 @@ mod tests {
         RunnerConfig {
             window_ms: 30_000,
             settings: serde_json::Value::Null,
+            stage: ModelStage::Asr,
+            mode: EvaluationMode::Consensus,
+            language_mode: LanguageMode::Given,
             models: vec![
                 ModelConfig {
                     name: "one".into(),
@@ -380,6 +591,7 @@ mod tests {
                     url: "http://example.test".into(),
                     weight: first,
                     languages: None,
+                    manifest: None,
                 },
                 ModelConfig {
                     name: "two".into(),
@@ -388,6 +600,7 @@ mod tests {
                     url: "http://example.test".into(),
                     weight: second,
                     languages: None,
+                    manifest: None,
                 },
             ],
         }
@@ -403,6 +616,8 @@ mod tests {
                     transcript: Some(text.into()),
                     error: None,
                     chunks: vec![chunk(text)],
+                    latency_ms: None,
+                    audio_ms: None,
                 },
             )])
         };
@@ -410,16 +625,21 @@ mod tests {
             corpus_version: corpus.version.clone(),
             window_ms: 30_000,
             settings: serde_json::Value::Null,
+            stage: ModelStage::Asr,
+            mode: EvaluationMode::Consensus,
+            language_mode: LanguageMode::Given,
+            peak_gpu_memory_mb: None,
             models: weights_config(1.0, 1.0)
                 .models
                 .iter()
                 .map(|model| ModelSpec {
                     name: model.name.clone(),
-                    kind: model.kind,
+                    kind: model.kind.clone(),
                     version: model.version.clone(),
                     url: model.url.clone(),
                     weight: model.weight,
                     languages: model.languages.clone(),
+                    manifest: model.manifest.clone(),
                 })
                 .collect(),
             systems: BTreeMap::from([
@@ -427,6 +647,7 @@ mod tests {
                 ("two".into(), result("world")),
                 ("consensus".into(), result("hello")),
             ]),
+            diarization: BTreeMap::new(),
         }
     }
 
@@ -567,5 +788,214 @@ mod tests {
         .await
         .unwrap();
         assert!(rendered.contains("meetings/en: 100.00%"));
+    }
+
+    fn write_audio(path: &Path) {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writer = hound::WavWriter::create(path, spec).unwrap();
+        for _ in 0..32_000 {
+            writer.write_sample(0_i16).unwrap();
+        }
+        writer.finalize().unwrap();
+    }
+
+    fn models_file(url: &str, kind: &str) -> serde_json::Value {
+        serde_json::json!({
+            "models": [
+                {
+                    "name": "only",
+                    "kind": kind,
+                    "version": "test-1",
+                    "url": url,
+                    "weight": 1.0
+                },
+                {
+                    "name": "unused",
+                    "kind": "onnx_asr",
+                    "version": "test-1",
+                    "url": "http://127.0.0.1:1",
+                    "weight": 1.0
+                }
+            ]
+        })
+    }
+
+    #[tokio::test]
+    async fn run_command_selects_one_model_auto_detects_and_resumes() {
+        let directory = tempfile::tempdir().unwrap();
+        let corpus_path = directory.path().join("corpus.json");
+        let models_path = directory.path().join("models.json");
+        let output_path = directory.path().join("run.json");
+        std::fs::create_dir_all(directory.path().join("audio")).unwrap();
+        write_audio(&directory.path().join("audio/one.wav"));
+        std::fs::write(&corpus_path, serde_json::to_vec(&corpus()).unwrap()).unwrap();
+
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/asr"))
+            .and(header("X-Language", "auto"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "text": "hello world",
+                "tokens": [],
+                "language": "fr"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        std::fs::write(
+            &models_path,
+            serde_json::to_vec(&models_file(&server.uri(), "onnx_asr")).unwrap(),
+        )
+        .unwrap();
+
+        let args = vec![
+            "run".to_owned(),
+            "--corpus".into(),
+            corpus_path.display().to_string(),
+            "--data-dir".into(),
+            directory.path().display().to_string(),
+            "--models".into(),
+            models_path.display().to_string(),
+            "--output".into(),
+            output_path.display().to_string(),
+            "--model".into(),
+            "only".into(),
+            "--language-mode".into(),
+            "auto".into(),
+        ];
+        let message = execute(&args).await.unwrap();
+        assert!(message.contains("1 system(s)"));
+        let record: RunRecord =
+            serde_json::from_slice(&std::fs::read(&output_path).unwrap()).unwrap();
+        assert_eq!(record.mode, EvaluationMode::Single);
+        assert_eq!(record.language_mode, LanguageMode::Auto);
+        assert_eq!(
+            record.systems.keys().cloned().collect::<Vec<_>>(),
+            vec!["only".to_string()]
+        );
+        let result = &record.systems["only"]["one"];
+        assert_eq!(result.transcript.as_deref(), Some("hello world"));
+        assert_eq!(result.detected_language(), Some("fr"));
+        assert!(result.latency_ms.is_some());
+        assert_eq!(result.audio_ms, Some(2_000));
+
+        execute(&args).await.unwrap();
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn run_command_supports_diarization_alone() {
+        let directory = tempfile::tempdir().unwrap();
+        let corpus_path = directory.path().join("corpus.json");
+        let models_path = directory.path().join("models.json");
+        let output_path = directory.path().join("run.json");
+        std::fs::create_dir_all(directory.path().join("audio")).unwrap();
+        write_audio(&directory.path().join("audio/one.wav"));
+        std::fs::write(&corpus_path, serde_json::to_vec(&corpus()).unwrap()).unwrap();
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/diarize"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "turns": [{"start": 0.0, "end": 1.0, "speaker": "speaker_00"}]
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        std::fs::write(
+            &models_path,
+            serde_json::to_vec(&models_file(&server.uri(), "onnx_diarization")).unwrap(),
+        )
+        .unwrap();
+        execute(&[
+            "run".into(),
+            "--corpus".into(),
+            corpus_path.display().to_string(),
+            "--data-dir".into(),
+            directory.path().display().to_string(),
+            "--models".into(),
+            models_path.display().to_string(),
+            "--output".into(),
+            output_path.display().to_string(),
+            "--model".into(),
+            "only".into(),
+            "--task".into(),
+            "diarization".into(),
+        ])
+        .await
+        .unwrap();
+        let record: RunRecord =
+            serde_json::from_slice(&std::fs::read(&output_path).unwrap()).unwrap();
+        assert_eq!(record.stage, ModelStage::Diarization);
+        assert_eq!(record.diarization["only"]["one"].turns.len(), 1);
+        server.verify().await;
+    }
+
+    #[tokio::test]
+    async fn compare_command_prints_and_serializes_side_by_side_runs() {
+        let directory = tempfile::tempdir().unwrap();
+        let corpus_path = directory.path().join("corpus.json");
+        let first_path = directory.path().join("first.json");
+        let second_path = directory.path().join("second.json");
+        std::fs::write(&corpus_path, serde_json::to_vec(&corpus()).unwrap()).unwrap();
+        let first = run_record();
+        let mut second = run_record();
+        second
+            .systems
+            .get_mut("consensus")
+            .unwrap()
+            .get_mut("one")
+            .unwrap()
+            .transcript = Some("hello".into());
+        std::fs::write(&first_path, serde_json::to_vec(&first).unwrap()).unwrap();
+        std::fs::write(&second_path, serde_json::to_vec(&second).unwrap()).unwrap();
+
+        let rendered = execute(&[
+            "compare".into(),
+            "--corpus".into(),
+            corpus_path.display().to_string(),
+            "--run".into(),
+            first_path.display().to_string(),
+            "--run".into(),
+            second_path.display().to_string(),
+        ])
+        .await
+        .unwrap();
+        assert!(rendered.contains("first (consensus)"));
+        assert!(rendered.contains("second (consensus)"));
+        assert!(rendered.contains("meetings/en"));
+
+        let json = execute(&[
+            "compare".into(),
+            "--corpus".into(),
+            corpus_path.display().to_string(),
+            "--run".into(),
+            first_path.display().to_string(),
+            "--run".into(),
+            second_path.display().to_string(),
+            "--json".into(),
+        ])
+        .await
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["groups"][0]["domain"], "meetings");
+        assert_eq!(value["groups"][0]["runs"][0]["wer"], 0.0);
+        assert_eq!(value["groups"][0]["runs"][1]["wer"], 0.5);
+
+        assert!(
+            execute(&[
+                "compare".into(),
+                "--corpus".into(),
+                corpus_path.display().to_string(),
+                "--run".into(),
+                first_path.display().to_string(),
+            ])
+            .await
+            .is_err()
+        );
     }
 }

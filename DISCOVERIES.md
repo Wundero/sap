@@ -1561,3 +1561,38 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
   before the pipeline/embedder also covers assembled session final audio; the separate
   `source_url` shortcut remains disabled whenever an embedder or diarizer needs local
   audio.
+
+## Long-session E2E and model-service CI (issue #29)
+
+- **Model-service CI is a separate path-filtered workflow**: `.github/workflows/model-services.yml`
+  runs `cargo test -p onnx-whisper -p onnx-parakeet -p onnx-diarization` only when those
+  service paths, their shared crates (`sap-processing`, `sap-audio`, `sap-domain`),
+  dependency lockfiles/toolchain, or the workflow change. The unconditional `cargo check`
+  step was removed from the platform job. The workflow restores the shared Cargo cache but
+  does not save it, avoiding a save race with the platform job on `main`.
+- **Two bugs found by the long-session fake-model test**: `assign_speakers` in
+  `sap-processing` took utterance words with `std::mem::take` and dropped them when a
+  window had only one diarization speaker, leaving final transcript utterances with empty
+  `words` (speaker matching still worked from utterance ranges, so short tests missed it);
+  and `rover_vote` returned an error when every successful ASR hypothesis for a silent
+  window had no words, which would fail `MultiModelTranscriber` jobs on long silent
+  stretches. Single-speaker splits now restore the words, and all-empty hypotheses produce
+  an empty final transcript while a completely empty hypothesis list still errors.
+- **Fake models are served by real handlers**: `sap-e2e` implements deterministic engines
+  against `onnx-whisper::handler::AsrEngine`, `onnx-parakeet::handler::AsrEngine`, and
+  `onnx-diarization::handler::{Diarizer, SpeakerEmbedder}`, then mounts the real handlers on
+  loopback. `onnx-parakeet` gained a library target so its handler can be used outside the
+  binary, matching `onnx-whisper`. This links the sherpa-onnx shared libraries even without
+  model weights or a GPU.
+- **Separate local crate keeps platform CI light and ignored**: `crates/sap-e2e` is a
+  workspace member but is not in any CI package list; its long-session tests are
+  `#[ignore]`d. It runs the full path through the public API and worker loops against a
+  disposable Postgres database, uses `ffmpeg`/libopus to generate the one-hour two-speaker
+  WebM/Opus fixture, and checks the assembled bytes, the trailing short window, long
+  silence gaps, and matched speaker external IDs. A debug run takes about three minutes,
+  mostly Opus decode/resample.
+- **Fixture speakers need a gap**: contiguous turns at different frequencies were merged
+  by the fake detector into one segment; the schedule leaves a short silence between
+  speakers, matching realistic turn gaps. The RTX 4090 real-weight procedure is documented
+  in `docs/long-session-e2e.md`; the real-weight run itself is not checked in here, and the
+  compose `asr` profile now includes `onnx-diarization` on loopback port 8082.

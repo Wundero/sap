@@ -1,8 +1,8 @@
 # ASR evaluation
 
-`sap-asr-eval` scores recognized words from individual models and the production consensus.
-It reports each domain and language separately; word error rate is not comparable across
-languages. The manifest can also carry optional speaker turns, timings, speaker counts, and
+`sap-asr-eval` scores recognized words (or characters for languages written without
+spaces) from individual models and the production consensus. It reports each domain and
+language separately; error rates are not comparable across languages. The manifest can also carry optional speaker turns, timings, speaker counts, and
 word times. Missing optional metadata is allowed; checks that need it report `skipped`, not
 `passed`.
 
@@ -25,7 +25,8 @@ target/debug/sap-asr-eval validate --corpus eval/corpus/pilot-v3.json
 target/debug/sap-asr-eval fetch --corpus eval/corpus/pilot-v3.json --data-dir /srv/sap-eval
 ```
 
-The same command acquires the expanded English/French/Spanish corpus, verifies every
+The same command acquires the expanded 39-language corpus (FLEURS read speech plus
+English/French/Spanish conversations and Mandarin AISHELL-4 meetings), verifies every
 downloaded file against the manifest checksums, writes `eval/corpus/coverage-v1.json`,
 and is idempotent: rerunning it reuses and verifies files already present instead of
 downloading them again. `--verify-only` checks an existing data directory without
@@ -82,7 +83,10 @@ corpus runs stay aligned. Reports resolve fetched reference files with `--data-d
 A run uses the production HTTP transcribers, `MultiModelTranscriber`, and
 `ChunkedTranscriber`. Recording wrappers save each model's output during the same run that
 produces consensus, so all scores share the same audio and chunking. A model failure does
-not fail an item when consensus succeeds. A failed consensus does fail the item.
+not fail an item when consensus succeeds. A failed consensus does fail the item. Models
+may declare `languages` in the model configuration; a model that does not support an
+item's language is skipped for that item and reported as `unsupported` rather than scored
+or treated as a failed/missing result. Omitting `languages` means unrestricted/unknown.
 
 Run files include word-level hypotheses for every model chunk, so voting weights can be
 changed without rerunning model services. The replacement models file must name the same
@@ -257,11 +261,52 @@ an item; the validator cannot decide whether a license is suitable. A source wit
 
 ## Languages
 
-Scoring does not depend on the language list. Normalization composes Unicode, lowercases,
-removes punctuation, joins apostrophes, and collapses dotted initialisms such as `U.N.` to
-`un`. English additionally folds diacritics; French, Spanish, and unknown tags keep them. Add a language tag to a reference segment and it works
-with this generic profile immediately. Add language-specific rules only when the generic
-profile changes the intended comparison, and bump `NORMALIZATION_VERSION` when rules change.
+Scoring does not depend on the language list; model support checks use the optional
+`languages` field on each model in a models file:
+
+```json
+{
+  "name": "parakeet",
+  "kind": "tertiary",
+  "version": "parakeet-tdt-0.6b-v3",
+  "url": "http://localhost:8082",
+  "weight": 1.0,
+  "languages": ["en", "fr", "es", "de", "it", "pt", "nl", "pl", "ru", "sv", "da", "fi", "cs", "el", "hu", "ro", "bg", "hr", "et", "lv", "lt", "mt", "sk", "sl", "uk"]
+}
+```
+
+A model without `languages` is treated as unrestricted, so existing model files still
+load. For a language outside a model's list, the report prints
+`domain/language: unsupported (N item(s))` instead of a score; consensus still uses the
+supporting models. The checked-in `models.*.json` files declare Qwen3's 30 languages and
+Parakeet v3's 25 European languages; Whisper is left unrestricted.
+
+`NORMALIZATION_VERSION` is `3`. Normalization composes Unicode, lowercases, removes
+punctuation, joins apostrophes, and collapses dotted initialisms such as `U.N.` to `un`.
+Language-specific profiles are tested for every language in the 39-language corpus:
+
+| Languages | Normalization and scoring |
+|---|---|
+| `zh`, `cmn`, `yue`, `ja`, `th` (and `lo`, `km`, `my`, `bo`) | Scored by character; whitespace and punctuation are ignored, combining marks stay with their base character. |
+| `en` | Folds diacritics and joins apostrophes. |
+| `de` | `ß` to `ss`; `ä`, `ö`, `ü` to `ae`, `oe`, `ue`. |
+| `fr`, `es` | Keep diacritics; apostrophes join elisions; inverted punctuation is ignored. |
+| `el` | Folds tonos/combining accents and maps final sigma `ς` to `σ`. |
+| `ru` | Folds `ё` to `е`. |
+| `ar` | Removes diacritics and normalizes alef/ta-marbuta/yeh variants. |
+| `fa` | Removes diacritics and zero-width non-joiner, and normalizes Persian yeh/kaf variants. |
+| `tr` | Lowercases dotted `İ` without leaving a combining dot; keeps Turkish letters. |
+| `hi`, `ko`, and other spaced languages | Word tokens with combining marks retained; generic punctuation and apostrophe rules. |
+
+Add a language tag to a reference segment and it works with the generic Unicode profile
+immediately; language-specific rules are only needed when the generic profile changes the
+intended comparison, and changing rules bumps `NORMALIZATION_VERSION`. For example, adding
+Swahili needs no code change: add a FLEURS entry to the acquisition spec with
+`"language": "sw", "config": "sw_ke"`, a target if wanted, and a model `languages` list if
+your models declare support, then acquire a manifest with
+`{"language": "sw", "text": "Habari yako"}`. Scoring uses word tokens by default; a new
+space-less language can opt into character tokens in `normalize::scoring_unit` with tests.
+The acquisition tests exercise this no-code-change `sw`/`sw_ke` path.
 
 ## Corpus sourcing status
 
@@ -290,14 +335,29 @@ English FLEURS, one French FLEURS, one Spanish FLEURS, and one AMI item.
 
 ### Expanded corpus (`corpus-v1`)
 
-`eval/acquisition/corpus-v1.json` configures 60 FLEURS read-speech clips (20 per language,
-split 8 dev / 12 test across the pinned FLEURS dev and test splits), six full AMI headset
-meetings plus two distant-array meetings with manual speaker turns, four PriMock57 mock
-clinical consultations (doctor/patient mixed, no real patients), one SUMM-RE French
-conversation from the example subset (share-alike reference text externalized), a composed
-English/French/Spanish turn recording, and composed English recordings over one hour and
-over two hours. Targets and gaps for each language and category are listed in
-[COVERAGE.md](COVERAGE.md).
+`eval/acquisition/corpus-v1.json` configures 348 FLEURS read-speech clips across 39
+languages: 20 each for English, French, and Spanish (8 dev / 12 test) and 8 each for the
+other 36 languages (3 dev / 5 test), including Mandarin (`zh`), Hindi (`hi`), and Korean
+(`ko`) first. The extra languages cover every language Qwen3-ASR or Parakeet v3 supports:
+16 shared, 14 Qwen-only, and 9 Parakeet-only. FLEURS attribution is "Google FLEURS speech
+corpus, CC BY 4.0". The same spec also configures six full AMI headset meetings plus two
+distant-array meetings with manual speaker turns (CC BY 4.0), six AISHELL-4 Mandarin test
+meetings with manual speaker turns and words (CC BY-SA 4.0), four PriMock57 mock clinical
+consultations (doctor/patient mixed, no real patients, CC BY 4.0), one SUMM-RE French
+conversation from the example subset (CC BY-SA 4.0, share-alike reference text
+externalized), a composed English/French/Spanish turn recording, and composed English
+recordings over one hour and over two hours. Targets and gaps for each language and
+category are listed in [COVERAGE.md](COVERAGE.md).
+
+AISHELL-4 attribution is "AISHELL-4 Mandarin meeting corpus (Beijing Shell Shell
+Technology Co., Ltd. / AISHELL), CC BY-SA 4.0". Acquisition streams only the 4.9 GiB
+`test.tar.gz` archive from OpenSLR, decodes channel 0 (one channel, not a multi-channel
+mix) of each 8-channel meeting FLAC to mono PCM16, and parses the manual `<speaker>.TextGrid`
+tiers into speaker turns. The archive and converted audio stay under the external data
+directory; AISHELL-4 reference text is externalized under `references/` through
+`reference_external: true`, so neither the share-alike transcripts nor adapted audio are
+committed to this repository. Sources that remain usable only with restrictions are listed
+in [COVERAGE.md](COVERAGE.md); no AISHELL-4 training archives are downloaded.
 
 FLEURS does not publish a speaker ID column. Its TSV column 0 is the sentence ID shared
 across languages (for example `1620` appears in both English and French); the expanded

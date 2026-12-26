@@ -50,7 +50,13 @@ def main():
             f"{group['domain']}/{group['language']}"
             for group in system["groups"]
         }
+        unsupported_groups = {
+            f"{group['domain']}/{group['language']}"
+            for group in system.get("unsupported_groups", [])
+        }
         for group_name in criteria["max_wer"]:
+            if group_name in unsupported_groups:
+                continue
             if group_name not in model_groups:
                 failures.append(
                     f"required model {name} has no score for {group_name}"

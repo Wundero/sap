@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import tarfile
@@ -978,6 +979,227 @@ def mix_audio_tracks(tracks):
         return transcode_to_pcm16(output.read_bytes())
 
 
+def decode_channel0_file(path):
+    """Decode any FFmpeg-supported recording to mono PCM16 using channel 0."""
+    ffmpeg = os.environ.get("FFMPEG", "ffmpeg")
+    with tempfile.TemporaryDirectory() as directory:
+        output = Path(directory) / "channel0.wav"
+        command = [
+            ffmpeg,
+            "-y",
+            "-loglevel",
+            "error",
+            "-i",
+            str(path),
+            "-af",
+            "pan=mono|c0=c0",
+            "-ar",
+            "16000",
+            "-ac",
+            "1",
+            "-c:a",
+            "pcm_s16le",
+            str(output),
+        ]
+        try:
+            subprocess.run(command, check=True, capture_output=True, text=True)
+        except FileNotFoundError as error:
+            raise RuntimeError(
+                "ffmpeg is required to decode AISHELL-4 audio; install ffmpeg "
+                "or set FFMPEG to its path"
+            ) from error
+        except subprocess.CalledProcessError as error:
+            raise RuntimeError(
+                f"ffmpeg failed decoding channel 0: {error.stderr.strip()}"
+            ) from error
+        return transcode_to_pcm16(output.read_bytes())
+
+
+def decode_channel0_bytes(audio, suffix=".flac"):
+    with tempfile.TemporaryDirectory() as directory:
+        source = Path(directory) / f"input{suffix}"
+        source.write_bytes(audio)
+        return decode_channel0_file(source)
+
+
+def clean_aishell_text(text):
+    text = text.replace('\\"', '"')
+    text = re.sub(r"<[^>]*>", "", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+_AISHELL_TIER = re.compile(r"item\s*\[\d+\]\s*:")
+_AISHELL_NAME = re.compile(r'^\s*name\s*=\s*"((?:[^"\\]|\\.)*)"', re.MULTILINE)
+_AISHELL_INTERVAL = re.compile(
+    r'xmin\s*=\s*([0-9.eE+-]+)\s+xmax\s*=\s*([0-9.eE+-]+)\s+'
+    r'text\s*=\s*"((?:[^"\\]|\\.)*)"',
+    re.DOTALL,
+)
+
+
+def parse_aishell_textgrid(content):
+    """Parse an AISHELL-4 TextGrid into speaker-labelled Chinese turns."""
+    text = content.decode("utf-8")
+    tier_matches = list(_AISHELL_TIER.finditer(text))
+    segments = []
+    speakers = set()
+    for index, match in enumerate(tier_matches):
+        end = (
+            tier_matches[index + 1].start()
+            if index + 1 < len(tier_matches)
+            else len(text)
+        )
+        block = text[match.end() : end]
+        name_match = _AISHELL_NAME.search(block)
+        speaker = (
+            clean_aishell_text(name_match.group(1)) if name_match else f"speaker-{index + 1}"
+        )
+        for interval in _AISHELL_INTERVAL.finditer(block):
+            words = clean_aishell_text(interval.group(3))
+            if not words or not any(character.isalnum() for character in words):
+                continue
+            start = float(interval.group(1))
+            finish = float(interval.group(2))
+            speakers.add(speaker)
+            segments.append(
+                {
+                    "language": "zh",
+                    "text": words,
+                    "speaker": speaker,
+                    "start_ms": int(round(start * 1000)),
+                    "end_ms": int(round(finish * 1000)),
+                }
+            )
+    segments.sort(key=lambda segment: (segment["start_ms"], segment["speaker"]))
+    return segments, len(speakers)
+
+
+def acquire_aishell4(source, data_dir):
+    data_dir = Path(data_dir)
+    license_info = license_record(source.get("license"), source["id"])
+    archive_url = source["archive_url"]
+    items = []
+    cached = [
+        cached_item(
+            spec["id"],
+            data_dir,
+            source_id=source["id"],
+            description_parts=(
+                f"AISHELL-4 test archive member {spec['meeting']}",
+                f"archive {archive_url}",
+            ),
+        )
+        for spec in source["items"]
+    ]
+    if all(cached):
+        return cached
+    needed = {
+        spec["meeting"]
+        for spec, existing in zip(source["items"], cached)
+        if existing is None
+    }
+    textgrids = {}
+    audio_paths = {}
+    with tempfile.TemporaryDirectory() as directory:
+        temporary = Path(directory)
+        with fetch(archive_url) as response:
+            with tarfile.open(fileobj=response, mode="r|gz") as archive:
+                for member in archive:
+                    if not member.isfile():
+                        continue
+                    member_path = Path(member.name)
+                    meeting = member_path.stem
+                    if meeting not in needed:
+                        continue
+                    if member_path.suffix == ".TextGrid":
+                        extracted = archive.extractfile(member)
+                        if extracted is not None:
+                            textgrids[meeting] = extracted.read()
+                    elif member_path.suffix.lower() in (".flac", ".wav"):
+                        extracted = archive.extractfile(member)
+                        if extracted is not None:
+                            destination = temporary / member_path.name
+                            with destination.open("wb") as output:
+                                shutil.copyfileobj(extracted, output)
+                            audio_paths[meeting] = destination
+                    if all(
+                        name in textgrids and name in audio_paths for name in needed
+                    ):
+                        break
+        missing = sorted(
+            name
+            for name in needed
+            if name not in textgrids or name not in audio_paths
+        )
+        if missing:
+            raise RuntimeError(
+                f"AISHELL-4 archive {archive_url} was missing meeting(s): "
+                + ", ".join(missing)
+            )
+        for index, spec in enumerate(source["items"]):
+            if cached[index] is not None:
+                items.append(cached[index])
+                continue
+            item_id = spec["id"]
+            meeting = spec["meeting"]
+            segments, speaker_count = parse_aishell_textgrid(textgrids[meeting])
+            if not segments:
+                raise RuntimeError(
+                    f"AISHELL-4 meeting {meeting!r} has no usable transcript turns"
+                )
+            channels, rate, pcm, audio = decode_channel0_file(audio_paths[meeting])
+            seconds = duration_seconds(rate, channels, 2, pcm)
+            default_tags = {
+                "length": length_label(seconds),
+                "noise": "distant",
+                "extra": {
+                    "speech": ["conversation"],
+                    "microphone": ["array_channel0"],
+                },
+            }
+            tags = merge_tags(default_tags, source.get("tags"), spec.get("tags"))
+            item = {
+                "id": item_id,
+                "domain": spec.get("domain", "meetings"),
+                "session": f"aishell4-{meeting}",
+                "split": spec.get("corpus_split", "test"),
+                "source_id": source["id"],
+                "speaker_count": speaker_count,
+                "tags": tags,
+                "audio": {"path": f"audio/{item_id}.wav"},
+                "source": {
+                    "description": (
+                        f"AISHELL-4 test archive member {meeting}; "
+                        f"archive {archive_url}; first channel decoded from "
+                        f"8-channel array recording to mono PCM16; speakers "
+                        f"{speaker_count}; duration {seconds:.1f}s; manual "
+                        "TextGrid transcript"
+                    ),
+                    "url": source.get("url", "https://openslr.org/111/"),
+                },
+                "license": license_info,
+                "reference": {"kind": "human_verified", "segments": segments},
+            }
+            if spec.get("allowed_uses") is not None:
+                item["allowed_uses"] = spec["allowed_uses"]
+            variants = [*source.get("variants", []), *spec.get("variants", [])]
+            items.append(
+                write_item(
+                    data_dir,
+                    audio,
+                    item,
+                    variants=variants,
+                    reference_external=spec.get(
+                        "reference_external", source.get("reference_external", True)
+                    ),
+                    reference_url=spec.get(
+                        "reference_url", source.get("reference_url")
+                    ),
+                )
+            )
+    return items
+
+
 def acquire_primock(source, data_dir):
     data_dir = Path(data_dir)
     license_info = license_record(source.get("license"), source["id"])
@@ -1597,6 +1819,7 @@ ADAPTERS = {
     "ami_full": acquire_ami_full,
     "primock": acquire_primock,
     "summe": acquire_summe,
+    "aishell4": acquire_aishell4,
 }
 
 

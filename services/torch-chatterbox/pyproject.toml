@@ -12,7 +12,7 @@ dependencies = [
 
 [project.optional-dependencies]
 model = [
-    "chatterbox-tts",
+    "chatterbox-tts>=0.1.3",
     "numpy>=1.26",
     "soundfile>=0.12",
     "torch>=2.4",
@@ -24,6 +24,10 @@ dev = [
     "httpx>=0.27",
     "pytest>=8",
 ]
+
+[tool.uv]
+# Gradio is only used by chatterbox's demo UI and pulls orjson/Pillow pins.
+exclude-dependencies = ["gradio"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -28,7 +28,7 @@ configured destinations, never in Postgres.
 ## Tests and infrastructure
 
 ```bash
-docker compose -f docker/platform-compose.yml up -d
+docker compose -f docker/platform-compose.yml up -d postgres s3
 TEST_DATABASE_URL=postgres://sap:sap@localhost:5432/sap cargo test -p sap-store -p sap-worker
 TEST_DATABASE_URL=postgres://sap:sap@localhost:5432/sap cargo test -p sap-server
 cargo test -p sap-processing -p sap-audio-store

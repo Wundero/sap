@@ -52,6 +52,75 @@
         ],
         "type": "object"
       },
+      "CompliancePolicy": {
+        "properties": {
+          "allow_foreign_residency": {
+            "type": "boolean"
+          },
+          "level": {
+            "enum": [
+              "local",
+              "private",
+              "baa",
+              "open"
+            ],
+            "type": "string"
+          },
+          "overridden": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "zero_retention": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "level",
+          "zero_retention",
+          "allow_foreign_residency",
+          "overridden"
+        ],
+        "type": "object"
+      },
+      "CompliancePolicyInput": {
+        "oneOf": [
+          {
+            "enum": [
+              "local",
+              "private",
+              "baa",
+              "open"
+            ],
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "allow_foreign_residency": {
+                "type": "boolean"
+              },
+              "level": {
+                "enum": [
+                  "local",
+                  "private",
+                  "baa",
+                  "open"
+                ],
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "zero_retention": {
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          }
+        ]
+      },
       "Conversation": {
         "properties": {
           "config": {
@@ -108,8 +177,7 @@
             "type": "string"
           },
           "policy": {
-            "additionalProperties": true,
-            "type": "object"
+            "$ref": "#/components/schemas/PolicyInput"
           },
           "voice": {
             "type": "string"
@@ -137,8 +205,7 @@
             "type": "string"
           },
           "policy": {
-            "additionalProperties": true,
-            "type": "object"
+            "$ref": "#/components/schemas/PolicyInput"
           },
           "priority": {
             "type": "integer"
@@ -243,8 +310,7 @@
             "type": "string"
           },
           "policy": {
-            "additionalProperties": true,
-            "type": "object"
+            "$ref": "#/components/schemas/PolicyInput"
           },
           "source": {
             "enum": [
@@ -282,8 +348,7 @@
             "type": "string"
           },
           "policy": {
-            "additionalProperties": true,
-            "type": "object"
+            "$ref": "#/components/schemas/PolicyInput"
           }
         },
         "type": "object"
@@ -503,8 +568,7 @@
             "type": "array"
           },
           "policy": {
-            "additionalProperties": true,
-            "type": "object"
+            "$ref": "#/components/schemas/Policy"
           },
           "provisional": {
             "anyOf": [
@@ -848,6 +912,135 @@
         ],
         "type": "object"
       },
+      "ModelAuditRecord": {
+        "properties": {
+          "checksum": {
+            "type": "string"
+          },
+          "compliance": {
+            "properties": {
+              "allow_foreign_residency": {
+                "type": "boolean"
+              },
+              "level": {
+                "enum": [
+                  "local",
+                  "private",
+                  "baa",
+                  "open"
+                ],
+                "type": "string"
+              },
+              "overridden": {
+                "type": "boolean"
+              },
+              "override_reason_hash": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "zero_retention": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "level",
+              "zero_retention",
+              "allow_foreign_residency",
+              "overridden",
+              "override_reason_hash"
+            ],
+            "type": "object"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "event_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "job_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model_id": {
+            "type": "string"
+          },
+          "model_version": {
+            "type": "string"
+          },
+          "parameters": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "prev_hash": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "record_hash": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "session_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subject_hash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "seq",
+          "id",
+          "event_id",
+          "session_id",
+          "job_id",
+          "model_id",
+          "model_version",
+          "checksum",
+          "purpose",
+          "compliance",
+          "subject_hash",
+          "parameters",
+          "prev_hash",
+          "record_hash",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "ModelAuditRecordList": {
+        "properties": {
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/ModelAuditRecord"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "records"
+        ],
+        "type": "object"
+      },
       "ModelDescriptor": {
         "properties": {
           "detects_language": {
@@ -970,6 +1163,24 @@
         "additionalProperties": true,
         "type": "object"
       },
+      "Policy": {
+        "additionalProperties": true,
+        "properties": {
+          "compliance": {
+            "$ref": "#/components/schemas/CompliancePolicy"
+          }
+        },
+        "type": "object"
+      },
+      "PolicyInput": {
+        "additionalProperties": true,
+        "properties": {
+          "compliance": {
+            "$ref": "#/components/schemas/CompliancePolicyInput"
+          }
+        },
+        "type": "object"
+      },
       "Recording": {
         "properties": {
           "checksum_sha256": {
@@ -1030,8 +1241,7 @@
             "type": "array"
           },
           "policy": {
-            "additionalProperties": true,
-            "type": "object"
+            "$ref": "#/components/schemas/Policy"
           },
           "provisional": {
             "anyOf": [
@@ -1420,8 +1630,7 @@
         "additionalProperties": false,
         "properties": {
           "policy": {
-            "additionalProperties": true,
-            "type": "object"
+            "$ref": "#/components/schemas/PolicyInput"
           }
         },
         "type": "object"
@@ -1471,6 +1680,9 @@
             "format": "uuid",
             "type": "string"
           },
+          "policy": {
+            "$ref": "#/components/schemas/Policy"
+          },
           "status": {
             "enum": [
               "open",
@@ -1484,7 +1696,8 @@
           "destination",
           "draft_mode",
           "status",
-          "final_job_id"
+          "final_job_id",
+          "policy"
         ],
         "type": "object"
       },
@@ -2144,6 +2357,95 @@
         "summary": "Upload complete audio",
         "tags": [
           "audio"
+        ]
+      }
+    },
+    "/v1/audit-records": {
+      "get": {
+        "operationId": "listAuditRecords",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "session_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "model",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "checksum",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "override",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "override_reason",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "purpose",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelAuditRecordList"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "List model audit records",
+        "tags": [
+          "audit"
         ]
       }
     },

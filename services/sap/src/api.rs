@@ -28,10 +28,13 @@ pub struct AppState {
     pub audio_stores: AudioStoreRegistry,
     pub embedder: Option<Arc<dyn Embedder>>,
     pub live_transcriber: Option<Arc<dyn Transcriber>>,
+    pub pipeline: Option<Arc<crate::model_pipeline::ModelPipelineRuntime>>,
     pub tts: Option<Arc<crate::tts::TtsService>>,
     pub agent: Option<Arc<crate::agent::AgentService>>,
     pub acoustic_wake: Option<Arc<dyn sap_wake::AcousticWakeBackend>>,
     pub models: Option<Arc<crate::models::ModelStore>>,
+    pub compliance: crate::compliance::RuntimeCompliance,
+    pub audit: crate::config::AuditConfig,
 }
 
 macro_rules! register_routes {
@@ -58,6 +61,7 @@ pub fn router_with_inventory(state: AppState) -> (Router, Vec<(&'static str, &'s
         "/v1/audio" => [post: upload_audio],
         "/v1/jobs" => [post: create_job],
         "/v1/jobs/{job_id}" => [get: get_job],
+        "/v1/audit-records" => [get: crate::audit::list_audit_records],
         "/v1/sessions" => [post: crate::session::create_session],
         "/v1/sessions/{session_id}" => [get: crate::session::get_session],
         "/v1/sessions/{session_id}/stream" => [get: crate::session::attach_stream],
@@ -356,6 +360,11 @@ async fn upload_audio(
     {
         return Err(ApiError::Forbidden);
     }
+    let mut policy = json!({});
+    let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+    crate::compliance::validate_backends(&state, &requirements).await?;
+    let mut audit_records =
+        crate::audit::plan_session_audit(&state, &requirements, &policy, None, None, None).await?;
     let content_length = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
@@ -406,7 +415,7 @@ async fn upload_audio(
             &destination,
             sap_domain::DraftMode::Server,
             &media_type,
-            json!({}),
+            policy.clone(),
         )
         .await
     {
@@ -416,6 +425,14 @@ async fn upload_audio(
             return Err(error.into());
         }
     };
+    for record in &mut audit_records {
+        record.session_id = Some(session_id);
+    }
+    if let Err(error) = crate::audit::append_session_audit(&state, owner, &audit_records).await {
+        let _ = state.store.delete_session(owner, session_id).await;
+        let _ = audio_store.delete(&key).await;
+        return Err(error);
+    }
     let recording_id = match state
         .store
         .create_recording(
@@ -484,11 +501,15 @@ async fn create_job(
     .await?;
     let request: CreateJob = crate::idempotency::parse_json(&headers, &body)
         .map_err(|message| ApiError::BadRequest(message.into()))?;
-    let policy = if request.policy.is_null() {
+    let mut policy = if request.policy.is_null() {
         json!({})
     } else {
         request.policy
     };
+    let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+    crate::compliance::validate_backends(&state, &requirements).await?;
+    let mut audit_records =
+        crate::audit::plan_session_audit(&state, &requirements, &policy, None, None, None).await?;
     let queue = request.queue.unwrap_or_else(|| "default".into());
     let priority = request.priority.unwrap_or(0);
     let Some(key) = key else {
@@ -500,6 +521,17 @@ async fn create_job(
             .create_job_in(owner, request.audio_id, policy, &queue, priority)
             .await
             .map_err(map_job_error)?;
+        for record in &mut audit_records {
+            record.job_id = Some(id);
+        }
+        if let Err(error) = crate::audit::append_session_audit(&state, owner, &audit_records).await
+        {
+            let _ = sqlx::query("DELETE FROM jobs WHERE id = $1")
+                .bind(id.0)
+                .execute(state.store.pool())
+                .await;
+            return Err(error);
+        }
         state
             .store
             .set_job_quota_reservation(owner, id, reservation.id())
@@ -509,9 +541,12 @@ async fn create_job(
     };
 
     let reservation_id = Uuid::now_v7();
+    let sinks = state.audit.sink_names();
     let result = state
         .store
         .idempotent(owner, "jobs.create", &key, &fingerprint, |tx| {
+            let audit_records = audit_records.clone();
+            let sinks = sinks.clone();
             Box::pin(async move {
                 sap_store::reserve_quota_in_tx(
                     tx,
@@ -534,6 +569,11 @@ async fn create_job(
                     priority,
                 )
                 .await?;
+                let mut audit_records = audit_records;
+                for record in &mut audit_records {
+                    record.job_id = Some(id);
+                }
+                sap_store::append_model_audit_tx(tx, owner, &audit_records, &sinks).await?;
                 sap_store::set_job_quota_reservation_tx(tx, owner, id, reservation_id).await?;
                 let body = serde_json::to_vec(&json!({
                     "id": id,

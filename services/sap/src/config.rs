@@ -4,6 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
+use sap_processing::{
+    BackendRegistry, ComplianceLevel, CompliancePolicy, DeploymentCompliance, ModelRegistry,
+    PipelineSpec, S3WeightConfig, ValidatedPipeline,
+};
 use serde::Deserialize;
 
 pub struct Config {
@@ -38,6 +42,110 @@ pub struct Config {
     pub worker_queues: Vec<String>,
     pub log_filter: Option<String>,
     pub log_format: String,
+    pub model_pipeline: Option<ModelPipelineConfig>,
+    pub compliance: DeploymentCompliance,
+    pub audit: AuditConfig,
+}
+
+/// Default model audit retention: six years.
+pub const DEFAULT_AUDIT_RETENTION_SECONDS: u64 = 6 * 365 * 24 * 60 * 60;
+
+/// Model audit retention and export sink configuration.
+#[derive(Debug, Clone)]
+pub struct AuditConfig {
+    /// Retention period for audit records and delivered outbox rows.
+    pub retention_seconds: u64,
+    /// Configured export sinks fed through the transactional outbox.
+    pub sinks: Vec<AuditSinkConfig>,
+}
+
+impl Default for AuditConfig {
+    fn default() -> Self {
+        Self {
+            retention_seconds: DEFAULT_AUDIT_RETENTION_SECONDS,
+            sinks: Vec::new(),
+        }
+    }
+}
+
+impl AuditConfig {
+    /// Returns configured sink names exported in the outbox.
+    #[must_use]
+    pub fn sink_names(&self) -> Vec<String> {
+        self.sinks
+            .iter()
+            .map(AuditSinkConfig::name)
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+/// One configured audit export sink.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AuditSinkConfig {
+    /// AWS CloudTrail Lake partner ingestion (`PutAuditEvents`).
+    CloudtrailLake {
+        /// Unique sink name written to outbox rows.
+        name: String,
+        /// CloudTrail Lake data API endpoint, for example `https://cloudtrail-data.us-east-1.amazonaws.com`.
+        endpoint: String,
+        /// AWS region used for SigV4 signing.
+        region: String,
+        /// CloudTrail Lake channel ARN.
+        channel_arn: String,
+        /// Optional external id for the channel integration.
+        #[serde(default)]
+        external_id: Option<String>,
+        /// AWS access key id; falls back to `AWS_ACCESS_KEY_ID`.
+        #[serde(default)]
+        access_key_id: Option<String>,
+        /// AWS secret access key; falls back to `AWS_SECRET_ACCESS_KEY`.
+        #[serde(default)]
+        secret_access_key: Option<String>,
+        /// Optional AWS session token; falls back to `AWS_SESSION_TOKEN`.
+        #[serde(default)]
+        session_token: Option<String>,
+    },
+    /// Generic HTTPS webhook that receives audit record JSON.
+    Webhook {
+        /// Unique sink name written to outbox rows.
+        name: String,
+        /// Destination URL.
+        url: String,
+        /// Optional bearer token sent in the Authorization header.
+        #[serde(default)]
+        bearer_token: Option<String>,
+    },
+}
+
+impl AuditSinkConfig {
+    /// Returns the configured sink name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Self::CloudtrailLake { name, .. } | Self::Webhook { name, .. } => name,
+        }
+    }
+}
+
+/// Validated model registry and pipeline configuration for this node.
+#[derive(Clone)]
+pub struct ModelPipelineConfig {
+    /// Manifest files reloaded for new sessions.
+    pub manifests: Vec<PathBuf>,
+    /// Verified weight cache directory.
+    pub cache_dir: PathBuf,
+    /// Deployment licence policy.
+    pub compliance: CompliancePolicy,
+    /// Raw pipeline specification reloaded with manifests.
+    pub spec: PipelineSpec,
+    /// Validated pipeline bindings.
+    pub pipeline: ValidatedPipeline,
+    /// S3 bucket that stores model weights.
+    pub s3: S3WeightConfig,
+    /// Worker ASR window bound.
+    pub window_ms: u64,
 }
 
 #[derive(Default, Deserialize)]
@@ -62,6 +170,22 @@ struct FileConfig {
     retention: RetentionConfig,
     #[serde(default)]
     logging: LoggingConfig,
+    #[serde(default)]
+    models: ModelsConfig,
+    #[serde(default)]
+    compliance: ComplianceConfig,
+    #[serde(default)]
+    audit: AuditFileConfig,
+    pipeline: Option<PipelineSpec>,
+}
+
+#[derive(Default, Deserialize)]
+struct ModelsConfig {
+    manifest_dir: Option<PathBuf>,
+    manifests: Option<Vec<PathBuf>>,
+    cache_dir: Option<PathBuf>,
+    commercial_use: Option<bool>,
+    s3: Option<S3WeightConfig>,
 }
 
 #[derive(Default, Deserialize)]
@@ -136,6 +260,21 @@ struct LoggingConfig {
 }
 
 #[derive(Default, Deserialize)]
+struct AuditFileConfig {
+    retention_seconds: Option<u64>,
+    #[serde(default)]
+    sinks: Vec<AuditSinkConfig>,
+}
+
+#[derive(Default, Deserialize)]
+struct ComplianceConfig {
+    default_level: Option<String>,
+    #[serde(alias = "max_level", alias = "loosest_allowed_level")]
+    loosest_level: Option<String>,
+    require_override_reason: Option<bool>,
+}
+
+#[derive(Default, Deserialize)]
 struct WorkerConfig {
     asr_url: Option<String>,
     asr_primary_url: Option<String>,
@@ -152,7 +291,7 @@ struct WorkerConfig {
 
 impl Config {
     pub fn load() -> Result<Self, String> {
-        let file = load_file()?;
+        let (file, config_dir) = load_file()?;
         let database_url = std::env::var("DATABASE_URL")
             .ok()
             .or(file.database.url)
@@ -285,9 +424,22 @@ impl Config {
         let diarization_url = std::env::var("SAP_DIARIZATION_URL")
             .ok()
             .or(file.worker.diarization_url);
-        if worker && asr_url.is_none() && asr_primary_url.is_none() && asr_tertiary_url.is_none() {
+        let compliance = build_compliance(file.compliance)?;
+        let audit = build_audit(file.audit)?;
+        let model_pipeline = build_model_pipeline(
+            file.models,
+            file.pipeline,
+            config_dir.as_deref(),
+            asr_window_ms,
+        )?;
+        if worker
+            && model_pipeline.is_none()
+            && asr_url.is_none()
+            && asr_primary_url.is_none()
+            && asr_tertiary_url.is_none()
+        {
             return Err(
-                "worker role requires at least one of SAP_ASR_URL, SAP_ASR_PRIMARY_URL, or SAP_ASR_TERTIARY_URL"
+                "worker role requires a model pipeline or at least one of SAP_ASR_URL, SAP_ASR_PRIMARY_URL, or SAP_ASR_TERTIARY_URL"
                     .into(),
             );
         }
@@ -326,7 +478,167 @@ impl Config {
             worker_queues,
             log_filter,
             log_format,
+            model_pipeline,
+            compliance,
+            audit,
         })
+    }
+}
+
+fn build_audit(config: AuditFileConfig) -> Result<AuditConfig, String> {
+    let retention_seconds = env_parse("SAP_AUDIT_RETENTION_SECONDS")?
+        .or(config.retention_seconds)
+        .unwrap_or(DEFAULT_AUDIT_RETENTION_SECONDS);
+    let mut names = std::collections::HashSet::new();
+    for sink in &config.sinks {
+        let name = sink.name();
+        if name.trim().is_empty() {
+            return Err("audit sink name must not be empty".into());
+        }
+        if !names.insert(name.to_owned()) {
+            return Err(format!("duplicate audit sink name '{name}'"));
+        }
+        if let AuditSinkConfig::Webhook { url, .. } = sink
+            && !url.starts_with("https://")
+        {
+            return Err(format!("audit webhook sink '{name}' must use https://"));
+        }
+    }
+    Ok(AuditConfig {
+        retention_seconds,
+        sinks: config.sinks,
+    })
+}
+
+fn build_compliance(config: ComplianceConfig) -> Result<DeploymentCompliance, String> {
+    let loosest_raw = std::env::var("SAP_COMPLIANCE_LOOSEST_LEVEL")
+        .ok()
+        .or(config.loosest_level);
+    let loosest_level = match loosest_raw {
+        Some(value) => ComplianceLevel::parse(&value).map_err(|error| error.to_string())?,
+        None => ComplianceLevel::Open,
+    };
+    let default_raw = std::env::var("SAP_COMPLIANCE_DEFAULT_LEVEL")
+        .ok()
+        .or(config.default_level);
+    let default_level = match default_raw {
+        Some(value) => ComplianceLevel::parse(&value).map_err(|error| error.to_string())?,
+        None => loosest_level,
+    };
+    if default_level > loosest_level {
+        return Err(format!(
+            "compliance default level '{default_level}' is looser than the loosest allowed level '{loosest_level}'"
+        ));
+    }
+    let require_override_reason = match parse_env_bool("SAP_COMPLIANCE_REQUIRE_OVERRIDE_REASON")? {
+        Some(value) => value,
+        None => config.require_override_reason.unwrap_or(false),
+    };
+    Ok(DeploymentCompliance {
+        default_level,
+        loosest_level,
+        require_override_reason,
+    })
+}
+
+fn build_model_pipeline(
+    models: ModelsConfig,
+    pipeline: Option<PipelineSpec>,
+    config_dir: Option<&Path>,
+    window_ms: u64,
+) -> Result<Option<ModelPipelineConfig>, String> {
+    let Some(spec) = pipeline else {
+        if models.manifest_dir.is_some() || models.manifests.is_some() {
+            return Err(
+                "model manifests are configured but [pipeline] is missing; add a pipeline section or remove [models]"
+                    .into(),
+            );
+        }
+        return Ok(None);
+    };
+    let mut paths = Vec::new();
+    if let Some(manifests) = models.manifests {
+        for manifest in manifests {
+            paths.push(resolve_config_path(config_dir, manifest));
+        }
+    }
+    if let Some(directory) = models.manifest_dir {
+        let directory = resolve_config_path(config_dir, directory);
+        let entries = std::fs::read_dir(&directory).map_err(|error| {
+            format!(
+                "read model manifest directory {}: {error}",
+                directory.display()
+            )
+        })?;
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                format!(
+                    "read model manifest directory {}: {error}",
+                    directory.display()
+                )
+            })?;
+            let path = entry.path();
+            if path.extension().is_some_and(|ext| ext == "toml") {
+                paths.push(path);
+            }
+        }
+        paths.sort();
+    }
+    if paths.is_empty() {
+        return Err(
+            "model pipeline is configured but no model manifests were provided; set models.manifests or models.manifest_dir"
+                .into(),
+        );
+    }
+    let compliance = CompliancePolicy {
+        commercial_use: match parse_env_bool("SAP_COMMERCIAL_USE")? {
+            Some(value) => value,
+            None => models.commercial_use.unwrap_or(true),
+        },
+    };
+    let s3 = models
+        .s3
+        .ok_or("models.s3 is required to fetch model weights when [pipeline] is configured")?;
+    let registry =
+        ModelRegistry::load_paths(&paths, compliance).map_err(|error| error.to_string())?;
+    let backends = BackendRegistry::with_sidecar();
+    let pipeline = ValidatedPipeline::from_spec(&spec, &registry, &backends)
+        .map_err(|error| error.to_string())?;
+    let cache_dir = match std::env::var_os("SAP_MODEL_CACHE_DIR") {
+        Some(value) => PathBuf::from(value),
+        None => models
+            .cache_dir
+            .unwrap_or_else(|| std::env::temp_dir().join("sap-models")),
+    };
+    Ok(Some(ModelPipelineConfig {
+        manifests: paths,
+        cache_dir,
+        compliance,
+        spec,
+        pipeline,
+        s3,
+        window_ms,
+    }))
+}
+
+fn resolve_config_path(config_dir: Option<&Path>, path: PathBuf) -> PathBuf {
+    if path.is_absolute() {
+        path
+    } else if let Some(directory) = config_dir {
+        directory.join(path)
+    } else {
+        path
+    }
+}
+
+fn parse_env_bool(name: &str) -> Result<Option<bool>, String> {
+    let Ok(value) = std::env::var(name) else {
+        return Ok(None);
+    };
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" => Ok(Some(true)),
+        "0" | "false" | "no" => Ok(Some(false)),
+        _ => Err(format!("invalid {name} value: {value}")),
     }
 }
 
@@ -341,15 +653,15 @@ fn env_parse<T: std::str::FromStr>(name: &str) -> Result<Option<T>, String> {
         .transpose()
 }
 
-fn load_file() -> Result<FileConfig, String> {
+fn load_file() -> Result<(FileConfig, Option<PathBuf>), String> {
     let path = std::env::var("SAP_CONFIG")
         .ok()
         .map(PathBuf::from)
         .filter(|path| path.exists());
     let Some(path) = path else {
-        return Ok(FileConfig::default());
+        return Ok((FileConfig::default(), None));
     };
-    load_toml(&path)
+    load_toml(&path).map(|config| (config, Some(path)))
 }
 
 fn load_toml(path: &Path) -> Result<FileConfig, String> {
@@ -431,5 +743,202 @@ mod tests {
         assert_eq!(registry.default_name(), "archive");
         assert!(registry.contains("local"));
         assert!(registry.contains("archive"));
+    }
+    fn model_manifest(license: &str, commercial_use: &str) -> String {
+        format!(
+            r#"
+schema = 1
+id = "asr"
+version = "1.0.0"
+backend = "sidecar"
+protocol = "onnx_asr"
+
+[capabilities]
+stages = ["asr"]
+
+[license]
+spdx = "{license}"
+commercial_use = "{commercial_use}"
+
+[weights]
+uri = "s3://sap-models/asr/model.bin"
+sha256 = "{}"
+"#,
+            "a".repeat(64)
+        )
+    }
+
+    fn model_config(directory: &Path, commercial_use: Option<bool>, with_s3: bool) -> ModelsConfig {
+        ModelsConfig {
+            manifest_dir: Some(directory.to_path_buf()),
+            manifests: None,
+            cache_dir: Some(directory.join("cache")),
+            commercial_use,
+            s3: with_s3.then(|| S3WeightConfig {
+                endpoint: "http://localhost:9000".into(),
+                bucket: "sap-models".into(),
+                region: "us-east-1".into(),
+                access_key_id: "key".into(),
+                secret_access_key: "secret".into(),
+                session_token: None,
+            }),
+        }
+    }
+
+    #[test]
+    fn parses_compliance_defaults_ceiling_and_reason_policy() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [compliance]
+            default_level = "private"
+            loosest_level = "baa"
+            require_override_reason = true
+            "#,
+        )
+        .unwrap();
+        let compliance = build_compliance(config.compliance).unwrap();
+        assert_eq!(compliance.default_level, ComplianceLevel::Private);
+        assert_eq!(compliance.loosest_level, ComplianceLevel::Baa);
+        assert!(compliance.require_override_reason);
+
+        let error = build_compliance(ComplianceConfig {
+            default_level: Some("open".into()),
+            loosest_level: Some("private".into()),
+            require_override_reason: None,
+        })
+        .unwrap_err();
+        assert!(error.contains("looser than the loosest"), "{error}");
+
+        let defaulted = build_compliance(ComplianceConfig {
+            default_level: None,
+            loosest_level: Some("baa".into()),
+            require_override_reason: None,
+        })
+        .unwrap();
+        assert_eq!(defaulted.default_level, ComplianceLevel::Baa);
+    }
+
+    #[test]
+    fn validates_model_pipeline_when_configuration_loads() {
+        let directory =
+            std::env::temp_dir().join(format!("sap-config-pipeline-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join("asr.toml"),
+            model_manifest("Apache-2.0", "allowed"),
+        )
+        .unwrap();
+        let pipeline: PipelineSpec =
+            toml::from_str("asr = [{ model = \"asr\", url = \"http://sidecar:9000\" }]").unwrap();
+        let config = build_model_pipeline(
+            model_config(&directory, None, true),
+            Some(pipeline.clone()),
+            None,
+            30_000,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(config.pipeline.asr.len(), 1);
+        assert_eq!(config.pipeline.asr[0].model.id, "asr");
+        assert_eq!(config.window_ms, 30_000);
+
+        let unknown: PipelineSpec =
+            toml::from_str("asr = [{ model = \"missing\", url = \"http://sidecar:9000\" }]")
+                .unwrap();
+        let error = build_model_pipeline(
+            model_config(&directory, None, true),
+            Some(unknown),
+            None,
+            30_000,
+        )
+        .err()
+        .unwrap();
+        assert!(error.contains("unknown model 'missing'"), "{error}");
+
+        let without_s3 = build_model_pipeline(
+            model_config(&directory, None, false),
+            Some(pipeline),
+            None,
+            30_000,
+        )
+        .err()
+        .unwrap();
+        assert!(without_s3.contains("models.s3 is required"), "{without_s3}");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn audit_retention_defaults_to_six_years_and_parses_sinks() {
+        let defaulted = build_audit(AuditFileConfig::default()).unwrap();
+        assert_eq!(defaulted.retention_seconds, DEFAULT_AUDIT_RETENTION_SECONDS);
+        assert_eq!(DEFAULT_AUDIT_RETENTION_SECONDS, 6 * 365 * 24 * 60 * 60);
+        assert!(defaulted.sinks.is_empty());
+
+        let config: FileConfig = toml::from_str(
+            r#"
+            [audit]
+            retention_seconds = 3600
+
+            [[audit.sinks]]
+            type = "cloudtrail_lake"
+            name = "cloudtrail"
+            endpoint = "https://cloudtrail-data.us-east-1.amazonaws.com"
+            region = "us-east-1"
+            channel_arn = "arn:aws:cloudtrail:us-east-1:123456789012:channel/abc"
+            external_id = "external"
+
+            [[audit.sinks]]
+            type = "webhook"
+            name = "archive"
+            url = "https://audit.example.test/events"
+            "#,
+        )
+        .unwrap();
+        let audit = build_audit(config.audit).unwrap();
+        assert_eq!(audit.retention_seconds, 3600);
+        assert_eq!(audit.sink_names(), vec!["cloudtrail", "archive"]);
+
+        let error = build_audit(AuditFileConfig {
+            retention_seconds: None,
+            sinks: vec![AuditSinkConfig::Webhook {
+                name: "local".into(),
+                url: "http://localhost:9000/audit".into(),
+                bearer_token: None,
+            }],
+        })
+        .unwrap_err();
+        assert!(error.contains("https://"), "{error}");
+    }
+
+    #[test]
+    fn enforces_commercial_use_when_loading_model_configuration() {
+        let directory =
+            std::env::temp_dir().join(format!("sap-config-licence-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join("asr.toml"),
+            model_manifest("CC-BY-NC-4.0", "not_allowed"),
+        )
+        .unwrap();
+        let pipeline: PipelineSpec =
+            toml::from_str("asr = [{ model = \"asr\", url = \"http://sidecar:9000\" }]").unwrap();
+        let error = build_model_pipeline(
+            model_config(&directory, None, true),
+            Some(pipeline.clone()),
+            None,
+            30_000,
+        )
+        .err()
+        .unwrap();
+        assert!(error.contains("does not allow commercial use"), "{error}");
+        let allowed = build_model_pipeline(
+            model_config(&directory, Some(false), true),
+            Some(pipeline),
+            None,
+            30_000,
+        )
+        .unwrap();
+        assert!(allowed.is_some());
+        let _ = std::fs::remove_dir_all(directory);
     }
 }

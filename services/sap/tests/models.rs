@@ -58,10 +58,13 @@ async fn model_proxy_downloads_verifies_caches_and_serves_ranges() {
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
+        pipeline: None,
         tts: None,
         agent: None,
         acoustic_wake: None,
         models: Some(Arc::new(models)),
+        compliance: Default::default(),
+        audit: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

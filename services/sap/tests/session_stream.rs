@@ -45,10 +45,13 @@ async fn stream_stores_chunk_and_opt_in_draft_then_closes_session() {
         audio_stores,
         embedder: None,
         live_transcriber: None,
+        pipeline: None,
         tts: None,
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
+        audit: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

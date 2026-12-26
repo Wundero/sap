@@ -84,6 +84,7 @@ async fn setup_with_agent(
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
+        pipeline: None,
         tts: None,
         agent: agent_url.map(|url| {
             Arc::new(AgentService::new(
@@ -95,6 +96,8 @@ async fn setup_with_agent(
         }),
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
+        audit: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

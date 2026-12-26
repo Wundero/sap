@@ -18,6 +18,21 @@ export const ChunkAckSchema = z.object({
   watermark: z.number().int()
 }).loose();
 
+export const CompliancePolicySchema = z.object({
+  allow_foreign_residency: z.boolean(),
+  level: z.enum(["local","private","baa","open"]),
+  overridden: z.boolean(),
+  reason: z.string().optional(),
+  zero_retention: z.boolean()
+}).loose();
+
+export const CompliancePolicyInputSchema = z.union([z.enum(["local","private","baa","open"]), z.object({
+  allow_foreign_residency: z.boolean().optional(),
+  level: z.enum(["local","private","baa","open"]).optional(),
+  reason: z.string().optional(),
+  zero_retention: z.boolean().optional()
+}).strict()]);
+
 export const ConversationSchema = z.object({
   config: z.record(z.string(), z.unknown()),
   id: z.uuid(),
@@ -32,13 +47,17 @@ export const NewGrantSchema = z.object({
   user_ref: z.string().min(1).max(512)
 }).strict();
 
+export const PolicyInputSchema = z.object({
+  compliance: CompliancePolicyInputSchema.optional()
+}).loose();
+
 export const CreateConversationSchema = z.object({
   destination: z.string().optional(),
   end_of_thought_silence_ms: z.number().int().optional(),
   grant: NewGrantSchema.nullable().optional(),
   language: z.string().optional(),
   media_type: z.string().optional(),
-  policy: z.record(z.string(), z.unknown()).optional(),
+  policy: PolicyInputSchema.optional(),
   voice: z.string().optional(),
   wake_backend: z.string().optional(),
   wake_phrase_tolerance: z.number().optional(),
@@ -47,7 +66,7 @@ export const CreateConversationSchema = z.object({
 
 export const CreateJobSchema = z.object({
   audio_id: z.uuid(),
-  policy: z.record(z.string(), z.unknown()).optional(),
+  policy: PolicyInputSchema.optional(),
   priority: z.number().int().optional(),
   queue: z.string().optional()
 }).strict();
@@ -69,7 +88,7 @@ export const CreateRecordingSchema = z.object({
   expected_size_bytes: z.number().int().min(0).nullable().optional(),
   grant: NewGrantSchema.nullable().optional(),
   media_type: z.string().optional(),
-  policy: z.record(z.string(), z.unknown()).optional(),
+  policy: PolicyInputSchema.optional(),
   source: z.enum(["live","upload"]),
   title: z.string().nullable().optional()
 }).strict();
@@ -78,7 +97,7 @@ export const CreateSessionSchema = z.object({
   destination: z.string().optional(),
   draft_mode: z.enum(["server","client"]).optional(),
   media_type: z.string().optional(),
-  policy: z.record(z.string(), z.unknown()).optional()
+  policy: PolicyInputSchema.optional()
 }).strict();
 
 export const CreateSpeakerSchema = z.object({
@@ -131,6 +150,10 @@ export const DraftAnnotationSchema = z.object({
   start_ms: z.number().int(),
   stream_id: z.number().int(),
   text: z.string()
+}).loose();
+
+export const PolicySchema = z.object({
+  compliance: CompliancePolicySchema.optional()
 }).loose();
 
 export const TranscriptSpeakerSchema = z.object({
@@ -190,7 +213,7 @@ export const CreatedRecordingSchema = z.object({
   id: z.uuid(),
   media_type: z.string(),
   parts: z.array(RecordingPartSchema),
-  policy: z.record(z.string(), z.unknown()),
+  policy: PolicySchema,
   provisional: TranscriptSchema.nullable(),
   session_id: z.uuid(),
   source: z.enum(["live","upload"]),
@@ -263,6 +286,34 @@ export const LiveTicketSchema = z.object({
   url: z.string()
 }).loose();
 
+export const ModelAuditRecordSchema = z.object({
+  checksum: z.string(),
+  compliance: z.object({
+    allow_foreign_residency: z.boolean(),
+    level: z.enum(["local","private","baa","open"]),
+    overridden: z.boolean(),
+    override_reason_hash: z.string().nullable(),
+    zero_retention: z.boolean()
+  }).loose(),
+  created_at: z.iso.datetime(),
+  event_id: z.uuid(),
+  id: z.uuid(),
+  job_id: z.uuid().nullable(),
+  model_id: z.string(),
+  model_version: z.string(),
+  parameters: z.record(z.string(), z.unknown()),
+  prev_hash: z.string(),
+  purpose: z.string(),
+  record_hash: z.string(),
+  seq: z.number().int(),
+  session_id: z.uuid().nullable(),
+  subject_hash: z.string().nullable()
+}).loose();
+
+export const ModelAuditRecordListSchema = z.object({
+  records: z.array(ModelAuditRecordSchema)
+}).loose();
+
 export const ModelFileDescriptorSchema = z.object({
   media_type: z.string(),
   name: z.string(),
@@ -301,7 +352,7 @@ export const RecordingSchema = z.object({
   id: z.uuid(),
   media_type: z.string(),
   parts: z.array(RecordingPartSchema),
-  policy: z.record(z.string(), z.unknown()),
+  policy: PolicySchema,
   provisional: TranscriptSchema.nullable(),
   session_id: z.uuid(),
   source: z.enum(["live","upload"]),
@@ -362,7 +413,7 @@ export const RedeliveredWebhookSchema = z.object({
 }).loose();
 
 export const RetryRecordingTranscriptionSchema = z.object({
-  policy: z.record(z.string(), z.unknown()).optional()
+  policy: PolicyInputSchema.optional()
 }).strict();
 
 export const RevokedGrantSchema = z.object({
@@ -379,6 +430,7 @@ export const SessionSchema = z.object({
   draft_mode: z.string(),
   final_job_id: z.uuid().nullable(),
   id: z.uuid(),
+  policy: PolicySchema,
   status: z.enum(["open","closed"])
 }).loose();
 

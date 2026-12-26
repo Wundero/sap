@@ -55,6 +55,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/audit-records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List model audit records */
+        get: operations["listAuditRecords"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/conversations": {
         parameters: {
             query?: never;
@@ -843,6 +860,21 @@ export interface components {
             type: "chunk_ack";
             watermark: number;
         };
+        CompliancePolicy: {
+            allow_foreign_residency: boolean;
+            /** @enum {string} */
+            level: "local" | "private" | "baa" | "open";
+            overridden: boolean;
+            reason?: string;
+            zero_retention: boolean;
+        };
+        CompliancePolicyInput: ("local" | "private" | "baa" | "open") | {
+            allow_foreign_residency?: boolean;
+            /** @enum {string} */
+            level?: "local" | "private" | "baa" | "open";
+            reason?: string;
+            zero_retention?: boolean;
+        };
         Conversation: {
             config: {
                 [key: string]: unknown;
@@ -860,9 +892,7 @@ export interface components {
             grant?: components["schemas"]["NewGrant"] | null;
             language?: string;
             media_type?: string;
-            policy?: {
-                [key: string]: unknown;
-            };
+            policy?: components["schemas"]["PolicyInput"];
             voice?: string;
             wake_backend?: string;
             wake_phrase_tolerance?: number;
@@ -871,9 +901,7 @@ export interface components {
         CreateJob: {
             /** Format: uuid */
             audio_id: string;
-            policy?: {
-                [key: string]: unknown;
-            };
+            policy?: components["schemas"]["PolicyInput"];
             priority?: number;
             queue?: string;
         };
@@ -900,9 +928,7 @@ export interface components {
             expected_size_bytes?: number | null;
             grant?: components["schemas"]["NewGrant"] | null;
             media_type?: string;
-            policy?: {
-                [key: string]: unknown;
-            };
+            policy?: components["schemas"]["PolicyInput"];
             /** @enum {string} */
             source: "live" | "upload";
             title?: string | null;
@@ -912,9 +938,7 @@ export interface components {
             /** @enum {string} */
             draft_mode?: "server" | "client";
             media_type?: string;
-            policy?: {
-                [key: string]: unknown;
-            };
+            policy?: components["schemas"]["PolicyInput"];
         };
         CreateSpeaker: {
             display_name?: string | null;
@@ -972,9 +996,7 @@ export interface components {
             id: string;
             media_type: string;
             parts: components["schemas"]["RecordingPart"][];
-            policy: {
-                [key: string]: unknown;
-            };
+            policy: components["schemas"]["Policy"];
             provisional: components["schemas"]["Transcript"] | null;
             /** Format: uuid */
             session_id: string;
@@ -1059,6 +1081,40 @@ export interface components {
             ticket: string;
             url: string;
         };
+        ModelAuditRecord: {
+            compliance: {
+                allow_foreign_residency: boolean;
+                /** @enum {string} */
+                level: "local" | "private" | "baa" | "open";
+                overridden: boolean;
+                override_reason_hash: string | null;
+                zero_retention: boolean;
+            };
+            /** Format: date-time */
+            created_at: string;
+            checksum: string;
+            /** Format: uuid */
+            event_id: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            job_id: string | null;
+            model_id: string;
+            model_version: string;
+            parameters: {
+                [key: string]: unknown;
+            };
+            prev_hash: string;
+            purpose: string;
+            record_hash: string;
+            seq: number;
+            /** Format: uuid */
+            session_id: string | null;
+            subject_hash: string | null;
+        };
+        ModelAuditRecordList: {
+            records: components["schemas"]["ModelAuditRecord"][];
+        };
         ModelDescriptor: {
             detects_language: boolean;
             files: components["schemas"]["ModelFileDescriptor"][];
@@ -1088,6 +1144,14 @@ export interface components {
         OpenApiDocument: {
             [key: string]: unknown;
         };
+        Policy: {
+            compliance?: components["schemas"]["CompliancePolicy"];
+            [key: string]: unknown;
+        };
+        PolicyInput: {
+            compliance?: components["schemas"]["CompliancePolicyInput"];
+            [key: string]: unknown;
+        };
         Recording: {
             checksum_sha256: string | null;
             chunk_url: string;
@@ -1105,9 +1169,7 @@ export interface components {
             id: string;
             media_type: string;
             parts: components["schemas"]["RecordingPart"][];
-            policy: {
-                [key: string]: unknown;
-            };
+            policy: components["schemas"]["Policy"];
             provisional: components["schemas"]["Transcript"] | null;
             /** Format: uuid */
             session_id: string;
@@ -1189,9 +1251,7 @@ export interface components {
             id: string;
         };
         RetryRecordingTranscription: {
-            policy?: {
-                [key: string]: unknown;
-            };
+            policy?: components["schemas"]["PolicyInput"];
         };
         RevokedGrant: {
             revoked: boolean;
@@ -1207,6 +1267,7 @@ export interface components {
             final_job_id: string | null;
             /** Format: uuid */
             id: string;
+            policy: components["schemas"]["Policy"];
             /** @enum {string} */
             status: "open" | "closed";
         };
@@ -1450,6 +1511,55 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UploadedAudio"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listAuditRecords: {
+        parameters: {
+            query?: {
+                session_id?: string;
+                model?: string;
+                checksum?: string;
+                override?: boolean;
+                override_reason?: string;
+                purpose?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelAuditRecordList"];
                 };
             };
             /** @description Invalid request */

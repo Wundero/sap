@@ -40,8 +40,10 @@ Roles:
   but not create work, stream uploads, or manage grants.
 
 Scopes are `audio:write`, `jobs:read`, `live:use`, `snippets:write`, `tts:use`,
-`conversation:use`, `metrics:read`, and `grants:manage`. Role checks and scope checks are
-separate; both must pass. Revoking a grant requires `grants:manage`.
+`conversation:use`, `webhooks:manage`, `metrics:read`, `grants:manage`, and
+`compliance:override`. Role checks and scope checks are separate; both must pass.
+Revoking a grant requires `grants:manage`; loosening a session above the deployment default
+compliance level requires `compliance:override`.
 
 Speaker `external_id` is caller-owned and unique within an app.
 

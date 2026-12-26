@@ -106,11 +106,13 @@ pub(crate) async fn create_recording(
         .media_type
         .clone()
         .unwrap_or_else(|| "audio/webm".to_owned());
-    let policy = if request.policy.is_null() {
+    let mut policy = if request.policy.is_null() {
         json!({})
     } else {
         request.policy.clone()
     };
+    let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+    crate::compliance::validate_backends(&state, &requirements).await?;
     let draft_mode = request.draft_mode.unwrap_or(match request.source {
         RecordingSource::Live => DraftMode::Server,
         RecordingSource::Upload => DraftMode::Server,
@@ -125,6 +127,15 @@ pub(crate) async fn create_recording(
     let grant_user_ref = prepared_grant
         .as_ref()
         .map(|grant| grant.user_ref().to_owned());
+    let mut audit_records = crate::audit::plan_session_audit(
+        &state,
+        &requirements,
+        &policy,
+        grant_user_ref.clone(),
+        None,
+        None,
+    )
+    .await?;
     let Some(key) = key else {
         let live_reservation = if request.source == RecordingSource::Live {
             Some(
@@ -149,6 +160,14 @@ pub(crate) async fn create_recording(
             Ok(session_id) => session_id,
             Err(error) => return Err(error.into()),
         };
+        for record in &mut audit_records {
+            record.session_id = Some(session_id);
+        }
+        if let Err(error) = crate::audit::append_session_audit(&state, owner, &audit_records).await
+        {
+            let _ = state.store.delete_session(owner, session_id).await;
+            return Err(error);
+        }
         if let Some(reservation) = live_reservation {
             if let Err(error) = state
                 .store
@@ -218,12 +237,18 @@ pub(crate) async fn create_recording(
     let expected_size_bytes = request.expected_size_bytes;
     let checksum_sha256 = request.checksum_sha256;
     let live_reservation_id = (source == RecordingSource::Live).then(Uuid::now_v7);
+    for record in &mut audit_records {
+        record.session_id = Some(session_id);
+    }
+    let sinks = state.audit.sink_names();
     let result = state
         .store
         .idempotent(owner, "recordings.create", &key, &fingerprint, |tx| {
             let destination = destination.clone();
             let media_type = media_type.clone();
             let policy = policy.clone();
+            let audit_records = audit_records.clone();
+            let sinks = sinks.clone();
             Box::pin(async move {
                 if let Some(reservation_id) = live_reservation_id {
                     sap_store::reserve_quota_in_tx(
@@ -249,6 +274,7 @@ pub(crate) async fn create_recording(
                     policy.clone(),
                 )
                 .await?;
+                sap_store::append_model_audit_tx(tx, owner, &audit_records, &sinks).await?;
                 if let Some(reservation_id) = live_reservation_id {
                     sap_store::set_session_quota_reservation_tx(
                         tx,
@@ -773,7 +799,33 @@ pub(crate) async fn transcribe_again(
             "cannot reprocess an open recording".into(),
         ));
     }
-    let policy = request.policy.unwrap_or(session.policy);
+    let policy = match request.policy {
+        None => session.policy.clone(),
+        Some(mut policy) => {
+            if policy.is_null() {
+                policy = json!({});
+            }
+            let explicit_compliance = policy
+                .get("compliance")
+                .is_some_and(|value| !value.is_null());
+            if explicit_compliance {
+                let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+                crate::compliance::validate_backends(&state, &requirements).await?;
+            } else {
+                if !policy.is_object() {
+                    return Err(ApiError::BadRequest("policy must be a JSON object".into()));
+                }
+                if let Some(compliance) = session.policy.get("compliance") {
+                    policy["compliance"] = compliance.clone();
+                }
+                let requirements = state.compliance.requirements_for_policy(&policy);
+                crate::compliance::validate_backends(&state, &requirements).await?;
+            }
+            policy
+        }
+    };
+    let requirements = state.compliance.requirements_for_policy(&policy);
+    crate::compliance::validate_backends(&state, &requirements).await?;
     let Some(key) = key else {
         let jobs = state
             .store

@@ -22,10 +22,13 @@ async fn router_routes_and_openapi_documents_stay_in_sync() {
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
+        pipeline: None,
         tts: None,
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
+        audit: Default::default(),
     };
     let (_router, inventory) = api::router_with_inventory(state);
     let router_routes: BTreeSet<(String, String)> = inventory

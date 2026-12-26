@@ -7,8 +7,10 @@ edition = "2024"
 [dependencies]
 tracing.workspace = true
 aes-gcm = "0.11"
+hmac.workspace = true
 sap-domain = { path = "../sap-domain" }
 serde_json.workspace = true
+sha2.workspace = true
 sqlx = { workspace = true, features = ["json", "migrate"] }
 thiserror.workspace = true
 uuid.workspace = true

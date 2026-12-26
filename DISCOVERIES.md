@@ -1626,3 +1626,91 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
   compressed versions of test clips with ffmpeg, keeps their human-verified text, and
   records `derivation`/`derived_from`/`microphone` tags while staying in the source
   session.
+## Model registry and validated pipelines (issue #34)
+
+- **Manifest identity is the model version**: each TOML manifest describes one immutable
+  model id/version with one checksummed weight object, declared capability stages,
+  licence/commercial-use metadata, and a backend kind. Reload compares new manifests
+  against the previous registry snapshot and rejects changing an existing id/version in
+  place, so promotion/rollback requires publishing a new version.
+- **Commercial use is enforced when a model is selected, not when it is catalogued**:
+  registries may hold restricted candidates, but pipeline validation rejects any selected
+  model whose licence does not allow commercial use while `commercial_use` (default true)
+  is enabled. The error names the model, version and SPDX licence in plain language.
+- **Backend validation happens at config load**: the built-in `sidecar` factory validates
+  HTTP(S) URLs and wire protocols (`qwen_chat`, `onnx_asr`, `onnx_diarization`) for the
+  exact stage before any session starts. Native, ONNX and vendor backends are registered
+  through the same `BackendFactory`/stage trait contracts; if no factory is registered at
+  config load the pipeline is rejected instead of failing mid-session.
+- **Weights are fetched by nodes from S3 with a verified cache**: manifests contain
+  `s3://bucket/key` weight URIs; `ModelCache` streams to a temporary file, checks declared
+  size and SHA-256, and renames only after verification. Cache paths include the checksum
+  so a new version never overwrites retired cached weights.
+- **Manifest edits affect later sessions/jobs only**: `ModelPipelineRuntime` hashes manifest
+  contents, validates and builds a new immutable snapshot on change, and keeps the previous
+  snapshot if the change is invalid. Live sessions capture their snapshot (including the
+  ASR transcriber) at start; workers resolve the current full pipeline per job.
+
+## Compliance levels and per-session overrides (issue #35)
+
+- **Compliance metadata lives on every model manifest**: `[compliance]` declares a
+  backend's `level`, `zero_retention`, and `foreign_residency`. Remote backend defaults
+  are conservative (`open`, retained, foreign) so existing manifests without the table
+  do not accidentally pass strict sessions; `native`/`onnx` default to `local`.
+- **Levels carry implicit qualifiers, and sessions may tighten or override them**: `local`
+  and `private` require zero retention and no foreign residency; `baa` permits retention
+  but not foreign residency; `open` permits both. A session may always tighten; any
+  looser level or qualifier needs `compliance:override` and a reason when configured.
+  `loosest_level` is a hard ceiling even for override keys. The resolved requirements are
+  written back into `policy.compliance` so jobs, live sessions, and the audit trail
+  (#36) all see the same effective policy.
+- **Filtering happens per session snapshot, not by dropping stages**: `ValidatedPipeline::permit`
+  filters multiple ASR slots down to permitted models, but an ASR or diarization stage
+  with no permitted backend is a hard error at session start/job execution. Filtered
+  snapshots are cached per requirement set and invalidated on manifest reload.
+- **Legacy HTTP endpoints are treated as open**: `[worker]` ASR URLs and `embedding.url`
+  have no manifest compliance declaration, so strict sessions reject them instead of
+  guessing they are private. Operators who need a strict level must move those backends
+  onto manifests with explicit retention/residency declarations.
+- **Other data categories share the same check**: `RuntimeCompliance` carries profiles
+  for embeddings, rescorers and shadow models and exposes `check_backend` with
+  `ComplianceData` variants so later stages (#37/#53) enforce the same session
+  requirements for audio, hints, transcripts, embeddings, rescorers and shadow models.
+- **Test database note**: the pre-existing local `sap_test` database was stuck at
+  migration 11 with a legacy row lacking `tenant_id`; compliance integration tests were
+  verified against a fresh `sap_issue35_test` database instead of mutating the shared one.
+
+## Model audit log and export sinks (issue #36)
+
+- **Audit records are written in the resource transaction where possible**:
+  session/recording/conversation/job creation writes the planned model records and
+  outbox rows in the same transaction (or deletes the just-created session/recording
+  before returning an error when a non-transactional path fails the audit write).
+  Live previews and transcription workers call `ensure_model_audit`, which compares
+  the latest event for the session/job with the active model snapshot and appends a
+  new event only when models, compliance requirements, override details or effective
+  parameters change; this covers mid-session manifest reloads without per-chunk
+  duplicate rows.
+- **Hash chain is global with a retention anchor**: `model_audit_records` uses a
+  single locked chain head and a database trigger that rejects all UPDATEs and any
+  DELETE unless the transaction sets `sap.audit_prune = 'on'`. Retention pruning
+  deletes old rows and advances `anchor_seq`/`anchor_hash` (or clears the anchor
+  hash when all rows are pruned) so verification can still validate the retained
+  chain while detecting missing or forged links. The chain hash uses HMAC-SHA256
+  with a database-stored random key (or `SAP_AUDIT_HASH_KEY`) and includes every
+  stored field plus a canonical `clock_timestamp()` string.
+- **Sensitive values are keyed-hashed before insert**: caller/patient references,
+  override reasons, and sensitive parameter keys (`hints`, `speaker_ids`, etc.) are
+  replaced with `hmac-sha256:<digest>` strings before persisting; lookups by raw
+  override reason hash the input with the same key.
+- **CloudTrail Lake and generic webhook share one outbox table**: each record/sink
+  pair gets an `audit_outbox` row in the audit transaction. The dispatcher claims
+  with `FOR UPDATE SKIP LOCKED`, signs CloudTrail `PutAuditEvents` requests with
+  SigV4 (service `cloudtrail-data`, credentials from config or AWS_* env), posts
+  webhook payloads, and retries with backoff up to ten attempts.
+- **Shadow models extend the validated pipeline**: `[pipeline].shadow` uses the
+  same manifest validation and ASR backend compatibility checks as primary slots,
+  is filtered by compliance requirements, participates in weight preparation, and
+  is audited with purpose `shadow`. No shadow runtime invocation path existed yet,
+  so the pipeline validates/configures them and records their inclusion; executing
+  shadow evaluations in parallel remains follow-up work.

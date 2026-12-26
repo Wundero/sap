@@ -37,12 +37,35 @@ export interface CreatedSession {
   session_stream_url: string;
 }
 
+export type ComplianceLevel = "local" | "private" | "baa" | "open";
+
+export interface CompliancePolicy {
+  level: ComplianceLevel;
+  zero_retention: boolean;
+  allow_foreign_residency: boolean;
+  overridden: boolean;
+  reason?: string;
+}
+
+export type CompliancePolicyInput =
+  | ComplianceLevel
+  | {
+      level?: ComplianceLevel;
+      zero_retention?: boolean;
+      allow_foreign_residency?: boolean;
+      reason?: string;
+    };
+
 export interface Session {
   id: string;
   destination: string;
   draft_mode: string;
   status: string;
   final_job_id: string | null;
+  policy?: {
+    compliance?: CompliancePolicy;
+    [key: string]: unknown;
+  };
 }
 
 export interface CreateSpeakerInput {
@@ -404,6 +427,46 @@ export interface ModelDescriptor {
 
 export interface ModelManifest {
   models: ModelDescriptor[];
+}
+
+export interface ModelAuditCompliance {
+  level: ComplianceLevel;
+  zero_retention: boolean;
+  allow_foreign_residency: boolean;
+  overridden: boolean;
+  override_reason_hash: string | null;
+}
+
+export interface ModelAuditRecord {
+  seq: number;
+  id: string;
+  event_id: string;
+  session_id: string | null;
+  job_id: string | null;
+  model_id: string;
+  model_version: string;
+  checksum: string;
+  purpose: string;
+  compliance: ModelAuditCompliance;
+  subject_hash: string | null;
+  parameters: Record<string, unknown>;
+  prev_hash: string;
+  record_hash: string;
+  created_at: string;
+}
+
+export interface ModelAuditRecordList {
+  records: ModelAuditRecord[];
+}
+
+export interface AuditRecordQuery {
+  sessionId?: string;
+  model?: string;
+  checksum?: string;
+  override?: boolean;
+  overrideReason?: string;
+  purpose?: string;
+  limit?: number;
 }
 
 export interface RotateWebhookSecretResult {

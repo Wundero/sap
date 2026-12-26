@@ -23,6 +23,7 @@ struct OperationSpec<'a> {
     success_status: u16,
     idempotent: bool,
     websocket: bool,
+    query: &'a [(&'a str, &'a str)],
 }
 
 impl<'a> OperationSpec<'a> {
@@ -38,7 +39,13 @@ impl<'a> OperationSpec<'a> {
             success_status: 200,
             idempotent: false,
             websocket: false,
+            query: &[],
         }
+    }
+
+    fn query(mut self, query: &'a [(&'a str, &'a str)]) -> Self {
+        self.query = query;
+        self
     }
 
     fn json_request(mut self, schema: &'a str) -> Self {
@@ -153,6 +160,20 @@ fn operation(paths: &mut Value, spec: &OperationSpec<'_>) {
         }));
         rest = &rest[end + 1..];
     }
+    for (name, kind) in spec.query {
+        let schema = match *kind {
+            "uuid" => json!({"type": "string", "format": "uuid"}),
+            "boolean" => json!({"type": "boolean"}),
+            "integer" => json!({"type": "integer"}),
+            _ => json!({"type": "string"}),
+        };
+        parameters.push(json!({
+            "name": name,
+            "in": "query",
+            "required": false,
+            "schema": schema
+        }));
+    }
     if spec.idempotent {
         parameters.push(json!({
             "name": "Idempotency-Key",
@@ -189,13 +210,94 @@ fn document(operations: &[OperationSpec<'_>]) -> Value {
 
 fn schemas() -> Value {
     let mut schemas = json!({
+                        "CompliancePolicyInput": {
+                            "oneOf": [
+                                {"type": "string", "enum": ["local", "private", "baa", "open"]},
+                                {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "properties": {
+                                        "level": {"type": "string", "enum": ["local", "private", "baa", "open"]},
+                                        "zero_retention": {"type": "boolean"},
+                                        "allow_foreign_residency": {"type": "boolean"},
+                                        "reason": {"type": "string"}
+                                    }
+                                }
+                            ]
+                        },
+                        "PolicyInput": {
+                            "type": "object",
+                            "additionalProperties": true,
+                            "properties": {
+                                "compliance": {"$ref": "#/components/schemas/CompliancePolicyInput"}
+                            }
+                        },
+                        "CompliancePolicy": {
+                            "type": "object",
+                            "required": ["level", "zero_retention", "allow_foreign_residency", "overridden"],
+                            "properties": {
+                                "level": {"type": "string", "enum": ["local", "private", "baa", "open"]},
+                                "zero_retention": {"type": "boolean"},
+                                "allow_foreign_residency": {"type": "boolean"},
+                                "overridden": {"type": "boolean"},
+                                "reason": {"type": "string"}
+                            }
+                        },
+                        "Policy": {
+                            "type": "object",
+                            "additionalProperties": true,
+                            "properties": {
+                                "compliance": {"$ref": "#/components/schemas/CompliancePolicy"}
+                            }
+                        },
+                        "ModelAuditRecord": {
+                            "type": "object",
+                            "required": ["seq", "id", "event_id", "session_id", "job_id", "model_id", "model_version", "checksum", "purpose", "compliance", "subject_hash", "parameters", "prev_hash", "record_hash", "created_at"],
+                            "properties": {
+                                "seq": {"type": "integer"},
+                                "id": {"type": "string", "format": "uuid"},
+                                "event_id": {"type": "string", "format": "uuid"},
+                                "session_id": {"type": ["string", "null"], "format": "uuid"},
+                                "job_id": {"type": ["string", "null"], "format": "uuid"},
+                                "model_id": {"type": "string"},
+                                "model_version": {"type": "string"},
+                                "checksum": {"type": "string"},
+                                "purpose": {"type": "string"},
+                                "compliance": {
+                                    "type": "object",
+                                    "required": ["level", "zero_retention", "allow_foreign_residency", "overridden", "override_reason_hash"],
+                                    "properties": {
+                                        "level": {"type": "string", "enum": ["local", "private", "baa", "open"]},
+                                        "zero_retention": {"type": "boolean"},
+                                        "allow_foreign_residency": {"type": "boolean"},
+                                        "overridden": {"type": "boolean"},
+                                        "override_reason_hash": {"type": ["string", "null"]}
+                                    }
+                                },
+                                "subject_hash": {"type": ["string", "null"]},
+                                "parameters": {"type": "object", "additionalProperties": true},
+                                "prev_hash": {"type": "string"},
+                                "record_hash": {"type": "string"},
+                                "created_at": {"type": "string", "format": "date-time"}
+                            }
+                        },
+                        "ModelAuditRecordList": {
+                            "type": "object",
+                            "required": ["records"],
+                            "properties": {
+                                "records": {
+                                    "type": "array",
+                                    "items": {"$ref": "#/components/schemas/ModelAuditRecord"}
+                                }
+                            }
+                        },
                         "CreateJob": {
                             "type": "object",
                             "additionalProperties": false,
                             "required": ["audio_id"],
                             "properties": {
                                 "audio_id": {"type": "string", "format": "uuid"},
-                                "policy": {"type": "object", "additionalProperties": true},
+                                "policy": {"$ref": "#/components/schemas/PolicyInput"},
                                 "queue": {"type": "string"},
                                 "priority": {"type": "integer"}
                             }
@@ -254,7 +356,7 @@ fn schemas() -> Value {
                                 "destination": {"type": "string"},
                                 "draft_mode": {"type": "string", "enum": ["server", "client"]},
                                 "media_type": {"type": "string"},
-                                "policy": {"type": "object", "additionalProperties": true}
+                                "policy": {"$ref": "#/components/schemas/PolicyInput"}
                             }
                         },
                         "CreatedSession": {
@@ -269,13 +371,14 @@ fn schemas() -> Value {
                         },
                         "Session": {
                             "type": "object",
-                            "required": ["id", "destination", "draft_mode", "status", "final_job_id"],
+                            "required": ["id", "destination", "draft_mode", "status", "final_job_id", "policy"],
                             "properties": {
                                 "id": {"type": "string", "format": "uuid"},
                                 "destination": {"type": "string"},
                                 "draft_mode": {"type": "string"},
                                 "status": {"type": "string", "enum": ["open", "closed"]},
-                                "final_job_id": {"type": ["string", "null"], "format": "uuid"}
+                                "final_job_id": {"type": ["string", "null"], "format": "uuid"},
+                                "policy": {"$ref": "#/components/schemas/Policy"}
                             }
                         },
                         "CreateSpeaker": {
@@ -330,7 +433,7 @@ fn schemas() -> Value {
                             "properties": {
                                 "destination": {"type": "string"},
                                 "media_type": {"type": "string"},
-                                "policy": {"type": "object", "additionalProperties": true},
+                                "policy": {"$ref": "#/components/schemas/PolicyInput"},
                                 "voice": {"type": "string"},
                                 "language": {"type": "string"},
                                 "wake_phrases": {"type": "array", "items": {"type": "string"}},
@@ -561,7 +664,7 @@ fn schemas() -> Value {
                                     "title": {"type": ["string", "null"]},
                                     "destination": {"type": "string"},
                                     "media_type": {"type": "string"},
-                                    "policy": {"type": "object", "additionalProperties": true},
+                                    "policy": {"$ref": "#/components/schemas/PolicyInput"},
                                     "draft_mode": {"type": "string", "enum": ["server", "client"]},
                                     "expected_size_bytes": {"type": ["integer", "null"], "minimum": 0},
                                     "checksum_sha256": {
@@ -650,7 +753,7 @@ fn schemas() -> Value {
                                     "session_id": {"type": "string", "format": "uuid"},
                                     "destination": {"type": "string"},
                                     "media_type": {"type": "string"},
-                                    "policy": {"type": "object", "additionalProperties": true},
+                                    "policy": {"$ref": "#/components/schemas/Policy"},
                                     "draft_mode": {"type": "string", "enum": ["server", "client"]},
                                     "expected_size_bytes": {"type": ["integer", "null"]},
                                     "checksum_sha256": {"type": ["string", "null"]},
@@ -715,7 +818,7 @@ fn schemas() -> Value {
                                     "session_id": {"type": "string", "format": "uuid"},
                                     "destination": {"type": "string"},
                                     "media_type": {"type": "string"},
-                                    "policy": {"type": "object", "additionalProperties": true},
+                                    "policy": {"$ref": "#/components/schemas/Policy"},
                                     "draft_mode": {"type": "string", "enum": ["server", "client"]},
                                     "expected_size_bytes": {"type": ["integer", "null"]},
                                     "checksum_sha256": {"type": ["string", "null"]},
@@ -855,7 +958,7 @@ fn schemas() -> Value {
                                 "type": "object",
                                 "additionalProperties": false,
                                 "properties": {
-                                    "policy": {"type": "object", "additionalProperties": true}
+                                    "policy": {"$ref": "#/components/schemas/PolicyInput"}
                                 }
                             },
                             "FinalizeRecording": {
@@ -1195,6 +1298,23 @@ pub fn public_document() -> Value {
         .json_response("CreatedJob")
         .idempotent(),
         Op::new("/v1/jobs/{job_id}", "get", "getJob", "Get a job", "jobs").json_response("Job"),
+        Op::new(
+            "/v1/audit-records",
+            "get",
+            "listAuditRecords",
+            "List model audit records",
+            "audit",
+        )
+        .query(&[
+            ("session_id", "uuid"),
+            ("model", "string"),
+            ("checksum", "string"),
+            ("override", "boolean"),
+            ("override_reason", "string"),
+            ("purpose", "string"),
+            ("limit", "integer"),
+        ])
+        .json_response("ModelAuditRecordList"),
         Op::new(
             "/v1/sessions",
             "post",

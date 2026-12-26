@@ -60,6 +60,13 @@ pub(crate) async fn attach_recording_stream(
         ResourceKind::Recording,
         id,
     )?;
+    let session = state
+        .store
+        .get_session(owner, record.session_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("session not found".into()))?;
+    let requirements = state.compliance.requirements_for_policy(&session.policy);
+    crate::compliance::validate_backends(&state, &requirements).await?;
     let expires_at = caller
         .grant()
         .map(|grant| tokio::time::Instant::now() + grant.expires_in);
@@ -101,7 +108,8 @@ pub(crate) async fn attach_session_stream(
         return Err(ApiError::Internal("recording disappeared".into()));
     };
     let after = query.after.unwrap_or(0);
-    let _ = session;
+    let requirements = state.compliance.requirements_for_policy(&session.policy);
+    crate::compliance::validate_backends(&state, &requirements).await?;
     let reservation =
         crate::quotas::Reservation::create(&state, owner, None, "ws_connections", 1, 86_400)
             .await?;
@@ -156,7 +164,22 @@ async fn serve_stream(
     };
     let mut live =
         if record.source == RecordingSource::Live && session.draft_mode == DraftMode::Server {
-            LiveSession::new(&state, owner, session.clone()).await.ok()
+            match LiveSession::new(&state, owner, session.clone()).await {
+                Ok(live) => Some(live),
+                Err(error) => {
+                    let _ = send(
+                        &mut socket,
+                        json!({
+                            "type": "error",
+                            "code": "compliance_denied",
+                            "message": error,
+                            "fatal": true
+                        }),
+                    )
+                    .await;
+                    return;
+                }
+            }
         } else {
             None
         };
@@ -377,18 +400,32 @@ async fn serve_stream(
                 }
                 Ok(ClientMessage::ServerTranscription) => {
                     if live.is_none() && session.draft_mode == DraftMode::Client {
-                        live = LiveSession::new(&state, owner, session.clone()).await.ok();
-                        if live.is_some() {
-                            let _ = state
-                                .store
-                                .append_session_recording_event(
-                                    owner,
-                                    session.id,
-                                    "transcription_source",
-                                    &json!({"source": "server"}),
+                        live = match LiveSession::new(&state, owner, session.clone()).await {
+                            Ok(live) => {
+                                let _ = state
+                                    .store
+                                    .append_session_recording_event(
+                                        owner,
+                                        session.id,
+                                        "transcription_source",
+                                        &json!({"source": "server"}),
+                                    )
+                                    .await;
+                                Some(live)
+                            }
+                            Err(error) => {
+                                let _ = send(
+                                    &mut socket,
+                                    json!({
+                                        "type": "error",
+                                        "code": "compliance_denied",
+                                        "message": error
+                                    }),
                                 )
                                 .await;
-                        }
+                                None
+                            }
+                        };
                     }
                     let _ = send(
                         &mut socket,

@@ -27,6 +27,19 @@ system_prompt = "You are a concise, helpful voice assistant."
 [retention]
 seconds = 2592000 # optional finished-job retention; 0/omitted disables pruning
 
+[audit]
+retention_seconds = 189216000 # model audit retention; default six years
+
+[[audit.sinks]]
+type = "webhook" # or cloudtrail_lake
+name = "archive"
+url = "https://audit.example.test/events"
+
+[compliance]
+default_level = "private" # local | private | baa | open; default open
+loosest_level = "baa" # hard ceiling for any session, including overrides; default open
+require_override_reason = true # require policy.compliance.reason when loosening above default
+
 [logging]
 filter = "info" # tracing EnvFilter directives; RUST_LOG is also supported
 format = "text" # or "json"
@@ -67,6 +80,13 @@ secret_access_key = "..."
 
 - `roles` is `api`, `worker`, or both. A local process can run both; production can deploy
   the same binary twice.
+- `[models]` and `[pipeline]` replace the fixed three-slot ASR wiring with TOML model
+  manifests (immutable version, checksum, capabilities, licence, backend). `[models.s3]`
+  supplies the bucket for direct weight downloads into `models.cache_dir`; selected
+  manifests are validated when config loads, including commercial-use restrictions and
+  backend stage compatibility. See [model-registry.md](model-registry.md) for the manifest
+  schema, pipeline example, sub-stage diarization and reload/new-session semantics. Legacy
+  `[worker]` ASR and diarization URL fields still work when `[pipeline]` is omitted.
 - `SAP_CONFIG` selects the file. Without a file, the default is one local destination
   named `local` rooted at `SAP_AUDIO_DIR` (default `./data/audio`).
 - `SAP_DEFAULT_DESTINATION` overrides `audio.default_destination` and requires that the
@@ -84,12 +104,31 @@ secret_access_key = "..."
   `SAP_ASR_TERTIARY_WEIGHT`, and `SAP_ASR_SECONDARY_WEIGHT` configure multi-model ROVER.
 - `SAP_WAKE_BACKEND=text|acoustic` and `SAP_WAKE_MODEL_PATH` configure wake detection.
 - `SAP_ASR_WINDOW_MS` bounds worker model request windows; model weights tune ROVER.
+- `SAP_MODEL_CACHE_DIR` overrides `models.cache_dir` for verified model weight downloads;
+  `SAP_COMMERCIAL_USE` (`1`/`0`/`true`/`false`/`yes`/`no`) overrides `models.commercial_use`.
 - `SAP_WORKER_QUEUES` selects queue partitions.
 - `SAP_LLM_URL`, `SAP_LLM_MODEL`, `SAP_LLM_API_KEY`, and `SAP_LLM_SYSTEM_PROMPT` configure
   conversation replies.
 - `SAP_WORKER_QUEUES` selects queue partitions (comma-separated).
 - `SAP_RETENTION_SECONDS` enables periodic pruning of finished jobs, result transcript
   rows, and unreferenced audio objects older than the interval.
+- `[compliance]` sets the deployment default level and hard ceiling. Sessions create,
+  recordings, conversations, uploads and jobs accept an optional `policy.compliance`
+  object (`level`, optional `zero_retention` and `allow_foreign_residency` qualifiers,
+  and `reason`) or a shorthand level string. Tightening from the default needs no
+  special permission; loosening needs an app key with the `compliance:override` scope
+  and a reason when `require_override_reason` is true. The effective values are stored
+  in `policy.compliance` on the session/job and returned by `GET /v1/sessions/{id}`.
+  `SAP_COMPLIANCE_DEFAULT_LEVEL`, `SAP_COMPLIANCE_LOOSEST_LEVEL` and
+  `SAP_COMPLIANCE_REQUIRE_OVERRIDE_REASON` override the file values. A session with no
+  permitted backend for a configured stage fails to start.
+- `[audit]` configures the append-only model audit log. Records are written before
+  audio processing, keyed-hashed for patient-data fields, hash-chained and
+  verifiable with `sap audit verify`; lookups use `sap audit query` or
+  `GET /v1/audit-records`. `retention_seconds` defaults to six years
+  (`SAP_AUDIT_RETENTION_SECONDS`). Outbox sinks (`cloudtrail_lake` or `webhook`) are
+  delivered from Postgres after being written in the audit transaction. See
+  [model-audit.md](model-audit.md).
 - `SAP_LOG_FILTER` (or standard `RUST_LOG`) configures tracing filters, for example
   `info,sap_server=debug`. `SAP_LOG_FORMAT=text|json` selects text or JSON log output.
   The model services use the same environment variables; `SAP_LOG_FILTER` takes

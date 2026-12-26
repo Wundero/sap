@@ -1593,3 +1593,36 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - **Transports, scenarios, and format coverage**: every selected corpus item is uploaded through the recording chunks/finalize API and read back through the recording snapshot, transcript, and ranged audio endpoints; live sessions stream binary chunks over the session WebSocket and close via the client protocol for the quick subset (or first selected item). WebM/Opus uses a manifest variant when present and otherwise transcodes the first short item with `ffmpeg`; long acquisition specs now request generated `webm_opus` variants so the long composed recordings cover both long and WebM/Opus paths when acquired. Speaker matching enrolls each reference speaker of the first selected timed multi-speaker item from a clipped reference turn, restricts matching to those speakers, and asserts the returned `external_id` labels; it is reported skipped when the selected corpus has no such item.
 - **Structural and margin checks**: output words are scored with the existing normalization/score code against `--max-wer` (default 0.25), language tags are compared with the reference set, speaker count uses `--speaker-count-margin`, speaker turns use overlap with `--turn-overlap`, and reference turns must overlap output timing within `--timing-margin-ms`. Structural failures always fail regardless of margins: failed jobs/parts (assembly vs transcription identified from whether audio was assembled), missing audio (ranged audio readback), empty transcripts, out-of-order utterance/word times, and times past the audio end. The report names each failed recording label (item + scenario) and stage, and output stays compatible with `report`, `compare`, `rescore`, and the single-model acceptance script.
 - **Known expected failures**: with real diarization/embedding services, long recordings hit #20's request-size/body-limit problem and WebM/Opus hits #21's non-WAV diarization gap; the end-to-end mode deliberately reports those as failures rather than skipping them. A verified live run with real weights/GPU still needs the RTX 4090 machine; tests use an in-process fake HTTP/WebSocket server and a TCP listener for Postgres readiness.
+
+### Accuracy measurement and baselines (issue #43)
+
+- **Metrics need timing and speaker metadata, reported only when present**: report
+  computes frame-based DER (10 ms frames, optimal speaker assignment over intersecting
+  speech), speaker-attributed WER (hypothesis words are attributed with diarization
+  turns when recorded, mapped to reference speakers by maximum temporal overlap, or by
+  reference-turn timing otherwise), and word/turn timestamp accuracy. Items lacking
+  speaker labels, timed turns, or word timings omit the corresponding metrics instead
+  of reporting a misleading score. All-zero model word timings are treated as absent
+  because capture synthesizes zero timestamps when a model returns no word times.
+- **Model versions and hardware travel with saved runs and reports**: `RunRecord` now
+  records an optional `hardware` string (`--hardware` on `run`/`e2e`), and reports
+  include `models` (name/kind/version/weight/languages), `hardware`, `diarization`, and
+  an aggregate `rover` summary. `eval/tools/aggregate_baseline.py` refuses measured
+  baselines without model versions and non-synthetic hardware, and requires the ROVER
+  summary whenever a consensus system exists.
+- **Synthetic fixture baseline is labelled, not a measurement**: checked-in
+  `eval/baselines/synthetic-fixture.json` comes from hand-written transcripts/turns in
+  `eval/baselines/fixtures/` to exercise scoring and demonstrate ROVER beating each
+  synthetic model. The real RTX 4090 `corpus-1` baseline remains pending and requires
+  the acquired corpus and running model services.
+- **Split and source independence in `corpus-v1`**: dedicated test-only FLEURS clips
+  feed the composed code-switching item, while single-source composed/derived items
+  (long repeats, noisy/speakerphone transforms) keep the source session and split.
+  Acquisition now rejects composed/derived items that cross dev/test splits and rejects
+  therapy/clinical/medical items unless they declare a synthetic, acted, or explicitly
+  permitted recording source (PriMock57 is tagged `acted_mock`).
+- **Synthetic noisy and speakerphone transforms**: FLEURS does not provide noisy-room or
+  speakerphone recordings; the spec derives deterministic pink-noise and band-limited
+  compressed versions of test clips with ffmpeg, keeps their human-verified text, and
+  records `derivation`/`derived_from`/`microphone` tags while staying in the source
+  session.

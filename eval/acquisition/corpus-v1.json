@@ -195,13 +195,28 @@
       "target": 1
     },
     {
+      "language": "en",
+      "category": "speakerphone",
+      "target": 1
+    },
+    {
       "language": "fr",
       "category": "noisy",
       "target": 1
     },
     {
+      "language": "fr",
+      "category": "speakerphone",
+      "target": 1
+    },
+    {
       "language": "es",
       "category": "noisy",
+      "target": 1
+    },
+    {
+      "language": "es",
+      "category": "speakerphone",
       "target": 1
     },
     {
@@ -1543,6 +1558,36 @@
           "id_prefix": "fleurs-uk-test",
           "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
           "count": 5
+        },
+        {
+          "language": "en",
+          "config": "en_us",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-en-mixed",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 1,
+          "offset": 12
+        },
+        {
+          "language": "fr",
+          "config": "fr_fr",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-fr-mixed",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 1,
+          "offset": 12
+        },
+        {
+          "language": "es",
+          "config": "es_419",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-es-mixed",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 1,
+          "offset": 12
         }
       ]
     },
@@ -1812,9 +1857,9 @@
       "session": "mixed-v1-001",
       "source_id": "fleurs",
       "item_ids": [
-        "fleurs-en-test-01",
-        "fleurs-fr-test-01",
-        "fleurs-es-test-01"
+        "fleurs-en-mixed-01",
+        "fleurs-fr-mixed-01",
+        "fleurs-es-mixed-01"
       ],
       "label_turns": true,
       "speaker_count": 3,
@@ -1827,7 +1872,7 @@
     },
     {
       "id": "long-en-over-1h",
-      "session": "long-en-over-1h",
+      "session": "ami-EN2002a",
       "source_id": "ami-full",
       "item_ids": [
         "ami-full-en-test-01"
@@ -1838,7 +1883,9 @@
       "corpus_split": "test",
       "speaker_count": 4,
       "reference_external": true,
-      "variants": ["webm_opus"],
+      "variants": [
+        "webm_opus"
+      ],
       "tags": {
         "length": "long",
         "noise": "clean"
@@ -1846,7 +1893,7 @@
     },
     {
       "id": "long-en-over-2h",
-      "session": "long-en-over-2h",
+      "session": "ami-EN2002a",
       "source_id": "ami-full",
       "item_ids": [
         "ami-full-en-test-01"
@@ -1857,7 +1904,9 @@
       "corpus_split": "test",
       "speaker_count": 4,
       "reference_external": true,
-      "variants": ["webm_opus"],
+      "variants": [
+        "webm_opus"
+      ],
       "tags": {
         "length": "long",
         "noise": "clean"
@@ -1873,5 +1922,79 @@
       "primock57-en-test-01",
       "mixed-en-fr-es-001"
     ]
-  }
+  },
+  "derived": [
+    {
+      "id": "en-noisy-derived-01",
+      "source_id": "fleurs",
+      "item_id": "fleurs-en-test-03",
+      "transform": "noisy",
+      "domain": "misc",
+      "corpus_split": "test",
+      "tags": {
+        "length": "short",
+        "noise": "noisy"
+      }
+    },
+    {
+      "id": "fr-noisy-derived-01",
+      "source_id": "fleurs",
+      "item_id": "fleurs-fr-test-03",
+      "transform": "noisy",
+      "domain": "misc",
+      "corpus_split": "test",
+      "tags": {
+        "length": "short",
+        "noise": "noisy"
+      }
+    },
+    {
+      "id": "es-noisy-derived-01",
+      "source_id": "fleurs",
+      "item_id": "fleurs-es-test-03",
+      "transform": "noisy",
+      "domain": "misc",
+      "corpus_split": "test",
+      "tags": {
+        "length": "short",
+        "noise": "noisy"
+      }
+    },
+    {
+      "id": "en-speakerphone-derived-01",
+      "source_id": "fleurs",
+      "item_id": "fleurs-en-test-04",
+      "transform": "speakerphone",
+      "domain": "misc",
+      "corpus_split": "test",
+      "tags": {
+        "length": "short",
+        "noise": "speakerphone"
+      }
+    },
+    {
+      "id": "fr-speakerphone-derived-01",
+      "source_id": "fleurs",
+      "item_id": "fleurs-fr-test-04",
+      "transform": "speakerphone",
+      "domain": "misc",
+      "corpus_split": "test",
+      "tags": {
+        "length": "short",
+        "noise": "speakerphone"
+      }
+    },
+    {
+      "id": "es-speakerphone-derived-01",
+      "source_id": "fleurs",
+      "item_id": "fleurs-es-test-04",
+      "transform": "speakerphone",
+      "domain": "misc",
+      "corpus_split": "test",
+      "tags": {
+        "length": "short",
+        "noise": "speakerphone"
+      }
+    }
+  ]
 }

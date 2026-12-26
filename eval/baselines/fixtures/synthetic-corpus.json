@@ -1,0 +1,126 @@
+{
+  "schema": 2,
+  "version": "synthetic-accuracy-fixture-1",
+  "sources": {
+    "fixture": {
+      "allowed_uses": [
+        "evaluation",
+        "tuning"
+      ]
+    }
+  },
+  "items": [
+    {
+      "id": "en-meeting-001",
+      "domain": "meetings",
+      "session": "synthetic-en-meeting",
+      "split": "test",
+      "access": "restricted",
+      "origin": "natural",
+      "source_id": "fixture",
+      "speaker_count": 2,
+      "tags": {
+        "length": "short",
+        "noise": "clean",
+        "extra": {
+          "speech": [
+            "conversation"
+          ],
+          "synthetic": [
+            "fixture"
+          ]
+        }
+      },
+      "audio": {
+        "path": "audio/en-meeting-001.wav",
+        "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "license": {
+        "spdx": "LicenseRef-synthetic-fixture"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "en",
+            "text": "hello world",
+            "speaker": "A",
+            "start_ms": 0,
+            "end_ms": 1000,
+            "words": [
+              {
+                "text": "hello",
+                "start_ms": 100,
+                "end_ms": 400
+              },
+              {
+                "text": "world",
+                "start_ms": 500,
+                "end_ms": 900
+              }
+            ]
+          },
+          {
+            "language": "en",
+            "text": "good morning",
+            "speaker": "B",
+            "start_ms": 1000,
+            "end_ms": 2000,
+            "words": [
+              {
+                "text": "good",
+                "start_ms": 1100,
+                "end_ms": 1400
+              },
+              {
+                "text": "morning",
+                "start_ms": 1500,
+                "end_ms": 1900
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "fr-noisy-001",
+      "domain": "misc",
+      "session": "synthetic-fr-noisy",
+      "split": "test",
+      "access": "restricted",
+      "origin": "composed",
+      "source_id": "fixture",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "noisy",
+        "extra": {
+          "derivation": [
+            "synthetic_noise"
+          ],
+          "synthetic": [
+            "fixture"
+          ]
+        }
+      },
+      "audio": {
+        "path": "audio/fr-noisy-001.wav",
+        "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "license": {
+        "spdx": "LicenseRef-synthetic-fixture"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "fr",
+            "text": "bonjour le monde",
+            "start_ms": 0,
+            "end_ms": 1500
+          }
+        ]
+      }
+    }
+  ]
+}

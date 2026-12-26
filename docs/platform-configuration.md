@@ -36,6 +36,13 @@ primary_url = "http://vllm-qwen3-tts:8000" # optional
 fallback_url = "http://torch-chatterbox:8001" # optional
 default_voice = "default"
 
+[live]
+# Live streaming models are configured separately from worker final-pass models.
+fallback_url = "ws://onnx-parakeet:8084/stream" # multilingual streaming fallback
+[live.fast_languages]
+en = "ws://asr-live-fast-en:8080/stream"
+# es = "ws://asr-live-fast-es:8080/stream"
+
 [worker]
 asr_url = "http://onnx-whisper:8081" # Whisper, weight 0.8
 asr_primary_url = "http://vllm-qwen3-asr:8000" # Qwen3-ASR, weight 1.0
@@ -84,6 +91,13 @@ secret_access_key = "..."
   `SAP_ASR_TERTIARY_WEIGHT`, and `SAP_ASR_SECONDARY_WEIGHT` configure multi-model ROVER.
 - `SAP_WAKE_BACKEND=text|acoustic` and `SAP_WAKE_MODEL_PATH` configure wake detection.
 - `SAP_ASR_WINDOW_MS` bounds worker model request windows; model weights tune ROVER.
+- `SAP_LIVE_FALLBACK_URL` (or `SAP_LIVE_MODEL_URL`) and `SAP_LIVE_FAST_LANGUAGES`
+  (`en=ws://...,es=ws://...`) configure live streaming models independently of the worker
+  ASR URLs. `[live]` / `[live.fast_languages]` provide the same file configuration.
+  Sessions with no matching language use the multilingual fallback.
+- `onnx-parakeet` exposes `/stream` only when `PARAKEET_STREAM_MODEL_PATH` points at a
+  streaming FastConformer-TDT model directory; `PARAKEET_STREAM_MODEL_TYPE` overrides the
+  sherpa-onnx model type (default `nemo_transducer`).
 - `SAP_WORKER_QUEUES` selects queue partitions.
 - `SAP_LLM_URL`, `SAP_LLM_MODEL`, `SAP_LLM_API_KEY`, and `SAP_LLM_SYSTEM_PROMPT` configure
   conversation replies.

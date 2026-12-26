@@ -106,36 +106,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         Arc::new(client) as Arc<dyn Embedder>
     });
-    let live_transcriber: Option<Arc<dyn Transcriber>> = config
-        .asr_url
-        .clone()
-        .map(|url| {
-            let client = SecondaryHttpTranscriber::new(url);
-            let client = match &internal_token {
-                Some(token) => client.with_token(token),
-                None => client,
-            };
-            Arc::new(client) as Arc<dyn Transcriber>
-        })
-        .or_else(|| {
-            config.asr_primary_url.clone().map(|url| {
-                let client = PrimaryHttpTranscriber::new(url);
-                let client = match &internal_token {
-                    Some(token) => client.with_token(token),
-                    None => client,
-                };
-                Arc::new(client) as Arc<dyn Transcriber>
-            })
-        })
-        .or_else(|| {
-            config.asr_tertiary_url.clone().map(|url| {
-                let client = TertiaryHttpTranscriber::new(url);
-                let client = match &internal_token {
-                    Some(token) => client.with_token(token),
-                    None => client,
-                };
-                Arc::new(client) as Arc<dyn Transcriber>
-            })
+    let live_transcriber: Option<Arc<dyn Transcriber>> =
+        config.live_models.is_configured().then(|| {
+            let router = sap_processing::LiveModelRouter::new(config.live_models.clone())
+                .with_token(internal_token.clone());
+            Arc::new(router) as Arc<dyn Transcriber>
         });
     let tts = (config.tts_primary_url.is_some() || config.tts_fallback_url.is_some()).then(|| {
         Arc::new(

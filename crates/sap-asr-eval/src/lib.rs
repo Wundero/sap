@@ -3,6 +3,7 @@
 pub mod capture;
 pub mod cli;
 pub mod fetch;
+pub mod live;
 pub mod manifest;
 pub mod normalize;
 pub mod report;

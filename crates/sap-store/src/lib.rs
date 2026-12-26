@@ -114,6 +114,19 @@ pub struct SessionTranscript {
     pub transcript: Transcript,
 }
 
+/// Latest provisional transcript and processed audio position for one live track.
+#[derive(Debug, Clone)]
+pub struct SessionProvisionalTranscript {
+    /// Stream identifier for multi-stream sessions.
+    pub stream_id: Option<u16>,
+    /// Channel identifier for multi-channel sessions.
+    pub channel_index: Option<u16>,
+    /// Number of 16 kHz mono samples already consumed by live ASR.
+    pub processed_samples: Option<u64>,
+    /// Provisional transcript content.
+    pub transcript: Transcript,
+}
+
 /// A durable conversational agent session.
 #[derive(Debug, Clone)]
 pub struct ConversationRecord {
@@ -1287,8 +1300,51 @@ impl Store {
         session_id: SessionId,
         transcript: &Transcript,
     ) -> Result<TranscriptId, StoreError> {
+        self.publish_provisional_transcript_scoped(owner, session_id, None, None, transcript)
+            .await
+    }
+
+    /// Stores a per-stream/channel provisional transcript and processed sample count.
+    ///
+    /// Only the previous provisional transcript for the same stream/channel is
+    /// superseded, so independent live tracks do not overwrite each other.
+    pub async fn publish_provisional_transcript_track(
+        &self,
+        owner: ResourceOwner,
+        session_id: SessionId,
+        stream_id: u16,
+        channel_index: u16,
+        processed_samples: u64,
+        transcript: &Transcript,
+    ) -> Result<TranscriptId, StoreError> {
+        let processed = i64::try_from(processed_samples)
+            .map_err(|_| StoreError::Validation("processed samples too large".into()))?;
+        self.publish_provisional_transcript_scoped(
+            owner,
+            session_id,
+            Some((stream_id, channel_index)),
+            Some(processed),
+            transcript,
+        )
+        .await
+    }
+
+    async fn publish_provisional_transcript_scoped(
+        &self,
+        owner: ResourceOwner,
+        session_id: SessionId,
+        track: Option<(u16, u16)>,
+        processed_samples: Option<i64>,
+        transcript: &Transcript,
+    ) -> Result<TranscriptId, StoreError> {
         let content = serde_json::to_value(transcript)
             .map_err(|error| StoreError::InvalidData(format!("invalid transcript: {error}")))?;
+        let (stream_id, channel_index) = match track {
+            Some((stream_id, channel_index)) => {
+                (Some(i32::from(stream_id)), Some(i32::from(channel_index)))
+            }
+            None => (None, None),
+        };
         let mut tx = self.pool.begin().await?;
         let status: String = sqlx::query_scalar(
             "SELECT status FROM sessions \
@@ -1305,33 +1361,45 @@ impl Store {
         }
         sqlx::query(
             "UPDATE transcripts SET status = 'superseded', updated_at = now() \
-             WHERE session_id = $1 AND status = 'provisional' AND job_id IS NULL",
+             WHERE session_id = $1 AND status = 'provisional' AND job_id IS NULL \
+               AND stream_id IS NOT DISTINCT FROM $2 \
+               AND channel_index IS NOT DISTINCT FROM $3",
         )
         .bind(session_id.0)
+        .bind(stream_id)
+        .bind(channel_index)
         .execute(&mut *tx)
         .await?;
         let id = TranscriptId::new();
         sqlx::query(
             "INSERT INTO transcripts \
-             (id, session_id, status, content, tenant_id, app_id) \
-             VALUES ($1, $2, 'provisional', $3, $4, $5)",
+             (id, session_id, status, content, tenant_id, app_id, \
+              stream_id, channel_index, processed_samples) \
+             VALUES ($1, $2, 'provisional', $3, $4, $5, $6, $7, $8)",
         )
         .bind(id.0)
         .bind(session_id.0)
         .bind(&content)
         .bind(owner.tenant_id.0)
         .bind(owner.app_id.0)
+        .bind(stream_id)
+        .bind(channel_index)
+        .bind(processed_samples)
         .execute(&mut *tx)
         .await?;
         sqlx::query(
             "INSERT INTO recording_events \
              (recording_id, event_type, payload, tenant_id, app_id) \
              SELECT r.id, 'transcript', jsonb_build_object( \
-                 'status', 'provisional', 'transcript', $2::jsonb), r.tenant_id, r.app_id \
+                 'status', 'provisional', 'transcript', $2::jsonb, \
+                 'stream_id', $3::int, 'channel_index', $4::int), \
+                 r.tenant_id, r.app_id \
              FROM recordings r WHERE r.session_id = $1",
         )
         .bind(session_id.0)
         .bind(&content)
+        .bind(stream_id)
+        .bind(channel_index)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -1361,6 +1429,49 @@ impl Store {
                 })
             })
             .transpose()
+    }
+
+    /// Returns the latest provisional transcript for each live track.
+    pub async fn get_session_provisional_transcripts(
+        &self,
+        owner: ResourceOwner,
+        session_id: SessionId,
+    ) -> Result<Vec<SessionProvisionalTranscript>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT DISTINCT ON (stream_id, channel_index) \
+                 content, stream_id, channel_index, processed_samples \
+             FROM transcripts WHERE session_id = $1 \
+               AND status = 'provisional' AND job_id IS NULL \
+               AND tenant_id = $2 AND app_id = $3 \
+             ORDER BY stream_id NULLS FIRST, channel_index NULLS FIRST, \
+                      created_at DESC, id DESC",
+        )
+        .bind(session_id.0)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                let content: Value = row.try_get("content")?;
+                let transcript = serde_json::from_value(content).map_err(|error| {
+                    StoreError::InvalidData(format!("invalid transcript: {error}"))
+                })?;
+                let processed_samples = row
+                    .try_get::<Option<i64>, _>("processed_samples")?
+                    .and_then(|value| u64::try_from(value).ok());
+                Ok(SessionProvisionalTranscript {
+                    stream_id: row
+                        .try_get::<Option<i32>, _>("stream_id")?
+                        .and_then(|value| u16::try_from(value).ok()),
+                    channel_index: row
+                        .try_get::<Option<i32>, _>("channel_index")?
+                        .and_then(|value| u16::try_from(value).ok()),
+                    processed_samples,
+                    transcript,
+                })
+            })
+            .collect()
     }
 
     /// Returns final transcripts for a session grouped by stream/channel.

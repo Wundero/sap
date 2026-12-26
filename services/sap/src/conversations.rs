@@ -919,16 +919,41 @@ async fn handle_conversation_socket(
                         continue;
                     }
                 }
-                if let Some(live) = &mut live {
-                    live.push(chunk.payload).await;
+                if let Some(live) = &mut live
+                    && let Err(error) = live
+                        .push_chunk(chunk.stream_id, chunk.channel_index, chunk.payload)
+                        .await
+                {
+                    tracing::debug!(%error, "conversation live audio buffering deferred");
                 }
                 last_audio = Instant::now();
-                let due =
-                    last_live.is_none_or(|instant| instant.elapsed() >= Duration::from_millis(500));
-                if due
-                    && let Some(live) = &mut live
-                    && let Ok(Some((transcript, new_pcm))) = live.publish(&state).await
-                {
+                let streaming = state
+                    .live_transcriber
+                    .as_ref()
+                    .is_some_and(|transcriber| transcriber.supports_streaming());
+                let due = streaming
+                    || last_live
+                        .is_none_or(|instant| instant.elapsed() >= Duration::from_millis(500));
+                let update = if due {
+                    match &mut live {
+                        Some(live) => match live
+                            .publish_track(&state, chunk.stream_id, chunk.channel_index)
+                            .await
+                        {
+                            Ok(update) => update,
+                            Err(error) => {
+                                tracing::debug!(%error, "conversation live transcription deferred");
+                                None
+                            }
+                        },
+                        None => None,
+                    }
+                } else {
+                    None
+                };
+                if let Some(update) = update {
+                    let transcript = update.transcript;
+                    let new_pcm = update.new_pcm;
                     last_live = Some(Instant::now());
                     let text = transcript_text(&transcript);
                     let _ = crate::session::send(

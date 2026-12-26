@@ -19,12 +19,13 @@ Usage:
   sap-asr-eval run      --corpus <manifest.json> --data-dir <directory> \
 --models <models.json> --output <run.json> [--model <name>] \
 [--mode consensus|single] [--task asr|diarization] [--language-mode given|auto] \
-[--overwrite] [--strict] [filters]
+[--hardware <description>] [--overwrite] [--strict] [filters]
   sap-asr-eval e2e      --corpus <manifest.json> --data-dir <directory> \
 --models <models.json> --output <run.json> --server-url <url> --database-url <url> \
 [--api-key <token>] [--report-output <e2e-report.json>] \
 [--model <name>] [--mode consensus|single] [--task asr|diarization] \
-[--language-mode given|auto] [--diarization-url <url>] [--embedding-url <url>] \
+[--language-mode given|auto] [--hardware <description>] \
+[--diarization-url <url>] [--embedding-url <url>] \
 [--max-wer <fraction>] [--speaker-count-margin <n>] [--timing-margin-ms <ms>] \
 [--turn-overlap <fraction>] [--speaker-threshold <fraction>] \
 [--poll-interval-ms <ms>] [--timeout-seconds <s>] [--chunk-bytes <n>] \
@@ -249,6 +250,7 @@ async fn run_command(args: &[String]) -> Result<String, String> {
         "--mode",
         "--task",
         "--language-mode",
+        "--hardware",
     ];
     value_options.extend_from_slice(FILTER_VALUE_OPTIONS);
     let parsed = parse(
@@ -324,6 +326,9 @@ async fn run_command(args: &[String]) -> Result<String, String> {
         .retain(|entry| entry.purpose != AllowedUse::Evaluation);
     if let Some(excluded) = &excluded {
         record.excluded_by_allowed_uses.push(excluded.clone());
+    }
+    if let Some(hardware) = parsed.optional("--hardware") {
+        record.hardware = Some(hardware.to_owned());
     }
     let bytes = serde_json::to_vec_pretty(&record).map_err(|error| error.to_string())?;
     write_atomic(output_path, &bytes)?;
@@ -489,7 +494,7 @@ async fn e2e_command(args: &[String]) -> Result<String, String> {
         let bytes = serde_json::to_vec_pretty(record).map_err(|error| error.to_string())?;
         write_atomic(Path::new(&progress_output), &bytes)
     };
-    let outcome = run_e2e(
+    let mut outcome = run_e2e(
         &corpus,
         parsed.required("--data-dir")?,
         &config,
@@ -498,6 +503,9 @@ async fn e2e_command(args: &[String]) -> Result<String, String> {
         &mut on_progress,
     )
     .await?;
+    if let Some(hardware) = parsed.optional("--hardware") {
+        outcome.run.hardware = Some(hardware.to_owned());
+    }
     let bytes = serde_json::to_vec_pretty(&outcome.run).map_err(|error| error.to_string())?;
     write_atomic(output_path, &bytes)?;
     if let Some(report_output) = parsed.optional("--report-output") {
@@ -770,6 +778,7 @@ mod tests {
             stage: ModelStage::Asr,
             mode: EvaluationMode::Consensus,
             language_mode: LanguageMode::Given,
+            hardware: None,
             peak_gpu_memory_mb: None,
             models: vec![ModelSpec {
                 name: "one".into(),
@@ -877,6 +886,7 @@ mod tests {
             stage: ModelStage::Asr,
             mode: EvaluationMode::Consensus,
             language_mode: LanguageMode::Given,
+            hardware: None,
             peak_gpu_memory_mb: None,
             models: weights_config(1.0, 1.0)
                 .models
@@ -987,6 +997,8 @@ mod tests {
             output_path.display().to_string(),
             "--model".into(),
             "only".into(),
+            "--hardware".into(),
+            "test-fixture-hardware".into(),
         ];
         let message = execute(&args).await.unwrap();
         assert!(message.contains("Filtered data:"));
@@ -998,6 +1010,7 @@ mod tests {
             record.systems["only"].keys().collect::<Vec<_>>(),
             vec!["one"]
         );
+        assert_eq!(record.hardware.as_deref(), Some("test-fixture-hardware"));
         assert!(record.allowed_uses.contains_key("one"));
         assert!(!record.allowed_uses.contains_key("two"));
         assert_eq!(

@@ -320,6 +320,9 @@ pub struct RunRecord {
     /// Given or auto-detected language policy.
     #[serde(default)]
     pub language_mode: LanguageMode,
+    /// Hardware description recorded by the operator, for baseline provenance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hardware: Option<String>,
     /// Peak GPU memory observed while the run executed, in MiB.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peak_gpu_memory_mb: Option<u64>,
@@ -789,6 +792,7 @@ pub async fn run_with_transcribers_options(
             stage: ModelStage::Asr,
             mode,
             language_mode,
+            hardware: None,
             peak_gpu_memory_mb: None,
             models: specs.clone(),
             allowed_uses: recorded_uses,
@@ -962,6 +966,7 @@ pub async fn run_diarization_with_diarizers(
             stage: ModelStage::Diarization,
             mode,
             language_mode,
+            hardware: None,
             peak_gpu_memory_mb: None,
             models: specs.clone(),
             allowed_uses: recorded_uses,

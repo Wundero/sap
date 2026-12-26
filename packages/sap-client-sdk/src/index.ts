@@ -42,6 +42,15 @@ export type { AsyncJob, Speaker } from "./clients";
 export type { ClientConfig, CredentialProvider } from "./transport";
 export { RecordingsClient, RecordingObserver, RecordingUploader } from "./recordings";
 export { LiveRecordingController } from "./live";
+export { applyCorrection, isTranscript, isCorrectionEvent } from "./transcript";
+export type {
+  CorrectionEvent,
+  CorrectionKind,
+  CorrectionSpan,
+  Transcript,
+  TranscriptUtterance,
+  TranscriptWord,
+} from "./transcript";
 export type { LiveRecordingOptions, LiveRecordingState, LocalTranscriptionMode } from "./live";
 export { LinearResampler, PcmAudioCapture } from "./pcm-capture";
 export type { PcmCaptureOptions } from "./pcm-capture";

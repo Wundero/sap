@@ -1,9 +1,10 @@
 //! Resolve diarization clusters against enrolled speaker snippet embeddings.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use sap_domain::{Transcript, Utterance};
 
+use crate::name_replace::ResolvedSpeaker;
 use crate::{AudioInput, Embedder, TranscribeError, decode_pcm16k, pcm16k_to_wav};
 
 /// One enrolled speaker and its sample embeddings.
@@ -13,6 +14,8 @@ pub struct SpeakerCandidate {
     pub external_id: String,
     /// Optional display name.
     pub display_name: Option<String>,
+    /// Candidate names used for in-transcript name replacement.
+    pub candidate_names: Vec<String>,
     /// Embeddings from the speaker's retained samples.
     pub embeddings: Vec<Vec<f32>>,
 }
@@ -25,7 +28,9 @@ pub const MAX_EMBED_CLIP_SECONDS: u32 = 30;
 
 /// Labels matching diarization speakers in `transcript` from snippet candidates.
 ///
-/// Transcripts without diarization speakers are left unchanged.
+/// Transcripts without diarization speakers are left unchanged. `speaker_labels`
+/// overrides an external id's output label (otherwise the candidate display name
+/// is used). Returns the matched speakers for in-transcript name replacement.
 #[tracing::instrument(skip_all, level = "debug", fields(bytes = audio.bytes.len(), candidates = candidates.len(), threshold))]
 pub async fn match_speakers(
     audio: AudioInput<'_>,
@@ -33,9 +38,10 @@ pub async fn match_speakers(
     candidates: &[SpeakerCandidate],
     embedder: &dyn Embedder,
     threshold: f32,
-) -> Result<(), TranscribeError> {
+    speaker_labels: Option<&HashMap<String, String>>,
+) -> Result<Vec<ResolvedSpeaker>, TranscribeError> {
     if candidates.is_empty() || !has_speakers(transcript) {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let samples = decode_pcm16k(audio.bytes, audio.media_type).await?;
     let intervals = speaker_intervals(&transcript.utterances);
@@ -54,6 +60,8 @@ pub async fn match_speakers(
             .await?;
         cluster_embeddings.insert(speaker_id, embedding);
     }
+    let mut resolved = Vec::new();
+    let mut seen = HashSet::new();
     for utterance in &mut transcript.utterances {
         let Some(speaker) = &mut utterance.speaker else {
             continue;
@@ -62,11 +70,22 @@ pub async fn match_speakers(
             continue;
         };
         if let Some(candidate) = best_candidate(embedding, candidates, threshold) {
+            let label = speaker_labels
+                .and_then(|labels| labels.get(&candidate.external_id))
+                .cloned()
+                .or_else(|| candidate.display_name.clone());
             speaker.external_id = Some(candidate.external_id.clone());
-            speaker.name = candidate.display_name.clone();
+            speaker.name = label.clone();
+            if seen.insert(candidate.external_id.clone()) {
+                resolved.push(ResolvedSpeaker {
+                    external_id: candidate.external_id.clone(),
+                    resolved_label: label.unwrap_or_default(),
+                    candidate_names: candidate.candidate_names.clone(),
+                });
+            }
         }
     }
-    Ok(())
+    Ok(resolved)
 }
 
 /// Computes cosine similarity, treating zero vectors as no similarity.
@@ -196,11 +215,13 @@ mod tests {
             SpeakerCandidate {
                 external_id: "a".into(),
                 display_name: Some("A".into()),
+                candidate_names: Vec::new(),
                 embeddings: vec![vec![1.0, 0.0]],
             },
             SpeakerCandidate {
                 external_id: "b".into(),
                 display_name: Some("B".into()),
+                candidate_names: Vec::new(),
                 embeddings: vec![vec![0.0, 1.0]],
             },
         ];
@@ -245,6 +266,7 @@ mod tests {
         let candidates = vec![SpeakerCandidate {
             external_id: "customer-1".into(),
             display_name: Some("Alex".into()),
+            candidate_names: vec!["Dr. Alex".into()],
             embeddings: vec![vec![1.0, 0.0]],
         }];
         match_speakers(
@@ -256,12 +278,68 @@ mod tests {
             &candidates,
             &ConstantEmbedder(vec![1.0, 0.0]),
             DEFAULT_MATCH_THRESHOLD,
+            None,
         )
         .await
         .unwrap();
         let speaker = transcript.utterances[0].speaker.as_ref().unwrap();
         assert_eq!(speaker.external_id.as_deref(), Some("customer-1"));
         assert_eq!(speaker.name.as_deref(), Some("Alex"));
+    }
+
+    #[tokio::test]
+    async fn speaker_labels_override_display_name_and_return_candidates() {
+        let wav = wav_bytes();
+        let mut transcript = Transcript {
+            status: sap_domain::TranscriptStatus::Final,
+            language: None,
+            utterances: vec![Utterance {
+                id: uuid::Uuid::new_v4(),
+                start_ms: 0,
+                end_ms: 1000,
+                text: "hello".into(),
+                speaker: Some(sap_domain::Speaker {
+                    id: "speaker_00".into(),
+                    external_id: None,
+                    name: None,
+                }),
+                words: Vec::new(),
+                keyterms: Vec::new(),
+            }],
+            warnings: Vec::new(),
+        };
+        let candidates = vec![SpeakerCandidate {
+            external_id: "customer-1".into(),
+            display_name: Some("Alex".into()),
+            candidate_names: vec!["Dr. Alex".into()],
+            embeddings: vec![vec![1.0, 0.0]],
+        }];
+        let labels = HashMap::from([("customer-1".to_owned(), "Clinician".to_owned())]);
+        let resolved = match_speakers(
+            AudioInput {
+                bytes: &wav,
+                media_type: "audio/wav",
+            },
+            &mut transcript,
+            &candidates,
+            &ConstantEmbedder(vec![1.0, 0.0]),
+            DEFAULT_MATCH_THRESHOLD,
+            Some(&labels),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            transcript.utterances[0]
+                .speaker
+                .as_ref()
+                .unwrap()
+                .name
+                .as_deref(),
+            Some("Clinician")
+        );
+        assert_eq!(resolved.len(), 1);
+        assert_eq!(resolved[0].resolved_label, "Clinician");
+        assert_eq!(resolved[0].candidate_names, vec!["Dr. Alex".to_owned()]);
     }
 
     #[tokio::test]
@@ -288,6 +366,7 @@ mod tests {
         let candidates = vec![SpeakerCandidate {
             external_id: "customer-1".into(),
             display_name: Some("Alex".into()),
+            candidate_names: vec!["Dr. Alex".into()],
             embeddings: vec![vec![1.0, 0.0]],
         }];
         match_speakers(
@@ -299,6 +378,7 @@ mod tests {
             &candidates,
             &ConstantEmbedder(vec![1.0, 0.0]),
             DEFAULT_MATCH_THRESHOLD,
+            None,
         )
         .await
         .unwrap();

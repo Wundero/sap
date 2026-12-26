@@ -1524,3 +1524,28 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - **`thiserror` for custom errors**: `ApiError`, `AuthError`, `TtsError`, `UploadError`, and worker `HandlerError` now derive `thiserror::Error` (replacing the remaining manual `Display` impl). `sap-audio` has no custom error enum—its public I/O helpers return `Box<dyn Error>`—so it does not need `thiserror`.
 - **Why the removed dependencies were invisible**: `tokio-test` is only a utility crate for mock time/IO; `#[tokio::test]` comes from `tokio`'s `macros` feature. `pgvector` was never referenced in the unified platform: migration `0004_speakers.sql` stores `embedding double precision[]` and matching is computed in Rust (`speaker_match.rs`), with `docs/speaker-snippets.md` listing pgvector as future work. `rand`/`getrandom` were not direct dependencies anywhere: randomness comes from `Uuid::new_v4()` (OS CSPRNG through `uuid`'s `v4` feature) for IDs, API keys/grants/tickets, webhook challenges, and AES-GCM nonces; evaluation bootstrap uses its own deterministic seeded RNG. `figment` belonged to old pre-unification config; `services/sap/src/config.rs` now layers `SAP_CONFIG` TOML with environment overrides using `toml` + `serde`. `utoipa` was also unused because `services/sap/src/openapi.rs` builds both OpenAPI documents and their shared schemas manually, covered by contract tests.
 - **UUIDv7 for entity identifiers**: `uuid` now enables the `v7` feature. Domain IDs, database entity IDs, quota reservations, webhook deliveries/events, and server resource IDs use `Uuid::now_v7()` so primary-key indexes receive time-ordered values. Security-sensitive random material stays UUIDv4: API key/grant/ticket generation (`generate_api_key`), webhook signing secrets/challenges, idempotency/AES-GCM nonces, temp-spool suffixes, and object-key uniqueness suffixes.
+
+## Model registry and validated pipelines (issue #34)
+
+- **Manifest identity is the model version**: each TOML manifest describes one immutable
+  model id/version with one checksummed weight object, declared capability stages,
+  licence/commercial-use metadata, and a backend kind. Reload compares new manifests
+  against the previous registry snapshot and rejects changing an existing id/version in
+  place, so promotion/rollback requires publishing a new version.
+- **Commercial use is enforced when a model is selected, not when it is catalogued**:
+  registries may hold restricted candidates, but pipeline validation rejects any selected
+  model whose licence does not allow commercial use while `commercial_use` (default true)
+  is enabled. The error names the model, version and SPDX licence in plain language.
+- **Backend validation happens at config load**: the built-in `sidecar` factory validates
+  HTTP(S) URLs and wire protocols (`qwen_chat`, `onnx_asr`, `onnx_diarization`) for the
+  exact stage before any session starts. Native, ONNX and vendor backends are registered
+  through the same `BackendFactory`/stage trait contracts; if no factory is registered at
+  config load the pipeline is rejected instead of failing mid-session.
+- **Weights are fetched by nodes from S3 with a verified cache**: manifests contain
+  `s3://bucket/key` weight URIs; `ModelCache` streams to a temporary file, checks declared
+  size and SHA-256, and renames only after verification. Cache paths include the checksum
+  so a new version never overwrites retired cached weights.
+- **Manifest edits affect later sessions/jobs only**: `ModelPipelineRuntime` hashes manifest
+  contents, validates and builds a new immutable snapshot on change, and keeps the previous
+  snapshot if the change is invalid. Live sessions capture their snapshot (including the
+  ASR transcriber) at start; workers resolve the current full pipeline per job.

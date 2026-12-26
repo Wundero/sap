@@ -106,37 +106,52 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         Arc::new(client) as Arc<dyn Embedder>
     });
-    let live_transcriber: Option<Arc<dyn Transcriber>> = config
-        .asr_url
-        .clone()
-        .map(|url| {
-            let client = SecondaryHttpTranscriber::new(url);
-            let client = match &internal_token {
-                Some(token) => client.with_token(token),
-                None => client,
-            };
-            Arc::new(client) as Arc<dyn Transcriber>
-        })
-        .or_else(|| {
-            config.asr_primary_url.clone().map(|url| {
-                let client = PrimaryHttpTranscriber::new(url);
+    let model_runtime = match config.model_pipeline.clone() {
+        Some(model_config) => Some(Arc::new(
+            sap_server::model_pipeline::ModelPipelineRuntime::load(
+                model_config,
+                internal_token.clone(),
+            )
+            .await
+            .map_err(|error| format!("model pipeline: {error}"))?,
+        )),
+        None => None,
+    };
+    let live_transcriber: Option<Arc<dyn Transcriber>> = if model_runtime.is_some() {
+        None
+    } else {
+        config
+            .asr_url
+            .clone()
+            .map(|url| {
+                let client = SecondaryHttpTranscriber::new(url);
                 let client = match &internal_token {
                     Some(token) => client.with_token(token),
                     None => client,
                 };
                 Arc::new(client) as Arc<dyn Transcriber>
             })
-        })
-        .or_else(|| {
-            config.asr_tertiary_url.clone().map(|url| {
-                let client = TertiaryHttpTranscriber::new(url);
-                let client = match &internal_token {
-                    Some(token) => client.with_token(token),
-                    None => client,
-                };
-                Arc::new(client) as Arc<dyn Transcriber>
+            .or_else(|| {
+                config.asr_primary_url.clone().map(|url| {
+                    let client = PrimaryHttpTranscriber::new(url);
+                    let client = match &internal_token {
+                        Some(token) => client.with_token(token),
+                        None => client,
+                    };
+                    Arc::new(client) as Arc<dyn Transcriber>
+                })
             })
-        });
+            .or_else(|| {
+                config.asr_tertiary_url.clone().map(|url| {
+                    let client = TertiaryHttpTranscriber::new(url);
+                    let client = match &internal_token {
+                        Some(token) => client.with_token(token),
+                        None => client,
+                    };
+                    Arc::new(client) as Arc<dyn Transcriber>
+                })
+            })
+    };
     let tts = (config.tts_primary_url.is_some() || config.tts_fallback_url.is_some()).then(|| {
         Arc::new(
             TtsService::new(
@@ -192,6 +207,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             audio_stores: config.audio_stores.clone(),
             embedder: embedder.clone(),
             live_transcriber: live_transcriber.clone(),
+            pipeline: model_runtime.clone(),
             tts: tts.clone(),
             agent: agent.clone(),
             acoustic_wake: acoustic_wake.clone(),
@@ -222,50 +238,54 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         {
             return Err("SAP_WORKER_KEY is not an active worker credential".into());
         }
-        let mut models: Vec<(Box<dyn Transcriber>, f32)> = Vec::new();
-        if let Some(url) = config.asr_primary_url.clone() {
-            let client = PrimaryHttpTranscriber::new(url);
-            let client = match &internal_token {
-                Some(token) => client.with_token(token),
-                None => client,
-            };
-            models.push((Box::new(client), config.asr_primary_weight));
-        }
-        if let Some(url) = config.asr_tertiary_url.clone() {
-            let client = TertiaryHttpTranscriber::new(url);
-            let client = match &internal_token {
-                Some(token) => client.with_token(token),
-                None => client,
-            };
-            models.push((Box::new(client), config.asr_tertiary_weight));
-        }
-        if let Some(url) = config.asr_url.clone() {
-            let client = SecondaryHttpTranscriber::new(url);
-            let client = match &internal_token {
-                Some(token) => client.with_token(token),
-                None => client,
-            };
-            models.push((Box::new(client), config.asr_secondary_weight));
-        }
-        let base: Box<dyn Transcriber> = if models.len() == 1 {
-            models.remove(0).0
+        let transcriber: Arc<dyn Transcriber> = if let Some(runtime) = model_runtime.clone() {
+            Arc::new(sap_server::model_pipeline::DynamicTranscriber::new(runtime))
         } else {
-            Box::new(MultiModelTranscriber::new(models))
-        };
-        let chunked: Box<dyn Transcriber> =
-            Box::new(ChunkedTranscriber::new(base, config.asr_window_ms));
-        let transcriber: Arc<dyn Transcriber> = match config.diarization_url.clone() {
-            Some(diarization_url) => Arc::new(ProcessingPipeline::new(
-                chunked,
-                Some(Box::new({
-                    let client = HttpDiarizer::new(diarization_url);
-                    match &internal_token {
-                        Some(token) => client.with_token(token),
-                        None => client,
-                    }
-                })),
-            )),
-            None => Arc::from(chunked),
+            let mut models: Vec<(Box<dyn Transcriber>, f32)> = Vec::new();
+            if let Some(url) = config.asr_primary_url.clone() {
+                let client = PrimaryHttpTranscriber::new(url);
+                let client = match &internal_token {
+                    Some(token) => client.with_token(token),
+                    None => client,
+                };
+                models.push((Box::new(client), config.asr_primary_weight));
+            }
+            if let Some(url) = config.asr_tertiary_url.clone() {
+                let client = TertiaryHttpTranscriber::new(url);
+                let client = match &internal_token {
+                    Some(token) => client.with_token(token),
+                    None => client,
+                };
+                models.push((Box::new(client), config.asr_tertiary_weight));
+            }
+            if let Some(url) = config.asr_url.clone() {
+                let client = SecondaryHttpTranscriber::new(url);
+                let client = match &internal_token {
+                    Some(token) => client.with_token(token),
+                    None => client,
+                };
+                models.push((Box::new(client), config.asr_secondary_weight));
+            }
+            let base: Box<dyn Transcriber> = if models.len() == 1 {
+                models.remove(0).0
+            } else {
+                Box::new(MultiModelTranscriber::new(models))
+            };
+            let chunked: Box<dyn Transcriber> =
+                Box::new(ChunkedTranscriber::new(base, config.asr_window_ms));
+            match config.diarization_url.clone() {
+                Some(diarization_url) => Arc::new(ProcessingPipeline::new(
+                    chunked,
+                    Some(Box::new({
+                        let client = HttpDiarizer::new(diarization_url);
+                        match &internal_token {
+                            Some(token) => client.with_token(token),
+                            None => client,
+                        }
+                    })),
+                )),
+                None => Arc::from(chunked),
+            }
         };
         let webhook_store = store.clone();
         tokio::spawn(async move {

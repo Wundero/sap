@@ -9,6 +9,7 @@ pub mod conversations;
 pub mod grants;
 pub mod idempotency;
 pub mod lid;
+pub mod model_pipeline;
 pub mod models;
 pub mod openapi;
 pub mod quotas;

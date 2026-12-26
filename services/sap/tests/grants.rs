@@ -55,6 +55,7 @@ async fn recording_grants_re_mint_revoke_and_mint_single_use_tickets() {
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
+        pipeline: None,
         tts: None,
         agent: None,
         acoustic_wake: None,

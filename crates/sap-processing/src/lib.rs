@@ -4,7 +4,27 @@ mod rover;
 
 pub use rover::rover_vote;
 
+mod pipeline;
+mod registry;
 mod speaker_match;
+mod stages;
+mod weights;
+
+pub use pipeline::{
+    AsrSlotSpec, BuiltPipeline, DiarizationSpec, PipelineSpec, SubstageSpec, ValidatedAsrSlot,
+    ValidatedDiarization, ValidatedPipeline, ValidatedSubstage, prepare_pipeline_weights,
+};
+pub use registry::{
+    BackendKind, Capabilities, CommercialUse, CompliancePolicy, MANIFEST_SCHEMA, ModelBinding,
+    ModelError, ModelLicense, ModelManifest, ModelRegistry, SidecarProtocol, StageKind,
+    WeightArtifact,
+};
+pub use stages::{
+    AsrStage, BackendFactory, BackendOptions, BackendRegistry, BoundAsr, BoundDiarizer,
+    ClusteringStage, DiarizationPipeline, DiarizationStage, SegmentationStage,
+    SidecarBackendFactory, SpeakerEmbeddingStage, SpeechSegment, StageIdentity,
+};
+pub use weights::{ModelCache, S3WeightConfig, S3WeightSource, WeightSource};
 
 pub use speaker_match::{
     DEFAULT_MATCH_THRESHOLD, SpeakerCandidate, cosine_similarity, match_speakers,
@@ -330,7 +350,8 @@ impl Transcriber for MultiModelTranscriber {
 pub struct TranscribeError(pub String);
 
 impl TranscribeError {
-    fn new(message: impl Into<String>) -> Self {
+    /// Creates a model or stage transcription error.
+    pub fn new(message: impl Into<String>) -> Self {
         Self(message.into())
     }
 }

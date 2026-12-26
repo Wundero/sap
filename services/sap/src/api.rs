@@ -28,6 +28,7 @@ pub struct AppState {
     pub audio_stores: AudioStoreRegistry,
     pub embedder: Option<Arc<dyn Embedder>>,
     pub live_transcriber: Option<Arc<dyn Transcriber>>,
+    pub pipeline: Option<Arc<crate::model_pipeline::ModelPipelineRuntime>>,
     pub tts: Option<Arc<crate::tts::TtsService>>,
     pub agent: Option<Arc<crate::agent::AgentService>>,
     pub acoustic_wake: Option<Arc<dyn sap_wake::AcousticWakeBackend>>,

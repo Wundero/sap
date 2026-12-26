@@ -67,6 +67,13 @@ secret_access_key = "..."
 
 - `roles` is `api`, `worker`, or both. A local process can run both; production can deploy
   the same binary twice.
+- `[models]` and `[pipeline]` replace the fixed three-slot ASR wiring with TOML model
+  manifests (immutable version, checksum, capabilities, licence, backend). `[models.s3]`
+  supplies the bucket for direct weight downloads into `models.cache_dir`; selected
+  manifests are validated when config loads, including commercial-use restrictions and
+  backend stage compatibility. See [model-registry.md](model-registry.md) for the manifest
+  schema, pipeline example, sub-stage diarization and reload/new-session semantics. Legacy
+  `[worker]` ASR and diarization URL fields still work when `[pipeline]` is omitted.
 - `SAP_CONFIG` selects the file. Without a file, the default is one local destination
   named `local` rooted at `SAP_AUDIO_DIR` (default `./data/audio`).
 - `SAP_DEFAULT_DESTINATION` overrides `audio.default_destination` and requires that the
@@ -84,6 +91,8 @@ secret_access_key = "..."
   `SAP_ASR_TERTIARY_WEIGHT`, and `SAP_ASR_SECONDARY_WEIGHT` configure multi-model ROVER.
 - `SAP_WAKE_BACKEND=text|acoustic` and `SAP_WAKE_MODEL_PATH` configure wake detection.
 - `SAP_ASR_WINDOW_MS` bounds worker model request windows; model weights tune ROVER.
+- `SAP_MODEL_CACHE_DIR` overrides `models.cache_dir` for verified model weight downloads;
+  `SAP_COMMERCIAL_USE` (`1`/`0`/`true`/`false`/`yes`/`no`) overrides `models.commercial_use`.
 - `SAP_WORKER_QUEUES` selects queue partitions.
 - `SAP_LLM_URL`, `SAP_LLM_MODEL`, `SAP_LLM_API_KEY`, and `SAP_LLM_SYSTEM_PROMPT` configure
   conversation replies.

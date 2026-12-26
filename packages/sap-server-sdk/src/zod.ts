@@ -286,6 +286,34 @@ export const LiveTicketSchema = z.object({
   url: z.string()
 }).loose();
 
+export const ModelAuditRecordSchema = z.object({
+  checksum: z.string(),
+  compliance: z.object({
+    allow_foreign_residency: z.boolean(),
+    level: z.enum(["local","private","baa","open"]),
+    overridden: z.boolean(),
+    override_reason_hash: z.string().nullable(),
+    zero_retention: z.boolean()
+  }).loose(),
+  created_at: z.iso.datetime(),
+  event_id: z.uuid(),
+  id: z.uuid(),
+  job_id: z.uuid().nullable(),
+  model_id: z.string(),
+  model_version: z.string(),
+  parameters: z.record(z.string(), z.unknown()),
+  prev_hash: z.string(),
+  purpose: z.string(),
+  record_hash: z.string(),
+  seq: z.number().int(),
+  session_id: z.uuid().nullable(),
+  subject_hash: z.string().nullable()
+}).loose();
+
+export const ModelAuditRecordListSchema = z.object({
+  records: z.array(ModelAuditRecordSchema)
+}).loose();
+
 export const ModelFileDescriptorSchema = z.object({
   media_type: z.string(),
   name: z.string(),

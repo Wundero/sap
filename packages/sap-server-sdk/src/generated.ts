@@ -580,6 +580,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  listAuditRecords: {
+    operationId: "listAuditRecords",
+    method: "GET",
+    path: "/v1/audit-records",
+    summary: "List model audit records",
+    tag: "audit",
+    pathParams: [],
+    queryParams: ["session_id", "model", "checksum", "override", "override_reason", "purpose", "limit"],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: "application/json",
+    successStatus: 200,
+    websocket: false,
+  },
   listModels: {
     operationId: "listModels",
     method: "GET",
@@ -925,6 +940,7 @@ export interface GeneratedClient {
   getSessionTranscript(...args: OperationArgs<"getSessionTranscript">): Promise<OperationResponse<"getSessionTranscript">>;
   getSpeaker(...args: OperationArgs<"getSpeaker">): Promise<OperationResponse<"getSpeaker">>;
   health(...args: OperationArgs<"health">): Promise<OperationResponse<"health">>;
+  listAuditRecords(...args: OperationArgs<"listAuditRecords">): Promise<OperationResponse<"listAuditRecords">>;
   listModels(...args: OperationArgs<"listModels">): Promise<OperationResponse<"listModels">>;
   listRecordingEvents(...args: OperationArgs<"listRecordingEvents">): Promise<OperationResponse<"listRecordingEvents">>;
   listRecordings(...args: OperationArgs<"listRecordings">): Promise<OperationResponse<"listRecordings">>;
@@ -1061,6 +1077,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     getSessionTranscript: (...args) => executeOperation(options, "getSessionTranscript", ...args),
     getSpeaker: (...args) => executeOperation(options, "getSpeaker", ...args),
     health: (...args) => executeOperation(options, "health", ...args),
+    listAuditRecords: (...args) => executeOperation(options, "listAuditRecords", ...args),
     listModels: (...args) => executeOperation(options, "listModels", ...args),
     listRecordingEvents: (...args) => executeOperation(options, "listRecordingEvents", ...args),
     listRecordings: (...args) => executeOperation(options, "listRecordings", ...args),

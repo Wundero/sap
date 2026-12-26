@@ -1578,3 +1578,38 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - **Test database note**: the pre-existing local `sap_test` database was stuck at
   migration 11 with a legacy row lacking `tenant_id`; compliance integration tests were
   verified against a fresh `sap_issue35_test` database instead of mutating the shared one.
+
+## Model audit log and export sinks (issue #36)
+
+- **Audit records are written in the resource transaction where possible**:
+  session/recording/conversation/job creation writes the planned model records and
+  outbox rows in the same transaction (or deletes the just-created session/recording
+  before returning an error when a non-transactional path fails the audit write).
+  Live previews and transcription workers call `ensure_model_audit`, which compares
+  the latest event for the session/job with the active model snapshot and appends a
+  new event only when models, compliance requirements, override details or effective
+  parameters change; this covers mid-session manifest reloads without per-chunk
+  duplicate rows.
+- **Hash chain is global with a retention anchor**: `model_audit_records` uses a
+  single locked chain head and a database trigger that rejects all UPDATEs and any
+  DELETE unless the transaction sets `sap.audit_prune = 'on'`. Retention pruning
+  deletes old rows and advances `anchor_seq`/`anchor_hash` (or clears the anchor
+  hash when all rows are pruned) so verification can still validate the retained
+  chain while detecting missing or forged links. The chain hash uses HMAC-SHA256
+  with a database-stored random key (or `SAP_AUDIT_HASH_KEY`) and includes every
+  stored field plus a canonical `clock_timestamp()` string.
+- **Sensitive values are keyed-hashed before insert**: caller/patient references,
+  override reasons, and sensitive parameter keys (`hints`, `speaker_ids`, etc.) are
+  replaced with `hmac-sha256:<digest>` strings before persisting; lookups by raw
+  override reason hash the input with the same key.
+- **CloudTrail Lake and generic webhook share one outbox table**: each record/sink
+  pair gets an `audit_outbox` row in the audit transaction. The dispatcher claims
+  with `FOR UPDATE SKIP LOCKED`, signs CloudTrail `PutAuditEvents` requests with
+  SigV4 (service `cloudtrail-data`, credentials from config or AWS_* env), posts
+  webhook payloads, and retries with backoff up to ten attempts.
+- **Shadow models extend the validated pipeline**: `[pipeline].shadow` uses the
+  same manifest validation and ASR backend compatibility checks as primary slots,
+  is filtered by compliance requirements, participates in weight preparation, and
+  is audited with purpose `shadow`. No shadow runtime invocation path existed yet,
+  so the pipeline validates/configures them and records their inclusion; executing
+  shadow evaluations in parallel remains follow-up work.

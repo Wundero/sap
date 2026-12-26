@@ -27,6 +27,14 @@ system_prompt = "You are a concise, helpful voice assistant."
 [retention]
 seconds = 2592000 # optional finished-job retention; 0/omitted disables pruning
 
+[audit]
+retention_seconds = 189216000 # model audit retention; default six years
+
+[[audit.sinks]]
+type = "webhook" # or cloudtrail_lake
+name = "archive"
+url = "https://audit.example.test/events"
+
 [compliance]
 default_level = "private" # local | private | baa | open; default open
 loosest_level = "baa" # hard ceiling for any session, including overrides; default open
@@ -114,6 +122,13 @@ secret_access_key = "..."
   `SAP_COMPLIANCE_DEFAULT_LEVEL`, `SAP_COMPLIANCE_LOOSEST_LEVEL` and
   `SAP_COMPLIANCE_REQUIRE_OVERRIDE_REASON` override the file values. A session with no
   permitted backend for a configured stage fails to start.
+- `[audit]` configures the append-only model audit log. Records are written before
+  audio processing, keyed-hashed for patient-data fields, hash-chained and
+  verifiable with `sap audit verify`; lookups use `sap audit query` or
+  `GET /v1/audit-records`. `retention_seconds` defaults to six years
+  (`SAP_AUDIT_RETENTION_SECONDS`). Outbox sinks (`cloudtrail_lake` or `webhook`) are
+  delivered from Postgres after being written in the audit transaction. See
+  [model-audit.md](model-audit.md).
 - `SAP_LOG_FILTER` (or standard `RUST_LOG`) configures tracing filters, for example
   `info,sap_server=debug`. `SAP_LOG_FORMAT=text|json` selects text or JSON log output.
   The model services use the same environment variables; `SAP_LOG_FILTER` takes

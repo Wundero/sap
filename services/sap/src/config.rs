@@ -44,6 +44,89 @@ pub struct Config {
     pub log_format: String,
     pub model_pipeline: Option<ModelPipelineConfig>,
     pub compliance: DeploymentCompliance,
+    pub audit: AuditConfig,
+}
+
+/// Default model audit retention: six years.
+pub const DEFAULT_AUDIT_RETENTION_SECONDS: u64 = 6 * 365 * 24 * 60 * 60;
+
+/// Model audit retention and export sink configuration.
+#[derive(Debug, Clone)]
+pub struct AuditConfig {
+    /// Retention period for audit records and delivered outbox rows.
+    pub retention_seconds: u64,
+    /// Configured export sinks fed through the transactional outbox.
+    pub sinks: Vec<AuditSinkConfig>,
+}
+
+impl Default for AuditConfig {
+    fn default() -> Self {
+        Self {
+            retention_seconds: DEFAULT_AUDIT_RETENTION_SECONDS,
+            sinks: Vec::new(),
+        }
+    }
+}
+
+impl AuditConfig {
+    /// Returns configured sink names exported in the outbox.
+    #[must_use]
+    pub fn sink_names(&self) -> Vec<String> {
+        self.sinks
+            .iter()
+            .map(AuditSinkConfig::name)
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+/// One configured audit export sink.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AuditSinkConfig {
+    /// AWS CloudTrail Lake partner ingestion (`PutAuditEvents`).
+    CloudtrailLake {
+        /// Unique sink name written to outbox rows.
+        name: String,
+        /// CloudTrail Lake data API endpoint, for example `https://cloudtrail-data.us-east-1.amazonaws.com`.
+        endpoint: String,
+        /// AWS region used for SigV4 signing.
+        region: String,
+        /// CloudTrail Lake channel ARN.
+        channel_arn: String,
+        /// Optional external id for the channel integration.
+        #[serde(default)]
+        external_id: Option<String>,
+        /// AWS access key id; falls back to `AWS_ACCESS_KEY_ID`.
+        #[serde(default)]
+        access_key_id: Option<String>,
+        /// AWS secret access key; falls back to `AWS_SECRET_ACCESS_KEY`.
+        #[serde(default)]
+        secret_access_key: Option<String>,
+        /// Optional AWS session token; falls back to `AWS_SESSION_TOKEN`.
+        #[serde(default)]
+        session_token: Option<String>,
+    },
+    /// Generic HTTPS webhook that receives audit record JSON.
+    Webhook {
+        /// Unique sink name written to outbox rows.
+        name: String,
+        /// Destination URL.
+        url: String,
+        /// Optional bearer token sent in the Authorization header.
+        #[serde(default)]
+        bearer_token: Option<String>,
+    },
+}
+
+impl AuditSinkConfig {
+    /// Returns the configured sink name.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Self::CloudtrailLake { name, .. } | Self::Webhook { name, .. } => name,
+        }
+    }
 }
 
 /// Validated model registry and pipeline configuration for this node.
@@ -91,6 +174,8 @@ struct FileConfig {
     models: ModelsConfig,
     #[serde(default)]
     compliance: ComplianceConfig,
+    #[serde(default)]
+    audit: AuditFileConfig,
     pipeline: Option<PipelineSpec>,
 }
 
@@ -172,6 +257,13 @@ struct RetentionConfig {
 struct LoggingConfig {
     filter: Option<String>,
     format: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct AuditFileConfig {
+    retention_seconds: Option<u64>,
+    #[serde(default)]
+    sinks: Vec<AuditSinkConfig>,
 }
 
 #[derive(Default, Deserialize)]
@@ -333,6 +425,7 @@ impl Config {
             .ok()
             .or(file.worker.diarization_url);
         let compliance = build_compliance(file.compliance)?;
+        let audit = build_audit(file.audit)?;
         let model_pipeline = build_model_pipeline(
             file.models,
             file.pipeline,
@@ -387,8 +480,34 @@ impl Config {
             log_format,
             model_pipeline,
             compliance,
+            audit,
         })
     }
+}
+
+fn build_audit(config: AuditFileConfig) -> Result<AuditConfig, String> {
+    let retention_seconds = env_parse("SAP_AUDIT_RETENTION_SECONDS")?
+        .or(config.retention_seconds)
+        .unwrap_or(DEFAULT_AUDIT_RETENTION_SECONDS);
+    let mut names = std::collections::HashSet::new();
+    for sink in &config.sinks {
+        let name = sink.name();
+        if name.trim().is_empty() {
+            return Err("audit sink name must not be empty".into());
+        }
+        if !names.insert(name.to_owned()) {
+            return Err(format!("duplicate audit sink name '{name}'"));
+        }
+        if let AuditSinkConfig::Webhook { url, .. } = sink
+            && !url.starts_with("https://")
+        {
+            return Err(format!("audit webhook sink '{name}' must use https://"));
+        }
+    }
+    Ok(AuditConfig {
+        retention_seconds,
+        sinks: config.sinks,
+    })
 }
 
 fn build_compliance(config: ComplianceConfig) -> Result<DeploymentCompliance, String> {
@@ -746,6 +865,49 @@ sha256 = "{}"
         .unwrap();
         assert!(without_s3.contains("models.s3 is required"), "{without_s3}");
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn audit_retention_defaults_to_six_years_and_parses_sinks() {
+        let defaulted = build_audit(AuditFileConfig::default()).unwrap();
+        assert_eq!(defaulted.retention_seconds, DEFAULT_AUDIT_RETENTION_SECONDS);
+        assert_eq!(DEFAULT_AUDIT_RETENTION_SECONDS, 6 * 365 * 24 * 60 * 60);
+        assert!(defaulted.sinks.is_empty());
+
+        let config: FileConfig = toml::from_str(
+            r#"
+            [audit]
+            retention_seconds = 3600
+
+            [[audit.sinks]]
+            type = "cloudtrail_lake"
+            name = "cloudtrail"
+            endpoint = "https://cloudtrail-data.us-east-1.amazonaws.com"
+            region = "us-east-1"
+            channel_arn = "arn:aws:cloudtrail:us-east-1:123456789012:channel/abc"
+            external_id = "external"
+
+            [[audit.sinks]]
+            type = "webhook"
+            name = "archive"
+            url = "https://audit.example.test/events"
+            "#,
+        )
+        .unwrap();
+        let audit = build_audit(config.audit).unwrap();
+        assert_eq!(audit.retention_seconds, 3600);
+        assert_eq!(audit.sink_names(), vec!["cloudtrail", "archive"]);
+
+        let error = build_audit(AuditFileConfig {
+            retention_seconds: None,
+            sinks: vec![AuditSinkConfig::Webhook {
+                name: "local".into(),
+                url: "http://localhost:9000/audit".into(),
+                bearer_token: None,
+            }],
+        })
+        .unwrap_err();
+        assert!(error.contains("https://"), "{error}");
     }
 
     #[test]

@@ -25,6 +25,8 @@ struct TranscriptionHandler {
     compliance_profile: Option<ModelCompliance>,
     embedder_compliance: Option<ModelCompliance>,
     default_requirements: ComplianceRequirements,
+    pipeline: Option<Arc<crate::model_pipeline::ModelPipelineRuntime>>,
+    audit_sinks: Vec<String>,
 }
 
 #[async_trait]
@@ -85,6 +87,33 @@ impl WorkHandler for TranscriptionHandler {
         let user_ref = self
             .store
             .job_user_ref(claim.job_id)
+            .await
+            .map_err(|error| HandlerError::new(error.to_string()))?;
+        let session_id = self
+            .store
+            .get_job_session_id(owner, claim.job_id)
+            .await
+            .map_err(|error| HandlerError::new(error.to_string()))?;
+        let audit_records = crate::audit::plan_model_audit(
+            self.pipeline.as_deref(),
+            self.compliance_profile.as_ref(),
+            self.embedder_compliance.as_ref(),
+            &requirements,
+            &claim.input,
+            &user_ref,
+            session_id,
+            Some(claim.job_id),
+        )
+        .await
+        .map_err(|error| HandlerError::new(error.to_string()))?;
+        self.store
+            .ensure_model_audit(
+                owner,
+                session_id,
+                Some(claim.job_id),
+                &audit_records,
+                &self.audit_sinks,
+            )
             .await
             .map_err(|error| HandlerError::new(error.to_string()))?;
         let quota_id = uuid::Uuid::now_v7();
@@ -249,6 +278,8 @@ pub async fn run(
     compliance_profile: Option<ModelCompliance>,
     embedder_compliance: Option<ModelCompliance>,
     default_requirements: ComplianceRequirements,
+    pipeline: Option<Arc<crate::model_pipeline::ModelPipelineRuntime>>,
+    audit_sinks: Vec<String>,
 ) {
     let handler = TranscriptionHandler {
         store,
@@ -258,6 +289,8 @@ pub async fn run(
         compliance_profile,
         embedder_compliance,
         default_requirements,
+        pipeline,
+        audit_sinks,
     };
     let options = WorkerOptions {
         worker_id,
@@ -579,6 +612,8 @@ mod tests {
             default_requirements: ComplianceRequirements::for_level(
                 sap_processing::ComplianceLevel::Open,
             ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
         };
         let options = WorkerOptions {
             worker_id: "quota-test".into(),
@@ -664,6 +699,8 @@ mod tests {
             default_requirements: ComplianceRequirements::for_level(
                 sap_processing::ComplianceLevel::Open,
             ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
         };
         assert!(run_once(&store, &denied_handler, &options).await.unwrap());
         assert_eq!(
@@ -735,6 +772,8 @@ mod tests {
             default_requirements: ComplianceRequirements::for_level(
                 sap_processing::ComplianceLevel::Open,
             ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
         };
         let options = WorkerOptions {
             worker_id: "test-worker".into(),
@@ -861,6 +900,8 @@ mod tests {
             default_requirements: ComplianceRequirements::for_level(
                 sap_processing::ComplianceLevel::Open,
             ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
         };
         let transcribe_options = WorkerOptions {
             worker_id: "transcribe-test".into(),

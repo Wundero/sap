@@ -105,6 +105,9 @@ url = "http://onnx-diarization:8082"
 # segmentation = { model = "pyannote-seg", url = "http://..." }
 # embedding = { model = "pyannote-embed", url = "http://..." }
 # clustering = { model = "ahc", url = "http://..." }
+
+# Optional shadow evaluation models (audited and compliance-checked):
+# shadow = [{ model = "parakeet-tdt-v3", weight = 1.0, url = "http://onnx-parakeet:8084" }]
 ```
 
 At load, SAP checks that:
@@ -146,6 +149,14 @@ stage has no permitted backend the pipeline fails to start or the job fails inst
 dropping that stage. Legacy HTTP `[worker]` transcription and `embedding.url` endpoints
 have no manifest metadata and are treated as `open`/retained/foreign-residency, so strict
 sessions reject them rather than contacting an unknown third party.
+
+## Model audit trail
+
+Every session, recording, conversation and job records the models that will handle
+it before audio is processed, including shadow models and mid-session snapshot
+changes. Records are append-only, hash-chained (`sap audit verify`), keyed-hashed
+for patient-data fields, and exported through a transactional outbox. See
+[model-audit.md](model-audit.md).
 
 ## Manifest changes and sessions
 

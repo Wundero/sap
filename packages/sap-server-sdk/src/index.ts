@@ -45,6 +45,8 @@ import type {
   CreatedWebhookEndpoint,
   Job,
   JobIds,
+  AuditRecordQuery,
+  ModelAuditRecordList,
   ModelManifest,
   Recording,
   RecordingAudioOptions,
@@ -97,7 +99,7 @@ const createTurnInput = CreateTurnSchema;
 const createEndpointInput = CreateWebhookEndpointSchema;
 
 function queryString(
-  query: Record<string, string | number | undefined> = {},
+  query: Record<string, string | number | boolean | undefined> = {},
 ): string {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query)) {
@@ -126,6 +128,28 @@ export function createSapClient(options: SapClientOptions) {
     },
     get(id: string, request: RequestOptions = {}): Promise<Job> {
       return transport.request({ method: "GET", path: `/v1/jobs/${encodeURIComponent(id)}`, options: request });
+    },
+  };
+
+  const audit = {
+    list(
+      auditQuery: AuditRecordQuery = {},
+      request: RequestOptions = {},
+    ): Promise<ModelAuditRecordList> {
+      const query = queryString({
+        session_id: auditQuery.sessionId,
+        model: auditQuery.model,
+        checksum: auditQuery.checksum,
+        override: auditQuery.override,
+        override_reason: auditQuery.overrideReason,
+        purpose: auditQuery.purpose,
+        limit: auditQuery.limit,
+      });
+      return transport.request({
+        method: "GET",
+        path: `/v1/audit-records${query}`,
+        options: request,
+      });
     },
   };
 
@@ -662,6 +686,7 @@ export function createSapClient(options: SapClientOptions) {
 
   return {
     jobs,
+    audit,
     audio,
     models,
     recordings,

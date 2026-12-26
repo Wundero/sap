@@ -2906,6 +2906,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
  "wiremock",
 ]
@@ -2915,8 +2916,10 @@ name = "sap-store"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "hmac",
  "sap-domain",
  "serde_json",
+ "sha2",
  "sqlx",
  "thiserror 2.0.24",
  "tokio",

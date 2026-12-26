@@ -13,3 +13,12 @@ or both, and may reference the audio object it describes.
   content.
 
 Provisional live transcript writing replaces the current provisional row and is emitted as a recording event; it is not retained as final revision history. When a session's final job completes, provisional rows are marked superseded and the final becomes the current transcript. Re-running transcription marks older final rows superseded and records a new final revision.
+
+## Model provenance
+
+Every final and provisional transcript carries `model_provenance`, a list of `ModelProvenance`
+records with `model`, `version`, `purpose` (`asr`, `diarization`, or `embedding`), `status`
+(`succeeded`, `failed`, or `skipped`), an optional `error`, and an optional `manifest_id` for
+model registry manifests. Multi-model consensus keeps failed model entries alongside the
+winning models, and diarization or speaker-matching stages record their models or the reason
+they were skipped. Older transcript JSON without the field deserializes with an empty list.

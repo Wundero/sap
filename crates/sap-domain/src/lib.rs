@@ -10,7 +10,10 @@ pub use recording::{
     RecordingId, RecordingPartStatus, RecordingSource, RecordingStatus, derive_recording_status,
 };
 pub use session::{ConversationState, DraftAnnotation, DraftMode, SessionId, SessionStatus};
-pub use transcript::{Speaker, Transcript, TranscriptStatus, Utterance, Word};
+pub use transcript::{
+    ModelProvenance, ModelPurpose, ModelStatus, Speaker, Transcript, TranscriptStatus, Utterance,
+    Word,
+};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;

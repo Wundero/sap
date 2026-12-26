@@ -50,6 +50,7 @@ impl Transcriber for FakeLive {
                 speaker: None,
                 words: Vec::new(),
             }],
+            model_provenance: Vec::new(),
         })
     }
 }

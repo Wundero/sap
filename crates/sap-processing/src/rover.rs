@@ -1,8 +1,8 @@
 //! Word-level ROVER voting across multiple ASR hypotheses.
 
-use sap_domain::{Transcript, TranscriptStatus, Utterance, Word};
+use sap_domain::{ModelProvenance, ModelStatus, Transcript, TranscriptStatus, Utterance, Word};
 
-use crate::TranscribeError;
+use crate::{TranscribeError, merge_model_provenance};
 
 struct Vote {
     text: String,
@@ -86,10 +86,27 @@ impl Slot {
 /// Merges transcripts with weighted word voting. Higher weights break ties toward
 /// the preferred model (for example primary ASR over Whisper).
 pub fn rover_vote(hypotheses: Vec<(Transcript, f32)>) -> Result<Transcript, TranscribeError> {
-    let mut inputs = hypotheses
-        .into_iter()
-        .filter(|(transcript, _)| !words(transcript).is_empty())
-        .collect::<Vec<_>>();
+    let mut provenance = Vec::new();
+    let mut inputs = Vec::new();
+    for (transcript, weight) in hypotheses {
+        if words(&transcript).is_empty() {
+            let skipped = transcript
+                .model_provenance
+                .into_iter()
+                .map(|mut entry| {
+                    if entry.status == ModelStatus::Succeeded {
+                        entry.status = ModelStatus::Skipped;
+                        entry.error = Some("no recognized words".into());
+                    }
+                    entry
+                })
+                .collect::<Vec<ModelProvenance>>();
+            merge_model_provenance(&mut provenance, skipped);
+        } else {
+            merge_model_provenance(&mut provenance, transcript.model_provenance.iter().cloned());
+            inputs.push((transcript, weight));
+        }
+    }
     if inputs.is_empty() {
         return Err(TranscribeError::new(
             "no ASR hypothesis contained recognized words",
@@ -171,6 +188,7 @@ pub fn rover_vote(hypotheses: Vec<(Transcript, f32)>) -> Result<Transcript, Tran
             speaker: None,
             words: words_out,
         }],
+        model_provenance: provenance,
     })
 }
 
@@ -274,6 +292,7 @@ mod tests {
                     speaker: None,
                     words,
                 }],
+                model_provenance: Vec::new(),
             },
             weight,
         )

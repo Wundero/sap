@@ -133,6 +133,19 @@ export const DraftAnnotationSchema = z.object({
   text: z.string()
 }).loose();
 
+export const ModelPurposeSchema = z.enum(["asr","diarization","embedding"]);
+
+export const ModelStatusSchema = z.enum(["succeeded","failed","skipped"]);
+
+export const ModelProvenanceSchema = z.object({
+  error: z.string().nullable(),
+  manifest_id: z.string().nullable(),
+  model: z.string(),
+  purpose: ModelPurposeSchema,
+  status: ModelStatusSchema,
+  version: z.string()
+}).loose();
+
 export const TranscriptSpeakerSchema = z.object({
   external_id: z.string().nullable(),
   id: z.string(),
@@ -157,6 +170,7 @@ export const TranscriptUtteranceSchema = z.object({
 
 export const TranscriptSchema = z.object({
   language: z.string().nullable(),
+  model_provenance: z.array(ModelProvenanceSchema),
   status: z.enum(["provisional","final","superseded"]),
   utterances: z.array(TranscriptUtteranceSchema)
 }).loose();

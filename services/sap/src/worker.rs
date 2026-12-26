@@ -6,10 +6,12 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use sap_audio_store::AudioStoreRegistry;
-use sap_domain::{AudioObject, AudioObjectId, DraftAnnotation, SessionId, SessionStatus, WorkKind};
+use sap_domain::{
+    AudioObject, AudioObjectId, DraftAnnotation, ModelPurpose, SessionId, SessionStatus, WorkKind,
+};
 use sap_processing::{
     AudioInput, DEFAULT_MATCH_THRESHOLD, Embedder, SpeakerCandidate, TranscribePolicy, Transcriber,
-    match_speakers,
+    ensure_model_provenance, match_speakers,
 };
 use sap_store::{Claim, Store};
 use sap_worker::{HandlerError, HandlerOutcome, WorkHandler, WorkerOptions, run_once};
@@ -88,7 +90,7 @@ impl WorkHandler for TranscriptionHandler {
             } else {
                 None
             };
-            let transcript = if let Some(url) = source_url {
+            let mut transcript = if let Some(url) = source_url {
                 self.transcriber
                     .transcribe_source(&url, &policy)
                     .await
@@ -155,6 +157,11 @@ impl WorkHandler for TranscriptionHandler {
                 }
                 transcript
             };
+            ensure_model_provenance(
+                &mut transcript,
+                &self.transcriber.models(),
+                ModelPurpose::Asr,
+            );
             let duration_ms = transcript
                 .utterances
                 .iter()
@@ -457,6 +464,7 @@ mod tests {
                     speaker: None,
                     words: Vec::new(),
                 }],
+                model_provenance: Vec::new(),
             })
         }
     }
@@ -705,7 +713,12 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(snapshot.job.status, sap_domain::JobStatus::Succeeded);
-        assert_eq!(snapshot.result.unwrap()["utterances"][0]["text"], "hello");
+        let result = snapshot.result.unwrap();
+        assert_eq!(result["utterances"][0]["text"], "hello");
+        assert_eq!(result["model_provenance"][0]["model"], "whisper-large-v3");
+        assert_eq!(result["model_provenance"][0]["version"], "large-v3");
+        assert_eq!(result["model_provenance"][0]["purpose"], "asr");
+        assert_eq!(result["model_provenance"][0]["status"], "succeeded");
         let final_transcripts: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM transcripts WHERE job_id = $1 AND status = 'final'",
         )

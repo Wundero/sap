@@ -7,11 +7,12 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use sap_domain::{
-    DraftAnnotation, DraftMode, ResourceOwner, SessionId, Transcript, TranscriptStatus,
+    DraftAnnotation, DraftMode, ModelPurpose, ResourceOwner, SessionId, Transcript,
+    TranscriptStatus,
 };
 use sap_processing::{
     AudioInput, StreamingAudioDecoder, TranscribePolicy, audio_duration_ms, decode_pcm16k,
-    pcm16k_to_wav,
+    ensure_model_provenance, merge_model_provenance, pcm16k_to_wav,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -305,6 +306,7 @@ impl LiveSession {
                 status: TranscriptStatus::Provisional,
                 language: None,
                 utterances: Vec::new(),
+                model_provenance: Vec::new(),
             });
         let processed_ms = transcript
             .utterances
@@ -420,7 +422,7 @@ impl LiveSession {
         let wav = pcm16k_to_wav(&new_pcm).map_err(|error| error.to_string())?;
         let policy: TranscribePolicy =
             serde_json::from_value(self.record.policy.clone()).unwrap_or_default();
-        let window = transcriber
+        let mut window = transcriber
             .transcribe(
                 AudioInput {
                     bytes: &wav,
@@ -430,6 +432,11 @@ impl LiveSession {
             )
             .await
             .map_err(|error| error.to_string())?;
+        ensure_model_provenance(&mut window, &transcriber.models(), ModelPurpose::Asr);
+        merge_model_provenance(
+            &mut self.transcript.model_provenance,
+            window.model_provenance,
+        );
         for mut utterance in window.utterances {
             utterance.start_ms += self.processed_ms;
             utterance.end_ms += self.processed_ms;

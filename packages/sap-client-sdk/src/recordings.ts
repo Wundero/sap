@@ -24,6 +24,47 @@ export type RecordingPartStatus =
   | "ready"
   | "failed";
 
+export type ModelPurpose = "asr" | "diarization" | "embedding";
+export type ModelStatus = "succeeded" | "failed" | "skipped";
+
+export interface ModelProvenance {
+  model: string;
+  version: string;
+  purpose: ModelPurpose;
+  status: ModelStatus;
+  error: string | null;
+  manifest_id: string | null;
+}
+
+export interface TranscriptSpeaker {
+  id: string;
+  external_id: string | null;
+  name: string | null;
+}
+
+export interface TranscriptWord {
+  start_ms: number;
+  end_ms: number;
+  text: string;
+  confidence: number | null;
+}
+
+export interface TranscriptUtterance {
+  id: string;
+  start_ms: number;
+  end_ms: number;
+  text: string;
+  speaker: TranscriptSpeaker | null;
+  words: TranscriptWord[];
+}
+
+export interface Transcript {
+  status: "provisional" | "final" | "superseded";
+  language: string | null;
+  utterances: TranscriptUtterance[];
+  model_provenance: ModelProvenance[];
+}
+
 export interface RecordingPart {
   stream_id: number;
   channel_index: number;
@@ -35,7 +76,7 @@ export interface RecordingPart {
   next_sequence: number;
   bytes_acked: number;
   revision: number;
-  transcript: unknown | null;
+  transcript: Transcript | null;
 }
 
 export interface ClientDraft {
@@ -63,7 +104,7 @@ export interface RecordingSnapshot {
   checksum_sha256: string | null;
   uploaded_bytes: number;
   parts: RecordingPart[];
-  provisional: unknown | null;
+  provisional: Transcript | null;
   drafts: ClientDraft[];
   event_cursor: number;
   stream_url: string;

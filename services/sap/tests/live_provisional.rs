@@ -31,7 +31,9 @@ impl Transcriber for FakeLiveTranscriber {
                 text: "live".into(),
                 speaker: None,
                 words: Vec::new(),
+                keyterms: Vec::new(),
             }],
+            warnings: Vec::new(),
         })
     }
 }
@@ -59,7 +61,7 @@ async fn server_mode_publishes_provisional_transcript_over_websocket() {
             "local",
             DraftMode::Server,
             "audio/wav",
-            json!({}),
+            json!({"keyterms": ["live"]}),
         )
         .await
         .unwrap();
@@ -98,6 +100,14 @@ async fn server_mode_publishes_provisional_transcript_over_websocket() {
         transcript.as_ref().unwrap()["utterances"][0]["text"],
         "live"
     );
+    assert_eq!(
+        transcript.as_ref().unwrap()["utterances"][0]["keyterms"][0]["key"],
+        "live"
+    );
+    assert_eq!(
+        transcript.as_ref().unwrap()["utterances"][0]["keyterms"][0]["start_index"],
+        0
+    );
 
     let stored = store
         .get_session_provisional_transcript(sap_server::auth::LOCAL_OWNER, session)
@@ -105,6 +115,8 @@ async fn server_mode_publishes_provisional_transcript_over_websocket() {
         .unwrap()
         .unwrap();
     assert_eq!(stored.status, TranscriptStatus::Provisional);
+    assert_eq!(stored.utterances[0].keyterms.len(), 1);
+    assert_eq!(stored.utterances[0].keyterms[0].key, "live");
     server.abort();
     let _ = tokio::fs::remove_dir_all(root).await;
 }

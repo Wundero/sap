@@ -412,12 +412,14 @@ fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
             text: chunk.text.clone(),
             speaker: None,
             words: chunk.words.clone(),
+            keyterms: Vec::new(),
         }]
     };
     Transcript {
         status: TranscriptStatus::Final,
         language: chunk.language.clone(),
         utterances,
+        warnings: Vec::new(),
     }
 }
 
@@ -554,7 +556,9 @@ mod tests {
                     text: self.text.clone(),
                     speaker: None,
                     words,
+                    keyterms: Vec::new(),
                 }],
+                warnings: Vec::new(),
             })
         }
     }

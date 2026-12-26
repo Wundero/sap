@@ -10,8 +10,8 @@ use sap_domain::{
     DraftAnnotation, DraftMode, ResourceOwner, SessionId, Transcript, TranscriptStatus,
 };
 use sap_processing::{
-    AudioInput, StreamingAudioDecoder, TranscribePolicy, audio_duration_ms, decode_pcm16k,
-    pcm16k_to_wav,
+    AudioInput, StreamingAudioDecoder, TranscribePolicy, annotate_keyterms, audio_duration_ms,
+    decode_pcm16k, pcm16k_to_wav,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -80,6 +80,7 @@ pub(crate) async fn create_session(
     } else {
         request.policy
     };
+    sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
     let Some(key) = key else {
         let reservation = crate::quotas::Reservation::create(
             &state,
@@ -305,6 +306,7 @@ impl LiveSession {
                 status: TranscriptStatus::Provisional,
                 language: None,
                 utterances: Vec::new(),
+                warnings: Vec::new(),
             });
         let processed_ms = transcript
             .utterances
@@ -420,7 +422,7 @@ impl LiveSession {
         let wav = pcm16k_to_wav(&new_pcm).map_err(|error| error.to_string())?;
         let policy: TranscribePolicy =
             serde_json::from_value(self.record.policy.clone()).unwrap_or_default();
-        let window = transcriber
+        let mut window = transcriber
             .transcribe(
                 AudioInput {
                     bytes: &wav,
@@ -430,6 +432,12 @@ impl LiveSession {
             )
             .await
             .map_err(|error| error.to_string())?;
+        annotate_keyterms(&mut window, policy.keyterms.as_deref());
+        for warning in window.warnings {
+            if !self.transcript.warnings.contains(&warning) {
+                self.transcript.warnings.push(warning);
+            }
+        }
         for mut utterance in window.utterances {
             utterance.start_ms += self.processed_ms;
             utterance.end_ms += self.processed_ms;

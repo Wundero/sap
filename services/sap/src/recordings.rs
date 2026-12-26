@@ -111,6 +111,7 @@ pub(crate) async fn create_recording(
     } else {
         request.policy.clone()
     };
+    sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
     let draft_mode = request.draft_mode.unwrap_or(match request.source {
         RecordingSource::Live => DraftMode::Server,
         RecordingSource::Upload => DraftMode::Server,
@@ -773,7 +774,11 @@ pub(crate) async fn transcribe_again(
             "cannot reprocess an open recording".into(),
         ));
     }
-    let policy = request.policy.unwrap_or(session.policy);
+    let policy = request
+        .policy
+        .filter(|value| !value.is_null())
+        .unwrap_or(session.policy);
+    sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
     let Some(key) = key else {
         let jobs = state
             .store

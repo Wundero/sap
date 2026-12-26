@@ -170,7 +170,9 @@ pub fn rover_vote(hypotheses: Vec<(Transcript, f32)>) -> Result<Transcript, Tran
             text,
             speaker: None,
             words: words_out,
+            keyterms: Vec::new(),
         }],
+        warnings: Vec::new(),
     })
 }
 
@@ -273,7 +275,9 @@ mod tests {
                         .join(" "),
                     speaker: None,
                     words,
+                    keyterms: Vec::new(),
                 }],
+                warnings: Vec::new(),
             },
             weight,
         )

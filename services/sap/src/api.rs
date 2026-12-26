@@ -489,6 +489,7 @@ async fn create_job(
     } else {
         request.policy
     };
+    sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
     let queue = request.queue.unwrap_or_else(|| "default".into());
     let priority = request.priority.unwrap_or(0);
     let Some(key) = key else {

@@ -35,6 +35,7 @@ pub struct Config {
     pub retention_seconds: u64,
     pub worker_id: String,
     pub worker_concurrency: usize,
+    pub rolling_correction_concurrency: usize,
     pub worker_queues: Vec<String>,
     pub log_filter: Option<String>,
     pub log_format: String,
@@ -147,6 +148,7 @@ struct WorkerConfig {
     diarization_url: Option<String>,
     id: Option<String>,
     concurrency: Option<usize>,
+    rolling_correction_concurrency: Option<usize>,
     queues: Option<Vec<String>>,
 }
 
@@ -263,6 +265,13 @@ impl Config {
         if worker_concurrency == 0 {
             return Err("worker concurrency must be at least 1".into());
         }
+        let rolling_correction_concurrency = env_parse("SAP_ROLLING_CORRECTION_CONCURRENCY")?
+            .or(env_parse("SAP_ROLLING_CORRECTION_MAX_CONCURRENCY")?)
+            .or(file.worker.rolling_correction_concurrency)
+            .unwrap_or(1);
+        if rolling_correction_concurrency == 0 {
+            return Err("rolling correction concurrency must be at least 1".into());
+        }
         let asr_url = std::env::var("SAP_ASR_URL").ok().or(file.worker.asr_url);
         let asr_primary_url = std::env::var("SAP_ASR_PRIMARY_URL")
             .ok()
@@ -323,6 +332,7 @@ impl Config {
                 .or(file.worker.id)
                 .unwrap_or_else(|| format!("worker-{}", std::process::id())),
             worker_concurrency,
+            rolling_correction_concurrency,
             worker_queues,
             log_filter,
             log_format,

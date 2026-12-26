@@ -19,6 +19,8 @@ pub(crate) struct CreateSpeaker {
     external_id: String,
     display_name: Option<String>,
     #[serde(default)]
+    candidate_names: Option<Vec<String>>,
+    #[serde(default)]
     grant: Option<crate::grants::NewGrant>,
 }
 
@@ -48,13 +50,23 @@ pub(crate) async fn create_speaker(
         .as_ref()
         .map(|grant| crate::grants::prepare_speaker_grant(&caller, grant))
         .transpose()?;
+    let candidate_names = request.candidate_names.unwrap_or_default();
     let Some(key) = key else {
         let id = state
             .store
-            .create_speaker(owner, &request.external_id, request.display_name.as_deref())
+            .create_speaker(
+                owner,
+                &request.external_id,
+                request.display_name.as_deref(),
+                &candidate_names,
+            )
             .await
             .map_err(map_speaker_error)?;
-        let mut body = json!({"id": id, "external_id": request.external_id});
+        let mut body = json!({
+            "id": id,
+            "external_id": request.external_id,
+            "candidate_names": candidate_names,
+        });
         if let Some(request_grant) = &request.grant {
             let (grant_id, token) = match prepared_grant {
                 Some(prepared) => {
@@ -82,6 +94,7 @@ pub(crate) async fn create_speaker(
     let result = state
         .store
         .idempotent(owner, "speakers.create", &key, &fingerprint, |tx| {
+            let candidate_names = candidate_names.clone();
             Box::pin(async move {
                 sap_store::create_speaker_tx(
                     tx,
@@ -89,11 +102,13 @@ pub(crate) async fn create_speaker(
                     id,
                     &request.external_id,
                     request.display_name.as_deref(),
+                    &candidate_names,
                 )
                 .await?;
                 let mut response = json!({
                     "id": id,
                     "external_id": request.external_id,
+                    "candidate_names": candidate_names,
                 });
                 if let Some(grant) = &prepared_grant {
                     let created = sap_store::create_resource_grant_tx(
@@ -227,6 +242,7 @@ pub(crate) async fn get_speaker(
         "id": speaker.id,
         "external_id": speaker.external_id,
         "display_name": speaker.display_name,
+        "candidate_names": speaker.candidate_names,
         "samples": samples.into_iter().map(|sample| json!({
             "id": sample.id,
             "audio_id": sample.audio.id,

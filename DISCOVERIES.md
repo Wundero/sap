@@ -1610,3 +1610,29 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
   pre-redesign contract of reporting pre-rewrite offsets while still updating text/words;
   `postprocess::postprocess_with` is the published pipeline and remaps every match into
   final text coordinates, reporting annotate-only and rewritten matches together.
+
+
+## Speaker labels, candidate names, and channel settings (issue #52)
+
+- **Candidate names live on the speaker row**: migration `0028_speaker_candidate_names.sql`
+  adds `speakers.candidate_names text[] NOT NULL DEFAULT '{}'`. Speaker creation accepts an
+  optional `candidate_names` list, `GET /v1/speakers/{id}` and `POST /v1/speakers` return
+  it, and both SDKs expose it. Matching carries the list on `SpeakerCandidate` and returns
+  matched `ResolvedSpeaker` records from `match_speakers`.
+- **Labels override display names at match time**: `TranscribePolicy.speaker_labels` is
+  keyed by the matched speaker's `external_id`; when present it replaces the candidate's
+  `display_name` in `Speaker.name` and supplies the resolved label for replacement.
+- **Name replacement reuses #45 rewriting**: `sap_processing::name_replace` builds literal
+  rules from matched candidate names and runs them before post-processing through
+  `text::process` + `apply_utterance_edits`, so text and word timestamps stay aligned and
+  later keyterm/find-replace offsets index the final text. Fold-equivalent names shared by
+  speakers with different labels are dropped; identity replacements are skipped; keyterm
+  annotations are not modified by the pass. `replace_labels_in_transcript` defaults to
+  `true` (manual `Default` impl matches serde default).
+- **Per-channel settings resolve per field**: session channel jobs carry `channel_index` in
+  their policy; `TranscribePolicy::for_channel()` overlays the matching
+  `channel_speakers[index]` fields and falls back field-by-field to top-level settings. The
+  worker resolves channel settings before ASR, speaker matching, and post-processing.
+- **SDK generation**: `openapi/public.json` was dumped from the server example and the Zod
+  schemas/client regenerated with Bun scripts; `api-types.ts` was updated to match the new
+  OpenAPI schemas because `openapi-typescript` is still incompatible with TypeScript 7.1.2.

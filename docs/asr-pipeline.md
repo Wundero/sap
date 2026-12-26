@@ -34,7 +34,12 @@ A processing policy (on jobs, sessions, recordings, and retry requests) may incl
     { "key": "CBT", "value": "Cognitive Behavioral Therapy", "replace": true, "keys": ["see BT"] },
     { "key": "cf.", "value": "compare", "replace": false }
   ],
-  "mode": "legal"
+  "mode": "legal",
+  "speaker_labels": { "customer-123": "Clinician" },
+  "replace_labels_in_transcript": true,
+  "channel_speakers": [
+    { "speaker_ids": ["customer-123"], "speaker_labels": { "customer-123": "Channel 0" } }
+  ]
 }
 ```
 
@@ -64,6 +69,15 @@ request prompt fully replaces the mode prompt, keyterms are merged with exact-ma
 deduplication (mode entries first), and request find/replace entries override a
 mode entry with the same `key` in place while other mode entries pass through.
 Unknown modes are rejected at request validation.
+
+Speaker policies resolve matched speaker identities from the speaker store. `speaker_labels`
+maps a matched speaker's `external_id` to its output `name`, overriding `display_name`.
+`replace_labels_in_transcript` defaults to `true` and rewrites spoken candidate names of
+matched speakers to their resolved label using the shared text-rewriting engine; list
+entries update utterance text, words, and timestamps together, ambiguous names shared by
+speakers with different labels stay unchanged, and `false` disables replacement.
+`channel_speakers` overrides speaker settings per channel index (falling back to top-level
+settings when a field or channel entry is absent).
 
 ## Voting
 

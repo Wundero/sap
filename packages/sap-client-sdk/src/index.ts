@@ -46,6 +46,7 @@ export type { LiveRecordingOptions, LiveRecordingState, LocalTranscriptionMode }
 export { LinearResampler, PcmAudioCapture } from "./pcm-capture";
 export type { PcmCaptureOptions } from "./pcm-capture";
 export type {
+  ChannelSpeakers,
   ClientDraft,
   CreateRecordingRequest,
   DelegatedGrantRequest,

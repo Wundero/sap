@@ -12,7 +12,7 @@ use sap_processing::{
     match_speakers,
 };
 use sap_store::{Claim, Store};
-use sap_worker::{HandlerError, HandlerOutcome, WorkHandler, WorkerOptions, run_once};
+use sap_worker::{HandlerError, HandlerOutcome, WorkHandler, WorkerOptions, run_loop};
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 use tokio_util::io::StreamReader;
@@ -221,6 +221,7 @@ pub async fn run(
     embedder: Option<Arc<dyn Embedder>>,
     queues: Vec<String>,
     worker_id: String,
+    shutdown: crate::shutdown::Shutdown,
 ) {
     let handler = TranscriptionHandler {
         store,
@@ -235,16 +236,7 @@ pub async fn run(
         queues,
         retry_delay: Duration::from_secs(5),
     };
-    loop {
-        match run_once(&handler.store, &handler, &options).await {
-            Ok(true) => {}
-            Ok(false) => tokio::time::sleep(Duration::from_millis(250)).await,
-            Err(error) => {
-                tracing::error!(%error, "worker iteration failed");
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-        }
-    }
+    run_loop(&handler.store, &handler, &options, shutdown.subscribe()).await;
 }
 
 struct AssembleSessionHandler {
@@ -360,6 +352,7 @@ pub async fn run_session_assembly(
     audio_stores: AudioStoreRegistry,
     queues: Vec<String>,
     worker_id: String,
+    shutdown: crate::shutdown::Shutdown,
 ) {
     let handler = AssembleSessionHandler {
         store,
@@ -372,16 +365,7 @@ pub async fn run_session_assembly(
         queues,
         retry_delay: Duration::from_secs(5),
     };
-    loop {
-        match run_once(&handler.store, &handler, &options).await {
-            Ok(true) => {}
-            Ok(false) => tokio::time::sleep(Duration::from_millis(250)).await,
-            Err(error) => {
-                tracing::error!(%error, "assembly worker iteration failed");
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-        }
-    }
+    run_loop(&handler.store, &handler, &options, shutdown.subscribe()).await;
 }
 
 #[cfg(test)]
@@ -392,6 +376,7 @@ mod tests {
     use sap_domain::{AudioObject, AudioObjectId};
     use sap_processing::SecondaryHttpTranscriber;
     use sap_store::Store;
+    use sap_worker::run_once;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 

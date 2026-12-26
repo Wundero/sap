@@ -13,3 +13,12 @@ or both, and may reference the audio object it describes.
   content.
 
 Provisional live transcript writing replaces the current provisional row and is emitted as a recording event; it is not retained as final revision history. When a session's final job completes, provisional rows are marked superseded and the final becomes the current transcript. Re-running transcription marks older final rows superseded and records a new final revision.
+
+## Rolling corrections
+
+Rolling-corrected live windows are stored as durable `correction` recording events rather
+than rewriting transcript rows. Each span refers to a stable utterance ID and, when the
+fast transcript has words, stable word IDs plus indices. Provisional transcript rows are
+never mutated by corrections, and a correction window is skipped if a final transcript
+already exists. Clients apply spans to the provisional transcript in event order; reconnect
+replays the durable event stream.

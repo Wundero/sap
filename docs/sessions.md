@@ -45,6 +45,51 @@ when its final transcript is stored, prior provisional transcripts for the sessi
 marked `superseded`. In `draft_mode = "client"`, the server does not generate live
 transcripts; clients supply their own display and opt-in draft annotations.
 
+
+## Rolling correction
+
+Sessions can opt into rolling correction by passing `rolling_correction` when creating a
+session or recording (or embedding the same object in `policy`):
+
+```json
+{
+  "rolling_correction": {
+    "enabled": true,
+    "mode": "window_lifetime",
+    "window_lifetime_seconds": 30
+  }
+}
+```
+
+- `window_lifetime` triggers after completed turns accumulate at least
+  `window_lifetime_seconds` of speech. It defaults to 30 seconds and accepts 15 through
+  900 seconds.
+- `turn_count` triggers every N completed turns. `turn_count` is required and accepts 5
+  through 50.
+- The two mode fields are mutually exclusive and invalid configurations are rejected
+  with HTTP 400. Rolling correction is off by default.
+
+Live turns are whole utterances emitted by the provisional transcript. Completed turns
+accumulate durably in Postgres until the configured threshold fires; a triggered window
+always begins and ends on utterance boundaries and never cuts a turn in half. A single
+long turn triggers only at its own end. Each window is re-transcribed by a worker through
+the higher-accuracy primary ASR model configured for the deployment, using audio decoded
+from the stored session chunks in the session's configured destination.
+
+Correction spans reference the stable utterance ID and word IDs from the fast transcript,
+along with word indices and timestamps. Spans are emitted as durable `correction` recording
+events ordered after the transcript events they amend, so they replay across WebSocket
+reconnects and via `GET /v1/recordings/{id}/events?after=...`. A window whose session
+already has a final transcript is skipped and never writes a correction event, so a late
+correction cannot overwrite the final transcript. An unavailable or slow model degrades
+to a skipped window and does not affect live transcription.
+
+The client SDK (`LiveRecordingController` and `RecordingObserver`) keeps the latest
+provisional transcript with correction events applied and ignores corrections once a
+final transcript is present. `applyCorrection` is also exported for custom clients.
+Correction worker concurrency can be capped with `SAP_ROLLING_CORRECTION_CONCURRENCY`
+(default 1) to bound background GPU load.
+
 ## WebSocket
 
 Connect to `/v1/sessions/{id}/stream`. The connection is the live input path, not a

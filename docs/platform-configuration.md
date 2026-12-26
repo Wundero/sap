@@ -41,6 +41,7 @@ asr_url = "http://onnx-whisper:8081" # Whisper, weight 0.8
 asr_primary_url = "http://vllm-qwen3-asr:8000" # Qwen3-ASR, weight 1.0
 asr_tertiary_url = "http://onnx-parakeet:8084" # Parakeet, weight 1.0
 asr_window_ms = 30000
+rolling_correction_concurrency = 1
 asr_primary_weight = 1.0
 asr_secondary_weight = 0.8
 asr_tertiary_weight = 1.0
@@ -84,6 +85,10 @@ secret_access_key = "..."
   `SAP_ASR_TERTIARY_WEIGHT`, and `SAP_ASR_SECONDARY_WEIGHT` configure multi-model ROVER.
 - `SAP_WAKE_BACKEND=text|acoustic` and `SAP_WAKE_MODEL_PATH` configure wake detection.
 - `SAP_ASR_WINDOW_MS` bounds worker model request windows; model weights tune ROVER.
+- `SAP_ROLLING_CORRECTION_CONCURRENCY` (alias `SAP_ROLLING_CORRECTION_MAX_CONCURRENCY`,
+  or `worker.rolling_correction_concurrency`) caps concurrent rolling-correction
+  re-transcription workers, bounding continuous background GPU load; default 1. Rolling
+  correction uses `SAP_ASR_PRIMARY_URL` when configured, otherwise the live transcriber.
 - `SAP_WORKER_QUEUES` selects queue partitions.
 - `SAP_LLM_URL`, `SAP_LLM_MODEL`, `SAP_LLM_API_KEY`, and `SAP_LLM_SYSTEM_PROMPT` configure
   conversation replies.

@@ -1540,3 +1540,25 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - **Worker release restores attempts**: `Store::release` returns a claimed work item to `pending` at `available_at = now()` and decrements `attempts`, so a shutdown deadline does not burn a retry. Workers stop claiming as soon as the drain signal is observed and cancel/release an in-flight handler at the deadline. Dropping a handler mid-flight may leave its internal processed-audio quota reservation until the quota TTL expires and is reconciled by another process; the work item lease itself is released immediately.
 - **Acknowledged audio boundary**: WebSocket chunks are acknowledged only after the object write, chunk row, and quota commit succeed. On drain, live recording/session/events and conversation sockets receive `{"type":"error","code":"server_shutting_down","fatal":true,"reconnect":true}` and close; any unacknowledged client frame is resent after reconnecting from the durable watermark.
 - **Webhook worker**: stops starting new claim rounds on drain but lets the current delivery finish before returning; the main drain wait bounds hung HTTP calls.
+
+## S3 IAM role credentials (issue #30)
+
+- **Ambient credential chain lives in `object_store`**: `AmazonS3Builder` selects static
+  keys first, then EKS web identity (`AWS_WEB_IDENTITY_TOKEN_FILE` + `AWS_ROLE_ARN`), ECS
+  task role (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`), EKS Pod Identity
+  (`AWS_CONTAINER_CREDENTIALS_FULL_URI` + `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`), and
+  finally EC2 IMDS (IMDSv2 with optional `AWS_METADATA_ENDPOINT` /
+  `AWS_EC2_METADATA_SERVICE_ENDPOINT` override). Credential providers are fetched lazily
+  per S3 request with a token cache that refreshes within five minutes of expiry, so
+  long multipart uploads refresh credentials between parts without extra code.
+- **Environment mapping is explicit rather than `AmazonS3Builder::from_env()`**: reading
+  only credential-related `AWS_*` variables guarantees the destination's configured
+  endpoint/bucket/region and path-style settings always win over ambient endpoint
+  variables such as `AWS_ENDPOINT_URL_S3`, and keeps explicit TOML keys isolated from
+  unrelated environment state.
+- **Temporary credentials in signed URLs**: presigning resolves the current credential
+  provider and includes `X-Amz-Security-Token` alongside `X-Amz-Signature`, so role-based
+  temp credentials work for `signed_get_url`.
+- **Limit**: `object_store` 0.14's container provider only supports bearer tokens from
+  `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`, not the plain `AWS_CONTAINER_AUTHORIZATION_TOKEN`
+  environment variable; ECS task roles (relative URI) and EKS Pod Identity (token file) work.

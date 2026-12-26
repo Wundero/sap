@@ -103,8 +103,10 @@ class FakeModel:
         self.model = FakeInnerModel()
         self.max_new_tokens = 1024
         self.force_language = None
+        self.context = None
 
     def _build_text_prompt(self, context="", force_language=None):
+        self.context = context
         self.force_language = force_language
         return context
 
@@ -140,7 +142,7 @@ def test_chat_completions_model_not_loaded():
 
 
 def test_extract_request_reads_audio_and_language():
-    audio, language = serve.extract_request(
+    audio, language, context = serve.extract_request(
         {
             "messages": [
                 {
@@ -155,6 +157,33 @@ def test_extract_request_reads_audio_and_language():
     )
     assert audio == "AAAA"
     assert language == "French"
+    assert context == ""
+
+
+def test_extract_request_collects_prompt_and_keyterms_as_context():
+    long_prompt = "p" * 600
+    audio, language, context = serve.extract_request(
+        {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "audio", "audio": "AAAA"},
+                        {"type": "text", "text": "Transcribe the audio."},
+                        {"type": "text", "text": long_prompt},
+                        {
+                            "type": "text",
+                            "text": "Use these key terms for guidance: CBT,see BT",
+                        },
+                    ],
+                }
+            ]
+        }
+    )
+    assert audio == "AAAA"
+    assert language is None
+    assert long_prompt in context
+    assert "Use these key terms for guidance: CBT,see BT" in context
 
 
 def test_extract_request_requires_audio():
@@ -175,7 +204,7 @@ def test_extract_request_maps_non_french_language_hints():
         ("pt-BR", "Portuguese"),
         ("zz", None),
     ]:
-        _, language = serve.extract_request(
+        _, language, _ = serve.extract_request(
             {
                 "messages": [
                     {
@@ -223,9 +252,17 @@ def test_transcribe_returns_text_and_logprobs(monkeypatch):
     fake_model = FakeModel()
     monkeypatch.setattr(serve, "model", fake_model)
 
-    text, logprobs = serve.transcribe("AAAA", "German")
+    text, logprobs = serve.transcribe(
+        "AAAA",
+        "German",
+        "A board meeting.\nUse these key terms for guidance: alpha",
+    )
 
     assert text == "hello"
+    assert (
+        fake_model.context
+        == "A board meeting.\nUse these key terms for guidance: alpha"
+    )
     assert fake_model.force_language == "German"
     assert [entry["token"] for entry in logprobs] == [" hel", "lo"]
     first = [-0.1, -2.0]
@@ -249,9 +286,10 @@ def test_chat_completions_returns_text_and_logprobs(monkeypatch):
     serve.model = object()
     seen = {}
 
-    def fake_transcribe(audio, language):
+    def fake_transcribe(audio, language, context=""):
         seen["audio"] = audio
         seen["language"] = language
+        seen["context"] = context
         return "bonjour", [{"token": " bon", "logprob": -0.2, "top_logprobs": []}]
 
     monkeypatch.setattr(serve, "transcribe", fake_transcribe)
@@ -266,6 +304,11 @@ def test_chat_completions_returns_text_and_logprobs(monkeypatch):
                         "content": [
                             {"type": "audio", "audio": "AAAA"},
                             {"type": "text", "text": "The language is fr."},
+                            {"type": "text", "text": "A board meeting."},
+                            {
+                                "type": "text",
+                                "text": "Use these key terms for guidance: alpha,beta",
+                            },
                         ],
                     }
                 ],
@@ -275,7 +318,11 @@ def test_chat_completions_returns_text_and_logprobs(monkeypatch):
         serve.model = None
 
     assert response.status_code == 200
-    assert seen == {"audio": "AAAA", "language": "French"}
+    assert seen == {
+        "audio": "AAAA",
+        "language": "French",
+        "context": "A board meeting.\nUse these key terms for guidance: alpha,beta",
+    }
     body = response.json()
     assert body["choices"][0]["message"]["content"] == "bonjour"
     assert body["choices"][0]["logprobs"] == [

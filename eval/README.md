@@ -280,6 +280,34 @@ See [baselines/README.md](baselines/README.md). The checked-in
 exercises every metric; it is not a real model measurement. The measured RTX 4090
 baseline remains pending until real model services and the acquired corpus are available.
 
+### Diarization comparison
+
+To compare the current sherpa-onnx diarization service with the speakrs backend on the
+same labelled audio, start both services (legacy on 8082, speakrs on 8083 with
+`DIARIZATION_BACKEND=speakrs`) and run:
+
+```bash
+target/debug/sap-asr-eval run \
+  --corpus eval/corpus/corpus-v1.json --data-dir /srv/sap-eval \
+  --models eval/models.diarization.json --task diarization \
+  --output /srv/sap-eval/runs/diarization-comparison.json \
+  --hardware "NVIDIA RTX 4090 24GB, driver <version>, CUDA <version>"
+
+target/debug/sap-asr-eval report \
+  --corpus eval/corpus/corpus-v1.json --data-dir /srv/sap-eval \
+  --run /srv/sap-eval/runs/diarization-comparison.json --split test --json \
+  > /srv/sap-eval/runs/diarization-comparison-report.json
+
+python3 eval/tools/compare_diarization.py \
+  --report /srv/sap-eval/runs/diarization-comparison-report.json \
+  --baseline sherpa-onnx --candidate speakrs --max-regression 0.0
+```
+
+`compare_diarization.py` prints per-group DER deltas and exits non-zero on missing items or
+a regression over `--max-regression`; `switch_recommended` records the decision. This
+comparison is pending a real run with acquired audio and model weights; no diarization
+results are fabricated here. See [../docs/diarization-backends.md](../docs/diarization-backends.md).
+
 ## Local Docker acceptance
 
 The ASR profile builds Qwen3, ONNX Whisper, and ONNX Parakeet and mounts weights from

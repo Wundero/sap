@@ -1,5 +1,9 @@
 use std::sync::Arc;
 
+use sap_processing::diarization::{
+    BackendDiarizer, BackendEmbedder, DiarizationBackend, HttpDiarizationBackend,
+    SpeakrsDiarizationBackend, SpeakrsOptions,
+};
 use sap_processing::{
     ChunkedTranscriber, Embedder, HttpDiarizer, HttpEmbedder, MultiModelTranscriber,
     PrimaryHttpTranscriber, ProcessingPipeline, SecondaryHttpTranscriber, TertiaryHttpTranscriber,
@@ -8,7 +12,7 @@ use sap_processing::{
 use sap_server::agent::AgentService;
 use sap_server::api;
 use sap_server::auth::AuthService;
-use sap_server::config::Config;
+use sap_server::config::{Config, DiarizationBackendConfig};
 use sap_server::retention;
 use sap_server::tts::TtsService;
 use sap_server::{webhooks as webhook, worker};
@@ -98,14 +102,77 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
     }
 
-    let embedder: Option<Arc<dyn Embedder>> = config.embedding_url.clone().map(|url| {
-        let client = HttpEmbedder::new(url);
+    let diarization_backend: Option<Arc<dyn DiarizationBackend>> = match &config.diarization {
+        Some(DiarizationBackendConfig::Http { url }) => {
+            let client = HttpDiarizer::new(url.clone());
+            let client = match &internal_token {
+                Some(token) => client.with_token(token),
+                None => client,
+            };
+            Some(Arc::new(HttpDiarizationBackend::new(client)) as Arc<dyn DiarizationBackend>)
+        }
+        Some(DiarizationBackendConfig::Speakrs {
+            model_dir,
+            execution_mode,
+            max_chunk_seconds,
+            overlap_seconds,
+            ahc_threshold,
+            cross_chunk_threshold,
+        }) => {
+            let options = SpeakrsOptions {
+                execution_mode: execution_mode.parse()?,
+                max_chunk_ms: max_chunk_seconds.saturating_mul(1000),
+                overlap_ms: overlap_seconds.saturating_mul(1000),
+                ahc_threshold: *ahc_threshold,
+                cross_chunk_threshold: *cross_chunk_threshold,
+            };
+            let backend = SpeakrsDiarizationBackend::from_dir(model_dir.clone(), options)
+                .map_err(|error| error.to_string())?;
+            Some(Arc::new(backend) as Arc<dyn DiarizationBackend>)
+        }
+        None => None,
+    };
+    let embedder: Option<Arc<dyn Embedder>> = if let Some(url) = config.embedding_url.clone() {
+        let mut client = HttpEmbedder::new(url);
+        if let Some(model) = config.embedding_model.clone() {
+            client = client.with_model_id(model);
+        }
         let client = match &internal_token {
             Some(token) => client.with_token(token),
             None => client,
         };
-        Arc::new(client) as Arc<dyn Embedder>
-    });
+        Some(Arc::new(client) as Arc<dyn Embedder>)
+    } else {
+        diarization_backend
+            .clone()
+            .map(|backend| Arc::new(BackendEmbedder::new(backend)) as Arc<dyn Embedder>)
+    };
+    if let Some(embedder) = embedder.clone() {
+        let reembed_store = store.clone();
+        let audio_stores = config.audio_stores.clone();
+        tokio::spawn(async move {
+            loop {
+                match sap_server::reembedding::reembed_stale_samples(
+                    &reembed_store,
+                    &audio_stores,
+                    embedder.as_ref(),
+                )
+                .await
+                {
+                    Ok(0) => {}
+                    Ok(count) => tracing::info!(
+                        samples = count,
+                        model = embedder.model_id(),
+                        "re-embedded stale speaker samples"
+                    ),
+                    Err(error) => {
+                        tracing::warn!(%error, "speaker sample re-embedding scan failed");
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(6 * 60 * 60)).await;
+            }
+        });
+    }
     let live_transcriber: Option<Arc<dyn Transcriber>> = config
         .asr_url
         .clone()
@@ -254,16 +321,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         let chunked: Box<dyn Transcriber> =
             Box::new(ChunkedTranscriber::new(base, config.asr_window_ms));
-        let transcriber: Arc<dyn Transcriber> = match config.diarization_url.clone() {
-            Some(diarization_url) => Arc::new(ProcessingPipeline::new(
+        let transcriber: Arc<dyn Transcriber> = match &diarization_backend {
+            Some(backend) => Arc::new(ProcessingPipeline::new(
                 chunked,
-                Some(Box::new({
-                    let client = HttpDiarizer::new(diarization_url);
-                    match &internal_token {
-                        Some(token) => client.with_token(token),
-                        None => client,
-                    }
-                })),
+                Some(Box::new(BackendDiarizer::new(backend.clone()))),
             )),
             None => Arc::from(chunked),
         };

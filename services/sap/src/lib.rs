@@ -14,6 +14,7 @@ pub mod openapi;
 pub mod quotas;
 pub mod recording_stream;
 pub mod recordings;
+pub mod reembedding;
 pub mod retention;
 pub mod session;
 pub mod snippets;

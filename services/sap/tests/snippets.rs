@@ -36,10 +36,11 @@ async fn speaker_sample_api_stores_computes_and_deletes_sample() {
             "local".to_owned(),
             local.clone() as Arc<dyn AudioStore>,
         )]);
+    let registry = AudioStoreRegistry::new("local", stores).unwrap();
     let app = api::router(api::AppState {
         store: store.clone(),
         auth: auth.clone(),
-        audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        audio_stores: registry.clone(),
         embedder: Some(Arc::new(FakeEmbedder)),
         live_transcriber: None,
         tts: None,
@@ -88,6 +89,29 @@ async fn speaker_sample_api_stores_computes_and_deletes_sample() {
         .await
         .unwrap();
     assert_eq!(detail["samples"].as_array().unwrap().len(), 1);
+
+    sqlx::query(
+        "UPDATE speaker_samples SET embedding_model = 'old-model', embedding = ARRAY[0.0] \
+         WHERE id = $1",
+    )
+    .bind(sample_id.parse::<uuid::Uuid>().unwrap())
+    .execute(store.pool())
+    .await
+    .unwrap();
+    let refreshed =
+        sap_server::reembedding::reembed_stale_samples(&store, &registry, &FakeEmbedder)
+            .await
+            .unwrap();
+    assert!(refreshed >= 1);
+    let (model, embedding): (String, Vec<f64>) =
+        sqlx::query_as("SELECT embedding_model, embedding FROM speaker_samples WHERE id = $1")
+            .bind(sample_id.parse::<uuid::Uuid>().unwrap())
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(model, "unspecified");
+    assert_eq!(embedding.len(), 3);
+
     let key = format!(
         "speakers/{speaker_id}/samples/{}",
         sample["audio_id"].as_str().unwrap()

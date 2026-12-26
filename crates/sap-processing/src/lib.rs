@@ -1,5 +1,6 @@
 //! Shared speech processing operations used by live and asynchronous callers.
 
+pub mod diarization;
 mod rover;
 
 pub use rover::rover_vote;
@@ -7,7 +8,8 @@ pub use rover::rover_vote;
 mod speaker_match;
 
 pub use speaker_match::{
-    DEFAULT_MATCH_THRESHOLD, SpeakerCandidate, cosine_similarity, match_speakers,
+    DEFAULT_MATCH_THRESHOLD, SpeakerCandidate, cosine_similarity, match_speaker_embeddings,
+    match_speakers,
 };
 
 use std::io::Cursor;
@@ -587,6 +589,11 @@ fn best_speaker(start_ms: u64, end_ms: u64, turns: &[DiarizationTurn]) -> Option
 pub trait Embedder: Send + Sync {
     /// Returns the embedding for the supplied audio.
     async fn embed(&self, audio: AudioInput<'_>) -> Result<Vec<f32>, TranscribeError>;
+
+    /// Identifier of the embedding model used for stored speaker samples.
+    fn model_id(&self) -> &str {
+        "unspecified"
+    }
 }
 
 /// HTTP client for a speaker embedding service exposing `POST /embed`.
@@ -594,6 +601,7 @@ pub struct HttpEmbedder {
     client: reqwest::Client,
     base_url: String,
     token: Option<String>,
+    model_id: String,
 }
 
 impl HttpEmbedder {
@@ -604,6 +612,7 @@ impl HttpEmbedder {
             client: reqwest::Client::new(),
             base_url: base_url.into().trim_end_matches('/').to_owned(),
             token: None,
+            model_id: "http-default".to_owned(),
         }
     }
 
@@ -611,6 +620,13 @@ impl HttpEmbedder {
     #[must_use]
     pub fn with_token(mut self, token: impl Into<String>) -> Self {
         self.token = Some(token.into());
+        self
+    }
+
+    /// Records the embedding model identifier stored with speaker samples.
+    #[must_use]
+    pub fn with_model_id(mut self, model_id: impl Into<String>) -> Self {
+        self.model_id = model_id.into();
         self
     }
 }
@@ -644,6 +660,10 @@ impl Embedder for HttpEmbedder {
             TranscribeError::new(format!("invalid embedding response: {error}"))
         })?;
         Ok(parsed.embedding)
+    }
+
+    fn model_id(&self) -> &str {
+        &self.model_id
     }
 }
 

@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
 
 use sap_processing::{
     ChunkedTranscriber, Embedder, HttpDiarizer, HttpEmbedder, MultiModelTranscriber,
@@ -125,6 +126,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
         None => None,
     };
+    let cluster_handle = match config.cluster.as_ref() {
+        Some(cluster_config) => {
+            let pipeline = match &model_runtime {
+                Some(runtime) => Some(runtime.current().await.bindings.clone()),
+                None => None,
+            };
+            match sap_server::cluster::start(cluster_config, pipeline.as_ref()).await {
+                Ok(handle) => {
+                    tracing::info!(
+                        node_id = %handle.node_id(),
+                        "cluster runtime started"
+                    );
+                    Some(handle)
+                }
+                Err(error) => {
+                    tracing::error!(
+                        %error,
+                        "cluster runtime failed to start; continuing without cluster coordination"
+                    );
+                    None
+                }
+            }
+        }
+        None => None,
+    };
+    let model_load = Arc::new(AtomicU32::new(0));
+    if let Some(handle) = &cluster_handle {
+        sap_server::cluster::spawn_load_reporter(handle.clone(), model_load.clone());
+    }
     let live_transcriber: Option<Arc<dyn Transcriber>> = if model_runtime.is_some() {
         None
     } else {
@@ -160,6 +190,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 })
             })
     };
+    let live_transcriber: Option<Arc<dyn Transcriber>> = live_transcriber.map(|transcriber| {
+        Arc::new(sap_server::cluster::LoadTrackingTranscriber::new(
+            transcriber,
+            model_load.clone(),
+        )) as Arc<dyn Transcriber>
+    });
     let tts = (config.tts_primary_url.is_some() || config.tts_fallback_url.is_some()).then(|| {
         Arc::new(
             TtsService::new(
@@ -295,6 +331,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 None => Arc::from(chunked),
             }
         };
+        let transcriber: Arc<dyn Transcriber> = Arc::new(
+            sap_server::cluster::LoadTrackingTranscriber::new(transcriber, model_load.clone()),
+        );
         let webhook_store = store.clone();
         tokio::spawn(async move {
             webhook::run_worker(webhook_store).await;
@@ -342,5 +381,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     tokio::signal::ctrl_c().await?;
+    if let Some(handle) = cluster_handle
+        && let Err(error) = handle.shutdown().await
+    {
+        tracing::warn!(%error, "cluster shutdown failed");
+    }
     Ok(())
 }

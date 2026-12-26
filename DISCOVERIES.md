@@ -1584,3 +1584,43 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
   latency, mean/p95, wall time, success counts, and `/proc/self/status` VmHWM peak RSS
   for any transcriber at a chosen concurrency; real-weight accuracy/speed/GPU numbers
   are unverified in this change because no model weights or GPU were available.
+
+## Iroh clustering and automatic placement (issue #50)
+
+- **Design amendment**: the unified platform design now records that gossip carries only
+  placement/load/session-affinity metadata, never jobs or sessions; Postgres stays the
+  only authoritative durable store; weights still download directly from S3 into each
+  node's verified cache; distributed KV-cache sharing stays out of scope.
+- **Iroh crates**: adopted `iroh` 1.7.0 and `iroh-gossip` 0.103.0 (both require Rust 1.91;
+  workspace toolchain is newer). `iroh-gossip` messages are not authenticated by the
+  protocol, so `sap-cluster` wraps every payload in an Ed25519-signed envelope using the
+  sender's endpoint key; admission additionally requires either an explicit node-id
+  allowlist or a shared join secret HMAC. Envelopes include a random incarnation so a
+  restarted node can rejoin immediately, plus a monotonic generation to ignore stale
+  gossip.
+- **Serialization pitfall**: JSON map keys must be strings, so `ModelKey` serializes as
+  `id@version` rather than a struct/object; otherwise `desired_models` maps fail to seal
+  advertisements with "key must be a string".
+- **Deterministic placement**: every node computes the same plan locally from gossiped
+  advertisements (hardware fit filter, least assigned models, then load, then node id),
+  with ordered rendezvous fallbacks. Placement is intentionally independent of the
+  local loaded set; depending on loaded models made join rebalancing oscillate between
+  nodes. `ModelHost` receives load/unload actions and the local advertisement updates
+  only after successful hooks.
+- **Session affinity**: `SessionRouter` pins a session while its primary is healthy and
+  fails over to ordered healthy candidates on drain/leave/expiry; in-memory state is
+  rebuilt from Postgres/acknowledged input rather than migrated. If no node is healthy it
+  returns `NoHealthyNode` without touching durable state.
+- **Server wiring**: `[cluster]`/`SAP_CLUSTER_*` config is optional and disabled by
+  default, so single-node needs no cluster configuration. When enabled the server starts
+  iroh gossip, advertises hardware, configured pipeline models, and active request load
+  (transcriber wrapper plus periodic reporter), and validates discovery/admission config
+  at load. The cluster crate's automatic `ModelHost` load/unload loop is tested with a
+  recording host over local iroh networking; wiring the server's static model pipeline to
+  per-model load/unload and remote execution across nodes remains a follow-up (documented
+  in `docs/clustering.md`).
+- **Verification**: unit tests cover admission/expiry/placement/session failover; a local
+  in-process iroh test with two nodes on `127.0.0.1` (relay disabled) verifies join,
+  automatic balanced model load/unload, rejection of a wrong-secret peer, and takeover on
+  graceful shutdown. Real multi-host relay/NAT, DNS TXT discovery against a live DNS
+  server, and network-partition timing are not verified here.

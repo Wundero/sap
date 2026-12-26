@@ -32,6 +32,15 @@ the defaults (`my-bucket`, `us-east-1`, `admin`, `secret`). The test skips when
 `TEST_S3_ENDPOINT` is unset unless `REQUIRE_S3_TESTS=1` makes it fail. SeaweedFS is pinned
 to `4.59` in the compose file.
 
+Cluster logic and the local two-node iroh smoke test need no Postgres or external relay:
+
+```bash
+cargo test -p sap-cluster
+```
+
+The local smoke test binds `127.0.0.1` with relay disabled; real multi-host relay/NAT and
+DNS discovery verification require a real multi-node deployment.
+
 ## Python model services
 
 The Python model services use `uv` with per-service lockfiles and virtual environments.

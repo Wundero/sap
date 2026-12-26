@@ -7,6 +7,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde::Deserialize;
 
+use crate::compliance::{ComplianceData, ComplianceRequirements};
 use crate::registry::{ModelBinding, ModelError, ModelRegistry, StageKind};
 use crate::stages::{BackendOptions, BackendRegistry, DiarizationPipeline};
 use crate::weights::ModelCache;
@@ -180,6 +181,53 @@ impl ValidatedPipeline {
         Ok(Self { asr, diarization })
     }
 
+    /// Returns a pipeline containing only backends permitted by `requirements`.
+    ///
+    /// A configured stage that loses every permitted backend is an error rather
+    /// than a silently dropped stage. Multiple ASR slots may be filtered down to
+    /// the permitted subset, but at least one must remain.
+    pub fn permit(&self, requirements: &ComplianceRequirements) -> Result<Self, ModelError> {
+        let mut denied_asr = Vec::new();
+        let asr: Vec<ValidatedAsrSlot> = self
+            .asr
+            .iter()
+            .filter_map(|slot| match requirements.permits(&slot.model.compliance) {
+                Ok(()) => Some(slot.clone()),
+                Err(reason) => {
+                    denied_asr.push(format!("{}: {reason}", slot.model.id));
+                    None
+                }
+            })
+            .collect();
+        if asr.is_empty() {
+            return Err(ModelError::NoPermittedBackend {
+                level: requirements.level,
+                stage: "asr".into(),
+                details: denied_asr.join("; "),
+            });
+        }
+        let diarization = self
+            .diarization
+            .as_ref()
+            .map(|diarization| permit_diarization(diarization, requirements))
+            .transpose()?;
+        Ok(Self { asr, diarization })
+    }
+
+    /// Returns the data categories touched by each configured stage for audit and policy errors.
+    #[must_use]
+    pub fn compliance_data(&self) -> Vec<ComplianceData> {
+        let mut data = vec![
+            ComplianceData::Audio,
+            ComplianceData::Hints,
+            ComplianceData::Transcripts,
+        ];
+        if self.diarization.is_some() {
+            data.push(ComplianceData::Embeddings);
+        }
+        data
+    }
+
     /// Returns all immutable model bindings referenced by this pipeline.
     #[must_use]
     pub fn model_bindings(&self) -> Vec<&ModelBinding> {
@@ -300,6 +348,40 @@ pub async fn prepare_pipeline_weights(
         paths.insert(key, cache.ensure_cached(&binding).await?);
     }
     Ok(paths)
+}
+
+fn permit_diarization(
+    diarization: &ValidatedDiarization,
+    requirements: &ComplianceRequirements,
+) -> Result<ValidatedDiarization, ModelError> {
+    let check = |stage: &str, substage: &ValidatedSubstage| match requirements
+        .permits(&substage.model.compliance)
+    {
+        Ok(()) => Ok(()),
+        Err(reason) => Err(ModelError::NoPermittedBackend {
+            level: requirements.level,
+            stage: stage.to_owned(),
+            details: format!("{}: {reason}", substage.model.id),
+        }),
+    };
+    if let Some(model) = &diarization.model {
+        check("diarization", model)?;
+        return Ok(diarization.clone());
+    }
+    let segmentation = diarization.segmentation.as_ref().ok_or_else(|| {
+        ModelError::InvalidPipeline("diarization segmentation is required".into())
+    })?;
+    let speaker_embedding = diarization.speaker_embedding.as_ref().ok_or_else(|| {
+        ModelError::InvalidPipeline("diarization speaker embedding is required".into())
+    })?;
+    let clustering = diarization
+        .clustering
+        .as_ref()
+        .ok_or_else(|| ModelError::InvalidPipeline("diarization clustering is required".into()))?;
+    check("diarization segmentation", segmentation)?;
+    check("diarization speaker_embedding", speaker_embedding)?;
+    check("diarization clustering", clustering)?;
+    Ok(diarization.clone())
 }
 
 fn resolve(
@@ -510,6 +592,7 @@ async fn build_diarizer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compliance::ComplianceLevel;
     use crate::registry::{BackendKind, CompliancePolicy, ModelError, ModelManifest};
     use crate::stages::{
         AsrStage, BackendFactory, BackendOptions, BackendRegistry, ClusteringStage,
@@ -621,6 +704,90 @@ sha256 = "{checksum}"
                 "{source}: expected {expected:?}, got {error}"
             );
         }
+    }
+
+    fn manifest_with_compliance(
+        id: &str,
+        level: &str,
+        zero_retention: bool,
+        foreign_residency: bool,
+    ) -> String {
+        manifest_toml(id, "sidecar", Some("onnx_asr"), &["asr"]).replace(
+            "[weights]",
+            &format!(
+                "[compliance]\nlevel = \"{level}\"\nzero_retention = {zero_retention}\nforeign_residency = {foreign_residency}\n\n[weights]"
+            ),
+        )
+    }
+
+    #[test]
+    fn compliance_filters_backends_and_rejects_missing_stages() {
+        let manifests = vec![
+            ModelManifest::parse(&manifest_with_compliance("clean", "private", true, false))
+                .unwrap(),
+            ModelManifest::parse(&manifest_with_compliance(
+                "third-party",
+                "open",
+                false,
+                true,
+            ))
+            .unwrap(),
+        ];
+        let registry =
+            ModelRegistry::from_manifests(manifests, CompliancePolicy::default()).unwrap();
+        let backends = BackendRegistry::with_sidecar();
+        let pipeline = ValidatedPipeline::from_toml(
+            "asr = [\n  { model = \"clean\", url = \"http://clean\" },\n  { model = \"third-party\", url = \"http://third\" }\n]",
+            &registry,
+            &backends,
+        )
+        .unwrap();
+
+        let private = pipeline
+            .permit(&ComplianceRequirements::for_level(ComplianceLevel::Private))
+            .unwrap();
+        assert_eq!(private.asr.len(), 1);
+        assert_eq!(private.asr[0].model.id, "clean");
+        let open = pipeline
+            .permit(&ComplianceRequirements::for_level(ComplianceLevel::Open))
+            .unwrap();
+        assert_eq!(open.asr.len(), 2);
+
+        let only_third_party = ValidatedPipeline::from_toml(
+            "asr = [{ model = \"third-party\", url = \"http://third\" }]",
+            &registry,
+            &backends,
+        )
+        .unwrap();
+        let error = only_third_party
+            .permit(&ComplianceRequirements::for_level(ComplianceLevel::Private))
+            .unwrap_err();
+        assert!(matches!(error, ModelError::NoPermittedBackend { .. }));
+        assert!(error.to_string().contains("no permitted backend"));
+
+        let qualifier_registry = ModelRegistry::from_manifests(
+            vec![
+                ModelManifest::parse(&manifest_with_compliance(
+                    "retaining",
+                    "private",
+                    false,
+                    false,
+                ))
+                .unwrap(),
+            ],
+            CompliancePolicy::default(),
+        )
+        .unwrap();
+        let retaining = ValidatedPipeline::from_toml(
+            "asr = [{ model = \"retaining\", url = \"http://retaining\" }]",
+            &qualifier_registry,
+            &backends,
+        )
+        .unwrap();
+        let denied = retaining
+            .permit(&ComplianceRequirements::for_level(ComplianceLevel::Private))
+            .unwrap_err();
+        assert!(denied.to_string().contains("zero retention"));
     }
 
     struct FakeAsr(ModelBinding);

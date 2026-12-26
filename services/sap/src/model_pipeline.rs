@@ -1,11 +1,13 @@
 //! Reloadable runtime snapshots for the configured model pipeline.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use sap_processing::{
-    AudioInput, BackendRegistry, BuiltPipeline, ModelCache, ModelError, ModelRegistry,
-    TranscribeError, TranscribePolicy, Transcriber, ValidatedPipeline, prepare_pipeline_weights,
+    AudioInput, BackendRegistry, BuiltPipeline, ComplianceRequirements, DeploymentCompliance,
+    ModelCache, ModelError, ModelRegistry, TranscribeError, TranscribePolicy, Transcriber,
+    ValidatedPipeline, prepare_pipeline_weights,
 };
 use tokio::sync::{Mutex, RwLock};
 
@@ -23,9 +25,11 @@ pub struct ModelPipelineRuntime {
     backends: Arc<BackendRegistry>,
     internal_token: Option<String>,
     current: RwLock<Arc<BuiltPipeline>>,
+    permitted: RwLock<HashMap<ComplianceRequirements, Arc<BuiltPipeline>>>,
     registry: RwLock<ModelRegistry>,
     stamp: RwLock<String>,
     reload_lock: Mutex<()>,
+    compliance: DeploymentCompliance,
 }
 
 impl ModelPipelineRuntime {
@@ -33,6 +37,7 @@ impl ModelPipelineRuntime {
     pub async fn load(
         config: ModelPipelineConfig,
         internal_token: Option<String>,
+        compliance: DeploymentCompliance,
     ) -> Result<Self, ModelError> {
         let cache = Arc::new(ModelCache::from_s3(&config.cache_dir, &config.s3)?);
         let backends = Arc::new(BackendRegistry::with_sidecar());
@@ -53,10 +58,18 @@ impl ModelPipelineRuntime {
             backends,
             internal_token,
             current: RwLock::new(Arc::new(built)),
+            permitted: RwLock::new(HashMap::new()),
             registry: RwLock::new(registry),
             stamp: RwLock::new(stamp),
             reload_lock: Mutex::new(()),
+            compliance,
         })
+    }
+
+    /// Returns the deployment default compliance requirements.
+    #[must_use]
+    pub const fn default_requirements(&self) -> ComplianceRequirements {
+        self.compliance.default_requirements()
     }
 
     /// Returns the current snapshot, reloading it first when manifests changed.
@@ -68,6 +81,43 @@ impl ModelPipelineRuntime {
             tracing::warn!(%error, "model pipeline reload failed; keeping the previous snapshot");
         }
         self.current.read().await.clone()
+    }
+
+    /// Returns a snapshot containing only backends permitted by `requirements`.
+    ///
+    /// The full snapshot is reused when every configured backend is permitted.
+    /// Filtered snapshots are cached per compliance requirement set and cleared
+    /// whenever a reload produces a new manifest snapshot.
+    pub async fn pipeline_for(
+        &self,
+        requirements: &ComplianceRequirements,
+    ) -> Result<Arc<BuiltPipeline>, ModelError> {
+        if let Err(error) = self.refresh_if_changed().await {
+            tracing::warn!(%error, "model pipeline reload failed; keeping the previous snapshot");
+        }
+        let current = self.current.read().await.clone();
+        let permitted = current.bindings.permit(requirements)?;
+        if permitted == current.bindings {
+            return Ok(current);
+        }
+        if let Some(cached) = self.permitted.read().await.get(requirements).cloned() {
+            return Ok(cached);
+        }
+        let built = Arc::new(
+            build_snapshot_with_pipeline(
+                &self.config,
+                &permitted,
+                &self.cache,
+                &self.backends,
+                self.internal_token.as_deref(),
+            )
+            .await?,
+        );
+        self.permitted
+            .write()
+            .await
+            .insert(*requirements, built.clone());
+        Ok(built)
     }
 
     /// Reloads manifests if their contents changed, returning whether a new snapshot was built.
@@ -96,6 +146,7 @@ impl ModelPipelineRuntime {
         .await?;
         *self.registry.write().await = registry;
         *self.current.write().await = Arc::new(built);
+        *self.permitted.write().await = HashMap::new();
         *self.stamp.write().await = stamp;
         Ok(true)
     }
@@ -149,7 +200,14 @@ impl Transcriber for DynamicTranscriber {
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
     ) -> Result<sap_domain::Transcript, TranscribeError> {
-        let pipeline = self.runtime.current().await;
+        let requirements = policy
+            .compliance
+            .unwrap_or_else(|| self.runtime.default_requirements());
+        let pipeline = self
+            .runtime
+            .pipeline_for(&requirements)
+            .await
+            .map_err(|error| TranscribeError::new(format!("compliance policy: {error}")))?;
         pipeline.transcriber.transcribe(audio, policy).await
     }
 
@@ -162,9 +220,12 @@ impl Transcriber for DynamicTranscriber {
 mod tests {
     use super::*;
     use sap_processing::{
-        CompliancePolicy, ModelError, PipelineSpec, S3WeightConfig, WeightSource,
+        ComplianceLevel, CompliancePolicy, ComplianceRequirements, ModelError, PipelineSpec,
+        S3WeightConfig, TranscribePolicy, WeightSource, pcm16k_to_wav,
     };
     use std::collections::BTreeMap;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     struct StaticSource {
         objects: BTreeMap<String, Vec<u8>>,
@@ -210,6 +271,41 @@ sha256 = "{checksum}"
 
     fn sha256(data: &[u8]) -> String {
         sha256_hex(data)
+    }
+
+    fn manifest_toml_for(
+        id: &str,
+        level: &str,
+        zero_retention: bool,
+        foreign_residency: bool,
+        uri: &str,
+        checksum: &str,
+    ) -> String {
+        format!(
+            r#"
+schema = 1
+id = "{id}"
+version = "1.0.0"
+backend = "sidecar"
+protocol = "onnx_asr"
+
+[capabilities]
+stages = ["asr"]
+
+[license]
+spdx = "Apache-2.0"
+commercial_use = "allowed"
+
+[compliance]
+level = "{level}"
+zero_retention = {zero_retention}
+foreign_residency = {foreign_residency}
+
+[weights]
+uri = "{uri}"
+sha256 = "{checksum}"
+"#
+        )
     }
 
     #[tokio::test]
@@ -272,9 +368,11 @@ sha256 = "{checksum}"
             backends,
             internal_token: None,
             current: RwLock::new(Arc::new(built)),
+            permitted: RwLock::new(HashMap::new()),
             registry: RwLock::new(registry),
             stamp: RwLock::new(stamp),
             reload_lock: Mutex::new(()),
+            compliance: DeploymentCompliance::default(),
         };
 
         let before = runtime.current().await;
@@ -305,6 +403,139 @@ sha256 = "{checksum}"
         let still = runtime.current().await;
         assert_eq!(still.bindings.asr[0].model.version, "1.1.0");
         assert_eq!(still.bindings.asr[0].model.checksum, sha256(&second_bytes));
+        let _ = std::fs::remove_dir_all(directory);
+    }
+    #[tokio::test]
+    async fn private_session_never_reaches_third_party_backend() {
+        let private_mock = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/asr"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "text": "private ok",
+                "tokens": []
+            })))
+            .mount(&private_mock)
+            .await;
+        let third_party = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "text": "third party should not be called",
+                "tokens": []
+            })))
+            .mount(&third_party)
+            .await;
+
+        let directory =
+            std::env::temp_dir().join(format!("sap-compliance-test-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let private_path = directory.join("private.toml");
+        let third_path = directory.join("third-party.toml");
+        let private_bytes = b"private weights".to_vec();
+        let third_bytes = b"third party weights".to_vec();
+        let private_uri = "s3://models/private-asr/v1.bin";
+        let third_uri = "s3://models/third-party-asr/v1.bin";
+        std::fs::write(
+            &private_path,
+            manifest_toml_for(
+                "private-asr",
+                "private",
+                true,
+                false,
+                private_uri,
+                &sha256(&private_bytes),
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            &third_path,
+            manifest_toml_for(
+                "third-party-asr",
+                "open",
+                false,
+                true,
+                third_uri,
+                &sha256(&third_bytes),
+            ),
+        )
+        .unwrap();
+        let manifests = vec![private_path.clone(), third_path.clone()];
+        let source = Arc::new(StaticSource {
+            objects: BTreeMap::from([
+                (private_uri.to_owned(), private_bytes.clone()),
+                (third_uri.to_owned(), third_bytes.clone()),
+            ]),
+        });
+        let spec: PipelineSpec = toml::from_str(&format!(
+            "asr = [\
+                {{ model = \"private-asr\", url = \"{}\" }},\
+                {{ model = \"third-party-asr\", url = \"{}\" }}\
+            ]",
+            private_mock.uri(),
+            third_party.uri(),
+        ))
+        .unwrap();
+        let registry = ModelRegistry::load_paths(&manifests, CompliancePolicy::default()).unwrap();
+        let backends = Arc::new(BackendRegistry::with_sidecar());
+        let pipeline = ValidatedPipeline::from_spec(&spec, &registry, &backends).unwrap();
+        let config = ModelPipelineConfig {
+            manifests,
+            cache_dir: directory.join("cache"),
+            compliance: CompliancePolicy::default(),
+            spec,
+            pipeline: pipeline.clone(),
+            s3: S3WeightConfig {
+                endpoint: "http://localhost:9000".into(),
+                bucket: "models".into(),
+                region: "us-east-1".into(),
+                access_key_id: "key".into(),
+                secret_access_key: "secret".into(),
+                session_token: None,
+            },
+            window_ms: 30_000,
+        };
+        let cache = Arc::new(ModelCache::new(&config.cache_dir, source));
+        let built = build_snapshot_with_pipeline(&config, &pipeline, &cache, &backends, None)
+            .await
+            .unwrap();
+        let stamp = manifest_stamp(&config.manifests).unwrap();
+        let runtime = Arc::new(ModelPipelineRuntime {
+            config,
+            cache,
+            backends,
+            internal_token: None,
+            current: RwLock::new(Arc::new(built)),
+            permitted: RwLock::new(HashMap::new()),
+            registry: RwLock::new(registry),
+            stamp: RwLock::new(stamp),
+            reload_lock: Mutex::new(()),
+            compliance: DeploymentCompliance::default(),
+        });
+        let requirements = ComplianceRequirements::for_level(ComplianceLevel::Private);
+        let selected = runtime.pipeline_for(&requirements).await.unwrap();
+        assert_eq!(selected.bindings.asr.len(), 1);
+        assert_eq!(selected.bindings.asr[0].model.id, "private-asr");
+
+        let transcriber = super::DynamicTranscriber::new(runtime);
+        let wav = pcm16k_to_wav(&vec![0_i16; 16_000]).unwrap();
+        let transcript = transcriber
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy {
+                    compliance: Some(requirements),
+                    ..TranscribePolicy::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(transcript.utterances[0].text, "private ok");
+        assert_eq!(private_mock.received_requests().await.unwrap().len(), 1);
+        assert!(
+            third_party.received_requests().await.unwrap().is_empty(),
+            "a private session must never reach a third-party backend"
+        );
         let _ = std::fs::remove_dir_all(directory);
     }
 }

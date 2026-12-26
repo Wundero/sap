@@ -76,11 +76,13 @@ pub(crate) async fn create_session(
     {
         return Err(ApiError::Forbidden);
     }
-    let policy = if request.policy.is_null() {
+    let mut policy = if request.policy.is_null() {
         json!({})
     } else {
         request.policy
     };
+    let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+    crate::compliance::validate_backends(&state, &requirements).await?;
     let Some(key) = key else {
         let reservation = crate::quotas::Reservation::create(
             &state,
@@ -200,6 +202,7 @@ pub(crate) async fn get_session(
         "draft_mode": record.draft_mode,
         "status": record.status,
         "final_job_id": record.final_job_id,
+        "policy": record.policy,
     })))
 }
 
@@ -288,8 +291,20 @@ impl LiveSession {
         owner: ResourceOwner,
         record: sap_store::SessionRecord,
     ) -> Result<Self, String> {
+        let requirements = state.compliance.requirements_for_policy(&record.policy);
+        state
+            .compliance
+            .check_profiles(&requirements)
+            .map_err(|error| error.to_string())?;
         let transcriber = match &state.pipeline {
-            Some(runtime) => Some(runtime.current().await.asr.clone()),
+            Some(runtime) => Some(
+                runtime
+                    .pipeline_for(&requirements)
+                    .await
+                    .map_err(|error| format!("compliance policy: {error}"))?
+                    .asr
+                    .clone(),
+            ),
             None => state.live_transcriber.clone(),
         };
         let spool_path = std::env::temp_dir().join(format!(

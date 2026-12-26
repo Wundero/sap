@@ -27,6 +27,7 @@ async fn router_routes_and_openapi_documents_stay_in_sync() {
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     };
     let (_router, inventory) = api::router_with_inventory(state);
     let router_routes: BTreeSet<(String, String)> = inventory

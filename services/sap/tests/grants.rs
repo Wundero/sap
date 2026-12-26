@@ -60,6 +60,7 @@ async fn recording_grants_re_mint_revoke_and_mint_single_use_tickets() {
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

@@ -4,12 +4,18 @@ mod rover;
 
 pub use rover::rover_vote;
 
+mod compliance;
 mod pipeline;
 mod registry;
 mod speaker_match;
 mod stages;
 mod weights;
 
+pub use compliance::{
+    ComplianceData, ComplianceDeclaration, ComplianceError, ComplianceInput, ComplianceLevel,
+    ComplianceRequest, ComplianceRequirements, ComplianceResolution, DeploymentCompliance,
+    ModelCompliance,
+};
 pub use pipeline::{
     AsrSlotSpec, BuiltPipeline, DiarizationSpec, PipelineSpec, SubstageSpec, ValidatedAsrSlot,
     ValidatedDiarization, ValidatedPipeline, ValidatedSubstage, prepare_pipeline_weights,
@@ -62,6 +68,9 @@ pub struct TranscribePolicy {
     /// Bounded untrusted hints assembled by the worker; never authoritative text.
     #[serde(skip)]
     pub hints: Vec<String>,
+    /// Effective compliance constraints for this request, resolved by the API.
+    #[serde(default)]
+    pub compliance: Option<ComplianceRequirements>,
 }
 
 /// Audio input for a processing operation.

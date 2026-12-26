@@ -1562,3 +1562,31 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - **Limit**: `object_store` 0.14's container provider only supports bearer tokens from
   `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`, not the plain `AWS_CONTAINER_AUTHORIZATION_TOKEN`
   environment variable; ECS task roles (relative URI) and EKS Pod Identity (token file) work.
+
+## Helm chart for Kubernetes/EKS (issue #41)
+
+- **Migration locking is in sqlx 0.9**: the embedded `sqlx::migrate!` run takes a
+  Postgres advisory lock from `sqlx-postgres` and checks `_sqlx_migrations`, so several
+  API/worker replicas migrating on startup serialize safely. The chart adds a
+  `sap migrate` subcommand and a `pre-install,pre-upgrade` hook Job, plus
+  `SAP_MIGRATE_ON_START` (`Store::connect_without_migrations`) for deployments that
+  want a dedicated migration step; startup migration remains available for GitOps and
+  concurrent replicas (covered by `services/sap/tests/migrations.rs`).
+- **Helm hook ordering vs. chart-created Secrets**: a `pre-install` hook Job cannot
+  reference a Secret created by the same release because normal resources are applied
+  after hooks. The migration Job passes `DATABASE_URL` inline from `secrets.data` when
+  the chart creates the Secret, and uses `secretKeyRef` when `secrets.existingSecret`
+  is configured; the Job is deleted after success.
+- **Empty webhook key env is an error, not "unset"**: `Store::connect` treats
+  `SAP_WEBHOOK_ENCRYPTION_KEY=""` as an invalid 64-hex key. The chart therefore omits
+  empty optional keys from its Secret and uses `optional: true` secret refs so unset
+  keys leave the environment variables unset.
+- **Model weights are not baked into images**: Kubernetes model pods need a shared
+  volume mounted at `/models` (same layout as `docker/models`; EFS/ReadWriteMany PVC on
+  EKS). GPU model values request `nvidia.com/gpu` in requests and limits and tolerate
+  `nvidia.com/gpu:NoSchedule`; Karpenter GPU `EC2NodeClass`/`NodePool` settings are
+  documented in `docs/platform-kubernetes.md`.
+- **NetworkPolicy scope**: model Services are always `ClusterIP` and each model pod has
+  an ingress NetworkPolicy allowing only same-release `api`/`worker` pods. Policy
+  enforcement depends on the cluster CNI (EKS VPC CNI network policy or Cilium);
+  `networkPolicy.modelExtraIngress` covers probe/monitoring exceptions.

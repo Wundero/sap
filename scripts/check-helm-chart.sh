@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Lint and render the SAP Helm chart, asserting deployment, GPU, migration,
+# probe, and private model-network invariants without a cluster.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+CHART="$ROOT/charts/sap"
+HELM="${HELM:-helm}"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+"$HELM" lint "$CHART"
+"$HELM" lint "$CHART" -f "$CHART/examples/eks-values.yaml"
+"$HELM" template sap "$CHART" > "$TMP/default.yaml"
+"$HELM" template sap "$CHART" -f "$CHART/examples/eks-values.yaml" > "$TMP/eks.yaml"
+"$HELM" template sap "$CHART" --is-upgrade > "$TMP/upgrade.yaml"
+
+fail() {
+  echo "check-helm-chart: $*" >&2
+  exit 1
+}
+
+for component in api worker; do
+  grep -q "app.kubernetes.io/component: $component" "$TMP/default.yaml" \
+    || fail "missing $component component"
+done
+
+for model in onnx-whisper onnx-parakeet onnx-diarization vllm-qwen3-asr vllm-qwen3-tts torch-chatterbox; do
+  grep -q "sap/model: $model" "$TMP/default.yaml" || fail "missing model $model"
+  grep -q "name: sap-$model" "$TMP/default.yaml" || fail "missing resources for model $model"
+done
+
+[ "$(grep -c '^kind: NetworkPolicy' "$TMP/default.yaml")" -eq 6 ] \
+  || fail "expected one NetworkPolicy per model service"
+grep -q 'app.kubernetes.io/component: model' "$TMP/default.yaml" \
+  || fail "model network policy selector missing"
+grep -q 'operator: In' "$TMP/default.yaml" || fail "model policy missing api/worker peer selector"
+grep -q 'path: /ready' "$TMP/default.yaml" || fail "API readiness probe path missing"
+grep -q 'args:' "$TMP/default.yaml" || fail "migration job missing args"
+grep -q -- '- migrate' "$TMP/default.yaml" || fail "migration job missing migrate command"
+grep -q 'pre-install,pre-upgrade' "$TMP/default.yaml" \
+  || fail "migration job missing pre-install/pre-upgrade hook"
+[ "$(grep -c 'nvidia.com/gpu: 1' "$TMP/default.yaml")" -ge 6 ] \
+  || fail "expected GPU resource requests/limits for GPU model services"
+[ "$(grep -c 'type: ClusterIP' "$TMP/default.yaml")" -ge 7 ] \
+  || fail "expected ClusterIP services for API and model services"
+if grep -q 'type: LoadBalancer' "$TMP/default.yaml"; then
+  fail "model/API services must not default to LoadBalancer"
+fi
+grep -q 'eks.amazonaws.com/role-arn' "$TMP/eks.yaml" || fail "EKS example missing IRSA annotation"
+grep -q 'claimName: sap-models' "$TMP/eks.yaml" || fail "EKS example missing shared model PVC"
+grep -q 'pre-install,pre-upgrade' "$TMP/upgrade.yaml" \
+  || fail "upgrade hook missing from rendered upgrade manifests"
+
+echo "check-helm-chart: OK"

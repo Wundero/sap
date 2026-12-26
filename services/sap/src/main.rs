@@ -59,8 +59,22 @@ async fn shutdown_signal() -> std::io::Result<()> {
     }
 }
 
+fn migrate_on_start() -> Result<bool, String> {
+    match std::env::var("SAP_MIGRATE_ON_START").ok().as_deref() {
+        None | Some("1") | Some("true") | Some("TRUE") | Some("yes") | Some("on") => Ok(true),
+        Some("0") | Some("false") | Some("FALSE") | Some("no") | Some("off") => Ok(false),
+        Some(other) => Err(format!("invalid SAP_MIGRATE_ON_START value: {other}")),
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("migrate") {
+        init_tracing(None, None);
+        let database_url = std::env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is required")?;
+        Store::connect(&database_url).await?;
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("bootstrap-sysadmin") {
         init_tracing(None, None);
         if std::env::var("SAP_BOOTSTRAP_CONFIRM").as_deref() != Ok("1") {
@@ -78,7 +92,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let internal_token = std::env::var("SAP_INTERNAL_TOKEN")
         .ok()
         .filter(|token| !token.is_empty());
-    let store = Store::connect(&config.database_url).await?;
+    let store = if migrate_on_start()? {
+        Store::connect(&config.database_url).await?
+    } else {
+        Store::connect_without_migrations(&config.database_url).await?
+    };
     let quota_store = store.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));

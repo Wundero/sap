@@ -252,6 +252,21 @@ impl Store {
         Ok(Self { pool, webhook_key })
     }
 
+    /// Connects to Postgres without applying migrations.
+    ///
+    /// Used when a separate migration job has already migrated the schema; `sqlx`
+    /// still serializes normal [`Store::connect`] migrations with a Postgres
+    /// advisory lock, so any number of processes can safely migrate concurrently.
+    #[tracing::instrument(level = "debug", skip_all)]
+    pub async fn connect_without_migrations(database_url: &str) -> Result<Self, StoreError> {
+        let key = webhooks::encryption_key_from_environment()?;
+        let pool = PgPool::connect(database_url).await?;
+        Ok(Self {
+            pool,
+            webhook_key: key,
+        })
+    }
+
     /// Returns the connection pool for queries owned by other modules.
     #[must_use]
     pub fn pool(&self) -> &PgPool {

@@ -2,6 +2,9 @@
 
 The platform ships one `sap-server` image for both runtime roles and a Compose
 stack that includes the server, Postgres, SeaweedFS, and every model service.
+For Kubernetes and EKS (including Karpenter GPU scheduling, workload identity,
+migration hooks, and model NetworkPolicies), see
+[platform-kubernetes.md](platform-kubernetes.md) and the chart in `charts/sap`.
 
 ## sap-server image
 

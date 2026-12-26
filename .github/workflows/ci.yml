@@ -176,6 +176,108 @@ jobs:
           done
           docker logs sap-server-ci
           exit 1
+      - name: Install Helm and kind
+        run: |
+          curl -fsSL https://get.helm.sh/helm-v3.16.4-linux-amd64.tar.gz | tar -xz
+          sudo mv linux-amd64/helm /usr/local/bin/helm
+          curl -fsSL -o /tmp/kind https://kind.sigs.k8s.io/dl/v0.26.0/kind-linux-amd64
+          chmod +x /tmp/kind
+          sudo mv /tmp/kind /usr/local/bin/kind
+          helm version --short
+          kind version
+      - name: Install Helm chart on kind
+        run: |
+          kind create cluster --name sap-helm --wait 120s
+          kind load docker-image sap-server:ci --name sap-helm
+          kubectl create namespace sap
+          kubectl -n sap apply -f - <<'EOF'
+          apiVersion: apps/v1
+          kind: Deployment
+          metadata:
+            name: postgres
+          spec:
+            replicas: 1
+            selector:
+              matchLabels:
+                app: postgres
+            template:
+              metadata:
+                labels:
+                  app: postgres
+              spec:
+                containers:
+                  - name: postgres
+                    image: pgvector/pgvector:pg16
+                    env:
+                      - name: POSTGRES_DB
+                        value: sap
+                      - name: POSTGRES_USER
+                        value: sap
+                      - name: POSTGRES_PASSWORD
+                        value: sap
+                    ports:
+                      - containerPort: 5432
+                    readinessProbe:
+                      exec:
+                        command: ["pg_isready", "-U", "sap", "-d", "sap"]
+                      periodSeconds: 2
+          ---
+          apiVersion: v1
+          kind: Service
+          metadata:
+            name: postgres
+          spec:
+            selector:
+              app: postgres
+            ports:
+              - port: 5432
+                targetPort: 5432
+          EOF
+          kubectl -n sap rollout status deployment/postgres --timeout=180s
+          helm install sap charts/sap --namespace sap \
+            --set api.image.repository=sap-server \
+            --set api.image.tag=ci \
+            --set api.image.pullPolicy=Never \
+            --set api.replicaCount=2 \
+            --set worker.enabled=false \
+            --set modelServices.onnx-whisper.enabled=false \
+            --set modelServices.onnx-parakeet.enabled=false \
+            --set modelServices.onnx-diarization.enabled=false \
+            --set modelServices.vllm-qwen3-asr.enabled=false \
+            --set modelServices.vllm-qwen3-tts.enabled=false \
+            --set modelServices.torch-chatterbox.enabled=false \
+            --set secrets.data.databaseUrl=postgres://sap:sap@postgres:5432/sap \
+            --wait --timeout 5m
+          kubectl -n sap get pods,jobs,deployments,services,networkpolicies
+          test "$(kubectl -n sap get deployment sap-api -o jsonpath='{.status.readyReplicas}')" = "2"
+          kubectl -n sap port-forward svc/sap-api 18080:80 >/tmp/sap-port-forward.log 2>&1 &
+          PF_PID=$!
+          trap 'kill "$PF_PID" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 30); do
+            if [ "$(curl -fsS http://127.0.0.1:18080/ready 2>/dev/null || true)" = "ready" ]; then
+              echo "chart installed and API ready"
+              exit 0
+            fi
+            sleep 1
+          done
+          kubectl -n sap logs -l app.kubernetes.io/component=api --tail=-1
+          exit 1
+      - name: Delete kind cluster
+        if: always()
+        run: kind delete cluster --name sap-helm || true
+
+  helm:
+    name: Helm chart (lint + template)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Helm
+        run: |
+          curl -fsSL https://get.helm.sh/helm-v3.16.4-linux-amd64.tar.gz | tar -xz
+          sudo mv linux-amd64/helm /usr/local/bin/helm
+          helm version --short
+      - name: Lint and render chart
+        run: scripts/check-helm-chart.sh
 
   python-services:
     name: Python model services (${{ matrix.service }})

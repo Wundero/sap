@@ -77,7 +77,8 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
             {"key": "CBT", "value": "Cognitive Behavioral Therapy", "replace": true, "keys": ["see BT"]},
             {"key": "cf.", "value": "compare", "replace": false}
         ],
-        "mode": "legal"
+        "mode": "legal",
+        "filter_filler_words": true
     });
 
     // Jobs accept the fields through their policy and persist them.
@@ -118,6 +119,10 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
     assert_eq!(snapshot.job.policy["keyterms"], policy["keyterms"]);
     assert_eq!(snapshot.job.policy["find_replace"], policy["find_replace"]);
     assert_eq!(snapshot.job.policy["mode"], policy["mode"]);
+    assert_eq!(
+        snapshot.job.policy["filter_filler_words"],
+        policy["filter_filler_words"]
+    );
 
     // Sessions accept the fields through their policy and persist them.
     let session_response: Value = client
@@ -142,6 +147,10 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
     assert_eq!(session.policy["keyterms"], policy["keyterms"]);
     assert_eq!(session.policy["find_replace"], policy["find_replace"]);
     assert_eq!(session.policy["mode"], policy["mode"]);
+    assert_eq!(
+        session.policy["filter_filler_words"],
+        policy["filter_filler_words"]
+    );
 
     // Recordings accept the fields through their policy and persist them.
     let recording: Value = client
@@ -164,6 +173,10 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
     assert_eq!(recording["policy"]["keyterms"], policy["keyterms"]);
     assert_eq!(recording["policy"]["find_replace"], policy["find_replace"]);
     assert_eq!(recording["policy"]["mode"], policy["mode"]);
+    assert_eq!(
+        recording["policy"]["filter_filler_words"],
+        policy["filter_filler_words"]
+    );
 
     // Oversized and malformed fields are rejected with generic errors that do
     // not echo patient data, on every accepting endpoint.
@@ -173,12 +186,14 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
     let malformed_keyterms = json!({"keyterms": secret_term});
     let malformed_find_replace = json!({"find_replace": [{"key": secret_term}]});
     let unknown_mode = json!({"mode": "unknown"});
+    let malformed_filter_filler_words = json!({"filter_filler_words": secret_term});
     for invalid in [
         &oversized_prompt,
         &oversized_keyterms,
         &malformed_keyterms,
         &malformed_find_replace,
         &unknown_mode,
+        &malformed_filter_filler_words,
     ] {
         let responses = [
             client

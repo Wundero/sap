@@ -46,6 +46,7 @@ export const KeytermEntrySchema = z.union([z.string().max(128), z.object({
 export const TranscribePolicySchema = z.object({
   channel_index: z.number().int().min(0).max(65535).nullable().optional(),
   draft_hints: z.boolean().optional(),
+  filter_filler_words: z.boolean().optional(),
   find_replace: z.array(FindReplaceEntrySchema).nullable().optional(),
   keyterms: z.array(KeytermEntrySchema).max(128).nullable().optional(),
   language: z.string().nullable().optional(),

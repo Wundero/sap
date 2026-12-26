@@ -1252,6 +1252,8 @@ export interface components {
             channel_index?: number | null;
             /** @default false */
             draft_hints: boolean;
+            /** @default false */
+            filter_filler_words: boolean;
             find_replace?: components["schemas"]["FindReplaceEntry"][] | null;
             keyterms?: components["schemas"]["KeytermEntry"][] | null;
             language?: string | null;

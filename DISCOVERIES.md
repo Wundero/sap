@@ -1610,3 +1610,20 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
   pre-redesign contract of reporting pre-rewrite offsets while still updating text/words;
   `postprocess::postprocess_with` is the published pipeline and remaps every match into
   final text coordinates, reporting annotate-only and rewritten matches together.
+
+## Optional filler-word filtering (issue #46)
+
+- **Runs last in shared post-processing**: `TranscribePolicy.filter_filler_words` defaults
+  to `false` and flows through existing policy JSON into async jobs, live session windows,
+  and retries. `sap_processing::postprocess` removes fillers from the post-rewrite utterance
+  text, applies the same char-based deletion edits to the word list, and then remaps keyterm
+  and find/replace matches through both rewrite and deletion edits so published offsets index
+  the final text. A keyterm phrase containing a removed filler therefore still reports a
+  valid final-text span. Deletions that leave a whitespace-only span now attach that
+  whitespace to the preceding word's suffix, keeping concatenated word texts equal to the
+  final utterance text.
+- **Per-language conservative lists**: Ported `filler_words`/`remove_fillers` cover English,
+  Mandarin, Hindi, Korean, Spanish, and French with standalone alphabetic-token removal that
+  keeps punctuation and one adjacent whitespace run. Unlisted languages and absent language
+  are no-ops. Words with common non-filler senses such as "like" are intentionally absent so
+  meaningful uses are preserved.

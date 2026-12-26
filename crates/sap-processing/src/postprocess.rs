@@ -3,7 +3,8 @@
 //! Order per utterance:
 //! 1. Detect keyterm matches on the original text.
 //! 2. Run find/replace on the original text, rewriting text and words.
-//! 3. Remap all reported matches into the final text coordinates.
+//! 3. Optionally remove filler words from the rewritten text.
+//! 4. Remap all reported matches into the final text coordinates.
 //!
 //! Every match is reported whether or not it was rewritten: annotate-only
 //! find/replace entries and keyterms keep `replaced = false`, while rewritten
@@ -12,18 +13,21 @@
 use sap_domain::{FindReplaceEntry, KeytermEntry, KeytermMatch, Transcript, Utterance};
 
 use crate::TranscribePolicy;
+use crate::filler::remove_fillers;
 use crate::find_replace::{process_text, to_i32, to_usize};
 use crate::keyterms::detect_keyterm_matches;
 use crate::modes;
 use crate::rewrite::{TextEdit, apply_utterance_edits, remap_offset};
 
-/// Runs mode resolution, keyterm annotation, and find/replace over a transcript.
+/// Runs mode resolution, keyterm annotation, find/replace, and optional filler
+/// removal over a transcript.
 pub fn postprocess_transcript(transcript: &mut Transcript, policy: &TranscribePolicy) {
     let merged = modes::resolve(policy);
-    postprocess_with(
+    postprocess_with_filler(
         transcript,
         merged.keyterms.as_deref(),
         merged.find_replace.as_deref(),
+        policy.filter_filler_words,
     );
 }
 
@@ -36,13 +40,34 @@ pub fn postprocess_with(
     keyterms: Option<&[KeytermEntry]>,
     find_replace: Option<&[FindReplaceEntry]>,
 ) {
+    postprocess_with_filler(transcript, keyterms, find_replace, false);
+}
+
+/// Runs keyterm annotation, find/replace, and optional filler removal with
+/// explicit merged inputs and the transcript's detected language.
+///
+/// When all inputs are absent or empty and filler removal is off this is a
+/// no-op and leaves existing transcript annotations untouched.
+pub fn postprocess_with_filler(
+    transcript: &mut Transcript,
+    keyterms: Option<&[KeytermEntry]>,
+    find_replace: Option<&[FindReplaceEntry]>,
+    filter_filler_words: bool,
+) {
     let has_keyterms = keyterms.is_some_and(|list| !list.is_empty());
     let has_find_replace = find_replace.is_some_and(|list| !list.is_empty());
-    if !has_keyterms && !has_find_replace {
+    if !has_keyterms && !has_find_replace && !filter_filler_words {
         return;
     }
+    let language = transcript.language.clone();
     for utterance in &mut transcript.utterances {
-        process_utterance(utterance, keyterms, find_replace);
+        process_utterance_with_filler(
+            utterance,
+            keyterms,
+            find_replace,
+            filter_filler_words,
+            language.as_deref(),
+        );
     }
 }
 
@@ -54,6 +79,16 @@ pub fn process_utterance(
     utterance: &mut Utterance,
     keyterms: Option<&[KeytermEntry]>,
     find_replace: Option<&[FindReplaceEntry]>,
+) {
+    process_utterance_with_filler(utterance, keyterms, find_replace, false, None);
+}
+
+fn process_utterance_with_filler(
+    utterance: &mut Utterance,
+    keyterms: Option<&[KeytermEntry]>,
+    find_replace: Option<&[FindReplaceEntry]>,
+    filter_filler_words: bool,
+    language: Option<&str>,
 ) {
     let original = utterance.text.clone();
     let keyterm_matches = detect_keyterm_matches(&original, keyterms);
@@ -77,34 +112,60 @@ pub fn process_utterance(
         apply_utterance_edits(utterance, &edits);
     }
 
+    let deletion_edits = if filter_filler_words {
+        let (_, deletions) = remove_fillers(&utterance.text, language.unwrap_or(""));
+        let deletion_edits: Vec<TextEdit> = deletions
+            .iter()
+            .map(|deletion| TextEdit::new(deletion.start, deletion.end, ""))
+            .collect();
+        if !deletion_edits.is_empty() {
+            apply_utterance_edits(utterance, &deletion_edits);
+        }
+        deletion_edits
+    } else {
+        Vec::new()
+    };
+
     let mut combined = Vec::with_capacity(keyterm_matches.len() + find_replace_matches.len());
     for entry in keyterm_matches {
-        combined.push(remap_match(entry, &edits));
+        combined.push(remap_match(entry, &edits, &deletion_edits));
     }
     for entry in find_replace_matches {
-        combined.push(remap_find_replace_match(entry, &edits));
+        combined.push(remap_find_replace_match(entry, &edits, &deletion_edits));
     }
     utterance.keyterms = combined;
 }
 
-fn remap_match(mut entry: KeytermMatch, edits: &[TextEdit]) -> KeytermMatch {
-    let start = remap_offset(to_usize(entry.start_index), edits);
-    let end = remap_offset(to_usize(entry.end_index), edits);
+fn remap_match(
+    mut entry: KeytermMatch,
+    edits: &[TextEdit],
+    deletion_edits: &[TextEdit],
+) -> KeytermMatch {
+    let start = remap_through(to_usize(entry.start_index), edits, deletion_edits);
+    let end = remap_through(to_usize(entry.end_index), edits, deletion_edits);
     entry.start_index = to_i32(start);
     entry.end_index = to_i32(end);
     entry
 }
 
-fn remap_find_replace_match(mut entry: KeytermMatch, edits: &[TextEdit]) -> KeytermMatch {
+fn remap_find_replace_match(
+    mut entry: KeytermMatch,
+    edits: &[TextEdit],
+    deletion_edits: &[TextEdit],
+) -> KeytermMatch {
     if entry.replaced {
         let start = remap_offset(to_usize(entry.start_index), edits);
         let end = start + entry.value.chars().count();
-        entry.start_index = to_i32(start);
-        entry.end_index = to_i32(end);
+        entry.start_index = to_i32(remap_offset(start, deletion_edits));
+        entry.end_index = to_i32(remap_offset(end, deletion_edits));
         entry
     } else {
-        remap_match(entry, edits)
+        remap_match(entry, edits, deletion_edits)
     }
+}
+
+fn remap_through(offset: usize, edits: &[TextEdit], deletion_edits: &[TextEdit]) -> usize {
+    remap_offset(remap_offset(offset, edits), deletion_edits)
 }
 
 #[cfg(test)]
@@ -330,5 +391,177 @@ mod tests {
             (100, 400)
         );
         assert_eq!(utterance.speaker.as_ref().unwrap().id, "spk_0");
+    }
+
+    #[test]
+    fn filter_filler_words_defaults_off_and_preserves_fillers() {
+        let mut untouched = transcript("um hello uh world");
+        postprocess_transcript(&mut untouched, &TranscribePolicy::default());
+        assert_eq!(untouched.utterances[0].text, "um hello uh world");
+        assert!(untouched.utterances[0].keyterms.is_empty());
+
+        let policy = TranscribePolicy {
+            keyterms: Some(vec![KeytermEntry::Plain("hello".into())]),
+            ..TranscribePolicy::default()
+        };
+        let mut transcript = transcript("um hello uh world");
+        postprocess_transcript(&mut transcript, &policy);
+        assert_eq!(transcript.utterances[0].text, "um hello uh world");
+        assert_eq!(transcript.utterances[0].keyterms.len(), 1);
+    }
+
+    #[test]
+    fn full_pipeline_mode_find_replace_keyterms_filler() {
+        let policy = TranscribePolicy {
+            mode: Some("legal".into()),
+            prompt: Some("custom prompt".into()),
+            keyterms: Some(vec![KeytermEntry::Plain("acme".into())]),
+            find_replace: Some(vec![
+                find_replace("§", "Section", true),
+                find_replace("um acme", "UM ACME", false),
+            ]),
+            filter_filler_words: true,
+            ..TranscribePolicy::default()
+        };
+        let mut transcript = transcript("um acme under § 5");
+        postprocess_transcript(&mut transcript, &policy);
+        let utterance = &transcript.utterances[0];
+        assert_eq!(utterance.text, "acme under Section 5");
+        let keyterms = &utterance.keyterms;
+        for entry in keyterms {
+            let start = usize::try_from(entry.start_index).unwrap_or(0);
+            let end = usize::try_from(entry.end_index).unwrap_or(0);
+            let slice: String = utterance
+                .text
+                .chars()
+                .skip(start)
+                .take(end - start)
+                .collect();
+            assert!(
+                !slice.is_empty(),
+                "match {start}..{end} must be non-empty in final text"
+            );
+        }
+        assert!(
+            keyterms
+                .iter()
+                .any(|entry| entry.key == "acme" && entry.start_index == 0 && entry.end_index == 4)
+        );
+        assert!(
+            keyterms
+                .iter()
+                .any(|entry| entry.key == "§" && entry.replaced && entry.value == "Section")
+        );
+    }
+
+    #[test]
+    fn find_replace_then_filler_ordering_invariant() {
+        let policy = TranscribePolicy {
+            keyterms: Some(vec![KeytermEntry::Plain("um acme".into())]),
+            find_replace: Some(vec![find_replace("acme", "ACME Corp", true)]),
+            filter_filler_words: true,
+            ..TranscribePolicy::default()
+        };
+        let mut transcript = transcript("um acme report");
+        postprocess_transcript(&mut transcript, &policy);
+        let utterance = &transcript.utterances[0];
+        assert_eq!(utterance.text, "ACME Corp report");
+        let keyterms = &utterance.keyterms;
+        assert_eq!(keyterms.len(), 2);
+        assert!(keyterms.iter().any(|entry| entry.key == "um acme"));
+        let replaced = keyterms
+            .iter()
+            .find(|entry| entry.replaced)
+            .expect("replaced match");
+        assert_eq!((replaced.start_index, replaced.end_index), (0, 9));
+    }
+
+    #[test]
+    fn filler_removal_keeps_text_and_words_consistent() {
+        let mut transcript = transcript("um hello uh world");
+        transcript.utterances[0].words = vec![
+            Word {
+                start_ms: 0,
+                end_ms: 200,
+                text: "um".into(),
+                confidence: Some(0.9),
+            },
+            Word {
+                start_ms: 200,
+                end_ms: 500,
+                text: " hello".into(),
+                confidence: Some(0.8),
+            },
+            Word {
+                start_ms: 500,
+                end_ms: 700,
+                text: " uh".into(),
+                confidence: Some(0.7),
+            },
+            Word {
+                start_ms: 700,
+                end_ms: 1000,
+                text: " world".into(),
+                confidence: Some(0.95),
+            },
+        ];
+        let policy = TranscribePolicy {
+            filter_filler_words: true,
+            ..TranscribePolicy::default()
+        };
+        postprocess_transcript(&mut transcript, &policy);
+        let utterance = &transcript.utterances[0];
+        assert_eq!(utterance.text, "hello world");
+        assert_eq!(
+            utterance
+                .words
+                .iter()
+                .map(|word| word.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["hello ", "world"]
+        );
+        assert_eq!(
+            utterance
+                .words
+                .iter()
+                .map(|word| word.text.as_str())
+                .collect::<String>(),
+            utterance.text
+        );
+        assert_eq!(
+            (utterance.words[0].start_ms, utterance.words[0].end_ms),
+            (200, 500)
+        );
+        assert_eq!(
+            (utterance.words[1].start_ms, utterance.words[1].end_ms),
+            (700, 1000)
+        );
+    }
+
+    #[test]
+    fn filler_filtering_leaves_unlisted_languages_unchanged() {
+        let policy = TranscribePolicy {
+            filter_filler_words: true,
+            ..TranscribePolicy::default()
+        };
+        let mut transcript = transcript("um hello uh world");
+        transcript.language = Some("xx".into());
+        postprocess_transcript(&mut transcript, &policy);
+        assert_eq!(transcript.utterances[0].text, "um hello uh world");
+
+        transcript.language = None;
+        postprocess_transcript(&mut transcript, &policy);
+        assert_eq!(transcript.utterances[0].text, "um hello uh world");
+    }
+
+    #[test]
+    fn filler_filtering_preserves_meaningful_like() {
+        let policy = TranscribePolicy {
+            filter_filler_words: true,
+            ..TranscribePolicy::default()
+        };
+        let mut transcript = transcript("I like it like that");
+        postprocess_transcript(&mut transcript, &policy);
+        assert_eq!(transcript.utterances[0].text, "I like it like that");
     }
 }

@@ -549,7 +549,7 @@ fn schemas() -> Value {
                             "TranscribePolicy": {
                                 "type": "object",
                                 "additionalProperties": true,
-                                "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total; prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings. Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry.",
+                                "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total; prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings. Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged.",
                                 "properties": {
                                     "language": {"type": ["string", "null"]},
                                     "min_speakers": {"type": ["integer", "null"], "minimum": 0},
@@ -565,6 +565,7 @@ fn schemas() -> Value {
                                         "items": {"$ref": "#/components/schemas/KeytermEntry"}
                                     },
                                     "prompt": {"type": ["string", "null"], "maxLength": 512},
+                                    "filter_filler_words": {"type": "boolean", "default": false},
                                     "find_replace": {
                                         "type": ["array", "null"],
                                         "items": {"$ref": "#/components/schemas/FindReplaceEntry"}
@@ -2136,6 +2137,14 @@ mod tests {
             "#/components/schemas/KeytermEntry"
         );
         assert_eq!(policy["properties"]["prompt"]["maxLength"], 512);
+        assert_eq!(
+            policy["properties"]["filter_filler_words"]["type"],
+            "boolean"
+        );
+        assert_eq!(
+            policy["properties"]["filter_filler_words"]["default"],
+            false
+        );
         assert_eq!(
             policy["properties"]["find_replace"]["items"]["$ref"],
             "#/components/schemas/FindReplaceEntry"

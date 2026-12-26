@@ -44,6 +44,8 @@ export interface TranscribePolicy {
   find_replace?: FindReplaceEntry[] | null;
   /** Premade mode name: "pharmaceutical" or "legal". */
   mode?: string | null;
+  /** Remove standalone filler words from final transcript text. Defaults to false. */
+  filter_filler_words?: boolean;
   [key: string]: unknown;
 }
 

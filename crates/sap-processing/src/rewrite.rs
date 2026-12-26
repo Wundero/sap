@@ -161,6 +161,11 @@ pub fn apply_utterance_edits(utterance: &mut Utterance, edits: &[TextEdit]) {
                     core_start: new_full_start + leading,
                     core_end: new_full_start + merged_chars.len() - trailing,
                 });
+            } else if !merged_chars.is_empty()
+                && let Some(previous) = next_words.last_mut()
+                && previous.core_end + previous.suffix_len == new_full_start
+            {
+                previous.suffix_len += merged_chars.len();
             }
             for word in &words[last + 1..] {
                 let mut word = word.clone();

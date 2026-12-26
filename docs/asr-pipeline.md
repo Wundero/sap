@@ -34,7 +34,8 @@ A processing policy (on jobs, sessions, recordings, and retry requests) may incl
     { "key": "CBT", "value": "Cognitive Behavioral Therapy", "replace": true, "keys": ["see BT"] },
     { "key": "cf.", "value": "compare", "replace": false }
   ],
-  "mode": "legal"
+  "mode": "legal",
+  "filter_filler_words": true
 }
 ```
 
@@ -64,6 +65,15 @@ request prompt fully replaces the mode prompt, keyterms are merged with exact-ma
 deduplication (mode entries first), and request find/replace entries override a
 mode entry with the same `key` in place while other mode entries pass through.
 Unknown modes are rejected at request validation.
+
+`filter_filler_words` defaults to `false`. When enabled, a final pass removes
+standalone filler words such as `um`, `uh`, `erm`, and `hmm` after find/replace
+rewrites, updating text and word lists consistently. Lists are per-language
+(English, Mandarin, Hindi, Korean, Spanish, and French) and conservative:
+meaningful words with common non-filler senses such as `like` and longer words
+containing a filler as a substring (`umbrella`) are preserved. Languages
+without a list are left unchanged. Keyterm and find/replace matches are remapped
+into final-text offsets after filler removal.
 
 ## Voting
 

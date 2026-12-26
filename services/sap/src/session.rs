@@ -11,7 +11,7 @@ use sap_domain::{
 };
 use sap_processing::{
     AudioInput, StreamingAudioDecoder, TranscribePolicy, audio_duration_ms, decode_pcm16k,
-    pcm16k_to_wav, postprocess_with,
+    pcm16k_to_wav, postprocess_transcript,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -433,11 +433,7 @@ impl LiveSession {
             )
             .await
             .map_err(|error| error.to_string())?;
-        postprocess_with(
-            &mut window,
-            policy.keyterms.as_deref(),
-            policy.find_replace.as_deref(),
-        );
+        postprocess_transcript(&mut window, &policy);
         for warning in window.warnings {
             if !self.transcript.warnings.contains(&warning) {
                 self.transcript.warnings.push(warning);

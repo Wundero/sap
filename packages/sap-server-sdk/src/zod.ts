@@ -133,6 +133,15 @@ export const DraftAnnotationSchema = z.object({
   text: z.string()
 }).loose();
 
+export const TranscriptContestedSpanSchema = z.object({
+  end_ms: z.number().int(),
+  end_word: z.number().int(),
+  margin: z.number(),
+  start_ms: z.number().int(),
+  start_word: z.number().int(),
+  text: z.string()
+}).loose();
+
 export const TranscriptSpeakerSchema = z.object({
   external_id: z.string().nullable(),
   id: z.string(),
@@ -148,7 +157,10 @@ export const TranscriptWordSchema = z.object({
 }).loose();
 
 export const TranscriptUtteranceSchema = z.object({
+  agreement_score: z.number().nullable(),
+  contested_spans: z.array(TranscriptContestedSpanSchema),
   end_ms: z.number().int(),
+  flagged_for_review: z.boolean(),
   id: z.uuid(),
   speaker: TranscriptSpeakerSchema.nullable(),
   start_ms: z.number().int(),

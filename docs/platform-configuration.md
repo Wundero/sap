@@ -41,6 +41,7 @@ asr_url = "http://onnx-whisper:8081" # Whisper, weight 0.8
 asr_primary_url = "http://vllm-qwen3-asr:8000" # Qwen3-ASR, weight 1.0
 asr_tertiary_url = "http://onnx-parakeet:8084" # Parakeet, weight 1.0
 asr_window_ms = 30000
+qa_flag_threshold = 0.7 # consensus utterance review threshold, 0..=1
 asr_primary_weight = 1.0
 asr_secondary_weight = 0.8
 asr_tertiary_weight = 1.0
@@ -87,6 +88,10 @@ secret_access_key = "..."
   Parakeet-TDT: 25 European languages, Whisper large-v3: 99 languages).
 - `SAP_WAKE_BACKEND=text|acoustic` and `SAP_WAKE_MODEL_PATH` configure wake detection.
 - `SAP_ASR_WINDOW_MS` bounds worker model request windows; model weights tune ROVER.
+- `SAP_QA_FLAG_THRESHOLD` or `worker.qa_flag_threshold` sets the global consensus review
+  threshold (default `0.7`, range `0..=1`). A job, session, or recording `policy` may set
+  `qa_flag_threshold` to override it for that request. See
+  [qa-calibration.md](qa-calibration.md).
 - `SAP_WORKER_QUEUES` selects queue partitions.
 - `SAP_LLM_URL`, `SAP_LLM_MODEL`, `SAP_LLM_API_KEY`, and `SAP_LLM_SYSTEM_PROMPT` configure
   conversation replies.

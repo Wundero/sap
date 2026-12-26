@@ -109,6 +109,7 @@
           },
           "policy": {
             "additionalProperties": true,
+            "description": "Transcription policy; supports qa_flag_threshold (0..=1) to override the review threshold for this request.",
             "type": "object"
           },
           "voice": {
@@ -138,6 +139,7 @@
           },
           "policy": {
             "additionalProperties": true,
+            "description": "Transcription policy; supports qa_flag_threshold (0..=1) to override the review threshold for this request.",
             "type": "object"
           },
           "priority": {
@@ -244,6 +246,7 @@
           },
           "policy": {
             "additionalProperties": true,
+            "description": "Transcription policy; supports qa_flag_threshold (0..=1) to override the review threshold for this request.",
             "type": "object"
           },
           "source": {
@@ -283,6 +286,7 @@
           },
           "policy": {
             "additionalProperties": true,
+            "description": "Transcription policy; supports qa_flag_threshold (0..=1) to override the review threshold for this request.",
             "type": "object"
           }
         },
@@ -504,6 +508,7 @@
           },
           "policy": {
             "additionalProperties": true,
+            "description": "Transcription policy; supports qa_flag_threshold (0..=1) to override the review threshold for this request.",
             "type": "object"
           },
           "provisional": {
@@ -1031,6 +1036,7 @@
           },
           "policy": {
             "additionalProperties": true,
+            "description": "Transcription policy; supports qa_flag_threshold (0..=1) to override the review threshold for this request.",
             "type": "object"
           },
           "provisional": {
@@ -1421,6 +1427,7 @@
         "properties": {
           "policy": {
             "additionalProperties": true,
+            "description": "Transcription policy; supports qa_flag_threshold (0..=1) to override the review threshold for this request.",
             "type": "object"
           }
         },
@@ -1665,6 +1672,37 @@
         ],
         "type": "object"
       },
+      "TranscriptContestedSpan": {
+        "properties": {
+          "end_ms": {
+            "type": "integer"
+          },
+          "end_word": {
+            "type": "integer"
+          },
+          "margin": {
+            "type": "number"
+          },
+          "start_ms": {
+            "type": "integer"
+          },
+          "start_word": {
+            "type": "integer"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "start_word",
+          "end_word",
+          "start_ms",
+          "end_ms",
+          "text",
+          "margin"
+        ],
+        "type": "object"
+      },
       "TranscriptReadyEventData": {
         "additionalProperties": false,
         "properties": {
@@ -1760,8 +1798,23 @@
       },
       "TranscriptUtterance": {
         "properties": {
+          "agreement_score": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "contested_spans": {
+            "items": {
+              "$ref": "#/components/schemas/TranscriptContestedSpan"
+            },
+            "type": "array"
+          },
           "end_ms": {
             "type": "integer"
+          },
+          "flagged_for_review": {
+            "type": "boolean"
           },
           "id": {
             "format": "uuid",
@@ -1796,7 +1849,10 @@
           "end_ms",
           "text",
           "speaker",
-          "words"
+          "words",
+          "agreement_score",
+          "flagged_for_review",
+          "contested_spans"
         ],
         "type": "object"
       },

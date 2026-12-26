@@ -1607,3 +1607,41 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
   silence-aware chunk boundaries. Windows without detected speech produce no utterances and
   never reach the inner single- or multi-model transcriber, while speech windows keep their
   absolute offsets.
+
+
+## Transcript agreement scores and review flags (issue #51)
+
+- **Agreement is per consensus utterance**: `Utterance` now carries `agreement_score:
+  Option<f64>`, `flagged_for_review: bool`, and `contested_spans: Vec<ContestedSpan>`
+  (`{start_word, end_word, start_ms, end_ms, text, margin}`), all serde-defaulted so
+  legacy stored transcripts load unscored. `ChunkedTranscriber` offsets contested-span
+  times with the window; diarization splits preserve score/flag and keep spans overlapping
+  each split.
+- **Two models use WER, three or more use ROVER margins**: two contributing hypotheses are
+  scored by normalized token WER (`quality = 1 - WER`); three or more use
+  `compute_three_way_from_margins` over per-word margins. A slot's margin is the winning
+  vote weight divided by the total weight of all participating models in the consensus
+  language, not just votes present in that slot. This is what makes a word proposed by one
+  model lower the score; the old slot-local denominator gave such words margin `1.0`.
+  Single-hypothesis results (single configured model, one surviving success, or one model
+  after language filtering) are unscored rather than perfect agreement. `sap-processing`
+  exposes `qa` (ported WER/margin/flag tests) and `rover_vote_hypotheses_with_threshold`;
+  existing ROVER wrappers use the `0.7` default.
+- **Threshold plumbing**: `TranscribePolicy` accepts per-request `qa_flag_threshold` and
+  `MultiModelTranscriber` stores the global default via `with_qa_flag_threshold` (wired
+  from `SAP_QA_FLAG_THRESHOLD` / `[worker].qa_flag_threshold` in `services/sap`). Worker
+  validates the policy threshold and multi-model rejects out-of-range values; the scoring
+  threshold is strict (`score < threshold`).
+- **API/SDK/OpenAPI**: transcript utterance fields and `TranscriptContestedSpan` are
+  required in the OpenAPI schema, regenerated `packages/sap-server-sdk/openapi/public.json`
+  and zod output, and updated `types.ts`/`api-types.ts` manually because
+  `openapi-typescript` was unavailable without installed Node dependencies.
+- **Eval test audio**: the base `sap-asr-eval` runner tests wrote silence, which
+  `ChunkedTranscriber`'s post-#22 VAD skips, so their stub transcribers were never called;
+  the fixture now writes speech-like signal separated by silence.
+- **Calibration hook**: `sap-asr-eval` captures per-utterance QA metadata in
+  `CapturedTranscript.qa_utterances` (only when scored) for both runs and rescoring.
+  `eval/tools/calibrate_qa_threshold.py` aligns scored consensus utterances to
+  human-verified references and reports precision/recall/F1 by threshold. The default
+  `0.7` has **not** been checked against real model errors on the #43 corpus yet; the
+  script and docs implement the hook/tooling and its unit test uses synthetic data only.

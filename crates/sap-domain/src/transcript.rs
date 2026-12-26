@@ -54,6 +54,23 @@ pub struct Speaker {
     pub name: Option<String>,
 }
 
+/// A run of words where consensus models disagreed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContestedSpan {
+    /// First word index in the utterance, inclusive.
+    pub start_word: usize,
+    /// Last word index in the utterance, inclusive.
+    pub end_word: usize,
+    /// Start offset of the span in milliseconds.
+    pub start_ms: u64,
+    /// End offset of the span in milliseconds.
+    pub end_ms: u64,
+    /// Text of the contested words.
+    pub text: String,
+    /// Mean vote margin across the span, below `0.6`.
+    pub margin: f64,
+}
+
 /// One contiguous spoken unit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Utterance {
@@ -69,6 +86,15 @@ pub struct Utterance {
     pub speaker: Option<Speaker>,
     /// Words belonging to this unit.
     pub words: Vec<Word>,
+    /// Consensus agreement score in `[0.0, 1.0]`, or `None` when unscored.
+    #[serde(default)]
+    pub agreement_score: Option<f64>,
+    /// Whether agreement fell below the review threshold.
+    #[serde(default)]
+    pub flagged_for_review: bool,
+    /// Contested word runs detected by multi-model consensus.
+    #[serde(default)]
+    pub contested_spans: Vec<ContestedSpan>,
 }
 
 /// A complete transcript for an audio object or session.

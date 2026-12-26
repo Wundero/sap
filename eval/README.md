@@ -198,3 +198,11 @@ an explicit license is required. Automatic captions are never human-verified ref
 The AMI rows are fetched through the Hugging Face dataset viewer; FLEURS clips are streamed
 from a pinned development archive and converted from float WAV to mono PCM16. Each item's
 `source` records those details.
+
+
+## QA threshold calibration
+
+Runs from a consensus build that records per-utterance agreement scores can be used to
+check the consensus review threshold against real errors. See
+[`docs/qa-calibration.md`](../docs/qa-calibration.md) and
+`eval/tools/calibrate_qa_threshold.py`.

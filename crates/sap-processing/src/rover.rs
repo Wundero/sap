@@ -1,8 +1,11 @@
 //! Word-level ROVER voting across multiple ASR hypotheses.
 
-use sap_domain::{Transcript, TranscriptStatus, Utterance, Word};
+use sap_domain::{ContestedSpan, Transcript, TranscriptStatus, Utterance, Word};
 
 use crate::TranscribeError;
+use crate::qa::{
+    DEFAULT_QA_FLAG_THRESHOLD, QaScore, compute_three_way_from_margins, should_flag, two_way_score,
+};
 
 /// Language codes supported by Qwen3-ASR.
 pub const QWEN3_LANGUAGES: &[&str] = &[
@@ -46,6 +49,7 @@ struct Vote {
     normalized: String,
     weight: f32,
     confidence: f32,
+    margin: f32,
     start_ms: u64,
     end_ms: u64,
     estimated: bool,
@@ -64,7 +68,7 @@ impl Slot {
         self.votes.push(vote);
     }
 
-    fn winner(&self) -> Vote {
+    fn winner(&self, model_total_weight: f32) -> Vote {
         let mut totals: Vec<(String, f32, f32)> = Vec::new();
         for vote in &self.votes {
             if let Some((_, weight, confidence)) = totals
@@ -127,6 +131,7 @@ impl Slot {
             normalized,
             weight: total_weight,
             confidence: weighted_confidence / total_weight.max(f32::EPSILON),
+            margin: (total_weight / model_total_weight.max(f32::EPSILON)).clamp(0.0, 1.0),
             start_ms: timing.start_ms,
             end_ms: timing.end_ms,
             estimated: timing.estimated,
@@ -156,6 +161,19 @@ pub fn rover_vote(hypotheses: Vec<(Transcript, f32)>) -> Result<Transcript, Tran
 pub fn rover_vote_hypotheses(
     hypotheses: Vec<WeightedHypothesis>,
 ) -> Result<Transcript, TranscribeError> {
+    rover_vote_hypotheses_with_threshold(hypotheses, DEFAULT_QA_FLAG_THRESHOLD)
+}
+
+/// Merges weighted hypotheses and flags utterances below `qa_flag_threshold`.
+pub fn rover_vote_hypotheses_with_threshold(
+    hypotheses: Vec<WeightedHypothesis>,
+    qa_flag_threshold: f64,
+) -> Result<Transcript, TranscribeError> {
+    if !qa_flag_threshold.is_finite() || !(0.0..=1.0).contains(&qa_flag_threshold) {
+        return Err(TranscribeError::new(
+            "qa_flag_threshold must be between 0 and 1",
+        ));
+    }
     if hypotheses.is_empty() {
         return Err(TranscribeError::new("no ASR hypotheses were provided"));
     }
@@ -203,6 +221,14 @@ pub fn rover_vote_hypotheses(
             "no ASR hypothesis matched the consensus language",
         ));
     }
+    let input_count = inputs.len();
+    let model_total_weight: f32 = inputs.iter().map(|hypothesis| hypothesis.weight).sum();
+    let two_way_text = (input_count == 2).then(|| {
+        (
+            normalized_tokens(&inputs[0].transcript),
+            normalized_tokens(&inputs[1].transcript),
+        )
+    });
     let timeline_end = inputs
         .iter()
         .flat_map(|hypothesis| hypothesis.transcript.utterances.iter())
@@ -258,22 +284,22 @@ pub fn rover_vote_hypotheses(
         }
         slots = merged;
     }
-    let mut unit_words: Vec<Word> = slots
-        .iter()
-        .map(|slot| {
-            let winner = slot.winner();
-            Word {
-                start_ms: winner.start_ms,
-                end_ms: winner.end_ms,
-                text: winner.text.trim().to_owned(),
-                confidence: Some(winner.confidence),
-                estimated: winner.estimated,
-            }
-        })
-        .collect();
+    let mut unit_words: Vec<Word> = Vec::with_capacity(slots.len());
+    let mut unit_margins: Vec<f64> = Vec::with_capacity(slots.len());
+    for slot in &slots {
+        let winner = slot.winner(model_total_weight);
+        unit_margins.push(f64::from(winner.margin));
+        unit_words.push(Word {
+            start_ms: winner.start_ms,
+            end_ms: winner.end_ms,
+            text: winner.text.trim().to_owned(),
+            confidence: Some(winner.confidence),
+            estimated: winner.estimated,
+        });
+    }
     place_estimated_words(&mut unit_words, timeline_end);
     enforce_monotonic_times(&mut unit_words);
-    let words_out = group_words(unit_words);
+    let (words_out, margins_out) = group_words(unit_words, unit_margins);
     let text = words_out
         .iter()
         .map(|word| word.text.as_str())
@@ -281,6 +307,33 @@ pub fn rover_vote_hypotheses(
         .join(" ");
     let start_ms = words_out.first().map_or(0, |word| word.start_ms);
     let end_ms = words_out.last().map_or(0, |word| word.end_ms);
+    let (agreement_score, flagged_for_review, contested_spans) = if input_count >= 3 {
+        let score = compute_three_way_from_margins(&margins_out);
+        let spans = match &score {
+            QaScore::ThreeWay {
+                contested_spans, ..
+            } => contested_spans
+                .iter()
+                .filter_map(|span| contested_span(span, &words_out))
+                .collect(),
+            QaScore::TwoWay { .. } => Vec::new(),
+        };
+        (
+            Some(score.quality()),
+            should_flag(&score, qa_flag_threshold),
+            spans,
+        )
+    } else if input_count == 2 {
+        let (reference, hypothesis) = two_way_text.unwrap_or_default();
+        let score = two_way_score(&reference, &hypothesis);
+        (
+            Some(score.quality()),
+            should_flag(&score, qa_flag_threshold),
+            Vec::new(),
+        )
+    } else {
+        (None, false, Vec::new())
+    };
     Ok(Transcript {
         status: TranscriptStatus::Final,
         language,
@@ -291,7 +344,43 @@ pub fn rover_vote_hypotheses(
             text,
             speaker: None,
             words: words_out,
+            agreement_score,
+            flagged_for_review,
+            contested_spans,
         }],
+    })
+}
+
+fn normalized_tokens(transcript: &Transcript) -> Vec<String> {
+    tokenized_words(transcript)
+        .into_iter()
+        .map(|word| normalize(&word.text))
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+fn contested_span(span: &crate::qa::ContestedSpan, words: &[Word]) -> Option<ContestedSpan> {
+    let slice = words.get(span.start_word_idx..=span.end_word_idx)?;
+    let first = slice.first()?;
+    let last = slice.last()?;
+    let mut text = String::new();
+    for word in slice {
+        let trimmed = word.text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !text.is_empty() && !joins_without_space(&text, trimmed) {
+            text.push(' ');
+        }
+        text.push_str(trimmed);
+    }
+    Some(ContestedSpan {
+        start_word: span.start_word_idx,
+        end_word: span.end_word_idx,
+        start_ms: first.start_ms,
+        end_ms: last.end_ms,
+        text,
+        margin: span.margin,
     })
 }
 
@@ -372,6 +461,7 @@ fn vote_from_word(word: &Word, weight: f32) -> Vote {
         normalized: normalize(&word.text),
         weight,
         confidence: word.confidence.unwrap_or(1.0),
+        margin: 0.0,
         start_ms: word.start_ms,
         end_ms: word.end_ms,
         estimated: word.estimated,
@@ -506,18 +596,19 @@ fn split_word(word: &Word) -> Vec<Word> {
         .collect()
 }
 
-fn group_words(units: Vec<Word>) -> Vec<Word> {
+fn group_words(units: Vec<Word>, margins: Vec<f64>) -> (Vec<Word>, Vec<f64>) {
     struct Group {
         start_ms: u64,
         end_ms: u64,
         text: String,
         confidence: f32,
         count: f32,
+        margin_sum: f64,
         estimated: bool,
     }
 
     let mut groups: Vec<Group> = Vec::new();
-    for unit in units {
+    for (unit, margin) in units.into_iter().zip(margins) {
         let text = unit.text.trim();
         if text.is_empty() {
             continue;
@@ -529,6 +620,7 @@ fn group_words(units: Vec<Word>) -> Vec<Word> {
             group.end_ms = group.end_ms.max(unit.end_ms);
             group.confidence += unit.confidence.unwrap_or(1.0);
             group.count += 1.0;
+            group.margin_sum += margin;
             group.estimated &= unit.estimated;
             continue;
         }
@@ -538,19 +630,25 @@ fn group_words(units: Vec<Word>) -> Vec<Word> {
             text: text.to_owned(),
             confidence: unit.confidence.unwrap_or(1.0),
             count: 1.0,
+            margin_sum: margin,
             estimated: unit.estimated,
         });
     }
     groups
         .into_iter()
-        .map(|group| Word {
-            start_ms: group.start_ms,
-            end_ms: group.end_ms,
-            text: group.text,
-            confidence: Some(group.confidence / group.count),
-            estimated: group.estimated,
+        .map(|group| {
+            (
+                Word {
+                    start_ms: group.start_ms,
+                    end_ms: group.end_ms,
+                    text: group.text,
+                    confidence: Some(group.confidence / group.count),
+                    estimated: group.estimated,
+                },
+                group.margin_sum / f64::from(group.count),
+            )
         })
-        .collect()
+        .unzip()
 }
 
 fn joins_without_space(previous: &str, current: &str) -> bool {
@@ -665,6 +763,9 @@ mod tests {
                         .join(" "),
                     speaker: None,
                     words,
+                    agreement_score: None,
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
                 }],
             },
             weight,
@@ -790,6 +891,9 @@ mod tests {
                         .join(" "),
                     speaker: None,
                     words,
+                    agreement_score: None,
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
                 }],
             },
             weight,
@@ -1055,5 +1159,140 @@ mod tests {
                 "parakeet {language}"
             );
         }
+    }
+
+    #[test]
+    fn single_model_result_is_unscored() {
+        let merged = rover_vote(vec![hypothesis(&["hello"], 1.0)]).unwrap();
+        let utterance = &merged.utterances[0];
+        assert_eq!(utterance.agreement_score, None);
+        assert!(!utterance.flagged_for_review);
+        assert!(utterance.contested_spans.is_empty());
+    }
+
+    #[test]
+    fn single_surviving_model_is_unscored() {
+        let merged = rover_vote(vec![hypothesis(&["hello"], 1.0), hypothesis(&[], 1.0)]).unwrap();
+        assert_eq!(merged.utterances[0].agreement_score, None);
+        assert!(!merged.utterances[0].flagged_for_review);
+    }
+
+    #[test]
+    fn two_models_use_wer_and_custom_threshold() {
+        let identical = rover_vote(vec![
+            hypothesis(&["hello", "world"], 1.0),
+            hypothesis(&["hello", "world"], 1.0),
+        ])
+        .unwrap();
+        let utterance = &identical.utterances[0];
+        assert!((utterance.agreement_score.unwrap() - 1.0).abs() < 1e-9);
+        assert!(!utterance.flagged_for_review);
+        assert!(utterance.contested_spans.is_empty());
+
+        let dropped = rover_vote_hypotheses_with_threshold(
+            vec![
+                WeightedHypothesis {
+                    transcript: hypothesis(&["hello", "world"], 1.0).0,
+                    weight: 1.0,
+                    supported_languages: None,
+                },
+                WeightedHypothesis {
+                    transcript: hypothesis(&["hello"], 1.0).0,
+                    weight: 1.0,
+                    supported_languages: None,
+                },
+            ],
+            0.4,
+        )
+        .unwrap();
+        let utterance = &dropped.utterances[0];
+        assert!((utterance.agreement_score.unwrap() - 0.5).abs() < 1e-9);
+        assert!(!utterance.flagged_for_review);
+    }
+
+    #[test]
+    fn three_models_score_by_margin_and_reduce_single_model_words() {
+        let merged = rover_vote(vec![
+            hypothesis(&["hello"], 1.0),
+            hypothesis(&["hello", "extra"], 1.0),
+            hypothesis(&["hello"], 1.0),
+        ])
+        .unwrap();
+        let utterance = &merged.utterances[0];
+        assert_eq!(utterance.text, "hello extra");
+        let expected = (1.0 + 1.0 / 3.0) / 2.0;
+        assert!((utterance.agreement_score.unwrap() - expected).abs() < 1e-6);
+        assert!(utterance.flagged_for_review);
+    }
+
+    #[test]
+    fn three_models_report_contested_spans_with_times() {
+        let merged = rover_vote_hypotheses_with_threshold(
+            vec![
+                WeightedHypothesis {
+                    transcript: hypothesis(&["hello", "alpha", "beta"], 1.0).0,
+                    weight: 1.0,
+                    supported_languages: None,
+                },
+                WeightedHypothesis {
+                    transcript: hypothesis(&["hello"], 1.0).0,
+                    weight: 1.0,
+                    supported_languages: None,
+                },
+                WeightedHypothesis {
+                    transcript: hypothesis(&["hello"], 1.0).0,
+                    weight: 1.0,
+                    supported_languages: None,
+                },
+            ],
+            0.7,
+        )
+        .unwrap();
+        let utterance = &merged.utterances[0];
+        assert_eq!(utterance.text, "hello alpha beta");
+        let expected = (1.0 + 1.0 / 3.0 + 1.0 / 3.0) / 3.0;
+        assert!((utterance.agreement_score.unwrap() - expected).abs() < 1e-6);
+        assert!(utterance.flagged_for_review);
+        assert_eq!(utterance.contested_spans.len(), 1);
+        let span = &utterance.contested_spans[0];
+        assert_eq!(span.start_word, 1);
+        assert_eq!(span.end_word, 2);
+        assert_eq!(span.start_ms, 100);
+        assert_eq!(span.end_ms, 300);
+        assert_eq!(span.text, "alpha beta");
+        assert!((span.margin - 1.0 / 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn custom_threshold_changes_review_flag() {
+        let hypotheses = || {
+            vec![
+                WeightedHypothesis {
+                    transcript: hypothesis(&["hello", "alpha", "beta"], 1.0).0,
+                    weight: 1.0,
+                    supported_languages: None,
+                },
+                WeightedHypothesis {
+                    transcript: hypothesis(&["hello"], 1.0).0,
+                    weight: 1.0,
+                    supported_languages: None,
+                },
+                WeightedHypothesis {
+                    transcript: hypothesis(&["hello"], 1.0).0,
+                    weight: 1.0,
+                    supported_languages: None,
+                },
+            ]
+        };
+        let strict = rover_vote_hypotheses_with_threshold(hypotheses(), 0.6).unwrap();
+        let lenient = rover_vote_hypotheses_with_threshold(hypotheses(), 0.5).unwrap();
+        assert!(strict.utterances[0].flagged_for_review);
+        assert!(!lenient.utterances[0].flagged_for_review);
+    }
+
+    #[test]
+    fn invalid_threshold_is_rejected() {
+        assert!(rover_vote_hypotheses_with_threshold(vec![], -0.1).is_err());
+        assert!(rover_vote_hypotheses_with_threshold(vec![], 1.5).is_err());
     }
 }

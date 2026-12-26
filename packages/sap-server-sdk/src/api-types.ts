@@ -1249,6 +1249,14 @@ export interface components {
             status: "provisional" | "final" | "superseded";
             utterances: components["schemas"]["TranscriptUtterance"][];
         };
+        TranscriptContestedSpan: {
+            end_ms: number;
+            end_word: number;
+            margin: number;
+            start_ms: number;
+            start_word: number;
+            text: string;
+        };
         TranscriptReadyEventData: {
             job_id: string;
             transcript_id: string;
@@ -1272,7 +1280,10 @@ export interface components {
             name: string | null;
         };
         TranscriptUtterance: {
+            agreement_score: number | null;
+            contested_spans: components["schemas"]["TranscriptContestedSpan"][];
             end_ms: number;
+            flagged_for_review: boolean;
             /** Format: uuid */
             id: string;
             speaker: components["schemas"]["TranscriptSpeaker"] | null;

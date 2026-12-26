@@ -250,7 +250,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let base: Box<dyn Transcriber> = if models.len() == 1 {
             models.remove(0).0
         } else {
-            Box::new(MultiModelTranscriber::new(models))
+            Box::new(
+                MultiModelTranscriber::new(models).with_qa_flag_threshold(config.qa_flag_threshold),
+            )
         };
         let chunked: Box<dyn Transcriber> =
             Box::new(ChunkedTranscriber::new(base, config.asr_window_ms));

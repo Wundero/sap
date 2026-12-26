@@ -57,6 +57,7 @@ impl WorkHandler for TranscriptionHandler {
         } else {
             Vec::new()
         };
+        validate_qa_flag_threshold(&policy)?;
         apply_draft_hints(&mut policy, &drafts);
         let user_ref = self
             .store
@@ -178,6 +179,17 @@ impl WorkHandler for TranscriptionHandler {
         }
         outcome
     }
+}
+
+fn validate_qa_flag_threshold(policy: &TranscribePolicy) -> Result<(), HandlerError> {
+    if let Some(threshold) = policy.qa_flag_threshold
+        && (!threshold.is_finite() || !(0.0..=1.0).contains(&threshold))
+    {
+        return Err(HandlerError::new(
+            "qa_flag_threshold must be between 0 and 1",
+        ));
+    }
+    Ok(())
 }
 
 fn estimate_processed_audio_seconds(size_bytes: i64, media_type: &str) -> i64 {
@@ -456,6 +468,9 @@ mod tests {
                     text: "ok".into(),
                     speaker: None,
                     words: Vec::new(),
+                    agreement_score: None,
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
                 }],
             })
         }
@@ -876,5 +891,21 @@ mod hint_tests {
         let mut policy: TranscribePolicy = serde_json::from_value(json).unwrap();
         apply_draft_hints(&mut policy, &[draft(0, 0, "draft")]);
         assert!(policy.hints.is_empty());
+    }
+
+    #[test]
+    fn validates_qa_flag_threshold_range() {
+        let policy = TranscribePolicy {
+            qa_flag_threshold: Some(0.9),
+            ..Default::default()
+        };
+        assert!(validate_qa_flag_threshold(&policy).is_ok());
+        for invalid in [-0.1, 1.1, f64::NAN] {
+            let policy = TranscribePolicy {
+                qa_flag_threshold: Some(invalid),
+                ..Default::default()
+            };
+            assert!(validate_qa_flag_threshold(&policy).is_err());
+        }
     }
 }

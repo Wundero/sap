@@ -21,6 +21,7 @@ pub struct Config {
     pub asr_secondary_weight: f32,
     pub asr_tertiary_weight: f32,
     pub asr_window_ms: u64,
+    pub qa_flag_threshold: f64,
     pub diarization_url: Option<String>,
     pub embedding_url: Option<String>,
     pub tts_primary_url: Option<String>,
@@ -144,6 +145,7 @@ struct WorkerConfig {
     asr_secondary_weight: Option<f32>,
     asr_tertiary_weight: Option<f32>,
     asr_window_ms: Option<u64>,
+    qa_flag_threshold: Option<f64>,
     diarization_url: Option<String>,
     id: Option<String>,
     concurrency: Option<usize>,
@@ -282,6 +284,14 @@ impl Config {
         let asr_window_ms = env_parse("SAP_ASR_WINDOW_MS")?
             .or(file.worker.asr_window_ms)
             .unwrap_or(30_000);
+        let qa_flag_threshold = env_parse("SAP_QA_FLAG_THRESHOLD")?
+            .or(file.worker.qa_flag_threshold)
+            .unwrap_or(0.7);
+        if !qa_flag_threshold.is_finite() || !(0.0..=1.0).contains(&qa_flag_threshold) {
+            return Err(
+                "SAP_QA_FLAG_THRESHOLD/worker.qa_flag_threshold must be between 0 and 1".into(),
+            );
+        }
         let diarization_url = std::env::var("SAP_DIARIZATION_URL")
             .ok()
             .or(file.worker.diarization_url);
@@ -306,6 +316,7 @@ impl Config {
             asr_secondary_weight,
             asr_tertiary_weight,
             asr_window_ms,
+            qa_flag_threshold,
             diarization_url,
             embedding_url,
             tts_primary_url,
@@ -431,5 +442,17 @@ mod tests {
         assert_eq!(registry.default_name(), "archive");
         assert!(registry.contains("local"));
         assert!(registry.contains("archive"));
+    }
+
+    #[test]
+    fn parses_worker_qa_flag_threshold() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [worker]
+            qa_flag_threshold = 0.55
+            "#,
+        )
+        .unwrap();
+        assert_eq!(config.worker.qa_flag_threshold, Some(0.55));
     }
 }

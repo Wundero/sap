@@ -270,6 +270,9 @@ mod tests {
                     name: None,
                 }),
                 words: Vec::new(),
+                agreement_score: None,
+                flagged_for_review: false,
+                contested_spans: Vec::new(),
             }],
         };
         let candidates = vec![SpeakerCandidate {

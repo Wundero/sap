@@ -195,7 +195,7 @@ fn schemas() -> Value {
                             "required": ["audio_id"],
                             "properties": {
                                 "audio_id": {"type": "string", "format": "uuid"},
-                                "policy": {"type": "object", "additionalProperties": true},
+                                "policy": {"type": "object", "additionalProperties": true, "description": "Transcription policy; supports qa_flag_threshold (0..=1) to override the review threshold for this request."},
                                 "queue": {"type": "string"},
                                 "priority": {"type": "integer"}
                             }
@@ -254,7 +254,7 @@ fn schemas() -> Value {
                                 "destination": {"type": "string"},
                                 "draft_mode": {"type": "string", "enum": ["server", "client"]},
                                 "media_type": {"type": "string"},
-                                "policy": {"type": "object", "additionalProperties": true}
+                                "policy": {"type": "object", "additionalProperties": true, "description": "Transcription policy; supports qa_flag_threshold (0..=1) to override the review threshold for this request."}
                             }
                         },
                         "CreatedSession": {
@@ -330,7 +330,7 @@ fn schemas() -> Value {
                             "properties": {
                                 "destination": {"type": "string"},
                                 "media_type": {"type": "string"},
-                                "policy": {"type": "object", "additionalProperties": true},
+                                "policy": {"type": "object", "additionalProperties": true, "description": "Transcription policy; supports qa_flag_threshold (0..=1) to override the review threshold for this request."},
                                 "voice": {"type": "string"},
                                 "language": {"type": "string"},
                                 "wake_phrases": {"type": "array", "items": {"type": "string"}},
@@ -479,9 +479,31 @@ fn schemas() -> Value {
                                     "estimated": {"type": "boolean"}
                                 }
                             },
+                            "TranscriptContestedSpan": {
+                                "type": "object",
+                                "required": ["start_word", "end_word", "start_ms", "end_ms", "text", "margin"],
+                                "properties": {
+                                    "start_word": {"type": "integer"},
+                                    "end_word": {"type": "integer"},
+                                    "start_ms": {"type": "integer"},
+                                    "end_ms": {"type": "integer"},
+                                    "text": {"type": "string"},
+                                    "margin": {"type": "number"}
+                                }
+                            },
                             "TranscriptUtterance": {
                                 "type": "object",
-                                "required": ["id", "start_ms", "end_ms", "text", "speaker", "words"],
+                                "required": [
+                                    "id",
+                                    "start_ms",
+                                    "end_ms",
+                                    "text",
+                                    "speaker",
+                                    "words",
+                                    "agreement_score",
+                                    "flagged_for_review",
+                                    "contested_spans"
+                                ],
                                 "properties": {
                                     "id": {"type": "string", "format": "uuid"},
                                     "start_ms": {"type": "integer"},
@@ -496,6 +518,12 @@ fn schemas() -> Value {
                                     "words": {
                                         "type": "array",
                                         "items": {"$ref": "#/components/schemas/TranscriptWord"}
+                                    },
+                                    "agreement_score": {"type": ["number", "null"]},
+                                    "flagged_for_review": {"type": "boolean"},
+                                    "contested_spans": {
+                                        "type": "array",
+                                        "items": {"$ref": "#/components/schemas/TranscriptContestedSpan"}
                                     }
                                 }
                             },
@@ -562,7 +590,7 @@ fn schemas() -> Value {
                                     "title": {"type": ["string", "null"]},
                                     "destination": {"type": "string"},
                                     "media_type": {"type": "string"},
-                                    "policy": {"type": "object", "additionalProperties": true},
+                                    "policy": {"type": "object", "additionalProperties": true, "description": "Transcription policy; supports qa_flag_threshold (0..=1) to override the review threshold for this request."},
                                     "draft_mode": {"type": "string", "enum": ["server", "client"]},
                                     "expected_size_bytes": {"type": ["integer", "null"], "minimum": 0},
                                     "checksum_sha256": {
@@ -651,7 +679,7 @@ fn schemas() -> Value {
                                     "session_id": {"type": "string", "format": "uuid"},
                                     "destination": {"type": "string"},
                                     "media_type": {"type": "string"},
-                                    "policy": {"type": "object", "additionalProperties": true},
+                                    "policy": {"type": "object", "additionalProperties": true, "description": "Transcription policy; supports qa_flag_threshold (0..=1) to override the review threshold for this request."},
                                     "draft_mode": {"type": "string", "enum": ["server", "client"]},
                                     "expected_size_bytes": {"type": ["integer", "null"]},
                                     "checksum_sha256": {"type": ["string", "null"]},
@@ -716,7 +744,7 @@ fn schemas() -> Value {
                                     "session_id": {"type": "string", "format": "uuid"},
                                     "destination": {"type": "string"},
                                     "media_type": {"type": "string"},
-                                    "policy": {"type": "object", "additionalProperties": true},
+                                    "policy": {"type": "object", "additionalProperties": true, "description": "Transcription policy; supports qa_flag_threshold (0..=1) to override the review threshold for this request."},
                                     "draft_mode": {"type": "string", "enum": ["server", "client"]},
                                     "expected_size_bytes": {"type": ["integer", "null"]},
                                     "checksum_sha256": {"type": ["string", "null"]},
@@ -856,7 +884,7 @@ fn schemas() -> Value {
                                 "type": "object",
                                 "additionalProperties": false,
                                 "properties": {
-                                    "policy": {"type": "object", "additionalProperties": true}
+                                    "policy": {"type": "object", "additionalProperties": true, "description": "Transcription policy; supports qa_flag_threshold (0..=1) to override the review threshold for this request."}
                                 }
                             },
                             "FinalizeRecording": {
@@ -2039,11 +2067,25 @@ mod tests {
         let utterance = &schemas["TranscriptUtterance"];
         assert_required(
             utterance,
-            &["id", "start_ms", "end_ms", "text", "speaker", "words"],
+            &[
+                "id",
+                "start_ms",
+                "end_ms",
+                "text",
+                "speaker",
+                "words",
+                "agreement_score",
+                "flagged_for_review",
+                "contested_spans",
+            ],
         );
         assert_eq!(
             utterance["properties"]["words"]["items"]["$ref"],
             "#/components/schemas/TranscriptWord"
+        );
+        assert_eq!(
+            utterance["properties"]["contested_spans"]["items"]["$ref"],
+            "#/components/schemas/TranscriptContestedSpan"
         );
 
         let recording_transcript = &schemas["RecordingTranscript"];

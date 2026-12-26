@@ -10,7 +10,7 @@ pub use recording::{
     RecordingId, RecordingPartStatus, RecordingSource, RecordingStatus, derive_recording_status,
 };
 pub use session::{ConversationState, DraftAnnotation, DraftMode, SessionId, SessionStatus};
-pub use transcript::{Speaker, Transcript, TranscriptStatus, Utterance, Word};
+pub use transcript::{ContestedSpan, Speaker, Transcript, TranscriptStatus, Utterance, Word};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -163,6 +163,17 @@ mod tests {
         assert_eq!(JobId::new().0.get_version_num(), 7);
         assert_eq!(SessionId::new().0.get_version_num(), 7);
         assert_eq!(RecordingId::new().0.get_version_num(), 7);
+    }
+
+    #[test]
+    fn utterance_qa_fields_default_for_legacy_json() {
+        let utterance: Utterance = serde_json::from_str(
+            r#"{"id":"00000000-0000-0000-0000-000000000000","start_ms":0,"end_ms":1,"text":"hi","speaker":null,"words":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(utterance.agreement_score, None);
+        assert!(!utterance.flagged_for_review);
+        assert!(utterance.contested_spans.is_empty());
     }
 
     #[test]

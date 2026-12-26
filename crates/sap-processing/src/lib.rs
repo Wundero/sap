@@ -1,12 +1,14 @@
 //! Shared speech processing operations used by live and asynchronous callers.
 
+pub mod qa;
 mod rover;
 
 pub use rover::{
     PARAKEET_LANGUAGES, QWEN3_LANGUAGES, WHISPER_LANGUAGES, WeightedHypothesis, rover_vote,
-    rover_vote_hypotheses,
+    rover_vote_hypotheses, rover_vote_hypotheses_with_threshold,
 };
 
+use crate::qa::DEFAULT_QA_FLAG_THRESHOLD;
 use rover::{language_supported, normalize_language};
 
 mod speaker_match;
@@ -47,6 +49,9 @@ pub struct TranscribePolicy {
     /// Bounded untrusted hints assembled by the worker; never authoritative text.
     #[serde(skip)]
     pub hints: Vec<String>,
+    /// Agreement threshold below which consensus utterances are flagged for review.
+    #[serde(default)]
+    pub qa_flag_threshold: Option<f64>,
 }
 
 /// Audio input for a processing operation.
@@ -206,6 +211,10 @@ async fn transcribe_window(
             word.start_ms += offset_ms;
             word.end_ms += offset_ms;
         }
+        for span in &mut utterance.contested_spans {
+            span.start_ms += offset_ms;
+            span.end_ms += offset_ms;
+        }
         utterances.push(utterance);
     }
     Ok(())
@@ -264,13 +273,34 @@ fn silence_aware_window_end(samples: &[i16], window_samples: usize) -> usize {
 /// Runs several transcribers concurrently and merges successes with ROVER voting.
 pub struct MultiModelTranscriber {
     models: Vec<(Box<dyn Transcriber>, f32)>,
+    qa_flag_threshold: f64,
 }
 
 impl MultiModelTranscriber {
     /// Creates a multi-model transcriber with model voting weights.
     #[must_use]
     pub fn new(models: Vec<(Box<dyn Transcriber>, f32)>) -> Self {
-        Self { models }
+        Self {
+            models,
+            qa_flag_threshold: DEFAULT_QA_FLAG_THRESHOLD,
+        }
+    }
+
+    /// Sets the default review threshold used when a request does not override it.
+    #[must_use]
+    pub fn with_qa_flag_threshold(mut self, threshold: f64) -> Self {
+        self.qa_flag_threshold = threshold;
+        self
+    }
+
+    fn qa_flag_threshold(&self, policy: &TranscribePolicy) -> Result<f64, TranscribeError> {
+        let threshold = policy.qa_flag_threshold.unwrap_or(self.qa_flag_threshold);
+        if !threshold.is_finite() || !(0.0..=1.0).contains(&threshold) {
+            return Err(TranscribeError::new(
+                "qa_flag_threshold must be between 0 and 1",
+            ));
+        }
+        Ok(threshold)
     }
 
     fn eligible_models<'a>(
@@ -325,6 +355,7 @@ impl Transcriber for MultiModelTranscriber {
         if self.models.is_empty() {
             return Err(TranscribeError::new("no ASR models are configured"));
         }
+        let qa_flag_threshold = self.qa_flag_threshold(policy)?;
         let mut errors = Vec::new();
         let active = self.eligible_models(policy, &mut errors);
         if active.is_empty() {
@@ -344,7 +375,7 @@ impl Transcriber for MultiModelTranscriber {
                 errors.join("; ")
             )));
         }
-        rover_vote_hypotheses(hypotheses)
+        rover_vote_hypotheses_with_threshold(hypotheses, qa_flag_threshold)
     }
 
     fn supports_source(&self) -> bool {
@@ -360,6 +391,7 @@ impl Transcriber for MultiModelTranscriber {
         if self.models.is_empty() {
             return Err(TranscribeError::new("no ASR models are configured"));
         }
+        let qa_flag_threshold = self.qa_flag_threshold(policy)?;
         let mut errors = Vec::new();
         let active = self.eligible_models(policy, &mut errors);
         if active.is_empty() {
@@ -379,7 +411,7 @@ impl Transcriber for MultiModelTranscriber {
                 errors.join("; ")
             )));
         }
-        rover_vote_hypotheses(hypotheses)
+        rover_vote_hypotheses_with_threshold(hypotheses, qa_flag_threshold)
     }
 }
 
@@ -570,6 +602,9 @@ fn assign_speakers(utterances: &mut Vec<Utterance>, turns: &[DiarizationTurn]) {
     }
     let mut result = Vec::new();
     for mut utterance in utterances.drain(..) {
+        let agreement_score = utterance.agreement_score;
+        let flagged_for_review = utterance.flagged_for_review;
+        let contested_spans = utterance.contested_spans.clone();
         if utterance.words.is_empty() {
             if let Some(speaker) = best_speaker(utterance.start_ms, utterance.end_ms, turns) {
                 utterance.speaker = Some(Speaker {
@@ -617,6 +652,13 @@ fn assign_speakers(utterances: &mut Vec<Utterance>, turns: &[DiarizationTurn]) {
                     name: None,
                 }),
                 words,
+                agreement_score,
+                flagged_for_review,
+                contested_spans: contested_spans
+                    .iter()
+                    .filter(|span| span.start_ms <= end_ms && span.end_ms >= start_ms)
+                    .cloned()
+                    .collect(),
             });
         }
     }
@@ -1366,6 +1408,9 @@ impl Transcriber for PrimaryHttpTranscriber {
                 text,
                 speaker: None,
                 words,
+                agreement_score: None,
+                flagged_for_review: false,
+                contested_spans: Vec::new(),
             }],
         })
     }
@@ -1563,6 +1608,9 @@ impl Transcriber for SecondaryHttpTranscriber {
                 text: parsed.text,
                 speaker: None,
                 words,
+                agreement_score: None,
+                flagged_for_review: false,
+                contested_spans: Vec::new(),
             }],
         })
     }
@@ -1612,6 +1660,9 @@ impl Transcriber for SecondaryHttpTranscriber {
                 text: parsed.text,
                 speaker: None,
                 words,
+                agreement_score: None,
+                flagged_for_review: false,
+                contested_spans: Vec::new(),
             }],
         })
     }
@@ -1866,6 +1917,9 @@ mod tests {
             end_ms: 900,
             text: "hello world".into(),
             speaker: None,
+            agreement_score: None,
+            flagged_for_review: false,
+            contested_spans: Vec::new(),
             words: vec![
                 Word {
                     start_ms: 0,
@@ -1911,6 +1965,9 @@ mod tests {
             text: "only b".into(),
             speaker: None,
             words: Vec::new(),
+            agreement_score: None,
+            flagged_for_review: false,
+            contested_spans: Vec::new(),
         }];
         assign_speakers(&mut utterances, &turns);
         assert_eq!(utterances[0].speaker.as_ref().unwrap().id, "b");
@@ -2349,6 +2406,9 @@ mod tests {
                     text: self.words.join(" "),
                     speaker: None,
                     words,
+                    agreement_score: None,
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
                 }],
             })
         }
@@ -2550,5 +2610,73 @@ mod tests {
             .unwrap();
         assert_eq!(result.language.as_deref(), Some("zh"));
         assert_eq!(result.utterances[0].text, "我今天感觉很焦虑");
+    }
+
+    #[tokio::test]
+    async fn multi_model_applies_global_and_request_thresholds() {
+        let build = || {
+            let (first, _) = stub(vec!["hello"], Some("en"), Some(QWEN3_LANGUAGES));
+            let (second, _) = stub(vec!["hello", "extra"], Some("en"), Some(WHISPER_LANGUAGES));
+            let (third, _) = stub(vec!["hello"], Some("en"), Some(PARAKEET_LANGUAGES));
+            MultiModelTranscriber::new(vec![
+                (Box::new(first), 1.0),
+                (Box::new(second), 1.0),
+                (Box::new(third), 1.0),
+            ])
+        };
+        let audio = AudioInput {
+            bytes: &[],
+            media_type: "audio/wav",
+        };
+        let default = build()
+            .transcribe(audio, &TranscribePolicy::default())
+            .await
+            .unwrap();
+        assert!(default.utterances[0].flagged_for_review);
+
+        let lenient = build()
+            .with_qa_flag_threshold(0.5)
+            .transcribe(audio, &TranscribePolicy::default())
+            .await
+            .unwrap();
+        assert!(!lenient.utterances[0].flagged_for_review);
+
+        let strict_policy = TranscribePolicy {
+            qa_flag_threshold: Some(0.9),
+            ..Default::default()
+        };
+        let strict = build()
+            .with_qa_flag_threshold(0.5)
+            .transcribe(audio, &strict_policy)
+            .await
+            .unwrap();
+        assert!(strict.utterances[0].flagged_for_review);
+
+        let invalid = TranscribePolicy {
+            qa_flag_threshold: Some(1.5),
+            ..Default::default()
+        };
+        assert!(build().transcribe(audio, &invalid).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn multi_model_with_one_surviving_model_is_unscored() {
+        let (first, _) = stub(vec!["hello"], Some("en"), Some(QWEN3_LANGUAGES));
+        let transcriber = MultiModelTranscriber::new(vec![
+            (Box::new(first), 1.0),
+            (Box::new(FailingTranscriber), 1.0),
+        ]);
+        let result = transcriber
+            .transcribe(
+                AudioInput {
+                    bytes: &[],
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.utterances[0].agreement_score, None);
+        assert!(!result.utterances[0].flagged_for_review);
     }
 }

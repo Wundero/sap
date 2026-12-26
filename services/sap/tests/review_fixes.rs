@@ -49,6 +49,9 @@ impl Transcriber for FakeLive {
                 text: "hey there".into(),
                 speaker: None,
                 words: Vec::new(),
+                agreement_score: None,
+                flagged_for_review: false,
+                contested_spans: Vec::new(),
             }],
         })
     }

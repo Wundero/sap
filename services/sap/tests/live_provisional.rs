@@ -31,6 +31,9 @@ impl Transcriber for FakeLiveTranscriber {
                 text: "live".into(),
                 speaker: None,
                 words: Vec::new(),
+                agreement_score: None,
+                flagged_for_review: false,
+                contested_spans: Vec::new(),
             }],
         })
     }

@@ -1063,7 +1063,17 @@ fn schemas() -> Value {
             },
             "ModelDescriptor": {
                 "type": "object",
-                "required": ["id", "name", "version", "languages", "detects_language", "memory_bytes", "files"],
+                "required": [
+                    "id",
+                    "name",
+                    "version",
+                    "languages",
+                    "detects_language",
+                    "memory_bytes",
+                    "license",
+                    "attribution",
+                    "files",
+                ],
                 "properties": {
                     "id": {"type": "string"},
                     "name": {"type": "string"},
@@ -1071,6 +1081,8 @@ fn schemas() -> Value {
                     "languages": {"type": "array", "items": {"type": "string"}},
                     "detects_language": {"type": "boolean"},
                     "memory_bytes": {"type": ["integer", "null"]},
+                    "license": {"type": ["string", "null"]},
+                    "attribution": {"type": ["string", "null"]},
                     "files": {
                         "type": "array",
                         "items": {"$ref": "#/components/schemas/ModelFileDescriptor"}

@@ -156,6 +156,19 @@ pub fn rover_vote(hypotheses: Vec<(Transcript, f32)>) -> Result<Transcript, Tran
 pub fn rover_vote_hypotheses(
     hypotheses: Vec<WeightedHypothesis>,
 ) -> Result<Transcript, TranscribeError> {
+    if hypotheses.is_empty() {
+        return Err(TranscribeError::new("no ASR hypotheses were provided"));
+    }
+    if hypotheses
+        .iter()
+        .all(|hypothesis| words(&hypothesis.transcript).is_empty())
+    {
+        return Ok(Transcript {
+            status: TranscriptStatus::Final,
+            language: None,
+            utterances: Vec::new(),
+        });
+    }
     let mut inputs = hypotheses
         .into_iter()
         .filter(|hypothesis| !words(&hypothesis.transcript).is_empty())
@@ -169,7 +182,7 @@ pub fn rover_vote_hypotheses(
         .collect::<Vec<_>>();
     if inputs.is_empty() {
         return Err(TranscribeError::new(
-            "no ASR hypothesis contained recognized words",
+            "no ASR hypothesis supported the detected language",
         ));
     }
     let language = weighted_language(&inputs);
@@ -656,6 +669,23 @@ mod tests {
             },
             weight,
         )
+    }
+
+    #[test]
+    fn all_empty_hypotheses_produce_an_empty_transcript() {
+        let merged = rover_vote(vec![
+            hypothesis(&[], 1.0),
+            hypothesis_with_language(&[], 0.8, None),
+        ])
+        .unwrap();
+        assert_eq!(merged.status, TranscriptStatus::Final);
+        assert_eq!(merged.language, None);
+        assert!(merged.utterances.is_empty());
+    }
+
+    #[test]
+    fn no_hypotheses_is_still_an_error() {
+        assert!(rover_vote(vec![]).is_err());
     }
 
     #[test]

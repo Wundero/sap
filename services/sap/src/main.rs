@@ -106,8 +106,184 @@ async fn run_audit_command(args: &[String]) -> Result<(), Box<dyn std::error::Er
     }
 }
 
+fn run_eval_command(args: &[String]) -> Result<String, Box<dyn std::error::Error>> {
+    use sap_asr_eval::gate::{GateThresholds, GoldenSet, evaluate_gate};
+    use sap_asr_eval::runner::RunRecord;
+    let parsed = sap_asr_eval::cli::parse(
+        args,
+        &[
+            "--golden",
+            "--candidate",
+            "--current",
+            "--thresholds",
+            "--data-dir",
+            "--candidate-system",
+            "--current-system",
+            "--split",
+        ],
+        &["--json"],
+    )
+    .map_err(|message| -> Box<dyn std::error::Error> { message.into() })?;
+    let golden = GoldenSet::load_with_data_dir(
+        parsed.required("--golden")?,
+        parsed.optional("--data-dir").map(std::path::Path::new),
+    )?;
+    let candidate: RunRecord =
+        serde_json::from_slice(&std::fs::read(parsed.required("--candidate")?)?)?;
+    let current: RunRecord =
+        serde_json::from_slice(&std::fs::read(parsed.required("--current")?)?)?;
+    let thresholds = GateThresholds::load(parsed.required("--thresholds")?)?;
+    let split = sap_asr_eval::cli::parse_split(parsed.optional("--split").unwrap_or("test"))
+        .map_err(|message| -> Box<dyn std::error::Error> { message.into() })?;
+    let report = evaluate_gate(
+        &golden,
+        &candidate,
+        &current,
+        &thresholds,
+        split,
+        parsed.optional("--candidate-system"),
+        parsed.optional("--current-system"),
+    )?;
+    let rendered = if parsed.has_flag("--json") {
+        let mut text = serde_json::to_string_pretty(&report)?;
+        text.push('\n');
+        text
+    } else {
+        report.render_text()
+    };
+    if report.passed {
+        Ok(rendered)
+    } else {
+        Err(rendered.into())
+    }
+}
+
+async fn run_models_command(args: &[String]) -> Result<String, Box<dyn std::error::Error>> {
+    let command = args
+        .first()
+        .map(String::as_str)
+        .ok_or("usage: sap models promote --manifest <path> --manifest-dir <dir> | rollback --model <id> --manifest-dir <dir> | list [--model <id>]")?;
+    let rest = &args[1..];
+    let parsed = sap_asr_eval::cli::parse(
+        rest,
+        &["--manifest", "--manifest-dir", "--model", "--database-url"],
+        &["--json"],
+    )
+    .map_err(|message| -> Box<dyn std::error::Error> { message.into() })?;
+    let database_url = parsed
+        .optional("--database-url")
+        .map(str::to_owned)
+        .or_else(|| std::env::var("DATABASE_URL").ok())
+        .ok_or("DATABASE_URL is required")?;
+    let store = Store::connect(&database_url).await?;
+    let output = match command {
+        "promote" => {
+            let manifest = parsed.required("--manifest")?;
+            let manifest_dir = parsed.required("--manifest-dir")?;
+            let outcome = sap_server::model_lifecycle::promote(
+                &store,
+                std::path::Path::new(manifest),
+                std::path::Path::new(manifest_dir),
+            )
+            .await?;
+            let retired = outcome
+                .promotion
+                .retired
+                .as_ref()
+                .map_or_else(|| "none".to_owned(), |version| version.version.clone());
+            format!(
+                "promoted {} {} (active); retired {}\nmanifest: {}\n",
+                outcome.promotion.active.model_id,
+                outcome.promotion.active.version,
+                retired,
+                outcome.manifest_path.display()
+            )
+        }
+        "rollback" => {
+            let model = parsed.required("--model")?;
+            let manifest_dir = parsed.required("--manifest-dir")?;
+            let outcome = sap_server::model_lifecycle::rollback(
+                &store,
+                model,
+                std::path::Path::new(manifest_dir),
+            )
+            .await?;
+            let retired = outcome
+                .promotion
+                .retired
+                .as_ref()
+                .map_or_else(|| "none".to_owned(), |version| version.version.clone());
+            format!(
+                "rolled back {} to {}; retired {}\nmanifest: {}\n",
+                outcome.promotion.active.model_id,
+                outcome.promotion.active.version,
+                retired,
+                outcome.manifest_path.display()
+            )
+        }
+        "list" => {
+            let versions = store
+                .list_model_versions(parsed.optional("--model"))
+                .await?;
+            if parsed.has_flag("--json") {
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "versions": versions.iter().map(|version| serde_json::json!({
+                        "model_id": version.model_id,
+                        "version": version.version,
+                        "checksum": version.checksum,
+                        "active": version.active,
+                        "activated_at": version.activated_at,
+                        "retired_at": version.retired_at,
+                    })).collect::<Vec<_>>()
+                }))?
+            } else {
+                versions
+                    .iter()
+                    .map(|version| {
+                        format!(
+                            "{} {} {} activated={}{}\n",
+                            version.model_id,
+                            version.version,
+                            if version.active { "active" } else { "retired" },
+                            version.activated_at,
+                            version
+                                .retired_at
+                                .as_ref()
+                                .map_or_else(String::new, |at| format!(" retired={at}"))
+                        )
+                    })
+                    .collect::<String>()
+            }
+        }
+        other => return Err(format!("unknown models command {other:?}").into()),
+    };
+    Ok(output)
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("models") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        match run_models_command(&args).await {
+            Ok(output) => print!("{output}"),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
+    if std::env::args().nth(1).as_deref() == Some("eval") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        match run_eval_command(&args) {
+            Ok(output) => print!("{output}"),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("bootstrap-sysadmin") {
         init_tracing(None, None);
         if std::env::var("SAP_BOOTSTRAP_CONFIRM").as_deref() != Ok("1") {
@@ -206,6 +382,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )),
         None => None,
     };
+    if let Some(runtime) = model_runtime.clone()
+        && config.audit.retention_seconds > 0
+    {
+        let retention_seconds = config.audit.retention_seconds;
+        tokio::spawn(async move {
+            sap_server::model_pipeline::run_weight_retention(runtime, retention_seconds).await;
+        });
+    }
     let live_transcriber: Option<Arc<dyn Transcriber>> = if model_runtime.is_some() {
         None
     } else {

@@ -258,7 +258,8 @@ async fn run_command(args: &[String]) -> Result<String, String> {
         &value_options,
         &["--quick", "--overwrite", "--strict"],
     )?;
-    let corpus = Corpus::load(parsed.required("--corpus")?).map_err(|error| error.to_string())?;
+    let (corpus, corpus_commit) = Corpus::load_with_commit(parsed.required("--corpus")?)
+        .map_err(|error| error.to_string())?;
     let corpus = corpus
         .filtered(&parse_filter(&parsed)?)
         .map_err(|error| error.to_string())?;
@@ -300,6 +301,13 @@ async fn run_command(args: &[String]) -> Result<String, String> {
                 "cannot resume from existing run {output:?} (pass --overwrite to replace it): {error}"
             )
         })?;
+        if let Some(commit) = &run.corpus_commit
+            && commit != &corpus_commit
+        {
+            return Err(format!(
+                "existing run {output:?} was recorded against golden-set commit {commit}, but the corpus manifest is now {corpus_commit} (pass --overwrite to replace it)"
+            ));
+        }
         Some(run)
     };
     let progress_output = output.to_owned();
@@ -321,6 +329,7 @@ async fn run_command(args: &[String]) -> Result<String, String> {
     )
     .await
     .map_err(|error| error.to_string())?;
+    record.corpus_commit = Some(corpus_commit);
     record
         .excluded_by_allowed_uses
         .retain(|entry| entry.purpose != AllowedUse::Evaluation);
@@ -393,7 +402,8 @@ async fn e2e_command(args: &[String]) -> Result<String, String> {
             "--no-speaker-match",
         ],
     )?;
-    let corpus = Corpus::load(parsed.required("--corpus")?).map_err(|error| error.to_string())?;
+    let (corpus, corpus_commit) = Corpus::load_with_commit(parsed.required("--corpus")?)
+        .map_err(|error| error.to_string())?;
     let corpus = corpus
         .filtered(&parse_filter(&parsed)?)
         .map_err(|error| error.to_string())?;
@@ -487,6 +497,13 @@ async fn e2e_command(args: &[String]) -> Result<String, String> {
                 "cannot resume from existing run {output:?} (pass --overwrite to replace it): {error}"
             )
         })?;
+        if let Some(commit) = &run.corpus_commit
+            && commit != &corpus_commit
+        {
+            return Err(format!(
+                "existing run {output:?} was recorded against golden-set commit {commit}, but the corpus manifest is now {corpus_commit} (pass --overwrite to replace it)"
+            ));
+        }
         Some(run)
     };
     let progress_output = output.to_owned();
@@ -503,6 +520,7 @@ async fn e2e_command(args: &[String]) -> Result<String, String> {
         &mut on_progress,
     )
     .await?;
+    outcome.run.corpus_commit = Some(corpus_commit);
     if let Some(hardware) = parsed.optional("--hardware") {
         outcome.run.hardware = Some(hardware.to_owned());
     }
@@ -773,6 +791,7 @@ mod tests {
     fn run_record() -> RunRecord {
         RunRecord {
             corpus_version: "v1".into(),
+            corpus_commit: None,
             window_ms: 30_000,
             settings: serde_json::Value::Null,
             stage: ModelStage::Asr,
@@ -881,6 +900,7 @@ mod tests {
         };
         RunRecord {
             corpus_version: corpus.version.clone(),
+            corpus_commit: None,
             window_ms: 30_000,
             settings: serde_json::Value::Null,
             stage: ModelStage::Asr,

@@ -106,8 +106,8 @@ url = "http://onnx-diarization:8082"
 # embedding = { model = "pyannote-embed", url = "http://..." }
 # clustering = { model = "ahc", url = "http://..." }
 
-# Optional shadow evaluation models (audited and compliance-checked):
-# shadow = [{ model = "parakeet-tdt-v3", weight = 1.0, url = "http://onnx-parakeet:8084" }]
+# Optional shadow evaluation models (audited, compliance-checked, never affect output):
+# shadow = [{ model = "parakeet-tdt-v3", weight = 1.0, url = "http://onnx-parakeet:8084", share = 0.25 }]
 ```
 
 At load, SAP checks that:
@@ -163,5 +163,15 @@ for patient-data fields, and exported through a transactional outbox. See
 The active pipeline is an immutable snapshot of validated model bindings. The runtime
 watches manifest contents and rebuilds a new snapshot on change. Live sessions capture
 their snapshot when they start and workers resolve a snapshot per job, so a manifest edit
-only affects later sessions/jobs. Editing an existing version in place is refused and the
-last valid snapshot stays active.
+or promotion/rollback only affects later sessions/jobs. Editing an existing version in
+place is refused and the last valid snapshot stays active.
+
+## Promotion, rollback, shadow mode, and retired weights
+
+Use `sap models promote --manifest <candidate.toml> --manifest-dir <dir>` and
+`sap models rollback --model <id> --manifest-dir <dir>` to switch the active manifest
+for new sessions while recording manifest history in Postgres. Shadow slots support a
+`share` in `0.0..=1.0` (default `1.0`) selecting a deterministic share of sessions; they
+run after primary output is committed and never affect it. Retired weights stay cached
+and are pruned only after the audit retention period. See
+[model-evaluation.md](model-evaluation.md).

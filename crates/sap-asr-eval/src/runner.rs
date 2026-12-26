@@ -307,6 +307,9 @@ impl From<&ModelConfig> for ModelSpec {
 pub struct RunRecord {
     /// Corpus version evaluated.
     pub corpus_version: String,
+    /// SHA-256 of the exact corpus manifest bytes evaluated, when recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corpus_commit: Option<String>,
     /// Production chunk size.
     pub window_ms: u64,
     /// Recorded decode or runtime settings.
@@ -787,6 +790,7 @@ pub async fn run_with_transcribers_options(
         }
         None => RunRecord {
             corpus_version: corpus.version.clone(),
+            corpus_commit: None,
             window_ms,
             settings,
             stage: ModelStage::Asr,
@@ -961,6 +965,7 @@ pub async fn run_diarization_with_diarizers(
         }
         None => RunRecord {
             corpus_version: corpus.version.clone(),
+            corpus_commit: None,
             window_ms,
             settings,
             stage: ModelStage::Diarization,

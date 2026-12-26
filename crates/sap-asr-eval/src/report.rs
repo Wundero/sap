@@ -1919,6 +1919,7 @@ mod tests {
     fn run(corpus: &Corpus, model: &str, consensus: &str) -> RunRecord {
         RunRecord {
             corpus_version: corpus.version.clone(),
+            corpus_commit: None,
             window_ms: 30_000,
             settings: serde_json::Value::Null,
             stage: crate::runner::ModelStage::Asr,

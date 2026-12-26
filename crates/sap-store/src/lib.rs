@@ -4,6 +4,7 @@ mod audit;
 mod auth;
 mod grants;
 mod idempotency;
+mod lifecycle;
 mod quotas;
 mod recordings;
 mod webhooks;
@@ -18,6 +19,7 @@ pub use grants::{
     issue_principal_live_ticket_tx, revoke_resource_grant_tx,
 };
 pub use idempotency::{IdempotentClaim, IdempotentResponse};
+pub use lifecycle::{ModelPromotion, ModelVersionRecord};
 pub use quotas::{QuotaRequest, RateLimitDecision, reserve_quota_in_tx};
 pub use webhooks::{
     ClaimedDelivery, ClaimedVerification, EVENT_TYPES, WebhookDelivery, WebhookEndpoint,

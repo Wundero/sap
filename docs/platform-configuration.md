@@ -126,7 +126,8 @@ secret_access_key = "..."
   audio processing, keyed-hashed for patient-data fields, hash-chained and
   verifiable with `sap audit verify`; lookups use `sap audit query` or
   `GET /v1/audit-records`. `retention_seconds` defaults to six years
-  (`SAP_AUDIT_RETENTION_SECONDS`). Outbox sinks (`cloudtrail_lake` or `webhook`) are
+  (`SAP_AUDIT_RETENTION_SECONDS`) and also governs when retired model weights in the
+  verified cache may be pruned. Outbox sinks (`cloudtrail_lake` or `webhook`) are
   delivered from Postgres after being written in the audit transaction. See
   [model-audit.md](model-audit.md).
 - `SAP_LOG_FILTER` (or standard `RUST_LOG`) configures tracing filters, for example

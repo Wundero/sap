@@ -11,8 +11,8 @@ use sap_domain::{
     DraftAnnotation, DraftMode, ResourceOwner, SessionId, Transcript, TranscriptStatus,
 };
 use sap_processing::{
-    AudioInput, ComplianceRequirements, StreamingAudioDecoder, TranscribePolicy, Transcriber,
-    ValidatedPipeline, audio_duration_ms, decode_pcm16k, pcm16k_to_wav,
+    AudioInput, StreamingAudioDecoder, TranscribePolicy, Transcriber, audio_duration_ms,
+    decode_pcm16k, pcm16k_to_wav,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -289,8 +289,7 @@ pub(crate) async fn send(socket: &mut WebSocket, value: Value) -> Result<(), axu
 pub(crate) struct LiveSession {
     owner: ResourceOwner,
     record: sap_store::SessionRecord,
-    requirements: ComplianceRequirements,
-    current_bindings: Option<ValidatedPipeline>,
+    pipeline: Option<Arc<sap_processing::BuiltPipeline>>,
     spool_path: std::path::PathBuf,
     spool: Option<tokio::fs::File>,
     decoder: Option<StreamingAudioDecoder>,
@@ -322,7 +321,7 @@ impl LiveSession {
             .session_user_ref(owner, record.id)
             .await
             .unwrap_or(None);
-        let (transcriber, current_bindings) = match &state.pipeline {
+        let (transcriber, pipeline) = match &state.pipeline {
             Some(runtime) => {
                 let built = runtime
                     .pipeline_for(&requirements)
@@ -340,7 +339,7 @@ impl LiveSession {
                 crate::audit::ensure_audit_current(state, owner, Some(record.id), None, &records)
                     .await
                     .map_err(|error| error.to_string())?;
-                (Some(built.asr.clone()), Some(built.bindings.clone()))
+                (Some(built.asr.clone()), Some(built.clone()))
             }
             None => {
                 let records = crate::audit::plan_session_audit(
@@ -434,8 +433,7 @@ impl LiveSession {
         Ok(Self {
             owner,
             record,
-            requirements,
-            current_bindings,
+            pipeline,
             spool_path,
             spool: Some(spool),
             decoder,
@@ -465,39 +463,6 @@ impl LiveSession {
         &mut self,
         state: &AppState,
     ) -> Result<Option<(Transcript, Vec<i16>)>, String> {
-        if let Some(runtime) = &state.pipeline {
-            let built = runtime
-                .pipeline_for(&self.requirements)
-                .await
-                .map_err(|error| format!("compliance policy: {error}"))?;
-            if self.current_bindings.as_ref() != Some(&built.bindings) {
-                let subject_ref = state
-                    .store
-                    .session_user_ref(self.owner, self.record.id)
-                    .await
-                    .unwrap_or(None);
-                let records = crate::audit::records_for_bindings(
-                    &built.bindings,
-                    Some(runtime.window_ms()),
-                    &self.requirements,
-                    &self.record.policy,
-                    &subject_ref,
-                    Some(self.record.id),
-                    None,
-                );
-                crate::audit::ensure_audit_current(
-                    state,
-                    self.owner,
-                    Some(self.record.id),
-                    None,
-                    &records,
-                )
-                .await
-                .map_err(|error| error.to_string())?;
-                self.transcriber = Some(built.asr.clone());
-                self.current_bindings = Some(built.bindings.clone());
-            }
-        }
         let Some(transcriber) = self.transcriber.clone() else {
             return Ok(None);
         };
@@ -539,6 +504,15 @@ impl LiveSession {
             )
             .await
             .map_err(|error| error.to_string())?;
+        if let Some(pipeline) = self.pipeline.clone() {
+            crate::model_pipeline::spawn_shadow_evaluation(
+                pipeline,
+                self.record.id.to_string(),
+                wav,
+                "audio/wav".into(),
+                policy.clone(),
+            );
+        }
         for mut utterance in window.utterances {
             utterance.start_ms += self.processed_ms;
             utterance.end_ms += self.processed_ms;

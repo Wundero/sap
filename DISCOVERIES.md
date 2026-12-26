@@ -1578,3 +1578,31 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - **Test database note**: the pre-existing local `sap_test` database was stuck at
   migration 11 with a legacy row lacking `tenant_id`; compliance integration tests were
   verified against a fresh `sap_issue35_test` database instead of mutating the shared one.
+
+## External API and Postgres speaker sources (issue #53)
+
+- **Named-source configuration keeps credentials out of policies**: sysadmins define
+  `[speaker_sources.sources.<name>]` API/Postgres entries in server config and allow
+  them per app in `app_speaker_sources`; job policies store only source name and bounded
+  user ids (max 100). `NamedSpeakerSource` uses `deny_unknown_fields`, so legacy
+  per-request URL/connection/table fields are rejected at request creation, and the
+  policy is normalized before persistence. Credentials never enter Postgres policy rows,
+  API responses, audit details or error strings.
+- **One `SpeakerSource` trait, three implementations**: stored speakers reuse the
+  existing enrollment embeddings; external API and Postgres sources decode and embed
+  snippets at match time without writing back. Missing rows/404s/undecodable or
+  oversized snippets are skipped and recorded in `Transcript.skipped_speaker_ids`
+  rather than failing the job.
+- **External snippets follow #35 compliance**: every external source resolves a
+  `ComplianceDeclaration` conservatively as remote(`open`, retained, foreign) unless
+  declared otherwise, is checked for audio and embeddings at request validation and
+  worker execution, and bypasses the snippet cache when the session requires zero
+  retention. The process-memory cache is keyed by tenant/app/source/user, bounded and
+  expiring; `Cache-Control` `no-store`/`no-cache`/`max-age`/`must-revalidate` is respected with the
+  configured two-hour default.
+- **SSRF and SQL hardening**: API config rejects URL credentials/query/fragment,
+  allowed hosts must include the base host (defaulting to it), fetches restrict requests
+  to configured approved hosts with path-encoded user ids, disable redirects and proxies,
+  and bound time and response bytes (10 MiB). Postgres identifiers use the strict allowlist and double quoting, values are
+  bound, connections are ephemeral and run in `SET TRANSACTION READ ONLY` with
+  statement/query timeouts.

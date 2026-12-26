@@ -418,6 +418,7 @@ fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
         status: TranscriptStatus::Final,
         language: chunk.language.clone(),
         utterances,
+        skipped_speaker_ids: Vec::new(),
     }
 }
 
@@ -555,6 +556,7 @@ mod tests {
                     speaker: None,
                     words,
                 }],
+                skipped_speaker_ids: Vec::new(),
             })
         }
     }

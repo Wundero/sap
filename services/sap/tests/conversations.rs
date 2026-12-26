@@ -45,6 +45,7 @@ async fn conversation_turn_gets_answer_and_streams_spoken_reply() {
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,

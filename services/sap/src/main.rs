@@ -215,6 +215,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             store: store.clone(),
             auth: auth.clone(),
             audio_stores: config.audio_stores.clone(),
+            speaker_sources: config.speaker_sources.clone(),
             embedder: embedder.clone(),
             live_transcriber: live_transcriber.clone(),
             pipeline: model_runtime.clone(),
@@ -316,6 +317,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let audio_stores = config.audio_stores.clone();
             let transcriber = transcriber.clone();
             let embedder = embedder.clone();
+            let speaker_sources = config.speaker_sources.clone();
             let worker_id = format!("{}-{index}", config.worker_id);
             let queues = config.worker_queues.clone();
             let assembly_store = store.clone();
@@ -326,6 +328,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     audio_stores,
                     transcriber,
                     embedder,
+                    speaker_sources,
                     queues,
                     worker_id,
                     worker_compliance_profile,

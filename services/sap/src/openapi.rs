@@ -1688,6 +1688,13 @@ pub fn admin_document() -> Value {
             "admin",
         ),
         Op::new(
+            "/v1/admin/apps/{app_id}/speaker-sources",
+            "post",
+            "allowSpeakerSource",
+            "Allow a named speaker source",
+            "admin",
+        ),
+        Op::new(
             "/v1/admin/oidc-identities",
             "post",
             "bindOidcIdentity",

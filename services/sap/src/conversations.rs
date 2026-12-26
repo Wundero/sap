@@ -89,6 +89,7 @@ pub(crate) async fn create_conversation(
         request.policy.clone()
     };
     let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+    crate::speaker_sources::validate_policy(&state, owner, &mut policy, &requirements).await?;
     crate::compliance::validate_backends(&state, &requirements).await?;
     let config = json!({
         "voice": &request.voice,

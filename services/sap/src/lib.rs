@@ -19,6 +19,7 @@ pub mod recordings;
 pub mod retention;
 pub mod session;
 pub mod snippets;
+pub mod speaker_sources;
 pub mod tts;
 pub mod upload;
 pub mod wake;

@@ -171,6 +171,8 @@ pub fn rover_vote(hypotheses: Vec<(Transcript, f32)>) -> Result<Transcript, Tran
             speaker: None,
             words: words_out,
         }],
+
+        skipped_speaker_ids: Vec::new(),
     })
 }
 
@@ -274,6 +276,8 @@ mod tests {
                     speaker: None,
                     words,
                 }],
+
+                skipped_speaker_ids: Vec::new(),
             },
             weight,
         )

@@ -77,4 +77,7 @@ pub struct Transcript {
     pub language: Option<String>,
     /// Ordered spoken units.
     pub utterances: Vec<Utterance>,
+    /// Speaker or user identifiers whose reference snippets were missing or undecodable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_speaker_ids: Vec<String>,
 }

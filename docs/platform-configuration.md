@@ -68,6 +68,22 @@ region = "us-east-1"
 access_key_id = "..."
 secret_access_key = "..."
 # session_token = "..."
+
+[speaker_sources]
+default_cache_ttl_seconds = 7200 # fallback when Cache-Control is absent
+
+[speaker_sources.sources.directory]
+type = "api"
+base_url = "https://snippets.example.com"
+allowed_hosts = ["snippets.example.com"]
+# token = "..."
+
+[speaker_sources.sources.hr]
+type = "postgres"
+url = "postgres://readonly:password@db.example.com/hr"
+table_name = "speaker_snippets"
+user_id_column = "user_id"
+audio_snippet_column = "audio"
 ```
 
 - `roles` is `api`, `worker`, or both. A local process can run both; production can deploy
@@ -121,6 +137,12 @@ secret_access_key = "..."
 - Uploads select a destination with `POST /v1/audio?destination=archive`. Omission uses
   the default. The destination name and object key are stored with the audio metadata;
   workers resolve the same name from their own configuration.
+- `[speaker_sources.sources.<name>]` defines named external API (`type = "api"`) and
+  Postgres (`type = "postgres"`) speaker sources. Credentials, URLs, table and column
+  names stay in this file; jobs reference only the source name and user ids. Each source
+  may declare a `[compliance]` profile and is checked against session compliance rules.
+  `POST /v1/admin/apps/{app_id}/speaker-sources` allows a source for an app. See
+  [speaker-snippets.md](speaker-snippets.md).
 - `SAP_MODEL_MANIFEST` points to a JSON manifest of on-device models, each file declaring an
   upstream URL and SHA-256. `SAP_MODEL_CACHE_DIR` (default system temp `sap-models`)
   stores verified downloads. The API serves the manifest at `GET /v1/models` and files at

@@ -271,6 +271,8 @@ mod tests {
                 }),
                 words: Vec::new(),
             }],
+
+            skipped_speaker_ids: Vec::new(),
         };
         let candidates = vec![SpeakerCandidate {
             external_id: "customer-1".into(),

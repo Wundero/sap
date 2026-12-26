@@ -60,6 +60,9 @@ pub struct TranscribePolicy {
     /// Optional restriction to these caller-owned speaker identities.
     #[serde(default)]
     pub speaker_ids: Vec<String>,
+    /// Configured named external speaker source and the caller's user ids.
+    #[serde(default)]
+    pub speaker_source: Option<NamedSpeakerSource>,
     /// Minimum cosine similarity for matching a speaker snippet, in `0.0..=1.0`.
     pub speaker_match_threshold: Option<f32>,
     /// Whether untrusted client drafts may be supplied as final-pass hints.
@@ -71,6 +74,25 @@ pub struct TranscribePolicy {
     /// Effective compliance constraints for this request, resolved by the API.
     #[serde(default)]
     pub compliance: Option<ComplianceRequirements>,
+}
+
+/// Maximum number of speaker or user identifiers accepted in one request.
+pub const MAX_SPEAKER_IDS: usize = 100;
+
+/// Request selection of a configured named speaker source.
+///
+/// Only the configured source name and caller-owned user identifiers are accepted;
+/// URLs, connection strings and table/column names belong to administrator
+/// configuration, never to job policies.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NamedSpeakerSource {
+    /// Name of a configured speaker source allowed for the calling app.
+    #[serde(alias = "source")]
+    pub name: String,
+    /// Caller-owned user identifiers to fetch snippets for.
+    #[serde(default)]
+    pub user_ids: Vec<String>,
 }
 
 /// Audio input for a processing operation.
@@ -186,6 +208,8 @@ impl Transcriber for ChunkedTranscriber {
             status: TranscriptStatus::Final,
             language,
             utterances,
+
+            skipped_speaker_ids: Vec::new(),
         })
     }
 }
@@ -1326,6 +1350,8 @@ impl Transcriber for PrimaryHttpTranscriber {
                 speaker: None,
                 words,
             }],
+
+            skipped_speaker_ids: Vec::new(),
         })
     }
 }
@@ -1515,6 +1541,8 @@ impl Transcriber for SecondaryHttpTranscriber {
                 speaker: None,
                 words,
             }],
+
+            skipped_speaker_ids: Vec::new(),
         })
     }
 
@@ -1560,6 +1588,8 @@ impl Transcriber for SecondaryHttpTranscriber {
                 speaker: None,
                 words,
             }],
+
+            skipped_speaker_ids: Vec::new(),
         })
     }
 }

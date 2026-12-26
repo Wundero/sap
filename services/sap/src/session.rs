@@ -82,6 +82,7 @@ pub(crate) async fn create_session(
         request.policy
     };
     let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+    crate::speaker_sources::validate_policy(&state, owner, &mut policy, &requirements).await?;
     crate::compliance::validate_backends(&state, &requirements).await?;
     let Some(key) = key else {
         let reservation = crate::quotas::Reservation::create(
@@ -326,6 +327,8 @@ impl LiveSession {
                 status: TranscriptStatus::Provisional,
                 language: None,
                 utterances: Vec::new(),
+
+                skipped_speaker_ids: Vec::new(),
             });
         let processed_ms = transcript
             .utterances

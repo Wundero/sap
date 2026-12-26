@@ -32,6 +32,8 @@ impl Transcriber for FakeLiveTranscriber {
                 speaker: None,
                 words: Vec::new(),
             }],
+
+            skipped_speaker_ids: Vec::new(),
         })
     }
 }
@@ -67,6 +69,7 @@ async fn server_mode_publishes_provisional_transcript_over_websocket() {
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: Some(Arc::new(FakeLiveTranscriber)),
         pipeline: None,

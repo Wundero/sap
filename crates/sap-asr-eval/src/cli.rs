@@ -333,6 +333,7 @@ mod tests {
                 version: "1".into(),
                 url: "http://example.test".into(),
                 weight: 1.0,
+                languages: None,
             }],
             systems: BTreeMap::from([(
                 "consensus".into(),
@@ -378,6 +379,7 @@ mod tests {
                     version: "1".into(),
                     url: "http://example.test".into(),
                     weight: first,
+                    languages: None,
                 },
                 ModelConfig {
                     name: "two".into(),
@@ -385,6 +387,7 @@ mod tests {
                     version: "1".into(),
                     url: "http://example.test".into(),
                     weight: second,
+                    languages: None,
                 },
             ],
         }
@@ -416,6 +419,7 @@ mod tests {
                     version: model.version.clone(),
                     url: model.url.clone(),
                     weight: model.weight,
+                    languages: model.languages.clone(),
                 })
                 .collect(),
             systems: BTreeMap::from([

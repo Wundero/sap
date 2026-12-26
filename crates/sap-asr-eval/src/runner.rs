@@ -3,15 +3,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use async_trait::async_trait;
 use sap_domain::{Transcript, TranscriptStatus, Utterance};
 use sap_processing::{
     AudioInput, ChunkedTranscriber, MultiModelTranscriber, PrimaryHttpTranscriber,
-    SecondaryHttpTranscriber, TertiaryHttpTranscriber, TranscribePolicy, Transcriber, rover_vote,
+    SecondaryHttpTranscriber, TertiaryHttpTranscriber, TranscribeError, TranscribePolicy,
+    Transcriber, rover_vote,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::capture::{Capture, CapturedTranscript, RecordingTranscriber, SystemResult};
 use crate::manifest::Corpus;
+use crate::normalize::same_language;
 
 /// Production model service family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +41,9 @@ pub struct ModelConfig {
     pub url: String,
     /// Weight passed to the production consensus.
     pub weight: f32,
+    /// Languages this model supports. Omit when unknown or unrestricted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub languages: Option<Vec<String>>,
 }
 
 /// Runner configuration.
@@ -110,6 +116,29 @@ impl RunnerConfig {
                     model.name
                 )));
             }
+            if let Some(languages) = &model.languages {
+                if languages.is_empty() {
+                    return Err(RunConfigError::Invalid(format!(
+                        "model {:?} languages must not be empty; omit the field to allow all",
+                        model.name
+                    )));
+                }
+                let mut seen = BTreeSet::new();
+                for language in languages {
+                    if language.trim().is_empty() {
+                        return Err(RunConfigError::Invalid(format!(
+                            "model {:?} has an empty supported language",
+                            model.name
+                        )));
+                    }
+                    if !seen.insert(language.to_ascii_lowercase()) {
+                        return Err(RunConfigError::Invalid(format!(
+                            "model {:?} repeats supported language {language:?}",
+                            model.name
+                        )));
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -128,6 +157,9 @@ pub struct ModelSpec {
     pub url: String,
     /// Consensus weight.
     pub weight: f32,
+    /// Languages this model supports, when declared in the runner configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub languages: Option<Vec<String>>,
 }
 
 /// Complete saved run, including item-level hypotheses.
@@ -168,6 +200,7 @@ pub async fn run_corpus(
                 version: model.version.clone(),
                 url: model.url.clone(),
                 weight: model.weight,
+                languages: model.languages.clone(),
             },
             inner,
         ));
@@ -205,8 +238,12 @@ pub async fn run_with_transcribers(
     for (spec, inner) in models {
         let capture = Capture::default();
         captured.push((spec.name.clone(), capture.clone()));
+        let guarded: Box<dyn Transcriber> = Box::new(LanguageGuard {
+            inner,
+            languages: spec.languages.clone(),
+        });
         weighted.push((
-            Box::new(RecordingTranscriber::new(inner, capture)) as Box<dyn Transcriber>,
+            Box::new(RecordingTranscriber::new(guarded, capture)) as Box<dyn Transcriber>,
             spec.weight,
         ));
         specs.push(spec);
@@ -276,6 +313,29 @@ pub async fn run_with_transcribers(
         models: specs,
         systems,
     })
+}
+
+struct LanguageGuard {
+    inner: Box<dyn Transcriber>,
+    languages: Option<Vec<String>>,
+}
+
+#[async_trait]
+impl Transcriber for LanguageGuard {
+    async fn transcribe(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        if let (Some(languages), Some(language)) = (&self.languages, &policy.language)
+            && !languages
+                .iter()
+                .any(|supported| same_language(supported, language))
+        {
+            return Err(TranscribeError(format!("unsupported language {language}")));
+        }
+        self.inner.transcribe(audio, policy).await
+    }
 }
 
 /// Recomputes consensus from saved word-level hypotheses with new voting weights.
@@ -617,6 +677,7 @@ mod tests {
             version: "test-1".into(),
             url: "http://example.test".into(),
             weight,
+            languages: None,
         }
     }
 
@@ -627,6 +688,7 @@ mod tests {
             version: "test-1".into(),
             url: "http://example.test".into(),
             weight,
+            languages: None,
         }
     }
 
@@ -815,6 +877,56 @@ mod tests {
         assert!(!consensus.is_usable());
     }
 
+    #[tokio::test]
+    async fn model_unsupported_language_is_not_called_or_voted() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("one.wav");
+        write_audio(&path);
+        let mut corpus = corpus();
+        corpus.items[0].reference.segments[0].language = "zh".into();
+        corpus.items[0].reference.segments[0].text = "你好".into();
+        let mut english_only = spec("english_only", 1.0);
+        english_only.languages = Some(vec!["en".into()]);
+        let models: Vec<(ModelSpec, Box<dyn Transcriber>)> = vec![
+            (
+                english_only,
+                Box::new(Fixed {
+                    text: "hello".into(),
+                    fail: false,
+                }),
+            ),
+            (
+                spec("multilingual", 1.0),
+                Box::new(Fixed {
+                    text: "ni hao".into(),
+                    fail: false,
+                }),
+            ),
+        ];
+        let record = run_with_transcribers(
+            &corpus,
+            directory.path(),
+            1_000,
+            serde_json::Value::Null,
+            models,
+        )
+        .await
+        .unwrap();
+        let unsupported = &record.systems["english_only"]["one"];
+        assert!(!unsupported.is_usable());
+        assert!(
+            unsupported
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("unsupported language zh")
+        );
+        assert_eq!(
+            record.systems["consensus"]["one"].transcript.as_deref(),
+            Some("ni hao ni hao")
+        );
+    }
+
     #[test]
     fn configuration_rejects_bad_weights_and_reserved_names() {
         let base = RunnerConfig {
@@ -826,6 +938,7 @@ mod tests {
                 version: "1".into(),
                 url: "http://example.test".into(),
                 weight: 1.0,
+                languages: None,
             }],
         };
         base.validate().unwrap();
@@ -834,8 +947,11 @@ mod tests {
         bad.models[0].weight = 0.0;
         assert!(bad.validate().is_err());
 
-        let mut reserved = base;
+        let mut reserved = base.clone();
         reserved.models[0].name = "consensus".into();
         assert!(reserved.validate().is_err());
+        let mut empty_languages = base;
+        empty_languages.models[0].languages = Some(Vec::new());
+        assert!(empty_languages.validate().is_err());
     }
 }

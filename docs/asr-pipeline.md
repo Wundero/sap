@@ -40,8 +40,9 @@ The sherpa-onnx Whisper decoder does not expose log-probabilities, so Whisper to
 back to confidence 1.0. Confidence breaks equal-weight voting ties; model weights remain
 the primary ranking signal because confidence calibration differs between model families.
 
-The shared processing pipeline then runs optional diarization and snippet matching on the
-merged transcript.
+The shared processing pipeline decodes encoded input once to 16 kHz mono WAV and shares it
+with ASR and optional diarization; workers decode once more only when speaker matching is
+configured, then reuse that WAV for ASR, diarization, and speaker embedding clips.
 
 ## Evaluation
 

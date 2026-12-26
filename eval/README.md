@@ -15,7 +15,7 @@ cargo build -p sap-asr-eval
 ```
 
 Acquire the pilot and verify its checksums. Media lives outside git, under the data
-directory:
+directory (the acquisition tool refuses a data directory inside the repository):
 
 ```bash
 python3 eval/tools/acquire_pilot.py \
@@ -24,6 +24,24 @@ python3 eval/tools/acquire_pilot.py \
 target/debug/sap-asr-eval validate --corpus eval/corpus/pilot-v3.json
 target/debug/sap-asr-eval fetch --corpus eval/corpus/pilot-v3.json --data-dir /srv/sap-eval
 ```
+
+The same command acquires the expanded English/French/Spanish corpus, verifies every
+downloaded file against the manifest checksums, writes `eval/corpus/coverage-v1.json`,
+and is idempotent: rerunning it reuses and verifies files already present instead of
+downloading them again. `--verify-only` checks an existing data directory without
+downloading:
+
+```bash
+python3 eval/tools/acquire_pilot.py \
+  --spec eval/acquisition/corpus-v1.json --data-dir /srv/sap-eval
+python3 eval/tools/acquire_pilot.py \
+  --spec eval/acquisition/corpus-v1.json --data-dir /srv/sap-eval --verify-only
+```
+
+Targets, licence reviews, and known gaps are in [COVERAGE.md](COVERAGE.md). In
+particular, no Spanish-only open conversation corpus is used, Bangor Miami is held out
+pending consent/privacy review, and noisy-room/French and Spanish long-form targets are
+reported gaps.
 
 Point [models.example.json](models.example.json) at the running model services, then run and
 report:
@@ -270,6 +288,31 @@ from a pinned development archive and converted from float WAV to mono PCM16. Ea
 `source` records those details. The pilot manifest includes a named `quick` subset of one
 English FLEURS, one French FLEURS, one Spanish FLEURS, and one AMI item.
 
+### Expanded corpus (`corpus-v1`)
+
+`eval/acquisition/corpus-v1.json` configures 60 FLEURS read-speech clips (20 per language,
+split 8 dev / 12 test across the pinned FLEURS dev and test splits), six full AMI headset
+meetings plus two distant-array meetings with manual speaker turns, four PriMock57 mock
+clinical consultations (doctor/patient mixed, no real patients), one SUMM-RE French
+conversation from the example subset (share-alike reference text externalized), a composed
+English/French/Spanish turn recording, and composed English recordings over one hour and
+over two hours. Targets and gaps for each language and category are listed in
+[COVERAGE.md](COVERAGE.md).
+
+FLEURS does not publish a speaker ID column. Its TSV column 0 is the sentence ID shared
+across languages (for example `1620` appears in both English and French); the expanded
+adapter records it as `sentence id`, uses the archive member as the session, and sets
+`speaker_count: 1`. Two clips from the same FLEURS sentence prompt are not assumed to be
+the same speaker. New manifests must keep dev and test sessions disjoint and are rejected
+if a natural multi-speaker item lacks speaker turns, a reference is not `human_verified`,
+or a source licence was not marked reviewed.
+
+Each source in the spec may carry a `license_review` record with the check date, evidence
+URL, and notes. `require_reviewed_licenses: true` makes acquisition refuse any source
+without one, and placeholder licences such as `NOASSERTION` or `UNKNOWN` are rejected.
+Downloaded audio and externalized reference files stay under the external data directory
+and are covered by `.gitignore` patterns for repository-local paths.
+
 ## Adding a source
 
 The acquisition specification is data-driven. Add an entry under `sources` with an `id`,
@@ -280,4 +323,6 @@ the single source recording, for example `["webm_opus", "mp3", "wav_48k"]`, and
 `reference_external: true` (with an optional `reference_url` template containing `{id}`)
 writes reference JSON under `references/` and records its path, checksum, and URL in the
 manifest instead of committing the text. Run `python3 eval/tools/acquire_pilot.py --spec
-<spec> --data-dir <dir>` to fetch, convert, generate variants, and write the manifest.
+<spec> --data-dir <dir>` to fetch, convert, generate variants, verify checksums, write the
+manifest and coverage report, and skip files that are already present and valid. Adapters
+should check `cached_item` before network work so reruns are offline for completed items.

@@ -1289,6 +1289,7 @@ impl Transcriber for PrimaryHttpTranscriber {
                     format!(" {token}")
                 },
                 confidence: Some(confidences[index]),
+                estimated: true,
             })
             .collect::<Vec<_>>();
         let utterance_end = words.last().map_or(duration_ms, |word| word.end_ms);
@@ -1581,6 +1582,7 @@ fn response_words(tokens: &[Token]) -> Vec<Word> {
                 end_ms,
                 text: trimmed.to_owned(),
                 confidence: Some(token.confidence as f32),
+                estimated: false,
             },
             1,
         ));
@@ -1748,6 +1750,12 @@ mod tests {
         assert_eq!(result.utterances[0].text, "hello world");
         assert_eq!(result.utterances[0].end_ms, 900);
         assert_eq!(result.utterances[0].words.len(), 2);
+        assert!(
+            result.utterances[0]
+                .words
+                .iter()
+                .all(|word| !word.estimated)
+        );
     }
 
     #[tokio::test]
@@ -1789,12 +1797,14 @@ mod tests {
                     end_ms: 400,
                     text: "hello".into(),
                     confidence: None,
+                    estimated: false,
                 },
                 Word {
                     start_ms: 400,
                     end_ms: 900,
                     text: " world".into(),
                     confidence: None,
+                    estimated: false,
                 },
             ],
         }];
@@ -1901,6 +1911,12 @@ mod tests {
             .unwrap();
         assert_eq!(transcript.utterances[0].text, "hello world");
         assert_eq!(transcript.utterances[0].words.len(), 2);
+        assert!(
+            transcript.utterances[0]
+                .words
+                .iter()
+                .all(|word| word.estimated)
+        );
         assert_eq!(transcript.language, None);
     }
 

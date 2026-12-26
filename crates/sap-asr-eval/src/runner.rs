@@ -542,6 +542,7 @@ mod tests {
                     end_ms: u64::try_from(index * 100 + 100).unwrap(),
                     text: format!(" {word}"),
                     confidence: Some(1.0),
+                    estimated: false,
                 })
                 .collect();
             Ok(Transcript {

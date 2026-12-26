@@ -38,6 +38,9 @@ pub struct Word {
     pub text: String,
     /// Optional model confidence.
     pub confidence: Option<f32>,
+    /// Whether the time range was estimated rather than reported by the model.
+    #[serde(default)]
+    pub estimated: bool,
 }
 
 /// How a speaker is identified in a transcript.

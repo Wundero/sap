@@ -132,6 +132,51 @@ jobs:
             target
           key: ${{ runner.os }}-cargo-v2-${{ hashFiles('**/Cargo.lock') }}
 
+  server-image:
+    name: Server image (build + health)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: sap
+          POSTGRES_USER: sap
+          POSTGRES_PASSWORD: sap
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U sap -d sap"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Validate Compose config
+        run: docker compose -f docker/platform-compose.yml config --quiet
+      - name: Build sap-server image
+        run: docker build -f services/sap/Dockerfile -t sap-server:ci .
+      - name: Verify non-root user and ffmpeg
+        run: |
+          test "$(docker run --rm --entrypoint id sap-server:ci -u)" != "0"
+          docker run --rm --entrypoint ffmpeg sap-server:ci -version
+      - name: Start sap-server and check health endpoint
+        run: |
+          docker run -d --name sap-server-ci --network host \
+            -e DATABASE_URL=postgres://sap:sap@localhost:5432/sap \
+            -e SAP_ROLES=api \
+            sap-server:ci
+          for attempt in $(seq 1 60); do
+            body="$(curl -fsS http://127.0.0.1:8080/health 2>/dev/null || true)"
+            if [ "$body" = "ok" ]; then
+              echo "health endpoint returned ok"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs sap-server-ci
+          exit 1
+
   python-services:
     name: Python model services (${{ matrix.service }})
     runs-on: ubuntu-latest

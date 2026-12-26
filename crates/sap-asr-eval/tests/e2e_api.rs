@@ -14,8 +14,8 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use sap_asr_eval::e2e::{E2eConfig, E2eMargins, RecordingOutcome, run_e2e};
 use sap_asr_eval::manifest::{
-    Access, AudioSource, AudioVariant, Corpus, Item, License, Origin, Reference, ReferenceKind,
-    Segment, Split, Tags,
+    Access, AllowedUse, AudioSource, AudioVariant, Corpus, Item, License, Origin, Reference,
+    ReferenceKind, Segment, Source, Split, Tags,
 };
 use sap_asr_eval::runner::{EvaluationMode, LanguageMode, ModelConfig, ModelKind, RunnerConfig};
 use serde_json::{Value, json};
@@ -901,4 +901,63 @@ async fn e2e_cli_matches_filters_reports_and_exit_codes() {
     assert!(failed_run_path.exists());
     assert_eq!(state.recordings.lock().unwrap().len(), 0);
     assert_eq!(state.speakers.lock().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn e2e_filters_evaluation_uses_and_supports_strict() {
+    let directory = tempfile::tempdir().unwrap();
+    let corpus_path = directory.path().join("corpus.json");
+    let models_path = directory.path().join("models.json");
+    let run_path = directory.path().join("run.json");
+    let mut corpus = make_corpus(directory.path());
+    corpus.schema = 2;
+    corpus.sources = BTreeMap::from([(
+        "tuning_only".into(),
+        Source {
+            allowed_uses: vec![AllowedUse::Tuning],
+        },
+    )]);
+    corpus.items[0].source_id = Some("tuning_only".into());
+    std::fs::write(&corpus_path, serde_json::to_vec(&corpus).unwrap()).unwrap();
+    std::fs::write(
+        &models_path,
+        serde_json::to_vec(&json!({
+            "models": [{
+                "name": "test",
+                "kind": "onnx_asr",
+                "version": "1",
+                "url": "http://127.0.0.1:1",
+                "weight": 1.0
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let args = vec![
+        "e2e".to_owned(),
+        "--corpus".into(),
+        corpus_path.display().to_string(),
+        "--data-dir".into(),
+        directory.path().display().to_string(),
+        "--models".into(),
+        models_path.display().to_string(),
+        "--server-url".into(),
+        "http://127.0.0.1:1".into(),
+        "--database-url".into(),
+        "postgres://sap:sap@127.0.0.1:1/sap".into(),
+        "--output".into(),
+        run_path.display().to_string(),
+    ];
+    let error = sap_asr_eval::cli::execute(&args).await.unwrap_err();
+    assert!(
+        error.contains("no items remain allowed for evaluation"),
+        "{error}"
+    );
+    assert!(error.contains("tuning_only"), "{error}");
+
+    let mut strict_args = args;
+    strict_args.push("--strict".into());
+    let error = sap_asr_eval::cli::execute(&strict_args).await.unwrap_err();
+    assert!(error.contains("strict"), "{error}");
+    assert!(error.contains("tuning_only"), "{error}");
 }

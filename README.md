@@ -72,6 +72,7 @@ the path of the process handling real-time audio.
 | [Conversations](docs/conversations.md) | Agent turns and voice WebSocket |
 | [ASR pipeline](docs/asr-pipeline.md) | Qwen3/Parakeet/Whisper models, weights, ROVER |
 | [Model protocols](docs/model-protocols.md) | Windowed requests and storage-source fetching |
+| [Model scout](docs/model-scout.md) | Weekly discovery, candidate manifests, digest, review-only workflow |
 | [Auth and quotas](docs/auth-and-quotas.md) | Credential, tenancy, quota, rates, breakers |
 | [Queues and retention](docs/queues-and-retention.md) | Partitions, priorities, NOTIFY, retention |
 | [SDK gaps](docs/sdk-gaps.md) | Future client capabilities |

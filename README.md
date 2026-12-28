@@ -73,6 +73,7 @@ audio with `ffmpeg`; the container image includes it, and host runs need it on `
 | [Configuration](docs/platform-configuration.md) | TOML and environment reference |
 | [Deployment](docs/platform-deployment.md) | Container image, Compose profiles, RTX 4090 run, credentials |
 | [Testing](docs/platform-testing.md) | Postgres and SeaweedFS test containers |
+| [Long-session E2E](docs/long-session-e2e.md) | Local hour/2-3h recording path and fake-model test |
 | [Sessions](docs/sessions.md) | Streaming input, drafts, provisional/final transcripts |
 | [Transcripts](docs/transcripts.md) | Canonical transcript persistence |
 | [Speaker snippets](docs/speaker-snippets.md) | Enrollment API and matching |

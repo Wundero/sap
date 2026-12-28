@@ -128,7 +128,8 @@ API path differs from production by using the in-process test API/worker harness
    `SAP_ASR_TERTIARY_URL` is Parakeet, and `SAP_ASR_PRIMARY_URL` (Qwen3) is optional. The
    scenario requires at least one ASR URL and a diarization URL; supplying both speaker
    samples requires `SAP_EMBEDDING_URL` and checks that both enrolled external IDs appear
-   in the final transcript.
+   in the final transcript. The 2-hour RTX 4090 run recorded below used Qwen3-ASR as
+   primary (on the GPU) and Parakeet as tertiary; Whisper is optional.
 
 5. Expected result: the recording reaches `ready`, the final transcript is non-empty with
    ordered timestamps inside the decoded duration, the assembled audio bytes match the
@@ -139,10 +140,9 @@ API path differs from production by using the in-process test API/worker harness
 
 ### Run record
 
-Record the host, model versions, audio duration and outcome here when the RTX 4090 run is
-performed. No real-weight run is checked in with this test addition; the fake-model run is
-the verified CI-independent path.
+The fake-model run remains the verified CI-independent path; this record captures the
+manual real-weight run on the RTX 4090 host.
 
 | Host | Models | Recording | Result |
 |---|---|---|---|
-| NVIDIA GeForce RTX 4090 | Whisper large-v3, Parakeet-TDT 0.6B v3, Pyannote segmentation + 3D-Speaker embedding | 2-3 hour two-speaker WebM/Opus | Pending manual run |
+| NVIDIA GeForce RTX 4090 host (CUDA GPU for Qwen3-ASR, 32-core CPU) | Qwen3-ASR-1.7B (`Qwen/Qwen3-ASR-1.7B-hf`, revision `bcd2b5b`, bf16 CUDA), Parakeet-TDT 0.6B v3 (int8 ONNX), Pyannote segmentation 3.0 + 3D-Speaker embedding | 2-hour (7200.008 s) two-speaker WebM/Opus (24 kbps) with long silences and a trailing utterance, plus two 10 s enrolled speaker WAVs | Passed (373 s): non-empty transcript with ordered timestamps inside the duration, both enrolled speakers matched, assembled bytes equal the uploaded WebM. Run 2026-12-27. |

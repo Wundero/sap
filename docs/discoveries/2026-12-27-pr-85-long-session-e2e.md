@@ -35,6 +35,13 @@
   speakers, matching realistic turn gaps. The RTX 4090 real-weight procedure is documented
   in `docs/long-session-e2e.md`, and the compose `asr` profile now includes
   `onnx-diarization` on loopback port 8082.
+- **Mixed-model ROVER timestamps**: a 2-hour RTX 4090 run with Qwen3-ASR (no token
+  timestamps, distributed word times) and Parakeet (token timestamps) produced
+  out-of-order final word times because ROVER picked each slot's representative
+  independently. `rover_vote` now advances output word times monotonically while keeping
+  slot order. The rerun passed structural checks (ordered timestamps inside the decoded
+  duration), matched both enrolled speakers, and verified exact assembled WebM bytes in
+  373 s.
 - **Scenario cleanup and validation**: the scenario validates/builds the transcriber
   before mutating the test database, and aborts its server/workers plus removes its temp
   directory and best-effort deletes created entities on both success and error paths.

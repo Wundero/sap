@@ -97,7 +97,7 @@ function replacementWords(span: CorrectionSpan, original: TranscriptWord[]): Tra
   const tokens = span.text.trim().split(/\s+/).filter((token) => token.length > 0);
   const fromMs = span.from_ms ?? original[span.from_word_index]?.start_ms ?? 0;
   const toMs = span.to_ms ?? fromMs;
-  return tokens.map((token, index) => ({
+  return tokens.map((token) => ({
     id: newWordId(),
     start_ms: fromMs,
     end_ms: Math.max(fromMs, toMs),

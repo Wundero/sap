@@ -80,9 +80,10 @@ target/debug/sap-asr-eval run \
 
 `--language-mode auto` omits the reference language hint so model detection is exercised;
 the default `given` passes the single reference language for single-language items. Reports
-print language detection accuracy for auto-detected runs (or whenever results report a
-detected language). `--task diarization` runs a diarization model alone over the same
-corpus and filters, saving speaker turns under `diarization` in the run file.
+print language detection accuracy for auto-detected runs; given-language runs omit it
+because clients echo the requested hint. `--task diarization` runs a diarization model
+alone over the same corpus and filters, saving speaker turns under `diarization` in the
+run file.
 
 Each run records per-item latency and audio duration plus peak GPU memory sampled from
 `nvidia-smi` (the field is omitted when no probe is available). Reports show WER by domain
@@ -99,8 +100,8 @@ a clear error until a manifest-backed provider is supplied.
 
 Runs write the output after every item. Rerunning the same command with an existing output
 file resumes and skips items already present in all systems; use `--overwrite` to start
-fresh. A resume is refused when the corpus version, settings, mode, language mode, stage,
-window, or models differ from the saved run.
+fresh. A resume is refused when the corpus version, selected item set/filters, settings,
+mode, language mode, stage, window, or models differ from the saved run.
 
 Compare two or more saved runs side by side (filters and split match `report`):
 
@@ -261,17 +262,24 @@ it:
 - **Diarization error rate (DER):** runs saved with `run --task diarization`
   report frame-based DER (10 ms frames) with optimal speaker mapping, plus miss, false
   alarm, and confusion time in milliseconds. Turn-onset/offset accuracy is reported when
-  timed reference and hypothesis turns overlap.
+  timed reference and hypothesis turns overlap. Multi-language items are partitioned by
+  language time spans so each language group counts only its own portion of the audio.
 - **Speaker-attributed WER:** computed for items whose reference segments all carry
   speakers and turn times. Hypothesis words are attributed with diarization turns when
   the run has a diarization result (speaker mapping by maximum temporal overlap), or by
-  reference-turn timing otherwise. WER is summed per reference speaker.
+  reference-turn timing otherwise. WER is summed per reference speaker. Multi-language
+  items normalize each hypothesis word with the language of the reference turn at its
+  middle and report per-language speaker-attributed WER instead of omitting it.
 - **Timestamp accuracy:** word start/end and boundary MAE/p95 over aligned reference
   word timings, and turn onset/offset MAE/p95 over matched reference turn boundaries.
-  Timings that are entirely zero are treated as unavailable rather than exact.
+  Timings that are entirely zero are treated as unavailable rather than exact. For
+  multi-language items each timing error is assigned to one language group so aggregate
+  reports do not count it multiple times.
 - **ROVER comparison:** consensus reports include per-group comparisons against every
-  single model and an aggregate `rover` summary (`beats_best_single`,
-  `recommendation: keep_rover_default` or `reconsider_rover_default`).
+  single model and an aggregate `rover` summary (`beats_best_single` and
+  `tuning_eligible`). Only dev reports whose items allow tuning carry a
+  `keep_rover_default` or `reconsider_rover_default` recommendation; test-split and
+  other reports use `diagnostic_only` and must not be treated as a tuning decision.
 
 Aggregate baseline artifacts are built with `eval/tools/aggregate_baseline.py`, which
 requires model versions and non-synthetic hardware provenance for measured baselines.

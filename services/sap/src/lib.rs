@@ -17,6 +17,7 @@ pub mod recordings;
 pub mod reembedding;
 pub mod retention;
 pub mod session;
+pub mod shutdown;
 pub mod snippets;
 pub mod tts;
 pub mod upload;

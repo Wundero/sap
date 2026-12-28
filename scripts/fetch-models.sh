@@ -176,13 +176,13 @@ else
 fi
 
 # --- Qwen3-ASR (vllm-qwen3-asr) ---
+# Native Transformers uses the official HF-format checkpoint (top-level audio_config/text_config).
 QWEN_DIR="$MODELS_DIR/qwen3-asr-1.7b"
-QWEN_REVISION="7278e1e70fe206f11671096ffdd38061171dd6e5"
+QWEN_REPO="Qwen/Qwen3-ASR-1.7B-hf"
+QWEN_REVISION="bcd2b5b7f32b480ab5790554cfa8347f246a14f3"
 QWEN_FILES=(
-    chat_template.json config.json generation_config.json merges.txt
-    model.safetensors.index.json preprocessor_config.json
-    tokenizer_config.json vocab.json
-    model-00001-of-00002.safetensors model-00002-of-00002.safetensors
+    chat_template.jinja config.json generation_config.json model.safetensors
+    processor_config.json tokenizer.json tokenizer_config.json
 )
 qwen_complete() {
     local file
@@ -196,7 +196,7 @@ if ! qwen_complete; then
     download_ok=1
     for file in "${QWEN_FILES[@]}"; do
         if ! curl -fSL --retry 3 -o "$TMP/$file" \
-            "https://huggingface.co/Qwen/Qwen3-ASR-1.7B/resolve/$QWEN_REVISION/$file"; then
+            "https://huggingface.co/$QWEN_REPO/resolve/$QWEN_REVISION/$file"; then
             download_ok=0
             break
         fi

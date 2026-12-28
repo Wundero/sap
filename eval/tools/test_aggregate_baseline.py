@@ -53,10 +53,26 @@ class AggregateBaselineTest(unittest.TestCase):
             aggregate_baseline.build_baseline(report(models=[]), "measured")
 
     def test_measured_baseline_rejects_synthetic_hardware(self):
-        with self.assertRaisesRegex(RuntimeError, "synthetic or pending"):
-            aggregate_baseline.build_baseline(
-                report(hardware="synthetic fixture hardware"), "measured"
-            )
+        for hardware in (
+            "synthetic fixture hardware",
+            "none",
+            "CPU",
+            "mock",
+            "mock RTX 4090",
+            "placeholder hardware 1.0",
+        ):
+            with self.subTest(hardware=hardware):
+                with self.assertRaises(RuntimeError):
+                    aggregate_baseline.build_baseline(
+                        report(hardware=hardware), "measured"
+                    )
+
+    def test_diagnostic_rover_recommendation_is_accepted(self):
+        rover = report()["rover"]
+        rover["tuning_eligible"] = False
+        rover["recommendation"] = "diagnostic_only"
+        baseline = aggregate_baseline.build_baseline(report(rover=rover), "measured")
+        self.assertEqual(baseline["rover"]["recommendation"], "diagnostic_only")
 
     def test_synthetic_fixture_is_labelled_and_carries_note(self):
         baseline = aggregate_baseline.build_baseline(

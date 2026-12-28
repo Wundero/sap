@@ -1,15 +1,9 @@
 //! Diarization service entry point.
 
 use anyhow::Context;
-use axum::{
-    Router,
-    extract::DefaultBodyLimit,
-    middleware,
-    routing::{get, post},
-};
 use onnx_diarization::handler::{
     AppState, BackendDiarizer, BackendSpeakerEmbedder, Diarizer, SherpaDiarizer, SherpaEmbedder,
-    SpeakerEmbedder, diarize, embed, health, require_bearer,
+    SpeakerEmbedder, router,
 };
 use sap_processing::diarization::{DiarizationBackend, SpeakrsDiarizationBackend, SpeakrsOptions};
 use sherpa_onnx::{
@@ -122,21 +116,7 @@ async fn main() -> anyhow::Result<()> {
     let internal_token = env::var("SAP_INTERNAL_TOKEN")
         .ok()
         .filter(|value| !value.is_empty());
-    let protected = Router::new()
-        .route("/diarize", post(diarize))
-        .route("/embed", post(embed))
-        .route_layer(middleware::from_fn_with_state(
-            internal_token,
-            require_bearer,
-        ))
-        .with_state(state);
-    // 3 hours of 16 kHz mono PCM16 WAV is about 346 MB.
-    const MAX_AUDIO_BODY_BYTES: usize = 512 * 1024 * 1024;
-    let app = Router::new()
-        .route("/health", get(health))
-        .merge(protected)
-        .layer(DefaultBodyLimit::max(MAX_AUDIO_BODY_BYTES))
-        .layer(TraceLayer::new_for_http());
+    let app = router(state, internal_token).layer(TraceLayer::new_for_http());
 
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}"))
         .await

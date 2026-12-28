@@ -77,6 +77,17 @@ pub fn normalize(text: &str, language: &str) -> Vec<String> {
     }
 }
 
+/// Normalizes code-switched text without a single language tag.
+///
+/// Spaced scripts become word tokens while scripts written without spaces
+/// (CJK, Thai, Lao, Khmer, Myanmar, Tibetan) become character tokens, matching
+/// how mixed-language reference segments are tokenized.
+#[must_use]
+pub fn normalize_mixed(text: &str) -> Vec<String> {
+    let composed = collapse_dotted_initialisms(&text.nfkc().collect::<String>().to_lowercase());
+    mixed_tokens(&composed)
+}
+
 fn apply_language_rules(text: &str, language: &str) -> String {
     match language {
         "en" => strip_combining(text),
@@ -183,6 +194,60 @@ fn character_tokens(text: &str) -> Vec<String> {
     tokens
 }
 
+fn is_character_scored_script(character: char) -> bool {
+    matches!(
+        u32::from(character),
+        0x0E00..=0x0E7F
+            | 0x0E80..=0x0EFF
+            | 0x0F00..=0x0FFF
+            | 0x1000..=0x109F
+            | 0x1780..=0x17FF
+            | 0x3040..=0x30FF
+            | 0x3100..=0x312F
+            | 0x31A0..=0x31BF
+            | 0x31F0..=0x31FF
+            | 0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0xFF66..=0xFF9F
+            | 0x20000..=0x2A6DF
+            | 0x2A700..=0x2EBEF
+            | 0x2F800..=0x2FA1F
+            | 0x30000..=0x323AF
+    )
+}
+
+fn mixed_tokens(text: &str) -> Vec<String> {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for character in text.chars() {
+        if is_character_scored_script(character) {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+            if character.is_alphanumeric() {
+                tokens.push(character.to_string());
+            } else if unicode_normalization::char::is_combining_mark(character)
+                && let Some(last) = tokens.last_mut()
+            {
+                last.push(character);
+            }
+        } else if character.is_alphanumeric()
+            || unicode_normalization::char::is_combining_mark(character)
+        {
+            current.push(character);
+        } else if is_apostrophe(character) {
+            // Joining keeps "don't" and "l'école" comparable without a space.
+        } else if !current.is_empty() {
+            tokens.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,52 +350,61 @@ mod tests {
 
     #[test]
     fn every_supported_language_has_a_normalization_profile() {
-        let samples = [
-            ("en", "Hello, world!"),
-            ("fr", "Bonjour le monde !"),
-            ("es", "¡Hola, mundo!"),
-            ("de", "Hallo, Welt!"),
-            ("it", "Ciao, mondo!"),
-            ("pt", "Olá, mundo!"),
-            ("nl", "Hallo, wereld!"),
-            ("pl", "Witaj, świecie!"),
-            ("ru", "Привет, мир!"),
-            ("sv", "Hej, världen!"),
-            ("da", "Hej, verden!"),
-            ("fi", "Hei, maailma!"),
-            ("cs", "Ahoj, světe!"),
-            ("el", "Γεια σου, κόσμε!"),
-            ("hu", "Helló, világ!"),
-            ("ro", "Salut, lume!"),
-            ("zh", "你好，世界！"),
-            ("yue", "你好，世界！"),
-            ("ja", "こんにちは、世界！"),
-            ("ko", "안녕하세요 세계"),
-            ("hi", "नमस्ते दुनिया"),
-            ("ar", "مرحبا بالعالم"),
-            ("tr", "Merhaba dünya!"),
-            ("vi", "Xin chào thế giới!"),
-            ("th", "สวัสดีชาวโลก"),
-            ("id", "Halo dunia!"),
-            ("ms", "Helo dunia!"),
-            ("fil", "Kumusta, mundo!"),
-            ("fa", "سلام دنیا"),
-            ("mk", "Здраво, свету!"),
-            ("bg", "Здравей, свят!"),
-            ("hr", "Bok, svijete!"),
-            ("et", "Tere, maailm!"),
-            ("lv", "Sveika, pasaule!"),
-            ("lt", "Labas, pasauli!"),
-            ("mt", "Bongu, dinja!"),
-            ("sk", "Ahoj, svet!"),
-            ("sl", "Pozdravljen, svet!"),
-            ("uk", "Привіт, світе!"),
+        let samples: [(&str, &str, Vec<&str>); 39] = [
+            ("en", "Hello, world!", vec!["hello", "world"]),
+            ("fr", "Bonjour le monde !", vec!["bonjour", "le", "monde"]),
+            ("es", "¡Hola, mundo!", vec!["hola", "mundo"]),
+            ("de", "Hallo, Welt!", vec!["hallo", "welt"]),
+            ("it", "Ciao, mondo!", vec!["ciao", "mondo"]),
+            ("pt", "Olá, mundo!", vec!["olá", "mundo"]),
+            ("nl", "Hallo, wereld!", vec!["hallo", "wereld"]),
+            ("pl", "Witaj, świecie!", vec!["witaj", "świecie"]),
+            ("ru", "Привет, мир!", vec!["привет", "мир"]),
+            ("sv", "Hej, världen!", vec!["hej", "världen"]),
+            ("da", "Hej, verden!", vec!["hej", "verden"]),
+            ("fi", "Hei, maailma!", vec!["hei", "maailma"]),
+            ("cs", "Ahoj, světe!", vec!["ahoj", "světe"]),
+            ("el", "Γεια σου, κόσμε!", vec!["γεια", "σου", "κοσμε"]),
+            ("hu", "Helló, világ!", vec!["helló", "világ"]),
+            ("ro", "Salut, lume!", vec!["salut", "lume"]),
+            ("zh", "你好，世界！", vec!["你", "好", "世", "界"]),
+            ("yue", "你好，世界！", vec!["你", "好", "世", "界"]),
+            (
+                "ja",
+                "こんにちは、世界！",
+                vec!["こ", "ん", "に", "ち", "は", "世", "界"],
+            ),
+            ("ko", "안녕하세요 세계", vec!["안녕하세요", "세계"]),
+            ("hi", "नमस्ते दुनिया", vec!["नमस्ते", "दुनिया"]),
+            ("ar", "مرحبا بالعالم", vec!["مرحبا", "بالعالم"]),
+            ("tr", "Merhaba dünya!", vec!["merhaba", "dünya"]),
+            (
+                "vi",
+                "Xin chào thế giới!",
+                vec!["xin", "chào", "thế", "giới"],
+            ),
+            (
+                "th",
+                "สวัสดีชาวโลก",
+                vec!["ส", "ว", "ั", "ส", "ด", "ี", "ช", "า", "ว", "โ", "ล", "ก"],
+            ),
+            ("id", "Halo dunia!", vec!["halo", "dunia"]),
+            ("ms", "Helo dunia!", vec!["helo", "dunia"]),
+            ("fil", "Kumusta, mundo!", vec!["kumusta", "mundo"]),
+            ("fa", "سلام دنیا", vec!["سلام", "دنیا"]),
+            ("mk", "Здраво, свету!", vec!["здраво", "свету"]),
+            ("bg", "Здравей, свят!", vec!["здравей", "свят"]),
+            ("hr", "Bok, svijete!", vec!["bok", "svijete"]),
+            ("et", "Tere, maailm!", vec!["tere", "maailm"]),
+            ("lv", "Sveika, pasaule!", vec!["sveika", "pasaule"]),
+            ("lt", "Labas, pasauli!", vec!["labas", "pasauli"]),
+            ("mt", "Bongu, dinja!", vec!["bongu", "dinja"]),
+            ("sk", "Ahoj, svet!", vec!["ahoj", "svet"]),
+            ("sl", "Pozdravljen, svet!", vec!["pozdravljen", "svet"]),
+            ("uk", "Привіт, світе!", vec!["привіт", "світе"]),
         ];
-        for (language, text) in samples {
-            assert!(
-                !normalize(text, language).is_empty(),
-                "no tokens for {language}"
-            );
+        for (language, text, expected) in samples {
+            assert_eq!(normalize(text, language), expected, "{language}");
         }
     }
 }

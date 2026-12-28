@@ -1,8 +1,8 @@
 # vllm-qwen3-asr — Qwen3-ASR service
 
-Qwen3-ASR (1.7B) served with the official `qwen-asr` runtime using its transformers backend.
-The service directory name is retained for compatibility with existing deployment config.
-It requires an NVIDIA GPU with CUDA.
+Qwen3-ASR (1.7B) served through the native `transformers` implementation using the
+official `Qwen/Qwen3-ASR-1.7B-hf` checkpoint. The service directory name is retained for
+compatibility with existing deployment config. It requires an NVIDIA GPU with CUDA.
 
 ## Endpoints
 
@@ -22,9 +22,10 @@ Spanish, Swedish, Thai, Turkish, Vietnamese), with optional region suffixes such
 `pt-BR` or `zh-CN`. Omitting the language hint uses automatic detection. An unknown
 language hint returns HTTP 400 instead of being silently treated as auto-detect.
 
-The response contains the recognized text at `choices[0].message.content` and generated
-token log-probabilities in `choices[0].logprobs`. The Rust client groups those tokens into
-words and uses the average token confidence for each word.
+The response contains the recognized text at `choices[0].message.content`, generated
+token log-probabilities in `choices[0].logprobs`, and the detected or requested language
+code at top-level `language` (`null` when unknown). The Rust client groups those tokens
+into words and uses the average token confidence for each word.
 
 ## Environment Variables
 

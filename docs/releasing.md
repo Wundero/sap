@@ -60,6 +60,10 @@ with the release pull request as well.
 
 ## Release pull requests
 
+The repository's Actions policy restricts third-party actions to an allowlist. Both release
+workflows use `knope-dev/action`, so `knope-dev/action@*` must remain in that allowlist;
+otherwise the workflow fails at startup without running any jobs.
+
 The `Prepare release` workflow runs on pushes to `main` and can be dispatched
 manually. If there are pending change files, it:
 

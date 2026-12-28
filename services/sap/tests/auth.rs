@@ -81,6 +81,7 @@ async fn api_keys_enforce_scopes_roles_revocation_and_app_isolation() {
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
+        pipeline: None,
         tts: None,
         agent: None,
         acoustic_wake: None,

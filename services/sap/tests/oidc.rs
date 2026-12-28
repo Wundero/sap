@@ -92,6 +92,7 @@ async fn oidc_tokens_validate_jwks_and_map_to_existing_principals() {
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
+        pipeline: None,
         tts: None,
         agent: None,
         acoustic_wake: None,

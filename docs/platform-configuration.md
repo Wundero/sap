@@ -43,6 +43,21 @@ fallback_url = "ws://onnx-parakeet:8084/stream" # multilingual streaming fallbac
 en = "ws://asr-live-fast-en:8080/stream"
 # es = "ws://asr-live-fast-es:8080/stream"
 
+# Optional: iroh clustering. Single-node deployments omit this table entirely.
+[cluster]
+# enabled = true # implied when any cluster setting is present; default false
+topic = "sap"
+seeds = ["<peer-endpoint-id>@10.0.0.11:4000"] # or just "<peer-endpoint-id>"
+# discovery_dns = ["_sap-cluster.example.internal"] # DNS TXT platform discovery
+# allowed_peers = ["<peer-endpoint-id>"] # explicit allowlist
+# secret = "shared-join-secret" # or SAP_CLUSTER_SECRET; needed with dynamic joins
+# key = "<hex or base32 iroh secret key>" # stable node identity; generated if absent
+relay = "default" # or "disabled" for private networks
+# bind = "0.0.0.0:0"
+# heartbeat_ms = 2000
+# discovery_interval_ms = 30000
+# peer_timeout_ms = 10000
+
 [worker]
 asr_url = "http://onnx-whisper:8081" # Whisper, weight 0.8
 asr_primary_url = "http://vllm-qwen3-asr:8000" # Qwen3-ASR, weight 1.0
@@ -76,6 +91,29 @@ secret_access_key = "..."
 
 - `roles` is `api`, `worker`, or both. A local process can run both; production can deploy
   the same binary twice.
+- `[models]` and `[pipeline]` replace the fixed three-slot ASR wiring with TOML model
+  manifests (immutable version, checksum, capabilities, licence, backend). `backend =
+  "native"` runs supported models in-process through Candle (`architecture = "whisper"`);
+  `SAP_CANDLE_DEVICE`, `SAP_CANDLE_CONCURRENCY`, and `SAP_CANDLE_QUEUE_TIMEOUT_MS`
+  configure that tier; see [candle-inference.md](candle-inference.md). `[models.s3]`
+  supplies the bucket for direct weight downloads into `models.cache_dir`; selected
+  manifests are validated when config loads, including commercial-use restrictions and
+  backend stage compatibility. See [model-registry.md](model-registry.md) for the manifest
+  schema, pipeline example, sub-stage diarization and reload/new-session semantics. Legacy
+  `[worker]` ASR and diarization URL fields still work when `[pipeline]` is omitted.
+- `[cluster]` is optional. With no cluster configuration the server runs standalone
+  and never creates an iroh endpoint. Enabling clustering requires
+  `allowed_peers`/`SAP_CLUSTER_ALLOWED_PEERS` or `secret`/`SAP_CLUSTER_SECRET` so
+  unknown peers are rejected. DNS TXT discovery records contain `node_id` or
+  `node_id@addr` entries (comma-separated). `SAP_CLUSTER_ENABLED`,
+  `SAP_CLUSTER_TOPIC`, `SAP_CLUSTER_SEEDS`, `SAP_CLUSTER_DISCOVERY_DNS`,
+  `SAP_CLUSTER_ALLOWED_PEERS`, `SAP_CLUSTER_SECRET`, `SAP_CLUSTER_KEY`,
+  `SAP_CLUSTER_RELAY`, `SAP_CLUSTER_BIND`, `SAP_CLUSTER_HEARTBEAT_MS`,
+  `SAP_CLUSTER_DISCOVERY_INTERVAL_MS`, and `SAP_CLUSTER_PEER_TIMEOUT_MS` override the
+  matching file values. Nodes advertise hardware, loaded models, and request load and
+  compute deterministic placement locally; gossip carries only placement/load, never
+  jobs or sessions, and weights still download directly from S3. See
+  [clustering.md](clustering.md).
 - `SAP_CONFIG` selects the file. Without a file, the default is one local destination
   named `local` rooted at `SAP_AUDIO_DIR` (default `./data/audio`).
 - `SAP_DEFAULT_DESTINATION` overrides `audio.default_destination` and requires that the
@@ -111,6 +149,8 @@ secret_access_key = "..."
 - `onnx-parakeet` exposes `/stream` only when `PARAKEET_STREAM_MODEL_PATH` points at a
   streaming FastConformer-TDT model directory; `PARAKEET_STREAM_MODEL_TYPE` overrides the
   sherpa-onnx model type (default `nemo_transducer`).
+- `SAP_MODEL_CACHE_DIR` overrides `models.cache_dir` for verified model weight downloads;
+  `SAP_COMMERCIAL_USE` (`1`/`0`/`true`/`false`/`yes`/`no`) overrides `models.commercial_use`.
 - `SAP_WORKER_QUEUES` selects queue partitions.
 - `SAP_LLM_URL`, `SAP_LLM_MODEL`, `SAP_LLM_API_KEY`, and `SAP_LLM_SYSTEM_PROMPT` configure
   conversation replies.

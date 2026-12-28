@@ -59,6 +59,7 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
+        pipeline: None,
         tts: None,
         agent: None,
         acoustic_wake: None,

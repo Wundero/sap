@@ -45,6 +45,7 @@ async fn stream_stores_chunk_and_opt_in_draft_then_closes_session() {
         audio_stores,
         embedder: None,
         live_transcriber: None,
+        pipeline: None,
         tts: None,
         agent: None,
         acoustic_wake: None,

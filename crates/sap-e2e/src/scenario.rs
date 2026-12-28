@@ -303,6 +303,7 @@ async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String>
         audio_stores: audio_stores.clone(),
         embedder: embedder.clone(),
         live_transcriber: None,
+        pipeline: None,
         tts: None,
         agent: None,
         acoustic_wake: None,

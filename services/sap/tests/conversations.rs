@@ -47,6 +47,7 @@ async fn conversation_turn_gets_answer_and_streams_spoken_reply() {
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
+        pipeline: None,
         tts: Some(Arc::new(TtsService::new(
             Some(tts.uri()),
             None,

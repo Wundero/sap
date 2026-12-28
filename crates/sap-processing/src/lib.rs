@@ -32,7 +32,29 @@ pub use rover::{
 use crate::qa::DEFAULT_QA_FLAG_THRESHOLD;
 use rover::{language_supported, normalize_language};
 
+mod benchmark;
+mod pipeline;
+mod registry;
 mod speaker_match;
+mod stages;
+mod weights;
+
+pub use benchmark::{BenchmarkReport, BenchmarkSample, benchmark_transcriber, report_row};
+pub use pipeline::{
+    AsrSlotSpec, BuiltPipeline, DiarizationSpec, PipelineSpec, SubstageSpec, ValidatedAsrSlot,
+    ValidatedDiarization, ValidatedPipeline, ValidatedSubstage, prepare_pipeline_weights,
+};
+pub use registry::{
+    BackendKind, Capabilities, CommercialUse, CompliancePolicy, MANIFEST_SCHEMA, ModelBinding,
+    ModelError, ModelLicense, ModelManifest, ModelRegistry, SidecarProtocol, StageKind,
+    WeightArtifact,
+};
+pub use stages::{
+    AsrStage, BackendFactory, BackendOptions, BackendRegistry, BoundAsr, BoundDiarizer,
+    ClusteringStage, DiarizationPipeline, DiarizationStage, FaultIsolatedTranscriber,
+    SegmentationStage, SidecarBackendFactory, SpeakerEmbeddingStage, SpeechSegment, StageIdentity,
+};
+pub use weights::{ModelCache, S3WeightConfig, S3WeightSource, WeightSource};
 
 pub use speaker_match::{
     DEFAULT_MATCH_THRESHOLD, MAX_EMBED_CLIP_SECONDS, SpeakerCandidate, cosine_similarity,
@@ -857,7 +879,8 @@ fn combine_model_results(
 pub struct TranscribeError(pub String);
 
 impl TranscribeError {
-    pub(crate) fn new(message: impl Into<String>) -> Self {
+    /// Creates a model or stage transcription error.
+    pub fn new(message: impl Into<String>) -> Self {
         Self(message.into())
     }
 }

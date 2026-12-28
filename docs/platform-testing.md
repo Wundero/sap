@@ -49,6 +49,15 @@ shared libraries (`SHERPA_ONNX_LIB_DIR`/`LD_LIBRARY_PATH`). See
 [long-session-e2e.md](long-session-e2e.md) for the fake and RTX 4090 real-weight
 procedures and the #58 integration point.
 
+Cluster logic and the local two-node iroh smoke test need no Postgres or external relay:
+
+```bash
+cargo test -p sap-cluster
+```
+
+The local smoke test binds `127.0.0.1` with relay disabled; real multi-host relay/NAT and
+DNS discovery verification require a real multi-node deployment.
+
 ## Python model services
 
 The Python model services use `uv` with per-service lockfiles and virtual environments.

@@ -1,0 +1,31 @@
+[package]
+name = "sap-candle"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+edition = "2024"
+
+[features]
+default = []
+cuda = ["candle-core/cuda", "candle-nn/cuda", "candle-transformers/cuda"]
+metal = [
+    "candle-core/metal",
+    "candle-nn/metal",
+    "candle-transformers/metal",
+]
+
+[dependencies]
+async-trait.workspace = true
+candle-core = "0.11.1"
+candle-nn = "0.11.1"
+candle-transformers = "0.11.1"
+sap-domain = { path = "../sap-domain" }
+sap-processing = { path = "../sap-processing" }
+serde_json.workspace = true
+tar = { version = "0.4", default-features = false }
+tokenizers = { version = "0.21.4", default-features = false, features = ["fancy-regex"] }
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

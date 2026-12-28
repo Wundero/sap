@@ -1877,3 +1877,103 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
   to `api-types.ts` manually. `bun install` does not install optional peer dependencies;
   `cactus-needle` is a dev dependency for the browser test, while Moonshine/Parakeet remain
   optional peers for consumers.
+
+## Model registry and validated pipelines (issue #34)
+
+- **Manifest identity is the model version**: each TOML manifest describes one immutable
+  model id/version with one checksummed weight object, declared capability stages,
+  licence/commercial-use metadata, and a backend kind. Reload compares new manifests
+  against the previous registry snapshot and rejects changing an existing id/version in
+  place, so promotion/rollback requires publishing a new version.
+- **Commercial use is enforced when a model is selected, not when it is catalogued**:
+  registries may hold restricted candidates, but pipeline validation rejects any selected
+  model whose licence does not allow commercial use while `commercial_use` (default true)
+  is enabled. The error names the model, version and SPDX licence in plain language.
+- **Backend validation happens at config load**: the built-in `sidecar` factory validates
+  HTTP(S) URLs and wire protocols (`qwen_chat`, `onnx_asr`, `onnx_diarization`) for the
+  exact stage before any session starts. Native, ONNX and vendor backends are registered
+  through the same `BackendFactory`/stage trait contracts; if no factory is registered at
+  config load the pipeline is rejected instead of failing mid-session.
+- **Weights are fetched by nodes from S3 with a verified cache**: manifests contain
+  `s3://bucket/key` weight URIs; `ModelCache` streams to a temporary file, checks declared
+  size and SHA-256, and renames only after verification. Cache paths include the checksum
+  so a new version never overwrites retired cached weights.
+- **Manifest edits affect later sessions/jobs only**: `ModelPipelineRuntime` hashes manifest
+  contents, validates and builds a new immutable snapshot on change, and keeps the previous
+  snapshot if the change is invalid. Live sessions capture their snapshot (including the
+  ASR transcriber) at start; workers resolve the current full pipeline per job.
+
+## In-process Candle inference tier (issue #48)
+
+- **Design amendment**: in-process Rust inference (`native`, primarily Candle, and
+  `onnx`) is an allowed execution tier under the #34 registry/backend contracts beside
+  separate HTTP `sidecar` services; pipelines may mix tiers per immutable model version.
+- **Candle Qwen3-ASR feasibility**: `candle-transformers` 0.11.1 has Whisper and Qwen3
+  text models but no `qwen3_asr` audio encoder/conditional-generation class. The pinned
+  Qwen3-ASR-1.7B config is `Qwen3ASRForConditionalGeneration` with a 24-layer 128-mel
+  audio encoder and Qwen3 thinker; a port needs the audio encoder/projector, multimodal
+  embedding assembly/logprobs, and parity evaluation. Qwen3-ASR stays sidecar-only for
+  now; Whisper is the first native ASR backend.
+- **Native Whisper backend**: new `sap-candle` crate implements `BackendFactory` for
+  `BackendKind::Native`, loading Candle Whisper (safetensors + tokenizer + mel filters)
+  from a safely extracted verified weight tar or directory. It maps decoded segments to
+  canonical transcripts with approximate word timings and supports `cuda`/`metal`
+  features plus `SAP_CANDLE_DEVICE`. Workspace `unsafe_code = deny` is preserved by using
+  Candle's buffered safetensors `VarBuilder` instead of mmap.
+- **any_tts evaluation**: `any-tts` 0.2.0 is a real Candle TTS crate with a native
+  `ModelType::Qwen3Tts` backend for `Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice`, local path
+  and in-memory asset-bundle loading, and optional feature selection. It needs both the
+  model and speech-tokenizer assets and currently exposes mostly whole-utterance
+  synthesis; integrating streaming under #34 and GPU validation remain follow-up work.
+- **Failure isolation**: `FaultIsolatedTranscriber` runs model calls in a spawned task
+  under a semaphore with a queue timeout and converts panics/task failures into
+  `TranscribeError`; Candle inference additionally runs in `spawn_blocking` with
+  `catch_unwind`. Weight path propagation to factory `BackendOptions` now lets any
+  in-process backend consume verified cached artifacts. The API role logs a model
+  pipeline load failure and keeps serving instead of failing startup; worker-only still
+  fails fast. Abort builds/GPU driver faults remain process-level and require a
+  worker/sidecar tier.
+- **Benchmark hooks**: `sap-processing::benchmark_transcriber` measures per-request
+  latency, mean/p95, wall time, success counts, and `/proc/self/status` VmHWM peak RSS
+  for any transcriber at a chosen concurrency; real-weight accuracy/speed/GPU numbers
+  are unverified in this change because no model weights or GPU were available.
+
+## Iroh clustering and automatic placement (issue #50)
+
+- **Design amendment**: the unified platform design now records that gossip carries only
+  placement/load/session-affinity metadata, never jobs or sessions; Postgres stays the
+  only authoritative durable store; weights still download directly from S3 into each
+  node's verified cache; distributed KV-cache sharing stays out of scope.
+- **Iroh crates**: adopted `iroh` 1.7.0 and `iroh-gossip` 0.103.0 (both require Rust 1.91;
+  workspace toolchain is newer). `iroh-gossip` messages are not authenticated by the
+  protocol, so `sap-cluster` wraps every payload in an Ed25519-signed envelope using the
+  sender's endpoint key; admission additionally requires either an explicit node-id
+  allowlist or a shared join secret HMAC. Envelopes include a random incarnation so a
+  restarted node can rejoin immediately, plus a monotonic generation to ignore stale
+  gossip.
+- **Serialization pitfall**: JSON map keys must be strings, so `ModelKey` serializes as
+  `id@version` rather than a struct/object; otherwise `desired_models` maps fail to seal
+  advertisements with "key must be a string".
+- **Deterministic placement**: every node computes the same plan locally from gossiped
+  advertisements (hardware fit filter, least assigned models, then load, then node id),
+  with ordered rendezvous fallbacks. Placement is intentionally independent of the
+  local loaded set; depending on loaded models made join rebalancing oscillate between
+  nodes. `ModelHost` receives load/unload actions and the local advertisement updates
+  only after successful hooks.
+- **Session affinity**: `SessionRouter` pins a session while its primary is healthy and
+  fails over to ordered healthy candidates on drain/leave/expiry; in-memory state is
+  rebuilt from Postgres/acknowledged input rather than migrated. If no node is healthy it
+  returns `NoHealthyNode` without touching durable state.
+- **Server wiring**: `[cluster]`/`SAP_CLUSTER_*` config is optional and disabled by
+  default, so single-node needs no cluster configuration. When enabled the server starts
+  iroh gossip, advertises hardware, configured pipeline models, and active request load
+  (transcriber wrapper plus periodic reporter), and validates discovery/admission config
+  at load. The cluster crate's automatic `ModelHost` load/unload loop is tested with a
+  recording host over local iroh networking; wiring the server's static model pipeline to
+  per-model load/unload and remote execution across nodes remains a follow-up (documented
+  in `docs/clustering.md`).
+- **Verification**: unit tests cover admission/expiry/placement/session failover; a local
+  in-process iroh test with two nodes on `127.0.0.1` (relay disabled) verifies join,
+  automatic balanced model load/unload, rejection of a wrong-secret peer, and takeover on
+  graceful shutdown. Real multi-host relay/NAT, DNS TXT discovery against a live DNS
+  server, and network-partition timing are not verified here.

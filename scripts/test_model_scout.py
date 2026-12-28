@@ -487,13 +487,20 @@ class PlanTest(unittest.TestCase):
 
 
 class FakeRunner:
-    def __init__(self, existing_prs=None, existing_issues=None):
+    def __init__(self, existing_prs=None, existing_issues=None, unchanged_branches=None):
         self.commands = []
         self.existing_prs = existing_prs or {}
         self.existing_issues = existing_issues or []
+        self.unchanged_branches = set(unchanged_branches or [])
+        self.current_branch = None
 
     def __call__(self, args, cwd):
         self.commands.append(list(args))
+        if args[:2] == ["git", "checkout"] and "-B" in args:
+            self.current_branch = args[args.index("-B") + 1]
+        if args[:4] == ["git", "diff", "--cached", "--name-only"]:
+            staged = "" if self.current_branch in self.unchanged_branches else "changed-file"
+            return SimpleNamespace(stdout=staged)
         if args[:3] == ["gh", "pr", "list"]:
             branch = args[args.index("--head") + 1]
             payload = self.existing_prs.get(branch)
@@ -577,6 +584,30 @@ class PublishTest(unittest.TestCase):
             self.assertEqual(sum(1 for cmd in runner.commands if cmd[:3] == ["gh", "pr", "create"]), 1)
             self.assertEqual(sum(1 for cmd in runner.commands if cmd[:3] == ["gh", "issue", "create"]), 0)
             self.assertEqual(sum(1 for cmd in runner.commands if cmd[:3] == ["gh", "issue", "edit"]), 1)
+
+    def test_publish_skips_empty_candidate_commit_when_manifest_already_matches_base(self):
+        plan = self._plan()
+        candidate = plan["candidates"][0]
+        runner = FakeRunner(unchanged_branches={candidate["branch"]})
+        with tempfile.TemporaryDirectory() as workspace:
+            result = model_scout.publish_plan(plan, workspace, runner=runner)
+            self.assertNotIn(candidate["id"], result["links"]["candidates"])
+            self.assertTrue(result["snapshot_url"])
+            self.assertEqual(
+                sum(
+                    1
+                    for cmd in runner.commands
+                    if cmd[:2] == ["git", "commit"] and cmd == ["git", "commit", "-q", "-m", candidate["title"]]
+                ),
+                0,
+            )
+            self.assertFalse(
+                any(
+                    cmd[:3] == ["git", "push"] and candidate["branch"] in cmd
+                    for cmd in runner.commands
+                )
+            )
+            self.assertEqual(sum(1 for cmd in runner.commands if cmd[:3] == ["gh", "pr", "create"]), 1)
 
 
 class WorkflowTest(unittest.TestCase):

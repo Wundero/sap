@@ -103,3 +103,7 @@ issues, and update the weekly digest. Actions are pinned to commit SHAs.
   digest report added/changed/removed rows.
 - Snapshot and candidate PRs are never merged automatically. The weekly workflow
   requires human review to keep `main` authoritative.
+- If a candidate manifest already matches the base branch (for example after the
+  candidate PR was merged but the snapshot PR was not), the publisher skips that
+  candidate's empty commit and PR instead of failing; the remaining artifacts are
+  still created.

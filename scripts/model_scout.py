@@ -991,6 +991,10 @@ def _create_pr(runner, cwd, repo, base, branch, title, body, files):
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(content, encoding="utf-8")
         runner(["git", "add", path], cwd)
+    staged = runner(["git", "diff", "--cached", "--name-only"], cwd).stdout.strip()
+    if not staged:
+        runner(["git", "checkout", "-q", "--detach", f"origin/{base}"], cwd)
+        return None
     runner(["git", "commit", "-q", "-m", title], cwd)
     runner(["git", "push", "--force", "origin", branch], cwd)
     result = runner(
@@ -1036,7 +1040,8 @@ def publish_plan(plan, workspace, repo=None, runner=None):
             candidate["body"],
             [(candidate["path"], candidate["content"])],
         )
-        links["candidates"][candidate["id"]] = link
+        if link:
+            links["candidates"][candidate["id"]] = link
 
     issues = _gh_json(
         runner,

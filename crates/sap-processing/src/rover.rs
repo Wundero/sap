@@ -760,6 +760,28 @@ mod tests {
     }
 
     #[test]
+    fn empty_hypotheses_do_not_block_non_empty_ones() {
+        let merged = rover_vote(vec![hypothesis(&[], 1.0), hypothesis(&["hello"], 1.0)]).unwrap();
+        assert_eq!(merged.utterances[0].text, "hello");
+    }
+
+    #[test]
+    fn non_empty_hypotheses_filtered_by_language_still_error() {
+        let error = rover_vote_hypotheses(vec![weighted_hypothesis(
+            &["你好"],
+            1.0,
+            Some("zh"),
+            Some(&["en"]),
+        )])
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("supported the detected language")
+        );
+    }
+
+    #[test]
     fn majority_vote_corrects_one_hypothesis() {
         let merged = rover_vote(vec![
             hypothesis(&["hello", "word"], 1.0),

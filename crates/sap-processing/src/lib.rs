@@ -2722,7 +2722,14 @@ mod tests {
     }
 
     fn chunked_audio() -> Vec<u8> {
-        pcm16k_to_wav(&vec![0_i16; 40_000]).unwrap()
+        let second: Vec<i16> = sap_audio::io::generate_speech_like(16_000, 1.0)
+            .into_iter()
+            .map(|sample| (sample * 32767.0) as i16)
+            .collect();
+        let samples: Vec<i16> = (0..40_000)
+            .map(|index| second[index % second.len()])
+            .collect();
+        pcm16k_to_wav(&samples).unwrap()
     }
 
     #[tokio::test]
@@ -3048,6 +3055,28 @@ mod tests {
         for calls in [&first_calls, &second_calls, &third_calls] {
             assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
         }
+    }
+
+    #[tokio::test]
+    async fn chunked_transcriber_skips_silent_windows_for_single_model() {
+        let mut pcm = silence_pcm(1);
+        pcm.extend(speech_pcm(1));
+        let wav = pcm16k_to_wav(&pcm).unwrap();
+        let (inner, calls) = stub(vec!["hello"], Some("en"), Some(QWEN3_LANGUAGES));
+        let result = ChunkedTranscriber::new(Box::new(inner), 1_000)
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.utterances.len(), 1);
+        assert_eq!(result.utterances[0].text, "hello");
+        assert_eq!(result.utterances[0].start_ms, 1_000);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]

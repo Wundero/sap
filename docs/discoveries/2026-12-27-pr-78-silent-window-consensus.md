@@ -10,3 +10,6 @@
   silence-aware chunk boundaries. Windows without detected speech produce no utterances and
   never reach the inner single- or multi-model transcriber, while speech windows keep their
   absolute offsets.
+- **Test fixtures need detectable speech**: chunked/eval tests that expect model calls use
+  speech-like audio repeated per window rather than silence, because silent or synthetic
+  non-speech windows are intentionally skipped by VAD.

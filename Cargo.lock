@@ -2796,6 +2796,7 @@ name = "sap-asr-eval"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "axum",
  "futures-util",
  "hound",
  "reqwest",
@@ -2807,11 +2808,13 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.24",
  "tokio",
+ "tokio-tungstenite 0.30.0",
  "tracing",
  "tracing-subscriber",
  "unicode-normalization",
  "url",
  "uuid",
+ "wiremock",
 ]
 
 [[package]]
@@ -2857,13 +2860,16 @@ dependencies = [
  "reqwest",
  "rubato",
  "sap-audio",
+ "sap-audio-store",
  "sap-domain",
  "serde",
  "serde_json",
+ "sha2",
  "symphonia",
  "symphonia-opus",
  "thiserror 2.0.24",
  "tokio",
+ "toml",
  "tracing",
  "uuid",
  "wiremock",

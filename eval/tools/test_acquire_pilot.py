@@ -3,6 +3,7 @@
 import io
 import json
 import shutil
+import struct
 import sys
 import tarfile
 import tempfile
@@ -530,6 +531,116 @@ class SummeAdapterTest(unittest.TestCase):
         self.assertEqual(items[0]["reference"]["kind"], "human_verified")
 
 
+class LanguageSpecTest(unittest.TestCase):
+    LANGUAGES = [
+        "en", "fr", "es", "de", "it", "pt", "nl", "pl", "ru", "sv", "da",
+        "fi", "cs", "el", "hu", "ro", "zh", "yue", "ja", "ko", "hi", "ar",
+        "tr", "vi", "th", "id", "ms", "fil", "fa", "mk", "bg", "hr", "et",
+        "lv", "lt", "mt", "sk", "sl", "uk",
+    ]
+
+    def test_corpus_spec_covers_39_fleurs_languages_and_aishell4(self):
+        path = Path(__file__).resolve().parents[1] / "acquisition/corpus-v1.json"
+        spec = json.loads(path.read_text())
+        sources = acquire_pilot.validate_sources(spec)
+        fleurs = sources["fleurs"]
+        configs = {}
+        splits = {}
+        new_language_order = []
+        for config in fleurs["items"]:
+            language = config["language"]
+            configs.setdefault(language, set()).add(config["config"])
+            splits.setdefault(language, set()).add(config["corpus_split"])
+            if language not in ("en", "fr", "es") and language not in new_language_order:
+                new_language_order.append(language)
+        self.assertEqual(set(configs), set(self.LANGUAGES))
+        self.assertEqual(new_language_order[:3], ["zh", "hi", "ko"])
+        for language in self.LANGUAGES:
+            self.assertEqual(splits[language], {"dev", "test"}, language)
+            self.assertEqual(len(configs[language]), 1, language)
+        self.assertIn("aishell4", sources)
+        aishell = sources["aishell4"]
+        self.assertEqual(aishell["license"]["spdx"], "CC-BY-SA-4.0")
+        self.assertTrue(aishell["reference_external"])
+        self.assertTrue(aishell["items"])
+        for item in aishell["items"]:
+            self.assertNotIn("reference", item)
+            self.assertNotIn("transcript", item)
+        self.assertIn("zh", spec["coverage"]["languages"])
+        self.assertIn("hi", spec["coverage"]["languages"])
+        self.assertIn("ko", spec["coverage"]["languages"])
+        targets = {
+            (entry["language"], entry["category"]): entry["target"]
+            for entry in acquire_pilot.validate_targets(spec["targets"])
+        }
+        self.assertEqual(targets[("zh", "read_speech")], 8)
+        self.assertEqual(targets[("hi", "read_speech")], 8)
+        self.assertEqual(targets[("ko", "read_speech")], 8)
+        self.assertEqual(targets[("zh", "conversation_3plus")], 1)
+        for path in ("README.md", "COVERAGE.md"):
+            text = (
+                Path(__file__).resolve().parents[1] / path
+            ).read_text()
+            self.assertIn("AISHELL-4", text, path)
+            self.assertIn("CC BY-SA 4.0", text, path)
+
+    def test_adding_a_fleurs_language_needs_no_code_change(self):
+        archive_buffer = io.BytesIO()
+        with tarfile.open(fileobj=archive_buffer, mode="w:gz") as archive:
+            data = synthetic_wav()
+            info = tarfile.TarInfo("dev/111.wav")
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+        tsv = "1\t111.wav\tHabari yako\thabari yako\ta|b\t1600\tFEMALE\n".encode()
+        source = source_spec(
+            id="fleurs",
+            adapter="fleurs",
+            tags={"length": "short", "noise": "clean"},
+            items=[
+                {
+                    "language": "sw",
+                    "config": "sw_ke",
+                    "split": "dev",
+                    "corpus_split": "dev",
+                    "id_prefix": "fleurs-sw-dev",
+                    "revision": "rev",
+                    "count": 1,
+                }
+            ],
+        )
+        source["license_review"] = {
+            "checked": "2026-12-26",
+            "evidence": "https://example.test/license",
+            "notes": "reviewed",
+        }
+        spec = {
+            "corpus_version": "test-fleurs-sw-1",
+            "require_reviewed_licenses": True,
+            "sources": [source],
+            "targets": [
+                {"language": "sw", "category": "read_speech", "target": 1}
+            ],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch.object(
+                acquire_pilot, "fetch_bytes", return_value=tsv
+            ), mock.patch.object(
+                acquire_pilot,
+                "fetch",
+                return_value=io.BytesIO(archive_buffer.getvalue()),
+            ):
+                manifest = acquire_pilot.build_manifest(spec, directory)
+            item = manifest["items"][0]
+            self.assertEqual(
+                item["reference"]["segments"],
+                [{"language": "sw", "text": "Habari yako"}],
+            )
+            report = acquire_pilot.compute_coverage(
+                manifest["items"], spec["targets"], directory
+            )
+            self.assertEqual(report["gaps"], [])
+
+
 class CoverageTest(unittest.TestCase):
     def item(self, **overrides):
         item = {
@@ -841,6 +952,158 @@ class VerificationTest(unittest.TestCase):
                     source,
                     data_dir,
                 )
+
+
+class Aishell4Test(unittest.TestCase):
+    TEXTGRID = (
+        'File type = "ooTextFile"\n'
+        'Object class = "TextGrid"\n'
+        'xmin = 0\n'
+        'xmax = 120\n'
+        'tiers? <exists>\n'
+        'size = 2\n'
+        'item []:\n'
+        '    item [1]:\n'
+        '        class = "IntervalTier"\n'
+        '        name = "001-M"\n'
+        '        xmin = 0\n'
+        '        xmax = 120\n'
+        '        intervals: size = 3\n'
+        '        intervals [1]:\n'
+        '            xmin = 0\n'
+        '            xmax = 1\n'
+        '            text = ""\n'
+        '        intervals [2]:\n'
+        '            xmin = 1.0\n'
+        '            xmax = 2.5\n'
+        '            text = "你好<sil>世界，<$>欢迎"\n'
+        '        intervals [3]:\n'
+        '            xmin = 2.5\n'
+        '            xmax = 3.0\n'
+        '            text = "<laugh>"\n'
+        '    item [2]:\n'
+        '        class = "IntervalTier"\n'
+        '        name = "002-M"\n'
+        '        xmin = 0\n'
+        '        xmax = 120\n'
+        '        intervals: size = 1\n'
+        '        intervals [1]:\n'
+        '            xmin = 4.0\n'
+        '            xmax = 5.25\n'
+        '            text = "好的"\n'
+    ).encode()
+
+    def test_parses_speaker_tiers_and_strips_non_speech_markers(self):
+        segments, speaker_count = acquire_pilot.parse_aishell_textgrid(self.TEXTGRID)
+        self.assertEqual(speaker_count, 2)
+        self.assertEqual(
+            [segment["speaker"] for segment in segments], ["001-M", "002-M"]
+        )
+        self.assertEqual(segments[0]["language"], "zh")
+        self.assertEqual(segments[0]["text"], "你好世界，欢迎")
+        self.assertEqual(segments[0]["start_ms"], 1000)
+        self.assertEqual(segments[0]["end_ms"], 2500)
+        self.assertEqual(segments[1]["text"], "好的")
+
+    def test_adapter_streams_archive_and_externalizes_references(self):
+        archive_buffer = io.BytesIO()
+        with tarfile.open(fileobj=archive_buffer, mode="w:gz") as archive:
+            textgrid = self.TEXTGRID
+            info = tarfile.TarInfo("test/TextGrid/M_R003S01C01.TextGrid")
+            info.size = len(textgrid)
+            archive.addfile(info, io.BytesIO(textgrid))
+            audio = b"fake flac bytes"
+            info = tarfile.TarInfo("test/wav/M_R003S01C01.flac")
+            info.size = len(audio)
+            archive.addfile(info, io.BytesIO(audio))
+        archive_bytes = archive_buffer.getvalue()
+        source = source_spec(
+            id="aishell4",
+            adapter="aishell4",
+            url="https://openslr.org/111/",
+            archive_url="https://openslr.org/resources/111/test.tar.gz",
+            reference_external=True,
+            license={
+                "spdx": "CC-BY-SA-4.0",
+                "url": "https://creativecommons.org/licenses/by-sa/4.0/",
+                "attribution": "AISHELL-4, CC BY-SA 4.0",
+            },
+            items=[
+                {
+                    "id": "aishell4-zh-test-01",
+                    "meeting": "M_R003S01C01",
+                    "corpus_split": "test",
+                }
+            ],
+        )
+        source["license_review"] = {
+            "checked": "2026-12-26",
+            "evidence": "https://openslr.org/111/",
+            "notes": "CC BY-SA 4.0; test archive has manual TextGrid transcripts",
+        }
+        spec = {
+            "corpus_version": "test-aishell4-1",
+            "require_reviewed_licenses": True,
+            "sources": [source],
+        }
+        decoded = acquire_pilot.transcode_to_pcm16(synthetic_wav())
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch.object(
+                acquire_pilot,
+                "fetch",
+                return_value=io.BytesIO(archive_bytes),
+            ), mock.patch.object(
+                acquire_pilot,
+                "decode_channel0_file",
+                return_value=decoded,
+            ):
+                manifest = acquire_pilot.build_manifest(spec, directory)
+            item = manifest["items"][0]
+            self.assertEqual(item["source_id"], "aishell4")
+            self.assertEqual(item["license"]["spdx"], "CC-BY-SA-4.0")
+            self.assertEqual(item["speaker_count"], 2)
+            self.assertEqual(item["reference"]["kind"], "human_verified")
+            self.assertNotIn("segments", item["reference"])
+            file_spec = item["reference"]["file"]
+            text = (Path(directory) / file_spec["path"]).read_text()
+            self.assertIn("你好世界", text)
+            self.assertNotIn("你好世界", json.dumps(manifest, ensure_ascii=False))
+            self.assertEqual(
+                acquire_pilot.sha256(
+                    (Path(directory) / file_spec["path"]).read_bytes()
+                ),
+                file_spec["sha256"],
+            )
+            with mock.patch.object(
+                acquire_pilot,
+                "fetch",
+                side_effect=AssertionError("should not fetch archive"),
+            ):
+                rerun = acquire_pilot.build_manifest(
+                    spec, directory, existing_manifest=manifest
+                )
+            self.assertEqual(rerun, manifest)
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is not installed")
+    def test_decodes_first_channel_to_mono_pcm16(self):
+        buffer = io.BytesIO()
+        with wave.open(buffer, "wb") as wav:
+            wav.setnchannels(2)
+            wav.setsampwidth(2)
+            wav.setframerate(16000)
+            wav.writeframes(
+                b"".join(
+                    struct.pack("<hh", 12000, 0) for _ in range(800)
+                )
+            )
+        channels, rate, pcm, audio = acquire_pilot.decode_channel0_bytes(
+            buffer.getvalue(), ".wav"
+        )
+        self.assertEqual(channels, 1)
+        self.assertEqual(rate, 16000)
+        self.assertGreater(len(audio), 44)
+        first = struct.unpack_from("<h", pcm, 0)[0]
+        self.assertGreater(first, 10000)
 
 
 if __name__ == "__main__":

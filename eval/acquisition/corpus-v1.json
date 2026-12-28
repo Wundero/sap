@@ -14,49 +14,806 @@
     "languages": [
       "en",
       "fr",
-      "es"
+      "es",
+      "zh",
+      "hi",
+      "ko",
+      "de",
+      "it",
+      "pt",
+      "nl",
+      "pl",
+      "ru",
+      "sv",
+      "da",
+      "fi",
+      "cs",
+      "el",
+      "hu",
+      "ro",
+      "yue",
+      "ja",
+      "ar",
+      "tr",
+      "vi",
+      "th",
+      "id",
+      "ms",
+      "fil",
+      "fa",
+      "mk",
+      "bg",
+      "hr",
+      "et",
+      "lv",
+      "lt",
+      "mt",
+      "sk",
+      "sl",
+      "uk"
     ]
   },
   "targets": [
-    {"language": "en", "category": "read_speech", "target": 20},
-    {"language": "fr", "category": "read_speech", "target": 20},
-    {"language": "es", "category": "read_speech", "target": 20},
-    {"language": "en", "category": "conversation_2", "target": 2},
-    {"language": "fr", "category": "conversation_2", "target": 1},
-    {"language": "es", "category": "conversation_2", "target": 1},
-    {"language": "en", "category": "conversation_3plus", "target": 4},
-    {"language": "fr", "category": "conversation_3plus", "target": 1},
-    {"language": "es", "category": "conversation_3plus", "target": 1},
-    {"language": "en", "category": "short", "target": 20},
-    {"language": "fr", "category": "short", "target": 20},
-    {"language": "es", "category": "short", "target": 20},
-    {"language": "en", "category": "medium", "target": 4},
-    {"language": "fr", "category": "medium", "target": 1},
-    {"language": "es", "category": "medium", "target": 1},
-    {"language": "en", "category": "long", "target": 2},
-    {"language": "fr", "category": "long", "target": 0},
-    {"language": "es", "category": "long", "target": 0},
-    {"language": "en", "category": "long_over_1h", "target": 1},
-    {"language": "fr", "category": "long_over_1h", "target": 0},
-    {"language": "es", "category": "long_over_1h", "target": 0},
-    {"language": "en", "category": "long_over_2h", "target": 1},
-    {"language": "fr", "category": "long_over_2h", "target": 0},
-    {"language": "es", "category": "long_over_2h", "target": 0},
-    {"language": "en", "category": "clean", "target": 20},
-    {"language": "fr", "category": "clean", "target": 20},
-    {"language": "es", "category": "clean", "target": 20},
-    {"language": "en", "category": "noisy", "target": 1},
-    {"language": "fr", "category": "noisy", "target": 1},
-    {"language": "es", "category": "noisy", "target": 1},
-    {"language": "en", "category": "distant", "target": 2},
-    {"language": "fr", "category": "distant", "target": 1},
-    {"language": "es", "category": "distant", "target": 1},
-    {"language": "en", "category": "code_switching", "target": 1},
-    {"language": "fr", "category": "code_switching", "target": 1},
-    {"language": "es", "category": "code_switching", "target": 1},
-    {"language": "en", "category": "clinical", "target": 2},
-    {"language": "fr", "category": "clinical", "target": 1},
-    {"language": "es", "category": "clinical", "target": 1}
+    {
+      "language": "en",
+      "category": "read_speech",
+      "target": 20
+    },
+    {
+      "language": "fr",
+      "category": "read_speech",
+      "target": 20
+    },
+    {
+      "language": "es",
+      "category": "read_speech",
+      "target": 20
+    },
+    {
+      "language": "en",
+      "category": "conversation_2",
+      "target": 2
+    },
+    {
+      "language": "fr",
+      "category": "conversation_2",
+      "target": 1
+    },
+    {
+      "language": "es",
+      "category": "conversation_2",
+      "target": 1
+    },
+    {
+      "language": "en",
+      "category": "conversation_3plus",
+      "target": 4
+    },
+    {
+      "language": "fr",
+      "category": "conversation_3plus",
+      "target": 1
+    },
+    {
+      "language": "es",
+      "category": "conversation_3plus",
+      "target": 1
+    },
+    {
+      "language": "en",
+      "category": "short",
+      "target": 20
+    },
+    {
+      "language": "fr",
+      "category": "short",
+      "target": 20
+    },
+    {
+      "language": "es",
+      "category": "short",
+      "target": 20
+    },
+    {
+      "language": "en",
+      "category": "medium",
+      "target": 4
+    },
+    {
+      "language": "fr",
+      "category": "medium",
+      "target": 1
+    },
+    {
+      "language": "es",
+      "category": "medium",
+      "target": 1
+    },
+    {
+      "language": "en",
+      "category": "long",
+      "target": 2
+    },
+    {
+      "language": "fr",
+      "category": "long",
+      "target": 0
+    },
+    {
+      "language": "es",
+      "category": "long",
+      "target": 0
+    },
+    {
+      "language": "en",
+      "category": "long_over_1h",
+      "target": 1
+    },
+    {
+      "language": "fr",
+      "category": "long_over_1h",
+      "target": 0
+    },
+    {
+      "language": "es",
+      "category": "long_over_1h",
+      "target": 0
+    },
+    {
+      "language": "en",
+      "category": "long_over_2h",
+      "target": 1
+    },
+    {
+      "language": "fr",
+      "category": "long_over_2h",
+      "target": 0
+    },
+    {
+      "language": "es",
+      "category": "long_over_2h",
+      "target": 0
+    },
+    {
+      "language": "en",
+      "category": "clean",
+      "target": 20
+    },
+    {
+      "language": "fr",
+      "category": "clean",
+      "target": 20
+    },
+    {
+      "language": "es",
+      "category": "clean",
+      "target": 20
+    },
+    {
+      "language": "en",
+      "category": "noisy",
+      "target": 1
+    },
+    {
+      "language": "fr",
+      "category": "noisy",
+      "target": 1
+    },
+    {
+      "language": "es",
+      "category": "noisy",
+      "target": 1
+    },
+    {
+      "language": "en",
+      "category": "distant",
+      "target": 2
+    },
+    {
+      "language": "fr",
+      "category": "distant",
+      "target": 1
+    },
+    {
+      "language": "es",
+      "category": "distant",
+      "target": 1
+    },
+    {
+      "language": "en",
+      "category": "code_switching",
+      "target": 1
+    },
+    {
+      "language": "fr",
+      "category": "code_switching",
+      "target": 1
+    },
+    {
+      "language": "es",
+      "category": "code_switching",
+      "target": 1
+    },
+    {
+      "language": "en",
+      "category": "clinical",
+      "target": 2
+    },
+    {
+      "language": "fr",
+      "category": "clinical",
+      "target": 1
+    },
+    {
+      "language": "es",
+      "category": "clinical",
+      "target": 1
+    },
+    {
+      "language": "zh",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "zh",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "zh",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "hi",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "hi",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "hi",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "ko",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "ko",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "ko",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "de",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "de",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "de",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "it",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "it",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "it",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "pt",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "pt",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "pt",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "nl",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "nl",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "nl",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "pl",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "pl",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "pl",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "ru",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "ru",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "ru",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "sv",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "sv",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "sv",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "da",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "da",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "da",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "fi",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "fi",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "fi",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "cs",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "cs",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "cs",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "el",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "el",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "el",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "hu",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "hu",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "hu",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "ro",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "ro",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "ro",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "yue",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "yue",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "yue",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "ja",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "ja",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "ja",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "ar",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "ar",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "ar",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "tr",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "tr",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "tr",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "vi",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "vi",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "vi",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "th",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "th",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "th",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "id",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "id",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "id",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "ms",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "ms",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "ms",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "fil",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "fil",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "fil",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "fa",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "fa",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "fa",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "mk",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "mk",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "mk",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "bg",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "bg",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "bg",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "hr",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "hr",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "hr",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "et",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "et",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "et",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "lv",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "lv",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "lv",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "lt",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "lt",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "lt",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "mt",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "mt",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "mt",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "sk",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "sk",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "sk",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "sl",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "sl",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "sl",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "uk",
+      "category": "read_speech",
+      "target": 8
+    },
+    {
+      "language": "uk",
+      "category": "short",
+      "target": 8
+    },
+    {
+      "language": "uk",
+      "category": "clean",
+      "target": 8
+    },
+    {
+      "language": "zh",
+      "category": "conversation_3plus",
+      "target": 1
+    },
+    {
+      "language": "zh",
+      "category": "medium",
+      "target": 1
+    },
+    {
+      "language": "zh",
+      "category": "distant",
+      "target": 1
+    },
+    {
+      "language": "hi",
+      "category": "conversation_3plus",
+      "target": 1
+    },
+    {
+      "language": "ko",
+      "category": "conversation_3plus",
+      "target": 1
+    }
   ],
   "sources": [
     {
@@ -138,6 +895,709 @@
           "id_prefix": "fleurs-es-test",
           "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
           "count": 12
+        },
+        {
+          "language": "zh",
+          "config": "cmn_hans_cn",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-zh-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "zh",
+          "config": "cmn_hans_cn",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-zh-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "hi",
+          "config": "hi_in",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-hi-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "hi",
+          "config": "hi_in",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-hi-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "ko",
+          "config": "ko_kr",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-ko-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "ko",
+          "config": "ko_kr",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-ko-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "de",
+          "config": "de_de",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-de-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "de",
+          "config": "de_de",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-de-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "it",
+          "config": "it_it",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-it-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "it",
+          "config": "it_it",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-it-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "pt",
+          "config": "pt_br",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-pt-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "pt",
+          "config": "pt_br",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-pt-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "nl",
+          "config": "nl_nl",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-nl-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "nl",
+          "config": "nl_nl",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-nl-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "pl",
+          "config": "pl_pl",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-pl-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "pl",
+          "config": "pl_pl",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-pl-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "ru",
+          "config": "ru_ru",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-ru-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "ru",
+          "config": "ru_ru",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-ru-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "sv",
+          "config": "sv_se",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-sv-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "sv",
+          "config": "sv_se",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-sv-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "da",
+          "config": "da_dk",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-da-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "da",
+          "config": "da_dk",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-da-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "fi",
+          "config": "fi_fi",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-fi-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "fi",
+          "config": "fi_fi",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-fi-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "cs",
+          "config": "cs_cz",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-cs-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "cs",
+          "config": "cs_cz",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-cs-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "el",
+          "config": "el_gr",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-el-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "el",
+          "config": "el_gr",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-el-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "hu",
+          "config": "hu_hu",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-hu-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "hu",
+          "config": "hu_hu",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-hu-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "ro",
+          "config": "ro_ro",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-ro-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "ro",
+          "config": "ro_ro",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-ro-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "yue",
+          "config": "yue_hant_hk",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-yue-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "yue",
+          "config": "yue_hant_hk",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-yue-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "ja",
+          "config": "ja_jp",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-ja-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "ja",
+          "config": "ja_jp",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-ja-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "ar",
+          "config": "ar_eg",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-ar-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "ar",
+          "config": "ar_eg",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-ar-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "tr",
+          "config": "tr_tr",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-tr-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "tr",
+          "config": "tr_tr",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-tr-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "vi",
+          "config": "vi_vn",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-vi-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "vi",
+          "config": "vi_vn",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-vi-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "th",
+          "config": "th_th",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-th-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "th",
+          "config": "th_th",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-th-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "id",
+          "config": "id_id",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-id-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "id",
+          "config": "id_id",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-id-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "ms",
+          "config": "ms_my",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-ms-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "ms",
+          "config": "ms_my",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-ms-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "fil",
+          "config": "fil_ph",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-fil-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "fil",
+          "config": "fil_ph",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-fil-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "fa",
+          "config": "fa_ir",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-fa-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "fa",
+          "config": "fa_ir",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-fa-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "mk",
+          "config": "mk_mk",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-mk-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "mk",
+          "config": "mk_mk",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-mk-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "bg",
+          "config": "bg_bg",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-bg-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "bg",
+          "config": "bg_bg",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-bg-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "hr",
+          "config": "hr_hr",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-hr-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "hr",
+          "config": "hr_hr",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-hr-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "et",
+          "config": "et_ee",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-et-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "et",
+          "config": "et_ee",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-et-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "lv",
+          "config": "lv_lv",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-lv-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "lv",
+          "config": "lv_lv",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-lv-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "lt",
+          "config": "lt_lt",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-lt-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "lt",
+          "config": "lt_lt",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-lt-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "mt",
+          "config": "mt_mt",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-mt-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "mt",
+          "config": "mt_mt",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-mt-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "sk",
+          "config": "sk_sk",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-sk-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "sk",
+          "config": "sk_sk",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-sk-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "sl",
+          "config": "sl_si",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-sl-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "sl",
+          "config": "sl_si",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-sl-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        },
+        {
+          "language": "uk",
+          "config": "uk_ua",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-uk-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 3
+        },
+        {
+          "language": "uk",
+          "config": "uk_ua",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-uk-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 5
+        }
+      ]
+    },
+    {
+      "id": "aishell4",
+      "adapter": "aishell4",
+      "url": "https://openslr.org/111/",
+      "archive_url": "https://openslr.org/resources/111/test.tar.gz",
+      "license": {
+        "spdx": "CC-BY-SA-4.0",
+        "url": "https://creativecommons.org/licenses/by-sa/4.0/",
+        "attribution": "AISHELL-4 Mandarin meeting corpus (Beijing Shell Shell Technology Co., Ltd. / AISHELL), CC BY-SA 4.0"
+      },
+      "license_review": {
+        "checked": "2026-12-26",
+        "evidence": "https://openslr.org/111/",
+        "notes": "OpenSLR page declares CC BY-SA 4.0 and 20 test meetings with manual TextGrid transcripts. Audio and reference text stay outside git so the share-alike term does not apply to repository content."
+      },
+      "allowed_uses": [
+        "evaluation",
+        "tuning",
+        "training",
+        "speaker_identification"
+      ],
+      "reference_external": true,
+      "items": [
+        {
+          "id": "aishell4-zh-test-01",
+          "meeting": "S_R003S01C01",
+          "corpus_split": "test"
+        },
+        {
+          "id": "aishell4-zh-test-02",
+          "meeting": "S_R003S02C01",
+          "corpus_split": "test"
+        },
+        {
+          "id": "aishell4-zh-test-03",
+          "meeting": "M_R003S01C01",
+          "corpus_split": "test"
+        },
+        {
+          "id": "aishell4-zh-test-04",
+          "meeting": "M_R003S02C01",
+          "corpus_split": "test"
+        },
+        {
+          "id": "aishell4-zh-test-05",
+          "meeting": "L_R003S01C02",
+          "corpus_split": "test"
+        },
+        {
+          "id": "aishell4-zh-test-06",
+          "meeting": "L_R003S02C02",
+          "corpus_split": "test"
         }
       ]
     },
@@ -164,7 +1624,9 @@
       "tags": {
         "noise": "clean",
         "extra": {
-          "microphone": ["headset_mix"]
+          "microphone": [
+            "headset_mix"
+          ]
         }
       },
       "reference_external": true,
@@ -172,12 +1634,36 @@
       "annotations_sha256": "b56e5babb2496b8795deeeda7e71178d7fbc9963f94276cf2a3f4b56ebbc9f9d",
       "audio_url_template": "https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorpus/{meeting}/audio/{meeting}.Mix-Headset.wav",
       "items": [
-        {"id": "ami-full-en-dev-01", "meeting": "ES2002a", "corpus_split": "dev"},
-        {"id": "ami-full-en-dev-02", "meeting": "TS3005a", "corpus_split": "dev"},
-        {"id": "ami-full-en-test-01", "meeting": "EN2002a", "corpus_split": "test"},
-        {"id": "ami-full-en-test-02", "meeting": "EN2002b", "corpus_split": "test"},
-        {"id": "ami-full-en-test-03", "meeting": "IS1001b", "corpus_split": "test"},
-        {"id": "ami-full-en-test-04", "meeting": "ES2002b", "corpus_split": "test"}
+        {
+          "id": "ami-full-en-dev-01",
+          "meeting": "ES2002a",
+          "corpus_split": "dev"
+        },
+        {
+          "id": "ami-full-en-dev-02",
+          "meeting": "TS3005a",
+          "corpus_split": "dev"
+        },
+        {
+          "id": "ami-full-en-test-01",
+          "meeting": "EN2002a",
+          "corpus_split": "test"
+        },
+        {
+          "id": "ami-full-en-test-02",
+          "meeting": "EN2002b",
+          "corpus_split": "test"
+        },
+        {
+          "id": "ami-full-en-test-03",
+          "meeting": "IS1001b",
+          "corpus_split": "test"
+        },
+        {
+          "id": "ami-full-en-test-04",
+          "meeting": "ES2002b",
+          "corpus_split": "test"
+        }
       ]
     },
     {
@@ -203,7 +1689,9 @@
       "tags": {
         "noise": "distant",
         "extra": {
-          "microphone": ["array1_01"]
+          "microphone": [
+            "array1_01"
+          ]
         }
       },
       "reference_external": true,
@@ -211,8 +1699,16 @@
       "annotations_sha256": "b56e5babb2496b8795deeeda7e71178d7fbc9963f94276cf2a3f4b56ebbc9f9d",
       "audio_url_template": "https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorpus/{meeting}/audio/{meeting}.Array1-01.wav",
       "items": [
-        {"id": "ami-array-en-dev-01", "meeting": "ES2002a", "corpus_split": "dev"},
-        {"id": "ami-array-en-test-01", "meeting": "EN2002a", "corpus_split": "test"}
+        {
+          "id": "ami-array-en-dev-01",
+          "meeting": "ES2002a",
+          "corpus_split": "dev"
+        },
+        {
+          "id": "ami-array-en-test-01",
+          "meeting": "EN2002a",
+          "corpus_split": "test"
+        }
       ]
     },
     {
@@ -332,13 +1828,16 @@
       "id": "long-en-over-1h",
       "session": "long-en-over-1h",
       "source_id": "ami-full",
-      "item_ids": ["ami-full-en-test-01"],
+      "item_ids": [
+        "ami-full-en-test-01"
+      ],
       "repeat": 2,
       "min_duration_seconds": 3600,
       "domain": "long",
       "corpus_split": "test",
       "speaker_count": 4,
       "reference_external": true,
+      "variants": ["webm_opus"],
       "tags": {
         "length": "long",
         "noise": "clean"
@@ -348,13 +1847,16 @@
       "id": "long-en-over-2h",
       "session": "long-en-over-2h",
       "source_id": "ami-full",
-      "item_ids": ["ami-full-en-test-01"],
+      "item_ids": [
+        "ami-full-en-test-01"
+      ],
       "repeat": 4,
       "min_duration_seconds": 7200,
       "domain": "long",
       "corpus_split": "test",
       "speaker_count": 4,
       "reference_external": true,
+      "variants": ["webm_opus"],
       "tags": {
         "length": "long",
         "noise": "clean"

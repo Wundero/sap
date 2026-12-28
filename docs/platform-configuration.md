@@ -70,6 +70,13 @@ region = "us-east-1"
 
 - `roles` is `api`, `worker`, or both. A local process can run both; production can deploy
   the same binary twice.
+- `[models]` and `[pipeline]` replace the fixed three-slot ASR wiring with TOML model
+  manifests (immutable version, checksum, capabilities, licence, backend). `[models.s3]`
+  supplies the bucket for direct weight downloads into `models.cache_dir`; selected
+  manifests are validated when config loads, including commercial-use restrictions and
+  backend stage compatibility. See [model-registry.md](model-registry.md) for the manifest
+  schema, pipeline example, sub-stage diarization and reload/new-session semantics. Legacy
+  `[worker]` ASR and diarization URL fields still work when `[pipeline]` is omitted.
 - `SAP_CONFIG` selects the file. Without a file, the default is one local destination
   named `local` rooted at `SAP_AUDIO_DIR` (default `./data/audio`).
 - `SAP_DEFAULT_DESTINATION` overrides `audio.default_destination` and requires that the
@@ -100,6 +107,9 @@ region = "us-east-1"
   Parakeet-TDT: 25 European languages, Whisper large-v3: 99 languages).
 - `SAP_WAKE_BACKEND=text|acoustic` and `SAP_WAKE_MODEL_PATH` configure wake detection.
 - `SAP_ASR_WINDOW_MS` bounds worker model request windows; model weights tune ROVER.
+- `SAP_WEIGHT_CACHE_DIR` overrides `models.cache_dir` for verified server model weight
+  downloads; `SAP_COMMERCIAL_USE` (`1`/`0`/`true`/`false`/`yes`/`no`) overrides
+  `models.commercial_use`.
 - `SAP_ROLLING_CORRECTION_CONCURRENCY` (alias `SAP_ROLLING_CORRECTION_MAX_CONCURRENCY`,
   or `worker.rolling_correction_concurrency`) caps concurrent rolling-correction
   re-transcription workers, bounding continuous background GPU load; default 1. Rolling
@@ -144,6 +154,8 @@ region = "us-east-1"
   `SAP_ALLOW_INSECURE_LOCAL=1` and a loopback `SAP_BIND`.
 - Create the first sysadmin credential once with `SAP_BOOTSTRAP_CONFIRM=1
   DATABASE_URL=... sap bootstrap-sysadmin`. It prints the key once and stores only a hash.
+  See [platform-deployment.md](platform-deployment.md#first-time-credential-setup) for the
+  container bootstrap and app/worker key setup flow.
 - Use the sysadmin API to create tenants, apps, app API keys, allowed upload destinations,
   OIDC mappings, and worker credentials. App resources are isolated by tenant and app;
   resource routes require the caller's app ownership and scopes.

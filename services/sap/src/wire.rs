@@ -105,8 +105,14 @@ fn policy_schema(
         .items(utoipa::openapi::Ref::from_schema_name("KeytermEntry"))
         .max_items(Some(128))
         .build();
+    let find_replace = ArrayBuilder::new()
+        .schema_type(nullable(Type::Array))
+        .items(utoipa::openapi::Ref::from_schema_name("FindReplaceEntry"))
+        .max_items(Some(128))
+        .build();
     let object = ObjectBuilder::new()
         .schema_type(Type::Object)
+        .description(Some("Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry."))
         .additional_properties(Some(AdditionalProperties::FreeForm(true)))
         .property(
             "language",
@@ -163,6 +169,13 @@ fn policy_schema(
             ObjectBuilder::new()
                 .schema_type(nullable(Type::String))
                 .max_length(Some(512)),
+        )
+        .property("find_replace", Schema::Array(find_replace))
+        .property(
+            "mode",
+            ObjectBuilder::new()
+                .schema_type(nullable(Type::String))
+                .description(Some("Premade mode name: pharmaceutical or legal.")),
         )
         .property(
             "compliance",

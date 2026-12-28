@@ -1026,6 +1026,39 @@
         },
         "type": "object"
       },
+      "FindReplaceEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "keys": {
+            "items": {
+              "maxLength": 128,
+              "type": "string"
+            },
+            "maxItems": 128,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "replace": {
+            "default": false,
+            "type": "boolean"
+          },
+          "value": {
+            "maxLength": 512,
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "value"
+        ],
+        "type": "object"
+      },
       "Job": {
         "properties": {
           "audio_id": {
@@ -1339,6 +1372,7 @@
       },
       "Policy": {
         "additionalProperties": true,
+        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry.",
         "properties": {
           "channel_index": {
             "maximum": 65535,
@@ -1354,6 +1388,16 @@
           "draft_hints": {
             "default": false,
             "type": "boolean"
+          },
+          "find_replace": {
+            "items": {
+              "$ref": "#/components/schemas/FindReplaceEntry"
+            },
+            "maxItems": 128,
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "keyterms": {
             "items": {
@@ -1382,6 +1426,13 @@
             "minimum": 0,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "mode": {
+            "description": "Premade mode name: pharmaceutical or legal.",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -1419,6 +1470,7 @@
       },
       "PolicyInput": {
         "additionalProperties": true,
+        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry.",
         "properties": {
           "channel_index": {
             "maximum": 65535,
@@ -1434,6 +1486,16 @@
           "draft_hints": {
             "default": false,
             "type": "boolean"
+          },
+          "find_replace": {
+            "items": {
+              "$ref": "#/components/schemas/FindReplaceEntry"
+            },
+            "maxItems": 128,
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "keyterms": {
             "items": {
@@ -1462,6 +1524,13 @@
             "minimum": 0,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "mode": {
+            "description": "Premade mode name: pharmaceutical or legal.",
+            "type": [
+              "string",
               "null"
             ]
           },
@@ -2267,6 +2336,7 @@
       },
       "TranscribePolicy": {
         "additionalProperties": true,
+        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry.",
         "properties": {
           "channel_index": {
             "maximum": 65535,
@@ -2282,6 +2352,16 @@
           "draft_hints": {
             "default": false,
             "type": "boolean"
+          },
+          "find_replace": {
+            "items": {
+              "$ref": "#/components/schemas/FindReplaceEntry"
+            },
+            "maxItems": 128,
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "keyterms": {
             "items": {
@@ -2310,6 +2390,13 @@
             "minimum": 0,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "mode": {
+            "description": "Premade mode name: pharmaceutical or legal.",
+            "type": [
+              "string",
               "null"
             ]
           },

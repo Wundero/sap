@@ -236,6 +236,7 @@ struct FileConfig {
     logging: LoggingConfig,
     #[serde(default)]
     live: LiveConfigFile,
+    #[serde(default)]
     models: ModelsConfig,
     #[serde(default)]
     compliance: ComplianceConfig,

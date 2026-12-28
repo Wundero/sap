@@ -390,6 +390,21 @@ mod tests {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    fn speech_wav() -> Vec<u8> {
+        let samples: Vec<i16> = (0..16_000_usize)
+            .map(|sample| {
+                let t = sample as f32 / 16_000.0;
+                let envelope = 0.5 + 0.5 * (2.0 * std::f32::consts::PI * 4.0 * t).sin();
+                let f0 = 120.0 + 30.0 * (2.0 * std::f32::consts::PI * 3.0 * t).sin();
+                let signal = 0.7 * (2.0 * std::f32::consts::PI * f0 * t).sin()
+                    + 0.3 * (2.0 * std::f32::consts::PI * 2.0 * f0 * t).sin()
+                    + 0.2 * (2.0 * std::f32::consts::PI * 3.0 * f0 * t).sin();
+                (signal * envelope * 0.6 * f32::from(i16::MAX)) as i16
+            })
+            .collect();
+        pcm16k_to_wav(&samples).unwrap()
+    }
+
     struct StaticSource {
         objects: BTreeMap<String, Vec<u8>>,
     }
@@ -670,7 +685,7 @@ sha256 = "{checksum}"
             reload_lock: Mutex::new(()),
             compliance: DeploymentCompliance::default(),
         });
-        let wav = pcm16k_to_wav(&vec![0_i16; 16_000]).unwrap();
+        let wav = speech_wav();
         let transcript = DynamicTranscriber::new(runtime.clone())
             .transcribe(
                 AudioInput {
@@ -817,7 +832,7 @@ sha256 = "{checksum}"
         assert_eq!(selected.bindings.asr[0].model.id, "private-asr");
 
         let transcriber = super::DynamicTranscriber::new(runtime);
-        let wav = pcm16k_to_wav(&vec![0_i16; 16_000]).unwrap();
+        let wav = speech_wav();
         let transcript = transcriber
             .transcribe(
                 AudioInput {

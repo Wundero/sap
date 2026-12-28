@@ -732,6 +732,20 @@ mod tests {
         }
     }
 
+    fn speech_pcm(samples: usize) -> Vec<i16> {
+        (0..samples)
+            .map(|sample| {
+                let t = sample as f32 / 16_000.0;
+                let envelope = 0.5 + 0.5 * (2.0 * std::f32::consts::PI * 4.0 * t).sin();
+                let f0 = 120.0 + 30.0 * (2.0 * std::f32::consts::PI * 3.0 * t).sin();
+                let signal = 0.7 * (2.0 * std::f32::consts::PI * f0 * t).sin()
+                    + 0.3 * (2.0 * std::f32::consts::PI * 2.0 * f0 * t).sin()
+                    + 0.2 * (2.0 * std::f32::consts::PI * 3.0 * f0 * t).sin();
+                (signal * envelope * 0.6 * f32::from(i16::MAX)) as i16
+            })
+            .collect()
+    }
+
     async fn queue_local_audio_job(
         store: &Store,
         local: &Arc<LocalAudioStore>,
@@ -1421,14 +1435,14 @@ mod tests {
     #[tokio::test]
     async fn worker_resolves_named_api_source_and_reports_skipped_ids() {
         let server = MockServer::start().await;
-        let wav = sap_processing::pcm16k_to_wav(&vec![0_i16; 1600]).unwrap();
+        let wav = sap_processing::pcm16k_to_wav(&speech_pcm(1600)).unwrap();
         Mock::given(method("GET"))
             .and(path("/api/user-audio-snippets/u1"))
             .respond_with(
                 ResponseTemplate::new(200)
                     .insert_header("Content-Type", "audio/wav")
                     .insert_header("Cache-Control", "max-age=3600")
-                    .set_body_bytes(wav),
+                    .set_body_bytes(wav.clone()),
             )
             .mount(&server)
             .await;
@@ -1459,7 +1473,7 @@ mod tests {
         .unwrap();
         let id = AudioObjectId::new();
         let key = id.to_string();
-        let mut bytes: &[u8] = b"audio";
+        let mut bytes: &[u8] = &wav;
         local.put(&key, &mut bytes).await.unwrap();
         store
             .create_audio(
@@ -1469,7 +1483,7 @@ mod tests {
                     destination: "local".into(),
                     object_key: key,
                     media_type: "audio/wav".into(),
-                    size_bytes: 5,
+                    size_bytes: i64::try_from(wav.len()).unwrap(),
                 },
             )
             .await
@@ -1780,7 +1794,7 @@ mod tests {
     ) -> sap_domain::JobId {
         let id = AudioObjectId::new();
         let key = format!("{label}-{id}.wav");
-        let wav = sap_processing::pcm16k_to_wav(&vec![0_i16; 40_000]).unwrap();
+        let wav = sap_processing::pcm16k_to_wav(&speech_pcm(40_000)).unwrap();
         let mut bytes: &[u8] = &wav;
         local.put(&key, &mut bytes).await.unwrap();
         store

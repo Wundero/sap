@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sherpa_onnx::{OnlineRecognizer, OnlineRecognizerConfig, OnlineStream};
 
-use crate::handler::require_bearer;
+use onnx_parakeet::handler::require_bearer;
 
 /// Event emitted by a streaming recognition session.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

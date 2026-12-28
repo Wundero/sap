@@ -72,7 +72,9 @@ audio with `ffmpeg`; the container image includes it, and host runs need it on `
 | [Repository audit](docs/specs/2026-12-23-repo-audit.md) | Old architecture audit |
 | [Configuration](docs/platform-configuration.md) | TOML and environment reference |
 | [Deployment](docs/platform-deployment.md) | Container image, Compose profiles, RTX 4090 run, credentials |
+| [Kubernetes/EKS](docs/platform-kubernetes.md) | Helm chart, Karpenter GPU nodes, workload identity, migrations, network policy |
 | [Testing](docs/platform-testing.md) | Postgres and SeaweedFS test containers |
+| [Long-session E2E](docs/long-session-e2e.md) | Local hour/2-3h recording path and fake-model test |
 | [Sessions](docs/sessions.md) | Streaming input, drafts, provisional/final transcripts |
 | [Transcripts](docs/transcripts.md) | Canonical transcript persistence |
 | [Speaker snippets](docs/speaker-snippets.md) | Enrollment API and matching |
@@ -93,6 +95,7 @@ services/    sap (API+worker binary), onnx-whisper, onnx-parakeet, onnx-diarizat
              plus separately built model services (vllm-qwen3-asr, vllm-qwen3-tts, torch-chatterbox)
 packages/    sap-client-sdk (reliable browser capture)
 docker/      platform-compose.yml with the server, Postgres, SeaweedFS, and model services
+charts/sap/  Helm chart for Kubernetes/EKS (API, worker, model services)
 docs/        unified platform documentation
 ```
 

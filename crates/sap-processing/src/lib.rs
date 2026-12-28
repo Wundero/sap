@@ -2231,6 +2231,45 @@ mod tests {
     }
 
     #[test]
+    fn single_speaker_split_preserves_utterance_words() {
+        let turns = vec![DiarizationTurn {
+            start_ms: 0,
+            end_ms: 1000,
+            speaker: "a".into(),
+        }];
+        let mut utterances = vec![Utterance {
+            id: uuid::Uuid::new_v4(),
+            start_ms: 0,
+            end_ms: 1000,
+            text: "hello world".into(),
+            speaker: None,
+            words: vec![
+                Word {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: 500,
+                    text: "hello".into(),
+                    confidence: None,
+                    estimated: false,
+                },
+                Word {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 500,
+                    end_ms: 1000,
+                    text: " world".into(),
+                    confidence: None,
+                    estimated: false,
+                },
+            ],
+        }];
+        assign_speakers(&mut utterances, &turns);
+        assert_eq!(utterances.len(), 1);
+        assert_eq!(utterances[0].speaker.as_ref().unwrap().id, "a");
+        assert_eq!(utterances[0].words.len(), 2);
+        assert_eq!(utterances[0].words[1].text, " world");
+    }
+
+    #[test]
     fn split_preserves_spaces_when_words_have_no_leading_whitespace() {
         let turns = vec![
             DiarizationTurn {

@@ -5,17 +5,16 @@ use axum::{
     Router, middleware,
     routing::{get, post},
 };
+use onnx_parakeet::handler::{
+    AppState, SherpaAsrEngine, health, require_bearer, transcribe, transcribe_source,
+};
 use sherpa_onnx::{
     OfflineRecognizerConfig, OfflineTransducerModelConfig, OnlineRecognizerConfig,
     OnlineTransducerModelConfig,
 };
 use std::{env, sync::Arc};
 
-mod handler;
 mod stream;
-
-use handler::{AppState, SherpaAsrEngine, health, require_bearer, transcribe, transcribe_source};
-
 fn init_tracing() {
     let filter = std::env::var("SAP_LOG_FILTER")
         .or_else(|_| std::env::var("RUST_LOG"))

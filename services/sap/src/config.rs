@@ -94,8 +94,8 @@ enum DestinationConfig {
         endpoint: String,
         bucket: String,
         region: String,
-        access_key_id: String,
-        secret_access_key: String,
+        access_key_id: Option<String>,
+        secret_access_key: Option<String>,
         session_token: Option<String>,
     },
 }
@@ -387,14 +387,37 @@ fn build_stores(audio: AudioConfig) -> Result<AudioStoreRegistry, String> {
                 secret_access_key,
                 session_token,
             } => {
-                let mut credentials =
-                    sap_audio_store::S3Credentials::new(access_key_id, secret_access_key);
-                if let Some(token) = session_token {
-                    credentials = credentials.with_session_token(token);
-                }
+                let credentials = match (access_key_id, secret_access_key) {
+                    (Some(access_key_id), Some(secret_access_key)) => {
+                        let mut credentials =
+                            sap_audio_store::S3Credentials::new(access_key_id, secret_access_key);
+                        if let Some(token) = session_token {
+                            credentials = credentials.with_session_token(token);
+                        }
+                        Some(credentials)
+                    }
+                    (None, None) => {
+                        if session_token.is_some() {
+                            return Err(format!(
+                                "destination '{name}': session_token requires access_key_id and secret_access_key"
+                            ));
+                        }
+                        None
+                    }
+                    _ => {
+                        return Err(format!(
+                            "destination '{name}': access_key_id and secret_access_key must be provided together"
+                        ));
+                    }
+                };
                 Arc::new(
-                    sap_audio_store::S3AudioStore::new(endpoint, bucket, region, credentials)
-                        .map_err(|error| format!("destination '{name}': {error}"))?,
+                    sap_audio_store::S3AudioStore::new_with_optional_credentials(
+                        endpoint,
+                        bucket,
+                        region,
+                        credentials,
+                    )
+                    .map_err(|error| format!("destination '{name}': {error}"))?,
                 )
             }
         };
@@ -440,5 +463,56 @@ mod tests {
         assert_eq!(registry.default_name(), "archive");
         assert!(registry.contains("local"));
         assert!(registry.contains("archive"));
+    }
+
+    #[test]
+    fn s3_static_keys_are_optional() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [audio.destinations.archive]
+            type = "s3"
+            endpoint = "https://s3.us-east-1.amazonaws.com"
+            bucket = "speech"
+            region = "us-east-1"
+            "#,
+        )
+        .unwrap();
+        let registry = build_stores(config.audio).unwrap();
+        assert!(registry.contains("archive"));
+    }
+
+    #[test]
+    fn s3_rejects_incomplete_static_credentials() {
+        for (fields, expected) in [
+            (
+                "access_key_id = \"id\"",
+                "access_key_id and secret_access_key must be provided together",
+            ),
+            (
+                "secret_access_key = \"secret\"",
+                "access_key_id and secret_access_key must be provided together",
+            ),
+            (
+                "session_token = \"token\"",
+                "session_token requires access_key_id and secret_access_key",
+            ),
+        ] {
+            let config: FileConfig = toml::from_str(&format!(
+                r#"
+                [audio.destinations.archive]
+                type = "s3"
+                endpoint = "https://s3.us-east-1.amazonaws.com"
+                bucket = "speech"
+                region = "us-east-1"
+                {fields}
+                "#
+            ))
+            .unwrap();
+            let error = match build_stores(config.audio) {
+                Ok(_) => panic!("expected configuration error for {fields}"),
+                Err(error) => error,
+            };
+            assert!(error.contains(expected), "unexpected error: {error}");
+        }
     }
 }

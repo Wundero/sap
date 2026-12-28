@@ -61,8 +61,9 @@ type = "s3"
 endpoint = "https://s3.us-east-1.amazonaws.com"
 bucket = "speech-archive"
 region = "us-east-1"
-access_key_id = "..."
-secret_access_key = "..."
+# Static credentials are optional. Omit both to use AWS ambient credentials.
+# access_key_id = "..."
+# secret_access_key = "..."
 # session_token = "..."
 ```
 
@@ -77,7 +78,17 @@ secret_access_key = "..."
   `database.url`. When diarization is configured, the shared processing pipeline assigns
   speakers by overlapping transcript words with diarization turns.
 - The S3 destination uses path-style requests and accepts a custom endpoint, so it works
-  with MinIO and other S3-compatible services.
+  with MinIO and other S3-compatible services. Static keys remain supported in TOML or
+  via `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (and optional `AWS_SESSION_TOKEN`).
+- When `access_key_id` and `secret_access_key` are omitted, S3 uses the AWS ambient
+  credential chain: static environment keys, EKS web identity (`AWS_WEB_IDENTITY_TOKEN_FILE`
+  + `AWS_ROLE_ARN`) or Pod Identity (`AWS_CONTAINER_CREDENTIALS_FULL_URI` +
+  `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`), ECS task roles
+  (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`), and EC2 instance roles. Temporary credentials
+  are refreshed as they approach expiry, including across long multipart uploads, and
+  signed GET URLs include the temporary session token. Set only one of `access_key_id` or
+  `secret_access_key` and the destination fails configuration; `session_token` requires
+  both static keys.
 - `SAP_EMBEDDING_URL` or `embedding.url` enables speaker snippet embedding computation.
 - `SAP_TTS_PRIMARY_URL`, `SAP_TTS_FALLBACK_URL`, and `SAP_TTS_DEFAULT_VOICE` configure
   streaming TTS.

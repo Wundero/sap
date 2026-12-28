@@ -15,6 +15,7 @@ use futures_core::Stream;
 use object_store::ObjectStoreExt;
 use object_store::aws::AmazonS3;
 use object_store::aws::AmazonS3Builder;
+use object_store::aws::AmazonS3ConfigKey;
 use object_store::path::Path as ObjectPath;
 use object_store::signer::{Method, Signer};
 use tokio::io::{AsyncRead, ReadBuf};
@@ -87,12 +88,32 @@ impl S3AudioStore {
     /// or `https://s3.example.com`). Plain HTTP is allowed for local providers;
     /// credentials are validated as non-empty. Path-style requests are used so
     /// custom endpoints work across S3-compatible providers.
-    #[tracing::instrument(level = "debug", skip_all, fields(endpoint, bucket, region))]
     pub fn new(
         endpoint: impl Into<String>,
         bucket: impl Into<String>,
         region: impl Into<String>,
         credentials: S3Credentials,
+    ) -> Result<Self, AudioStoreError> {
+        Self::new_with_optional_credentials(endpoint, bucket, region, Some(credentials))
+    }
+
+    /// Creates a store from endpoint, bucket, region, and optional static credentials.
+    ///
+    /// When `credentials` is `None`, standard AWS environment variables and the
+    /// default credential chain are used: static environment keys, EKS web identity
+    /// or pod identity, ECS task role, or EC2 instance role. Temporary credentials
+    /// are fetched lazily and refreshed automatically as requests are made.
+    ///
+    /// The endpoint must include a scheme (for example `http://localhost:9000`
+    /// or `https://s3.example.com`). Plain HTTP is allowed for local providers;
+    /// static credentials, when supplied, are validated as non-empty. Path-style
+    /// requests are used so custom endpoints work across S3-compatible providers.
+    #[tracing::instrument(level = "debug", skip_all, fields(endpoint, bucket, region))]
+    pub fn new_with_optional_credentials(
+        endpoint: impl Into<String>,
+        bucket: impl Into<String>,
+        region: impl Into<String>,
+        credentials: Option<S3Credentials>,
     ) -> Result<Self, AudioStoreError> {
         let endpoint = endpoint.into();
         let bucket = bucket.into();
@@ -112,32 +133,12 @@ impl S3AudioStore {
                 "region must not be empty".to_owned(),
             ));
         }
-        if credentials.access_key_id.trim().is_empty() {
-            return Err(AudioStoreError::InvalidConfig(
-                "access_key_id must not be empty".to_owned(),
-            ));
-        }
-        if credentials.secret_access_key.trim().is_empty() {
-            return Err(AudioStoreError::InvalidConfig(
-                "secret_access_key must not be empty".to_owned(),
-            ));
+        if let Some(credentials) = &credentials {
+            validate_credentials(credentials)?;
         }
 
-        let allow_http = endpoint.starts_with("http://");
-        let mut builder = AmazonS3Builder::new()
-            .with_bucket_name(bucket)
-            .with_region(region)
-            .with_endpoint(endpoint)
-            .with_access_key_id(credentials.access_key_id)
-            .with_secret_access_key(credentials.secret_access_key)
-            .with_allow_http(allow_http)
-            .with_virtual_hosted_style_request(false);
-        if let Some(token) = credentials.session_token {
-            builder = builder.with_token(token);
-        }
-        let store = builder
-            .build()
-            .map_err(|err| AudioStoreError::InvalidConfig(err.to_string()))?;
+        let env = |name: &str| std::env::var(name).ok();
+        let store = build_store(&endpoint, &bucket, &region, credentials.as_ref(), &env)?;
         Ok(Self {
             store: Arc::new(store),
         })
@@ -147,6 +148,112 @@ impl S3AudioStore {
         validate_key(key)?;
         ObjectPath::parse(key).map_err(|_| AudioStoreError::InvalidKey(key.to_owned()))
     }
+}
+
+fn validate_credentials(credentials: &S3Credentials) -> Result<(), AudioStoreError> {
+    if credentials.access_key_id.trim().is_empty() {
+        return Err(AudioStoreError::InvalidConfig(
+            "access_key_id must not be empty".to_owned(),
+        ));
+    }
+    if credentials.secret_access_key.trim().is_empty() {
+        return Err(AudioStoreError::InvalidConfig(
+            "secret_access_key must not be empty".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+type EnvLookup<'a> = &'a dyn Fn(&str) -> Option<String>;
+
+fn build_store(
+    endpoint: &str,
+    bucket: &str,
+    region: &str,
+    credentials: Option<&S3Credentials>,
+    env: EnvLookup<'_>,
+) -> Result<AmazonS3, AudioStoreError> {
+    let allow_http = endpoint.starts_with("http://");
+    let mut builder = AmazonS3Builder::new();
+    if let Some(credentials) = credentials {
+        builder = builder
+            .with_access_key_id(credentials.access_key_id.clone())
+            .with_secret_access_key(credentials.secret_access_key.clone());
+        if let Some(token) = &credentials.session_token {
+            builder = builder.with_token(token.clone());
+        }
+    } else {
+        builder = with_environment_credentials(builder, env)?;
+    }
+    builder = builder
+        .with_bucket_name(bucket)
+        .with_region(region)
+        .with_endpoint(endpoint)
+        .with_allow_http(allow_http)
+        .with_virtual_hosted_style_request(false);
+    builder
+        .build()
+        .map_err(|err| AudioStoreError::InvalidConfig(err.to_string()))
+}
+
+fn with_environment_credentials(
+    mut builder: AmazonS3Builder,
+    env: EnvLookup<'_>,
+) -> Result<AmazonS3Builder, AudioStoreError> {
+    fn non_empty(env: EnvLookup<'_>, name: &str) -> Option<String> {
+        env(name).filter(|value| !value.trim().is_empty())
+    }
+
+    let access_key_id = non_empty(env, "AWS_ACCESS_KEY_ID");
+    let secret_access_key = non_empty(env, "AWS_SECRET_ACCESS_KEY");
+    match (&access_key_id, &secret_access_key) {
+        (Some(access_key_id), Some(secret_access_key)) => {
+            builder = builder
+                .with_access_key_id(access_key_id.clone())
+                .with_secret_access_key(secret_access_key.clone());
+            if let Some(token) = non_empty(env, "AWS_SESSION_TOKEN") {
+                builder = builder.with_token(token);
+            }
+        }
+        (Some(_), None) | (None, Some(_)) => {
+            return Err(AudioStoreError::InvalidConfig(
+                "AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY must be set together".to_owned(),
+            ));
+        }
+        (None, None) => {}
+    }
+
+    for (name, key) in [
+        ("AWS_METADATA_ENDPOINT", AmazonS3ConfigKey::MetadataEndpoint),
+        (
+            "AWS_EC2_METADATA_SERVICE_ENDPOINT",
+            AmazonS3ConfigKey::MetadataEndpoint,
+        ),
+        (
+            "AWS_WEB_IDENTITY_TOKEN_FILE",
+            AmazonS3ConfigKey::WebIdentityTokenFile,
+        ),
+        ("AWS_ROLE_ARN", AmazonS3ConfigKey::RoleArn),
+        ("AWS_ROLE_SESSION_NAME", AmazonS3ConfigKey::RoleSessionName),
+        ("AWS_ENDPOINT_URL_STS", AmazonS3ConfigKey::StsEndpoint),
+        (
+            "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+            AmazonS3ConfigKey::ContainerCredentialsRelativeUri,
+        ),
+        (
+            "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+            AmazonS3ConfigKey::ContainerCredentialsFullUri,
+        ),
+        (
+            "AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE",
+            AmazonS3ConfigKey::ContainerAuthorizationTokenFile,
+        ),
+    ] {
+        if let Some(value) = non_empty(env, name) {
+            builder = builder.with_config(key, value);
+        }
+    }
+    Ok(builder)
 }
 
 fn map_object_store_error(key: &str, err: object_store::Error) -> AudioStoreError {
@@ -350,6 +457,8 @@ impl AsyncRead for ObjectStreamReader {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
     use super::*;
 
     fn store() -> S3AudioStore {
@@ -432,5 +541,162 @@ mod tests {
         assert!(debug.contains("k"));
         assert!(!debug.contains("super-secret"));
         assert!(!debug.contains("token-value"));
+    }
+
+    #[test]
+    fn optional_credentials_are_validated_only_when_present() {
+        assert!(
+            S3AudioStore::new_with_optional_credentials(
+                "http://localhost:9000",
+                "audio",
+                "us-east-1",
+                None
+            )
+            .is_ok()
+        );
+        assert!(matches!(
+            S3AudioStore::new_with_optional_credentials(
+                "http://localhost:9000",
+                "audio",
+                "us-east-1",
+                Some(S3Credentials::new("", "secret"))
+            ),
+            Err(AudioStoreError::InvalidConfig(_))
+        ));
+        assert!(matches!(
+            S3AudioStore::new_with_optional_credentials(
+                "http://localhost:9000",
+                "audio",
+                "us-east-1",
+                Some(S3Credentials::new("key", " "))
+            ),
+            Err(AudioStoreError::InvalidConfig(_))
+        ));
+    }
+
+    fn ambient_store(env: &[(&str, &str)]) -> Result<S3AudioStore, AudioStoreError> {
+        let values: HashMap<&str, &str> = env.iter().copied().collect();
+        let lookup = |name: &str| values.get(name).map(|value| (*value).to_owned());
+        build_store(
+            "https://s3.example.com",
+            "audio",
+            "us-east-1",
+            None,
+            &lookup,
+        )
+        .map(|store| S3AudioStore {
+            store: Arc::new(store),
+        })
+    }
+
+    #[test]
+    fn selects_ambient_credential_provider_from_environment() {
+        let static_keys = ambient_store(&[
+            ("AWS_ACCESS_KEY_ID", "key"),
+            ("AWS_SECRET_ACCESS_KEY", "secret"),
+            ("AWS_SESSION_TOKEN", "token"),
+        ])
+        .expect("static env store");
+        assert!(
+            format!("{:?}", static_keys.store.credentials()).contains("StaticCredentialProvider")
+        );
+
+        let web_identity = ambient_store(&[
+            ("AWS_WEB_IDENTITY_TOKEN_FILE", "/tmp/token"),
+            ("AWS_ROLE_ARN", "arn:aws:iam::123456789012:role/sap"),
+        ])
+        .expect("web identity store");
+        assert!(format!("{:?}", web_identity.store.credentials()).contains("WebIdentityProvider"));
+
+        let ecs = ambient_store(&[(
+            "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+            "/v2/credentials/abc",
+        )])
+        .expect("ecs store");
+        assert!(format!("{:?}", ecs.store.credentials()).contains("TaskCredentialProvider"));
+
+        let eks = ambient_store(&[
+            (
+                "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+                "http://127.0.0.1:8080/credentials",
+            ),
+            ("AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE", "/tmp/eks-token"),
+        ])
+        .expect("eks store");
+        assert!(format!("{:?}", eks.store.credentials()).contains("EKSPodCredentialProvider"));
+
+        let ec2 = ambient_store(&[]).expect("instance role store");
+        assert!(format!("{:?}", ec2.store.credentials()).contains("InstanceCredentialProvider"));
+    }
+
+    #[test]
+    fn environment_static_credentials_require_both_keys() {
+        assert!(matches!(
+            ambient_store(&[("AWS_ACCESS_KEY_ID", "key")]),
+            Err(AudioStoreError::InvalidConfig(_))
+        ));
+        assert!(matches!(
+            ambient_store(&[("AWS_SECRET_ACCESS_KEY", "secret")]),
+            Err(AudioStoreError::InvalidConfig(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn environment_credentials_are_used_when_static_config_is_absent() {
+        let store = ambient_store(&[
+            ("AWS_ACCESS_KEY_ID", "env-key"),
+            ("AWS_SECRET_ACCESS_KEY", "env-secret"),
+            ("AWS_SESSION_TOKEN", "env-token"),
+        ])
+        .expect("static env store");
+        let credential = store
+            .store
+            .credentials()
+            .get_credential()
+            .await
+            .expect("credential");
+        assert_eq!(credential.key_id, "env-key");
+        assert_eq!(credential.secret_key, "env-secret");
+        assert_eq!(credential.token.as_deref(), Some("env-token"));
+    }
+
+    #[tokio::test]
+    async fn explicit_static_credentials_take_precedence_over_environment() {
+        let values = HashMap::from([
+            ("AWS_ACCESS_KEY_ID", "env-key"),
+            ("AWS_SECRET_ACCESS_KEY", "env-secret"),
+        ]);
+        let lookup = |name: &str| values.get(name).map(|value| (*value).to_owned());
+        let credentials = S3Credentials::new("configured-key", "configured-secret");
+        let store = build_store(
+            "https://s3.example.com",
+            "audio",
+            "us-east-1",
+            Some(&credentials),
+            &lookup,
+        )
+        .expect("static store");
+        let credential = store
+            .credentials()
+            .get_credential()
+            .await
+            .expect("credential");
+        assert_eq!(credential.key_id, "configured-key");
+        assert_eq!(credential.secret_key, "configured-secret");
+        assert_eq!(credential.token, None);
+    }
+
+    #[tokio::test]
+    async fn signed_get_url_includes_temporary_session_token() {
+        let credentials = S3Credentials::new("key", "secret").with_session_token("temp-token");
+        let store = S3AudioStore::new("https://s3.example.com", "audio", "us-east-1", credentials)
+            .expect("store");
+        let url = store
+            .signed_get_url("a/clip.wav")
+            .await
+            .expect("signed url")
+            .expect("some url");
+        assert!(url.contains("X-Amz-Security-Token=temp-token"), "{url}");
+        assert!(url.contains("X-Amz-Signature="), "{url}");
     }
 }

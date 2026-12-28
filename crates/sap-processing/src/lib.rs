@@ -2627,10 +2627,12 @@ mod tests {
                     text: "hello".into(),
                     speaker: None,
                     words: vec![Word {
+                        id: uuid::Uuid::new_v4(),
                         start_ms: 0,
                         end_ms: 500,
                         text: "hello".into(),
                         confidence: None,
+                        estimated: false,
                     }],
                 }],
             })

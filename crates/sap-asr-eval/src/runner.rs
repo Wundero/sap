@@ -1432,10 +1432,12 @@ mod tests {
                     text: "hello".into(),
                     speaker: None,
                     words: vec![Word {
+                        id: uuid::Uuid::new_v4(),
                         start_ms: 0,
                         end_ms: 100,
                         text: "hello".into(),
                         confidence: Some(1.0),
+                        estimated: false,
                     }],
                 }],
             })

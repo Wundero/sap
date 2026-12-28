@@ -2718,10 +2718,12 @@ mod tests {
                 text: "hello".into(),
                 speaker: None,
                 words: vec![sap_domain::Word {
+                    id: uuid::Uuid::new_v4(),
                     start_ms: 400,
                     end_ms: 1_200,
                     text: "hello".into(),
                     confidence: None,
+                    estimated: false,
                 }],
             }],
         };

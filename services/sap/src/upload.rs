@@ -184,6 +184,30 @@ pub async fn store_chunk(
         .find(|part| part.stream_id == chunk.stream_id && part.channel_index == chunk.channel_index)
         .map_or(0, |part| part.next_sequence);
     if chunk.sequence_index != next {
+        // Re-check: another writer may have committed this sequence between
+        // the duplicate lookup and the progress read.
+        if let Some(existing) = state
+            .store
+            .get_session_chunk(
+                owner,
+                session_id,
+                chunk.stream_id,
+                chunk.channel_index,
+                chunk.sequence_index,
+            )
+            .await
+            .map_err(|error| UploadError::fatal("store_error", error.to_string()))?
+        {
+            if existing.size_bytes == i64::try_from(chunk.payload.len()).unwrap_or(-1)
+                && existing.checksum_sha256.as_deref() == Some(expected_checksum.as_str())
+            {
+                return ack_for_progress(state, owner, session_id, chunk).await;
+            }
+            return Err(UploadError::protocol(
+                "sequence_conflict",
+                "sequence already exists with different content",
+            ));
+        }
         return Err(UploadError::protocol(
             "sequence_gap",
             format!(

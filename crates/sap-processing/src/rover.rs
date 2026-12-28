@@ -5,6 +5,7 @@ use sap_domain::{Transcript, TranscriptStatus, Utterance, Word};
 use crate::TranscribeError;
 
 struct Vote {
+    id: uuid::Uuid,
     text: String,
     normalized: String,
     weight: f32,
@@ -86,6 +87,7 @@ impl Slot {
             })
             .unwrap_or(representative);
         Vote {
+            id: representative.id,
             text: representative.text.clone(),
             normalized,
             weight: total_weight,
@@ -170,6 +172,7 @@ pub fn rover_vote(hypotheses: Vec<(Transcript, f32)>) -> Result<Transcript, Tran
         .map(|slot| {
             let winner = slot.winner();
             Word {
+                id: winner.id,
                 start_ms: winner.start_ms,
                 end_ms: winner.end_ms,
                 text: winner.text.trim().to_owned(),
@@ -244,6 +247,7 @@ fn empty_slot() -> Slot {
 
 fn vote_from_word(word: &Word, weight: f32) -> Vote {
     Vote {
+        id: word.id,
         text: word.text.clone(),
         normalized: normalize(&word.text),
         weight,
@@ -375,6 +379,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(index, word)| Word {
+                id: uuid::Uuid::new_v4(),
                 start_ms: index as u64 * 100,
                 end_ms: (index + 1) as u64 * 100,
                 text: (*word).to_owned(),

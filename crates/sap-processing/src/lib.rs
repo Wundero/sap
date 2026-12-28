@@ -1,7 +1,9 @@
 //! Shared speech processing operations used by live and asynchronous callers.
 
+mod correction;
 mod rover;
 
+pub use correction::diff_fast_vs_accurate;
 pub use rover::rover_vote;
 
 mod speaker_match;
@@ -1536,6 +1538,7 @@ impl Transcriber for PrimaryHttpTranscriber {
             .iter()
             .enumerate()
             .map(|(index, token)| Word {
+                id: uuid::Uuid::new_v4(),
                 start_ms: index as u64 * step,
                 end_ms: (index as u64 + 1) * step,
                 text: if index == 0 {
@@ -1857,6 +1860,7 @@ fn response_words(tokens: &[Token]) -> Vec<Word> {
         boundary = false;
         words.push((
             Word {
+                id: uuid::Uuid::new_v4(),
                 start_ms,
                 end_ms,
                 text: trimmed.to_owned(),
@@ -2073,6 +2077,7 @@ mod tests {
             speaker: None,
             words: vec![
                 Word {
+                    id: uuid::Uuid::new_v4(),
                     start_ms: 0,
                     end_ms: 400,
                     text: "hello".into(),
@@ -2080,6 +2085,7 @@ mod tests {
                     estimated: false,
                 },
                 Word {
+                    id: uuid::Uuid::new_v4(),
                     start_ms: 400,
                     end_ms: 900,
                     text: " world".into(),
@@ -2117,6 +2123,7 @@ mod tests {
             speaker: None,
             words: vec![
                 Word {
+                    id: uuid::Uuid::new_v4(),
                     start_ms: 0,
                     end_ms: 500,
                     text: "hello".into(),
@@ -2124,6 +2131,7 @@ mod tests {
                     estimated: false,
                 },
                 Word {
+                    id: uuid::Uuid::new_v4(),
                     start_ms: 500,
                     end_ms: 1000,
                     text: "world".into(),

@@ -535,6 +535,7 @@ mod tests {
     fn run_record() -> RunRecord {
         RunRecord {
             corpus_version: "v1".into(),
+            item_ids: vec!["one".into()],
             window_ms: 30_000,
             settings: serde_json::Value::Null,
             stage: ModelStage::Asr,
@@ -633,6 +634,7 @@ mod tests {
         };
         RunRecord {
             corpus_version: corpus.version.clone(),
+            item_ids: corpus.items.iter().map(|item| item.id.clone()).collect(),
             window_ms: 30_000,
             settings: serde_json::Value::Null,
             stage: ModelStage::Asr,

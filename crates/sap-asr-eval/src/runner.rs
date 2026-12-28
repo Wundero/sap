@@ -305,6 +305,9 @@ impl From<&ModelConfig> for ModelSpec {
 pub struct RunRecord {
     /// Corpus version evaluated.
     pub corpus_version: String,
+    /// Corpus item identifiers selected by the run's filters.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub item_ids: Vec<String>,
     /// Production chunk size.
     pub window_ms: u64,
     /// Recorded decode or runtime settings.
@@ -490,6 +493,12 @@ impl MemoryMonitor {
         }
     }
 
+    fn current(&self) -> Option<u64> {
+        self.seen
+            .load(Ordering::Relaxed)
+            .then(|| self.peak.load(Ordering::Relaxed))
+    }
+
     async fn finish(mut self) -> Option<u64> {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
@@ -497,9 +506,17 @@ impl MemoryMonitor {
         if let Some(handle) = self.handle.take() {
             let _ = handle.await;
         }
-        self.seen
-            .load(Ordering::Relaxed)
-            .then(|| self.peak.load(Ordering::Relaxed))
+        self.current()
+    }
+}
+
+fn update_peak(record: &mut RunRecord, peak: Option<u64>) {
+    if let Some(peak) = peak {
+        record.peak_gpu_memory_mb = Some(
+            record
+                .peak_gpu_memory_mb
+                .map_or(peak, |existing| existing.max(peak)),
+        );
     }
 }
 
@@ -625,9 +642,13 @@ pub async fn run_with_transcribers_options(
         return Err(RunError::InvalidSingleModels(models.len()));
     }
     let specs: Vec<ModelSpec> = models.iter().map(|(spec, _)| spec.clone()).collect();
+    let corpus = corpus.resolve_references(data_dir)?;
+    let item_ids: Vec<String> = corpus.items.iter().map(|item| item.id.clone()).collect();
     if let Some(existing) = &options.existing {
         validate_resume(
             existing,
+            &corpus.version,
+            &item_ids,
             ModelStage::Asr,
             options.mode,
             options.language_mode,
@@ -636,7 +657,6 @@ pub async fn run_with_transcribers_options(
             &specs,
         )?;
     }
-    let corpus = corpus.resolve_references(data_dir)?;
     let monitor = MemoryMonitor::start(options.hooks.memory_probe.clone());
     let RunOptions {
         mode,
@@ -664,6 +684,7 @@ pub async fn run_with_transcribers_options(
         Some(existing) => existing,
         None => RunRecord {
             corpus_version: corpus.version.clone(),
+            item_ids: item_ids.clone(),
             window_ms,
             settings,
             stage: ModelStage::Asr,
@@ -776,18 +797,13 @@ pub async fn run_with_transcribers_options(
                 .expect("consensus system exists")
                 .insert(item.id.clone(), result);
         }
+        update_peak(&mut record, monitor.current());
         if let Some(callback) = on_progress.as_mut() {
             callback(&record).map_err(RunError::Progress)?;
         }
     }
 
-    if let Some(peak) = monitor.finish().await {
-        record.peak_gpu_memory_mb = Some(
-            record
-                .peak_gpu_memory_mb
-                .map_or(peak, |existing| existing.max(peak)),
-        );
-    }
+    update_peak(&mut record, monitor.finish().await);
     Ok(record)
 }
 
@@ -811,9 +827,13 @@ pub async fn run_diarization_with_diarizers(
         return Err(RunError::InvalidSingleModels(models.len()));
     }
     let specs: Vec<ModelSpec> = models.iter().map(|(spec, _)| spec.clone()).collect();
+    let corpus = corpus.resolve_references(data_dir)?;
+    let item_ids: Vec<String> = corpus.items.iter().map(|item| item.id.clone()).collect();
     if let Some(existing) = &options.existing {
         validate_resume(
             existing,
+            &corpus.version,
+            &item_ids,
             ModelStage::Diarization,
             options.mode,
             options.language_mode,
@@ -822,7 +842,6 @@ pub async fn run_diarization_with_diarizers(
             &specs,
         )?;
     }
-    let corpus = corpus.resolve_references(data_dir)?;
     let monitor = MemoryMonitor::start(options.hooks.memory_probe.clone());
     let RunOptions {
         mode,
@@ -836,6 +855,7 @@ pub async fn run_diarization_with_diarizers(
         Some(existing) => existing,
         None => RunRecord {
             corpus_version: corpus.version.clone(),
+            item_ids: item_ids.clone(),
             window_ms,
             settings,
             stage: ModelStage::Diarization,
@@ -907,18 +927,13 @@ pub async fn run_diarization_with_diarizers(
                 .expect("diarizer system exists")
                 .insert(item.id.clone(), saved);
         }
+        update_peak(&mut record, monitor.current());
         if let Some(callback) = on_progress.as_mut() {
             callback(&record).map_err(RunError::Progress)?;
         }
     }
 
-    if let Some(peak) = monitor.finish().await {
-        record.peak_gpu_memory_mb = Some(
-            record
-                .peak_gpu_memory_mb
-                .map_or(peak, |existing| existing.max(peak)),
-        );
-    }
+    update_peak(&mut record, monitor.finish().await);
     Ok(record)
 }
 
@@ -930,8 +945,11 @@ fn recorded_turn(turn: DiarizationTurn) -> RecordedTurn {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_resume(
     existing: &RunRecord,
+    corpus_version: &str,
+    item_ids: &[String],
     stage: ModelStage,
     mode: EvaluationMode,
     language_mode: LanguageMode,
@@ -940,6 +958,12 @@ fn validate_resume(
     specs: &[ModelSpec],
 ) -> Result<(), RunError> {
     let mismatch = |detail: &str| Err(RunError::ResumeMismatch(detail.to_owned()));
+    if existing.corpus_version != corpus_version {
+        return mismatch("saved run has a different corpus version");
+    }
+    if existing.item_ids != item_ids {
+        return mismatch("saved run used a different corpus item set or filters");
+    }
     if existing.stage != stage {
         return mismatch("saved run has a different evaluation stage");
     }
@@ -1747,6 +1771,137 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resume_rejects_different_corpus_version_and_filtered_items() {
+        let directory = tempfile::tempdir().unwrap();
+        write_audio(&directory.path().join("one.wav"));
+        write_audio(&directory.path().join("two.wav"));
+        let make_models = || -> Vec<(ModelSpec, Box<dyn Transcriber>)> {
+            vec![(spec("only", 1.0), Box::new(Fixed::text("hello")))]
+        };
+        let record = run_with_transcribers_options(
+            &two_item_corpus(),
+            directory.path(),
+            30_000,
+            serde_json::Value::Null,
+            make_models(),
+            RunOptions {
+                mode: EvaluationMode::Single,
+                ..RunOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(record.item_ids, vec!["one", "two"]);
+
+        let mut changed_version = two_item_corpus();
+        changed_version.version = "v2".into();
+        let error = run_with_transcribers_options(
+            &changed_version,
+            directory.path(),
+            30_000,
+            serde_json::Value::Null,
+            make_models(),
+            RunOptions {
+                mode: EvaluationMode::Single,
+                existing: Some(record.clone()),
+                ..RunOptions::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, RunError::ResumeMismatch(_)));
+        assert!(error.to_string().contains("corpus version"));
+
+        let mut filtered = two_item_corpus();
+        filtered.items.truncate(1);
+        let error = run_with_transcribers_options(
+            &filtered,
+            directory.path(),
+            30_000,
+            serde_json::Value::Null,
+            make_models(),
+            RunOptions {
+                mode: EvaluationMode::Single,
+                existing: Some(record),
+                ..RunOptions::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, RunError::ResumeMismatch(_)));
+        assert!(error.to_string().contains("item set or filters"));
+    }
+
+    #[tokio::test]
+    async fn resume_preserves_peak_gpu_memory_from_progress_writes() {
+        let directory = tempfile::tempdir().unwrap();
+        write_audio(&directory.path().join("one.wav"));
+        write_audio(&directory.path().join("two.wav"));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let make_models = |calls: Arc<std::sync::atomic::AtomicUsize>| {
+            let models: Vec<(ModelSpec, Box<dyn Transcriber>)> = vec![(
+                spec("only", 1.0),
+                Box::new(Counting {
+                    calls,
+                    policy_languages: Arc::new(std::sync::Mutex::new(Vec::new())),
+                    language: Some("en".into()),
+                }),
+            )];
+            models
+        };
+        let saved = Arc::new(std::sync::Mutex::new(None));
+        let saved_callback = Arc::clone(&saved);
+        let mut progress = move |record: &RunRecord| -> Result<(), String> {
+            *saved_callback.lock().unwrap() = Some(record.clone());
+            if record.systems["only"].contains_key("one") {
+                Err("simulated interruption".into())
+            } else {
+                Ok(())
+            }
+        };
+        let probe: Arc<dyn Fn() -> Option<u64> + Send + Sync> = Arc::new(|| Some(111));
+        let error = run_with_transcribers_options(
+            &two_item_corpus(),
+            directory.path(),
+            30_000,
+            serde_json::Value::Null,
+            make_models(Arc::clone(&calls)),
+            RunOptions {
+                mode: EvaluationMode::Single,
+                language_mode: LanguageMode::Given,
+                existing: None,
+                hooks: RunHooks {
+                    memory_probe: Some(probe),
+                    on_progress: Some(&mut progress),
+                },
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, RunError::Progress(_)));
+        let partial = saved.lock().unwrap().clone().unwrap();
+        assert_eq!(partial.peak_gpu_memory_mb, Some(111));
+
+        let resumed = run_with_transcribers_options(
+            &two_item_corpus(),
+            directory.path(),
+            30_000,
+            serde_json::Value::Null,
+            make_models(Arc::clone(&calls)),
+            RunOptions {
+                mode: EvaluationMode::Single,
+                language_mode: LanguageMode::Given,
+                existing: Some(partial),
+                hooks: RunHooks::default(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(resumed.peak_gpu_memory_mb, Some(111));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
     async fn resume_rejects_different_models() {
         let directory = tempfile::tempdir().unwrap();
         write_audio(&directory.path().join("one.wav"));
@@ -2171,6 +2326,7 @@ mod tests {
         assert_eq!(record.stage, ModelStage::Asr);
         assert_eq!(record.mode, EvaluationMode::Consensus);
         assert_eq!(record.language_mode, LanguageMode::Given);
+        assert!(record.item_ids.is_empty());
         assert_eq!(record.models[0].kind, ModelKind::Primary);
         assert_eq!(record.models[0].manifest, None);
         assert_eq!(record.peak_gpu_memory_mb, None);

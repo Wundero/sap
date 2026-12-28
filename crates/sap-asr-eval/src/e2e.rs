@@ -2734,6 +2734,7 @@ mod tests {
                     keyterms: Vec::new(),
                 })
                 .collect(),
+            skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
         }
     }
@@ -2774,6 +2775,7 @@ mod tests {
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
             }],
+            skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
         };
         let failure = validate_structure(&words_past_end, "hello", 1_000).unwrap();

@@ -54,6 +54,7 @@ impl Transcriber for FakeLive {
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
             }],
+            skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
         })
     }
@@ -122,6 +123,7 @@ fn state_with(
         store: store.clone(),
         auth: AuthService::new(store.clone(), AuthMode::Required),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,

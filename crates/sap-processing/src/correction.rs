@@ -317,6 +317,7 @@ mod tests {
                     keyterms: Vec::new(),
                 })
                 .collect(),
+            skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
         }
     }
@@ -348,6 +349,7 @@ mod tests {
             status: TranscriptStatus::Final,
             language: Some("en".into()),
             utterances: vec![utterance],
+            skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
         }
     }
@@ -442,6 +444,7 @@ mod tests {
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
             }],
+            skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
         };
         let spans = diff_fast_vs_accurate(&fast, &accurate(&["hello", "world"]));

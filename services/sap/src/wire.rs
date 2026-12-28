@@ -151,6 +151,10 @@ fn policy_schema(
                 .build(),
         )
         .property(
+            "speaker_source",
+            utoipa::openapi::Ref::from_schema_name("SpeakerSourceSelection"),
+        )
+        .property(
             "speaker_match_threshold",
             ObjectBuilder::new()
                 .schema_type(nullable(Type::Number))
@@ -899,6 +903,19 @@ pub(crate) struct AllowDestination {
 
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct AllowSpeakerSource {
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub(crate) struct SpeakerSourceSelection {
+    pub name: String,
+    #[serde(default)]
+    pub user_ids: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct BindOidcIdentity {
     pub app_id: Uuid,
     pub issuer: String,
@@ -934,6 +951,11 @@ pub(crate) struct RevokedKey {
 
 #[derive(Serialize, ToSchema)]
 pub(crate) struct AllowedDestination {
+    pub allowed: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AllowedSpeakerSource {
     pub allowed: bool,
 }
 

@@ -133,6 +133,7 @@ mod tests {
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
             }],
+            skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
         }
     }

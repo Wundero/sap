@@ -196,6 +196,7 @@ mod tests {
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
             }],
+            skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
         };
         annotate_keyterms(&mut transcript, Some(&[KeytermEntry::Plain("CBT".into())]));

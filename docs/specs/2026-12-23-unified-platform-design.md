@@ -230,9 +230,34 @@ from uploaded or existing audio ranges, lists samples, and deletes a speaker or 
 Sample creation computes and stores an embedding and retains the audio through the audio
 store. Transcription requests may reference speakers by external identity.
 
-The platform does not decide who may use an identity or whether consent exists. A
-deployment can restrict the endpoint, and callers are responsible for mapping identities
-to the right people. Rich enrollment workflows and client-side management are deferred.
+Speaker matching uses a `SpeakerSource` abstraction with three implementations: stored
+speakers (enrolled in sap), an external HTTP API that returns one raw audio snippet per
+user id, and an external Postgres table holding `(user id, bytea audio snippet)` rows.
+External snippets are decoded and embedded at match time and never written back to sap.
+Missing or undecodable snippets are skipped and the skipped ids are recorded on the
+result rather than failing the whole job.
+
+**Named-source decision.** As with audio destinations, a sysadmin configures named
+external sources and allows them per app; a job policy names a source and supplies only
+caller-owned user ids. The pre-redesign design accepted a base URL or database connection
+string in every request. That is intentionally not restored: requests now come from
+several apps and job policies are stored in Postgres, so per-request URLs would persist
+credentials and let callers direct workers at internal addresses. Configuration holds the
+URL/connection string, table and column names, approved hosts, optional bearer token and
+compliance profile; policies hold only a source name and user ids, and credentials never
+appear in policies, logs or API responses. The trade-off is that callers cannot add a new
+source on the fly; a sysadmin must configure and allow it first.
+
+External API fetches only approved hosts, reject redirects, and enforce connect/request
+timeouts and a bounded snippet size. Responses respect `Cache-Control` (`no-store`,
+`max-age`, `must-revalidate`) with a two-hour default TTL; the transient snippet cache is
+isolated per app and source, expires, and is bypassed for zero-retention sessions. External
+Postgres identifiers are validated against a strict allowlist before being quoted, user
+ids are bound as parameters, and each ephemeral connection runs in a read-only transaction
+with timeouts. Both external source types carry compliance metadata and are checked
+against the session requirements like model backends; the platform still does not decide
+who may use an identity or whether consent exists. Rich enrollment workflows and
+client-side management are deferred.
 
 ## Source layout
 

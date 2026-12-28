@@ -169,6 +169,13 @@ jobs:
           enable-cache: true
       - run: uv sync --frozen
       - run: uv run pytest
+      - name: Real runtime import smoke (vllm-qwen3-tts)
+        if: matrix.service == 'vllm-qwen3-tts'
+        env:
+          SAP_REQUIRE_MODEL_RUNTIME: "1"
+        run: |
+          uv sync --frozen --extra model
+          uv run --frozen --extra model pytest tests/test_runtime_smoke.py -v
 
   sdk:
     name: Client SDK (test + lint)

@@ -2,7 +2,9 @@
 
 `sap-asr-eval` scores recognized words from individual models and the production consensus.
 It reports each domain and language separately; word error rate is not comparable across
-languages. Timestamps, diarization, and speakers are not scored.
+languages. The manifest can also carry optional speaker turns, timings, speaker counts, and
+word times. Missing optional metadata is allowed; checks that need it report `skipped`, not
+`passed`.
 
 ## Workflow
 
@@ -13,7 +15,7 @@ cargo build -p sap-asr-eval
 ```
 
 Acquire the pilot and verify its checksums. Media lives outside git, under the data
-directory:
+directory (the acquisition tool refuses a data directory inside the repository):
 
 ```bash
 python3 eval/tools/acquire_pilot.py \
@@ -22,6 +24,24 @@ python3 eval/tools/acquire_pilot.py \
 target/debug/sap-asr-eval validate --corpus eval/corpus/pilot-v3.json
 target/debug/sap-asr-eval fetch --corpus eval/corpus/pilot-v3.json --data-dir /srv/sap-eval
 ```
+
+The same command acquires the expanded English/French/Spanish corpus, verifies every
+downloaded file against the manifest checksums, writes `eval/corpus/coverage-v1.json`,
+and is idempotent: rerunning it reuses and verifies files already present instead of
+downloading them again. `--verify-only` checks an existing data directory without
+downloading:
+
+```bash
+python3 eval/tools/acquire_pilot.py \
+  --spec eval/acquisition/corpus-v1.json --data-dir /srv/sap-eval
+python3 eval/tools/acquire_pilot.py \
+  --spec eval/acquisition/corpus-v1.json --data-dir /srv/sap-eval --verify-only
+```
+
+Targets, licence reviews, and known gaps are in [COVERAGE.md](COVERAGE.md). In
+particular, no Spanish-only open conversation corpus is used, Bangor Miami is held out
+pending consent/privacy review, and noisy-room/French and Spanish long-form targets are
+reported gaps.
 
 Point [models.example.json](models.example.json) at the running model services, then run and
 report:
@@ -43,6 +63,21 @@ has no dev split and is acceptance-only: do not tune settings on it. `--toleranc
 sets the allowed regression band to half a percentage point. With no baseline, the report
 still shows each model and compares consensus with every individual model and with the best
 individual model in each group. `--json` emits the aggregate report as JSON.
+
+`run` and `report` accept the same filters to select part of a manifest:
+`--language <tag>`, `--length <label>`, `--speaker-count <n>`, `--noise <label>`,
+`--format <label>`, `--subset <name>`, and `--quick` (the named `quick` subset). Format
+matches the primary file and any generated variants. For example:
+
+```bash
+target/debug/sap-asr-eval run \
+  --corpus eval/corpus/pilot-v3.json --data-dir /srv/sap-eval \
+  --models eval/models.example.json --output /srv/sap-eval/runs/quick.json \
+  --quick --language en --length short
+```
+
+The filter selects items from the same manifest as the full run, so quick checks and full
+corpus runs stay aligned. Reports resolve fetched reference files with `--data-dir`.
 
 A run uses the production HTTP transcribers, `MultiModelTranscriber`, and
 `ChunkedTranscriber`. Recording wrappers save each model's output during the same run that
@@ -108,10 +143,18 @@ the first turn, and Whisper picks one language.
 A manifest is immutable once used as a baseline. Change the version whenever an item,
 reference, split, or audio changes.
 
+Schema 2 is current. Schema 1 manifests without sources still load as legacy evaluation-only
+manifests, but new corpora and sources must use schema 2.
+
 ```json
 {
-  "schema": 1,
+  "schema": 2,
   "version": "pilot-3",
+  "sources": {
+    "example": {
+      "allowed_uses": ["evaluation", "tuning", "training", "speaker_identification"]
+    }
+  },
   "items": [
     {
       "id": "meeting-en-001",
@@ -120,10 +163,21 @@ reference, split, or audio changes.
       "split": "test",
       "access": "public",
       "origin": "natural",
+      "source_id": "example",
+      "speaker_count": 2,
+      "tags": {"length": "short", "noise": "clean"},
       "audio": {
         "path": "audio/meeting-en-001.wav",
         "url": "https://example.org/recording.wav",
-        "sha256": "<64 lower-case hexadecimal characters>"
+        "sha256": "<64 lower-case hexadecimal characters>",
+        "variants": {
+          "webm_opus": {
+            "path": "audio/meeting-en-001.webm",
+            "url": "https://example.org/recording.webm",
+            "sha256": "<64 lower-case hexadecimal characters>",
+            "format": "webm_opus"
+          }
+        }
       },
       "source": {
         "description": "Dataset, archive member, row, or composition description",
@@ -137,16 +191,28 @@ reference, split, or audio changes.
       "reference": {
         "kind": "human_verified",
         "segments": [
-          {"language": "en", "text": "Words from the first turn."}
+          {
+            "language": "en",
+            "text": "Words from the first turn.",
+            "speaker": "A",
+            "start_ms": 0,
+            "end_ms": 1200,
+            "words": [
+              {"text": "Words", "start_ms": 0, "end_ms": 300}
+            ]
+          }
         ]
       }
     }
-  ]
+  ],
+  "subsets": {
+    "quick": ["meeting-en-001"]
+  }
 }
 ```
 
-- `domain` is an open label. Existing labels are `meetings`, `classrooms`, `therapy`, and
-  `misc`; a new label needs no evaluator change.
+- `domain` is an open label. Existing labels are `meetings`, `classrooms`, `therapy`,
+  `misc`, `mixed`, and `long`; a new label needs no evaluator change.
 - `session` groups clips from the same recording or person. Splits and uncertainty estimates
   use this value.
 - `split` is `dev` for choosing settings and `test` for comparisons. Do not put material
@@ -163,9 +229,31 @@ reference, split, or audio changes.
 - Multiple language-labelled segments represent one recording with different languages in
   separate turns. Insertions are charged to the next reference language, or the previous one
   at the end.
+- Each `sources` entry has a non-empty `allowed_uses` list drawn from `evaluation`,
+  `tuning` (weights, thresholds, and other settings), `training` (including fine-tuning and
+  validation during training), and `speaker_identification`. Every schema 2 item names a
+  `source_id`; an item may set its own `allowed_uses` to narrow the source list, never to
+  widen it. Unlisted uses are refused by `Corpus::item_allows`; tool enforcement follows in
+  #59. Existing FLEURS and AMI items are CC BY 4.0 and allow all four uses.
+- Optional `speaker_count`, segment `speaker`/`start_ms`/`end_ms`, and segment `words` with
+  start and end times hold speaker turns and timing for checks that need them. They may be
+  omitted; `ItemFilter` and `checks::item_checks` show which information is available.
+- Optional `tags` hold `language`, `length`, `noise`, `format`, and other open labels for
+  filtering. Reference languages and the primary/variant file formats are always included
+  in the effective language and format tags. `subsets` names item lists such as `quick`;
+  validation rejects unknown or repeated item IDs.
+- `audio.variants` records derived files generated from the primary recording, such as
+  WebM/Opus, MP3, and 48 kHz WAV.
+- A reference may put its segments in `reference.file` instead of the manifest, for example
+  `{"kind": "human_verified", "file": {"path": "references/item.json", "url": "https://example.org/references/item.json", "sha256": "<digest>"}}`
+  where the file contains `{"segments": [...]}`. `fetch` downloads and verifies that file
+  with the audio, and `Corpus::resolve_references` loads it for scoring. Use this for
+  licences whose reference text should not be mixed into the repository (for example
+  share-alike text).
 
 The public manifest only documents accepted license terms. Verify the terms before adding
-an item; the validator cannot decide whether a license is suitable.
+an item; the validator cannot decide whether a license is suitable. A source without an
+`allowed_uses` list fails validation.
 
 ## Languages
 
@@ -197,4 +285,44 @@ Do not add a recording merely because it is public on a video site. Uploader per
 an explicit license is required. Automatic captions are never human-verified references.
 The AMI rows are fetched through the Hugging Face dataset viewer; FLEURS clips are streamed
 from a pinned development archive and converted from float WAV to mono PCM16. Each item's
-`source` records those details.
+`source` records those details. The pilot manifest includes a named `quick` subset of one
+English FLEURS, one French FLEURS, one Spanish FLEURS, and one AMI item.
+
+### Expanded corpus (`corpus-v1`)
+
+`eval/acquisition/corpus-v1.json` configures 60 FLEURS read-speech clips (20 per language,
+split 8 dev / 12 test across the pinned FLEURS dev and test splits), six full AMI headset
+meetings plus two distant-array meetings with manual speaker turns, four PriMock57 mock
+clinical consultations (doctor/patient mixed, no real patients), one SUMM-RE French
+conversation from the example subset (share-alike reference text externalized), a composed
+English/French/Spanish turn recording, and composed English recordings over one hour and
+over two hours. Targets and gaps for each language and category are listed in
+[COVERAGE.md](COVERAGE.md).
+
+FLEURS does not publish a speaker ID column. Its TSV column 0 is the sentence ID shared
+across languages (for example `1620` appears in both English and French); the expanded
+adapter records it as `sentence id`, uses the archive member as the session, and sets
+`speaker_count: 1`. Two clips from the same FLEURS sentence prompt are not assumed to be
+the same speaker. New manifests must keep dev and test sessions disjoint and are rejected
+if a natural multi-speaker item lacks speaker turns, a reference is not `human_verified`,
+or a source licence was not marked reviewed.
+
+Each source in the spec may carry a `license_review` record with the check date, evidence
+URL, and notes. `require_reviewed_licenses: true` makes acquisition refuse any source
+without one, and placeholder licences such as `NOASSERTION` or `UNKNOWN` are rejected.
+Downloaded audio and externalized reference files stay under the external data directory
+and are covered by `.gitignore` patterns for repository-local paths.
+
+## Adding a source
+
+The acquisition specification is data-driven. Add an entry under `sources` with an `id`,
+`adapter`, `license`, non-empty `allowed_uses`, and adapter parameters. Add at most one small
+Python adapter function to `ADAPTERS` in `eval/tools/acquire_pilot.py`; a source can also be
+composed or derived from an existing adapter. Optional `variants` request derived files from
+the single source recording, for example `["webm_opus", "mp3", "wav_48k"]`, and
+`reference_external: true` (with an optional `reference_url` template containing `{id}`)
+writes reference JSON under `references/` and records its path, checksum, and URL in the
+manifest instead of committing the text. Run `python3 eval/tools/acquire_pilot.py --spec
+<spec> --data-dir <dir>` to fetch, convert, generate variants, verify checksums, write the
+manifest and coverage report, and skip files that are already present and valid. Adapters
+should check `cached_item` before network work so reruns are offline for completed items.

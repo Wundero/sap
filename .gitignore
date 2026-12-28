@@ -12,3 +12,8 @@ dist/
 __pycache__/
 .pytest_cache/
 *.pyc
+
+# Evaluation audio and fetched reference text stay outside git.
+eval/**/audio/
+eval/**/references/
+eval/data/

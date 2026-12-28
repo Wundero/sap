@@ -239,6 +239,10 @@ audio_snippet_column = "audio"
   accept `prompt` (up to 512 characters) and `keyterms` (plain strings or `{ "keys": [...] }`
   groups, up to 128 entries, 128 characters per spelling, 2048 characters total) for primary
   model contextual biasing; unsupported models are reported in transcript `warnings`.
+  Policies also accept `find_replace` rules (`{key, value, replace, keys?}`, up to 128 rules,
+  128 characters per key or alternate spelling, 128 alternates per rule, 512 characters per
+  value, 2048 characters total) and premade `mode` names (`pharmaceutical`, `legal`) that
+  bundle prompt, keyterms, and replacements.
 
 ## Authentication and application ownership
 

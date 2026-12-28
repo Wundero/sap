@@ -13,7 +13,7 @@ use sap_domain::{
 };
 use sap_processing::{
     AudioInput, StreamingAudioDecoder, TranscribePolicy, Transcriber, annotate_keyterms,
-    audio_duration_ms, decode_pcm16k, pcm16k_to_wav,
+    audio_duration_ms, decode_pcm16k, pcm16k_to_wav, postprocess_with,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -483,6 +483,7 @@ impl LiveSession {
     ) -> Result<Self, String> {
         let policy: TranscribePolicy =
             serde_json::from_value(record.policy.clone()).unwrap_or_default();
+        let policy = policy.resolved();
         let requirements = state.compliance.requirements_for_policy(&record.policy);
         state
             .compliance
@@ -776,7 +777,11 @@ impl LiveSession {
                     return Err(error.to_string());
                 }
             };
-            annotate_keyterms(&mut window, policy.keyterms.as_deref());
+            postprocess_with(
+                &mut window,
+                policy.keyterms.as_deref(),
+                policy.find_replace.as_deref(),
+            );
             for warning in window.warnings {
                 if !track.transcript.warnings.contains(&warning) {
                     track.transcript.warnings.push(warning);

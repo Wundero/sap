@@ -1,12 +1,20 @@
 //! Shared speech processing operations used by live and asynchronous callers.
 
 mod correction;
+pub mod find_replace;
 pub mod keyterms;
+pub mod modes;
+pub mod postprocess;
+pub mod rewrite;
 mod rover;
 pub mod text;
 
 pub use correction::diff_fast_vs_accurate;
+pub use find_replace::{apply_find_replace, process_text};
 pub use keyterms::{annotate_keyterms, detect_keyterm_matches, expand_keyterms};
+pub use modes::{MergedRequest, ModeBundle, merge, resolve_policy};
+pub use postprocess::{postprocess_transcript, postprocess_with, process_utterance};
+pub use rewrite::{TextEdit, apply_text_edits, apply_utterance_edits, remap_offset};
 pub use rover::{
     PARAKEET_LANGUAGES, QWEN3_LANGUAGES, WHISPER_LANGUAGES, WeightedHypothesis, rover_vote,
     rover_vote_hypotheses,
@@ -63,8 +71,8 @@ use std::io::Cursor;
 use async_trait::async_trait;
 use sap_audio::{io::AudioData, vad::VadDetector};
 use sap_domain::{
-    KeytermEntry, Speaker, Transcript, TranscriptStatus, Utterance, Word, validate_keyterms,
-    validate_prompt,
+    FindReplaceEntry, KeytermEntry, Speaker, Transcript, TranscriptStatus, Utterance, Word,
+    validate_find_replace, validate_keyterms, validate_prompt,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -99,6 +107,12 @@ pub struct TranscribePolicy {
     /// Short scene-setting description of the recording, passed to the primary model.
     #[serde(default)]
     pub prompt: Option<String>,
+    /// Find/replace post-processing rules applied to final transcript text.
+    #[serde(default)]
+    pub find_replace: Option<Vec<FindReplaceEntry>>,
+    /// Premade mode name selecting a static prompt/keyterm/find-replace bundle.
+    #[serde(default)]
+    pub mode: Option<String>,
     /// Bounded untrusted hints assembled by the worker; never authoritative text.
     #[serde(default, skip_deserializing)]
     pub hints: Vec<String>,
@@ -126,18 +140,39 @@ pub struct NamedSpeakerSource {
 }
 
 impl TranscribePolicy {
-    /// Validates prompt and keyterm sizes without echoing patient data.
+    /// Validates prompt, keyterm, find/replace, and mode sizes without echoing patient data.
     ///
     /// # Errors
     ///
-    /// Returns a generic validation message when a size limit is exceeded.
+    /// Returns a generic validation message when a size limit is exceeded or a mode is unknown.
     pub fn validate(&self) -> Result<(), String> {
         validate_prompt(self.prompt.as_deref())?;
         if let Some(keyterms) = &self.keyterms {
             validate_keyterms(keyterms)?;
         }
+        if let Some(find_replace) = &self.find_replace {
+            validate_find_replace(find_replace)?;
+        }
+        modes::validate_mode(self.mode.as_deref())?;
+        if self.mode.is_some() {
+            let resolved = self.resolved();
+            validate_prompt(resolved.prompt.as_deref())?;
+            if let Some(keyterms) = &resolved.keyterms {
+                validate_keyterms(keyterms)?;
+            }
+            if let Some(find_replace) = &resolved.find_replace {
+                validate_find_replace(find_replace)?;
+            }
+        }
         Ok(())
     }
+
+    /// Returns an effective policy with the mode bundle merged into the request fields.
+    #[must_use]
+    pub fn resolved(&self) -> Self {
+        modes::resolve_policy(self)
+    }
+
     /// Whether this policy requests keyterm biasing.
     #[must_use]
     pub fn has_keyterms(&self) -> bool {
@@ -2696,9 +2731,76 @@ mod tests {
         assert_eq!(error, "invalid processing policy");
         assert!(!error.contains(secret));
 
+        let malformed_find_replace = serde_json::json!({"find_replace": secret});
+        let error = validate_policy_json(&malformed_find_replace).unwrap_err();
+        assert_eq!(error, "invalid processing policy");
+        assert!(!error.contains(secret));
+
+        let long_key = serde_json::json!({
+            "find_replace": [{"key": secret.repeat(20), "value": "value"}]
+        });
+        let error = validate_policy_json(&long_key).unwrap_err();
+        assert!(error.contains("spelling exceeds"));
+        assert!(!error.contains(secret));
+
+        let long_value = serde_json::json!({
+            "find_replace": [{"key": "key", "value": secret.repeat(50)}]
+        });
+        let error = validate_policy_json(&long_value).unwrap_err();
+        assert!(error.contains("value exceeds"));
+        assert!(!error.contains(secret));
+
+        let too_many = serde_json::json!({
+            "find_replace": vec![serde_json::json!({"key": "k", "value": "v"}); sap_domain::MAX_FIND_REPLACE_ENTRIES + 1]
+        });
+        let error = validate_policy_json(&too_many).unwrap_err();
+        assert!(error.contains("at most"));
+
+        let too_total = serde_json::json!({
+            "find_replace": vec![
+                serde_json::json!({
+                    "key": "a".repeat(sap_domain::MAX_FIND_REPLACE_KEY_CHARS),
+                    "value": "b".repeat(sap_domain::MAX_FIND_REPLACE_VALUE_CHARS)
+                });
+                4
+            ]
+        });
+        let error = validate_policy_json(&too_total).unwrap_err();
+        assert!(error.contains("total length exceeds"));
+
+        let oversized_mode_keyterms = serde_json::json!({
+            "mode": "legal",
+            "keyterms": (0..16)
+                .map(|index| format!("{index:0>128}"))
+                .collect::<Vec<_>>()
+        });
+        let error = validate_policy_json(&oversized_mode_keyterms).unwrap_err();
+        assert!(error.contains("total length exceeds"));
+
+        let oversized_mode_find_replace = serde_json::json!({
+            "mode": "pharmaceutical",
+            "find_replace": (0..127)
+                .map(|index| serde_json::json!({"key": format!("k{index}"), "value": "v"}))
+                .collect::<Vec<_>>()
+        });
+        let error = validate_policy_json(&oversized_mode_find_replace).unwrap_err();
+        assert!(error.contains("at most"));
+
+        let secret_mode = format!("{secret}-mode");
+        let unknown_mode =
+            validate_policy_json(&serde_json::json!({"mode": secret_mode})).unwrap_err();
+        assert!(unknown_mode.contains("unknown mode"));
+        assert!(unknown_mode.contains("pharmaceutical, legal"));
+        assert!(!unknown_mode.contains(secret));
+
         let valid = serde_json::json!({
             "keyterms": ["CBT", {"keys": ["CBT", "see BT"]}],
             "prompt": "A clinical intake conversation.",
+            "mode": "pharmaceutical",
+            "find_replace": [
+                {"key": "CBT", "value": "cognitive behavioural therapy", "replace": true},
+                {"key": "see BT", "value": "CBT", "replace": false, "keys": ["see bee tee"]}
+            ],
             "queue": "premium",
             "priority": 2
         });

@@ -1198,6 +1198,13 @@ export interface components {
         FinalizeRecording: {
             checksum_sha256?: string;
         };
+        FindReplaceEntry: {
+            key: string;
+            keys?: string[] | null;
+            /** @default false */
+            replace?: boolean;
+            value: string;
+        };
         Job: {
             /** Format: uuid */
             audio_id: string;
@@ -1278,15 +1285,19 @@ export interface components {
         OpenApiDocument: {
             [key: string]: unknown;
         };
+        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. */
         Policy: {
             channel_index?: number | null;
             compliance?: components["schemas"]["CompliancePolicy"];
             /** @default false */
             draft_hints?: boolean;
+            find_replace?: components["schemas"]["FindReplaceEntry"][] | null;
             keyterms?: components["schemas"]["KeytermEntry"][] | null;
             language?: string | null;
             max_speakers?: number | null;
             min_speakers?: number | null;
+            /** @description Premade mode name: pharmaceutical or legal. */
+            mode?: string | null;
             prompt?: string | null;
             speaker_ids?: string[];
             speaker_match_threshold?: number | null;
@@ -1295,15 +1306,19 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. */
         PolicyInput: {
             channel_index?: number | null;
             compliance?: components["schemas"]["CompliancePolicyInput"];
             /** @default false */
             draft_hints?: boolean;
+            find_replace?: components["schemas"]["FindReplaceEntry"][] | null;
             keyterms?: components["schemas"]["KeytermEntry"][] | null;
             language?: string | null;
             max_speakers?: number | null;
             min_speakers?: number | null;
+            /** @description Premade mode name: pharmaceutical or legal. */
+            mode?: string | null;
             prompt?: string | null;
             speaker_ids?: string[];
             speaker_match_threshold?: number | null;
@@ -1539,15 +1554,19 @@ export interface components {
             name: string;
             user_ids?: string[];
         };
+        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. */
         TranscribePolicy: {
             channel_index?: number | null;
             compliance?: components["schemas"]["CompliancePolicyInput"];
             /** @default false */
             draft_hints?: boolean;
+            find_replace?: components["schemas"]["FindReplaceEntry"][] | null;
             keyterms?: components["schemas"]["KeytermEntry"][] | null;
             language?: string | null;
             max_speakers?: number | null;
             min_speakers?: number | null;
+            /** @description Premade mode name: pharmaceutical or legal. */
+            mode?: string | null;
             prompt?: string | null;
             speaker_ids?: string[];
             speaker_match_threshold?: number | null;

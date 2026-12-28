@@ -73,6 +73,7 @@ fn utterance(id: Uuid, start_ms: u64, end_ms: u64, words: &[(&str, &str)]) -> Ut
                 end_ms: start_ms + (index as u64 + 1) * step,
                 text: (*text).to_owned(),
                 confidence: Some(0.9),
+                estimated: false,
             })
             .collect(),
     }
@@ -291,6 +292,7 @@ impl Transcriber for FixedCorrector {
                 end_ms: index as u64 * 100 + 100,
                 text: word.to_owned(),
                 confidence: Some(1.0),
+                estimated: false,
             })
             .collect();
         Ok(Transcript {
@@ -625,6 +627,7 @@ async fn session_api_validates_and_exposes_rolling_correction() {
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
+        pipeline: None,
         tts: None,
         agent: None,
         acoustic_wake: None,

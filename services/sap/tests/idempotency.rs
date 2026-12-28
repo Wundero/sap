@@ -85,6 +85,7 @@ async fn setup_with_agent(
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
+        pipeline: None,
         tts: None,
         agent: agent_url.map(|url| {
             Arc::new(AgentService::new(

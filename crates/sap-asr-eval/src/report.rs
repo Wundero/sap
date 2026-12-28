@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::manifest::{Corpus, ReferenceKind, Split};
-use crate::normalize::NORMALIZATION_VERSION;
-use crate::runner::RunRecord;
+use crate::normalize::{NORMALIZATION_VERSION, ScoringUnit, same_language, scoring_unit};
+use crate::runner::{LanguageMode, RunRecord};
 use crate::score::{Counts, score_item};
 use crate::stats::{Interval, bootstrap_difference, bootstrap_wer};
 
@@ -48,6 +48,9 @@ pub struct GroupReport {
     pub domain: String,
     /// Reference language tag.
     pub language: String,
+    /// Unit scored for this language (words or characters).
+    #[serde(default)]
+    pub unit: ScoringUnit,
     /// Seeded sessions contributing words.
     pub sessions: usize,
     /// Reference-word and error totals.
@@ -76,6 +79,80 @@ pub struct SystemReport {
     pub missing_items: usize,
     /// Human-referenced items whose reference had no scoreable words.
     pub unscoreable_items: usize,
+    /// Groups this system does not support, excluded from scoring.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsupported_groups: Vec<UnsupportedGroup>,
+    /// Speed, real-time factor, and GPU memory measurements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub performance: Option<Performance>,
+    /// Language detection accuracy for auto-detected runs, when measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language_detection: Option<LanguageDetection>,
+}
+
+/// A domain and language a model does not support.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnsupportedGroup {
+    /// Audio domain.
+    pub domain: String,
+    /// Unsupported reference language tag.
+    pub language: String,
+    /// Human-referenced items with this unsupported language.
+    pub items: usize,
+}
+
+/// Latency, real-time factor, and GPU memory summary for one system in a run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Performance {
+    /// Items with measured latency and audio duration.
+    pub timed_items: usize,
+    /// Total audio duration of timed items in milliseconds.
+    pub audio_ms: u64,
+    /// Total transcription latency of timed items in milliseconds.
+    pub latency_ms: u64,
+    /// Processing latency divided by audio duration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub real_time_factor: Option<f64>,
+    /// Mean per-item latency in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mean_latency_ms: Option<f64>,
+    /// Median per-item latency in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub median_latency_ms: Option<f64>,
+    /// 95th percentile per-item latency in milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p95_latency_ms: Option<f64>,
+    /// Peak GPU memory observed during the run, in MiB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_gpu_memory_mb: Option<u64>,
+}
+
+/// Counts used to report language detection accuracy for one reference language.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LanguageDetectionCounts {
+    /// Eligible single-language items with a usable result.
+    pub items: usize,
+    /// Items where the model reported a detected language.
+    pub detected: usize,
+    /// Items where the detected language matched the reference.
+    pub correct: usize,
+}
+
+/// Language detection accuracy for single-language corpus items.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LanguageDetection {
+    /// Eligible single-language items with a usable result.
+    pub items: usize,
+    /// Items where the model reported a detected language.
+    pub detected: usize,
+    /// Items where the detected language matched the reference.
+    pub correct: usize,
+    /// Correct items divided by eligible items.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accuracy: Option<f64>,
+    /// Accuracy counts by reference language.
+    #[serde(default)]
+    pub by_language: BTreeMap<String, LanguageDetectionCounts>,
 }
 
 /// An expected domain and language combination with no scored corpus item.
@@ -125,6 +202,7 @@ struct Evidence {
     contributions: Vec<Contribution>,
     missing_items: usize,
     unscoreable_items: usize,
+    unsupported: BTreeMap<GroupKey, usize>,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -144,6 +222,22 @@ pub enum ReportError {
         baseline: String,
         /// Version in the manifest.
         manifest: String,
+    },
+    /// A requested system name is missing from one saved run.
+    #[error("run {run:?} has no system {system:?}")]
+    SystemNotFound {
+        /// Run label.
+        run: String,
+        /// Requested system.
+        system: String,
+    },
+    /// A multi-model run has no consensus system and no single obvious system.
+    #[error("run {run:?} has multiple systems {systems:?}; pass --system to select one")]
+    AmbiguousSystem {
+        /// Run label.
+        run: String,
+        /// Systems present in the run.
+        systems: Vec<String>,
     },
 }
 
@@ -218,19 +312,40 @@ pub fn report_split(
     });
     let names = system_order(run);
 
+    let capabilities = system_languages(run);
     let current: BTreeMap<&str, Evidence> = names
         .iter()
-        .map(|name| (name.as_str(), collect_evidence(corpus, run, name, split)))
+        .map(|name| {
+            (
+                name.as_str(),
+                collect_evidence(
+                    corpus,
+                    run,
+                    name,
+                    split,
+                    capabilities.get(name.as_str()).and_then(Option::as_deref),
+                ),
+            )
+        })
         .collect();
     let previous: BTreeMap<&str, Evidence> = baseline
         .map(|baseline| {
+            let baseline_capabilities = system_languages(baseline);
             names
                 .iter()
                 .filter(|name| baseline.systems.contains_key(*name))
                 .map(|name| {
                     (
                         name.as_str(),
-                        collect_evidence(corpus, baseline, name, split),
+                        collect_evidence(
+                            corpus,
+                            baseline,
+                            name,
+                            split,
+                            baseline_capabilities
+                                .get(name.as_str())
+                                .and_then(Option::as_deref),
+                        ),
                     )
                 })
                 .collect()
@@ -307,6 +422,7 @@ pub fn report_split(
             groups.push(GroupReport {
                 domain: group.domain.clone(),
                 language: group.language.clone(),
+                unit: scoring_unit(&group.language),
                 sessions: sessions.len(),
                 counts,
                 wer,
@@ -317,11 +433,29 @@ pub fn report_split(
                 best_model,
             });
         }
+        let capabilities_for_system = capabilities.get(name.as_str()).and_then(Option::as_deref);
         systems.push(SystemReport {
             name: name.clone(),
             groups,
             missing_items: evidence.missing_items,
             unscoreable_items: evidence.unscoreable_items,
+            unsupported_groups: evidence
+                .unsupported
+                .iter()
+                .map(|(group, items)| UnsupportedGroup {
+                    domain: group.domain.clone(),
+                    language: group.language.clone(),
+                    items: *items,
+                })
+                .collect(),
+            performance: performance_summary(corpus, run, name, split),
+            language_detection: language_detection(
+                corpus,
+                run,
+                name,
+                split,
+                capabilities_for_system,
+            ),
         });
     }
 
@@ -354,11 +488,51 @@ fn system_order(run: &RunRecord) -> Vec<String> {
     names
 }
 
+fn system_languages(run: &RunRecord) -> BTreeMap<String, Option<Vec<String>>> {
+    let mut languages = BTreeMap::new();
+    let mut unrestricted = false;
+    let mut consensus: Vec<String> = Vec::new();
+    for model in &run.models {
+        languages.insert(model.name.clone(), model.languages.clone());
+        match &model.languages {
+            None => unrestricted = true,
+            Some(supported) => {
+                for language in supported {
+                    if !consensus
+                        .iter()
+                        .any(|candidate| same_language(candidate, language))
+                    {
+                        consensus.push(language.clone());
+                    }
+                }
+            }
+        }
+    }
+    languages.insert(
+        "consensus".into(),
+        if unrestricted || run.models.is_empty() {
+            None
+        } else {
+            Some(consensus)
+        },
+    );
+    languages
+}
+
+fn supports_language(languages: Option<&[String]>, language: &str) -> bool {
+    languages.is_none_or(|languages| {
+        languages
+            .iter()
+            .any(|supported| same_language(supported, language))
+    })
+}
+
 fn collect_evidence(
     corpus: &Corpus,
     run: &RunRecord,
     system: &str,
     split: Option<Split>,
+    languages: Option<&[String]>,
 ) -> Evidence {
     let mut evidence = Evidence::default();
     let results = run.systems.get(system);
@@ -366,6 +540,27 @@ fn collect_evidence(
         if split.is_some_and(|split| item.split != split)
             || item.reference.kind != ReferenceKind::HumanVerified
         {
+            continue;
+        }
+        let mut seen = BTreeSet::new();
+        let mut supported = false;
+        for segment in &item.reference.segments {
+            if !seen.insert(segment.language.as_str()) {
+                continue;
+            }
+            if supports_language(languages, &segment.language) {
+                supported = true;
+            } else {
+                *evidence
+                    .unsupported
+                    .entry(GroupKey {
+                        domain: item.domain.clone(),
+                        language: segment.language.clone(),
+                    })
+                    .or_default() += 1;
+            }
+        }
+        if !supported {
             continue;
         }
         let Some(result) = results.and_then(|results| results.get(&item.id)) else {
@@ -377,10 +572,13 @@ fn collect_evidence(
             continue;
         }
         let hypothesis = result.transcript.as_deref().unwrap_or_default();
-        let Ok(score) = score_item(&item.reference, hypothesis) else {
+        let Ok(mut score) = score_item(&item.reference, hypothesis) else {
             evidence.unscoreable_items += 1;
             continue;
         };
+        score
+            .by_language
+            .retain(|language, _| supports_language(languages, language));
         for (language, counts) in score.by_language {
             evidence.contributions.push(Contribution {
                 item_id: item.id.clone(),
@@ -497,6 +695,405 @@ fn group_seed(group: &GroupKey, system: usize, index: usize) -> u64 {
     hash ^ (u64::try_from(system).unwrap_or(0) << 32) ^ u64::try_from(index).unwrap_or(0)
 }
 
+/// Side-by-side comparison of one selected system from each saved run.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SideBySideReport {
+    /// Corpus version scored.
+    pub corpus_version: String,
+    /// Split included, or `None` when dev and test were scored together.
+    pub split: Option<Split>,
+    /// Version of the text normalization rules.
+    pub normalization_version: String,
+    /// One entry per saved run in command order.
+    pub runs: Vec<SideBySideRun>,
+    /// Per-group WER side by side for all runs.
+    pub groups: Vec<SideBySideGroup>,
+}
+
+/// One saved run in a side-by-side comparison.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SideBySideRun {
+    /// Run label, usually the saved file stem.
+    pub label: String,
+    /// Selected system name within the run.
+    pub system: String,
+    /// Human-referenced items with a failed or absent system result.
+    pub missing_items: usize,
+    /// Human-referenced items whose reference had no scoreable words.
+    pub unscoreable_items: usize,
+    /// Scored groups for this run.
+    pub groups: Vec<GroupReport>,
+    /// Groups this system does not support.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsupported_groups: Vec<UnsupportedGroup>,
+    /// Speed, real-time factor, and GPU memory measurements.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub performance: Option<Performance>,
+    /// Language detection accuracy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language_detection: Option<LanguageDetection>,
+}
+
+/// One group in a side-by-side comparison.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SideBySideGroup {
+    /// Audio domain.
+    pub domain: String,
+    /// Reference language tag.
+    pub language: String,
+    /// Unit scored for this language (words or characters).
+    pub unit: ScoringUnit,
+    /// Values per run in command order.
+    pub runs: Vec<SideBySideValue>,
+}
+
+/// One run's score for one side-by-side group.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SideBySideValue {
+    /// Run label.
+    pub label: String,
+    /// Selected system name.
+    pub system: String,
+    /// Word or character error rate, when scored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wer: Option<f64>,
+    /// Reference-token and error totals, when scored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts: Option<Counts>,
+    /// Seeded sessions contributing tokens.
+    pub sessions: usize,
+}
+
+/// Compares two or more saved runs side by side by selecting one system per run.
+pub fn compare_runs(
+    corpus: &Corpus,
+    runs: &[(String, &RunRecord)],
+    system: Option<&str>,
+    tolerance: f64,
+    split: Option<Split>,
+) -> Result<SideBySideReport, ReportError> {
+    let mut side_by_side_runs = Vec::new();
+    let mut selected_by_run = Vec::new();
+    let mut group_order = Vec::<(String, String, ScoringUnit)>::new();
+    let mut group_values: BTreeMap<(String, String), Vec<SideBySideValue>> = BTreeMap::new();
+    for (label, run) in runs {
+        let selected = select_system(run, system, label)?;
+        selected_by_run.push(selected.clone());
+        let report = report_split(corpus, run, None, tolerance, split)?;
+        let system_report = report
+            .systems
+            .iter()
+            .find(|candidate| candidate.name == selected)
+            .cloned()
+            .ok_or_else(|| ReportError::SystemNotFound {
+                run: label.clone(),
+                system: selected.clone(),
+            })?;
+        for group in &system_report.groups {
+            let key = (group.domain.clone(), group.language.clone());
+            if !group_order
+                .iter()
+                .any(|(domain, language, _)| domain == &group.domain && language == &group.language)
+            {
+                group_order.push((group.domain.clone(), group.language.clone(), group.unit));
+            }
+            group_values.entry(key).or_default().push(SideBySideValue {
+                label: label.clone(),
+                system: selected.clone(),
+                wer: Some(group.wer),
+                counts: Some(group.counts),
+                sessions: group.sessions,
+            });
+        }
+        side_by_side_runs.push(SideBySideRun {
+            label: label.clone(),
+            system: selected,
+            missing_items: system_report.missing_items,
+            unscoreable_items: system_report.unscoreable_items,
+            groups: system_report.groups,
+            unsupported_groups: system_report.unsupported_groups,
+            performance: system_report.performance,
+            language_detection: system_report.language_detection,
+        });
+    }
+    let groups = group_order
+        .into_iter()
+        .map(|(domain, language, unit)| {
+            let values = group_values
+                .remove(&(domain.clone(), language.clone()))
+                .unwrap_or_default();
+            SideBySideGroup {
+                domain,
+                language,
+                unit,
+                runs: runs
+                    .iter()
+                    .zip(&selected_by_run)
+                    .map(|((label, _), selected)| {
+                        values
+                            .iter()
+                            .find(|value| &value.label == label)
+                            .cloned()
+                            .unwrap_or_else(|| SideBySideValue {
+                                label: label.clone(),
+                                system: selected.clone(),
+                                wer: None,
+                                counts: None,
+                                sessions: 0,
+                            })
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
+    Ok(SideBySideReport {
+        corpus_version: corpus.version.clone(),
+        split,
+        normalization_version: NORMALIZATION_VERSION.into(),
+        runs: side_by_side_runs,
+        groups,
+    })
+}
+
+fn select_system(
+    run: &RunRecord,
+    requested: Option<&str>,
+    label: &str,
+) -> Result<String, ReportError> {
+    if let Some(name) = requested {
+        if run.systems.contains_key(name) {
+            return Ok(name.to_owned());
+        }
+        return Err(ReportError::SystemNotFound {
+            run: label.to_owned(),
+            system: name.to_owned(),
+        });
+    }
+    if run.systems.contains_key("consensus") {
+        return Ok("consensus".into());
+    }
+    if run.models.len() == 1 && run.systems.contains_key(&run.models[0].name) {
+        return Ok(run.models[0].name.clone());
+    }
+    if run.systems.len() == 1
+        && let Some(name) = run.systems.keys().next()
+    {
+        return Ok(name.clone());
+    }
+    Err(ReportError::AmbiguousSystem {
+        run: label.to_owned(),
+        systems: run.systems.keys().cloned().collect(),
+    })
+}
+
+impl SideBySideReport {
+    /// Renders a human-readable side-by-side comparison without transcripts.
+    #[must_use]
+    pub fn render_text(&self) -> String {
+        let split = match self.split {
+            Some(Split::Dev) => "dev",
+            Some(Split::Test) => "test",
+            None => "all",
+        };
+        let mut output = format!(
+            "Corpus {} split {} side-by-side (normalization v{})\n",
+            self.corpus_version, split, self.normalization_version
+        );
+        let columns: Vec<String> = self
+            .runs
+            .iter()
+            .map(|run| format!("{} ({})", run.label, run.system))
+            .collect();
+        output.push_str(&format!("Group\t{}\n", columns.join("\t")));
+        for group in &self.groups {
+            let values = group
+                .runs
+                .iter()
+                .map(|value| {
+                    value
+                        .wer
+                        .map_or_else(|| "-".to_owned(), |wer| format!("{:.2}%", wer * 100.0))
+                })
+                .collect::<Vec<_>>();
+            output.push_str(&format!(
+                "{}/{}\t{}\n",
+                group.domain,
+                group.language,
+                values.join("\t")
+            ));
+        }
+        for run in &self.runs {
+            output.push_str(&format!("\n{} ({})\n", run.label, run.system));
+            if run.missing_items > 0 {
+                output.push_str(&format!(
+                    "  {} item(s) missing or failed\n",
+                    run.missing_items
+                ));
+            }
+            if let Some(detection) = &run.language_detection {
+                output.push_str(&format!(
+                    "  language detection: {}/{} correct ({:.2}%)\n",
+                    detection.correct,
+                    detection.items,
+                    detection.accuracy.unwrap_or(0.0) * 100.0
+                ));
+            }
+            if let Some(performance) = &run.performance {
+                render_performance(&mut output, performance);
+            }
+        }
+        output
+    }
+}
+
+fn performance_summary(
+    corpus: &Corpus,
+    run: &RunRecord,
+    system: &str,
+    split: Option<Split>,
+) -> Option<Performance> {
+    let Some(results) = run.systems.get(system) else {
+        return run
+            .peak_gpu_memory_mb
+            .map(|peak_gpu_memory_mb| Performance {
+                timed_items: 0,
+                audio_ms: 0,
+                latency_ms: 0,
+                real_time_factor: None,
+                mean_latency_ms: None,
+                median_latency_ms: None,
+                p95_latency_ms: None,
+                peak_gpu_memory_mb: Some(peak_gpu_memory_mb),
+            });
+    };
+    let mut latencies = Vec::new();
+    let mut audio_ms = 0_u64;
+    let mut latency_ms = 0_u64;
+    let mut timed_items = 0_usize;
+    for item in &corpus.items {
+        if split.is_some_and(|split| item.split != split) {
+            continue;
+        }
+        let Some(result) = results.get(&item.id) else {
+            continue;
+        };
+        if let (Some(latency), Some(audio)) = (result.latency_ms, result.audio_ms) {
+            latencies.push(latency as f64);
+            latency_ms = latency_ms.saturating_add(latency);
+            audio_ms = audio_ms.saturating_add(audio);
+            timed_items += 1;
+        }
+    }
+    if latencies.is_empty() && run.peak_gpu_memory_mb.is_none() {
+        return None;
+    }
+    latencies.sort_by(f64::total_cmp);
+    let mean =
+        (!latencies.is_empty()).then(|| latencies.iter().sum::<f64>() / latencies.len() as f64);
+    let median = (!latencies.is_empty()).then(|| {
+        let middle = latencies.len() / 2;
+        if latencies.len() % 2 == 0 {
+            (latencies[middle - 1] + latencies[middle]) / 2.0
+        } else {
+            latencies[middle]
+        }
+    });
+    let p95 = (!latencies.is_empty()).then(|| {
+        let index = ((latencies.len() as f64 * 0.95).ceil() as usize).saturating_sub(1);
+        latencies[index.min(latencies.len() - 1)]
+    });
+    let real_time_factor =
+        (timed_items > 0 && audio_ms > 0).then_some(latency_ms as f64 / audio_ms as f64);
+    Some(Performance {
+        timed_items,
+        audio_ms,
+        latency_ms,
+        real_time_factor,
+        mean_latency_ms: mean,
+        median_latency_ms: median,
+        p95_latency_ms: p95,
+        peak_gpu_memory_mb: run.peak_gpu_memory_mb,
+    })
+}
+
+fn language_detection(
+    corpus: &Corpus,
+    run: &RunRecord,
+    system: &str,
+    split: Option<Split>,
+    languages: Option<&[String]>,
+) -> Option<LanguageDetection> {
+    let results = run.systems.get(system);
+    let mut detection = LanguageDetection {
+        items: 0,
+        detected: 0,
+        correct: 0,
+        accuracy: None,
+        by_language: BTreeMap::new(),
+    };
+    for item in &corpus.items {
+        if split.is_some_and(|split| item.split != split)
+            || item.reference.kind != ReferenceKind::HumanVerified
+        {
+            continue;
+        }
+        let languages_in_item: BTreeSet<&str> = item
+            .reference
+            .segments
+            .iter()
+            .map(|segment| segment.language.as_str())
+            .collect();
+        if languages_in_item.len() != 1 {
+            continue;
+        }
+        let reference_language = *languages_in_item.iter().next().expect("one language");
+        if !supports_language(languages, reference_language) {
+            continue;
+        }
+        let Some(result) = results.and_then(|results| results.get(&item.id)) else {
+            continue;
+        };
+        if !result.is_usable() {
+            continue;
+        }
+        detection.items += 1;
+        let counts = detection
+            .by_language
+            .entry(reference_language.to_owned())
+            .or_default();
+        counts.items += 1;
+        if let Some(detected_language) = result.detected_language() {
+            detection.detected += 1;
+            counts.detected += 1;
+            if same_language(detected_language, reference_language) {
+                detection.correct += 1;
+                counts.correct += 1;
+            }
+        }
+    }
+    if detection.items == 0 || run.language_mode != LanguageMode::Auto {
+        return None;
+    }
+    detection.accuracy = Some(detection.correct as f64 / detection.items as f64);
+    Some(detection)
+}
+
+fn render_performance(output: &mut String, performance: &Performance) {
+    if performance.timed_items > 0 {
+        output.push_str(&format!(
+            "  performance: RTF {:.3}, latency mean {:.1} ms (median {:.1} ms, p95 {:.1} ms) over {} item(s)\n",
+            performance.real_time_factor.unwrap_or(0.0),
+            performance.mean_latency_ms.unwrap_or(0.0),
+            performance.median_latency_ms.unwrap_or(0.0),
+            performance.p95_latency_ms.unwrap_or(0.0),
+            performance.timed_items
+        ));
+    }
+    if let Some(memory) = performance.peak_gpu_memory_mb {
+        output.push_str(&format!("  peak GPU memory: {memory} MiB\n"));
+    }
+}
+
 impl Report {
     /// Renders a human-readable report without individual transcripts.
     #[must_use]
@@ -545,17 +1142,22 @@ impl Report {
                     system.unscoreable_items
                 ));
             }
-            if system.groups.is_empty() {
+            if system.groups.is_empty() && system.unsupported_groups.is_empty() {
                 output.push_str("  no scored groups\n");
             }
             for group in &system.groups {
+                let unit = match group.unit {
+                    ScoringUnit::Word => "words",
+                    ScoringUnit::Character => "characters",
+                };
                 output.push_str(&format!(
-                    "  {}/{}: {:.2}% ({} / {} words, {} session(s))",
+                    "  {}/{}: {:.2}% ({} / {} {}, {} session(s))",
                     group.domain,
                     group.language,
                     group.wer * 100.0,
                     group.counts.errors,
                     group.counts.ref_words,
+                    unit,
                     group.sessions
                 ));
                 if let Some(interval) = group.interval {
@@ -575,6 +1177,23 @@ impl Report {
                     "vs best individual model",
                     group.best_model.as_ref(),
                 );
+            }
+            for group in &system.unsupported_groups {
+                output.push_str(&format!(
+                    "  {}/{}: unsupported ({} item(s))\n",
+                    group.domain, group.language, group.items
+                ));
+            }
+            if let Some(detection) = &system.language_detection {
+                output.push_str(&format!(
+                    "  language detection: {}/{} correct ({:.2}%)\n",
+                    detection.correct,
+                    detection.items,
+                    detection.accuracy.unwrap_or(0.0) * 100.0
+                ));
+            }
+            if let Some(performance) = &system.performance {
+                render_performance(&mut output, performance);
             }
         }
         output
@@ -606,7 +1225,7 @@ fn render_comparison(output: &mut String, label: &str, comparison: Option<&Compa
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capture::SystemResult;
+    use crate::capture::{CapturedTranscript, SystemResult};
     use crate::manifest::{
         Access, AudioSource, Coverage, Item, License, Origin, Reference, Segment, Split, Tags,
     };
@@ -672,20 +1291,29 @@ mod tests {
             transcript: Some(text.into()),
             error: None,
             chunks: Vec::new(),
+            latency_ms: None,
+            audio_ms: None,
         }
     }
 
     fn run(corpus: &Corpus, model: &str, consensus: &str) -> RunRecord {
         RunRecord {
             corpus_version: corpus.version.clone(),
+            item_ids: corpus.items.iter().map(|item| item.id.clone()).collect(),
             window_ms: 30_000,
             settings: serde_json::Value::Null,
+            stage: crate::runner::ModelStage::Asr,
+            mode: crate::runner::EvaluationMode::Consensus,
+            language_mode: crate::runner::LanguageMode::Given,
+            peak_gpu_memory_mb: None,
             models: vec![ModelSpec {
                 name: "one".into(),
                 kind: ModelKind::Secondary,
                 version: "1".into(),
                 url: "http://example.test".into(),
                 weight: 1.0,
+                languages: None,
+                manifest: None,
             }],
             systems: BTreeMap::from([
                 (
@@ -705,6 +1333,8 @@ mod tests {
                         .collect(),
                 ),
             ]),
+            e2e_failed_items: BTreeSet::new(),
+            diarization: BTreeMap::new(),
         }
     }
 
@@ -735,6 +1365,8 @@ mod tests {
                 version: "2".into(),
                 url: "http://example.test".into(),
                 weight: 1.0,
+                languages: None,
+                manifest: None,
             },
             ModelSpec {
                 name: "two".into(),
@@ -742,6 +1374,8 @@ mod tests {
                 version: "2".into(),
                 url: "http://example.test".into(),
                 weight: 1.0,
+                languages: None,
+                manifest: None,
             },
         ];
         for system in ["one", "two", "consensus"] {
@@ -841,6 +1475,59 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_language_is_reported_not_scored() {
+        let mut corpus = corpus();
+        corpus
+            .items
+            .push(item("zh", "s5", "meetings", "zh", "你好世界"));
+        let mut run = run(&corpus, "hello world", "hello world");
+        run.models[0].languages = Some(vec!["en".into()]);
+        for system in ["one", "consensus"] {
+            if let Some(result) = run.systems.get_mut(system) {
+                result.insert(
+                    "zh".into(),
+                    SystemResult {
+                        transcript: None,
+                        error: Some("unsupported language zh".into()),
+                        chunks: Vec::new(),
+                        latency_ms: None,
+                        audio_ms: None,
+                    },
+                );
+            }
+        }
+        let report = report(&corpus, &run, None, 0.0).unwrap();
+        for system in &report.systems {
+            assert_eq!(system.missing_items, 0);
+            assert!(system.groups.iter().all(|group| group.language == "en"));
+            assert_eq!(
+                system.unsupported_groups,
+                vec![UnsupportedGroup {
+                    domain: "meetings".into(),
+                    language: "zh".into(),
+                    items: 1,
+                }]
+            );
+        }
+        let text = report.render_text();
+        assert!(text.contains("meetings/zh: unsupported (1 item(s))"));
+    }
+
+    #[test]
+    fn character_languages_report_characters() {
+        let mut corpus = corpus();
+        corpus.items = vec![item("zh", "s1", "misc", "zh", "你好世界")];
+        let mut run = run(&corpus, "你好", "你好");
+        run.models[0].languages = Some(vec!["zh".into()]);
+        let report = report(&corpus, &run, None, 0.0).unwrap();
+        let group = &report.systems[0].groups[0];
+        assert_eq!(group.unit, ScoringUnit::Character);
+        assert_eq!(group.counts.ref_words, 4);
+        assert_eq!(group.counts.errors, 2);
+        assert!(report.render_text().contains("2 / 4 characters"));
+    }
+
+    #[test]
     fn rendering_flags_unscoreable_items() {
         let mut corpus = corpus();
         corpus.items[0].reference.segments[0].text = "!!!".into();
@@ -849,5 +1536,123 @@ mod tests {
         assert_eq!(report.systems[0].unscoreable_items, 1);
         let text = report.render_text();
         assert!(text.contains("1 item(s) unscoreable"));
+    }
+
+    #[test]
+    fn reports_performance_latency_memory_and_language_detection() {
+        let mut corpus = corpus();
+        corpus.items.truncate(2);
+        corpus.items[1].reference.segments[0].language = "fr".into();
+        corpus.items[1].reference.segments[0].text = "bonjour le monde".into();
+        let mut run = run(&corpus, "hello world", "hello world");
+        run.language_mode = LanguageMode::Auto;
+        run.peak_gpu_memory_mb = Some(1234);
+        for system in ["one", "consensus"] {
+            for (index, item) in corpus.items.iter().enumerate() {
+                let result = run
+                    .systems
+                    .get_mut(system)
+                    .unwrap()
+                    .get_mut(&item.id)
+                    .unwrap();
+                result.chunks = vec![CapturedTranscript {
+                    index: 0,
+                    language: Some("en".into()),
+                    text: result.transcript.clone().unwrap_or_default(),
+                    words: Vec::new(),
+                }];
+                result.latency_ms = Some(500 * (index as u64 + 1));
+                result.audio_ms = Some(2_000);
+            }
+        }
+        let report = report(&corpus, &run, None, 0.0).unwrap();
+        let system = &report.systems[0];
+        let detection = system.language_detection.as_ref().unwrap();
+        assert_eq!(detection.items, 2);
+        assert_eq!(detection.detected, 2);
+        assert_eq!(detection.correct, 1);
+        assert_eq!(detection.accuracy, Some(0.5));
+        assert_eq!(detection.by_language["en"].correct, 1);
+        assert_eq!(detection.by_language["fr"].correct, 0);
+        let performance = system.performance.as_ref().unwrap();
+        assert_eq!(performance.timed_items, 2);
+        assert_eq!(performance.audio_ms, 4_000);
+        assert_eq!(performance.latency_ms, 1_500);
+        assert_eq!(performance.real_time_factor, Some(0.375));
+        assert_eq!(performance.median_latency_ms, Some(750.0));
+        assert_eq!(performance.peak_gpu_memory_mb, Some(1234));
+        let text = report.render_text();
+        assert!(text.contains("language detection: 1/2 correct (50.00%)"));
+        assert!(text.contains("RTF 0.375"));
+        assert!(text.contains("peak GPU memory: 1234 MiB"));
+
+        run.language_mode = LanguageMode::Given;
+        let given = crate::report::report(&corpus, &run, None, 0.0).unwrap();
+        assert!(given.systems[0].language_detection.is_none());
+    }
+
+    #[test]
+    fn compares_saved_runs_side_by_side() {
+        let corpus = corpus();
+        let legacy = run(&corpus, "hello world", "hello world");
+        let mut single = run(&corpus, "hello", "hello");
+        single.systems.remove("consensus");
+        let comparison = compare_runs(
+            &corpus,
+            &[("legacy".into(), &legacy), ("single".into(), &single)],
+            None,
+            0.0,
+            Some(Split::Test),
+        )
+        .unwrap();
+        assert_eq!(comparison.runs[0].system, "consensus");
+        assert_eq!(comparison.runs[1].system, "one");
+        let group = &comparison.groups[0];
+        assert_eq!(group.domain, "meetings");
+        assert_eq!(group.language, "en");
+        assert_eq!(group.runs[0].wer, Some(0.0));
+        assert_eq!(group.runs[1].wer, Some(0.5));
+        let text = comparison.render_text();
+        assert!(text.contains("legacy (consensus)"));
+        assert!(text.contains("single (one)"));
+        assert!(text.contains("meetings/en"));
+
+        let error = compare_runs(
+            &corpus,
+            &[("legacy".into(), &legacy), ("single".into(), &single)],
+            Some("missing"),
+            0.0,
+            None,
+        )
+        .unwrap_err();
+        assert!(matches!(error, ReportError::SystemNotFound { .. }));
+    }
+
+    #[test]
+    fn side_by_side_missing_group_uses_each_runs_selected_system() {
+        let mut corpus = corpus();
+        corpus.items.truncate(2);
+        corpus.items[1].reference.segments[0].language = "fr".into();
+        corpus.items[1].reference.segments[0].text = "bonjour".into();
+        let legacy = run(&corpus, "hello world", "hello world");
+        let mut single = run(&corpus, "hello", "hello");
+        single.systems.remove("consensus");
+        single.systems.get_mut("one").unwrap().remove("b");
+        let comparison = compare_runs(
+            &corpus,
+            &[("legacy".into(), &legacy), ("single".into(), &single)],
+            None,
+            0.0,
+            Some(Split::Test),
+        )
+        .unwrap();
+        let french = comparison
+            .groups
+            .iter()
+            .find(|group| group.language == "fr")
+            .unwrap();
+        assert_eq!(french.runs[0].system, "consensus");
+        assert_eq!(french.runs[1].system, "one");
+        assert_eq!(french.runs[1].wer, None);
     }
 }

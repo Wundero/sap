@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Json;
@@ -11,8 +12,8 @@ use sap_domain::{
     DraftAnnotation, DraftMode, ResourceOwner, SessionId, Transcript, TranscriptStatus,
 };
 use sap_processing::{
-    AudioInput, StreamingAudioDecoder, TranscribePolicy, audio_duration_ms, decode_pcm16k,
-    pcm16k_to_wav,
+    AudioInput, StreamingAudioDecoder, TranscribePolicy, Transcriber, audio_duration_ms,
+    decode_pcm16k, pcm16k_to_wav,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -385,6 +386,7 @@ pub(crate) struct LiveSession {
     owner: ResourceOwner,
     record: sap_store::SessionRecord,
     policy: TranscribePolicy,
+    transcriber: Option<Arc<dyn Transcriber>>,
     tracks: HashMap<TrackKey, LiveTrack>,
 }
 
@@ -404,6 +406,10 @@ impl LiveSession {
     ) -> Result<Self, String> {
         let policy: TranscribePolicy =
             serde_json::from_value(record.policy.clone()).unwrap_or_default();
+        let transcriber = match &state.pipeline {
+            Some(runtime) => Some(runtime.current().await.asr.clone()),
+            None => state.live_transcriber.clone(),
+        };
         let provisional = state
             .store
             .get_session_provisional_transcripts(owner, record.id)
@@ -518,6 +524,7 @@ impl LiveSession {
             owner,
             record,
             policy,
+            transcriber,
             tracks,
         })
     }
@@ -575,7 +582,7 @@ impl LiveSession {
         stream_id: u16,
         channel_index: u16,
     ) -> Result<Option<LiveUpdate>, String> {
-        let Some(transcriber) = state.live_transcriber.as_ref() else {
+        let Some(transcriber) = self.transcriber.clone() else {
             return Ok(None);
         };
         let Some(track) = self.tracks.get_mut(&(stream_id, channel_index)) else {

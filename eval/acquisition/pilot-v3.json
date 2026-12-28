@@ -127,6 +127,7 @@
       "repeat": 5,
       "domain": "long",
       "speaker_count": 1,
+      "variants": ["webm_opus"],
       "tags": {
         "length": "long"
       }

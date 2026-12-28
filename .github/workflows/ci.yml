@@ -59,7 +59,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-cargo-v3-
       - name: Format
-        run: cargo fmt -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server -- --check
+        run: cargo fmt -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server -p sap-candle -- --check
       - name: Install sherpa-onnx shared libraries
         run: |
           case "$(uname -m)" in
@@ -75,13 +75,18 @@ jobs:
           echo "SHERPA_ONNX_LIB_DIR=/opt/sherpa-onnx/lib" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=/opt/sherpa-onnx/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
       # Compile all platform tests once with clippy-driver so later test steps reuse the binaries.
+      # sap-candle's cuda/metal features require platform toolchains, so test its default CPU features.
       - name: Clippy and compile platform tests
-        run: cargo test --all-features --all-targets --no-run -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server
+        run: |
+          cargo test --all-features --all-targets --no-run -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server
+          cargo test --all-targets --no-run -p sap-candle
         env:
           RUSTC_WORKSPACE_WRAPPER: clippy-driver
           CLIPPY_ARGS: -Dwarnings
       - name: Platform tests
-        run: cargo test --all-features --all-targets -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server
+        run: |
+          cargo test --all-features --all-targets -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-server
+          cargo test --all-targets -p sap-candle
         env:
           RUSTC_WORKSPACE_WRAPPER: clippy-driver
           CLIPPY_ARGS: -Dwarnings
@@ -148,6 +153,61 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ runner.os }}-${{ runner.arch }}-cargo-v3-${{ hashFiles('**/Cargo.lock') }}
+
+  server-image:
+    name: Server image (build + health)
+    runs-on: ubuntu-24.04-arm
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_DB: sap
+          POSTGRES_USER: sap
+          POSTGRES_PASSWORD: sap
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U sap -d sap"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate Compose config
+        run: |
+          docker compose -f docker/platform-compose.yml config --quiet
+          docker compose -f docker/platform-compose.yml \
+            --env-file docker/env/full.env \
+            --profile asr --profile diarization --profile tts config --quiet
+          docker compose -f docker/platform-compose.yml \
+            --env-file docker/env/gpu.env --profile gpu config --quiet
+          docker compose -f docker/platform-compose.yml \
+            --env-file docker/env/asr.env --profile asr config --quiet
+      - name: Build sap-server image
+        run: docker build -f services/sap/Dockerfile -t sap-server:ci .
+      - name: Verify non-root user and ffmpeg
+        run: |
+          test "$(docker run --rm --entrypoint id sap-server:ci -u)" != "0"
+          docker run --rm --entrypoint ffmpeg sap-server:ci -version
+      - name: Start sap-server and check health endpoint
+        run: |
+          docker run -d --name sap-server-ci --network host \
+            -e DATABASE_URL=postgres://sap:sap@localhost:5432/sap \
+            -e SAP_ROLES=api \
+            sap-server:ci
+          for attempt in $(seq 1 60); do
+            body="$(curl -fsS http://127.0.0.1:8080/health 2>/dev/null || true)"
+            if [ "$body" = "ok" ]; then
+              echo "health endpoint returned ok"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs sap-server-ci
+          exit 1
 
   python-services:
     name: Python model services (${{ matrix.service }})

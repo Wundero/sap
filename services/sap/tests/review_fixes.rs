@@ -123,6 +123,7 @@ fn state_with(
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     };
     customize(&mut state);
     state

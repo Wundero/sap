@@ -22,16 +22,21 @@ use uuid::Uuid;
 use crate::api::{ApiError, AppState};
 use crate::auth::{Action, AuthCaller};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct CreateSession {
+    #[schema(nullable = false)]
     destination: Option<String>,
     #[serde(default = "default_draft_mode")]
+    #[schema(inline)]
     draft_mode: DraftMode,
     #[serde(default = "default_media_type")]
     media_type: String,
     #[serde(default)]
+    #[schema(value_type = crate::wire::PolicyInput)]
     policy: Value,
     #[serde(default)]
+    #[schema(value_type = Option<crate::wire::RollingCorrectionConfig>)]
     rolling_correction: Option<Value>,
 }
 
@@ -43,6 +48,16 @@ fn default_media_type() -> String {
     "audio/webm".into()
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/sessions",
+    operation_id = "createSession",
+    tag = "sessions",
+    summary = "Create a live session",
+    params(crate::wire::IdempotencyKeyHeader),
+    request_body = CreateSession,
+    responses((status = 200, description = "Successful response", body = crate::wire::CreatedSession))
+)]
 pub(crate) async fn create_session(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -184,6 +199,15 @@ pub(crate) async fn create_session(
     Ok(response)
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/sessions/{session_id}",
+    operation_id = "getSession",
+    tag = "sessions",
+    summary = "Get a session",
+    params(("session_id" = Uuid, Path)),
+    responses((status = 200, description = "Successful response", body = crate::wire::Session))
+)]
 pub(crate) async fn get_session(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -207,6 +231,15 @@ pub(crate) async fn get_session(
     })))
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/sessions/{session_id}/transcript",
+    operation_id = "getSessionTranscript",
+    tag = "sessions",
+    summary = "Get a session transcript",
+    params(("session_id" = Uuid, Path)),
+    responses((status = 200, description = "Successful response", body = crate::wire::SessionTranscript))
+)]
 pub(crate) async fn get_transcript(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -249,6 +282,16 @@ pub(crate) async fn get_transcript(
     })))
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/sessions/{session_id}/stream",
+    operation_id = "attachSessionStream",
+    tag = "sessions",
+    summary = "Attach the session WebSocket",
+    params(("session_id" = Uuid, Path), crate::recording_stream::StreamQuery),
+    responses((status = 101, description = "WebSocket upgrade")),
+    extensions(("x-websocket" = json!(true)))
+)]
 pub(crate) async fn attach_stream(
     state: State<AppState>,
     AuthCaller(caller): AuthCaller,

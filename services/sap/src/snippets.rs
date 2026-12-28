@@ -14,14 +14,26 @@ use crate::auth::{Action, AuthCaller};
 
 const MAX_SAMPLE_BYTES: usize = 10 * 1024 * 1024;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct CreateSpeaker {
+    #[schema(min_length = 1)]
     external_id: String,
     display_name: Option<String>,
     #[serde(default)]
     grant: Option<crate::grants::NewGrant>,
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/speakers",
+    operation_id = "createSpeaker",
+    tag = "speakers",
+    summary = "Create a speaker",
+    params(crate::wire::IdempotencyKeyHeader),
+    request_body = CreateSpeaker,
+    responses((status = 200, description = "Successful response", body = crate::wire::CreatedSpeaker))
+)]
 pub(crate) async fn create_speaker(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -135,6 +147,16 @@ fn map_speaker_error(error: sap_store::StoreError) -> ApiError {
     }
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/speakers/{speaker_id}/grants",
+    operation_id = "createSpeakerGrant",
+    tag = "grants",
+    summary = "Create a speaker grant",
+    params(("speaker_id" = Uuid, Path), crate::wire::IdempotencyKeyHeader),
+    request_body = crate::grants::NewGrant,
+    responses((status = 200, description = "Successful response", body = crate::wire::CreatedGrant))
+)]
 pub(crate) async fn create_speaker_grant(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -210,6 +232,15 @@ pub(crate) async fn create_speaker_grant(
     crate::idempotency::json_response(result.status, result.body)
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/speakers/{speaker_id}",
+    operation_id = "getSpeaker",
+    tag = "speakers",
+    summary = "Get a speaker",
+    params(("speaker_id" = Uuid, Path)),
+    responses((status = 200, description = "Successful response", body = crate::wire::SpeakerRecord))
+)]
 pub(crate) async fn get_speaker(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -236,11 +267,22 @@ pub(crate) async fn get_speaker(
     })))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub(crate) struct SampleQuery {
-    destination: Option<String>,
+    pub destination: Option<String>,
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/speakers/{speaker_id}/samples",
+    operation_id = "addSpeakerSample",
+    tag = "speakers",
+    summary = "Add a speaker sample",
+    params(("speaker_id" = Uuid, Path), SampleQuery),
+    request_body(content = inline(crate::wire::BinaryBody), content_type = "application/octet-stream"),
+    responses((status = 200, description = "Successful response", body = crate::wire::AddedSpeakerSample))
+)]
 pub(crate) async fn add_sample(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -339,6 +381,15 @@ pub(crate) async fn add_sample(
     Ok(Json(json!({"id": sample_id, "audio_id": audio_id})))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/v1/speakers/{speaker_id}/samples/{sample_id}",
+    operation_id = "deleteSpeakerSample",
+    tag = "speakers",
+    summary = "Delete a speaker sample",
+    params(("speaker_id" = Uuid, Path), ("sample_id" = Uuid, Path)),
+    responses((status = 204, description = "No content"))
+)]
 pub(crate) async fn delete_sample(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -357,6 +408,15 @@ pub(crate) async fn delete_sample(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(
+    delete,
+    path = "/v1/speakers/{speaker_id}",
+    operation_id = "deleteSpeaker",
+    tag = "speakers",
+    summary = "Delete a speaker",
+    params(("speaker_id" = Uuid, Path)),
+    responses((status = 204, description = "No content"))
+)]
 pub(crate) async fn delete_speaker(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,

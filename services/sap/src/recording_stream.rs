@@ -20,14 +20,25 @@ use crate::recordings::{finalize_recording, snapshot};
 use crate::session::{LiveSession, send, validate_draft};
 use crate::upload::{parse_chunk, store_chunk};
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Deserialize, Default, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub(crate) struct StreamQuery {
     #[serde(default)]
-    after: Option<i64>,
+    pub after: Option<i64>,
     #[serde(default)]
-    ticket: Option<String>,
+    pub ticket: Option<String>,
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/recordings/{recording_id}/stream",
+    operation_id = "streamRecordingInput",
+    tag = "recordings",
+    summary = "Stream recording input over WebSocket",
+    params(("recording_id" = Uuid, Path), StreamQuery),
+    responses((status = 101, description = "WebSocket upgrade")),
+    extensions(("x-websocket" = json!(true)))
+)]
 pub(crate) async fn attach_recording_stream(
     State(state): State<AppState>,
     caller: Option<AuthCaller>,
@@ -122,6 +133,16 @@ pub(crate) async fn attach_session_stream(
         .into_response())
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/recordings/{recording_id}/events/stream",
+    operation_id = "streamRecordingEvents",
+    tag = "recordings",
+    summary = "Stream recording events over WebSocket",
+    params(("recording_id" = Uuid, Path), StreamQuery),
+    responses((status = 101, description = "WebSocket upgrade")),
+    extensions(("x-websocket" = json!(true)))
+)]
 pub(crate) async fn attach_events_stream(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,

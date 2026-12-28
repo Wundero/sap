@@ -88,6 +88,7 @@ pub(crate) async fn create_conversation(
     } else {
         request.policy.clone()
     };
+    crate::api::validate_policy(&policy)?;
     let config = json!({
         "voice": &request.voice,
         "language": &request.language,

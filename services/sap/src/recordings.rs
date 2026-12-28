@@ -111,6 +111,7 @@ pub(crate) async fn create_recording(
     } else {
         request.policy.clone()
     };
+    crate::api::validate_policy(&policy)?;
     let draft_mode = request.draft_mode.unwrap_or(match request.source {
         RecordingSource::Live => DraftMode::Server,
         RecordingSource::Upload => DraftMode::Server,
@@ -774,6 +775,7 @@ pub(crate) async fn transcribe_again(
         ));
     }
     let policy = request.policy.unwrap_or(session.policy);
+    crate::api::validate_policy(&policy)?;
     let Some(key) = key else {
         let jobs = state
             .store

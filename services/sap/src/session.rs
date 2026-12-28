@@ -80,6 +80,7 @@ pub(crate) async fn create_session(
     } else {
         request.policy
     };
+    crate::api::validate_policy(&policy)?;
     let Some(key) = key else {
         let reservation = crate::quotas::Reservation::create(
             &state,

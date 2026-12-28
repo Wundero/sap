@@ -29,21 +29,51 @@ transcript, and latest provisional transcript. Either transcript is `null` while
 
 ## Provisional transcripts
 
-For `draft_mode = "server"`, the WebSocket accumulates committed chunks and, at most once
-per 500 ms, decodes audio with `ffmpeg` to 16 kHz mono PCM, transcribes only the new
-500 ms+ segment since the previous window, offsets its timestamps, appends it to the
-provisional transcript, and publishes the updated transcript. Previously transcribed audio
-is not re-sent to ASR. It is stored in Postgres and sent
-as:
+For `draft_mode = "server"`, each `(stream_id, channel_index)` track has its own streaming
+decoder, spool, processed-sample position, and provisional transcript. Audio is decoded to
+16 kHz mono PCM and sent as raw PCM chunks to a stateful streaming ASR model (configured
+separately from the final-pass worker models; see
+[platform configuration](platform-configuration.md)). The model keeps context across
+chunks and emits cumulative partial text, which replaces the current provisional utterance
+instead of duplicating it. Without a configured live streaming model the legacy
+`Transcriber` request/response path remains available as a fallback.
+
+Provisional updates are stored in Postgres per track with the exact number of processed
+16 kHz samples and sent as:
 
 ```json
-{"type": "transcript", "transcript": { "status": "provisional", "...": "..." }}
+{
+  "type": "transcript",
+  "stream_id": 0,
+  "channel_index": 0,
+  "transcript": { "status": "provisional", "...": "..." }
+}
 ```
 
-A reconnect reconstructs the audio from stored chunks. Closing schedules the final job;
-when its final transcript is stored, prior provisional transcripts for the session are
-marked `superseded`. In `draft_mode = "client"`, the server does not generate live
-transcripts; clients supply their own display and opt-in draft annotations.
+Chunks from different streams or channels never share a decoder or transcript. A reconnect
+reconstructs each track from its stored chunks and provisional transcript, skips exactly
+its persisted `processed_samples` position (without the former 1,000,000 ms cap), and
+replays the remaining unprocessed PCM into a fresh model stream, so text is neither
+repeated nor lost. `GET /v1/sessions/{id}/transcript` includes `provisional_transcripts`
+with one entry per track. Closing schedules the final job; when its final transcript is
+stored, prior provisional transcripts for the session are marked `superseded`. In
+`draft_mode = "client"`, the server does not generate live transcripts; clients supply
+their own display and opt-in draft annotations.
+
+### Latency benchmark
+
+The repeatable streaming latency benchmark lives in `sap-asr-eval`:
+
+```bash
+cargo run -p sap-asr-eval -- live-bench \
+  --audio speech.wav --url ws://127.0.0.1:8084/stream --language en \
+  --chunk-ms 100 --realtime --json --output report.json
+```
+
+It sends paced 16 kHz mono PCM chunks to a streaming model, measures send-to-first-text
+latency per chunk, reports p50/p95/max, and fails unless p95 is within the 1,000 ms
+good-network target and max is within the 5,000 ms hard ceiling. Use `--token` or
+`SAP_INTERNAL_TOKEN` when the model service requires the shared bearer token.
 
 
 ## Rolling correction
@@ -142,7 +172,11 @@ and `channel_index`, plus `transcript` as the first entry for single-stream clie
   is the retained source.
 - Live connections decode with Symphonia/Opus plus Rubato resampling; ffmpeg is used as
   fallback on decode failure. Only unprocessed PCM and a temporary disk spool for encoded
-  input are retained; reconnect replay skips already-transcribed audio.
+  input are retained; reconnect replay skips exactly the persisted processed samples.
+- The live streaming protocol currently carries text without word-level timestamps; the
+  provisional transcript uses audio offsets for utterance bounds.
+- Live model latency targets require a real streaming model/GPU deployment; the benchmark
+  only enforces them when run against that deployment.
 - Draft ranges are validated against the decoded duration of committed audio and its
   stream/channel. With policy `draft_hints: true`, matching part drafts are passed as
   bounded, best-effort hints to final transcription backends that accept them.

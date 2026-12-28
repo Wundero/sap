@@ -38,6 +38,33 @@ Workers automatically select this protocol when the destination exposes a signed
 diarizer/embedding comparison requires local bytes. Otherwise workers use bounded inline
 windows.
 
+## Live streaming protocol
+
+Live speech models expose a WebSocket endpoint (for example `onnx-parakeet`'s `/stream`
+when `PARAKEET_STREAM_MODEL_PATH` is configured with a streaming FastConformer-TDT
+transducer; `PARAKEET_STREAM_MODEL_TYPE` defaults to `nemo_transducer`). The server holds
+one independent stateful decoder stream per WebSocket connection.
+
+- Client -> model: binary WebSocket frames containing raw 16 kHz mono signed 16-bit
+  little-endian PCM. Each chunk is processed in order without resetting model state.
+- Client -> model: `{"type":"finish"}` flushes the final audio and closes the stream.
+- Model -> client: zero or more JSON events followed by exactly one
+  `{"type":"ack"}` per binary chunk or finish message:
+  - `{"type":"partial","text":"..."}` — cumulative text for the current turn (replaces
+    the previous partial).
+  - `{"type":"final","text":"...","language":"en"}` — final text for the turn.
+  - `{"type":"turn_end"}` — turn boundary; the next partial starts a new turn.
+  - `{"type":"error","message":"..."}` — stream failure, then the connection closes.
+- `X-Language` on the WebSocket handshake carries the selected language hint; models
+  configured with `SAP_INTERNAL_TOKEN` also require `Authorization: Bearer <token>`.
+- The handshake is an internal model-service connection; `/health` stays open.
+
+The server router (`LiveModelRouter`) sends each track to its configured per-language
+fast model URL when the session policy or detected transcript language matches, and uses
+the configured multilingual fallback otherwise. A failed fast-model connection retries
+with the fallback. Live model URLs are configured separately from worker final-pass ASR
+models so a non-streaming Whisper model is never selected for live streaming by accident.
+
 ## Live decoder path
 
 Non-live decoding and model-window preparation use Symphonia (including the pure-Rust

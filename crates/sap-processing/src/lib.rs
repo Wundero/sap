@@ -40,6 +40,15 @@ pub use speaker_match::{
 };
 
 use std::collections::HashMap;
+
+pub mod streaming;
+
+pub use streaming::{
+    LIVE_LATENCY_CEILING_MS, LIVE_LATENCY_TARGET_MS, LiveModelRouter, ModelSelection, ModelTier,
+    StreamEvent, StreamingLatencyReport, StreamingModelConfig, StreamingSession,
+    WebSocketStreamingSession, measure_streaming_latency,
+};
+
 use std::io::Cursor;
 
 use async_trait::async_trait;
@@ -352,6 +361,25 @@ pub trait Transcriber: Send + Sync {
     ) -> Result<Transcript, TranscribeError> {
         Err(TranscribeError::new(
             "transcriber does not support storage sources",
+        ))
+    }
+
+    /// Whether this implementation owns a stateful streaming live session.
+    fn supports_streaming(&self) -> bool {
+        false
+    }
+
+    /// Opens an independent streaming live session for one stream/channel.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when streaming is unsupported or the model is unreachable.
+    async fn open_stream(
+        &self,
+        _language: Option<&str>,
+    ) -> Result<Box<dyn StreamingSession>, TranscribeError> {
+        Err(TranscribeError::new(
+            "transcriber does not support live streaming",
         ))
     }
 }
@@ -829,7 +857,7 @@ fn combine_model_results(
 pub struct TranscribeError(pub String);
 
 impl TranscribeError {
-    fn new(message: impl Into<String>) -> Self {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
         Self(message.into())
     }
 }

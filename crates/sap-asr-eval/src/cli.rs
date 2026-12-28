@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::fetch::fetch_corpus;
+use crate::live::{LiveBenchmark, run_live_benchmark, validate_audio_path};
 use crate::manifest::{Corpus, Split};
 use crate::report::report_split;
 use crate::runner::{RunRecord, RunnerConfig, rescore_with_config, run_corpus};
@@ -17,7 +18,10 @@ Usage:
   sap-asr-eval report   --corpus <manifest.json> --run <run.json> \
 [--baseline <run.json>] [--models <models.json>] [--split test|dev|all] \
 [--tolerance <fraction>] [--json]
-  sap-asr-eval rescore  --run <run.json> --models <models.json> --output <run.json>";
+  sap-asr-eval rescore  --run <run.json> --models <models.json> --output <run.json>
+  sap-asr-eval live-bench --audio <file.wav> --url <ws://model/stream> \
+[--language <code>] [--chunk-ms <ms>] [--token <token>] [--realtime] \
+[--output <report.json>] [--json]";
 
 /// Runs one CLI command and returns text to print on success.
 #[tracing::instrument(level = "debug", skip_all, fields(command = args.first().map(String::as_str)))]
@@ -32,6 +36,7 @@ pub async fn execute(args: &[String]) -> Result<String, String> {
         "run" => run_command(rest).await,
         "report" => report_command(rest),
         "rescore" => rescore_command(rest),
+        "live-bench" => live_bench_command(rest).await,
         "help" | "--help" | "-h" => Ok(USAGE.into()),
         other => Err(format!("unknown command {other:?}\n{USAGE}")),
     }
@@ -139,6 +144,68 @@ fn rescore_command(args: &[String]) -> Result<String, String> {
             .map_or(0, |items| items.len()),
         rescored.models.len()
     ))
+}
+
+async fn live_bench_command(args: &[String]) -> Result<String, String> {
+    let parsed = parse(
+        args,
+        &[
+            "--audio",
+            "--url",
+            "--language",
+            "--chunk-ms",
+            "--token",
+            "--output",
+        ],
+        &["--realtime", "--json"],
+    )?;
+    let audio = Path::new(parsed.required("--audio")?).to_path_buf();
+    validate_audio_path(&audio)?;
+    let chunk_ms = parsed
+        .optional("--chunk-ms")
+        .map(str::parse::<u64>)
+        .transpose()
+        .map_err(|error| format!("invalid --chunk-ms: {error}"))?
+        .unwrap_or(100);
+    if chunk_ms < 20 {
+        return Err("--chunk-ms must be at least 20".into());
+    }
+    let benchmark = LiveBenchmark {
+        audio,
+        url: parsed.required("--url")?.to_owned(),
+        language: parsed.optional("--language").map(str::to_owned),
+        chunk_ms,
+        realtime: parsed.flags.contains("--realtime"),
+        token: parsed
+            .optional("--token")
+            .map(str::to_owned)
+            .or_else(|| std::env::var("SAP_INTERNAL_TOKEN").ok()),
+    };
+    let report = run_live_benchmark(&benchmark).await?;
+    let json = serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?;
+    if let Some(output) = parsed.optional("--output") {
+        write_atomic(Path::new(output), format!("{json}\n").as_bytes())?;
+    }
+    if !report.meets_ceiling || !report.meets_target {
+        return Err(format!(
+            "live latency targets not met (target {} ms, ceiling {} ms): {json}",
+            report.target_ms, report.ceiling_ms
+        ));
+    }
+    if parsed.flags.contains("--json") {
+        Ok(format!("{json}\n"))
+    } else {
+        Ok(format!(
+            "live latency: p50 {} ms, p95 {} ms, max {} ms over {} chunk(s), {} text event(s) (target {} ms, ceiling {} ms)\n",
+            report.p50_ms,
+            report.p95_ms,
+            report.max_ms,
+            report.chunks,
+            report.text_events,
+            report.target_ms,
+            report.ceiling_ms
+        ))
+    }
 }
 
 fn report_command(args: &[String]) -> Result<String, String> {

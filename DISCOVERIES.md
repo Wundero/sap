@@ -1574,9 +1574,14 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
   concurrent replicas (covered by `services/sap/tests/migrations.rs`).
 - **Helm hook ordering vs. chart-created Secrets**: a `pre-install` hook Job cannot
   reference a Secret created by the same release because normal resources are applied
-  after hooks. The migration Job passes `DATABASE_URL` inline from `secrets.data` when
-  the chart creates the Secret, and uses `secretKeyRef` when `secrets.existingSecret`
-  is configured; the Job is deleted after success.
+  after hooks. When the chart creates the Secret, the migration hook renders a separate
+  hook Secret at weight `-10` (deleted after success) and reads `DATABASE_URL` via
+  `secretKeyRef`; it never inlines the database URL in the Job pod spec. When
+  `secrets.existingSecret` is configured the Job reads that Secret directly.
+- **Mounted ConfigMaps are ignored unless `SAP_CONFIG` is set**: `sap-server` only loads
+  TOML when `SAP_CONFIG` points at an existing file, so the chart must set `SAP_CONFIG`
+  to the mounted `sap.toml` path for the API and worker; otherwise EKS S3 destinations
+  silently fall back to local per-pod audio storage.
 - **Empty webhook key env is an error, not "unset"**: `Store::connect` treats
   `SAP_WEBHOOK_ENCRYPTION_KEY=""` as an invalid 64-hex key. The chart therefore omits
   empty optional keys from its Secret and uses `optional: true` secret refs so unset

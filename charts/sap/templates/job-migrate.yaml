@@ -1,5 +1,23 @@
 {{- if .Values.migrations.enabled }}
 {{- $image := mergeOverwrite (deepCopy .Values.api.image) (deepCopy (.Values.migrations.image | default dict)) }}
+{{- $useHookSecret := and .Values.secrets.create (not .Values.secrets.existingSecret) }}
+{{- $migrationSecret := ternary (printf "%s-migrate-secrets" (include "sap.fullname" .)) (include "sap.secretName" .) $useHookSecret }}
+{{- if $useHookSecret }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $migrationSecret }}
+  labels:
+    {{- include "sap.commonLabels" . | nindent 4 }}
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-10"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+type: Opaque
+stringData:
+  {{ index .Values.secrets.keys "databaseUrl" }}: {{ .Values.secrets.data.databaseUrl | quote }}
+---
+{{- end }}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -41,14 +59,10 @@ spec:
             - migrate
           env:
             - name: DATABASE_URL
-              {{- if .Values.secrets.existingSecret }}
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "sap.secretName" . }}
+                  name: {{ $migrationSecret }}
                   key: {{ index .Values.secrets.keys "databaseUrl" | quote }}
-              {{- else }}
-              value: {{ .Values.secrets.data.databaseUrl | quote }}
-              {{- end }}
             - name: SAP_LOG_FILTER
               value: {{ .Values.logging.filter | quote }}
             - name: SAP_LOG_FORMAT

@@ -70,13 +70,16 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
 {{- define "sap.modelServiceUrl" -}}
-{{- $svc := index .root.Values.modelServices .name -}}
+{{- $svc := mergeOverwrite (deepCopy .root.Values.modelServiceDefaults) (deepCopy (index .root.Values.modelServices .name)) -}}
 {{- printf "http://%s:%v" (include "sap.modelServiceName" (dict "root" .root "name" .name)) $svc.port -}}
 {{- end -}}
 
 {{- define "sap.apiEnvDefaults" -}}
 SAP_ROLES: "api"
 SAP_BIND: {{ printf "0.0.0.0:%v" .Values.api.port | quote }}
+{{- if include "sap.configMapName" . }}
+SAP_CONFIG: {{ printf "%s/sap.toml" .Values.sapConfig.mountPath | quote }}
+{{- end }}
 SAP_AUDIO_DIR: {{ .Values.audio.dir | quote }}
 SAP_AUTH_MODE: "api_key"
 SAP_LOG_FILTER: {{ .Values.logging.filter | quote }}
@@ -94,6 +97,9 @@ SAP_TTS_FALLBACK_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "to
 
 {{- define "sap.workerEnvDefaults" -}}
 SAP_ROLES: "worker"
+{{- if include "sap.configMapName" . }}
+SAP_CONFIG: {{ printf "%s/sap.toml" .Values.sapConfig.mountPath | quote }}
+{{- end }}
 SAP_AUDIO_DIR: {{ .Values.audio.dir | quote }}
 SAP_LOG_FILTER: {{ .Values.logging.filter | quote }}
 SAP_LOG_FORMAT: {{ .Values.logging.format | quote }}

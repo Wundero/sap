@@ -77,6 +77,9 @@ services scale by replicas (one GPU per replica by default); set
 `modelServices.<name>.gpu.count` when a pod needs multiple GPUs or `gpu.enabled: false`
 for CPU-only pools. The API and worker must see the same audio store: prefer S3 via
 `sapConfig`, or enable `audio.persistence` with a ReadWriteMany PVC (for example EFS).
+A chart-created audio PVC carries `helm.sh/resource-policy: keep`, so `helm uninstall`
+leaves the PVC and stored audio intact; delete the PVC manually when the data is no
+longer needed.
 
 ## Database migrations with several replicas
 
@@ -105,7 +108,10 @@ schema.
 `secrets.existingSecret` uses a pre-created Secret instead (recommended with External
 Secrets Operator/Secrets Manager). Empty optional values are omitted from the created
 Secret so their env vars remain unset rather than set to an empty string (the webhook
-encryption key must be 64 hex characters when set).
+encryption key must be 64 hex characters when set). The pre-install/pre-upgrade
+migration hook reads `DATABASE_URL` from a secretKeyRef; when the chart creates the
+Secret it also creates a short-lived hook Secret at hook-weight `-10` so the hook can
+run before regular resources exist, and deletes it after success.
 
 For AWS access from S3 destinations, configure a shared ServiceAccount:
 
@@ -253,7 +259,8 @@ the same Ingress; configure timeouts/idle annotations as needed for live streams
 ## Validation and CI
 
 `scripts/check-helm-chart.sh` runs `helm lint` and renders default, EKS example, and
-upgrade manifests, asserting the separate workloads, migration hook, probes, GPU
-resources, ClusterIP model Services, and one NetworkPolicy per model service. CI runs
+upgrade manifests, asserting the separate workloads, `SAP_CONFIG` wiring, migration
+hook, probes, GPU resources, ClusterIP model Services, and one NetworkPolicy per model
+service. CI runs
 that script and installs the chart on a kind cluster with a fresh Postgres, two API
 replicas, and a pre-install migration hook, then checks `/ready` through the Service.

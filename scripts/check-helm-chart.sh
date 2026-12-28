@@ -14,6 +14,7 @@ trap 'rm -rf "$TMP"' EXIT
 "$HELM" template sap "$CHART" > "$TMP/default.yaml"
 "$HELM" template sap "$CHART" -f "$CHART/examples/eks-values.yaml" > "$TMP/eks.yaml"
 "$HELM" template sap "$CHART" --is-upgrade > "$TMP/upgrade.yaml"
+"$HELM" template sap "$CHART" --set audio.persistence.enabled=true > "$TMP/audio-pvc.yaml"
 
 fail() {
   echo "check-helm-chart: $*" >&2
@@ -49,6 +50,23 @@ if grep -q 'type: LoadBalancer' "$TMP/default.yaml"; then
 fi
 grep -q 'eks.amazonaws.com/role-arn' "$TMP/eks.yaml" || fail "EKS example missing IRSA annotation"
 grep -q 'claimName: sap-models' "$TMP/eks.yaml" || fail "EKS example missing shared model PVC"
+grep -q 'alb.ingress.kubernetes.io/healthcheck-path: /ready' "$TMP/eks.yaml" \
+  || fail "EKS example ALB healthcheck path missing"
+grep -q 'name: sap-config$' "$TMP/eks.yaml" || fail "EKS example ConfigMap missing"
+grep -q 'value: "/etc/sap/sap.toml"' "$TMP/eks.yaml" || fail "SAP_CONFIG not wired to mounted config"
+[ "$(grep -c -- '- name: SAP_CONFIG$' "$TMP/eks.yaml")" -eq 2 ] \
+  || fail "SAP_CONFIG must be set on both API and worker"
+if grep -q -- '- name: SAP_CONFIG$' "$TMP/default.yaml"; then
+  fail "SAP_CONFIG should be unset when no ConfigMap is configured"
+fi
+grep -q 'helm.sh/resource-policy": keep' "$TMP/audio-pvc.yaml" \
+  || fail "chart-created audio PVC is not kept on uninstall"
+grep -q 'name: sap-migrate-secrets' "$TMP/default.yaml" \
+  || fail "migration hook Secret missing"
+grep -q '"helm.sh/hook-weight": "-10"' "$TMP/default.yaml" \
+  || fail "migration hook Secret must run before the migration Job"
+awk '/kind: Job/ { job = 1 } job && /- name: DATABASE_URL/ { getline; getline; if ($0 !~ /secretKeyRef:/) exit 1 }' \
+  "$TMP/default.yaml" || fail "migration Job must reference DATABASE_URL via secretKeyRef"
 grep -q 'pre-install,pre-upgrade' "$TMP/upgrade.yaml" \
   || fail "upgrade hook missing from rendered upgrade manifests"
 

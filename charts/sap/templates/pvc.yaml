@@ -5,6 +5,9 @@ metadata:
   name: {{ include "sap.audioClaimName" . }}
   labels:
     {{- include "sap.commonLabels" . | nindent 4 }}
+  annotations:
+    # Keep stored audio across helm uninstall; delete the PVC manually when done.
+    "helm.sh/resource-policy": keep
 spec:
   accessModes:
     {{- toYaml .Values.audio.persistence.accessModes | nindent 4 }}

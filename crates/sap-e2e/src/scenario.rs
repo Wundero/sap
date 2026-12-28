@@ -308,6 +308,8 @@ async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String>
         agent: None,
         acoustic_wake: None,
         models: None,
+        speaker_sources: Default::default(),
+        compliance: Default::default(),
     });
     let api_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -417,8 +419,12 @@ async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String>
         audio_stores.clone(),
         transcriber,
         embedder,
+        Default::default(),
         vec!["default".into()],
         "long-session-transcribe".into(),
+        None,
+        None,
+        sap_processing::ComplianceRequirements::for_level(sap_processing::ComplianceLevel::Open),
     ));
     let assembly_worker = tokio::spawn(sap_server::worker::run_session_assembly(
         store.clone(),

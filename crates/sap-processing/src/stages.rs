@@ -659,6 +659,7 @@ mod tests {
                 utterances: Vec::new(),
                 model_provenance: Vec::new(),
                 warnings: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
             })
         }
     }
@@ -699,6 +700,7 @@ mod tests {
                 utterances: Vec::new(),
                 model_provenance: Vec::new(),
                 warnings: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
             })
         }
     }

@@ -1977,3 +1977,60 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
   automatic balanced model load/unload, rejection of a wrong-secret peer, and takeover on
   graceful shutdown. Real multi-host relay/NAT, DNS TXT discovery against a live DNS
   server, and network-partition timing are not verified here.
+
+## Compliance levels and per-session overrides (issue #35)
+
+- **Compliance metadata lives on every model manifest**: `[compliance]` declares a
+  backend's `level`, `zero_retention`, and `foreign_residency`. Remote backend defaults
+  are conservative (`open`, retained, foreign) so existing manifests without the table
+  do not accidentally pass strict sessions; `native`/`onnx` default to `local`.
+- **Levels carry implicit qualifiers, and sessions may tighten or override them**: `local`
+  and `private` require zero retention and no foreign residency; `baa` permits retention
+  but not foreign residency; `open` permits both. A session may always tighten; any
+  looser level or qualifier needs `compliance:override` and a reason when configured.
+  `loosest_level` is a hard ceiling even for override keys. The resolved requirements are
+  written back into `policy.compliance` so jobs, live sessions, and the audit trail
+  (#36) all see the same effective policy.
+- **Filtering happens per session snapshot, not by dropping stages**: `ValidatedPipeline::permit`
+  filters multiple ASR slots down to permitted models, but an ASR or diarization stage
+  with no permitted backend is a hard error at session start/job execution. Filtered
+  snapshots are cached per requirement set and invalidated on manifest reload.
+- **Legacy HTTP endpoints are treated as open**: `[worker]` ASR URLs and `embedding.url`
+  have no manifest compliance declaration, so strict sessions reject them instead of
+  guessing they are private. Operators who need a strict level must move those backends
+  onto manifests with explicit retention/residency declarations.
+- **Other data categories share the same check**: `RuntimeCompliance` carries profiles
+  for embeddings, rescorers and shadow models and exposes `check_backend` with
+  `ComplianceData` variants so later stages (#37/#53) enforce the same session
+  requirements for audio, hints, transcripts, embeddings, rescorers and shadow models.
+- **Test database note**: the pre-existing local `sap_test` database was stuck at
+  migration 11 with a legacy row lacking `tenant_id`; compliance integration tests were
+  verified against a fresh `sap_issue35_test` database instead of mutating the shared one.
+
+## External API and Postgres speaker sources (issue #53)
+
+- **Named-source configuration keeps credentials out of policies**: sysadmins define
+  `[speaker_sources.sources.<name>]` API/Postgres entries in server config and allow
+  them per app in `app_speaker_sources`; job policies store only source name and bounded
+  user ids (max 100). `NamedSpeakerSource` uses `deny_unknown_fields`, so legacy
+  per-request URL/connection/table fields are rejected at request creation, and the
+  policy is normalized before persistence. Credentials never enter Postgres policy rows,
+  API responses, audit details or error strings.
+- **One `SpeakerSource` trait, three implementations**: stored speakers reuse the
+  existing enrollment embeddings; external API and Postgres sources decode and embed
+  snippets at match time without writing back. Missing rows/404s/undecodable or
+  oversized snippets are skipped and recorded in `Transcript.skipped_speaker_ids`
+  rather than failing the job.
+- **External snippets follow #35 compliance**: every external source resolves a
+  `ComplianceDeclaration` conservatively as remote(`open`, retained, foreign) unless
+  declared otherwise, is checked for audio and embeddings at request validation and
+  worker execution, and bypasses the snippet cache when the session requires zero
+  retention. The process-memory cache is keyed by tenant/app/source/user, bounded and
+  expiring; `Cache-Control` `no-store`/`no-cache`/`max-age`/`must-revalidate` is respected with the
+  configured two-hour default.
+- **SSRF and SQL hardening**: API config rejects URL credentials/query/fragment,
+  allowed hosts must include the base host (defaulting to it), fetches restrict requests
+  to configured approved hosts with path-encoded user ids, disable redirects and proxies,
+  and bound time and response bytes (10 MiB). Postgres identifiers use the strict allowlist and double quoting, values are
+  bound, connections are ephemeral and run in `SET TRANSACTION READ ONLY` with
+  statement/query timeouts.

@@ -172,6 +172,7 @@ mod tests {
             }],
             model_provenance: Vec::new(),
             warnings: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
         };
         annotate_keyterms(&mut transcript, Some(&[KeytermEntry::Plain("CBT".into())]));
         assert_eq!(transcript.utterances[0].keyterms.len(), 1);

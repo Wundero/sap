@@ -148,6 +148,7 @@ impl WhisperOutput {
             utterances,
             model_provenance: Vec::new(),
             warnings: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
         }
     }
 }

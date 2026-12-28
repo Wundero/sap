@@ -856,6 +856,21 @@ export interface components {
             type: "chunk_ack";
             watermark: number;
         };
+        CompliancePolicy: {
+            allow_foreign_residency: boolean;
+            /** @enum {string} */
+            level: "local" | "private" | "baa" | "open";
+            overridden: boolean;
+            reason?: string;
+            zero_retention: boolean;
+        };
+        CompliancePolicyInput: ("local" | "private" | "baa" | "open") | {
+            allow_foreign_residency?: boolean;
+            /** @enum {string} */
+            level?: "local" | "private" | "baa" | "open";
+            reason?: string;
+            zero_retention?: boolean;
+        };
         Conversation: {
             config: {
                 [key: string]: unknown;
@@ -1125,6 +1140,14 @@ export interface components {
         OpenApiDocument: {
             [key: string]: unknown;
         };
+        Policy: {
+            compliance?: components["schemas"]["CompliancePolicy"];
+            [key: string]: unknown;
+        };
+        PolicyInput: {
+            compliance?: components["schemas"]["CompliancePolicyInput"];
+            [key: string]: unknown;
+        };
         Recording: {
             checksum_sha256: string | null;
             chunk_url: string;
@@ -1240,6 +1263,7 @@ export interface components {
             final_job_id: string | null;
             /** Format: uuid */
             id: string;
+            policy: components["schemas"]["Policy"];
             /** @enum {string} */
             status: "open" | "closed";
         };
@@ -1307,6 +1331,7 @@ export interface components {
         Transcript: {
             language: string | null;
             model_provenance: components["schemas"]["ModelProvenance"][];
+            skipped_speaker_ids?: string[];
             /** @enum {string} */
             status: "provisional" | "final" | "superseded";
             utterances: components["schemas"]["TranscriptUtterance"][];

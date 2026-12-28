@@ -311,6 +311,7 @@ mod tests {
             }],
             model_provenance: Vec::new(),
             warnings: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
         };
         let candidates = vec![SpeakerCandidate {
             external_id: "customer-1".into(),
@@ -355,6 +356,7 @@ mod tests {
             utterances: Vec::new(),
             model_provenance: Vec::new(),
             warnings: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
         };
         match_speakers(
             AudioInput {
@@ -403,6 +405,7 @@ mod tests {
             }],
             model_provenance: Vec::new(),
             warnings: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
         };
         let candidates = vec![SpeakerCandidate {
             external_id: "customer-1".into(),
@@ -462,6 +465,7 @@ mod tests {
             }],
             model_provenance: Vec::new(),
             warnings: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
         };
         let candidates = vec![SpeakerCandidate {
             external_id: "customer-1".into(),

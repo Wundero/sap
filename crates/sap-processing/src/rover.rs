@@ -202,6 +202,7 @@ pub fn rover_vote_hypotheses_with_threshold(
             utterances: Vec::new(),
             model_provenance: provenance,
             warnings: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
         });
     }
     let mut inputs = Vec::new();
@@ -391,6 +392,7 @@ pub fn rover_vote_hypotheses_with_threshold(
         }],
         model_provenance: provenance,
         warnings: Vec::new(),
+        skipped_speaker_ids: Vec::new(),
     })
 }
 
@@ -830,6 +832,7 @@ mod tests {
                 }],
                 model_provenance: Vec::new(),
                 warnings: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
             },
             weight,
         )
@@ -854,6 +857,7 @@ mod tests {
                     utterances: Vec::new(),
                     model_provenance: Vec::new(),
                     warnings: Vec::new(),
+                    skipped_speaker_ids: Vec::new(),
                 },
                 1.0,
             )
@@ -978,6 +982,7 @@ mod tests {
                 }],
                 model_provenance: Vec::new(),
                 warnings: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
             },
             weight,
         )

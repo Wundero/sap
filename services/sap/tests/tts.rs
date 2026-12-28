@@ -33,6 +33,7 @@ async fn app(primary: Option<String>, fallback: Option<String>) -> (Store, axum:
             )
             .unwrap()
         }),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,
@@ -44,6 +45,7 @@ async fn app(primary: Option<String>, fallback: Option<String>) -> (Store, axum:
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     });
     (store, app)
 }

@@ -189,6 +189,59 @@ fn document(operations: &[OperationSpec<'_>]) -> Value {
 
 fn schemas() -> Value {
     let mut schemas = json!({
+                        "CompliancePolicyInput": {
+                            "oneOf": [
+                                {"type": "string", "enum": ["local", "private", "baa", "open"]},
+                                {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "properties": {
+                                        "level": {"type": "string", "enum": ["local", "private", "baa", "open"]},
+                                        "zero_retention": {"type": "boolean"},
+                                        "allow_foreign_residency": {"type": "boolean"},
+                                        "reason": {"type": "string"}
+                                    }
+                                }
+                            ]
+                        },
+                        "PolicyInput": {
+                            "type": "object",
+                            "additionalProperties": true,
+                            "properties": {
+                                "compliance": {"$ref": "#/components/schemas/CompliancePolicyInput"}
+                            }
+                        },
+                        "CompliancePolicy": {
+                            "type": "object",
+                            "required": ["level", "zero_retention", "allow_foreign_residency", "overridden"],
+                            "properties": {
+                                "level": {"type": "string", "enum": ["local", "private", "baa", "open"]},
+                                "zero_retention": {"type": "boolean"},
+                                "allow_foreign_residency": {"type": "boolean"},
+                                "overridden": {"type": "boolean"},
+                                "reason": {"type": "string"}
+                            }
+                        },
+                        "Policy": {
+                            "type": "object",
+                            "additionalProperties": true,
+                            "properties": {
+                                "compliance": {"$ref": "#/components/schemas/CompliancePolicy"}
+                            }
+                        },
+                        "NamedSpeakerSource": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["name"],
+                            "properties": {
+                                "name": {"type": "string", "minLength": 1, "maxLength": 128},
+                                "user_ids": {
+                                    "type": "array",
+                                    "maxItems": 100,
+                                    "items": {"type": "string"}
+                                }
+                            }
+                        },
                         "CreateJob": {
                             "type": "object",
                             "additionalProperties": false,
@@ -286,13 +339,14 @@ fn schemas() -> Value {
                         },
                         "Session": {
                             "type": "object",
-                            "required": ["id", "destination", "draft_mode", "status", "final_job_id"],
+                            "required": ["id", "destination", "draft_mode", "status", "final_job_id", "policy"],
                             "properties": {
                                 "id": {"type": "string", "format": "uuid"},
                                 "destination": {"type": "string"},
                                 "draft_mode": {"type": "string"},
                                 "status": {"type": "string", "enum": ["open", "closed"]},
-                                "final_job_id": {"type": ["string", "null"], "format": "uuid"}
+                                "final_job_id": {"type": ["string", "null"], "format": "uuid"},
+                                "policy": {"$ref": "#/components/schemas/Policy"}
                             }
                         },
                         "CreateSpeaker": {
@@ -662,7 +716,19 @@ fn schemas() -> Value {
                                         "type": ["string", "null"],
                                         "description": "Premade mode name: pharmaceutical or legal."
                                     },
-                                    "qa_flag_threshold": {"type": ["number", "null"], "minimum": 0, "maximum": 1}
+                                    "qa_flag_threshold": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+                                    "speaker_source": {
+                                        "anyOf": [
+                                            {"$ref": "#/components/schemas/NamedSpeakerSource"},
+                                            {"type": "null"}
+                                        ]
+                                    },
+                                    "compliance": {
+                                        "anyOf": [
+                                            {"$ref": "#/components/schemas/CompliancePolicyInput"},
+                                            {"$ref": "#/components/schemas/CompliancePolicy"}
+                                        ]
+                                    }
                                 }
                             },
                             "ModelPurpose": {
@@ -700,6 +766,10 @@ fn schemas() -> Value {
                                         "items": {"$ref": "#/components/schemas/ModelProvenance"}
                                     },
                                     "warnings": {
+                                        "type": "array",
+                                        "items": {"type": "string"}
+                                    },
+                                    "skipped_speaker_ids": {
                                         "type": "array",
                                         "items": {"type": "string"}
                                     }
@@ -1905,6 +1975,13 @@ pub fn admin_document() -> Value {
             "post",
             "allowDestination",
             "Allow an audio destination",
+            "admin",
+        ),
+        Op::new(
+            "/v1/admin/apps/{app_id}/speaker-sources",
+            "post",
+            "allowSpeakerSource",
+            "Allow a named speaker source",
             "admin",
         ),
         Op::new(

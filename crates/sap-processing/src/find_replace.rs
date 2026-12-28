@@ -137,6 +137,7 @@ mod tests {
             utterances: vec![utterance(text)],
             model_provenance: Vec::new(),
             warnings: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
         }
     }
 

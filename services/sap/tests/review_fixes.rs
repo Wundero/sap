@@ -56,6 +56,7 @@ impl Transcriber for FakeLive {
             }],
             model_provenance: Vec::new(),
             warnings: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
         })
     }
 }
@@ -121,6 +122,7 @@ fn state_with(
         store: store.clone(),
         auth: AuthService::new(store.clone(), AuthMode::Required),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,
@@ -128,6 +130,7 @@ fn state_with(
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     };
     customize(&mut state);
     state

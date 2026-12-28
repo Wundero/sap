@@ -27,6 +27,11 @@ system_prompt = "You are a concise, helpful voice assistant."
 [retention]
 seconds = 2592000 # optional finished-job retention; 0/omitted disables pruning
 
+[compliance]
+default_level = "private" # local | private | baa | open; default open
+loosest_level = "baa" # hard ceiling for any session, including overrides; default open
+require_override_reason = true # require policy.compliance.reason when loosening above default
+
 [logging]
 filter = "info" # tracing EnvFilter directives; RUST_LOG is also supported
 format = "text" # or "json"
@@ -87,6 +92,22 @@ region = "us-east-1"
 access_key_id = "..."
 secret_access_key = "..."
 # session_token = "..."
+
+[speaker_sources]
+default_cache_ttl_seconds = 7200 # fallback when Cache-Control is absent
+
+[speaker_sources.sources.directory]
+type = "api"
+base_url = "https://snippets.example.com"
+allowed_hosts = ["snippets.example.com"]
+# token = "..."
+
+[speaker_sources.sources.hr]
+type = "postgres"
+url = "postgres://readonly:password@db.example.com/hr"
+table_name = "speaker_snippets"
+user_id_column = "user_id"
+audio_snippet_column = "audio"
 ```
 
 - `roles` is `api`, `worker`, or both. A local process can run both; production can deploy
@@ -157,6 +178,16 @@ secret_access_key = "..."
 - `SAP_WORKER_QUEUES` selects queue partitions (comma-separated).
 - `SAP_RETENTION_SECONDS` enables periodic pruning of finished jobs, result transcript
   rows, and unreferenced audio objects older than the interval.
+- `[compliance]` sets the deployment default level and hard ceiling. Sessions create,
+  recordings, conversations, uploads and jobs accept an optional `policy.compliance`
+  object (`level`, optional `zero_retention` and `allow_foreign_residency` qualifiers,
+  and `reason`) or a shorthand level string. Tightening from the default needs no
+  special permission; loosening needs an app key with the `compliance:override` scope
+  and a reason when `require_override_reason` is true. The effective values are stored
+  in `policy.compliance` on the session/job and returned by `GET /v1/sessions/{id}`.
+  `SAP_COMPLIANCE_DEFAULT_LEVEL`, `SAP_COMPLIANCE_LOOSEST_LEVEL` and
+  `SAP_COMPLIANCE_REQUIRE_OVERRIDE_REASON` override the file values. A session with no
+  permitted backend for a configured stage fails to start.
 - `SAP_LOG_FILTER` (or standard `RUST_LOG`) configures tracing filters, for example
   `info,sap_server=debug`. `SAP_LOG_FORMAT=text|json` selects text or JSON log output.
   The model services use the same environment variables; `SAP_LOG_FILTER` takes
@@ -164,6 +195,12 @@ secret_access_key = "..."
 - Uploads select a destination with `POST /v1/audio?destination=archive`. Omission uses
   the default. The destination name and object key are stored with the audio metadata;
   workers resolve the same name from their own configuration.
+- `[speaker_sources.sources.<name>]` defines named external API (`type = "api"`) and
+  Postgres (`type = "postgres"`) speaker sources. Credentials, URLs, table and column
+  names stay in this file; jobs reference only the source name and user ids. Each source
+  may declare a `[compliance]` profile and is checked against session compliance rules.
+  `POST /v1/admin/apps/{app_id}/speaker-sources` allows a source for an app. See
+  [speaker-snippets.md](speaker-snippets.md).
 - `SAP_MODEL_MANIFEST` points to a JSON manifest of on-device models, each file declaring an
   immutable upstream URL, size, and SHA-256. Models can also declare `license` and
   `attribution` metadata; a ready-to-use pinned manifest ships at

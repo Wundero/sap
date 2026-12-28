@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
 use sap_processing::{
-    CompliancePolicy, ModelRegistry, PipelineSpec, S3WeightConfig, ValidatedPipeline,
+    ComplianceLevel, CompliancePolicy, DeploymentCompliance, ModelRegistry, PipelineSpec,
+    S3WeightConfig, ValidatedPipeline,
 };
 use serde::Deserialize;
 
@@ -15,6 +16,7 @@ pub struct Config {
     pub auth_mode: crate::auth::AuthMode,
     pub oidc: Option<crate::auth::OidcConfig>,
     pub audio_stores: AudioStoreRegistry,
+    pub speaker_sources: crate::speaker_sources::SpeakerSourceRegistry,
     pub api: bool,
     pub worker: bool,
     pub asr_url: Option<String>,
@@ -45,6 +47,7 @@ pub struct Config {
     pub log_filter: Option<String>,
     pub log_format: String,
     pub model_pipeline: Option<ModelPipelineConfig>,
+    pub compliance: DeploymentCompliance,
     pub cluster: Option<ClusterConfig>,
 }
 
@@ -103,6 +106,8 @@ struct FileConfig {
     #[serde(default)]
     audio: AudioConfig,
     #[serde(default)]
+    speaker_sources: crate::speaker_sources::SpeakerSourcesConfig,
+    #[serde(default)]
     worker: WorkerConfig,
     #[serde(default)]
     embedding: EmbeddingConfig,
@@ -119,6 +124,8 @@ struct FileConfig {
     #[serde(default)]
     live: LiveConfigFile,
     models: ModelsConfig,
+    #[serde(default)]
+    compliance: ComplianceConfig,
     pipeline: Option<PipelineSpec>,
     #[serde(default)]
     cluster: ClusterFileConfig,
@@ -225,6 +232,14 @@ struct LiveConfigFile {
     fallback_url: Option<String>,
     #[serde(default)]
     fast_languages: HashMap<String, String>,
+}
+
+#[derive(Default, Deserialize)]
+struct ComplianceConfig {
+    default_level: Option<String>,
+    #[serde(alias = "max_level", alias = "loosest_allowed_level")]
+    loosest_level: Option<String>,
+    require_override_reason: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -394,6 +409,7 @@ impl Config {
         let diarization_url = std::env::var("SAP_DIARIZATION_URL")
             .ok()
             .or(file.worker.diarization_url);
+        let compliance = build_compliance(file.compliance)?;
         let model_pipeline = build_model_pipeline(
             file.models,
             file.pipeline,
@@ -426,12 +442,14 @@ impl Config {
             fallback_url: live_fallback_url,
             fast_languages: live_fast_languages.into_iter().collect(),
         };
+        let speaker_sources = crate::speaker_sources::build_registry(file.speaker_sources)?;
         Ok(Self {
             database_url,
             bind,
             auth_mode,
             oidc,
             audio_stores: build_stores(file.audio)?,
+            speaker_sources,
             api,
             worker,
             asr_url,
@@ -465,6 +483,7 @@ impl Config {
             log_filter,
             log_format,
             model_pipeline,
+            compliance,
             cluster,
         })
     }
@@ -639,6 +658,37 @@ fn split_csv(value: &str) -> Vec<String> {
         .filter(|part| !part.is_empty())
         .map(str::to_owned)
         .collect()
+}
+
+fn build_compliance(config: ComplianceConfig) -> Result<DeploymentCompliance, String> {
+    let loosest_raw = std::env::var("SAP_COMPLIANCE_LOOSEST_LEVEL")
+        .ok()
+        .or(config.loosest_level);
+    let loosest_level = match loosest_raw {
+        Some(value) => ComplianceLevel::parse(&value).map_err(|error| error.to_string())?,
+        None => ComplianceLevel::Open,
+    };
+    let default_raw = std::env::var("SAP_COMPLIANCE_DEFAULT_LEVEL")
+        .ok()
+        .or(config.default_level);
+    let default_level = match default_raw {
+        Some(value) => ComplianceLevel::parse(&value).map_err(|error| error.to_string())?,
+        None => loosest_level,
+    };
+    if default_level > loosest_level {
+        return Err(format!(
+            "compliance default level '{default_level}' is looser than the loosest allowed level '{loosest_level}'"
+        ));
+    }
+    let require_override_reason = match parse_env_bool("SAP_COMPLIANCE_REQUIRE_OVERRIDE_REASON")? {
+        Some(value) => value,
+        None => config.require_override_reason.unwrap_or(false),
+    };
+    Ok(DeploymentCompliance {
+        default_level,
+        loosest_level,
+        require_override_reason,
+    })
 }
 
 fn build_model_pipeline(
@@ -999,6 +1049,83 @@ sha256 = "{}"
                 session_token: None,
             }),
         }
+    }
+
+    #[test]
+    fn parses_named_speaker_sources() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [speaker_sources]
+            default_cache_ttl_seconds = 3600
+
+            [speaker_sources.sources.directory]
+            type = "api"
+            base_url = "https://snippets.example.com"
+            allowed_hosts = ["snippets.example.com"]
+            token = "api-secret"
+
+            [speaker_sources.sources.hr]
+            type = "postgres"
+            url = "postgres://readonly:secret@db.example.com/hr"
+            table_name = "speaker_snippets"
+            user_id_column = "user_id"
+            audio_snippet_column = "audio"
+            "#,
+        )
+        .unwrap();
+        let registry = crate::speaker_sources::build_registry(config.speaker_sources).unwrap();
+        assert!(registry.contains("directory"));
+        assert!(registry.contains("hr"));
+
+        let invalid: FileConfig = toml::from_str(
+            r#"
+            [speaker_sources.sources.bad]
+            type = "postgres"
+            url = "postgres://db/hr"
+            table_name = "bad;drop"
+            user_id_column = "user_id"
+            audio_snippet_column = "audio"
+            "#,
+        )
+        .unwrap();
+        let error = crate::speaker_sources::build_registry(invalid.speaker_sources)
+            .err()
+            .unwrap();
+        assert!(error.contains("table_name"), "{error}");
+        assert!(!error.contains("postgres://db/hr"), "{error}");
+    }
+
+    #[test]
+    fn parses_compliance_defaults_ceiling_and_reason_policy() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [compliance]
+            default_level = "private"
+            loosest_level = "baa"
+            require_override_reason = true
+            "#,
+        )
+        .unwrap();
+        let compliance = build_compliance(config.compliance).unwrap();
+        assert_eq!(compliance.default_level, ComplianceLevel::Private);
+        assert_eq!(compliance.loosest_level, ComplianceLevel::Baa);
+        assert!(compliance.require_override_reason);
+
+        let error = build_compliance(ComplianceConfig {
+            default_level: Some("open".into()),
+            loosest_level: Some("private".into()),
+            require_override_reason: None,
+        })
+        .unwrap_err();
+        assert!(error.contains("looser than the loosest"), "{error}");
+
+        let defaulted = build_compliance(ComplianceConfig {
+            default_level: None,
+            loosest_level: Some("baa".into()),
+            require_override_reason: None,
+        })
+        .unwrap();
+        assert_eq!(defaulted.default_level, ComplianceLevel::Baa);
     }
 
     #[test]

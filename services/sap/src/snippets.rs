@@ -275,6 +275,11 @@ pub(crate) async fn add_sample(
         .embedder
         .as_ref()
         .ok_or_else(|| ApiError::Unavailable("embedding service is not configured".into()))?;
+    let defaults = state.compliance.settings.default_requirements();
+    state
+        .compliance
+        .check_profiles(&defaults)
+        .map_err(|error| ApiError::Unavailable(error.to_string()))?;
     let bytes = axum::body::to_bytes(body, MAX_SAMPLE_BYTES)
         .await
         .map_err(|_| ApiError::BadRequest("sample exceeds 10 MiB".into()))?;

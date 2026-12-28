@@ -136,6 +136,7 @@ impl CorrectionHandler {
             utterances: window.fast_utterances.clone(),
             model_provenance: Vec::new(),
             warnings: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
         };
         let spans = diff_fast_vs_accurate(&fast, &accurate);
         if spans.is_empty() {

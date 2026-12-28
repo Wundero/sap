@@ -79,6 +79,7 @@ async fn api_keys_enforce_scopes_roles_revocation_and_app_isolation() {
         store: store.clone(),
         auth: AuthService::new(store.clone(), AuthMode::Required),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,
@@ -86,6 +87,7 @@ async fn api_keys_enforce_scopes_roles_revocation_and_app_isolation() {
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

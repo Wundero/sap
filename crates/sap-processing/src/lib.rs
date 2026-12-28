@@ -33,6 +33,7 @@ use crate::qa::DEFAULT_QA_FLAG_THRESHOLD;
 use rover::{language_supported, normalize_language};
 
 mod benchmark;
+mod compliance;
 mod pipeline;
 mod registry;
 mod speaker_match;
@@ -40,6 +41,11 @@ mod stages;
 mod weights;
 
 pub use benchmark::{BenchmarkReport, BenchmarkSample, benchmark_transcriber, report_row};
+pub use compliance::{
+    ComplianceData, ComplianceDeclaration, ComplianceError, ComplianceInput, ComplianceLevel,
+    ComplianceRequest, ComplianceRequirements, ComplianceResolution, DeploymentCompliance,
+    ModelCompliance,
+};
 pub use pipeline::{
     AsrSlotSpec, BuiltPipeline, DiarizationSpec, PipelineSpec, SubstageSpec, ValidatedAsrSlot,
     ValidatedDiarization, ValidatedPipeline, ValidatedSubstage, prepare_pipeline_weights,
@@ -121,6 +127,9 @@ pub struct TranscribePolicy {
     /// Optional restriction to these caller-owned speaker identities.
     #[serde(default)]
     pub speaker_ids: Vec<String>,
+    /// Configured named external speaker source and the caller's user ids.
+    #[serde(default)]
+    pub speaker_source: Option<NamedSpeakerSource>,
     /// Minimum cosine similarity for matching a speaker snippet, in `0.0..=1.0`.
     pub speaker_match_threshold: Option<f32>,
     /// Speaker external id to output-label overrides.
@@ -156,6 +165,28 @@ pub struct TranscribePolicy {
     /// Agreement threshold below which consensus utterances are flagged for review.
     #[serde(default)]
     pub qa_flag_threshold: Option<f64>,
+    /// Effective compliance constraints for this request, resolved by the API.
+    #[serde(default)]
+    pub compliance: Option<ComplianceRequirements>,
+}
+
+/// Maximum number of speaker or user identifiers accepted in one request.
+pub const MAX_SPEAKER_IDS: usize = 100;
+
+/// Request selection of a configured named speaker source.
+///
+/// Only the configured source name and caller-owned user identifiers are accepted;
+/// URLs, connection strings and table/column names belong to administrator
+/// configuration, never to job policies.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NamedSpeakerSource {
+    /// Name of a configured speaker source allowed for the calling app.
+    #[serde(alias = "source")]
+    pub name: String,
+    /// Caller-owned user identifiers to fetch snippets for.
+    #[serde(default)]
+    pub user_ids: Vec<String>,
 }
 
 const fn default_true() -> bool {
@@ -171,6 +202,7 @@ impl Default for TranscribePolicy {
             stream_id: None,
             channel_index: None,
             speaker_ids: Vec::new(),
+            speaker_source: None,
             speaker_match_threshold: None,
             speaker_labels: None,
             replace_labels_in_transcript: true,
@@ -183,6 +215,7 @@ impl Default for TranscribePolicy {
             filter_filler_words: false,
             hints: Vec::new(),
             qa_flag_threshold: None,
+            compliance: None,
         }
     }
 }
@@ -276,8 +309,16 @@ pub fn validate_policy_json(policy: &serde_json::Value) -> Result<(), String> {
     if !policy.is_object() {
         return Err("processing policy must be an object".into());
     }
-    let parsed: TranscribePolicy = serde_json::from_value(policy.clone())
-        .map_err(|_| "invalid processing policy".to_owned())?;
+    let mut value = policy.clone();
+    if let Some(object) = value.as_object_mut()
+        && let Some(compliance) = object.get("compliance").filter(|value| !value.is_null())
+    {
+        let _: ComplianceInput = serde_json::from_value(compliance.clone())
+            .map_err(|_| "invalid processing policy".to_owned())?;
+        object.remove("compliance");
+    }
+    let parsed: TranscribePolicy =
+        serde_json::from_value(value).map_err(|_| "invalid processing policy".to_owned())?;
     parsed.validate()
 }
 
@@ -497,6 +538,7 @@ impl ChunkedTranscriber {
             utterances,
             model_provenance: provenance,
             warnings,
+            skipped_speaker_ids: Vec::new(),
         };
         if transcript.model_provenance.is_empty() {
             let skipped = self.inner.models().into_iter().map(|model| {
@@ -2062,6 +2104,7 @@ impl Transcriber for PrimaryHttpTranscriber {
                 None,
             )],
             warnings: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
         })
     }
 
@@ -2331,6 +2374,7 @@ impl Transcriber for SecondaryHttpTranscriber {
                 None,
             )],
             warnings: unsupported_biasing_warnings(self.label, policy),
+            skipped_speaker_ids: Vec::new(),
         })
     }
 
@@ -2394,6 +2438,7 @@ impl Transcriber for SecondaryHttpTranscriber {
                 None,
             )],
             warnings: unsupported_biasing_warnings(self.label, policy),
+            skipped_speaker_ids: Vec::new(),
         })
     }
 
@@ -2766,6 +2811,7 @@ mod tests {
                 }],
                 model_provenance: Vec::new(),
                 warnings: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
             })
         }
 
@@ -3670,6 +3716,7 @@ mod tests {
                 }],
                 model_provenance: Vec::new(),
                 warnings: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
             })
         }
 
@@ -3978,6 +4025,7 @@ mod tests {
                 }],
                 model_provenance: Vec::new(),
                 warnings: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
             })
         }
     }
@@ -4173,6 +4221,7 @@ mod tests {
                 }],
                 model_provenance: Vec::new(),
                 warnings: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
             })
         }
 

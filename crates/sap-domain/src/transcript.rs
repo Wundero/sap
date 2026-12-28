@@ -161,6 +161,9 @@ pub struct Transcript {
     /// Non-fatal processing notes, such as models that ignored biasing options.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Speaker or user identifiers whose reference snippets were missing or undecodable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_speaker_ids: Vec<String>,
 }
 
 #[cfg(test)]
@@ -193,6 +196,7 @@ mod tests {
                 manifest_id: Some("qwen3-asr-1.7b".into()),
             }],
             warnings: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
         };
         let value = serde_json::to_value(&transcript).unwrap();
         assert_eq!(value["model_provenance"][0]["purpose"], "asr");

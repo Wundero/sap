@@ -201,6 +201,42 @@ pub(crate) async fn allow_destination(
 }
 
 #[derive(Deserialize)]
+pub(crate) struct AllowSpeakerSource {
+    name: String,
+}
+
+pub(crate) async fn allow_speaker_source(
+    State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
+    Path(app_id): Path<Uuid>,
+    Json(request): Json<AllowSpeakerSource>,
+) -> Result<Json<Value>, ApiError> {
+    caller.require(Action::Admin)?;
+    let app_id = AppId(app_id);
+    if state.store.app_principal(app_id).await?.is_none() {
+        return Err(ApiError::NotFound("app not found".into()));
+    }
+    if request.name.is_empty() || request.name.len() > 128 {
+        return Err(ApiError::BadRequest("invalid speaker source name".into()));
+    }
+    state
+        .store
+        .allow_speaker_source(app_id, &request.name)
+        .await?;
+    state
+        .store
+        .audit(
+            caller.principal_id,
+            "speaker_source.allow",
+            "app",
+            &app_id.to_string(),
+            json!({"name": request.name}),
+        )
+        .await?;
+    Ok(Json(json!({"allowed": true})))
+}
+
+#[derive(Deserialize)]
 pub(crate) struct BindOidc {
     app_id: AppId,
     issuer: String,

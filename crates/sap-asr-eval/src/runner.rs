@@ -445,6 +445,7 @@ fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
         utterances,
         model_provenance: Vec::new(),
         warnings: Vec::new(),
+        skipped_speaker_ids: Vec::new(),
     }
 }
 
@@ -590,6 +591,7 @@ mod tests {
                 }],
                 model_provenance: Vec::new(),
                 warnings: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
             })
         }
     }

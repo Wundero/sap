@@ -105,6 +105,75 @@
         ],
         "type": "object"
       },
+      "CompliancePolicy": {
+        "properties": {
+          "allow_foreign_residency": {
+            "type": "boolean"
+          },
+          "level": {
+            "enum": [
+              "local",
+              "private",
+              "baa",
+              "open"
+            ],
+            "type": "string"
+          },
+          "overridden": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "zero_retention": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "level",
+          "zero_retention",
+          "allow_foreign_residency",
+          "overridden"
+        ],
+        "type": "object"
+      },
+      "CompliancePolicyInput": {
+        "oneOf": [
+          {
+            "enum": [
+              "local",
+              "private",
+              "baa",
+              "open"
+            ],
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "allow_foreign_residency": {
+                "type": "boolean"
+              },
+              "level": {
+                "enum": [
+                  "local",
+                  "private",
+                  "baa",
+                  "open"
+                ],
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "zero_retention": {
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          }
+        ]
+      },
       "Conversation": {
         "properties": {
           "config": {
@@ -1154,6 +1223,27 @@
         ],
         "type": "string"
       },
+      "NamedSpeakerSource": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "user_ids": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "type": "array"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "NewGrant": {
         "additionalProperties": false,
         "properties": {
@@ -1186,6 +1276,24 @@
       },
       "OpenApiDocument": {
         "additionalProperties": true,
+        "type": "object"
+      },
+      "Policy": {
+        "additionalProperties": true,
+        "properties": {
+          "compliance": {
+            "$ref": "#/components/schemas/CompliancePolicy"
+          }
+        },
+        "type": "object"
+      },
+      "PolicyInput": {
+        "additionalProperties": true,
+        "properties": {
+          "compliance": {
+            "$ref": "#/components/schemas/CompliancePolicyInput"
+          }
+        },
         "type": "object"
       },
       "Recording": {
@@ -1687,6 +1795,9 @@
             "format": "uuid",
             "type": "string"
           },
+          "policy": {
+            "$ref": "#/components/schemas/Policy"
+          },
           "status": {
             "enum": [
               "open",
@@ -1700,7 +1811,8 @@
           "destination",
           "draft_mode",
           "status",
-          "final_job_id"
+          "final_job_id",
+          "policy"
         ],
         "type": "object"
       },
@@ -1860,7 +1972,7 @@
       },
       "TranscribePolicy": {
         "additionalProperties": true,
-"description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total; prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings. Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged. A qa_flag_threshold in 0..=1 overrides the consensus review threshold for this request.",
+        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total; prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings. Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged. A qa_flag_threshold in 0..=1 overrides the consensus review threshold for this request.",
         "properties": {
           "channel_index": {
             "maximum": 65535,
@@ -1877,6 +1989,16 @@
             "type": [
               "array",
               "null"
+            ]
+          },
+          "compliance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CompliancePolicyInput"
+              },
+              {
+                "$ref": "#/components/schemas/CompliancePolicy"
+              }
             ]
           },
           "draft_hints": {
@@ -1967,6 +2089,16 @@
               "null"
             ]
           },
+          "speaker_source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/NamedSpeakerSource"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "stream_id": {
             "maximum": 65535,
             "minimum": 0,
@@ -1989,6 +2121,12 @@
           "model_provenance": {
             "items": {
               "$ref": "#/components/schemas/ModelProvenance"
+            },
+            "type": "array"
+          },
+          "skipped_speaker_ids": {
+            "items": {
+              "type": "string"
             },
             "type": "array"
           },

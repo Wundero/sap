@@ -319,6 +319,7 @@ mod tests {
                 .collect(),
             model_provenance: Vec::new(),
             warnings: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
         }
     }
 
@@ -351,6 +352,7 @@ mod tests {
             utterances: vec![utterance],
             model_provenance: Vec::new(),
             warnings: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
         }
     }
 
@@ -446,6 +448,7 @@ mod tests {
             }],
             model_provenance: Vec::new(),
             warnings: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
         };
         let spans = diff_fast_vs_accurate(&fast, &accurate(&["hello", "world"]));
         assert_eq!(spans.len(), 1);

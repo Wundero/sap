@@ -32,6 +32,7 @@ async fn upload_recording_resumes_checks_checksums_and_deletes() {
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,
@@ -39,6 +40,7 @@ async fn upload_recording_resumes_checks_checksums_and_deletes() {
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -156,6 +158,7 @@ async fn concurrent_chunk_write_keeps_winner_blob_and_cleans_loser() {
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,
@@ -163,6 +166,7 @@ async fn concurrent_chunk_write_keeps_winner_blob_and_cleans_loser() {
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     };
     let session = store
         .create_session(
@@ -257,6 +261,7 @@ async fn finalize_locks_session_against_racing_chunk() {
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,
@@ -264,6 +269,7 @@ async fn finalize_locks_session_against_racing_chunk() {
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     };
     let session = store
         .create_session(
@@ -378,6 +384,7 @@ async fn recording_finalize_retry_revisions_and_internal_error_mapping() {
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,
@@ -385,6 +392,7 @@ async fn recording_finalize_retry_revisions_and_internal_error_mapping() {
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -625,6 +633,7 @@ async fn audio_upload_publishes_linked_recording_and_job() {
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,
@@ -632,6 +641,7 @@ async fn audio_upload_publishes_linked_recording_and_job() {
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -717,6 +727,7 @@ async fn recording_stream_streams_new_durable_events_after_connect() {
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,
@@ -724,6 +735,7 @@ async fn recording_stream_streams_new_durable_events_after_connect() {
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

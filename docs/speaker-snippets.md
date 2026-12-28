@@ -72,6 +72,77 @@ left unchanged. Set `replace_labels_in_transcript: false` to keep spoken names u
 `speaker_ids`, `speaker_match_threshold`, `speaker_labels`, `replace_labels_in_transcript`);
 absent fields fall back to the request's top-level policy.
 
+clusters, it groups each cluster's utterance intervals from the WAV audio, extracts a
+cluster embedding, and compares it to the centroid of each speaker's sample embeddings.
+A match at or above cosine similarity `0.7` fills the speaker's `external_id` and display
+name. A job policy may override this with `speaker_match_threshold` (0.0–1.0) and restrict
+matching with `speaker_ids`. Speaker matching uses the same `SpeakerSource` abstraction
+for stored speakers, external APIs and external Postgres tables.
+
+## External speaker sources
+
+External sources are configured by the sysadmin in the server TOML file and allowed per
+app with `POST /v1/admin/apps/{app_id}/speaker-sources` (`{"name": "directory"}`).
+Credentials, URLs, connection strings and table/column names stay in server
+configuration; they never appear in job policies, logs or API responses.
+
+```toml
+[speaker_sources]
+default_cache_ttl_seconds = 7200 # fallback when Cache-Control is absent (2 hours)
+
+[speaker_sources.sources.directory]
+type = "api"
+base_url = "https://snippets.example.com"
+allowed_hosts = ["snippets.example.com"] # defaults to the base_url host
+# token = "..." # optional bearer token
+# cache_ttl_seconds = 3600
+# [speaker_sources.sources.directory.compliance]
+# level = "private"
+# zero_retention = true
+# foreign_residency = false
+
+[speaker_sources.sources.hr]
+type = "postgres"
+url = "postgres://readonly:password@db.example.com/hr"
+table_name = "speaker_snippets"
+user_id_column = "user_id"
+audio_snippet_column = "audio"
+```
+
+A request selects a configured source by name and supplies only user ids, bounded to
+100 ids of at most 512 bytes each:
+
+```json
+{
+  "policy": {
+    "speaker_source": {"name": "directory", "user_ids": ["u1", "u2"]},
+    "speaker_match_threshold": 0.7
+  }
+}
+```
+
+Unknown sources and sources not allowed for the app are rejected when the request is
+created. Old per-request fields such as `api_base_url`, `postgres_url`, `table_name`,
+`user_id_column` and `audio_snippet_column` are rejected as unknown fields. `speaker_ids`
+(stored speakers) and `speaker_source` cannot be combined.
+
+- **External API:** fetches `GET {base_url}/api/user-audio-snippets/{urlencoded_user_id}`
+  per id. Only approved hosts are used, redirects are not followed, connect and request
+  timeouts apply, responses are capped at 10 MiB, and JSON/HTML content types are rejected
+  as non-audio. `Cache-Control` `no-store`, `no-cache`, `max-age` and `must-revalidate` are respected
+  with the configured default TTL (2 hours). Cached snippets live only in process memory,
+  are isolated per app and source, expire, and are bypassed for zero-retention sessions.
+- **External Postgres:** validates all identifiers against `^[A-Za-z_][A-Za-z0-9_]*$`
+  before quoting them, binds user ids as `$1` array parameters, and uses an ephemeral
+  connection in a read-only transaction with a statement timeout.
+- **Missing or undecodable snippets:** a missing row, 404/410 response, non-audio content
+  type, oversized response or undecodable audio skips that id instead of failing the job.
+  The job transcript result includes `skipped_speaker_ids` listing those ids.
+- **Compliance:** external snippets are voice data. Each source has an optional
+  `[compliance]` declaration (defaults to remote `open`, retained, foreign-residency) and
+  must satisfy the session's compliance requirements for audio and embeddings. External
+  sources also require a configured embedding service.
+
 ## Current limits
 
 - Matching runs in the asynchronous worker; provisional live transcripts do not match

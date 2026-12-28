@@ -41,6 +41,7 @@ impl Transcriber for FakeLive {
             }],
             model_provenance: Vec::new(),
             warnings: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
         })
     }
 }
@@ -84,6 +85,7 @@ async fn conversation_ws_wakes_answers_and_streams_audio() {
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: Some(Arc::new(FakeLive)),
         pipeline: None,
@@ -100,6 +102,7 @@ async fn conversation_ws_wakes_answers_and_streams_audio() {
         ))),
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

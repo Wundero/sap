@@ -316,6 +316,7 @@ impl Transcriber for FixedCorrector {
             }],
             model_provenance: Vec::new(),
             warnings: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
         })
     }
 }
@@ -498,6 +499,7 @@ async fn late_correction_never_replaces_final_transcript() {
         )],
         model_provenance: Vec::new(),
         warnings: Vec::new(),
+        skipped_speaker_ids: Vec::new(),
     };
     let content = serde_json::to_value(&final_transcript).unwrap();
     sqlx::query(
@@ -643,6 +645,8 @@ async fn session_api_validates_and_exposes_rolling_correction() {
         agent: None,
         acoustic_wake: None,
         models: None,
+        speaker_sources: Default::default(),
+        compliance: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

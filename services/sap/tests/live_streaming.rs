@@ -115,6 +115,8 @@ async fn setup() -> (
         agent: None,
         acoustic_wake: None,
         models: None,
+        speaker_sources: Default::default(),
+        compliance: Default::default(),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -338,6 +340,7 @@ async fn reconnect_past_old_cap_keeps_absolute_offset() {
                 }],
                 model_provenance: Vec::new(),
                 warnings: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
             },
         )
         .await

@@ -2,9 +2,9 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU32;
 
 use sap_processing::{
-    ChunkedTranscriber, Embedder, HttpDiarizer, HttpEmbedder, MultiModelTranscriber,
-    PrimaryHttpTranscriber, ProcessingPipeline, SecondaryHttpTranscriber, TertiaryHttpTranscriber,
-    Transcriber,
+    ChunkedTranscriber, Embedder, HttpDiarizer, HttpEmbedder, ModelCompliance,
+    MultiModelTranscriber, PrimaryHttpTranscriber, ProcessingPipeline, SecondaryHttpTranscriber,
+    TertiaryHttpTranscriber, Transcriber,
 };
 use sap_server::agent::AgentService;
 use sap_server::api;
@@ -111,6 +111,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(model_config) => match sap_server::model_pipeline::ModelPipelineRuntime::load(
             model_config,
             internal_token.clone(),
+            config.compliance,
         )
         .await
         {
@@ -266,12 +267,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             sap_server::tts::listen_cancellations(database_url, sender).await;
         });
     }
+    let runtime_compliance = sap_server::compliance::RuntimeCompliance {
+        settings: config.compliance,
+        legacy_asr: live_transcriber
+            .is_some()
+            .then(ModelCompliance::unknown_remote),
+        embedder: embedder.is_some().then(ModelCompliance::unknown_remote),
+        rescorer: None,
+        shadow_models: Vec::new(),
+    };
     if config.api {
         let models = sap_server::models::ModelStore::from_env().map(Arc::new);
         let state = api::AppState {
             store: store.clone(),
             auth: auth.clone(),
             audio_stores: config.audio_stores.clone(),
+            speaker_sources: config.speaker_sources.clone(),
             embedder: embedder.clone(),
             live_transcriber: live_transcriber.clone(),
             pipeline: model_runtime.clone(),
@@ -279,6 +290,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             agent: agent.clone(),
             acoustic_wake: acoustic_wake.clone(),
             models,
+            compliance: runtime_compliance,
         };
         let bind = config.bind;
         let app = api::router(state);
@@ -364,11 +376,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tokio::spawn(async move {
             webhook::run_worker(webhook_store).await;
         });
+        let worker_compliance_profile = if model_runtime.is_some() {
+            None
+        } else {
+            live_transcriber
+                .is_some()
+                .then(ModelCompliance::unknown_remote)
+        };
+        let embedder_compliance = embedder.is_some().then(ModelCompliance::unknown_remote);
+        let default_requirements = config.compliance.default_requirements();
         for index in 0..config.worker_concurrency {
             let store = store.clone();
             let audio_stores = config.audio_stores.clone();
             let transcriber = transcriber.clone();
             let embedder = embedder.clone();
+            let speaker_sources = config.speaker_sources.clone();
             let worker_id = format!("{}-{index}", config.worker_id);
             let queues = config.worker_queues.clone();
             let assembly_store = store.clone();
@@ -379,8 +401,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     audio_stores,
                     transcriber,
                     embedder,
+                    speaker_sources,
                     queues,
                     worker_id,
+                    worker_compliance_profile,
+                    embedder_compliance,
+                    default_requirements,
                 )
                 .await;
             });

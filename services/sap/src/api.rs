@@ -26,6 +26,7 @@ pub struct AppState {
     pub store: Store,
     pub auth: AuthService,
     pub audio_stores: AudioStoreRegistry,
+    pub speaker_sources: crate::speaker_sources::SpeakerSourceRegistry,
     pub embedder: Option<Arc<dyn Embedder>>,
     pub live_transcriber: Option<Arc<dyn Transcriber>>,
     pub pipeline: Option<Arc<crate::model_pipeline::ModelPipelineRuntime>>,
@@ -33,6 +34,7 @@ pub struct AppState {
     pub agent: Option<Arc<crate::agent::AgentService>>,
     pub acoustic_wake: Option<Arc<dyn sap_wake::AcousticWakeBackend>>,
     pub models: Option<Arc<crate::models::ModelStore>>,
+    pub compliance: crate::compliance::RuntimeCompliance,
 }
 
 macro_rules! register_routes {
@@ -159,6 +161,9 @@ pub fn router_with_inventory(state: AppState) -> (Router, Vec<(&'static str, &'s
         "/v1/admin/keys/{key_id}" => [delete: crate::admin::revoke_key],
         "/v1/admin/apps/{app_id}/destinations" => [
             post: crate::admin::allow_destination
+        ],
+        "/v1/admin/apps/{app_id}/speaker-sources" => [
+            post: crate::admin::allow_speaker_source
         ],
         "/v1/admin/oidc-identities" => [post: crate::admin::bind_oidc],
         "/v1/admin/worker-keys" => [post: crate::admin::create_worker_key],
@@ -357,6 +362,9 @@ async fn upload_audio(
     {
         return Err(ApiError::Forbidden);
     }
+    let mut policy = json!({});
+    let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+    crate::compliance::validate_backends(&state, &requirements).await?;
     let content_length = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
@@ -407,7 +415,7 @@ async fn upload_audio(
             &destination,
             sap_domain::DraftMode::Server,
             &media_type,
-            json!({}),
+            policy.clone(),
         )
         .await
     {
@@ -485,11 +493,14 @@ async fn create_job(
     .await?;
     let request: CreateJob = crate::idempotency::parse_json(&headers, &body)
         .map_err(|message| ApiError::BadRequest(message.into()))?;
-    let policy = if request.policy.is_null() {
+    let mut policy = if request.policy.is_null() {
         json!({})
     } else {
         request.policy
     };
+    let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+    crate::speaker_sources::validate_policy(&state, owner, &mut policy, &requirements).await?;
+    crate::compliance::validate_backends(&state, &requirements).await?;
     sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
     let queue = request.queue.unwrap_or_else(|| "default".into());
     let priority = request.priority.unwrap_or(0);

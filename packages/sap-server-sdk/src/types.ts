@@ -89,12 +89,35 @@ export interface CreatedSession {
   session_stream_url: string;
 }
 
+export type ComplianceLevel = "local" | "private" | "baa" | "open";
+
+export interface CompliancePolicy {
+  level: ComplianceLevel;
+  zero_retention: boolean;
+  allow_foreign_residency: boolean;
+  overridden: boolean;
+  reason?: string;
+}
+
+export type CompliancePolicyInput =
+  | ComplianceLevel
+  | {
+      level?: ComplianceLevel;
+      zero_retention?: boolean;
+      allow_foreign_residency?: boolean;
+      reason?: string;
+    };
+
 export interface Session {
   id: string;
   destination: string;
   draft_mode: string;
   status: string;
   final_job_id: string | null;
+  policy?: {
+    compliance?: CompliancePolicy;
+    [key: string]: unknown;
+  };
 }
 
 export interface CreateSpeakerInput {
@@ -207,6 +230,7 @@ export interface Transcript {
   utterances: TranscriptUtterance[];
   model_provenance: ModelProvenance[];
   warnings?: string[];
+  skipped_speaker_ids?: string[];
 }
 
 export interface RecordingPart {

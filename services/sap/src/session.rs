@@ -81,8 +81,11 @@ pub(crate) async fn create_session(
     {
         return Err(ApiError::Forbidden);
     }
-    let policy = crate::rolling::normalize_policy(request.policy, request.rolling_correction)
+    let mut policy = crate::rolling::normalize_policy(request.policy, request.rolling_correction)
         .map_err(ApiError::BadRequest)?;
+    let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+    crate::speaker_sources::validate_policy(&state, owner, &mut policy, &requirements).await?;
+    crate::compliance::validate_backends(&state, &requirements).await?;
     sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
     let Some(key) = key else {
         let reservation = crate::quotas::Reservation::create(
@@ -203,6 +206,7 @@ pub(crate) async fn get_session(
         "draft_mode": record.draft_mode,
         "status": record.status,
         "final_job_id": record.final_job_id,
+        "policy": record.policy,
         "rolling_correction": record.policy.get("rolling_correction"),
     })))
 }
@@ -399,8 +403,20 @@ impl LiveSession {
         owner: ResourceOwner,
         record: sap_store::SessionRecord,
     ) -> Result<Self, String> {
+        let requirements = state.compliance.requirements_for_policy(&record.policy);
+        state
+            .compliance
+            .check_profiles(&requirements)
+            .map_err(|error| error.to_string())?;
         let transcriber = match &state.pipeline {
-            Some(runtime) => Some(runtime.current().await.asr.clone()),
+            Some(runtime) => Some(
+                runtime
+                    .pipeline_for(&requirements)
+                    .await
+                    .map_err(|error| format!("compliance policy: {error}"))?
+                    .asr
+                    .clone(),
+            ),
             None => state.live_transcriber.clone(),
         };
         let policy: TranscribePolicy =
@@ -441,6 +457,7 @@ impl LiveSession {
                     utterances: Vec::new(),
                     model_provenance: Vec::new(),
                     warnings: Vec::new(),
+                    skipped_speaker_ids: Vec::new(),
                 },
                 None,
             ));
@@ -553,6 +570,7 @@ impl LiveSession {
                         utterances: Vec::new(),
                         model_provenance: Vec::new(),
                         warnings: Vec::new(),
+                        skipped_speaker_ids: Vec::new(),
                     },
                     session: None,
                     utterance: None,

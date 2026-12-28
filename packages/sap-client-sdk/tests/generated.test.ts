@@ -55,3 +55,13 @@ test("generated Zod source is up to date with the public spec", () => {
   );
   expect(result.exitCode).toBe(0);
 });
+
+test("generated API types match the server SDK copy", () => {
+  const sdkRoot = fileURLToPath(new URL("..", import.meta.url));
+  const serverTypes = readFileSync(
+    fileURLToPath(new URL("../../sap-server-sdk/src/api-types.ts", import.meta.url)),
+    "utf8",
+  );
+  const clientTypes = readFileSync(`${sdkRoot}/src/api-types.ts`, "utf8");
+  expect(clientTypes).toBe(serverTypes);
+});

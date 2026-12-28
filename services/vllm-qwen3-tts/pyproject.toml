@@ -6,13 +6,13 @@ description = "Qwen3-TTS 1.7B served via vLLM-Omni with an OpenAI-compatible spe
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.110",
+    "numpy>=1.26",
     "pydantic>=2.6",
     "uvicorn>=0.29",
 ]
 
 [project.optional-dependencies]
 model = [
-    "numpy>=1.26",
     "soundfile>=0.12",
     "torch>=2.4",
     "transformers>=4.44",

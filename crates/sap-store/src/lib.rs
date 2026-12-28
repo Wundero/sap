@@ -1507,8 +1507,8 @@ impl Store {
         sqlx::query(
             "UPDATE transcripts SET status = 'superseded', updated_at = now() \
              WHERE session_id = $1 AND status = 'provisional' AND job_id IS NULL \
-               AND stream_id IS NOT DISTINCT FROM $2 \
-               AND channel_index IS NOT DISTINCT FROM $3",
+               AND COALESCE(stream_id, 0) = COALESCE($2, 0) \
+               AND COALESCE(channel_index, 0) = COALESCE($3, 0)",
         )
         .bind(session_id.0)
         .bind(stream_id)
@@ -1583,12 +1583,13 @@ impl Store {
         session_id: SessionId,
     ) -> Result<Vec<SessionProvisionalTranscript>, StoreError> {
         let rows = sqlx::query(
-            "SELECT DISTINCT ON (stream_id, channel_index) \
-                 content, stream_id, channel_index, processed_samples \
+            "SELECT DISTINCT ON (COALESCE(stream_id, 0), COALESCE(channel_index, 0)) \
+                 content, COALESCE(stream_id, 0) AS stream_id, \
+                 COALESCE(channel_index, 0) AS channel_index, processed_samples \
              FROM transcripts WHERE session_id = $1 \
                AND status = 'provisional' AND job_id IS NULL \
                AND tenant_id = $2 AND app_id = $3 \
-             ORDER BY stream_id NULLS FIRST, channel_index NULLS FIRST, \
+             ORDER BY COALESCE(stream_id, 0), COALESCE(channel_index, 0), \
                       created_at DESC, id DESC",
         )
         .bind(session_id.0)

@@ -517,31 +517,55 @@ fn assign_speakers(utterances: &mut Vec<Utterance>, turns: &[DiarizationTurn]) {
             result.push(utterance);
             continue;
         }
-        let mut groups: Vec<(Option<String>, Vec<Word>)> = Vec::new();
-        for word in std::mem::take(&mut utterance.words) {
+        let offsets = word_offsets(&utterance.text, &utterance.words);
+        let mut groups: Vec<(Option<String>, Vec<(Word, Option<(usize, usize)>)>)> = Vec::new();
+        for (word, offset) in std::mem::take(&mut utterance.words)
+            .into_iter()
+            .zip(offsets)
+        {
             let speaker = best_speaker(word.start_ms, word.end_ms, turns);
             match groups.last_mut() {
-                Some((current, words)) if current == &speaker => words.push(word),
-                _ => groups.push((speaker, vec![word])),
+                Some((current, words)) if current == &speaker => words.push((word, offset)),
+                _ => groups.push((speaker, vec![(word, offset)])),
             }
         }
         if groups.len() == 1 {
-            utterance.speaker = groups.pop().and_then(|(speaker, _)| {
-                speaker.map(|id| Speaker {
-                    id,
-                    external_id: None,
-                    name: None,
-                })
+            let (speaker, words) = groups.pop().expect("one group");
+            utterance.words = words.into_iter().map(|(word, _)| word).collect();
+            utterance.speaker = speaker.map(|id| Speaker {
+                id,
+                external_id: None,
+                name: None,
             });
             result.push(utterance);
             continue;
         }
-        for (speaker, words) in groups {
-            let start_ms = words
+        let mut previous_end = 0usize;
+        for (index, (speaker, group)) in groups.into_iter().enumerate() {
+            let start_ms = group
                 .first()
-                .map_or(utterance.start_ms, |word| word.start_ms);
-            let end_ms = words.last().map_or(utterance.end_ms, |word| word.end_ms);
-            let text = words.iter().map(|word| word.text.as_str()).collect();
+                .map_or(utterance.start_ms, |(word, _)| word.start_ms);
+            let end_ms = group
+                .last()
+                .map_or(utterance.end_ms, |(word, _)| word.end_ms);
+            let group_end = group
+                .last()
+                .and_then(|(_, offset)| offset.map(|(_, end)| end));
+            let text = match group_end {
+                Some(end) => {
+                    let start = if index == 0 { 0 } else { previous_end };
+                    previous_end = end;
+                    utterance
+                        .text
+                        .get(start..end)
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| {
+                            group.iter().map(|(word, _)| word.text.as_str()).collect()
+                        })
+                }
+                None => group.iter().map(|(word, _)| word.text.as_str()).collect(),
+            };
+            let words = group.into_iter().map(|(word, _)| word).collect();
             result.push(Utterance {
                 id: uuid::Uuid::new_v4(),
                 start_ms,
@@ -557,6 +581,25 @@ fn assign_speakers(utterances: &mut Vec<Utterance>, turns: &[DiarizationTurn]) {
         }
     }
     *utterances = result;
+}
+
+fn word_offsets(text: &str, words: &[Word]) -> Vec<Option<(usize, usize)>> {
+    let mut cursor = 0usize;
+    words
+        .iter()
+        .map(|word| {
+            let trimmed = word.text.trim();
+            if trimmed.is_empty() {
+                return None;
+            }
+            let start = text[cursor..]
+                .find(trimmed)
+                .map(|relative| cursor + relative)?;
+            let end = start + trimmed.len();
+            cursor = end;
+            Some((start, end))
+        })
+        .collect()
 }
 
 fn best_speaker(start_ms: u64, end_ms: u64, turns: &[DiarizationTurn]) -> Option<String> {
@@ -1824,6 +1867,47 @@ mod tests {
         assert_eq!(utterances.len(), 2);
         assert_eq!(utterances[0].speaker.as_ref().unwrap().id, "speaker_00");
         assert_eq!(utterances[1].speaker.as_ref().unwrap().id, "speaker_01");
+        assert_eq!(utterances[1].text, " world");
+    }
+
+    #[test]
+    fn split_preserves_spaces_when_words_have_no_leading_whitespace() {
+        let turns = vec![
+            DiarizationTurn {
+                start_ms: 0,
+                end_ms: 500,
+                speaker: "a".into(),
+            },
+            DiarizationTurn {
+                start_ms: 500,
+                end_ms: 1000,
+                speaker: "b".into(),
+            },
+        ];
+        let mut utterances = vec![Utterance {
+            id: uuid::Uuid::new_v4(),
+            start_ms: 0,
+            end_ms: 1000,
+            text: "hello world".into(),
+            speaker: None,
+            words: vec![
+                Word {
+                    start_ms: 0,
+                    end_ms: 500,
+                    text: "hello".into(),
+                    confidence: None,
+                },
+                Word {
+                    start_ms: 500,
+                    end_ms: 1000,
+                    text: "world".into(),
+                    confidence: None,
+                },
+            ],
+        }];
+        assign_speakers(&mut utterances, &turns);
+        assert_eq!(utterances.len(), 2);
+        assert_eq!(utterances[0].text, "hello");
         assert_eq!(utterances[1].text, " world");
     }
 

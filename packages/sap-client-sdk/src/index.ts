@@ -255,6 +255,8 @@ export class ReliableAudioRecorder {
         channel,
       );
     }
+    // A fast server ack can arrive before the EOS sequence assignment above completes.
+    this.syncCompleteIfDone();
 
     await this.delivery?.stop();
     if (this.synced) await this.store.deleteSession();

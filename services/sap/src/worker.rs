@@ -1069,7 +1069,18 @@ mod tests {
     ) -> sap_domain::JobId {
         let id = AudioObjectId::new();
         let key = format!("{label}-{id}.wav");
-        let wav = sap_processing::pcm16k_to_wav(&vec![0_i16; 40_000]).unwrap();
+        let samples: Vec<i16> = (0..40_000)
+            .map(|index| {
+                let t = (index % 16_000) as f32 / 16_000.0;
+                let envelope = 0.5 + 0.5 * (2.0 * std::f32::consts::PI * 4.0 * t).sin();
+                let f0 = 120.0 + 30.0 * (2.0 * std::f32::consts::PI * 3.0 * t).sin();
+                let tone = 0.7 * (2.0 * std::f32::consts::PI * f0 * t).sin()
+                    + 0.3 * (2.0 * std::f32::consts::PI * 2.0 * f0 * t).sin()
+                    + 0.2 * (2.0 * std::f32::consts::PI * 3.0 * f0 * t).sin();
+                ((tone * envelope * 0.6).clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16
+            })
+            .collect();
+        let wav = sap_processing::pcm16k_to_wav(&samples).unwrap();
         let mut bytes: &[u8] = &wav;
         local.put(&key, &mut bytes).await.unwrap();
         store

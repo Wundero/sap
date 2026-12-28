@@ -335,7 +335,7 @@ async fn transcribe_window(
     utterances: &mut Vec<Utterance>,
     language: &mut Option<String>,
 ) -> Result<(), TranscribeError> {
-    if pcm.is_empty() {
+    if pcm.is_empty() || !window_has_speech(pcm) {
         return Ok(());
     }
     let mut part =
@@ -393,20 +393,28 @@ async fn transcribe_window(
 
 const MIN_CHUNK_SILENCE_SECONDS: f64 = 0.10;
 
+fn detected_speech(pcm: &[i16]) -> Vec<sap_audio::vad::SpeechSegment> {
+    let floats: Vec<f32> = pcm
+        .iter()
+        .map(|sample| f32::from(*sample) / 32768.0)
+        .collect();
+    VadDetector::new().detect_speech(&AudioData {
+        sample_rate: 16_000,
+        samples: floats,
+        channels: 1,
+    })
+}
+
+fn window_has_speech(pcm: &[i16]) -> bool {
+    !detected_speech(pcm).is_empty()
+}
+
 fn silence_aware_window_end(samples: &[i16], window_samples: usize) -> usize {
     let length = samples.len().min(window_samples);
     if length == 0 {
         return 0;
     }
-    let floats: Vec<f32> = samples[..length]
-        .iter()
-        .map(|sample| f32::from(*sample) / 32768.0)
-        .collect();
-    let segments = VadDetector::new().detect_speech(&AudioData {
-        sample_rate: 16_000,
-        samples: floats,
-        channels: 1,
-    });
+    let segments = detected_speech(&samples[..length]);
     if segments.is_empty() {
         return length;
     }
@@ -3011,7 +3019,14 @@ mod tests {
     }
 
     fn chunked_audio() -> Vec<u8> {
-        pcm16k_to_wav(&vec![0_i16; 40_000]).unwrap()
+        let second: Vec<i16> = sap_audio::io::generate_speech_like(16_000, 1.0)
+            .into_iter()
+            .map(|sample| (sample * 32767.0) as i16)
+            .collect();
+        let samples: Vec<i16> = (0..40_000)
+            .map(|index| second[index % second.len()])
+            .collect();
+        pcm16k_to_wav(&samples).unwrap()
     }
 
     #[tokio::test]
@@ -3234,6 +3249,132 @@ mod tests {
             },
             calls,
         )
+    }
+
+    struct FailingTranscriber;
+
+    #[async_trait::async_trait]
+    impl Transcriber for FailingTranscriber {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<Transcript, TranscribeError> {
+            Err(TranscribeError::new("model unavailable"))
+        }
+    }
+
+    #[tokio::test]
+    async fn multi_model_all_empty_hypotheses_succeed_with_no_utterances() {
+        let (first, first_calls) = stub(vec![], None, Some(QWEN3_LANGUAGES));
+        let (second, second_calls) = stub(vec![], None, Some(WHISPER_LANGUAGES));
+        let transcriber =
+            MultiModelTranscriber::new(vec![(Box::new(first), 1.0), (Box::new(second), 1.0)]);
+        let result = transcriber
+            .transcribe(
+                AudioInput {
+                    bytes: &[],
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.status, TranscriptStatus::Final);
+        assert!(result.utterances.is_empty());
+        assert_eq!(first_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(second_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn multi_model_fails_when_every_model_fails() {
+        let transcriber = MultiModelTranscriber::new(vec![
+            (Box::new(FailingTranscriber), 1.0),
+            (Box::new(FailingTranscriber), 1.0),
+        ]);
+        let error = transcriber
+            .transcribe(
+                AudioInput {
+                    bytes: &[],
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("all ASR models failed"));
+        assert!(error.to_string().contains("model unavailable"));
+    }
+
+    fn speech_pcm(seconds: usize) -> Vec<i16> {
+        sap_audio::io::generate_speech_like(16_000, seconds as f32)
+            .into_iter()
+            .map(|sample| (sample * 32767.0) as i16)
+            .collect()
+    }
+
+    fn silence_pcm(seconds: usize) -> Vec<i16> {
+        vec![0; 16_000 * seconds]
+    }
+
+    #[tokio::test]
+    async fn chunked_transcriber_skips_silence_at_start_middle_and_end() {
+        let mut pcm = silence_pcm(1);
+        pcm.extend(speech_pcm(1));
+        pcm.extend(silence_pcm(1));
+        pcm.extend(speech_pcm(1));
+        pcm.extend(silence_pcm(1));
+        let wav = pcm16k_to_wav(&pcm).unwrap();
+
+        let (first, first_calls) = stub(vec!["hello"], Some("en"), Some(QWEN3_LANGUAGES));
+        let (second, second_calls) = stub(vec!["hello"], Some("en"), Some(WHISPER_LANGUAGES));
+        let (third, third_calls) = stub(vec!["hello"], Some("en"), Some(PARAKEET_LANGUAGES));
+        let multi = MultiModelTranscriber::new(vec![
+            (Box::new(first), 1.0),
+            (Box::new(second), 0.8),
+            (Box::new(third), 0.6),
+        ]);
+        let result = ChunkedTranscriber::new(Box::new(multi), 1_000)
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(result.utterances.len(), 2);
+        assert_eq!(result.utterances[0].text, "hello");
+        assert_eq!(result.utterances[0].start_ms, 1_000);
+        assert_eq!(result.utterances[1].text, "hello");
+        assert_eq!(result.utterances[1].start_ms, 3_000);
+        for calls in [&first_calls, &second_calls, &third_calls] {
+            assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn chunked_transcriber_skips_silent_windows_for_single_model() {
+        let mut pcm = silence_pcm(1);
+        pcm.extend(speech_pcm(1));
+        let wav = pcm16k_to_wav(&pcm).unwrap();
+        let (inner, calls) = stub(vec!["hello"], Some("en"), Some(QWEN3_LANGUAGES));
+        let result = ChunkedTranscriber::new(Box::new(inner), 1_000)
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.utterances.len(), 1);
+        assert_eq!(result.utterances[0].text, "hello");
+        assert_eq!(result.utterances[0].start_ms, 1_000);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]

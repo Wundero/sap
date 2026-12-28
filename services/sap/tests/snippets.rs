@@ -133,6 +133,7 @@ async fn speaker_sample_api_stores_computes_and_deletes_sample() {
     assert!(local.head(&key).await.is_err());
 
     let no_embedder_app = api::router(api::AppState {
+        cluster: None,
         shutdown: Default::default(),
         store: store.clone(),
         auth,

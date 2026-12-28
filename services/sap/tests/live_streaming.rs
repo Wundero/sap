@@ -340,6 +340,7 @@ async fn reconnect_past_old_cap_keeps_absolute_offset() {
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                 }],
+                model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
             },
@@ -380,6 +381,7 @@ async fn track_publish_supersedes_legacy_null_track_row() {
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
         }],
+        model_provenance: Vec::new(),
         skipped_speaker_ids: Vec::new(),
         warnings: Vec::new(),
     };
@@ -402,6 +404,7 @@ async fn track_publish_supersedes_legacy_null_track_row() {
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
         }],
+        model_provenance: Vec::new(),
         skipped_speaker_ids: Vec::new(),
         warnings: Vec::new(),
     };

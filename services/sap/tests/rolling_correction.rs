@@ -314,6 +314,7 @@ impl Transcriber for FixedCorrector {
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
             }],
+            model_provenance: Vec::new(),
             skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
         })
@@ -496,6 +497,7 @@ async fn late_correction_never_replaces_final_transcript() {
             4_500,
             &[(word.as_str(), "hello")],
         )],
+        model_provenance: Vec::new(),
         skipped_speaker_ids: Vec::new(),
         warnings: Vec::new(),
     };

@@ -443,9 +443,18 @@ impl ModelProvider for HttpModelProvider {
     fn transcriber(&self, model: &ModelConfig) -> Result<Box<dyn Transcriber>, RunError> {
         reject_manifest(model)?;
         match &model.kind {
-            ModelKind::Primary => Ok(Box::new(PrimaryHttpTranscriber::new(model.url.clone()))),
-            ModelKind::Secondary => Ok(Box::new(SecondaryHttpTranscriber::new(model.url.clone()))),
-            ModelKind::Tertiary => Ok(Box::new(TertiaryHttpTranscriber::new(model.url.clone()))),
+            ModelKind::Primary => Ok(Box::new(
+                PrimaryHttpTranscriber::new(model.url.clone())
+                    .with_model(model.name.clone(), model.version.clone()),
+            )),
+            ModelKind::Secondary => Ok(Box::new(
+                SecondaryHttpTranscriber::new(model.url.clone())
+                    .with_model(model.name.clone(), model.version.clone()),
+            )),
+            ModelKind::Tertiary => Ok(Box::new(
+                TertiaryHttpTranscriber::new(model.url.clone())
+                    .with_model(model.name.clone(), model.version.clone()),
+            )),
             ModelKind::Diarization => Err(RunError::WrongStage {
                 model: model.name.clone(),
                 kind: model.kind.as_str().to_owned(),
@@ -461,7 +470,10 @@ impl ModelProvider for HttpModelProvider {
     fn diarizer(&self, model: &ModelConfig) -> Result<Box<dyn Diarizer>, RunError> {
         reject_manifest(model)?;
         match &model.kind {
-            ModelKind::Diarization => Ok(Box::new(HttpDiarizer::new(model.url.clone()))),
+            ModelKind::Diarization => Ok(Box::new(
+                HttpDiarizer::new(model.url.clone())
+                    .with_model(model.name.clone(), model.version.clone()),
+            )),
             other => Err(RunError::WrongStage {
                 model: model.name.clone(),
                 kind: other.as_str().to_owned(),
@@ -1392,6 +1404,7 @@ fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
         status: TranscriptStatus::Final,
         language: chunk.language.clone(),
         utterances,
+        model_provenance: Vec::new(),
         skipped_speaker_ids: Vec::new(),
         warnings: Vec::new(),
     }
@@ -1601,6 +1614,7 @@ mod tests {
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                 }],
+                model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
             })
@@ -1647,6 +1661,7 @@ mod tests {
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                 }],
+                model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
             })

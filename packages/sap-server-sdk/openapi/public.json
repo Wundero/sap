@@ -1326,6 +1326,68 @@
         ],
         "type": "object"
       },
+      "ModelProvenance": {
+        "description": "Provenance for one model involved in producing a transcript.",
+        "properties": {
+          "error": {
+            "description": "Failure or skip reason when the model did not succeed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "manifest_id": {
+            "description": "Optional model manifest identifier when a model registry is configured.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "description": "Model identifier, such as the service or model family name.",
+            "type": "string"
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/ModelPurpose",
+            "description": "Processing stage the model served."
+          },
+          "status": {
+            "$ref": "#/components/schemas/ModelStatus",
+            "description": "Whether the model succeeded, failed, or was skipped."
+          },
+          "version": {
+            "description": "Model version or revision.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "version",
+          "purpose",
+          "status",
+          "error",
+          "manifest_id"
+        ],
+        "type": "object"
+      },
+      "ModelPurpose": {
+        "description": "The processing stage a model contributed to.",
+        "enum": [
+          "asr",
+          "diarization",
+          "embedding"
+        ],
+        "type": "string"
+      },
+      "ModelStatus": {
+        "description": "Outcome of one model for a transcript.",
+        "enum": [
+          "succeeded",
+          "failed",
+          "skipped"
+        ],
+        "type": "string"
+      },
       "NewGrant": {
         "additionalProperties": false,
         "description": "Parameters for issuing a delegated resource grant.",
@@ -2492,6 +2554,13 @@
               "null"
             ]
           },
+          "model_provenance": {
+            "description": "Models that produced, failed, or were skipped for this result.",
+            "items": {
+              "$ref": "#/components/schemas/ModelProvenance"
+            },
+            "type": "array"
+          },
           "skipped_speaker_ids": {
             "description": "Speaker or user identifiers whose reference snippets were missing or undecodable.",
             "items": {
@@ -2531,7 +2600,8 @@
         "required": [
           "status",
           "language",
-          "utterances"
+          "utterances",
+          "model_provenance"
         ],
         "type": "object"
       },

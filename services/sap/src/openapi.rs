@@ -134,6 +134,9 @@ use crate::auth::{Action, AuthCaller};
         crate::wire::SessionTranscript,
         crate::wire::SessionTranscriptEntry,
         crate::wire::SpeakerRecord,
+        sap_domain::ModelProvenance,
+        sap_domain::ModelPurpose,
+        sap_domain::ModelStatus,
         sap_domain::Transcript,
         crate::wire::TranscriptRevision,
         crate::wire::TranscriptRevisions,
@@ -628,10 +631,28 @@ mod tests {
         );
 
         let transcript = &schemas["Transcript"];
-        assert_required(transcript, &["status", "language", "utterances"]);
+        assert_required(
+            transcript,
+            &["status", "language", "utterances", "model_provenance"],
+        );
         assert_eq!(
             transcript["properties"]["utterances"]["items"]["$ref"],
             "#/components/schemas/TranscriptUtterance"
+        );
+        assert_eq!(
+            transcript["properties"]["model_provenance"]["items"]["$ref"],
+            "#/components/schemas/ModelProvenance"
+        );
+        assert_required(
+            &schemas["ModelProvenance"],
+            &[
+                "model",
+                "version",
+                "purpose",
+                "status",
+                "error",
+                "manifest_id",
+            ],
         );
         assert_eq!(
             transcript["properties"]["skipped_speaker_ids"]["items"]["type"],

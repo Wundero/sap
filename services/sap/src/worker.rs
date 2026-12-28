@@ -6,11 +6,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use sap_audio_store::AudioStoreRegistry;
-use sap_domain::{AudioObject, AudioObjectId, DraftAnnotation, SessionId, SessionStatus, WorkKind};
+use sap_domain::{
+    AudioObject, AudioObjectId, DraftAnnotation, ModelPurpose, SessionId, SessionStatus, WorkKind,
+};
 use sap_processing::{
     AudioInput, ComplianceData, ComplianceRequirements, DEFAULT_MATCH_THRESHOLD, Embedder,
     ModelCompliance, StageStore, TranscribeError, TranscribePolicy, Transcriber, decode_to_wav,
-    match_speakers, postprocess_with,
+    ensure_model_provenance, match_speakers, postprocess_with,
 };
 use sap_store::{Claim, Store};
 use sap_worker::{HandlerError, HandlerOutcome, WorkHandler, WorkerOptions, run_loop};
@@ -236,6 +238,11 @@ impl WorkHandler for TranscriptionHandler {
                 }
                 transcript
             };
+            ensure_model_provenance(
+                &mut transcript,
+                &self.transcriber.models(),
+                ModelPurpose::Asr,
+            );
             postprocess_with(
                 &mut transcript,
                 policy.keyterms.as_deref(),
@@ -626,6 +633,7 @@ mod tests {
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                 }],
+                model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
             })
@@ -656,6 +664,7 @@ mod tests {
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                 }],
+                model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
             })
@@ -936,7 +945,12 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(snapshot.job.status, sap_domain::JobStatus::Succeeded);
-        assert_eq!(snapshot.result.unwrap()["utterances"][0]["text"], "hello");
+        let result = snapshot.result.unwrap();
+        assert_eq!(result["utterances"][0]["text"], "hello");
+        assert_eq!(result["model_provenance"][0]["model"], "whisper-large-v3");
+        assert_eq!(result["model_provenance"][0]["version"], "large-v3");
+        assert_eq!(result["model_provenance"][0]["purpose"], "asr");
+        assert_eq!(result["model_provenance"][0]["status"], "succeeded");
         let final_transcripts: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM transcripts WHERE job_id = $1 AND status = 'final'",
         )
@@ -1603,6 +1617,7 @@ mod tests {
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                 }],
+                model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
             })

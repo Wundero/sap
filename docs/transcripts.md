@@ -39,6 +39,15 @@ recording policy with `qa_flag_threshold` in `[0, 1]`. Older stored transcripts 
 these fields deserialize with `agreement_score: null`, `flagged_for_review: false`, and
 no contested spans.
 
+## Model provenance
+
+Every final and provisional transcript carries `model_provenance`, a list of `ModelProvenance`
+records with `model`, `version`, `purpose` (`asr`, `diarization`, or `embedding`), `status`
+(`succeeded`, `failed`, or `skipped`), an optional `error`, and an optional `manifest_id` for
+model registry manifests. Multi-model consensus keeps failed model entries alongside the
+winning models, and diarization or speaker-matching stages record their models or the reason
+they were skipped. Older transcript JSON without the field deserializes with an empty list.
+
 ## Rolling corrections
 
 Rolling-corrected live windows are stored as durable `correction` recording events rather

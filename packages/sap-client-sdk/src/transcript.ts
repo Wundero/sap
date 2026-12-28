@@ -1,5 +1,17 @@
 /** Transcript values and application of durable rolling correction spans. */
 
+export type ModelPurpose = "asr" | "diarization" | "embedding";
+export type ModelStatus = "succeeded" | "failed" | "skipped";
+
+export interface ModelProvenance {
+  model: string;
+  version: string;
+  purpose: ModelPurpose;
+  status: ModelStatus;
+  error: string | null;
+  manifest_id: string | null;
+}
+
 export interface TranscriptWord {
   id?: string;
   start_ms: number;
@@ -21,6 +33,8 @@ export interface Transcript {
   status: "provisional" | "final" | "superseded" | string;
   language?: string | null;
   utterances: TranscriptUtterance[];
+  model_provenance?: ModelProvenance[];
+  warnings?: string[];
 }
 
 export type CorrectionKind = "replace" | "insert" | "delete";

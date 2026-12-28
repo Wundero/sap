@@ -629,13 +629,15 @@ test("Parakeet loader falls back from WebGPU to WASM, windows audio, and release
       decoderUrl?: string;
       tokenizerUrl?: string;
       preprocessorBackend?: string;
+      wasmPaths?: string;
     }) {
       backends.push(options.backend ?? "");
       expect(options.preprocessorBackend).toBe("js");
+      expect(options.wasmPaths).toBe("/ort-wasm/");
       expect(options.encoderUrl).toMatch(/^blob:/);
       expect(options.decoderUrl).toMatch(/^blob:/);
       expect(options.tokenizerUrl).toMatch(/^blob:/);
-      if (options.backend === "webgpu") {
+      if (options.backend === "webgpu-hybrid") {
         throw new Error("WebGPU encoder failed to compile");
       }
       return {
@@ -659,10 +661,11 @@ test("Parakeet loader falls back from WebGPU to WASM, windows audio, and release
     runtime,
     validateChecksums: false,
     hasWebGpu: true,
+    wasmPaths: "/ort-wasm/",
     windowMs: 1_500,
     minUpdateMs: 500,
   });
-  expect(backends).toEqual(["webgpu", "wasm"]);
+  expect(backends).toEqual(["webgpu-hybrid", "wasm"]);
   const updates: LocalTranscriptUpdate[] = [];
   for await (const update of instance.transcribe({
     frames: (async function* () {

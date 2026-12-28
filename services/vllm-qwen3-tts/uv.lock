@@ -39,6 +39,7 @@ resolution-markers = [
 ]
 
 [manifest]
+constraints = [{ name = "setuptools", specifier = "<81" }]
 excludes = ["orjson"]
 
 [[package]]

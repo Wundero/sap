@@ -29,6 +29,8 @@ dev = [
 ]
 
 [tool.uv]
+# vLLM requires setuptools<81 on Python >3.11; constrain so the resolver cannot backtrack vLLM.
+constraint-dependencies = ["setuptools<81"]
 # Upstream orjson is unpatched; sap-orjson-compat provides the vLLM-used API subset.
 exclude-dependencies = ["orjson"]
 

@@ -88,10 +88,12 @@ pub fn apply_utterance_edits(utterance: &mut Utterance, edits: &[TextEdit]) {
     let mut shift: isize = 0;
     let mut aligned = align_words(&original, &utterance.words);
     let Some(mut words) = aligned.take() else {
-        // shortcut: words that cannot be located in the text are left unchanged; upgrade if ASR providers emit divergent word/text streams.
+        // Word boundaries cannot be mapped through edits when words diverge from
+        // the utterance text; clear them instead of publishing stale word text.
         utterance.text = apply_text_edits_to_chars(&original, edits)
             .into_iter()
             .collect();
+        utterance.words.clear();
         return;
     };
 
@@ -455,5 +457,17 @@ mod tests {
             (utterance.words[0].start_ms, utterance.words[0].end_ms),
             (200, 700)
         );
+    }
+
+    #[test]
+    fn unaligned_words_are_cleared_when_text_is_rewritten() {
+        let mut utterance = utterance(
+            "the acme report",
+            &[("the", 0, 100), ("acme!", 100, 400), ("report", 400, 900)],
+        );
+        apply_utterance_edits(&mut utterance, &[TextEdit::new(4, 8, "ACME Corp")]);
+        assert_eq!(utterance.text, "the ACME Corp report");
+        assert!(utterance.words.is_empty());
+        assert_eq!((utterance.start_ms, utterance.end_ms), (0, 1000));
     }
 }

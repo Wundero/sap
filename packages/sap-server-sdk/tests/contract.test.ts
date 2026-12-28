@@ -26,6 +26,9 @@ type Assert<Value extends true> = Value;
 type _OperationIdsMatchApiTypes = Assert<Equal<keyof typeof operations, keyof ApiOperations>>;
 type _ClientIdsMatchApiTypes = Assert<Equal<keyof GeneratedClient, keyof ApiOperations>>;
 type _CreateJobBody = Assert<Equal<RequestBodyFor<"createJob">, components["schemas"]["CreateJob"]>>;
+type _TranscribePolicyDraftHintsOptional = Assert<
+  Equal<components["schemas"]["TranscribePolicy"]["draft_hints"], boolean | undefined>
+>;
 type _CreateJobResponse = Assert<
   Equal<OperationResponse<"createJob">, components["schemas"]["CreatedJob"]>
 >;
@@ -121,7 +124,7 @@ function expectedOperations() {
 describe("generated low-level operations", () => {
   test("every public OpenAPI method and path has a generated operation", () => {
     const expected = expectedOperations();
-    expect(expected.size).toBe(52);
+    expect(expected.size).toBe(53);
     expect(Object.keys(operations).sort()).toEqual([...expected.keys()].sort());
 
     const client = createGeneratedClient({
@@ -343,12 +346,49 @@ describe("generated Zod contracts", () => {
     ).toBe(false);
     expect(
       generatedZod.TranscribePolicySchema.safeParse({
+        keyterms: [{ keys: ["CBT"], extra: true }],
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({ keyterms: ["CBT"] }).success,
+    ).toBe(true);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
         find_replace: [{ key: "CBT", value: "Cognitive Behavioral Therapy" }],
       }).success,
     ).toBe(true);
     expect(
       generatedZod.TranscribePolicySchema.safeParse({
         find_replace: [{ key: "CBT" }],
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        find_replace: Array.from({ length: 129 }, (_, index) => ({
+          key: `term${index}`,
+          value: "value",
+        })),
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        find_replace: [{ key: "x".repeat(129), value: "value" }],
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        find_replace: [{ key: "key", value: "x".repeat(513) }],
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        find_replace: [
+          {
+            key: "key",
+            value: "value",
+            keys: Array.from({ length: 129 }, (_, index) => `k${index}`),
+          },
+        ],
       }).success,
     ).toBe(false);
   });
@@ -365,7 +405,8 @@ describe("generated Zod contracts", () => {
 });
 
 const WRAPPER_EXCLUSIONS: Record<string, string> = {
-  health: "raw health/readiness probe",
+  health: "raw health probe",
+  ready: "raw readiness probe",
   openapiPublic: "low-level OpenAPI document endpoint",
   attachConversationStream: "WebSocket conversation stream; caller connects directly",
   streamRecordingEvents: "WebSocket recording event stream",
@@ -423,9 +464,9 @@ describe("SDK wrapper coverage", () => {
     const excluded = Object.keys(WRAPPER_EXCLUSIONS);
     const uncovered = allOperations.filter((operationId) => !wrapped.has(operationId)).sort();
 
-    expect(allOperations).toHaveLength(52);
+    expect(allOperations).toHaveLength(53);
     expect(wrapped.size).toBe(46);
-    expect(excluded).toHaveLength(6);
+    expect(excluded).toHaveLength(7);
     expect(new Set(excluded).size).toBe(excluded.length);
     expect(wrapped.size + excluded.length).toBe(allOperations.length);
     expect(uncovered).toEqual([...excluded].sort());

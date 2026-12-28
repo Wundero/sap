@@ -525,12 +525,13 @@ fn schemas() -> Value {
                                 "additionalProperties": false,
                                 "required": ["key", "value"],
                                 "properties": {
-                                    "key": {"type": "string"},
-                                    "value": {"type": "string"},
+                                    "key": {"type": "string", "maxLength": 128},
+                                    "value": {"type": "string", "maxLength": 512},
                                     "replace": {"type": "boolean", "default": false},
                                     "keys": {
                                         "type": ["array", "null"],
-                                        "items": {"type": "string"}
+                                        "maxItems": 128,
+                                        "items": {"type": "string", "maxLength": 128}
                                     }
                                 }
                             },
@@ -549,7 +550,7 @@ fn schemas() -> Value {
                             "TranscribePolicy": {
                                 "type": "object",
                                 "additionalProperties": true,
-                                "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total; prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings. Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged.",
+                                "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged.",
                                 "properties": {
                                     "language": {"type": ["string", "null"]},
                                     "min_speakers": {"type": ["integer", "null"], "minimum": 0},
@@ -568,6 +569,7 @@ fn schemas() -> Value {
                                     "filter_filler_words": {"type": "boolean", "default": false},
                                     "find_replace": {
                                         "type": ["array", "null"],
+                                        "maxItems": 128,
                                         "items": {"$ref": "#/components/schemas/FindReplaceEntry"}
                                     },
                                     "mode": {
@@ -1233,6 +1235,7 @@ pub fn public_document() -> Value {
     use OperationSpec as Op;
     document(&[
         Op::new("/health", "get", "health", "Check server health", "system"),
+        Op::new("/ready", "get", "ready", "Check server readiness", "system"),
         Op::new(
             "/openapi/public.json",
             "get",
@@ -2153,9 +2156,17 @@ mod tests {
             policy["properties"]["mode"]["type"],
             serde_json::json!(["string", "null"])
         );
+        assert_eq!(policy["properties"]["find_replace"]["maxItems"], 128);
         let find_replace = &schemas["FindReplaceEntry"];
         assert_required(find_replace, &["key", "value"]);
         assert_eq!(find_replace["properties"]["replace"]["default"], false);
+        assert_eq!(find_replace["properties"]["key"]["maxLength"], 128);
+        assert_eq!(find_replace["properties"]["value"]["maxLength"], 512);
+        assert_eq!(find_replace["properties"]["keys"]["maxItems"], 128);
+        assert_eq!(
+            find_replace["properties"]["keys"]["items"]["maxLength"],
+            128
+        );
         assert_eq!(
             schemas["CreateJob"]["properties"]["policy"]["$ref"],
             "#/components/schemas/TranscribePolicy"

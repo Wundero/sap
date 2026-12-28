@@ -8,11 +8,11 @@ use async_trait::async_trait;
 use sap_audio_store::AudioStoreRegistry;
 use sap_domain::{AudioObject, AudioObjectId, DraftAnnotation, SessionId, SessionStatus, WorkKind};
 use sap_processing::{
-    AudioInput, DEFAULT_MATCH_THRESHOLD, Embedder, SpeakerCandidate, TranscribePolicy, Transcriber,
-    decode_to_wav, match_speakers, postprocess_transcript,
+    AudioInput, DEFAULT_MATCH_THRESHOLD, Embedder, SpeakerCandidate, StageStore, TranscribeError,
+    TranscribePolicy, Transcriber, decode_to_wav, match_speakers, postprocess_transcript,
 };
 use sap_store::{Claim, Store};
-use sap_worker::{HandlerError, HandlerOutcome, WorkHandler, WorkerOptions, run_once};
+use sap_worker::{HandlerError, HandlerOutcome, WorkHandler, WorkerOptions, run_loop};
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 use tokio_util::io::StreamReader;
@@ -80,6 +80,15 @@ impl WorkHandler for TranscriptionHandler {
             )
             .await
             .map_err(|error| HandlerError::new(error.to_string()))?;
+        let stage_policy = serde_json::to_value(&policy)
+            .map_err(|error| HandlerError::new(format!("invalid policy: {error}")))?;
+        let stages = JobStageStore {
+            store: self.store.clone(),
+            claim: claim.clone(),
+            audio_id: audio.id,
+            audio: audio_identity(&audio),
+            policy: stage_policy,
+        };
         let outcome: Result<HandlerOutcome, HandlerError> = async {
             let source_url = if self.embedder.is_none() && self.transcriber.supports_source() {
                 audio_store
@@ -115,17 +124,18 @@ impl WorkHandler for TranscriptionHandler {
                     None
                 };
                 let (input_bytes, input_media_type) = match &decoded {
-                    Some(wav) => (wav.as_slice(), "audio/wav"),
+                    Some(wav) => (wav.as_ref(), "audio/wav"),
                     None => (bytes.as_slice(), audio.media_type.as_str()),
                 };
                 let mut transcript = self
                     .transcriber
-                    .transcribe(
+                    .transcribe_tracked(
                         AudioInput {
                             bytes: input_bytes,
                             media_type: input_media_type,
                         },
                         &policy,
+                        Some(&stages),
                     )
                     .await
                     .map_err(|error| HandlerError::new(error.to_string()))?;
@@ -202,6 +212,69 @@ impl WorkHandler for TranscriptionHandler {
     }
 }
 
+struct JobStageStore {
+    store: Store,
+    claim: Claim,
+    audio_id: AudioObjectId,
+    audio: serde_json::Value,
+    policy: serde_json::Value,
+}
+
+#[async_trait]
+impl StageStore for JobStageStore {
+    async fn load_stage(
+        &self,
+        stage: &str,
+        stage_index: i64,
+        models: &serde_json::Value,
+    ) -> Result<Option<serde_json::Value>, TranscribeError> {
+        self.store
+            .load_stage_result(
+                &self.claim,
+                stage,
+                stage_index,
+                self.audio_id,
+                &self.audio,
+                &self.policy,
+                models,
+            )
+            .await
+            .map_err(|error| TranscribeError(error.to_string()))
+    }
+
+    async fn save_stage(
+        &self,
+        stage: &str,
+        stage_index: i64,
+        models: &serde_json::Value,
+        result: &serde_json::Value,
+    ) -> Result<(), TranscribeError> {
+        self.store
+            .save_stage_result(
+                &self.claim,
+                stage,
+                stage_index,
+                self.audio_id,
+                &self.audio,
+                &self.policy,
+                models,
+                result,
+            )
+            .await
+            .map_err(|error| TranscribeError(error.to_string()))
+    }
+}
+
+fn audio_identity(audio: &AudioObject) -> serde_json::Value {
+    serde_json::json!({
+        "id": audio.id.0,
+        "destination": audio.destination,
+        "object_key": audio.object_key,
+        "media_type": audio.media_type,
+        "size_bytes": audio.size_bytes,
+    })
+}
+
 fn estimate_processed_audio_seconds(size_bytes: i64, media_type: &str) -> i64 {
     let bytes_per_second = if media_type.contains("wav") || media_type.contains("pcm") {
         32_000
@@ -243,6 +316,7 @@ pub async fn run(
     embedder: Option<Arc<dyn Embedder>>,
     queues: Vec<String>,
     worker_id: String,
+    shutdown: crate::shutdown::Shutdown,
 ) {
     let handler = TranscriptionHandler {
         store,
@@ -257,16 +331,7 @@ pub async fn run(
         queues,
         retry_delay: Duration::from_secs(5),
     };
-    loop {
-        match run_once(&handler.store, &handler, &options).await {
-            Ok(true) => {}
-            Ok(false) => tokio::time::sleep(Duration::from_millis(250)).await,
-            Err(error) => {
-                tracing::error!(%error, "worker iteration failed");
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-        }
-    }
+    run_loop(&handler.store, &handler, &options, shutdown.subscribe()).await;
 }
 
 struct AssembleSessionHandler {
@@ -382,6 +447,7 @@ pub async fn run_session_assembly(
     audio_stores: AudioStoreRegistry,
     queues: Vec<String>,
     worker_id: String,
+    shutdown: crate::shutdown::Shutdown,
 ) {
     let handler = AssembleSessionHandler {
         store,
@@ -394,26 +460,23 @@ pub async fn run_session_assembly(
         queues,
         retry_delay: Duration::from_secs(5),
     };
-    loop {
-        match run_once(&handler.store, &handler, &options).await {
-            Ok(true) => {}
-            Ok(false) => tokio::time::sleep(Duration::from_millis(250)).await,
-            Err(error) => {
-                tracing::error!(%error, "assembly worker iteration failed");
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-        }
-    }
+    run_loop(&handler.store, &handler, &options, shutdown.subscribe()).await;
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use sap_audio_store::{AudioStore, LocalAudioStore};
     use sap_domain::DraftMode;
     use sap_domain::{AudioObject, AudioObjectId};
-    use sap_processing::SecondaryHttpTranscriber;
+    use sap_processing::{
+        ChunkedTranscriber, DiarizationTurn, Diarizer, PrimaryHttpTranscriber, ProcessingPipeline,
+        SecondaryHttpTranscriber,
+    };
     use sap_store::Store;
+    use sap_worker::run_once;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -874,6 +937,131 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn worker_resolves_mode_biasing_and_find_replace_end_to_end() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{
+                    "message": {"content": "see § 5 cf. foo"},
+                    "logprobs": []
+                }]
+            })))
+            .mount(&server)
+            .await;
+
+        let (_guard, store, _db_lock) = test_store().await;
+        let root = std::env::temp_dir().join(format!("sap-worker-mode-{}", uuid::Uuid::new_v4()));
+        let local = Arc::new(LocalAudioStore::new(&root));
+        let audio_stores = local_registry(&local);
+        let id = AudioObjectId::new();
+        let key = id.to_string();
+        let mut bytes: &[u8] = b"audio";
+        local.put(&key, &mut bytes).await.unwrap();
+        store
+            .create_audio(
+                crate::auth::LOCAL_OWNER,
+                &AudioObject {
+                    id,
+                    destination: "local".into(),
+                    object_key: key,
+                    media_type: "audio/wav".into(),
+                    size_bytes: 5,
+                },
+            )
+            .await
+            .unwrap();
+        let job = store
+            .create_job(
+                crate::auth::LOCAL_OWNER,
+                id,
+                serde_json::json!({
+                    "mode": "legal",
+                    "find_replace": [{"key": "foo", "value": "bar", "replace": true}]
+                }),
+            )
+            .await
+            .unwrap();
+        let handler = TranscriptionHandler {
+            store: store.clone(),
+            audio_stores,
+            transcriber: Arc::new(PrimaryHttpTranscriber::new(server.uri())),
+            embedder: None,
+        };
+        let options = WorkerOptions {
+            worker_id: "mode-test".into(),
+            kinds: vec![WorkKind::Transcribe],
+            lease: Duration::from_secs(10),
+            queues: vec!["default".into()],
+            retry_delay: Duration::ZERO,
+        };
+        assert!(run_once(&store, &handler, &options).await.unwrap());
+
+        let requests = server.received_requests().await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        let content = body["messages"][0]["content"].as_array().unwrap();
+        let texts: Vec<&str> = content
+            .iter()
+            .filter_map(|item| item["text"].as_str())
+            .collect();
+        assert_eq!(
+            texts[1],
+            "Legal domain: transcribe case law and citations precisely."
+        );
+        assert_eq!(
+            texts[2],
+            "Use these key terms for guidance: amicus curiae,subpoena,jury selection,voir dire"
+        );
+
+        let snapshot = store
+            .get_job(crate::auth::LOCAL_OWNER, job)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.job.status, sap_domain::JobStatus::Succeeded);
+        let result = snapshot.result.unwrap();
+        assert_eq!(result["utterances"][0]["text"], "see section 5 cf. bar");
+        let words = result["utterances"][0]["words"].as_array().unwrap();
+        assert_eq!(
+            words
+                .iter()
+                .map(|word| word["text"].as_str().unwrap())
+                .collect::<Vec<_>>()
+                .concat(),
+            "see section 5 cf. bar"
+        );
+        let keyterms = result["utterances"][0]["keyterms"].as_array().unwrap();
+        let section = keyterms.iter().find(|entry| entry["key"] == "§").unwrap();
+        assert_eq!(section["value"], "section");
+        assert_eq!(section["replaced"], true);
+        assert_eq!(
+            (
+                section["start_index"].as_i64(),
+                section["end_index"].as_i64()
+            ),
+            (Some(4), Some(11))
+        );
+        let compare = keyterms.iter().find(|entry| entry["key"] == "cf.").unwrap();
+        assert_eq!(compare["value"], "compare");
+        assert_eq!(compare["replaced"], false);
+        assert_eq!(
+            (
+                compare["start_index"].as_i64(),
+                compare["end_index"].as_i64()
+            ),
+            (Some(14), Some(17))
+        );
+        let bar = keyterms.iter().find(|entry| entry["key"] == "foo").unwrap();
+        assert_eq!(bar["value"], "bar");
+        assert_eq!(bar["replaced"], true);
+        assert_eq!(
+            (bar["start_index"].as_i64(), bar["end_index"].as_i64()),
+            (Some(18), Some(21))
+        );
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
     async fn assembly_concatenates_chunks_verifies_sequence_and_queues_transcription() {
         let (_guard, store, _db_lock) = test_store().await;
         let root = std::env::temp_dir().join(format!("sap-assembly-test-{}", uuid::Uuid::new_v4()));
@@ -987,6 +1175,376 @@ mod tests {
         assert_eq!(transcript.utterances[0].text, "hello world");
         let _ = tokio::fs::remove_dir_all(root).await;
     }
+
+    struct StageAsr {
+        calls: Arc<AtomicUsize>,
+        fail_at: Option<usize>,
+    }
+
+    #[async_trait]
+    impl Transcriber for StageAsr {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<sap_domain::Transcript, sap_processing::TranscribeError> {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.fail_at == Some(call) {
+                return Err(sap_processing::TranscribeError("asr window failed".into()));
+            }
+            Ok(sap_domain::Transcript {
+                status: sap_domain::TranscriptStatus::Final,
+                language: Some("en".into()),
+                utterances: vec![sap_domain::Utterance {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: 500,
+                    text: format!("window-{call}"),
+                    speaker: None,
+                    words: Vec::new(),
+                    keyterms: Vec::new(),
+                }],
+                warnings: Vec::new(),
+            })
+        }
+
+        fn model_identity(&self) -> serde_json::Value {
+            serde_json::json!({"kind": "stage-asr", "model": "test"})
+        }
+    }
+
+    struct StageDiarizer {
+        calls: Arc<AtomicUsize>,
+        fail_at: Option<usize>,
+    }
+
+    #[async_trait]
+    impl Diarizer for StageDiarizer {
+        async fn diarize(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<Vec<DiarizationTurn>, sap_processing::TranscribeError> {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.fail_at == Some(call) {
+                return Err(sap_processing::TranscribeError("diarization failed".into()));
+            }
+            Ok(vec![DiarizationTurn {
+                start_ms: 0,
+                end_ms: 3000,
+                speaker: "speaker_00".into(),
+            }])
+        }
+
+        fn model_identity(&self) -> serde_json::Value {
+            serde_json::json!({"kind": "stage-diarizer", "model": "test"})
+        }
+    }
+
+    struct StageEmbedder {
+        calls: Arc<AtomicUsize>,
+        fail_at: Option<usize>,
+    }
+
+    #[async_trait]
+    impl Embedder for StageEmbedder {
+        async fn embed(
+            &self,
+            _audio: AudioInput<'_>,
+        ) -> Result<Vec<f32>, sap_processing::TranscribeError> {
+            let call = self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.fail_at == Some(call) {
+                return Err(sap_processing::TranscribeError("embedding failed".into()));
+            }
+            Ok(vec![1.0, 0.0])
+        }
+    }
+
+    fn stage_transcriber(
+        asr_calls: Arc<AtomicUsize>,
+        asr_fail_at: Option<usize>,
+        diarize_calls: Arc<AtomicUsize>,
+        diarize_fail_at: Option<usize>,
+    ) -> Arc<dyn Transcriber> {
+        Arc::new(ProcessingPipeline::new(
+            Box::new(ChunkedTranscriber::new(
+                Box::new(StageAsr {
+                    calls: asr_calls,
+                    fail_at: asr_fail_at,
+                }),
+                1000,
+            )),
+            Some(Box::new(StageDiarizer {
+                calls: diarize_calls,
+                fail_at: diarize_fail_at,
+            })),
+        ))
+    }
+
+    async fn queue_wav_audio_job(
+        store: &Store,
+        local: &Arc<LocalAudioStore>,
+        label: &str,
+    ) -> sap_domain::JobId {
+        let id = AudioObjectId::new();
+        let key = format!("{label}-{id}.wav");
+        let wav = sap_processing::pcm16k_to_wav(&vec![0_i16; 40_000]).unwrap();
+        let mut bytes: &[u8] = &wav;
+        local.put(&key, &mut bytes).await.unwrap();
+        store
+            .create_audio(
+                crate::auth::LOCAL_OWNER,
+                &AudioObject {
+                    id,
+                    destination: "local".into(),
+                    object_key: key,
+                    media_type: "audio/wav".into(),
+                    size_bytes: i64::try_from(wav.len()).unwrap(),
+                },
+            )
+            .await
+            .unwrap();
+        store
+            .create_job(
+                crate::auth::LOCAL_OWNER,
+                id,
+                serde_json::json!({"language": "en"}),
+            )
+            .await
+            .unwrap()
+    }
+
+    fn transcribe_options(worker_id: &str) -> WorkerOptions {
+        WorkerOptions {
+            worker_id: worker_id.into(),
+            kinds: vec![WorkKind::Transcribe],
+            lease: Duration::from_secs(10),
+            queues: vec!["default".into()],
+            retry_delay: Duration::ZERO,
+        }
+    }
+
+    fn local_registry(local: &Arc<LocalAudioStore>) -> AudioStoreRegistry {
+        AudioStoreRegistry::new(
+            "local",
+            std::collections::HashMap::from([(
+                "local".to_owned(),
+                local.clone() as Arc<dyn sap_audio_store::AudioStore>,
+            )]),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn retry_after_asr_window_failure_only_runs_missing_windows() {
+        let (_guard, store, _db_lock) = test_store().await;
+        let root = std::env::temp_dir().join(format!("sap-stage-asr-{}", uuid::Uuid::new_v4()));
+        let local = Arc::new(LocalAudioStore::new(&root));
+        let audio_stores = local_registry(&local);
+        let job = queue_wav_audio_job(&store, &local, "asr").await;
+        let asr_calls = Arc::new(AtomicUsize::new(0));
+        let diarize_calls = Arc::new(AtomicUsize::new(0));
+        let first = TranscriptionHandler {
+            store: store.clone(),
+            audio_stores: audio_stores.clone(),
+            transcriber: stage_transcriber(asr_calls.clone(), Some(1), diarize_calls.clone(), None),
+            embedder: None,
+        };
+        let options = transcribe_options("stage-asr-a");
+        assert!(run_once(&store, &first, &options).await.unwrap());
+        assert_eq!(asr_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(diarize_calls.load(Ordering::SeqCst), 0);
+        let saved: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM processing_stage_results \
+             WHERE job_id = $1 AND stage = 'asr_window'",
+        )
+        .bind(job.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(saved, 1);
+
+        let retry = TranscriptionHandler {
+            store: store.clone(),
+            audio_stores: audio_stores.clone(),
+            transcriber: stage_transcriber(asr_calls.clone(), None, diarize_calls.clone(), None),
+            embedder: None,
+        };
+        assert!(
+            run_once(&store, &retry, &transcribe_options("stage-asr-b"))
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            asr_calls.load(Ordering::SeqCst),
+            4,
+            "only windows after the failure should be transcribed again"
+        );
+        assert_eq!(diarize_calls.load(Ordering::SeqCst), 1);
+        let snapshot = store
+            .get_job(crate::auth::LOCAL_OWNER, job)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.job.status, sap_domain::JobStatus::Succeeded);
+        let result = snapshot.result.unwrap();
+        let texts: Vec<&str> = result["utterances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|utterance| utterance["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(texts, vec!["window-0", "window-2", "window-3"]);
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn retry_after_diarization_failure_does_not_repeat_asr() {
+        let (_guard, store, _db_lock) = test_store().await;
+        let root = std::env::temp_dir().join(format!("sap-stage-dia-{}", uuid::Uuid::new_v4()));
+        let local = Arc::new(LocalAudioStore::new(&root));
+        let audio_stores = local_registry(&local);
+        let job = queue_wav_audio_job(&store, &local, "diarize").await;
+        let asr_calls = Arc::new(AtomicUsize::new(0));
+        let diarize_calls = Arc::new(AtomicUsize::new(0));
+        let first = TranscriptionHandler {
+            store: store.clone(),
+            audio_stores: audio_stores.clone(),
+            transcriber: stage_transcriber(asr_calls.clone(), None, diarize_calls.clone(), Some(0)),
+            embedder: None,
+        };
+        assert!(
+            run_once(&store, &first, &transcribe_options("stage-dia-a"))
+                .await
+                .unwrap()
+        );
+        assert_eq!(asr_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(diarize_calls.load(Ordering::SeqCst), 1);
+        let saved: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM processing_stage_results \
+             WHERE job_id = $1 AND stage = 'diarization'",
+        )
+        .bind(job.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(saved, 0);
+
+        let retry = TranscriptionHandler {
+            store: store.clone(),
+            audio_stores: audio_stores.clone(),
+            transcriber: stage_transcriber(asr_calls.clone(), None, diarize_calls.clone(), None),
+            embedder: None,
+        };
+        assert!(
+            run_once(&store, &retry, &transcribe_options("stage-dia-b"))
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            asr_calls.load(Ordering::SeqCst),
+            3,
+            "diarization retry must not repeat ASR"
+        );
+        assert_eq!(diarize_calls.load(Ordering::SeqCst), 2);
+        let snapshot = store
+            .get_job(crate::auth::LOCAL_OWNER, job)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.job.status, sap_domain::JobStatus::Succeeded);
+        assert_eq!(
+            snapshot.result.unwrap()["utterances"][0]["speaker"]["id"],
+            "speaker_00"
+        );
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn retry_after_speaker_matching_failure_reuses_asr_and_diarization() {
+        let (_guard, store, _db_lock) = test_store().await;
+        let root = std::env::temp_dir().join(format!("sap-stage-match-{}", uuid::Uuid::new_v4()));
+        let local = Arc::new(LocalAudioStore::new(&root));
+        let audio_stores = local_registry(&local);
+        let external_id = format!("speaker-{}", uuid::Uuid::new_v4());
+        let speaker_id = store
+            .create_speaker(crate::auth::LOCAL_OWNER, &external_id, Some("Alex"))
+            .await
+            .unwrap();
+        let sample_audio = AudioObject {
+            id: AudioObjectId::new(),
+            destination: "local".into(),
+            object_key: format!("sample-{}.wav", uuid::Uuid::new_v4()),
+            media_type: "audio/wav".into(),
+            size_bytes: 1,
+        };
+        store
+            .add_speaker_sample(
+                crate::auth::LOCAL_OWNER,
+                speaker_id,
+                &sample_audio,
+                &[1.0, 0.0],
+            )
+            .await
+            .unwrap();
+        let job = queue_wav_audio_job(&store, &local, "match").await;
+        let asr_calls = Arc::new(AtomicUsize::new(0));
+        let diarize_calls = Arc::new(AtomicUsize::new(0));
+        let embed_calls = Arc::new(AtomicUsize::new(0));
+        let first = TranscriptionHandler {
+            store: store.clone(),
+            audio_stores: audio_stores.clone(),
+            transcriber: stage_transcriber(asr_calls.clone(), None, diarize_calls.clone(), None),
+            embedder: Some(Arc::new(StageEmbedder {
+                calls: embed_calls.clone(),
+                fail_at: Some(0),
+            })),
+        };
+        assert!(
+            run_once(&store, &first, &transcribe_options("stage-match-a"))
+                .await
+                .unwrap()
+        );
+        assert_eq!(asr_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(diarize_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(embed_calls.load(Ordering::SeqCst), 1);
+
+        let retry = TranscriptionHandler {
+            store: store.clone(),
+            audio_stores: audio_stores.clone(),
+            transcriber: stage_transcriber(asr_calls.clone(), None, diarize_calls.clone(), None),
+            embedder: Some(Arc::new(StageEmbedder {
+                calls: embed_calls.clone(),
+                fail_at: None,
+            })),
+        };
+        assert!(
+            run_once(&store, &retry, &transcribe_options("stage-match-b"))
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            asr_calls.load(Ordering::SeqCst),
+            3,
+            "speaker matching retry must not repeat ASR"
+        );
+        assert_eq!(
+            diarize_calls.load(Ordering::SeqCst),
+            1,
+            "speaker matching retry must not repeat diarization"
+        );
+        assert_eq!(embed_calls.load(Ordering::SeqCst), 2);
+        let snapshot = store
+            .get_job(crate::auth::LOCAL_OWNER, job)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.job.status, sap_domain::JobStatus::Succeeded);
+        let speaker = &snapshot.result.unwrap()["utterances"][0]["speaker"];
+        assert_eq!(speaker["external_id"].as_str(), Some(external_id.as_str()));
+        assert_eq!(speaker["name"], "Alex");
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
 }
 
 #[cfg(test)]
@@ -1024,6 +1582,10 @@ mod hint_tests {
             ],
         );
         assert_eq!(policy.hints, vec!["matching draft".to_owned()]);
+        assert_eq!(
+            serde_json::to_value(&policy).unwrap()["hints"],
+            serde_json::json!(["matching draft"])
+        );
     }
 
     #[test]

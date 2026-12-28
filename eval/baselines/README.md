@@ -7,14 +7,32 @@ WER, timestamp accuracy, and the ROVER comparison against the best single model.
 
 ## Status
 
+- `pilot-v3-measured.json` is a real measured baseline on `pilot-3` (15 test items:
+  English/French/Spanish read speech, English meetings, composed mixed EN/FR/ES, and
+  long English) with Qwen3-ASR-1.7B, Parakeet TDT 0.6B v3 int8, and Whisper large-v3
+  int8 on an RTX 4090 (driver 620.85.01, CUDA 12.4.1) with ONNX services on the AMD
+  Ryzen 9 9950X3D host. All 15 items completed. Per-group WER:
+  `misc/en` 5.88% qwen3 / 8.82% parakeet / 8.82% whisper (consensus 5.88%),
+  `misc/fr` 3.92% / 6.86% / 6.86% (consensus 2.94%),
+  `misc/es` 3.66% for all,
+  `meetings/en` 17.95% / 20.51% / 25.64% (consensus 17.95%),
+  `long/en` 0% / 0% / 60% (consensus 0%),
+  and `mixed/en` 100% / 0% / 100% (consensus 100%),
+  `mixed/fr` 0% / 100% / 92.11% (consensus 0%),
+  `mixed/es` 6.25% / 100% / 93.75% (consensus 56.25%).
+  The test-split ROVER comparison is diagnostic only
+  (`beats_best_single=false`: 1 better, 5 tied, 2 worse over 8 groups), so it is not a
+  tuning decision. This pilot has no speaker timings/reference word times, extra
+  languages, noisy/speakerphone clips, or clinical audio; those remain covered by the
+  synthetic fixture and acquisition specs rather than this baseline.
 - `synthetic-fixture.json` is a **hand-written synthetic fixture** built from
   `fixtures/synthetic-corpus.json` and `fixtures/synthetic-run.json`. It exercises
   every metric and shows ROVER consensus beating all three synthetic models. It is
   **not** a real model measurement, uses no real corpus audio, and must not be cited as
   an accuracy result.
-- The measured `corpus-1` RTX 4090 baseline is **pending**: it requires the acquired
-  corpus and running model services on the RTX 4090 machine. Runs are local only and
-  never run in CI.
+- The measured `corpus-1` RTX 4090 baseline is **pending**: it requires acquiring the
+  full corpus and running model services on the RTX 4090 machine. Runs are local only
+  and never run in CI.
 
 ## Producing a measured baseline
 

@@ -285,8 +285,10 @@ Aggregate baseline artifacts are built with `eval/tools/aggregate_baseline.py`, 
 requires model versions and non-synthetic hardware provenance for measured baselines.
 See [baselines/README.md](baselines/README.md). The checked-in
 `eval/baselines/synthetic-fixture.json` is a clearly labelled hand-written fixture that
-exercises every metric; it is not a real model measurement. The measured RTX 4090
-baseline remains pending until real model services and the acquired corpus are available.
+exercises every metric; it is not a real model measurement. `eval/baselines/pilot-v3-measured.json`
+is a measured RTX 4090 pilot baseline for Qwen3-ASR, Parakeet v3, Whisper large-v3, and
+their consensus (15 `pilot-3` test items). The full measured `corpus-1` baseline
+remains pending until the expanded corpus is acquired and run.
 
 ## Golden evaluation gate and shadow mode
 

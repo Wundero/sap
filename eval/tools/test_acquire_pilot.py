@@ -1323,7 +1323,9 @@ class AccuracyCorpusTest(unittest.TestCase):
         })
         for config in mixed_configs:
             self.assertGreaterEqual(config.get("offset", 0), 12)
-        mixed = next(item for item in spec["composed"] if item["id"] == "mixed-en-fr-es-001")
+        mixed = next(
+            item for item in spec["composed"] if item["id"] == "mixed-en-fr-es-v1-001"
+        )
         self.assertEqual(set(mixed["item_ids"]), mixed_ids)
         transforms = {item["transform"] for item in spec.get("derived", [])}
         self.assertEqual(transforms, {"noisy", "speakerphone"})

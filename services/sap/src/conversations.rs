@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use axum::Json;
@@ -872,7 +873,7 @@ async fn handle_conversation_socket(
     let mut last_transcript = None;
     let mut last_transcript_change = Instant::now();
     let mut last_transcript_text = String::new();
-    let mut last_live: Option<Instant> = None;
+    let mut last_live: HashMap<(u16, u16), Instant> = HashMap::new();
     let mut pending: Option<Message> = None;
 
     loop {
@@ -947,21 +948,55 @@ async fn handle_conversation_socket(
                         continue;
                     }
                 }
-                if let Some(live) = &mut live {
-                    live.push(chunk.payload).await;
+                if let Some(live) = &mut live
+                    && let Err(error) = live
+                        .push_chunk(chunk.stream_id, chunk.channel_index, chunk.payload)
+                        .await
+                {
+                    tracing::debug!(%error, "conversation live audio buffering deferred");
                 }
                 last_audio = Instant::now();
-                let due =
-                    last_live.is_none_or(|instant| instant.elapsed() >= Duration::from_millis(500));
-                if due
-                    && let Some(live) = &mut live
-                    && let Ok(Some((transcript, new_pcm))) = live.publish(&state).await
-                {
-                    last_live = Some(Instant::now());
+                let track_key = (chunk.stream_id, chunk.channel_index);
+                let streaming = state
+                    .live_transcriber
+                    .as_ref()
+                    .is_some_and(|transcriber| transcriber.supports_streaming());
+                let due = streaming
+                    || last_live
+                        .get(&track_key)
+                        .is_none_or(|instant| instant.elapsed() >= Duration::from_millis(500));
+                let update = if due {
+                    match &mut live {
+                        Some(live) => match live
+                            .publish_track(&state, chunk.stream_id, chunk.channel_index)
+                            .await
+                        {
+                            Ok(update) => update,
+                            Err(error) => {
+                                tracing::debug!(%error, "conversation live transcription deferred");
+                                None
+                            }
+                        },
+                        None => None,
+                    }
+                } else {
+                    None
+                };
+                if let Some(update) = update {
+                    let stream_id = update.stream_id;
+                    let channel_index = update.channel_index;
+                    let transcript = update.transcript;
+                    let new_pcm = update.new_pcm;
+                    last_live.insert((stream_id, channel_index), Instant::now());
                     let text = transcript_text(&transcript);
                     let _ = crate::session::send(
                         &mut socket,
-                        json!({"type": "transcript", "transcript": transcript}),
+                        json!({
+                            "type": "transcript",
+                            "stream_id": stream_id,
+                            "channel_index": channel_index,
+                            "transcript": transcript,
+                        }),
                     )
                     .await;
                     let acoustic_match = acoustic_wake

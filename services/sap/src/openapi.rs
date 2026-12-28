@@ -1145,6 +1145,10 @@ fn schemas() -> Value {
                                             {"$ref": "#/components/schemas/Transcript"},
                                             {"type": "null"}
                                         ]
+                                    },
+                                    "provisional_transcripts": {
+                                        "type": "array",
+                                        "items": {"$ref": "#/components/schemas/SessionTranscriptEntry"}
                                     }
                                 }
                             },

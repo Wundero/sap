@@ -17,6 +17,8 @@ const WS_OPEN = 1;
 const DEFAULT_BACKOFF_BASE_MS = 1000;
 /** Default maximum reconnect backoff, in milliseconds. */
 const DEFAULT_BACKOFF_MAX_MS = 30000;
+/** Default WebSocket open/close deadline for one connection attempt, in milliseconds. */
+const DEFAULT_CONNECT_TIMEOUT_MS = 5000;
 
 /** Server-initiated close code meaning "access token expired". */
 const CLOSE_CODE_AUTH_EXPIRED = 4401;
@@ -29,6 +31,8 @@ export interface PrimaryPathOptions {
   backoffBaseMs?: number;
   /** Backoff cap in ms. Default 30000. */
   backoffMaxMs?: number;
+  /** Deadline in ms for a WebSocket connection attempt to settle. Default 5000. */
+  connectTimeoutMs?: number;
   /** HTTP base URL for minting live tickets. Derived from `primaryUrl` by default. */
   httpBaseUrl?: string;
   /** Fetch implementation used for ticket requests. */
@@ -87,6 +91,7 @@ export class PrimaryPath {
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly backoffBaseMs: number;
   private readonly backoffMaxMs: number;
+  private readonly connectTimeoutMs: number;
   private readonly httpBaseUrl: string;
   private readonly fetchImpl: FetchLike;
   private readonly getHeaders?: () => Record<string, string> | Promise<Record<string, string>>;
@@ -130,6 +135,7 @@ export class PrimaryPath {
     this.sleep = options.sleep ?? defaultSleep;
     this.backoffBaseMs = options.backoffBaseMs ?? DEFAULT_BACKOFF_BASE_MS;
     this.backoffMaxMs = options.backoffMaxMs ?? DEFAULT_BACKOFF_MAX_MS;
+    this.connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
     this.httpBaseUrl =
       options.httpBaseUrl ?? primaryUrl.replace(/^ws/, "http").replace(/\/$/, "");
     this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
@@ -292,12 +298,35 @@ export class PrimaryPath {
 
     return new Promise<boolean>((resolve) => {
       let settled = false;
-      const settle = (opened: boolean): void => {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const settle = (opened: boolean, timedOut = false): void => {
         if (settled) return;
         settled = true;
+        if (timer !== null) clearTimeout(timer);
+        if (timedOut) {
+          if (this.ws === ws) this.ws = null;
+          ws.onopen = null;
+          ws.onmessage = null;
+          ws.onerror = null;
+          ws.onclose = null;
+          try {
+            ws.close();
+          } catch {
+            // Closing during CONNECTING throws; handlers are already detached.
+          }
+          this.onError(
+            new DeliveryError(
+              "primary websocket connection timed out",
+              "primary",
+              "connect_failed",
+              true,
+            ),
+          );
+        }
         resolve(opened);
       };
 
+      timer = setTimeout(() => settle(false, true), this.connectTimeoutMs);
       ws.onopen = () => {
         this.retryDelayMs = this.backoffBaseMs;
         void this.flushQueue();

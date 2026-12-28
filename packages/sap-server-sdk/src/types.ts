@@ -121,6 +121,7 @@ export interface TranscriptWord {
   end_ms: number;
   text: string;
   confidence: number | null;
+  estimated: boolean;
 }
 
 export interface TranscriptUtterance {
@@ -412,6 +413,8 @@ export interface ModelDescriptor {
   languages: string[];
   detects_language: boolean;
   memory_bytes: number | null;
+  license: string | null;
+  attribution: string | null;
   files: ModelFileDescriptor[];
 }
 

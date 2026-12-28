@@ -30,6 +30,8 @@ pub(crate) struct CreateSession {
     media_type: String,
     #[serde(default)]
     policy: Value,
+    #[serde(default)]
+    rolling_correction: Option<Value>,
 }
 
 fn default_draft_mode() -> DraftMode {
@@ -76,11 +78,8 @@ pub(crate) async fn create_session(
     {
         return Err(ApiError::Forbidden);
     }
-    let policy = if request.policy.is_null() {
-        json!({})
-    } else {
-        request.policy
-    };
+    let policy = crate::rolling::normalize_policy(request.policy, request.rolling_correction)
+        .map_err(ApiError::BadRequest)?;
     let Some(key) = key else {
         let reservation = crate::quotas::Reservation::create(
             &state,
@@ -200,6 +199,7 @@ pub(crate) async fn get_session(
         "draft_mode": record.draft_mode,
         "status": record.status,
         "final_job_id": record.final_job_id,
+        "rolling_correction": record.policy.get("rolling_correction"),
     })))
 }
 
@@ -446,6 +446,7 @@ impl LiveSession {
             &mut self.transcript.model_provenance,
             window.model_provenance,
         );
+        let mut new_utterances = Vec::with_capacity(window.utterances.len());
         for mut utterance in window.utterances {
             utterance.start_ms += self.processed_ms;
             utterance.end_ms += self.processed_ms;
@@ -453,6 +454,7 @@ impl LiveSession {
                 word.start_ms += self.processed_ms;
                 word.end_ms += self.processed_ms;
             }
+            new_utterances.push(utterance.clone());
             self.transcript.utterances.push(utterance);
         }
         if self.transcript.language.is_none() {
@@ -465,6 +467,14 @@ impl LiveSession {
             .publish_provisional_transcript(self.owner, self.record.id, &self.transcript)
             .await
             .map_err(|error| error.to_string())?;
+        if sap_domain::RollingCorrectionConfig::from_policy(&self.record.policy).enabled
+            && let Err(error) = state
+                .store
+                .record_live_turns(self.owner, self.record.id, &new_utterances)
+                .await
+        {
+            tracing::warn!(%error, "rolling correction trigger failed");
+        }
         Ok(Some((self.transcript.clone(), new_pcm)))
     }
 }

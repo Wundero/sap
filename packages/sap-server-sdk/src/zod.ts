@@ -155,6 +155,7 @@ export const TranscriptSpeakerSchema = z.object({
 export const TranscriptWordSchema = z.object({
   confidence: z.number().nullable(),
   end_ms: z.number().int(),
+  estimated: z.boolean(),
   start_ms: z.number().int(),
   text: z.string()
 }).loose();
@@ -286,10 +287,12 @@ export const ModelFileDescriptorSchema = z.object({
 }).loose();
 
 export const ModelDescriptorSchema = z.object({
+  attribution: z.string().nullable(),
   detects_language: z.boolean(),
   files: z.array(ModelFileDescriptorSchema),
   id: z.string(),
   languages: z.array(z.string()),
+  license: z.string().nullable(),
   memory_bytes: z.number().int().nullable(),
   name: z.string(),
   version: z.string()

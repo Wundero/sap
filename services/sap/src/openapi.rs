@@ -88,6 +88,8 @@ use crate::auth::{Action, AuthCaller};
         crate::wire::ChunkAck,
         crate::wire::Conversation,
         crate::wire::CreatedConversation,
+        crate::wire::CandidateNames,
+        crate::wire::ChannelSpeakers,
         crate::wire::CreatedGrant,
         crate::wire::CreatedJob,
         crate::wire::CreatedRecording,
@@ -690,6 +692,55 @@ mod tests {
         assert_eq!(
             policy["properties"]["mode"]["type"],
             json!(["string", "null"])
+        );
+        assert_eq!(policy["properties"]["speaker_ids"]["maxItems"], 100);
+        assert_eq!(
+            policy["properties"]["speaker_ids"]["items"]["maxLength"],
+            512
+        );
+        assert_eq!(policy["properties"]["speaker_labels"]["maxProperties"], 128);
+        assert_eq!(
+            policy["properties"]["speaker_labels"]["additionalProperties"]["maxLength"],
+            128
+        );
+        assert_eq!(
+            policy["properties"]["replace_labels_in_transcript"]["default"],
+            true
+        );
+        assert_eq!(policy["properties"]["channel_speakers"]["maxItems"], 64);
+        assert_eq!(
+            policy["properties"]["channel_speakers"]["items"]["$ref"],
+            "#/components/schemas/ChannelSpeakers"
+        );
+        let channel_speakers = &schemas["ChannelSpeakers"];
+        assert_eq!(
+            channel_speakers["properties"]["speaker_labels"]["maxProperties"],
+            128
+        );
+        assert_eq!(
+            channel_speakers["properties"]["speaker_labels"]["additionalProperties"]["maxLength"],
+            128
+        );
+        let candidate_names = &schemas["CandidateNames"];
+        assert_eq!(candidate_names["maxItems"], 128);
+        assert_eq!(candidate_names["items"]["maxLength"], 128);
+        assert_eq!(
+            schemas["CreateSpeaker"]["properties"]["candidate_names"]["oneOf"][1]["$ref"],
+            "#/components/schemas/CandidateNames"
+        );
+        assert_required(
+            &schemas["CreatedSpeaker"],
+            &["id", "external_id", "candidate_names"],
+        );
+        assert_required(
+            &schemas["Speaker"],
+            &[
+                "id",
+                "external_id",
+                "display_name",
+                "candidate_names",
+                "samples",
+            ],
         );
         let find_replace = &schemas["FindReplaceEntry"];
         assert_required(find_replace, &["key", "value"]);

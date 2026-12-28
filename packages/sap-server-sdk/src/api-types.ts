@@ -851,6 +851,20 @@ export interface components {
             /** Format: uuid */
             id: string;
         };
+        CandidateNames: string[];
+        /** @description Per-channel speaker settings overriding top-level policy fields for that channel; absent fields fall back to request settings. */
+        ChannelSpeakers: {
+            max_speakers?: number | null;
+            min_speakers?: number | null;
+            replace_labels_in_transcript?: boolean | null;
+            speaker_ids?: string[] | null;
+            speaker_labels?: {
+                [key: string]: string;
+            } | null;
+            speaker_match_threshold?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
         ChunkAck: {
             /** Format: int64 */
             bytes_acked: number;
@@ -1045,6 +1059,7 @@ export interface components {
             rolling_correction?: null | components["schemas"]["RollingCorrectionConfig"];
         };
         CreateSpeaker: {
+            candidate_names?: null | components["schemas"]["CandidateNames"];
             display_name?: string | null;
             external_id: string;
             grant?: null | components["schemas"]["NewGrant"];
@@ -1134,6 +1149,7 @@ export interface components {
             stream_url: string;
         };
         CreatedSpeaker: {
+            candidate_names: components["schemas"]["CandidateNames"];
             external_id: string;
             grant?: components["schemas"]["CreatedGrant"];
             /** Format: uuid */
@@ -1283,9 +1299,15 @@ export interface components {
             /** @description Model version or revision. */
             version: string;
         };
-        /** @description The processing stage a model contributed to. */
+        /**
+         * @description The processing stage a model contributed to.
+         * @enum {string}
+         */
         ModelPurpose: "asr" | "diarization" | "embedding";
-        /** @description Outcome of one model for a transcript. */
+        /**
+         * @description Outcome of one model for a transcript.
+         * @enum {string}
+         */
         ModelStatus: "succeeded" | "failed" | "skipped";
         /** @description Parameters for issuing a delegated resource grant. */
         NewGrant: {
@@ -1304,9 +1326,10 @@ export interface components {
         OpenApiDocument: {
             [key: string]: unknown;
         };
-        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. */
+        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. */
         Policy: {
             channel_index?: number | null;
+            channel_speakers?: components["schemas"]["ChannelSpeakers"][] | null;
             compliance?: components["schemas"]["CompliancePolicy"];
             /** @default false */
             draft_hints?: boolean;
@@ -1318,16 +1341,22 @@ export interface components {
             /** @description Premade mode name: pharmaceutical or legal. */
             mode?: string | null;
             prompt?: string | null;
+            /** @default true */
+            replace_labels_in_transcript?: boolean;
             speaker_ids?: string[];
+            speaker_labels?: {
+                [key: string]: string;
+            } | null;
             speaker_match_threshold?: number | null;
             speaker_source?: components["schemas"]["SpeakerSourceSelection"];
             stream_id?: number | null;
         } & {
             [key: string]: unknown;
         };
-        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. */
+        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. */
         PolicyInput: {
             channel_index?: number | null;
+            channel_speakers?: components["schemas"]["ChannelSpeakers"][] | null;
             compliance?: components["schemas"]["CompliancePolicyInput"];
             /** @default false */
             draft_hints?: boolean;
@@ -1339,7 +1368,12 @@ export interface components {
             /** @description Premade mode name: pharmaceutical or legal. */
             mode?: string | null;
             prompt?: string | null;
+            /** @default true */
+            replace_labels_in_transcript?: boolean;
             speaker_ids?: string[];
+            speaker_labels?: {
+                [key: string]: string;
+            } | null;
             speaker_match_threshold?: number | null;
             speaker_source?: components["schemas"]["SpeakerSourceSelection"];
             stream_id?: number | null;
@@ -1555,6 +1589,7 @@ export interface components {
             transcript: components["schemas"]["Transcript"];
         };
         Speaker: {
+            candidate_names: components["schemas"]["CandidateNames"];
             display_name: string | null;
             external_id: string;
             /** Format: uuid */
@@ -1573,9 +1608,10 @@ export interface components {
             name: string;
             user_ids?: string[];
         };
-        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. */
+        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. */
         TranscribePolicy: {
             channel_index?: number | null;
+            channel_speakers?: components["schemas"]["ChannelSpeakers"][] | null;
             compliance?: components["schemas"]["CompliancePolicyInput"];
             /** @default false */
             draft_hints?: boolean;
@@ -1587,7 +1623,12 @@ export interface components {
             /** @description Premade mode name: pharmaceutical or legal. */
             mode?: string | null;
             prompt?: string | null;
+            /** @default true */
+            replace_labels_in_transcript?: boolean;
             speaker_ids?: string[];
+            speaker_labels?: {
+                [key: string]: string;
+            } | null;
             speaker_match_threshold?: number | null;
             speaker_source?: components["schemas"]["SpeakerSourceSelection"];
             stream_id?: number | null;

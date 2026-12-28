@@ -18,6 +18,75 @@
         ],
         "type": "object"
       },
+      "CandidateNames": {
+        "items": {
+          "maxLength": 128,
+          "type": "string"
+        },
+        "maxItems": 128,
+        "type": "array"
+      },
+      "ChannelSpeakers": {
+        "additionalProperties": true,
+        "description": "Per-channel speaker settings overriding top-level policy fields for that channel; absent fields fall back to request settings.",
+        "properties": {
+          "max_speakers": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "min_speakers": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "replace_labels_in_transcript": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "speaker_ids": {
+            "items": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "speaker_labels": {
+            "additionalProperties": {
+              "maxLength": 128,
+              "type": "string"
+            },
+            "maxProperties": 128,
+            "propertyNames": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "speaker_match_threshold": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "ChunkAck": {
         "properties": {
           "bytes_acked": {
@@ -549,6 +618,16 @@
       "CreateSpeaker": {
         "additionalProperties": false,
         "properties": {
+          "candidate_names": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CandidateNames"
+              }
+            ]
+          },
           "display_name": {
             "type": [
               "string",
@@ -867,6 +946,9 @@
       },
       "CreatedSpeaker": {
         "properties": {
+          "candidate_names": {
+            "$ref": "#/components/schemas/CandidateNames"
+          },
           "external_id": {
             "type": "string"
           },
@@ -880,7 +962,8 @@
         },
         "required": [
           "id",
-          "external_id"
+          "external_id",
+          "candidate_names"
         ],
         "type": "object"
       },
@@ -1434,13 +1517,23 @@
       },
       "Policy": {
         "additionalProperties": true,
-        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry.",
+        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value.",
         "properties": {
           "channel_index": {
             "maximum": 65535,
             "minimum": 0,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "channel_speakers": {
+            "items": {
+              "$ref": "#/components/schemas/ChannelSpeakers"
+            },
+            "maxItems": 64,
+            "type": [
+              "array",
               "null"
             ]
           },
@@ -1505,11 +1598,32 @@
               "null"
             ]
           },
+          "replace_labels_in_transcript": {
+            "default": true,
+            "type": "boolean"
+          },
           "speaker_ids": {
             "items": {
+              "maxLength": 512,
               "type": "string"
             },
+            "maxItems": 100,
             "type": "array"
+          },
+          "speaker_labels": {
+            "additionalProperties": {
+              "maxLength": 128,
+              "type": "string"
+            },
+            "maxProperties": 128,
+            "propertyNames": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "speaker_match_threshold": {
             "maximum": 1,
@@ -1535,13 +1649,23 @@
       },
       "PolicyInput": {
         "additionalProperties": true,
-        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry.",
+        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value.",
         "properties": {
           "channel_index": {
             "maximum": 65535,
             "minimum": 0,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "channel_speakers": {
+            "items": {
+              "$ref": "#/components/schemas/ChannelSpeakers"
+            },
+            "maxItems": 64,
+            "type": [
+              "array",
               "null"
             ]
           },
@@ -1606,11 +1730,32 @@
               "null"
             ]
           },
+          "replace_labels_in_transcript": {
+            "default": true,
+            "type": "boolean"
+          },
           "speaker_ids": {
             "items": {
+              "maxLength": 512,
               "type": "string"
             },
+            "maxItems": 100,
             "type": "array"
+          },
+          "speaker_labels": {
+            "additionalProperties": {
+              "maxLength": 128,
+              "type": "string"
+            },
+            "maxProperties": 128,
+            "propertyNames": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "speaker_match_threshold": {
             "maximum": 1,
@@ -2351,6 +2496,9 @@
       },
       "Speaker": {
         "properties": {
+          "candidate_names": {
+            "$ref": "#/components/schemas/CandidateNames"
+          },
           "display_name": {
             "type": [
               "string",
@@ -2398,6 +2546,7 @@
           "id",
           "external_id",
           "display_name",
+          "candidate_names",
           "samples"
         ],
         "type": "object"
@@ -2421,13 +2570,23 @@
       },
       "TranscribePolicy": {
         "additionalProperties": true,
-        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry.",
+        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value.",
         "properties": {
           "channel_index": {
             "maximum": 65535,
             "minimum": 0,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "channel_speakers": {
+            "items": {
+              "$ref": "#/components/schemas/ChannelSpeakers"
+            },
+            "maxItems": 64,
+            "type": [
+              "array",
               "null"
             ]
           },
@@ -2492,11 +2651,32 @@
               "null"
             ]
           },
+          "replace_labels_in_transcript": {
+            "default": true,
+            "type": "boolean"
+          },
           "speaker_ids": {
             "items": {
+              "maxLength": 512,
               "type": "string"
             },
+            "maxItems": 100,
             "type": "array"
+          },
+          "speaker_labels": {
+            "additionalProperties": {
+              "maxLength": 128,
+              "type": "string"
+            },
+            "maxProperties": 128,
+            "propertyNames": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "speaker_match_threshold": {
             "maximum": 1,

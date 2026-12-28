@@ -38,7 +38,8 @@ each stream selects on its broadcast channel, avoiding a database query per audi
 ## Retention
 
 - Finished jobs and their transcripts/audio metadata are prunable after configured
-  `SAP_RETENTION_SECONDS`. Jobs belonging to a recording are pruned atomically with the
+  `SAP_RETENTION_SECONDS`. Saved intermediate stage results are deleted with their job.
+  Jobs belonging to a recording are pruned atomically with the
   recording and its session once every job in that session is eligible, so recordings
   never remain as stale or dangling resources.
 - After a session stream is assembled, its chunk metadata and chunk objects are deleted

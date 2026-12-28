@@ -115,6 +115,7 @@ use crate::auth::{Action, AuthCaller};
         crate::wire::TranscribePolicy,
         sap_domain::KeytermEntry,
         sap_domain::KeytermMatch,
+        sap_domain::FindReplaceEntry,
         crate::wire::RollingCorrectionConfig,
         crate::wire::Recording,
         crate::wire::RecordingEvent,
@@ -635,6 +636,36 @@ mod tests {
         assert_eq!(
             utterance["properties"]["words"]["items"]["$ref"],
             "#/components/schemas/TranscriptWord"
+        );
+        assert_eq!(
+            utterance["properties"]["keyterms"]["items"]["$ref"],
+            "#/components/schemas/KeytermMatch"
+        );
+
+        let policy = &schemas["TranscribePolicy"];
+        assert_eq!(
+            policy["properties"]["keyterms"]["items"]["$ref"],
+            "#/components/schemas/KeytermEntry"
+        );
+        assert_eq!(policy["properties"]["prompt"]["maxLength"], 512);
+        assert_eq!(policy["properties"]["find_replace"]["maxItems"], 128);
+        assert_eq!(
+            policy["properties"]["find_replace"]["items"]["$ref"],
+            "#/components/schemas/FindReplaceEntry"
+        );
+        assert_eq!(
+            policy["properties"]["mode"]["type"],
+            json!(["string", "null"])
+        );
+        let find_replace = &schemas["FindReplaceEntry"];
+        assert_required(find_replace, &["key", "value"]);
+        assert_eq!(find_replace["properties"]["replace"]["default"], false);
+        assert_eq!(find_replace["properties"]["key"]["maxLength"], 128);
+        assert_eq!(find_replace["properties"]["value"]["maxLength"], 512);
+        assert_eq!(find_replace["properties"]["keys"]["maxItems"], 128);
+        assert_eq!(
+            find_replace["properties"]["keys"]["items"]["maxLength"],
+            128
         );
 
         let recording_transcript = &schemas["RecordingTranscript"];

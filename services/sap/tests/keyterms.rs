@@ -54,6 +54,7 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let app_router = api::router(api::AppState {
+        cluster: None,
         shutdown: Default::default(),
         store: store.clone(),
         auth: AuthService::new(store.clone(), AuthMode::Required),
@@ -75,7 +76,12 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
     let policy = json!({
         "language": "en",
         "prompt": "A clinical intake conversation.",
-        "keyterms": ["CBT", {"keys": ["CBT", "see BT"]}, "Dr. Smith"]
+        "keyterms": ["CBT", {"keys": ["CBT", "see BT"]}, "Dr. Smith"],
+        "find_replace": [
+            {"key": "CBT", "value": "Cognitive Behavioral Therapy", "replace": true, "keys": ["see BT"]},
+            {"key": "cf.", "value": "compare", "replace": false}
+        ],
+        "mode": "legal"
     });
 
     // Jobs accept the fields through their policy and persist them.
@@ -114,6 +120,8 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
         .unwrap();
     assert_eq!(snapshot.job.policy["prompt"], policy["prompt"]);
     assert_eq!(snapshot.job.policy["keyterms"], policy["keyterms"]);
+    assert_eq!(snapshot.job.policy["find_replace"], policy["find_replace"]);
+    assert_eq!(snapshot.job.policy["mode"], policy["mode"]);
 
     // Sessions accept the fields through their policy and persist them.
     let session_response: Value = client
@@ -136,6 +144,8 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
         .unwrap();
     assert_eq!(session.policy["prompt"], policy["prompt"]);
     assert_eq!(session.policy["keyterms"], policy["keyterms"]);
+    assert_eq!(session.policy["find_replace"], policy["find_replace"]);
+    assert_eq!(session.policy["mode"], policy["mode"]);
 
     // Recordings accept the fields through their policy and persist them.
     let recording: Value = client
@@ -156,6 +166,8 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
         .unwrap();
     assert_eq!(recording["policy"]["prompt"], policy["prompt"]);
     assert_eq!(recording["policy"]["keyterms"], policy["keyterms"]);
+    assert_eq!(recording["policy"]["find_replace"], policy["find_replace"]);
+    assert_eq!(recording["policy"]["mode"], policy["mode"]);
     let recording_id = recording["id"].as_str().unwrap().to_owned();
     let recording_session_id = SessionId(
         recording["session_id"]
@@ -205,6 +217,11 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
         .unwrap();
     assert_eq!(conversation_session.policy["prompt"], policy["prompt"]);
     assert_eq!(conversation_session.policy["keyterms"], policy["keyterms"]);
+    assert_eq!(
+        conversation_session.policy["find_replace"],
+        policy["find_replace"]
+    );
+    assert_eq!(conversation_session.policy["mode"], policy["mode"]);
 
     // Closing the upload recording's input session allows retry validation to run.
     store
@@ -218,7 +235,25 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
     let oversized_prompt = json!({"prompt": secret_term.repeat(100)});
     let oversized_keyterms = json!({"keyterms": [secret_term.repeat(20)]});
     let malformed_keyterms = json!({"keyterms": secret_term});
-    for invalid in [&oversized_prompt, &oversized_keyterms, &malformed_keyterms] {
+    let malformed_find_replace = json!({"find_replace": [{"key": secret_term}]});
+    let oversized_find_replace_key =
+        json!({"find_replace": [{"key": secret_term.repeat(10), "value": "value"}]});
+    let oversized_find_replace_value =
+        json!({"find_replace": [{"key": "key", "value": secret_term.repeat(30)}]});
+    let oversized_find_replace_entries = json!({
+        "find_replace": vec![json!({"key": "key", "value": "value"}); 129]
+    });
+    let unknown_mode = json!({"mode": secret_term});
+    for invalid in [
+        &oversized_prompt,
+        &oversized_keyterms,
+        &malformed_keyterms,
+        &malformed_find_replace,
+        &oversized_find_replace_key,
+        &oversized_find_replace_value,
+        &oversized_find_replace_entries,
+        &unknown_mode,
+    ] {
         let responses = [
             client
                 .post(format!("{base}/v1/jobs"))

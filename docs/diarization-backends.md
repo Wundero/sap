@@ -68,10 +68,11 @@ PORT=8083 onnx-diarization
   than the maximum, the closest speaker centroids are merged until the count reaches the
   maximum.
 - **Reusable embeddings:** every `speakrs` result includes L2-normalised speaker centroids
-  from `DiarizationResult::speaker_centroids()`. `match_speaker_embeddings` can match those
-  directly, and `SpeakrsDiarizationBackend::embed` uses the same WeSpeaker model for
-  enrollment samples and cluster matching. Its model id is
-  `speakrs-0.8.1/wespeaker-voxceleb-resnet34`.
+  from `DiarizationResult::speaker_centroids()`. `ProcessingPipeline` returns them to the
+  worker, which matches them directly with `match_speaker_embeddings` when the embedder's
+  model id matches (no clip re-embedding); otherwise it falls back to `match_speakers`.
+  `SpeakrsDiarizationBackend::embed` uses the same WeSpeaker model for enrollment samples
+  and cluster matching. Its model id is `speakrs-0.8.1/wespeaker-voxceleb-resnet34`.
 - **Long recordings:** audio is chunked into 30-minute windows with 10-second right context
   by default. Speaker labels are reconciled across chunks by cosine similarity of chunk
   centroids, turns are clipped to each chunk's core interval, and touching turns merge.
@@ -84,18 +85,25 @@ PORT=8083 onnx-diarization
 ### Embedding model changes
 
 `speaker_samples.embedding_model` records the model that produced each stored embedding
-(migration `0028_speaker_embedding_model.sql`; existing rows are `legacy`). `sap-server`
-runs `reembedding::reembed_stale_samples` at startup and every six hours: samples whose
-recorded model differs from the configured embedder's `model_id()` are re-embedded from
-their retained audio object and updated with the new model id. HTTP embedder deployments
-set `embedding.model` / `SAP_EMBEDDING_MODEL` when the external embedding model changes;
-speakrs uses the built-in constant.
+(migration `0029_speaker_embedding_model.sql`; existing rows are `legacy`). Speaker
+matching only loads samples whose `embedding_model` equals the configured embedder's
+`model_id()`, so legacy or differently modeled vectors are never compared against new
+queries. `sap-server` runs `reembedding::reembed_stale_samples` at startup and every six
+hours: samples whose recorded model differs from the configured embedder's `model_id()`
+are re-embedded from their retained audio object and updated with the new model id.
+When no embedding URL is configured and diarization is HTTP, no embedder is exposed:
+samples return the documented `503` and speaker matching is skipped. HTTP embedder
+deployments set `embedding.model` / `SAP_EMBEDDING_MODEL` when the external embedding
+model changes; speakrs uses the built-in constant.
 
 ## Comparing DER with the current service (#43)
 
 The comparison uses the #43 `sap-asr-eval` diarization run and report path on the same
-labelled audio. No model results have been run or committed yet; the measured comparison
-is pending the RTX 4090 machine with real weights and the acquired `corpus-v1` data.
+labelled audio. A local smoke run exercised the full path with real speakrs CPU weights
+and the sherpa-onnx service on synthetic two-voice audio; that smoke result is not a
+held-out corpus measurement and is not committed as a baseline. The measured comparison
+on the acquired `corpus-v1` labelled data remains pending the corpus and service runs,
+so the defaults stay `http`/`sherpa`.
 
 1. Start the current sherpa-onnx service on port 8082 (default `DIARIZATION_BACKEND=sherpa`)
    and the speakrs service on port 8083 with `DIARIZATION_BACKEND=speakrs`,

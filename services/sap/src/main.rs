@@ -43,6 +43,28 @@ fn init_tracing(filter: Option<&str>, format: Option<&str>) {
     }
 }
 
+fn build_embedder(
+    embedding_url: Option<String>,
+    embedding_model: Option<String>,
+    diarization_backend: Option<&Arc<dyn DiarizationBackend>>,
+    internal_token: Option<&str>,
+) -> Option<Arc<dyn Embedder>> {
+    if let Some(url) = embedding_url {
+        let mut client = HttpEmbedder::new(url);
+        if let Some(model) = embedding_model {
+            client = client.with_model_id(model);
+        }
+        if let Some(token) = internal_token {
+            client = client.with_token(token);
+        }
+        Some(Arc::new(client) as Arc<dyn Embedder>)
+    } else {
+        diarization_backend
+            .filter(|backend| backend.supports_embeddings())
+            .map(|backend| Arc::new(BackendEmbedder::new(Arc::clone(backend))) as Arc<dyn Embedder>)
+    }
+}
+
 async fn shutdown_signal() -> std::io::Result<()> {
     let ctrl_c = async {
         tokio::signal::ctrl_c().await?;
@@ -154,21 +176,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         None => None,
     };
-    let embedder: Option<Arc<dyn Embedder>> = if let Some(url) = config.embedding_url.clone() {
-        let mut client = HttpEmbedder::new(url);
-        if let Some(model) = config.embedding_model.clone() {
-            client = client.with_model_id(model);
-        }
-        let client = match &internal_token {
-            Some(token) => client.with_token(token),
-            None => client,
-        };
-        Some(Arc::new(client) as Arc<dyn Embedder>)
-    } else {
-        diarization_backend
-            .clone()
-            .map(|backend| Arc::new(BackendEmbedder::new(backend)) as Arc<dyn Embedder>)
-    };
+    let embedder: Option<Arc<dyn Embedder>> = build_embedder(
+        config.embedding_url.clone(),
+        config.embedding_model.clone(),
+        diarization_backend.as_ref(),
+        internal_token.as_deref(),
+    );
     if let Some(embedder) = embedder.clone() {
         let reembed_store = store.clone();
         let audio_stores = config.audio_stores.clone();
@@ -432,4 +445,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn http_diarization_without_embedding_url_does_not_expose_an_embedder() {
+        let backend: Arc<dyn DiarizationBackend> = Arc::new(HttpDiarizationBackend::new(
+            HttpDiarizer::new("http://127.0.0.1:8082"),
+        ));
+        assert!(
+            build_embedder(None, None, Some(&backend), None).is_none(),
+            "HTTP diarization without embedding_url must leave embedder unset"
+        );
+        assert!(
+            build_embedder(
+                Some("http://127.0.0.1:8082".into()),
+                Some("3dspeaker".into()),
+                Some(&backend),
+                None,
+            )
+            .is_some()
+        );
+    }
 }

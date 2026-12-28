@@ -6,6 +6,7 @@ use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
 use speakrs::inference::EmbeddingModel;
 use speakrs::{
     AhcConfig, ExecutionMode, ModelBundle, OwnedDiarizationPipeline, PipelineBuilder,
@@ -26,7 +27,7 @@ const AHC_THRESHOLD_STEP: f32 = 0.1;
 const MIN_AHC_THRESHOLD: f32 = 0.05;
 
 /// One speaker embedding returned by diarization.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SpeakerEmbedding {
     /// Speaker label matching the turns.
     pub speaker: String,
@@ -35,7 +36,7 @@ pub struct SpeakerEmbedding {
 }
 
 /// Speaker turns and reusable per-speaker embeddings.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DiarizationOutput {
     /// Speaker turns sorted by start time.
     pub turns: Vec<DiarizationTurn>,
@@ -72,9 +73,19 @@ pub trait DiarizationBackend: Send + Sync {
         ))
     }
 
+    /// Whether this backend can extract speaker embeddings.
+    fn supports_embeddings(&self) -> bool {
+        false
+    }
+
     /// Identifier of the embedding model used by this backend.
     fn embedding_model_id(&self) -> &str {
         "unspecified"
+    }
+
+    /// Stable identity of the backend configuration for resumable stages.
+    fn model_identity(&self) -> serde_json::Value {
+        serde_json::json!({"kind": std::any::type_name::<Self>()})
     }
 }
 
@@ -127,8 +138,21 @@ impl DiarizationBackend for HttpDiarizationBackend {
             .await
     }
 
+    fn supports_embeddings(&self) -> bool {
+        self.embedder.is_some()
+    }
+
     fn embedding_model_id(&self) -> &str {
         &self.embedding_model_id
+    }
+
+    fn model_identity(&self) -> serde_json::Value {
+        serde_json::json!({
+            "kind": "http",
+            "diarizer": self.diarizer.model_identity(),
+            "embedding_model": self.embedding_model_id,
+            "embeddings": self.supports_embeddings(),
+        })
     }
 }
 
@@ -153,6 +177,24 @@ impl Diarizer for BackendDiarizer {
         policy: &TranscribePolicy,
     ) -> Result<Vec<DiarizationTurn>, TranscribeError> {
         Ok(self.backend.diarize(audio, policy).await?.turns)
+    }
+
+    async fn diarize_output(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+    ) -> Result<DiarizationOutput, TranscribeError> {
+        self.backend.diarize(audio, policy).await
+    }
+
+    fn embedding_model_id(&self) -> Option<&str> {
+        self.backend
+            .supports_embeddings()
+            .then(|| self.backend.embedding_model_id())
+    }
+
+    fn model_identity(&self) -> serde_json::Value {
+        self.backend.model_identity()
     }
 }
 
@@ -491,8 +533,24 @@ impl DiarizationBackend for SpeakrsDiarizationBackend {
             .map_err(TranscribeError::new)
     }
 
+    fn supports_embeddings(&self) -> bool {
+        true
+    }
+
     fn embedding_model_id(&self) -> &str {
         SPEAKRS_EMBEDDING_MODEL_ID
+    }
+
+    fn model_identity(&self) -> serde_json::Value {
+        serde_json::json!({
+            "kind": "speakrs",
+            "embedding_model": SPEAKRS_EMBEDDING_MODEL_ID,
+            "execution_mode": format!("{:?}", self.options.execution_mode),
+            "max_chunk_ms": self.options.max_chunk_ms,
+            "overlap_ms": self.options.overlap_ms,
+            "ahc_threshold": self.options.ahc_threshold,
+            "cross_chunk_threshold": self.options.cross_chunk_threshold,
+        })
     }
 }
 

@@ -53,7 +53,7 @@ commercial_use = "allowed"
 [weights]
 uri = "s3://sap-models/whisper-large-v3-1.0.0/model.tar"
 sha256 = "<64-hex>"
-size_bytes = 0 # must be the actual positive size when published
+size_bytes = 1 # replace with the actual positive byte size when published
 ```
 
 ```toml
@@ -124,10 +124,11 @@ Model failures must not take down live API connections:
   spawned task under a semaphore and maps panics/task failures/queue timeouts to
   `TranscribeError`. Live WebSocket handlers already log provisional transcription
   errors and keep the connection open; workers record the failure and retry.
-- In `sap`'s combined API role, a model-pipeline load failure (S3/weights/GPU/model
-  construction) is logged and the API keeps serving sessions/connections without the
-  pipeline. Worker-only deployments still fail fast at startup. A failed manifest
-  reload continues to keep the previous immutable snapshot.
+- In an API-only process (`roles = ["api"]`), a model-pipeline load failure
+  (S3/weights/GPU/model construction) is logged and the API keeps serving
+  sessions/connections without the pipeline. Worker-only and combined API+worker
+  processes fail fast at startup because the worker cannot run without a transcriber. A
+  failed manifest reload continues to keep the previous immutable snapshot.
 - Limits of in-process isolation: a process abort (`panic = "abort"` in release
   builds), a segfault, or a GPU driver reset cannot be contained by Rust task
   boundaries. For those faults, run that model in a separate role/process or keep it on

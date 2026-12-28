@@ -127,9 +127,9 @@ fields remain supported when `[pipeline]` is omitted.
   [candle-inference.md](candle-inference.md)). Native stages run inference off the async
   reactor under bounded concurrency (`SAP_CANDLE_CONCURRENCY`,
   `SAP_CANDLE_QUEUE_TIMEOUT_MS`) and map model/panic failures to transcription errors;
-  the API role keeps live connections up if a model pipeline fails to load. Other
-  runtimes register factories behind the same stage traits without changing pipeline or
-  server code.
+  an API-only process keeps live connections up if a model pipeline fails to load, while
+  worker and combined API+worker processes fail fast at startup. Other runtimes register
+  factories behind the same stage traits without changing pipeline or server code.
 
 ## Manifest changes and sessions
 

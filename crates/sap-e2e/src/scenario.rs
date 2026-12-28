@@ -263,7 +263,34 @@ pub fn validate_report(report: &SessionReport) -> Result<(), String> {
     Ok(())
 }
 
+struct ScenarioGuard {
+    root: std::path::PathBuf,
+    api_server: Option<tokio::task::JoinHandle<()>>,
+    workers: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl Drop for ScenarioGuard {
+    fn drop(&mut self) {
+        if let Some(handle) = self.api_server.take() {
+            handle.abort();
+        }
+        for handle in &self.workers {
+            handle.abort();
+        }
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
 async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String> {
+    let ScenarioInput {
+        audio,
+        media_type,
+        speakers,
+        endpoints,
+        timeout,
+        verify_exact_audio,
+    } = input;
+    let transcriber = build_transcriber(&endpoints)?;
     let database_url = std::env::var("TEST_DATABASE_URL")
         .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
     let store = Store::connect(&database_url)
@@ -287,16 +314,21 @@ async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String>
         .await
         .map_err(|error| format!("initialize local test auth: {error}"))?;
     let root = std::env::temp_dir().join(format!("sap-e2e-{}", Uuid::now_v7()));
+    let mut guard = ScenarioGuard {
+        root: root.clone(),
+        api_server: None,
+        workers: Vec::new(),
+    };
     let local = Arc::new(LocalAudioStore::new(&root));
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let audio_stores =
         AudioStoreRegistry::new("local", stores).map_err(|error| error.to_string())?;
-    let embedder: Option<Arc<dyn Embedder>> = input
-        .endpoints
+    let embedder: Option<Arc<dyn Embedder>> = endpoints
         .embedding
         .as_ref()
         .map(|url| Arc::new(HttpEmbedder::new(url.clone())) as Arc<dyn Embedder>);
+    let shutdown = sap_server::shutdown::Shutdown::new();
     let app = api::router(api::AppState {
         store: store.clone(),
         auth,
@@ -307,6 +339,7 @@ async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String>
         agent: None,
         acoustic_wake: None,
         models: None,
+        shutdown: shutdown.clone(),
     });
     let api_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -314,181 +347,198 @@ async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String>
     let api_address = api_listener
         .local_addr()
         .map_err(|error| error.to_string())?;
-    let api_server = tokio::spawn(async move {
+    guard.api_server = Some(tokio::spawn(async move {
         let _ = axum::serve(api_listener, app).await;
-    });
+    }));
     let base = format!("http://{api_address}");
     let client = reqwest::Client::new();
 
     let mut speaker_ids = Vec::new();
-    let mut enrolled_speaker_ids = Vec::new();
-    for speaker in input.speakers {
+    let mut recording_id: Option<String> = None;
+    let result: Result<SessionReport, String> = async {
+        let mut enrolled_speaker_ids = Vec::new();
+        for speaker in speakers {
+            let created: Value = request_ok(
+                client.post(format!("{base}/v1/speakers")).json(&json!({
+                    "external_id": speaker.external_id,
+                    "display_name": speaker.display_name,
+                })),
+                "create speaker",
+            )
+            .await?
+            .json()
+            .await
+            .map_err(|error| format!("parse speaker response: {error}"))?;
+            let speaker_id = created["id"]
+                .as_str()
+                .ok_or_else(|| format!("speaker response missing id: {created}"))?
+                .to_owned();
+            speaker_ids.push(speaker_id.clone());
+            request_ok(
+                client
+                    .post(format!("{base}/v1/speakers/{speaker_id}/samples"))
+                    .header(reqwest::header::CONTENT_TYPE, "audio/wav")
+                    .body(speaker.wav),
+                "add speaker sample",
+            )
+            .await?
+            .bytes()
+            .await
+            .map_err(|error| format!("read speaker sample response: {error}"))?;
+            enrolled_speaker_ids.push(speaker.external_id);
+        }
+
+        let checksum = sap_server::upload::sha256_hex(&audio);
+        let mut policy = json!({"language": "en"});
+        if enrolled_speaker_ids.len() == 2 {
+            policy["min_speakers"] = json!(2);
+            policy["max_speakers"] = json!(2);
+        }
         let created: Value = request_ok(
-            client.post(format!("{base}/v1/speakers")).json(&json!({
-                "external_id": speaker.external_id,
-                "display_name": speaker.display_name,
+            client.post(format!("{base}/v1/recordings")).json(&json!({
+                "source": "upload",
+                "media_type": media_type,
+                "expected_size_bytes": audio.len(),
+                "checksum_sha256": checksum,
+                "title": "long-session.webm",
+                "policy": policy,
             })),
-            "create speaker",
+            "create recording",
         )
         .await?
         .json()
         .await
-        .map_err(|error| format!("parse speaker response: {error}"))?;
-        let speaker_id = created["id"]
+        .map_err(|error| format!("parse recording response: {error}"))?;
+        let id = created["id"]
             .as_str()
-            .ok_or_else(|| format!("speaker response missing id: {created}"))?
+            .ok_or_else(|| format!("recording response missing id: {created}"))?
             .to_owned();
-        request_ok(
-            client
-                .post(format!("{base}/v1/speakers/{speaker_id}/samples"))
-                .header(reqwest::header::CONTENT_TYPE, "audio/wav")
-                .body(speaker.wav),
-            "add speaker sample",
-        )
-        .await?
-        .bytes()
-        .await
-        .map_err(|error| format!("read speaker sample response: {error}"))?;
-        enrolled_speaker_ids.push(speaker.external_id);
-        speaker_ids.push(speaker_id);
-    }
+        recording_id = Some(id.clone());
 
-    let checksum = sap_server::upload::sha256_hex(&input.audio);
-    let mut policy = json!({"language": "en"});
-    if enrolled_speaker_ids.len() == 2 {
-        policy["min_speakers"] = json!(2);
-        policy["max_speakers"] = json!(2);
-    }
-    let created: Value = request_ok(
-        client.post(format!("{base}/v1/recordings")).json(&json!({
-            "source": "upload",
-            "media_type": input.media_type,
-            "expected_size_bytes": input.audio.len(),
-            "checksum_sha256": checksum,
-            "title": "long-session.webm",
-            "policy": policy,
-        })),
-        "create recording",
-    )
-    .await?
-    .json()
-    .await
-    .map_err(|error| format!("parse recording response: {error}"))?;
-    let recording_id = created["id"]
-        .as_str()
-        .ok_or_else(|| format!("recording response missing id: {created}"))?
-        .to_owned();
-
-    const CHUNK_BYTES: usize = 512 * 1024;
-    for (sequence, chunk) in input.audio.chunks(CHUNK_BYTES).enumerate() {
-        let frame = sap_server::upload::encode_chunk(0, 0, sequence as u64, chunk);
-        request_ok(
-            client
-                .post(format!("{base}/v1/recordings/{recording_id}/chunks"))
-                .body(frame),
-            "upload chunk",
-        )
-        .await?
-        .bytes()
-        .await
-        .map_err(|error| format!("read chunk response: {error}"))?;
-    }
-    let finalized: Value = request_ok(
-        client
-            .post(format!("{base}/v1/recordings/{recording_id}/finalize"))
-            .json(&json!({})),
-        "finalize recording",
-    )
-    .await?
-    .json()
-    .await
-    .map_err(|error| format!("parse finalize response: {error}"))?;
-    if finalized["job_ids"]
-        .as_array()
-        .is_none_or(|jobs| jobs.is_empty())
-    {
-        return Err(format!("finalize did not queue a job: {finalized}"));
-    }
-
-    let transcriber = build_transcriber(&input.endpoints)?;
-    let transcribe_worker = tokio::spawn(sap_server::worker::run(
-        store.clone(),
-        audio_stores.clone(),
-        transcriber,
-        embedder,
-        vec!["default".into()],
-        "long-session-transcribe".into(),
-    ));
-    let assembly_worker = tokio::spawn(sap_server::worker::run_session_assembly(
-        store.clone(),
-        audio_stores,
-        vec!["default".into()],
-        "long-session-assembly".into(),
-    ));
-
-    let deadline = tokio::time::Instant::now() + input.timeout;
-    let transcript_body = loop {
-        let response = request_ok(
-            client.get(format!("{base}/v1/recordings/{recording_id}/transcript")),
-            "poll recording transcript",
-        )
-        .await?;
-        let body: Value = response
-            .json()
+        const CHUNK_BYTES: usize = 512 * 1024;
+        for (sequence, chunk) in audio.chunks(CHUNK_BYTES).enumerate() {
+            let frame = sap_server::upload::encode_chunk(0, 0, sequence as u64, chunk);
+            request_ok(
+                client
+                    .post(format!("{base}/v1/recordings/{id}/chunks"))
+                    .body(frame),
+                "upload chunk",
+            )
+            .await?
+            .bytes()
             .await
-            .map_err(|error| format!("parse transcript response: {error}"))?;
-        let status = body["status"].as_str().unwrap_or("unknown");
-        if status == "ready" {
-            break body;
+            .map_err(|error| format!("read chunk response: {error}"))?;
         }
-        if status == "failed" || status == "partial" {
-            return Err(format!("recording processing failed: {body}"));
+        let finalized: Value = request_ok(
+            client
+                .post(format!("{base}/v1/recordings/{id}/finalize"))
+                .json(&json!({})),
+            "finalize recording",
+        )
+        .await?
+        .json()
+        .await
+        .map_err(|error| format!("parse finalize response: {error}"))?;
+        if finalized["job_ids"]
+            .as_array()
+            .is_none_or(|jobs| jobs.is_empty())
+        {
+            return Err(format!("finalize did not queue a job: {finalized}"));
         }
-        if tokio::time::Instant::now() >= deadline {
+
+        guard.workers.push(tokio::spawn(sap_server::worker::run(
+            store.clone(),
+            audio_stores.clone(),
+            transcriber,
+            embedder,
+            vec!["default".into()],
+            "long-session-transcribe".into(),
+            shutdown.clone(),
+        )));
+        guard
+            .workers
+            .push(tokio::spawn(sap_server::worker::run_session_assembly(
+                store.clone(),
+                audio_stores,
+                vec!["default".into()],
+                "long-session-assembly".into(),
+                shutdown,
+            )));
+
+        let deadline = tokio::time::Instant::now() + timeout;
+        let transcript_body = loop {
+            let response = request_ok(
+                client.get(format!("{base}/v1/recordings/{id}/transcript")),
+                "poll recording transcript",
+            )
+            .await?;
+            let body: Value = response
+                .json()
+                .await
+                .map_err(|error| format!("parse transcript response: {error}"))?;
+            let status = body["status"].as_str().unwrap_or("unknown");
+            if status == "ready" {
+                break body;
+            }
+            if status == "failed" || status == "partial" {
+                return Err(format!("recording processing failed: {body}"));
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(format!(
+                    "timed out after {:?} waiting for recording {id}: {body}",
+                    timeout
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        };
+
+        let transcript_value = transcript_body["parts"]
+            .as_array()
+            .and_then(|parts| parts.first())
+            .map(|part| part["transcript"].clone())
+            .ok_or_else(|| format!("transcript response missing part: {transcript_body}"))?;
+        if transcript_value.is_null() {
+            return Err(format!("final transcript was missing: {transcript_body}"));
+        }
+        let transcript: Transcript = serde_json::from_value(transcript_value)
+            .map_err(|error| format!("parse final transcript: {error}"))?;
+        let duration_ms = sap_processing::audio_duration_ms(&audio, &media_type)
+            .await
+            .map_err(|error| format!("measure input duration: {error}"))?;
+        let assembled = request_ok(
+            client.get(format!("{base}/v1/recordings/{id}/audio")),
+            "download assembled audio",
+        )
+        .await?
+        .bytes()
+        .await
+        .map_err(|error| format!("read assembled audio: {error}"))?;
+        if verify_exact_audio && assembled.as_ref() != audio.as_slice() {
             return Err(format!(
-                "timed out after {:?} waiting for recording {recording_id}: {body}",
-                input.timeout
+                "assembled audio ({} bytes) differs from uploaded audio ({} bytes)",
+                assembled.len(),
+                audio.len()
             ));
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    };
+        let mut matched_speaker_ids: Vec<String> = transcript
+            .utterances
+            .iter()
+            .filter_map(|utterance| utterance.speaker.as_ref())
+            .filter_map(|speaker| speaker.external_id.clone())
+            .collect();
+        matched_speaker_ids.sort();
+        matched_speaker_ids.dedup();
 
-    let transcript_value = transcript_body["parts"]
-        .as_array()
-        .and_then(|parts| parts.first())
-        .map(|part| part["transcript"].clone())
-        .ok_or_else(|| format!("transcript response missing part: {transcript_body}"))?;
-    if transcript_value.is_null() {
-        return Err(format!("final transcript was missing: {transcript_body}"));
+        Ok(SessionReport {
+            duration_ms,
+            transcript,
+            enrolled_speaker_ids,
+            matched_speaker_ids,
+            uploaded_bytes: audio.len(),
+            assembled_size_bytes: assembled.len(),
+        })
     }
-    let transcript: Transcript = serde_json::from_value(transcript_value)
-        .map_err(|error| format!("parse final transcript: {error}"))?;
-    let duration_ms = sap_processing::audio_duration_ms(&input.audio, &input.media_type)
-        .await
-        .map_err(|error| format!("measure input duration: {error}"))?;
-    let assembled = request_ok(
-        client.get(format!("{base}/v1/recordings/{recording_id}/audio")),
-        "download assembled audio",
-    )
-    .await?
-    .bytes()
-    .await
-    .map_err(|error| format!("read assembled audio: {error}"))?;
-    if input.verify_exact_audio && assembled.as_ref() != input.audio.as_slice() {
-        return Err(format!(
-            "assembled audio ({} bytes) differs from uploaded audio ({} bytes)",
-            assembled.len(),
-            input.audio.len()
-        ));
-    }
-    let mut matched_speaker_ids: Vec<String> = transcript
-        .utterances
-        .iter()
-        .filter_map(|utterance| utterance.speaker.as_ref())
-        .filter_map(|speaker| speaker.external_id.clone())
-        .collect();
-    matched_speaker_ids.sort();
-    matched_speaker_ids.dedup();
+    .await;
 
     for speaker_id in &speaker_ids {
         let _ = client
@@ -496,23 +546,18 @@ async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String>
             .send()
             .await;
     }
-    let _ = client
-        .delete(format!("{base}/v1/recordings/{recording_id}"))
-        .send()
+    if let Some(recording_id) = &recording_id {
+        let _ = client
+            .delete(format!("{base}/v1/recordings/{recording_id}"))
+            .send()
+            .await;
+    }
+    let _ = sqlx::query("SELECT pg_advisory_unlock(424242)")
+        .execute(&mut *db_lock)
         .await;
-    api_server.abort();
-    transcribe_worker.abort();
-    assembly_worker.abort();
-    let _ = tokio::fs::remove_dir_all(&root).await;
-
-    Ok(SessionReport {
-        duration_ms,
-        transcript,
-        enrolled_speaker_ids,
-        matched_speaker_ids,
-        uploaded_bytes: input.audio.len(),
-        assembled_size_bytes: assembled.len(),
-    })
+    drop(db_lock);
+    drop(guard);
+    result
 }
 
 fn build_transcriber(endpoints: &Endpoints) -> Result<Arc<dyn Transcriber>, String> {
@@ -559,4 +604,38 @@ async fn request_ok(
     let status = response.status();
     let body = response.text().await.unwrap_or_default();
     Err(format!("{context} returned {status}: {body}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guard_removes_temp_directory_and_aborts_tasks() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        let root = std::env::temp_dir().join(format!("sap-e2e-guard-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&root).expect("create temp dir");
+        let handle = runtime.spawn(std::future::pending::<()>());
+        drop(ScenarioGuard {
+            root: root.clone(),
+            api_server: Some(handle),
+            workers: Vec::new(),
+        });
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn missing_asr_endpoints_fail_before_scenario_starts() {
+        let endpoints = Endpoints {
+            primary: None,
+            secondary: None,
+            tertiary: None,
+            diarization: None,
+            embedding: None,
+        };
+        assert!(build_transcriber(&endpoints).is_err());
+    }
 }

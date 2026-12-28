@@ -15,7 +15,7 @@ use sap_domain::{
 use sap_processing::{
     AudioInput, ComplianceRequirements, StreamingAudioDecoder, TranscribePolicy, Transcriber,
     ValidatedPipeline, annotate_keyterms, audio_duration_ms, decode_pcm16k,
-    ensure_model_provenance, merge_model_provenance, pcm16k_to_wav, postprocess_with,
+    ensure_model_provenance, merge_model_provenance, pcm16k_to_wav, postprocess_transcript,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -871,11 +871,7 @@ impl LiveSession {
                 }
             };
             ensure_model_provenance(&mut window, &transcriber.models(), ModelPurpose::Asr);
-            postprocess_with(
-                &mut window,
-                policy.keyterms.as_deref(),
-                policy.find_replace.as_deref(),
-            );
+            postprocess_transcript(&mut window, &policy);
             for warning in window.warnings {
                 if !track.transcript.warnings.contains(&warning) {
                     track.transcript.warnings.push(warning);

@@ -24,7 +24,7 @@
     "test:browser": "playwright test",
     "typecheck": "tsc --noEmit",
     "lint": "oxlint src/",
-    "generate:api": "openapi-typescript ../sap-server-sdk/openapi/public.json -o src/api-types.ts",
+    "generate:api": "openapi-typescript ../sap-server-sdk/openapi/public.json -o src/api-types.ts --default-non-nullable=false",
     "generate:zod": "bun ../sap-server-sdk/scripts/generate-zod.mjs --input ../sap-server-sdk/openapi/public.json --output src/zod.ts",
     "generate": "bun run generate:api && bun run generate:zod"
   },

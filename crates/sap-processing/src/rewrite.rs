@@ -165,6 +165,11 @@ pub fn apply_utterance_edits(utterance: &mut Utterance, edits: &[TextEdit]) {
                     core_start: new_full_start + leading,
                     core_end: new_full_start + merged_chars.len() - trailing,
                 });
+            } else if !merged_chars.is_empty()
+                && let Some(previous) = next_words.last_mut()
+                && previous.core_end + previous.suffix_len == new_full_start
+            {
+                previous.suffix_len += merged_chars.len();
             }
             for word in &words[last + 1..] {
                 let mut word = word.clone();
@@ -221,28 +226,32 @@ pub fn apply_utterance_edits(utterance: &mut Utterance, edits: &[TextEdit]) {
         shift += delta;
     }
 
-    let rebuilt: Vec<Word> = words
-        .into_iter()
-        .filter_map(|word| {
-            let full_start = word.core_start.saturating_sub(word.prefix_len);
-            let full_end = (word.core_end + word.suffix_len).min(current.len());
-            if full_start > full_end {
-                return None;
-            }
-            let text: String = current[full_start..full_end].iter().collect();
-            if text.trim().is_empty() {
-                return None;
-            }
-            Some(Word {
-                id: word.id,
-                start_ms: word.start_ms,
-                end_ms: word.end_ms,
-                text,
-                confidence: word.confidence,
-                estimated: word.estimated,
-            })
-        })
-        .collect();
+    let mut rebuilt: Vec<Word> = Vec::with_capacity(words.len());
+    for word in words {
+        let mut full_start = word.core_start.saturating_sub(word.prefix_len);
+        let full_end = (word.core_end + word.suffix_len).min(current.len());
+        if full_start > full_end {
+            continue;
+        }
+        if rebuilt.is_empty()
+            && full_start <= current.len()
+            && current[..full_start].iter().all(|c| c.is_whitespace())
+        {
+            full_start = 0;
+        }
+        let text: String = current[full_start..full_end].iter().collect();
+        if text.trim().is_empty() {
+            continue;
+        }
+        rebuilt.push(Word {
+            id: word.id,
+            start_ms: word.start_ms,
+            end_ms: word.end_ms,
+            text,
+            confidence: word.confidence,
+            estimated: word.estimated,
+        });
+    }
     utterance.words = rebuilt;
     utterance.text = current.into_iter().collect();
 }
@@ -461,6 +470,21 @@ mod tests {
         assert_eq!(
             (utterance.words[0].start_ms, utterance.words[0].end_ms),
             (200, 700)
+        );
+    }
+
+    #[test]
+    fn deletion_at_utterance_start_keeps_leading_whitespace_in_words() {
+        let mut utterance = utterance(" um hello", &[(" um", 0, 200), (" hello", 200, 700)]);
+        apply_utterance_edits(&mut utterance, &[TextEdit::new(1, 4, "")]);
+        assert_eq!(utterance.text, " hello");
+        assert_eq!(
+            utterance
+                .words
+                .iter()
+                .map(|word| word.text.as_str())
+                .collect::<String>(),
+            utterance.text
         );
     }
 

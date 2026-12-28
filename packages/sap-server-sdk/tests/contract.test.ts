@@ -329,8 +329,12 @@ describe("generated Zod contracts", () => {
           { key: "cf.", value: "compare" },
         ],
         mode: "legal",
+        filter_filler_words: true,
       }).success,
     ).toBe(true);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({ filter_filler_words: "yes" }).success,
+    ).toBe(false);
     expect(
       generatedZod.TranscribePolicySchema.safeParse({ prompt: "x".repeat(513) }).success,
     ).toBe(false);

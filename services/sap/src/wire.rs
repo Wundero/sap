@@ -226,7 +226,7 @@ fn policy_schema(
         .build();
     let object = ObjectBuilder::new()
         .schema_type(Type::Object)
-        .description(Some("Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value."))
+        .description(Some("Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged."))
         .additional_properties(Some(AdditionalProperties::FreeForm(true)))
         .property(
             "language",
@@ -290,6 +290,12 @@ fn policy_schema(
             ObjectBuilder::new()
                 .schema_type(nullable(Type::String))
                 .max_length(Some(512)),
+        )
+        .property(
+            "filter_filler_words",
+            ObjectBuilder::new()
+                .schema_type(Type::Boolean)
+                .default(Some(Value::Bool(false))),
         )
         .property("find_replace", Schema::Array(find_replace))
         .property(

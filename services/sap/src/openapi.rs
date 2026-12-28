@@ -693,6 +693,14 @@ mod tests {
             "#/components/schemas/KeytermEntry"
         );
         assert_eq!(policy["properties"]["prompt"]["maxLength"], 512);
+        assert_eq!(
+            policy["properties"]["filter_filler_words"]["type"],
+            "boolean"
+        );
+        assert_eq!(
+            policy["properties"]["filter_filler_words"]["default"],
+            false
+        );
         assert_eq!(policy["properties"]["find_replace"]["maxItems"], 128);
         assert_eq!(
             policy["properties"]["find_replace"]["items"]["$ref"],

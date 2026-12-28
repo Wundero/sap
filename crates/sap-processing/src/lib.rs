@@ -1,6 +1,7 @@
 //! Shared speech processing operations used by live and asynchronous callers.
 
 mod correction;
+pub mod filler;
 pub mod find_replace;
 pub mod keyterms;
 pub mod modes;
@@ -12,11 +13,14 @@ mod rover;
 pub mod text;
 
 pub use correction::diff_fast_vs_accurate;
+pub use filler::{CROSS_LINGUAL_DEFAULT, FillerDeletion, filler_words, remove_fillers};
 pub use find_replace::{apply_find_replace, process_text};
 pub use keyterms::{annotate_keyterms, detect_keyterm_matches, expand_keyterms};
 pub use modes::{MergedRequest, ModeBundle, merge, resolve_policy};
 pub use name_replace::{ResolvedSpeaker, replace_names_in_transcript, replace_names_in_utterances};
-pub use postprocess::{postprocess_transcript, postprocess_with, process_utterance};
+pub use postprocess::{
+    postprocess_transcript, postprocess_with, postprocess_with_filler, process_utterance,
+};
 pub use provenance::{ModelInfo, ensure_model_provenance, merge_model_provenance};
 pub use rewrite::{TextEdit, apply_text_edits, apply_utterance_edits, remap_offset};
 pub use rover::{
@@ -151,6 +155,9 @@ pub struct TranscribePolicy {
     /// Premade mode name selecting a static prompt/keyterm/find-replace bundle.
     #[serde(default)]
     pub mode: Option<String>,
+    /// Whether final transcript text removes filler words such as "um" and "uh".
+    #[serde(default)]
+    pub filter_filler_words: bool,
     /// Bounded untrusted hints assembled by the worker; never authoritative text.
     #[serde(default, skip_deserializing)]
     pub hints: Vec<String>,
@@ -200,6 +207,7 @@ impl Default for TranscribePolicy {
             prompt: None,
             find_replace: None,
             mode: None,
+            filter_filler_words: false,
             hints: Vec::new(),
             compliance: None,
         }
@@ -3566,6 +3574,7 @@ mod tests {
             "keyterms": ["CBT", {"keys": ["CBT", "see BT"]}],
             "prompt": "A clinical intake conversation.",
             "mode": "pharmaceutical",
+            "filter_filler_words": true,
             "find_replace": [
                 {"key": "CBT", "value": "cognitive behavioural therapy", "replace": true},
                 {"key": "see BT", "value": "CBT", "replace": false, "keys": ["see bee tee"]}

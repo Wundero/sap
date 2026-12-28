@@ -43,13 +43,15 @@ mostly decoding and resampling the one-hour Opus file. Fixture generation itself
 few seconds.
 
 The fixture schedule covered by the test is deterministic:
-`crates/sap-e2e/src/fixture.rs`.
+`crates/sap-e2e/src/fixture.rs`. The scenario builds its transcriber and validates the
+endpoint configuration before mutating the test database, and cleans up created entities,
+background tasks, and its temporary audio directory on both success and error paths.
 
 ## Local end-to-end mode integration point (#58)
 
-The scenario lives in the `sap-e2e` crate rather than inside the CLI evaluation mode,
-because the local end-to-end mode from #58 does not exist yet on this branch. Its public
-library API is intended to be reused directly by #58:
+The #58 local end-to-end mode (PR #89) is not part of this PR's base branch. The scenario
+is implemented in the `sap-e2e` crate with a public library API that #58 can register
+directly once it lands:
 
 - `sap_e2e::generate_session(duration_seconds)` builds a two-speaker WebM/Opus fixture
   with long silences and a short trailing window, plus matching enrollment WAV samples.
@@ -61,10 +63,11 @@ library API is intended to be reused directly by #58:
   non-empty transcript/words, ordered timestamps, starts before ends, and times within the
   recording duration.
 
-When #58 adds its scenario/filter registry, add a `long-session` scenario that calls
-`run_fake_long_session` for the fast no-GPU check and wires its real-model mode to
-`run_real_long_session_from_env` (or the same underlying functions) so it reports failures
-by recording and stage in the #58 report.
+The `long-session` scenario should be registered in #58's scenario/filter registry to call
+`run_fake_long_session` for the fast no-GPU check and `run_real_long_session_from_env` (or
+the same underlying functions) for the real-model mode, reporting failures by recording
+and stage in the #58 report. Because #58 is not in this PR's base branch, that registration
+cannot be exercised here; the API and entrypoints are stable for it to call.
 
 ## RTX 4090 real-weight run (2-3 hours)
 

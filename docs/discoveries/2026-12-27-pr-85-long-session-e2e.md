@@ -38,6 +38,10 @@
 - **Scenario cleanup and validation**: the scenario validates/builds the transcriber
   before mutating the test database, and aborts its server/workers plus removes its temp
   directory and best-effort deletes created entities on both success and error paths.
-- **Browser fallback test flake**: the `falls back to HTTP chunks when the WebSocket is
-  unreachable` Playwright test injected a `WebSocket` stub that fails immediately instead
-  of relying on a loopback TCP timeout (which timed out in Chromium CI).
+- **Browser fallback timeout root cause**: concurrent HTTP fallback chunks can complete
+  out of order, and the client's per-channel ack watermark was overwritten instead of
+  advanced monotonically (`pruneChunks(3)` followed by stale `pruneChunks(2)` lowered
+  `highestAckedSequence`). The uploader then saw empty pending chunks but a watermark
+  below its last sequence and looped forever. Every store backend and `DeliveryManager`
+  now keep the maximum acked watermark; the Playwright fallback test also injects an
+  immediately failing WebSocket instead of relying on a loopback TCP timeout.

@@ -78,4 +78,5 @@ uv sync --extra model && uv run pytest   # includes real vLLM/vLLM-Omni runtime 
 
 The `model` extra installs the pinned runtime; `tests/test_runtime_smoke.py`
 imports the real runtime and validates that the vLLM and vLLM-Omni versions
-match. The Dockerfile also runs this import check during image builds.
+match. CI runs this smoke test with the `model` extra installed, and the
+Dockerfile also runs the import check during image builds.

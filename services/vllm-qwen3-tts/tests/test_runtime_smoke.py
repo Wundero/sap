@@ -1,10 +1,11 @@
 """Runtime compatibility smoke tests for vllm-qwen3-tts.
 
 The version-pair check always runs. The real runtime import requires the
-`model` extra (`uv sync --extra model`); the Dockerfile build also runs the
-import check so an incompatible vLLM/vLLM-Omni pair fails the image build.
+`model` extra (`uv sync --extra model`); CI runs the smoke test with the model
+extra installed and the Dockerfile build also runs the import check.
 """
 import importlib.util
+import os
 from pathlib import Path
 import tomllib
 
@@ -20,16 +21,24 @@ def _locked_version(lock: dict, name: str):
     return None
 
 
-def test_vllm_and_vllm_omni_are_pinned_aligned():
-    """vLLM-Omni must share vLLM's major.minor version."""
-    project = tomllib.loads((SERVICE_DIR / "pyproject.toml").read_text())
+def _pinned_version(project: dict, package: str) -> str:
     model_deps = project["project"]["optional-dependencies"]["model"]
-    assert "vllm==0.34.0" in model_deps
-    assert "vllm-omni==0.34.0" in model_deps
+    prefix = f"{package}=="
+    matches = [dep[len(prefix):] for dep in model_deps if dep.startswith(prefix)]
+    assert len(matches) == 1, f"{package} must be pinned with =="
+    return matches[0]
+
+
+def test_vllm_and_vllm_omni_are_pinned_aligned():
+    """vLLM-Omni must share vLLM's pinned release in pyproject and uv.lock."""
+    project = tomllib.loads((SERVICE_DIR / "pyproject.toml").read_text())
+    vllm_version = _pinned_version(project, "vllm")
+    omni_version = _pinned_version(project, "vllm-omni")
+    assert vllm_version == omni_version
 
     lock = tomllib.loads((SERVICE_DIR / "uv.lock").read_text())
-    assert _locked_version(lock, "vllm") == "0.34.0"
-    assert _locked_version(lock, "vllm-omni") == "0.34.0"
+    assert _locked_version(lock, "vllm") == vllm_version
+    assert _locked_version(lock, "vllm-omni") == omni_version
 
 
 def test_real_vllm_omni_runtime_imports():
@@ -38,7 +47,14 @@ def test_real_vllm_omni_runtime_imports():
         importlib.util.find_spec("vllm") is None
         or importlib.util.find_spec("vllm_omni") is None
     ):
-        pytest.skip("model extra not installed; run `uv sync --extra model`")
+        message = "model extra not installed; run `uv sync --extra model`"
+        if os.environ.get("SAP_REQUIRE_MODEL_RUNTIME") == "1":
+            pytest.fail(message)
+        pytest.skip(message)
+
+    project = tomllib.loads((SERVICE_DIR / "pyproject.toml").read_text())
+    expected = _pinned_version(project, "vllm")
+    assert expected == _pinned_version(project, "vllm-omni")
 
     import vllm
     import vllm_omni
@@ -51,8 +67,8 @@ def test_real_vllm_omni_runtime_imports():
         Qwen3TTSPromptEmbedsBuilder,
     )
 
-    assert vllm.__version__.split("+")[0] == "0.34.0"
-    assert vllm_omni.__version__.split("+")[0] == "0.34.0"
+    assert vllm.__version__.split("+")[0] == expected
+    assert vllm_omni.__version__.split("+")[0] == expected
     assert AsyncOmni is AsyncOmniImpl
     assert Omni is not None
     assert Qwen3TTSConfig is not None

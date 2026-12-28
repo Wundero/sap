@@ -1571,27 +1571,6 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
   sums model weights per reported language; ties keep the first-reported language. Empty
   and blank labels are ignored.
 
-## Consensus word timestamps (issue #23)
-
-- **`Word.estimated` marks approximated times**: Qwen3-ASR has no token timestamps and
-  spreads words uniformly across the window, so its words carry `estimated: true`;
-  Parakeet/Whisper words with token times carry `estimated: false`. The field defaults to
-  `false` during deserialization so saved ASR-eval captures from before this change still
-  load. It is serialized in API transcripts and reflected in the manual OpenAPI schema and
-  generated SDK artifacts.
-- **ROVER decouples text from timing**: the winning text/confidence still comes from
-  weighted word voting, but the slot timing comes from the highest-weight/confidence
-  non-estimated vote in the slot (preferring the winning word variant). If any real-timed
-  model contributed to the slot, consensus output is not marked estimated even when Qwen
-  won the text vote.
-- **Estimated-only words use interpolation, not a forced aligner**: no forced aligner is
-  present in the workspace, so runs of estimated-only words are evenly placed between the
-  previous timed word's end and the next timed word's start, or between the timeline edge
-  and the nearest timed word. A final monotonic pass clamps starts/ends so consensus word
-  times never go backwards or overlap, including when different models contribute
-  conflicting real timings. Primary-only single-model transcripts bypass ROVER and remain
-  marked estimated.
-
 ## Dependabot critical/high remediation (2026-12-24)
 
 - **ASR moved to native Transformers Qwen3-ASR**: `qwen-asr==0.0.6` exact-pinned Transformers 4.57.6 and failed at import when forced to Transformers 5.25 (`@check_model_inputs()` API change; Transformers 5 already provides the native Qwen3-ASR config). The service now loads `Qwen3ASRForConditionalGeneration`/`Qwen3ASRProcessor` directly, uses `apply_transcription_request` for language/prompt handling, keeps 16 kHz resampling with librosa, and parses output with the native processor. Removing qwen-asr also removes gradio/flask, orjson, and Pillow<13 from the ASR lock.

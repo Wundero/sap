@@ -19,27 +19,36 @@ use crate::api::{ApiError, AppState};
 use crate::auth::{Action, AuthCaller};
 use crate::tts::TtsError;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct CreateConversation {
     #[serde(default)]
+    #[schema(nullable = false)]
     destination: Option<String>,
     #[serde(default = "default_media_type")]
     media_type: String,
     #[serde(default)]
+    #[schema(value_type = crate::wire::PolicyInput)]
     policy: Value,
     #[serde(default)]
+    #[schema(value_type = Option<crate::wire::RollingCorrectionConfig>)]
     rolling_correction: Option<Value>,
     #[serde(default)]
+    #[schema(nullable = false)]
     voice: Option<String>,
     #[serde(default)]
+    #[schema(nullable = false)]
     language: Option<String>,
     #[serde(default)]
     wake_phrases: Vec<String>,
     #[serde(default)]
+    #[schema(nullable = false)]
     end_of_thought_silence_ms: Option<u64>,
     #[serde(default)]
+    #[schema(nullable = false)]
     wake_phrase_tolerance: Option<f64>,
     #[serde(default)]
+    #[schema(nullable = false)]
     wake_backend: Option<String>,
     #[serde(default)]
     grant: Option<crate::grants::NewGrant>,
@@ -49,6 +58,16 @@ fn default_media_type() -> String {
     "audio/webm".into()
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/conversations",
+    operation_id = "createConversation",
+    tag = "conversations",
+    summary = "Create a conversation",
+    params(crate::wire::IdempotencyKeyHeader),
+    request_body = CreateConversation,
+    responses((status = 200, description = "Successful response", body = crate::wire::CreatedConversation))
+)]
 pub(crate) async fn create_conversation(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -255,6 +274,16 @@ pub(crate) async fn create_conversation(
     crate::idempotency::json_response(result.status, result.body)
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/conversations/{conversation_id}/grants",
+    operation_id = "createConversationGrant",
+    tag = "grants",
+    summary = "Create a conversation grant",
+    params(("conversation_id" = Uuid, Path), crate::wire::IdempotencyKeyHeader),
+    request_body = crate::grants::NewGrant,
+    responses((status = 200, description = "Successful response", body = crate::wire::CreatedGrant))
+)]
 pub(crate) async fn create_conversation_grant(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -351,6 +380,15 @@ pub(crate) async fn create_conversation_grant(
     crate::idempotency::json_response(result.status, result.body)
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/conversations/{conversation_id}",
+    operation_id = "getConversation",
+    tag = "conversations",
+    summary = "Get a conversation",
+    params(("conversation_id" = Uuid, Path)),
+    responses((status = 200, description = "Successful response", body = crate::wire::Conversation))
+)]
 pub(crate) async fn get_conversation(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -375,6 +413,15 @@ pub(crate) async fn get_conversation(
     })))
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/conversations/{conversation_id}/stop",
+    operation_id = "stopConversation",
+    tag = "conversations",
+    summary = "Stop a conversation",
+    params(("conversation_id" = Uuid, Path), crate::wire::IdempotencyKeyHeader),
+    responses((status = 204, description = "No content"))
+)]
 pub(crate) async fn stop_conversation(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -480,11 +527,23 @@ impl Drop for ClaimRenewal {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct CreateTurn {
+    #[schema(min_length = 1, pattern = "\\S")]
     text: String,
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/conversations/{conversation_id}/turns",
+    operation_id = "createTurn",
+    tag = "conversations",
+    summary = "Create a conversation turn",
+    params(("conversation_id" = Uuid, Path), crate::wire::IdempotencyKeyHeader),
+    request_body = CreateTurn,
+    responses((status = 200, description = "Successful response", body = crate::wire::CreatedTurn))
+)]
 pub(crate) async fn create_turn(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -680,6 +739,15 @@ pub(crate) async fn create_turn(
     }
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/conversations/{conversation_id}/turns/{turn_id}/audio",
+    operation_id = "uploadTurnAudio",
+    tag = "conversations",
+    summary = "Synthesize spoken audio for a turn",
+    params(("conversation_id" = Uuid, Path), ("turn_id" = Uuid, Path)),
+    responses((status = 202, description = "Successful response", body = inline(crate::wire::BinaryBody), content_type = "audio/wav"))
+)]
 pub(crate) async fn turn_audio(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -726,12 +794,23 @@ pub(crate) async fn turn_audio(
     Ok(crate::tts::tts_response(result))
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub(crate) struct StreamTicketQuery {
     #[serde(default)]
-    ticket: Option<String>,
+    pub ticket: Option<String>,
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/conversations/{conversation_id}/stream",
+    operation_id = "attachConversationStream",
+    tag = "conversations",
+    summary = "Attach the conversation WebSocket",
+    params(("conversation_id" = Uuid, Path), StreamTicketQuery),
+    responses((status = 101, description = "WebSocket upgrade")),
+    extensions(("x-websocket" = json!(true)))
+)]
 pub(crate) async fn attach_stream(
     State(state): State<AppState>,
     caller: Option<AuthCaller>,

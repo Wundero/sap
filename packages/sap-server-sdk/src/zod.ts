@@ -25,11 +25,47 @@ export const ConversationSchema = z.object({
   state: z.enum(["active","stopped"])
 }).loose();
 
+export const CorrectionRangeSchema = z.object({
+  end_ms: z.number().int().min(0),
+  start_ms: z.number().int().min(0)
+}).loose();
+
+export const CorrectionKindSchema = z.enum(["replace","insert","delete"]);
+
+export const CorrectionSpanSchema = z.object({
+  from_ms: z.number().int().min(0),
+  from_word_id: z.uuid().nullable().optional(),
+  from_word_index: z.number().int().min(0),
+  kind: CorrectionKindSchema,
+  old_text: z.string().optional(),
+  text: z.string(),
+  to_ms: z.number().int().min(0),
+  to_word_id: z.uuid().nullable().optional(),
+  to_word_index: z.number().int().min(0),
+  utterance_id: z.uuid()
+}).loose();
+
+export const CorrectionEventSchema = z.object({
+  session_id: z.uuid(),
+  spans: z.array(CorrectionSpanSchema),
+  window: CorrectionRangeSchema,
+  window_id: z.uuid()
+}).loose();
+
 export const NewGrantSchema = z.object({
   role: z.enum(["member","viewer"]).optional(),
   scopes: z.array(z.string()).optional(),
   ttl_seconds: z.number().int().optional(),
   user_ref: z.string().min(1).max(512)
+}).strict();
+
+export const RollingCorrectionModeSchema = z.enum(["window_lifetime","turn_count"]);
+
+export const RollingCorrectionConfigSchema = z.object({
+  enabled: z.boolean(),
+  mode: RollingCorrectionModeSchema.optional(),
+  turn_count: z.number().int().min(5).max(50).nullable().optional(),
+  window_lifetime_seconds: z.number().int().min(15).max(900).nullable().optional()
 }).strict();
 
 export const CreateConversationSchema = z.object({
@@ -39,6 +75,7 @@ export const CreateConversationSchema = z.object({
   language: z.string().optional(),
   media_type: z.string().optional(),
   policy: z.record(z.string(), z.unknown()).optional(),
+  rolling_correction: RollingCorrectionConfigSchema.nullable().optional(),
   voice: z.string().optional(),
   wake_backend: z.string().optional(),
   wake_phrase_tolerance: z.number().optional(),
@@ -70,6 +107,7 @@ export const CreateRecordingSchema = z.object({
   grant: NewGrantSchema.nullable().optional(),
   media_type: z.string().optional(),
   policy: z.record(z.string(), z.unknown()).optional(),
+  rolling_correction: RollingCorrectionConfigSchema.nullable().optional(),
   source: z.enum(["live","upload"]),
   title: z.string().nullable().optional()
 }).strict();
@@ -78,7 +116,8 @@ export const CreateSessionSchema = z.object({
   destination: z.string().optional(),
   draft_mode: z.enum(["server","client"]).optional(),
   media_type: z.string().optional(),
-  policy: z.record(z.string(), z.unknown()).optional()
+  policy: z.record(z.string(), z.unknown()).optional(),
+  rolling_correction: RollingCorrectionConfigSchema.nullable().optional()
 }).strict();
 
 export const CreateSpeakerSchema = z.object({
@@ -142,6 +181,8 @@ export const TranscriptSpeakerSchema = z.object({
 export const TranscriptWordSchema = z.object({
   confidence: z.number().nullable(),
   end_ms: z.number().int().min(0),
+  estimated: z.boolean().optional(),
+  id: z.uuid().optional(),
   start_ms: z.number().int().min(0),
   text: z.string()
 }).loose();
@@ -272,10 +313,12 @@ export const ModelFileDescriptorSchema = z.object({
 }).loose();
 
 export const ModelDescriptorSchema = z.object({
+  attribution: z.string().nullable(),
   detects_language: z.boolean(),
   files: z.array(ModelFileDescriptorSchema),
   id: z.string(),
   languages: z.array(z.string()),
+  license: z.string().nullable(),
   memory_bytes: z.number().int().nullable(),
   name: z.string(),
   version: z.string()
@@ -379,6 +422,7 @@ export const SessionSchema = z.object({
   draft_mode: z.string(),
   final_job_id: z.uuid().nullable(),
   id: z.uuid(),
+  rolling_correction: RollingCorrectionConfigSchema.nullable(),
   status: z.enum(["open","closed"])
 }).loose();
 

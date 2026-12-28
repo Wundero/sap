@@ -31,6 +31,9 @@ impl TranscriptStatus {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[schema(as = TranscriptWord)]
 pub struct Word {
+    /// Stable identifier used to reference this word in corrections.
+    #[serde(default)]
+    pub id: Uuid,
     /// Start offset in milliseconds from the start of the audio object.
     pub start_ms: u64,
     /// End offset in milliseconds.
@@ -40,6 +43,9 @@ pub struct Word {
     /// Optional model confidence.
     #[schema(required = true)]
     pub confidence: Option<f32>,
+    /// Whether the time range was estimated rather than reported by the model.
+    #[serde(default)]
+    pub estimated: bool,
 }
 
 /// How a speaker is identified in a transcript.

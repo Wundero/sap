@@ -47,8 +47,21 @@ One Rust binary has two roles:
 - `worker`: claims and executes durable work.
 
 Configuration may enable either or both roles. A local process normally enables both.
-Production scales them independently. Model-serving processes remain separate because
-they own GPU runtimes and are shared by both roles.
+Production scales them independently. Model execution has two supported tiers under the same model
+registry and stage contracts (#34): in-process Rust inference (`native`, primarily
+Candle, or `onnx`) and separate HTTP model-serving processes (`sidecar`). Either tier
+is selected per immutable model version in its manifest and pipeline configuration.
+In-process models are owned by the process that runs them and are shared within that
+process; sidecars remain available for GPU-heavy or separately scaled runtimes, and a
+pipeline may mix both tiers (for example in-process ASR with a sidecar diarizer).
+
+In-process inference must not be able to take down live API connections. Model loading
+failures are non-fatal in API-only processes (combined API+worker and worker-only
+processes fail fast at startup), inference runs off the async reactor under bounded
+concurrency, and model errors or task panics become per-request failures (sessions
+remain connected, workers retry the job) while a failed manifest reload keeps the last
+valid snapshot. Hard process faults (for example a GPU driver crash or an abort build's
+panic) still require separating the model into a worker process or sidecar.
 
 A WebSocket is attached to one API process for its lifetime. Durable session state is in
 Postgres, so a reconnect may attach to another process. Connection-local buffering and
@@ -192,8 +205,9 @@ The workspace is organised by responsibility, not deployable feature:
 
 A crate may contain several related modules; a crate is not a deployment unit. The
 existing per-stage worker services, gateways, Redis crates, queue abstractions, and
-shared-volume helpers are removed as their behaviour is absorbed. Model-serving
-processes stay outside this workspace where they already own separate runtimes.
+shared-volume helpers are removed as their behaviour is absorbed. In-process model backends live in workspace crates behind the shared stage contracts;
+separately built model-serving processes stay outside the workspace where they own
+separate runtimes.
 
 Reusable pieces should be extracted rather than copied: audio decoding, model clients,
 reconciliation algorithms, and tested protocol logic. Existing application services are

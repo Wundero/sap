@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Json;
@@ -10,8 +11,8 @@ use sap_domain::{
     DraftAnnotation, DraftMode, ResourceOwner, SessionId, Transcript, TranscriptStatus,
 };
 use sap_processing::{
-    AudioInput, StreamingAudioDecoder, TranscribePolicy, audio_duration_ms, decode_pcm16k,
-    pcm16k_to_wav,
+    AudioInput, StreamingAudioDecoder, TranscribePolicy, Transcriber, audio_duration_ms,
+    decode_pcm16k, pcm16k_to_wav,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -33,6 +34,9 @@ pub(crate) struct CreateSession {
     #[serde(default)]
     #[schema(schema_with = crate::wire::free_form_object)]
     policy: Value,
+    #[serde(default)]
+    #[schema(value_type = Option<crate::wire::RollingCorrectionConfig>)]
+    rolling_correction: Option<Value>,
 }
 
 fn default_draft_mode() -> DraftMode {
@@ -89,11 +93,8 @@ pub(crate) async fn create_session(
     {
         return Err(ApiError::Forbidden);
     }
-    let policy = if request.policy.is_null() {
-        json!({})
-    } else {
-        request.policy
-    };
+    let policy = crate::rolling::normalize_policy(request.policy, request.rolling_correction)
+        .map_err(ApiError::BadRequest)?;
     let Some(key) = key else {
         let reservation = crate::quotas::Reservation::create(
             &state,
@@ -222,6 +223,7 @@ pub(crate) async fn get_session(
         "draft_mode": record.draft_mode,
         "status": record.status,
         "final_job_id": record.final_job_id,
+        "rolling_correction": record.policy.get("rolling_correction"),
     })))
 }
 
@@ -323,6 +325,7 @@ pub(crate) struct LiveSession {
     pending_pcm: Vec<i16>,
     processed_ms: u64,
     transcript: Transcript,
+    transcriber: Option<Arc<dyn Transcriber>>,
 }
 
 impl Drop for LiveSession {
@@ -337,6 +340,10 @@ impl LiveSession {
         owner: ResourceOwner,
         record: sap_store::SessionRecord,
     ) -> Result<Self, String> {
+        let transcriber = match &state.pipeline {
+            Some(runtime) => Some(runtime.current().await.asr.clone()),
+            None => state.live_transcriber.clone(),
+        };
         let spool_path = std::env::temp_dir().join(format!(
             "sap-live-{}-{}.audio",
             record.id,
@@ -418,6 +425,7 @@ impl LiveSession {
             pending_pcm,
             processed_ms,
             transcript,
+            transcriber,
         })
     }
 
@@ -440,7 +448,7 @@ impl LiveSession {
         &mut self,
         state: &AppState,
     ) -> Result<Option<(Transcript, Vec<i16>)>, String> {
-        let Some(transcriber) = state.live_transcriber.as_ref() else {
+        let Some(transcriber) = self.transcriber.clone() else {
             return Ok(None);
         };
         if let Some(decoder) = &mut self.decoder {
@@ -481,6 +489,7 @@ impl LiveSession {
             )
             .await
             .map_err(|error| error.to_string())?;
+        let mut new_utterances = Vec::with_capacity(window.utterances.len());
         for mut utterance in window.utterances {
             utterance.start_ms += self.processed_ms;
             utterance.end_ms += self.processed_ms;
@@ -488,6 +497,7 @@ impl LiveSession {
                 word.start_ms += self.processed_ms;
                 word.end_ms += self.processed_ms;
             }
+            new_utterances.push(utterance.clone());
             self.transcript.utterances.push(utterance);
         }
         if self.transcript.language.is_none() {
@@ -500,6 +510,14 @@ impl LiveSession {
             .publish_provisional_transcript(self.owner, self.record.id, &self.transcript)
             .await
             .map_err(|error| error.to_string())?;
+        if sap_domain::RollingCorrectionConfig::from_policy(&self.record.policy).enabled
+            && let Err(error) = state
+                .store
+                .record_live_turns(self.owner, self.record.id, &new_utterances)
+                .await
+        {
+            tracing::warn!(%error, "rolling correction trigger failed");
+        }
         Ok(Some((self.transcript.clone(), new_pcm)))
     }
 }

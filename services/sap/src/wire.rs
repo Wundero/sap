@@ -264,7 +264,31 @@ pub(crate) struct ModelDescriptor {
     pub detects_language: bool,
     #[schema(required = true)]
     pub memory_bytes: Option<i64>,
+    #[schema(required = true)]
+    pub license: Option<String>,
+    #[schema(required = true)]
+    pub attribution: Option<String>,
     pub files: Vec<ModelFileDescriptor>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[allow(dead_code)]
+pub(crate) enum RollingCorrectionMode {
+    WindowLifetime,
+    TurnCount,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RollingCorrectionConfig {
+    pub enabled: bool,
+    #[schema(nullable = false)]
+    pub mode: Option<RollingCorrectionMode>,
+    #[schema(minimum = 15, maximum = 900, default = 30)]
+    pub window_lifetime_seconds: Option<i64>,
+    #[schema(minimum = 5, maximum = 50)]
+    pub turn_count: Option<i64>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -455,6 +479,8 @@ pub(crate) struct Session {
     pub status: SessionStatus,
     #[schema(required = true)]
     pub final_job_id: Option<Uuid>,
+    #[schema(value_type = Option<crate::wire::RollingCorrectionConfig>, required = true)]
+    pub rolling_correction: Option<Value>,
 }
 
 #[derive(Serialize, ToSchema)]

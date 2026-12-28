@@ -126,6 +126,7 @@ async fn quotas_reserve_atomically_and_request_rate_limit_is_durable() {
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
+        pipeline: None,
         tts: None,
         agent: None,
         acoustic_wake: None,

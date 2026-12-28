@@ -879,6 +879,85 @@ export interface components {
              */
             state: "active" | "stopped";
         };
+        /** @description Durable correction payload attached to a recording event. */
+        CorrectionEvent: {
+            /**
+             * Format: uuid
+             * @description Session owning the transcript.
+             */
+            session_id: string;
+            /** @description Spans to apply to the provisional transcript. */
+            spans: components["schemas"]["CorrectionSpan"][];
+            /** @description Audio range covered by the correction pass. */
+            window: components["schemas"]["CorrectionRange"];
+            /**
+             * Format: uuid
+             * @description Identifier of the correction window that produced this event.
+             */
+            window_id: string;
+        };
+        /**
+         * @description The edit operation encoded by a correction span.
+         * @enum {string}
+         */
+        CorrectionKind: "replace" | "insert" | "delete";
+        /** @description A time range covered by one correction pass. */
+        CorrectionRange: {
+            /**
+             * Format: int64
+             * @description Exclusive end offset in milliseconds.
+             */
+            end_ms: number;
+            /**
+             * Format: int64
+             * @description Inclusive start offset in milliseconds.
+             */
+            start_ms: number;
+        };
+        /**
+         * @description A correction span anchored to a stable utterance and optional word IDs.
+         *
+         *     `from_word_index` is inclusive and `to_word_index` is exclusive for replace and
+         *     delete spans. Insert spans have `from_word_index == to_word_index` and insert
+         *     before the word at that index.
+         */
+        CorrectionSpan: {
+            /**
+             * Format: int64
+             * @description Start timestamp of the affected words in milliseconds.
+             */
+            from_ms: number;
+            /**
+             * Format: uuid
+             * @description Stable identifier of the first affected word, when available.
+             */
+            from_word_id?: string | null;
+            /** @description Inclusive starting word index within the utterance. */
+            from_word_index: number;
+            /** @description Kind of correction. */
+            kind: components["schemas"]["CorrectionKind"];
+            /** @description Fast-tier text being replaced or removed. */
+            old_text?: string;
+            /** @description Corrected text; empty for delete spans. */
+            text: string;
+            /**
+             * Format: int64
+             * @description End timestamp of the affected words in milliseconds.
+             */
+            to_ms: number;
+            /**
+             * Format: uuid
+             * @description Stable identifier of the last affected word, when available.
+             */
+            to_word_id?: string | null;
+            /** @description Exclusive ending word index within the utterance. */
+            to_word_index: number;
+            /**
+             * Format: uuid
+             * @description Stable utterance identifier in the provisional transcript.
+             */
+            utterance_id: string;
+        };
         CreateConversation: {
             destination?: string;
             /** Format: int64 */
@@ -889,6 +968,7 @@ export interface components {
             policy?: {
                 [key: string]: unknown;
             };
+            rolling_correction?: null | components["schemas"]["RollingCorrectionConfig"];
             voice?: string;
             wake_backend?: string;
             /** Format: double */
@@ -936,6 +1016,7 @@ export interface components {
             policy?: {
                 [key: string]: unknown;
             };
+            rolling_correction?: null | components["schemas"]["RollingCorrectionConfig"];
             /**
              * @description Where a recording's audio came from.
              * @enum {string}
@@ -954,6 +1035,7 @@ export interface components {
             policy?: {
                 [key: string]: unknown;
             };
+            rolling_correction?: null | components["schemas"]["RollingCorrectionConfig"];
         };
         CreateSpeaker: {
             display_name?: string | null;
@@ -1141,10 +1223,12 @@ export interface components {
             url: string;
         };
         ModelDescriptor: {
+            attribution: string | null;
             detects_language: boolean;
             files: components["schemas"]["ModelFileDescriptor"][];
             id: string;
             languages: string[];
+            license: string | null;
             /** Format: int64 */
             memory_bytes: number | null;
             name: string;
@@ -1332,6 +1416,19 @@ export interface components {
         RevokedGrant: {
             revoked: boolean;
         };
+        RollingCorrectionConfig: {
+            enabled: boolean;
+            mode?: components["schemas"]["RollingCorrectionMode"];
+            /** Format: int64 */
+            turn_count?: number | null;
+            /**
+             * Format: int64
+             * @default 30
+             */
+            window_lifetime_seconds: number | null;
+        };
+        /** @enum {string} */
+        RollingCorrectionMode: "window_lifetime" | "turn_count";
         RotateWebhookSecretResult: {
             /** Format: int64 */
             previous_secret_expires_in: number;
@@ -1344,6 +1441,7 @@ export interface components {
             final_job_id: string | null;
             /** Format: uuid */
             id: string;
+            rolling_correction: null | components["schemas"]["RollingCorrectionConfig"];
             /**
              * @description Lifecycle of a live session.
              * @enum {string}
@@ -1462,6 +1560,13 @@ export interface components {
              * @description End offset in milliseconds.
              */
             end_ms: number;
+            /** @description Whether the time range was estimated rather than reported by the model. */
+            estimated?: boolean;
+            /**
+             * Format: uuid
+             * @description Stable identifier used to reference this word in corrections.
+             */
+            id?: string;
             /**
              * Format: int64
              * @description Start offset in milliseconds from the start of the audio object.

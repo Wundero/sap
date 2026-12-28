@@ -39,6 +39,9 @@ pub(crate) struct CreateRecording {
     #[schema(schema_with = crate::wire::free_form_object)]
     policy: Value,
     #[serde(default)]
+    #[schema(value_type = Option<crate::wire::RollingCorrectionConfig>)]
+    rolling_correction: Option<Value>,
+    #[serde(default)]
     #[schema(inline, nullable = false)]
     draft_mode: Option<DraftMode>,
     #[serde(default)]
@@ -124,11 +127,11 @@ pub(crate) async fn create_recording(
         .media_type
         .clone()
         .unwrap_or_else(|| "audio/webm".to_owned());
-    let policy = if request.policy.is_null() {
-        json!({})
-    } else {
-        request.policy.clone()
-    };
+    let policy = crate::rolling::normalize_policy(
+        request.policy.clone(),
+        request.rolling_correction.clone(),
+    )
+    .map_err(ApiError::BadRequest)?;
     let draft_mode = request.draft_mode.unwrap_or(match request.source {
         RecordingSource::Live => DraftMode::Server,
         RecordingSource::Upload => DraftMode::Server,

@@ -1531,15 +1531,6 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - **Why the removed dependencies were invisible**: `tokio-test` is only a utility crate for mock time/IO; `#[tokio::test]` comes from `tokio`'s `macros` feature. `pgvector` was never referenced in the unified platform: migration `0004_speakers.sql` stores `embedding double precision[]` and matching is computed in Rust (`speaker_match.rs`), with `docs/speaker-snippets.md` listing pgvector as future work. `rand`/`getrandom` were not direct dependencies anywhere: randomness comes from `Uuid::new_v4()` (OS CSPRNG through `uuid`'s `v4` feature) for IDs, API keys/grants/tickets, webhook challenges, and AES-GCM nonces; evaluation bootstrap uses its own deterministic seeded RNG. `figment` belonged to old pre-unification config; `services/sap/src/config.rs` now layers `SAP_CONFIG` TOML with environment overrides using `toml` + `serde`. `utoipa` was also unused because `services/sap/src/openapi.rs` builds both OpenAPI documents and their shared schemas manually, covered by contract tests.
 - **UUIDv7 for entity identifiers**: `uuid` now enables the `v7` feature. Domain IDs, database entity IDs, quota reservations, webhook deliveries/events, and server resource IDs use `Uuid::now_v7()` so primary-key indexes receive time-ordered values. Security-sensitive random material stays UUIDv4: API key/grant/ticket generation (`generate_api_key`), webhook signing secrets/challenges, idempotency/AES-GCM nonces, temp-spool suffixes, and object-key uniqueness suffixes.
 
-## Release versioning setup
-
-- **Knope's 0.x bump rules**: a `major` change bumps the minor number of a 0.x package, while `minor` and `patch` both bump its patch number. Feature and fix labels still appear under their proper changelog sections; the version numbers change as described in `docs/releasing.md` until each package reaches 1.0.
-- **Shared lockfile regexes are unsafe in Knope**: targeting several packages in `bun.lock` with per-package regexes updated the wrong workspace entry. Bun updates its own lockfile in the release script; each Python service has a separate `uv.lock`, where a narrow regex updates only the project version and avoids unrelated resolver-marker churn from `uv lock`.
-- **Release PRs need signed commits**: `main` requires verified commits, so the workflow cannot push a runner-created commit. `scripts/create-release-pr.mjs` commits through GitHub's API, producing a GitHub-signed commit, then opens or updates the pull request.
-- **Disallowed actions fail at startup**: this repository restricts Actions to selected actions. A workflow that references an action outside that allowlist (`knope-dev/action`) ends with `startup_failure` and no jobs, even when the action SHA is valid. `knope-dev/action@*` is now in the repository's allowed patterns, alongside the Rust, uv, and Bun setup actions.
-- **Release check job needs `--repo`**: the `require-change` job does not run `actions/checkout`, so `gh pr view`/`gh pr diff` fail with "not a git repository" unless given `--repo "$GITHUB_REPOSITORY"`. The job now passes the repository explicitly.
-- **Knope dry-run does not validate change-file entries**: unknown package keys are silently ignored and invalid bump levels still bump the version with a blank changelog section. `scripts/validate_changesets.py` now checks front matter keys against `knope.toml` packages and levels against `major`/`minor`/`patch` before `knope --dry-run check-changes` runs in CI.
-
 ## S3 IAM role credentials (issue #30)
 
 - **Ambient credential chain lives in `object_store`**: `AmazonS3Builder` selects static
@@ -1608,7 +1599,6 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
   concatenated every utterance for a speaker, so a long recording could exceed the old
   `/embed` body limit and blow up embedding memory. `collect_ranges` now stops at
   `MAX_EMBED_CLIP_SECONDS` (30 s) of audio per speaker cluster.
-
 ## CI runner cost audit (2026-12-27)
 
 - **Billing exhaustion was driven by stacked-PR CI volume**: the private repo's December runs consumed ~2,119 actual job-minutes, or ~3,100 billed minutes after GitHub's per-job minute rounding, against GitHub Free's $12 included compute (~2,000 x64 Linux minutes). Dec 28 alone used ~1,108 actual job-minutes from two waves of merging `main` into ~40 PR branches. `ci.yml` had no concurrency cancellation, ran every job for every PR regardless of paths, and four sub-minute jobs (Python services x3, Client SDK React, Server SDK) each bill a full rounded minute. The Platform job is ~68% of successful-CI usage (avg 7.6 actual / 8.2 billed min); cache storage is 8.68 GB of the 10 GB limit, and one Playwright cache miss added 18 min to a run.

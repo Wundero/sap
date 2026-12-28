@@ -47,6 +47,17 @@ services:
     volumes:
       - ./models/parakeet-tdt:/models/parakeet-tdt:ro
 
+  onnx-diarization:
+    profiles: ["asr"]
+    build:
+      context: ..
+      dockerfile: services/onnx-diarization/Dockerfile
+    ports:
+      - "127.0.0.1:8082:8080"
+    volumes:
+      - ./models/pyannote-segmentation:/models/pyannote-segmentation:ro
+      - ./models/3dspeaker-embedding:/models/3dspeaker-embedding:ro
+
   vllm-qwen3-asr:
     profiles: ["asr"]
     build:

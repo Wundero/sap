@@ -65,6 +65,7 @@ the path of the process handling real-time audio.
 | [Repository audit](docs/specs/2026-12-23-repo-audit.md) | Old architecture audit |
 | [Configuration](docs/platform-configuration.md) | TOML and environment reference |
 | [Testing](docs/platform-testing.md) | Postgres and SeaweedFS test containers |
+| [Long-session E2E](docs/long-session-e2e.md) | Local hour/2-3h recording path and fake-model test |
 | [Sessions](docs/sessions.md) | Streaming input, drafts, provisional/final transcripts |
 | [Transcripts](docs/transcripts.md) | Canonical transcript persistence |
 | [Speaker snippets](docs/speaker-snippets.md) | Enrollment API and matching |

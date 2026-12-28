@@ -186,6 +186,7 @@ pub fn rover_vote_hypotheses_with_threshold(
         .iter()
         .all(|hypothesis| words(&hypothesis.transcript).is_empty())
     {
+        let language = weighted_language(&hypotheses);
         for hypothesis in hypotheses {
             merge_model_provenance(
                 &mut provenance,
@@ -197,7 +198,7 @@ pub fn rover_vote_hypotheses_with_threshold(
         }
         return Ok(Transcript {
             status: TranscriptStatus::Final,
-            language: None,
+            language,
             utterances: Vec::new(),
             model_provenance: provenance,
             warnings: Vec::new(),
@@ -843,6 +844,22 @@ mod tests {
         .unwrap();
         assert_eq!(merged.status, TranscriptStatus::Final);
         assert_eq!(merged.language, None);
+        assert!(merged.utterances.is_empty());
+
+        let empty = |language: Option<&str>| {
+            (
+                Transcript {
+                    status: TranscriptStatus::Final,
+                    language: language.map(str::to_owned),
+                    utterances: Vec::new(),
+                    model_provenance: Vec::new(),
+                    warnings: Vec::new(),
+                },
+                1.0,
+            )
+        };
+        let merged = rover_vote(vec![empty(Some("en")), empty(None)]).unwrap();
+        assert_eq!(merged.language.as_deref(), Some("en"));
         assert!(merged.utterances.is_empty());
     }
 

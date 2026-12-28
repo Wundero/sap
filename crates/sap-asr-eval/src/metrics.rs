@@ -1092,6 +1092,7 @@ mod tests {
             language: Some("en".into()),
             text: "hello world".into(),
             words: vec![word("hello", 120, 420), word("world", 520, 950)],
+            qa_utterances: Vec::new(),
         }]);
         let summary = timestamp_accuracy(&reference, &result)
             .unwrap()
@@ -1123,6 +1124,7 @@ mod tests {
                 word("good", 1_100, 1_400),
                 word("morning", 1_500, 1_900),
             ],
+            qa_utterances: Vec::new(),
         }]);
         let direct = speaker_attributed_wer(&reference, &direct_result, None).unwrap();
         assert_eq!(
@@ -1156,6 +1158,7 @@ mod tests {
                 word("hello", 1_100, 1_400),
                 word("world", 1_500, 1_900),
             ],
+            qa_utterances: Vec::new(),
         }]);
         let swapped = speaker_attributed_wer(&reference, &wrong, None).unwrap();
         assert_eq!(swapped.counts.ref_words, 4);
@@ -1182,6 +1185,7 @@ mod tests {
             language: Some("en".into()),
             text: "café bonjour".into(),
             words: vec![word("café", 120, 420), word("bonjour", 1_120, 1_620)],
+            qa_utterances: Vec::new(),
         }]);
         let timestamps = timestamp_accuracy_by_language(&reference, &result).unwrap();
         let english_words = timestamps["en"].summary().unwrap().words.unwrap();

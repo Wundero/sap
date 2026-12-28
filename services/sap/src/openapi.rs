@@ -146,6 +146,7 @@ use crate::auth::{Action, AuthCaller};
         crate::wire::TranscriptRevision,
         crate::wire::TranscriptRevisions,
         sap_domain::Speaker,
+        sap_domain::ContestedSpan,
         sap_domain::Utterance,
         sap_domain::Word,
         crate::wire::TranscriptReadyEventData,

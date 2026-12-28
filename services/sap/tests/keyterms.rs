@@ -54,7 +54,6 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let app_router = api::router(api::AppState {
-        cluster: None,
         shutdown: Default::default(),
         store: store.clone(),
         auth: AuthService::new(store.clone(), AuthMode::Required),
@@ -68,6 +67,7 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        cluster: None,
         audit: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

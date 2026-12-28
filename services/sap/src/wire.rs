@@ -305,6 +305,13 @@ fn policy_schema(
                 .description(Some("Premade mode name: pharmaceutical or legal.")),
         )
         .property(
+            "qa_flag_threshold",
+            ObjectBuilder::new()
+                .schema_type(nullable(Type::Number))
+                .minimum(Some(0.0f64))
+                .maximum(Some(1.0f64)),
+        )
+        .property(
             "compliance",
             utoipa::openapi::Ref::from_schema_name(compliance_schema),
         )

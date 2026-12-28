@@ -123,6 +123,7 @@ export const TranscribePolicySchema = z.object({
   min_speakers: z.number().int().min(0).nullable().optional(),
   mode: z.string().nullable().optional(),
   prompt: z.string().max(512).nullable().optional(),
+  qa_flag_threshold: z.number().min(0).max(1).nullable().optional(),
   replace_labels_in_transcript: z.boolean().optional(),
   speaker_ids: z.array(z.string().max(512)).max(100).optional(),
   speaker_labels: z.record(z.string().max(512), z.string().max(128)).nullable().optional(),
@@ -249,6 +250,7 @@ export const PolicySchema = z.object({
   min_speakers: z.number().int().min(0).nullable().optional(),
   mode: z.string().nullable().optional(),
   prompt: z.string().max(512).nullable().optional(),
+  qa_flag_threshold: z.number().min(0).max(1).nullable().optional(),
   replace_labels_in_transcript: z.boolean().optional(),
   speaker_ids: z.array(z.string().max(512)).max(100).optional(),
   speaker_labels: z.record(z.string().max(512), z.string().max(128)).nullable().optional(),
@@ -279,6 +281,15 @@ export const KeytermMatchSchema = z.object({
   value: z.string()
 }).loose();
 
+export const TranscriptContestedSpanSchema = z.object({
+  end_ms: z.number().int().min(0),
+  end_word: z.number().int().min(0),
+  margin: z.number(),
+  start_ms: z.number().int().min(0),
+  start_word: z.number().int().min(0),
+  text: z.string()
+}).loose();
+
 export const TranscriptSpeakerSchema = z.object({
   external_id: z.string().nullable(),
   id: z.string(),
@@ -295,7 +306,10 @@ export const TranscriptWordSchema = z.object({
 }).loose();
 
 export const TranscriptUtteranceSchema = z.object({
+  agreement_score: z.number().nullable(),
+  contested_spans: z.array(TranscriptContestedSpanSchema),
   end_ms: z.number().int().min(0),
+  flagged_for_review: z.boolean(),
   id: z.uuid(),
   keyterms: z.array(KeytermMatchSchema).optional(),
   speaker: TranscriptSpeakerSchema.nullable(),
@@ -483,6 +497,7 @@ export const PolicyInputSchema = z.object({
   min_speakers: z.number().int().min(0).nullable().optional(),
   mode: z.string().nullable().optional(),
   prompt: z.string().max(512).nullable().optional(),
+  qa_flag_threshold: z.number().min(0).max(1).nullable().optional(),
   replace_labels_in_transcript: z.boolean().optional(),
   speaker_ids: z.array(z.string().max(512)).max(100).optional(),
   speaker_labels: z.record(z.string().max(512), z.string().max(128)).nullable().optional(),

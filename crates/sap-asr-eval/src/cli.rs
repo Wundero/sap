@@ -938,6 +938,7 @@ mod tests {
             language: Some("en".into()),
             text: text.into(),
             words,
+            qa_utterances: Vec::new(),
         }
     }
 
@@ -1478,6 +1479,9 @@ mod tests {
             rescored.systems["consensus"]["one"].transcript.as_deref(),
             Some("world")
         );
+        let qa = &rescored.systems["consensus"]["one"].chunks[0].qa_utterances;
+        assert_eq!(qa.len(), 1);
+        assert!(qa[0].agreement_score.is_some());
 
         let rendered = execute(&[
             "report".into(),

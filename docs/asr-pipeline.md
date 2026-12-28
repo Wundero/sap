@@ -136,6 +136,25 @@ The sherpa-onnx Whisper decoder does not expose log-probabilities, so Whisper to
 back to confidence 1.0. Confidence breaks equal-weight voting ties; model weights remain
 the primary ranking signal because confidence calibration differs between model families.
 
+## Agreement scores and review flags
+
+Each consensus utterance carries `agreement_score`, `flagged_for_review`, and
+`contested_spans`. Two participating models are scored by word error rate,
+`quality = max(0, 1 - WER)`. Three or more models are scored by the mean per-word vote
+margin, where a word's margin is the winning vote weight divided by the total weight of
+all participating models in that language, so a word proposed by only one model lowers the
+score. A result with only one contributing model (for example a single configured model,
+one surviving success, or one model after language filtering) is unscored:
+`agreement_score: null`, `flagged_for_review: false`, and no contested spans.
+
+Words with margin below `0.6` form contested spans; runs separated by fewer than two
+words are merged, single-word runs are treated as noise, and each span carries word
+indices, start/end milliseconds, text, and mean margin. An utterance is flagged for review
+when its agreement score is strictly below the threshold (default `0.7`, configurable
+globally with `SAP_QA_FLAG_THRESHOLD` / `worker.qa_flag_threshold` and per request with
+`policy.qa_flag_threshold`). See [qa-calibration.md](qa-calibration.md) for choosing the
+default against the evaluation corpus.
+
 The shared processing pipeline decodes encoded input once to 16 kHz mono WAV and shares it
 with ASR and optional diarization; workers decode once when speaker matching is configured
 and reuse that borrowed canonical WAV for ASR, diarization, and speaker embedding clips.

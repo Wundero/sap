@@ -631,3 +631,10 @@ manifest instead of committing the text. Run `python3 eval/tools/acquire_pilot.p
 <spec> --data-dir <dir>` to fetch, convert, generate variants, verify checksums, write the
 manifest and coverage report, and skip files that are already present and valid. Adapters
 should check `cached_item` before network work so reruns are offline for completed items.
+
+## QA threshold calibration
+
+Runs from a consensus build that records per-utterance agreement scores can be used to
+check the consensus review threshold against real errors. See
+[`docs/qa-calibration.md`](../docs/qa-calibration.md) and
+`eval/tools/calibrate_qa_threshold.py`.

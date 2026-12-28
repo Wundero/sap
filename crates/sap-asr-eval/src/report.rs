@@ -2353,6 +2353,7 @@ mod tests {
                     language: Some("en".into()),
                     text: result.transcript.clone().unwrap_or_default(),
                     words: Vec::new(),
+                    qa_utterances: Vec::new(),
                 }];
                 result.latency_ms = Some(500 * (index as u64 + 1));
                 result.audio_ms = Some(2_000);
@@ -2700,6 +2701,7 @@ mod tests {
                         estimated: false,
                     },
                 ],
+                qa_utterances: Vec::new(),
             }];
         }
         let report = report(&corpus, &run, None, 0.0).unwrap();
@@ -2794,6 +2796,7 @@ mod tests {
                         estimated: false,
                     },
                 ],
+                qa_utterances: Vec::new(),
             }];
         }
         let report = report(&corpus, &run, None, 0.0).unwrap();

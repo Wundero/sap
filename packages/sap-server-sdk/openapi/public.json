@@ -1732,6 +1732,14 @@
               "null"
             ]
           },
+          "qa_flag_threshold": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": [
+              "number",
+              "null"
+            ]
+          },
           "replace_labels_in_transcript": {
             "default": true,
             "type": "boolean"
@@ -1865,6 +1873,14 @@
             "maxLength": 512,
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "qa_flag_threshold": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": [
+              "number",
               "null"
             ]
           },
@@ -2793,6 +2809,14 @@
               "null"
             ]
           },
+          "qa_flag_threshold": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": [
+              "number",
+              "null"
+            ]
+          },
           "replace_labels_in_transcript": {
             "default": true,
             "type": "boolean"
@@ -2903,6 +2927,51 @@
         ],
         "type": "object"
       },
+      "TranscriptContestedSpan": {
+        "description": "A run of words where consensus models disagreed.",
+        "properties": {
+          "end_ms": {
+            "description": "End offset of the span in milliseconds.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "end_word": {
+            "description": "Last word index in the utterance, inclusive.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "margin": {
+            "description": "Mean vote margin across the span, below `0.6`.",
+            "format": "double",
+            "type": "number"
+          },
+          "start_ms": {
+            "description": "Start offset of the span in milliseconds.",
+            "format": "int64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "start_word": {
+            "description": "First word index in the utterance, inclusive.",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "text": {
+            "description": "Text of the contested words.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "start_word",
+          "end_word",
+          "start_ms",
+          "end_ms",
+          "text",
+          "margin"
+        ],
+        "type": "object"
+      },
       "TranscriptReadyEventData": {
         "additionalProperties": false,
         "properties": {
@@ -3008,11 +3077,30 @@
       "TranscriptUtterance": {
         "description": "One contiguous spoken unit.",
         "properties": {
+          "agreement_score": {
+            "description": "Consensus agreement score in `[0.0, 1.0]`, or `None` when unscored.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "contested_spans": {
+            "description": "Contested word runs detected by multi-model consensus.",
+            "items": {
+              "$ref": "#/components/schemas/TranscriptContestedSpan"
+            },
+            "type": "array"
+          },
           "end_ms": {
             "description": "End offset in milliseconds.",
             "format": "int64",
             "minimum": 0,
             "type": "integer"
+          },
+          "flagged_for_review": {
+            "description": "Whether agreement fell below the review threshold.",
+            "type": "boolean"
           },
           "id": {
             "description": "Stable identifier used to revise this unit without replacing the transcript.",
@@ -3061,7 +3149,10 @@
           "end_ms",
           "text",
           "speaker",
-          "words"
+          "words",
+          "agreement_score",
+          "flagged_for_review",
+          "contested_spans"
         ],
         "type": "object"
       },

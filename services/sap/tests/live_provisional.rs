@@ -31,6 +31,9 @@ impl Transcriber for FakeLiveTranscriber {
                 text: "live".into(),
                 speaker: None,
                 words: Vec::new(),
+                agreement_score: None,
+                flagged_for_review: false,
+                contested_spans: Vec::new(),
                 keyterms: Vec::new(),
             }],
             model_provenance: Vec::new(),
@@ -66,6 +69,9 @@ impl Transcriber for CapturingLiveTranscriber {
                 text: "live under § 5 cf.".into(),
                 speaker: None,
                 words: Vec::new(),
+                agreement_score: None,
+                flagged_for_review: false,
+                contested_spans: Vec::new(),
                 keyterms: Vec::new(),
             }],
             model_provenance: Vec::new(),
@@ -80,12 +86,12 @@ async fn server_mode_publishes_provisional_transcript_over_websocket() {
     let url = std::env::var("TEST_DATABASE_URL")
         .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
     let store = Store::connect(&url).await.unwrap();
-    let auth = sap_server::auth::AuthService::for_local_tests(store.clone())
-        .await
-        .unwrap();
     let mut db_lock = store.pool().acquire().await.unwrap();
     sqlx::query("SELECT pg_advisory_lock(424242)")
         .execute(&mut *db_lock)
+        .await
+        .unwrap();
+    let auth = sap_server::auth::AuthService::for_local_tests(store.clone())
         .await
         .unwrap();
     let root = std::env::temp_dir().join(format!("sap-live-test-{}", uuid::Uuid::new_v4()));
@@ -189,12 +195,12 @@ async fn live_window_resolves_mode_and_applies_find_replace() {
     let url = std::env::var("TEST_DATABASE_URL")
         .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
     let store = Store::connect(&url).await.unwrap();
-    let auth = sap_server::auth::AuthService::for_local_tests(store.clone())
-        .await
-        .unwrap();
     let mut db_lock = store.pool().acquire().await.unwrap();
     sqlx::query("SELECT pg_advisory_lock(424242)")
         .execute(&mut *db_lock)
+        .await
+        .unwrap();
+    let auth = sap_server::auth::AuthService::for_local_tests(store.clone())
         .await
         .unwrap();
     let root = std::env::temp_dir().join(format!("sap-live-mode-test-{}", uuid::Uuid::new_v4()));

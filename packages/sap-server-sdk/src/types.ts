@@ -43,6 +43,8 @@ export interface TranscribePolicy {
   keyterms?: KeytermEntry[] | null;
   /** Short scene-setting description, up to 512 characters. */
   prompt?: string | null;
+  /** Agreement review threshold override in [0, 1]. */
+  qa_flag_threshold?: number | null;
   /**
    * Find/replace rules applied to final transcript text: up to 128 rules, 128
    * characters per key or alternate spelling, 512 per value, 2048 total.
@@ -215,6 +217,15 @@ export interface TranscriptWord {
   estimated: boolean;
 }
 
+export interface TranscriptContestedSpan {
+  start_word: number;
+  end_word: number;
+  start_ms: number;
+  end_ms: number;
+  text: string;
+  margin: number;
+}
+
 export interface TranscriptUtterance {
   id: string;
   start_ms: number;
@@ -222,6 +233,9 @@ export interface TranscriptUtterance {
   text: string;
   speaker: TranscriptSpeaker | null;
   words: TranscriptWord[];
+  agreement_score: number | null;
+  flagged_for_review: boolean;
+  contested_spans: TranscriptContestedSpan[];
   keyterms?: KeytermMatch[];
 }
 

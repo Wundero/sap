@@ -76,6 +76,9 @@ fn utterance(id: Uuid, start_ms: u64, end_ms: u64, words: &[(&str, &str)]) -> Ut
                 estimated: false,
             })
             .collect(),
+        agreement_score: None,
+        flagged_for_review: false,
+        contested_spans: Vec::new(),
         keyterms: Vec::new(),
     }
 }
@@ -306,6 +309,9 @@ impl Transcriber for FixedCorrector {
                 text: self.text.to_owned(),
                 speaker: None,
                 words,
+                agreement_score: None,
+                flagged_for_review: false,
+                contested_spans: Vec::new(),
                 keyterms: Vec::new(),
             }],
             model_provenance: Vec::new(),

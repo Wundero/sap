@@ -1610,6 +1610,7 @@ fn captured_chunk(transcript: &Transcript) -> crate::capture::CapturedTranscript
         language: transcript.language.clone(),
         text,
         words,
+        qa_utterances: Vec::new(),
     }
 }
 
@@ -2728,6 +2729,9 @@ mod tests {
                     text: text.into(),
                     speaker: None,
                     words: Vec::new(),
+                    agreement_score: None,
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                 })
                 .collect(),
@@ -2768,6 +2772,9 @@ mod tests {
                     confidence: None,
                     estimated: false,
                 }],
+                agreement_score: None,
+                flagged_for_review: false,
+                contested_spans: Vec::new(),
                 keyterms: Vec::new(),
             }],
             model_provenance: Vec::new(),

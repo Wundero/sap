@@ -9,6 +9,7 @@ pub mod modes;
 pub mod name_replace;
 pub mod postprocess;
 mod provenance;
+pub mod qa;
 pub mod rewrite;
 mod rover;
 pub mod text;
@@ -26,9 +27,10 @@ pub use provenance::{ModelInfo, ensure_model_provenance, merge_model_provenance}
 pub use rewrite::{TextEdit, apply_text_edits, apply_utterance_edits, remap_offset};
 pub use rover::{
     PARAKEET_LANGUAGES, QWEN3_LANGUAGES, WHISPER_LANGUAGES, WeightedHypothesis, rover_vote,
-    rover_vote_hypotheses,
+    rover_vote_hypotheses, rover_vote_hypotheses_with_threshold,
 };
 
+use crate::qa::DEFAULT_QA_FLAG_THRESHOLD;
 use rover::{language_supported, normalize_language};
 
 mod benchmark;
@@ -82,9 +84,10 @@ use std::io::Cursor;
 use async_trait::async_trait;
 use sap_audio::{io::AudioData, vad::VadDetector};
 use sap_domain::{
-    FindReplaceEntry, KeytermEntry, MAX_CHANNEL_SPEAKERS, ModelProvenance, ModelPurpose,
-    ModelStatus, Speaker, Transcript, TranscriptStatus, Utterance, Word, validate_find_replace,
-    validate_keyterms, validate_prompt, validate_speaker_ids, validate_speaker_labels,
+    ContestedSpan, FindReplaceEntry, KeytermEntry, MAX_CHANNEL_SPEAKERS, ModelProvenance,
+    ModelPurpose, ModelStatus, Speaker, Transcript, TranscriptStatus, Utterance, Word,
+    validate_find_replace, validate_keyterms, validate_prompt, validate_speaker_ids,
+    validate_speaker_labels,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -163,6 +166,9 @@ pub struct TranscribePolicy {
     /// Bounded untrusted hints assembled by the worker; never authoritative text.
     #[serde(default, skip_deserializing)]
     pub hints: Vec<String>,
+    /// Agreement threshold below which consensus utterances are flagged for review.
+    #[serde(default)]
+    pub qa_flag_threshold: Option<f64>,
     /// Effective compliance constraints for this request, resolved by the API.
     #[serde(default)]
     pub compliance: Option<ComplianceRequirements>,
@@ -203,6 +209,7 @@ impl Default for TranscribePolicy {
             speaker_match_threshold: None,
             speaker_labels: None,
             replace_labels_in_transcript: true,
+            qa_flag_threshold: None,
             channel_speakers: None,
             draft_hints: false,
             keyterms: None,
@@ -226,6 +233,11 @@ impl TranscribePolicy {
         validate_prompt(self.prompt.as_deref())?;
         if let Some(keyterms) = &self.keyterms {
             validate_keyterms(keyterms)?;
+        }
+        if let Some(threshold) = self.qa_flag_threshold
+            && (!threshold.is_finite() || !(0.0..=1.0).contains(&threshold))
+        {
+            return Err("qa_flag_threshold must be between 0 and 1".into());
         }
         if let Some(find_replace) = &self.find_replace {
             validate_find_replace(find_replace)?;
@@ -730,6 +742,10 @@ async fn transcribe_window(
                 word.start_ms += offset_ms;
                 word.end_ms += offset_ms;
             }
+            for span in &mut utterance.contested_spans {
+                span.start_ms += offset_ms;
+                span.end_ms += offset_ms;
+            }
         }
         if let Some(stages) = stages {
             let value = serde_json::to_value(&fresh).map_err(|error| {
@@ -807,13 +823,34 @@ fn silence_aware_window_end(samples: &[i16], window_samples: usize) -> usize {
 /// Runs several transcribers concurrently and merges successes with ROVER voting.
 pub struct MultiModelTranscriber {
     models: Vec<(Box<dyn Transcriber>, f32)>,
+    qa_flag_threshold: f64,
 }
 
 impl MultiModelTranscriber {
     /// Creates a multi-model transcriber with model voting weights.
     #[must_use]
     pub fn new(models: Vec<(Box<dyn Transcriber>, f32)>) -> Self {
-        Self { models }
+        Self {
+            models,
+            qa_flag_threshold: DEFAULT_QA_FLAG_THRESHOLD,
+        }
+    }
+
+    /// Sets the default review threshold used when a request does not override it.
+    #[must_use]
+    pub fn with_qa_flag_threshold(mut self, threshold: f64) -> Self {
+        self.qa_flag_threshold = threshold;
+        self
+    }
+
+    fn qa_flag_threshold(&self, policy: &TranscribePolicy) -> Result<f64, TranscribeError> {
+        let threshold = policy.qa_flag_threshold.unwrap_or(self.qa_flag_threshold);
+        if !threshold.is_finite() || !(0.0..=1.0).contains(&threshold) {
+            return Err(TranscribeError::new(
+                "qa_flag_threshold must be between 0 and 1",
+            ));
+        }
+        Ok(threshold)
     }
 
     fn eligible_models<'a>(
@@ -891,6 +928,7 @@ impl Transcriber for MultiModelTranscriber {
         if self.models.is_empty() {
             return Err(TranscribeError::new("no ASR models are configured"));
         }
+        let qa_flag_threshold = self.qa_flag_threshold(policy)?;
         let mut errors = Vec::new();
         let mut failures = Vec::new();
         let active = self.eligible_models(policy, &mut errors, &mut failures);
@@ -915,7 +953,7 @@ impl Transcriber for MultiModelTranscriber {
         for hypothesis in &hypotheses {
             push_unique(&mut warnings, hypothesis.transcript.warnings.clone());
         }
-        let mut transcript = rover_vote_hypotheses(hypotheses)?;
+        let mut transcript = rover_vote_hypotheses_with_threshold(hypotheses, qa_flag_threshold)?;
         push_unique(&mut transcript.warnings, warnings);
         merge_model_provenance(&mut transcript.model_provenance, failures);
         Ok(transcript)
@@ -950,6 +988,7 @@ impl Transcriber for MultiModelTranscriber {
         if self.models.is_empty() {
             return Err(TranscribeError::new("no ASR models are configured"));
         }
+        let qa_flag_threshold = self.qa_flag_threshold(policy)?;
         let mut errors = Vec::new();
         let mut failures = Vec::new();
         let active = self.eligible_models(policy, &mut errors, &mut failures);
@@ -974,7 +1013,7 @@ impl Transcriber for MultiModelTranscriber {
         for hypothesis in &hypotheses {
             push_unique(&mut warnings, hypothesis.transcript.warnings.clone());
         }
-        let mut transcript = rover_vote_hypotheses(hypotheses)?;
+        let mut transcript = rover_vote_hypotheses_with_threshold(hypotheses, qa_flag_threshold)?;
         push_unique(&mut transcript.warnings, warnings);
         merge_model_provenance(&mut transcript.model_provenance, failures);
         Ok(transcript)
@@ -1322,6 +1361,9 @@ fn assign_speakers(utterances: &mut Vec<Utterance>, turns: &[DiarizationTurn]) {
     }
     let mut result = Vec::new();
     for mut utterance in utterances.drain(..) {
+        let agreement_score = utterance.agreement_score;
+        let flagged_for_review = utterance.flagged_for_review;
+        let contested_spans = utterance.contested_spans.clone();
         if utterance.words.is_empty() {
             if let Some(speaker) = best_speaker(utterance.start_ms, utterance.end_ms, turns) {
                 utterance.speaker = Some(Speaker {
@@ -1360,7 +1402,9 @@ fn assign_speakers(utterances: &mut Vec<Utterance>, turns: &[DiarizationTurn]) {
             .iter()
             .all(|(_, group)| group.iter().all(|(_, offset)| offset.is_some()));
         let mut previous_end = 0usize;
+        let mut group_word_start = 0usize;
         for (index, (speaker, group)) in groups.into_iter().enumerate() {
+            let group_len = group.len();
             let start_ms = group
                 .first()
                 .map_or(utterance.start_ms, |(word, _)| word.start_ms);
@@ -1382,7 +1426,9 @@ fn assign_speakers(utterances: &mut Vec<Utterance>, turns: &[DiarizationTurn]) {
             } else {
                 group.iter().map(|(word, _)| word.text.as_str()).collect()
             };
-            let words = group.into_iter().map(|(word, _)| word).collect();
+            let words: Vec<Word> = group.into_iter().map(|(word, _)| word).collect();
+            let split_spans = remap_contested_spans(&contested_spans, group_word_start, &words);
+            group_word_start += group_len;
             result.push(Utterance {
                 id: uuid::Uuid::new_v4(),
                 start_ms,
@@ -1394,11 +1440,61 @@ fn assign_speakers(utterances: &mut Vec<Utterance>, turns: &[DiarizationTurn]) {
                     name: None,
                 }),
                 words,
+                agreement_score,
+                flagged_for_review,
+                contested_spans: split_spans,
                 keyterms: Vec::new(),
             });
         }
     }
     *utterances = result;
+}
+
+fn remap_contested_spans(
+    spans: &[ContestedSpan],
+    original_start: usize,
+    words: &[Word],
+) -> Vec<ContestedSpan> {
+    let Some(original_end) = original_start
+        .checked_add(words.len())
+        .and_then(|end| end.checked_sub(1))
+    else {
+        return Vec::new();
+    };
+    spans
+        .iter()
+        .filter_map(|span| {
+            let start = span.start_word.max(original_start);
+            let end = span.end_word.min(original_end);
+            if start > end {
+                return None;
+            }
+            let start_word = start - original_start;
+            let end_word = end - original_start;
+            let slice = &words[start_word..=end_word];
+            let first = slice.first()?;
+            let last = slice.last()?;
+            let mut text = String::new();
+            for word in slice {
+                let trimmed = word.text.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if !text.is_empty() && !rover::joins_without_space(&text, trimmed, false) {
+                    text.push(' ');
+                }
+                text.push_str(trimmed);
+            }
+            Some(ContestedSpan {
+                start_word,
+                end_word,
+                start_ms: first.start_ms,
+                end_ms: last.end_ms,
+                text,
+                margin: span.margin,
+            })
+        })
+        .collect()
 }
 
 fn word_offsets(text: &str, words: &[Word]) -> Vec<Option<(usize, usize)>> {
@@ -2271,6 +2367,9 @@ impl Transcriber for PrimaryHttpTranscriber {
                 text,
                 speaker: None,
                 words,
+                agreement_score: None,
+                flagged_for_review: false,
+                contested_spans: Vec::new(),
                 keyterms: Vec::new(),
             }],
             model_provenance: vec![self.model.provenance(
@@ -2542,6 +2641,9 @@ impl Transcriber for SecondaryHttpTranscriber {
                 text: parsed.text,
                 speaker: None,
                 words,
+                agreement_score: None,
+                flagged_for_review: false,
+                contested_spans: Vec::new(),
                 keyterms: Vec::new(),
             }],
             model_provenance: vec![self.model.provenance(
@@ -2603,6 +2705,9 @@ impl Transcriber for SecondaryHttpTranscriber {
                 text: parsed.text,
                 speaker: None,
                 words,
+                agreement_score: None,
+                flagged_for_review: false,
+                contested_spans: Vec::new(),
                 keyterms: Vec::new(),
             }],
             model_provenance: vec![self.model.provenance(
@@ -2979,6 +3084,9 @@ mod tests {
                         confidence: Some(1.0),
                         estimated: false,
                     }],
+                    agreement_score: None,
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                 }],
                 model_provenance: Vec::new(),
@@ -3176,6 +3284,9 @@ mod tests {
             end_ms: 900,
             text: "hello world".into(),
             speaker: None,
+            agreement_score: None,
+            flagged_for_review: false,
+            contested_spans: Vec::new(),
             words: vec![
                 Word {
                     id: uuid::Uuid::new_v4(),
@@ -3234,6 +3345,9 @@ mod tests {
                     estimated: false,
                 },
             ],
+            agreement_score: None,
+            flagged_for_review: false,
+            contested_spans: Vec::new(),
             keyterms: Vec::new(),
         }];
         assign_speakers(&mut utterances, &turns);
@@ -3281,12 +3395,108 @@ mod tests {
                     estimated: false,
                 },
             ],
+            agreement_score: None,
+            flagged_for_review: false,
+            contested_spans: Vec::new(),
             keyterms: Vec::new(),
         }];
         assign_speakers(&mut utterances, &turns);
         assert_eq!(utterances.len(), 2);
         assert_eq!(utterances[0].text, "hello");
         assert_eq!(utterances[1].text, " world");
+    }
+
+    #[test]
+    fn split_remaps_contested_span_indices_text_and_times() {
+        let turns = vec![
+            DiarizationTurn {
+                start_ms: 0,
+                end_ms: 1_000,
+                speaker: "a".into(),
+            },
+            DiarizationTurn {
+                start_ms: 1_000,
+                end_ms: 2_000,
+                speaker: "b".into(),
+            },
+        ];
+        let words: Vec<Word> = ["one", "two", "three", "four"]
+            .iter()
+            .enumerate()
+            .map(|(index, text)| Word {
+                id: uuid::Uuid::new_v4(),
+                start_ms: index as u64 * 500,
+                end_ms: (index as u64 + 1) * 500,
+                text: (*text).into(),
+                confidence: None,
+                estimated: false,
+            })
+            .collect();
+        let mut utterances = vec![Utterance {
+            id: uuid::Uuid::new_v4(),
+            start_ms: 0,
+            end_ms: 2_000,
+            text: "one two three four".into(),
+            speaker: None,
+            words,
+            agreement_score: Some(0.5),
+            flagged_for_review: true,
+            contested_spans: vec![
+                ContestedSpan {
+                    start_word: 0,
+                    end_word: 3,
+                    start_ms: 0,
+                    end_ms: 2_000,
+                    text: "one two three four".into(),
+                    margin: 0.4,
+                },
+                ContestedSpan {
+                    start_word: 2,
+                    end_word: 3,
+                    start_ms: 1_000,
+                    end_ms: 2_000,
+                    text: "three four".into(),
+                    margin: 0.3,
+                },
+            ],
+            keyterms: Vec::new(),
+        }];
+        assign_speakers(&mut utterances, &turns);
+        assert_eq!(utterances.len(), 2);
+        assert_eq!(utterances[0].words.len(), 2);
+        assert_eq!(utterances[1].words.len(), 2);
+        assert_eq!(
+            utterances[0].contested_spans,
+            vec![ContestedSpan {
+                start_word: 0,
+                end_word: 1,
+                start_ms: 0,
+                end_ms: 1_000,
+                text: "one two".into(),
+                margin: 0.4,
+            }]
+        );
+        assert_eq!(
+            utterances[1].contested_spans,
+            vec![
+                ContestedSpan {
+                    start_word: 0,
+                    end_word: 1,
+                    start_ms: 1_000,
+                    end_ms: 2_000,
+                    text: "three four".into(),
+                    margin: 0.4,
+                },
+                ContestedSpan {
+                    start_word: 0,
+                    end_word: 1,
+                    start_ms: 1_000,
+                    end_ms: 2_000,
+                    text: "three four".into(),
+                    margin: 0.3,
+                },
+            ]
+        );
     }
 
     #[test]
@@ -3335,6 +3545,9 @@ mod tests {
                     estimated: false,
                 },
             ],
+            agreement_score: None,
+            flagged_for_review: false,
+            contested_spans: Vec::new(),
             keyterms: Vec::new(),
         }];
         assign_speakers(&mut utterances, &turns);
@@ -3364,6 +3577,9 @@ mod tests {
             text: "only b".into(),
             speaker: None,
             words: Vec::new(),
+            agreement_score: None,
+            flagged_for_review: false,
+            contested_spans: Vec::new(),
             keyterms: Vec::new(),
         }];
         assign_speakers(&mut utterances, &turns);
@@ -3691,6 +3907,12 @@ mod tests {
             }))
             .is_ok()
         );
+        assert!(validate_policy_json(&serde_json::json!({"qa_flag_threshold": 0.5})).is_ok());
+        for invalid in [-0.1, 1.1, 2.0] {
+            let error = validate_policy_json(&serde_json::json!({"qa_flag_threshold": invalid}))
+                .unwrap_err();
+            assert_eq!(error, "qa_flag_threshold must be between 0 and 1");
+        }
         assert!(validate_policy_json(&serde_json::Value::Null).is_ok());
     }
 
@@ -4079,6 +4301,9 @@ mod tests {
                         confidence: None,
                         estimated: false,
                     }],
+                    agreement_score: None,
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                 }],
                 model_provenance: Vec::new(),
@@ -4279,6 +4504,9 @@ mod tests {
                     text: format!("{}-{call}", self.label),
                     speaker: None,
                     words: Vec::new(),
+                    agreement_score: None,
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                 }],
                 model_provenance: Vec::new(),
@@ -4428,6 +4656,9 @@ mod tests {
                         confidence: Some(0.9),
                         estimated: false,
                     }],
+                    agreement_score: None,
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                 }],
                 model_provenance: Vec::new(),
@@ -4625,6 +4856,9 @@ mod tests {
                     text: self.words.join(" "),
                     speaker: None,
                     words,
+                    agreement_score: None,
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                 }],
                 model_provenance: Vec::new(),
@@ -4862,5 +5096,73 @@ mod tests {
             .unwrap();
         assert_eq!(result.language.as_deref(), Some("zh"));
         assert_eq!(result.utterances[0].text, "我今天感觉很焦虑");
+    }
+
+    #[tokio::test]
+    async fn multi_model_applies_global_and_request_thresholds() {
+        let build = || {
+            let (first, _) = stub(vec!["hello"], Some("en"), Some(QWEN3_LANGUAGES));
+            let (second, _) = stub(vec!["hello", "extra"], Some("en"), Some(WHISPER_LANGUAGES));
+            let (third, _) = stub(vec!["hello"], Some("en"), Some(PARAKEET_LANGUAGES));
+            MultiModelTranscriber::new(vec![
+                (Box::new(first), 1.0),
+                (Box::new(second), 1.0),
+                (Box::new(third), 1.0),
+            ])
+        };
+        let audio = AudioInput {
+            bytes: &[],
+            media_type: "audio/wav",
+        };
+        let default = build()
+            .transcribe(audio, &TranscribePolicy::default())
+            .await
+            .unwrap();
+        assert!(default.utterances[0].flagged_for_review);
+
+        let lenient = build()
+            .with_qa_flag_threshold(0.5)
+            .transcribe(audio, &TranscribePolicy::default())
+            .await
+            .unwrap();
+        assert!(!lenient.utterances[0].flagged_for_review);
+
+        let strict_policy = TranscribePolicy {
+            qa_flag_threshold: Some(0.9),
+            ..Default::default()
+        };
+        let strict = build()
+            .with_qa_flag_threshold(0.5)
+            .transcribe(audio, &strict_policy)
+            .await
+            .unwrap();
+        assert!(strict.utterances[0].flagged_for_review);
+
+        let invalid = TranscribePolicy {
+            qa_flag_threshold: Some(1.5),
+            ..Default::default()
+        };
+        assert!(build().transcribe(audio, &invalid).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn multi_model_with_one_surviving_model_is_unscored() {
+        let (first, _) = stub(vec!["hello"], Some("en"), Some(QWEN3_LANGUAGES));
+        let transcriber = MultiModelTranscriber::new(vec![
+            (Box::new(first), 1.0),
+            (Box::new(FailingTranscriber), 1.0),
+        ]);
+        let result = transcriber
+            .transcribe(
+                AudioInput {
+                    bytes: &[],
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.utterances[0].agreement_score, None);
+        assert!(!result.utterances[0].flagged_for_review);
     }
 }

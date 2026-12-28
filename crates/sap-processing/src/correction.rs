@@ -311,6 +311,9 @@ mod tests {
                             estimated: false,
                         })
                         .collect(),
+                    agreement_score: None,
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                 })
                 .collect(),
@@ -338,6 +341,9 @@ mod tests {
                     estimated: false,
                 })
                 .collect(),
+            agreement_score: None,
+            flagged_for_review: false,
+            contested_spans: Vec::new(),
             keyterms: Vec::new(),
         };
         Transcript {
@@ -435,6 +441,9 @@ mod tests {
                 text: "helo world".into(),
                 speaker: None,
                 words: Vec::new(),
+                agreement_score: None,
+                flagged_for_review: false,
+                contested_spans: Vec::new(),
                 keyterms: Vec::new(),
             }],
             model_provenance: Vec::new(),

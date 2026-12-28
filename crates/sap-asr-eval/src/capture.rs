@@ -8,6 +8,20 @@ use sap_domain::{Transcript, Word};
 use sap_processing::{AudioInput, TranscribeError, TranscribePolicy, Transcriber};
 use serde::{Deserialize, Serialize};
 
+/// Saved utterance-level agreement metadata for threshold calibration.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CapturedUtterance {
+    /// Recognized text for this utterance.
+    #[serde(default)]
+    pub text: String,
+    /// Consensus agreement score, or `None` when unscored.
+    #[serde(default)]
+    pub agreement_score: Option<f64>,
+    /// Whether agreement was below the review threshold.
+    #[serde(default)]
+    pub flagged_for_review: bool,
+}
+
 /// Saved word-level hypothesis for one chunk or consensus output.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct CapturedTranscript {
@@ -23,6 +37,9 @@ pub struct CapturedTranscript {
     /// Word-level hypothesis with timing and confidence.
     #[serde(default)]
     pub words: Vec<Word>,
+    /// Per-utterance agreement values when consensus scoring ran.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub qa_utterances: Vec<CapturedUtterance>,
 }
 
 impl CapturedTranscript {
@@ -52,11 +69,29 @@ impl CapturedTranscript {
                 })
                 .collect();
         }
+        let qa_utterances = if transcript
+            .utterances
+            .iter()
+            .any(|utterance| utterance.agreement_score.is_some())
+        {
+            transcript
+                .utterances
+                .iter()
+                .map(|utterance| CapturedUtterance {
+                    text: utterance.text.clone(),
+                    agreement_score: utterance.agreement_score,
+                    flagged_for_review: utterance.flagged_for_review,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         Self {
             index,
             language: transcript.language.clone(),
             text,
             words,
+            qa_utterances,
         }
     }
 }

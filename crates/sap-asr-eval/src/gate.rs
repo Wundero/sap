@@ -773,6 +773,7 @@ mod tests {
                 language: Some("en".into()),
                 text: text.into(),
                 words: Vec::new(),
+                qa_utterances: Vec::new(),
             }],
             latency_ms: Some(latency_ms),
             audio_ms: Some(1_000),

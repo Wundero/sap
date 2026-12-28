@@ -185,6 +185,9 @@ fn utterance_from_segment(segment: &WhisperSegment) -> Utterance {
         text: tokens.join(" "),
         speaker: None,
         words,
+        agreement_score: None,
+        flagged_for_review: false,
+        contested_spans: Vec::new(),
         keyterms: Vec::new(),
     }
 }

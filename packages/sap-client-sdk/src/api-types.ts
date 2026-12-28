@@ -1708,6 +1708,27 @@ export interface components {
             /** @description Non-fatal processing notes, such as models that ignored biasing options. */
             warnings?: string[];
         };
+        /** @description A run of words where consensus models disagreed. */
+        TranscriptContestedSpan: {
+            /**
+             * Format: int64
+             * @description End offset of the span in milliseconds.
+             */
+            end_ms: number;
+            /** @description Last word index in the utterance, inclusive. */
+            end_word: number;
+            /** @description Mean vote margin across the span, below `0.6`. */
+            margin: number;
+            /**
+             * Format: int64
+             * @description Start offset of the span in milliseconds.
+             */
+            start_ms: number;
+            /** @description First word index in the utterance, inclusive. */
+            start_word: number;
+            /** @description Text of the contested words. */
+            text: string;
+        };
         TranscriptReadyEventData: {
             job_id: string;
             transcript_id: string;
@@ -1740,10 +1761,19 @@ export interface components {
         /** @description One contiguous spoken unit. */
         TranscriptUtterance: {
             /**
+             * Format: double
+             * @description Consensus agreement score in `[0.0, 1.0]`, or `None` when unscored.
+             */
+            agreement_score: number | null;
+            /** @description Contested word runs detected by multi-model consensus. */
+            contested_spans: components["schemas"]["TranscriptContestedSpan"][];
+            /**
              * Format: int64
              * @description End offset in milliseconds.
              */
             end_ms: number;
+            /** @description Whether agreement fell below the review threshold. */
+            flagged_for_review: boolean;
             /**
              * Format: uuid
              * @description Stable identifier used to revise this unit without replacing the transcript.

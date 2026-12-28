@@ -124,6 +124,9 @@ mod tests {
             }),
             words: Vec::new(),
             keyterms: Vec::new(),
+            agreement_score: None,
+            flagged_for_review: false,
+            contested_spans: Vec::new(),
         }
     }
 

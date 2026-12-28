@@ -30,8 +30,8 @@ pub use speakers::{
     MAX_SPEAKER_LABELS, validate_candidate_names, validate_speaker_ids, validate_speaker_labels,
 };
 pub use transcript::{
-    ModelProvenance, ModelPurpose, ModelStatus, Speaker, Transcript, TranscriptStatus, Utterance,
-    Word,
+    ContestedSpan, ModelProvenance, ModelPurpose, ModelStatus, Speaker, Transcript,
+    TranscriptStatus, Utterance, Word,
 };
 
 use serde::{Deserialize, Serialize};
@@ -185,6 +185,17 @@ mod tests {
         assert_eq!(JobId::new().0.get_version_num(), 7);
         assert_eq!(SessionId::new().0.get_version_num(), 7);
         assert_eq!(RecordingId::new().0.get_version_num(), 7);
+    }
+
+    #[test]
+    fn utterance_qa_fields_default_for_legacy_json() {
+        let utterance: Utterance = serde_json::from_str(
+            r#"{"id":"00000000-0000-0000-0000-000000000000","start_ms":0,"end_ms":1,"text":"hi","speaker":null,"words":[]}"#,
+        )
+        .unwrap();
+        assert_eq!(utterance.agreement_score, None);
+        assert!(!utterance.flagged_for_review);
+        assert!(utterance.contested_spans.is_empty());
     }
 
     #[test]

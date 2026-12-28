@@ -26,6 +26,26 @@ consistent.
 
 Provisional live transcript writing replaces the current provisional row and is emitted as a recording event; it is not retained as final revision history. When a session's final job completes, provisional rows are marked superseded and the final becomes the current transcript. Re-running transcription marks older final rows superseded and records a new final revision.
 
+## Agreement metadata
+
+Each utterance serializes three QA fields in API responses:
+
+- `agreement_score`: number in `[0, 1]` where higher means stronger model agreement, or
+  `null` when the utterance was produced by only one contributing model and is therefore
+  unscored. Two-model consensus uses `1 - WER`; three or more models use the mean per-word
+  ROVER vote margin.
+- `flagged_for_review`: `true` when the agreement score is below the configured review
+  threshold. Unscored utterances are never flagged.
+- `contested_spans`: array of `{start_word, end_word, start_ms, end_ms, text, margin}`
+  runs from three-model-plus consensus where word margins fell below `0.6`. Two-model and
+  unscored utterances return an empty array.
+
+The review threshold defaults to `0.7`, can be set globally with
+`SAP_QA_FLAG_THRESHOLD` or `[worker].qa_flag_threshold`, and can be overridden per job or
+recording policy with `qa_flag_threshold` in `[0, 1]`. Older stored transcripts without
+these fields deserialize with `agreement_score: null`, `flagged_for_review: false`, and
+no contested spans.
+
 ## Model provenance
 
 Every final and provisional transcript carries `model_provenance`, a list of `ModelProvenance`

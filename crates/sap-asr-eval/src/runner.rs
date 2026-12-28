@@ -1331,6 +1331,7 @@ pub fn rescore_with_config_strict(
         } else {
             let mut texts = Vec::new();
             let mut words = Vec::new();
+            let mut qa_utterances = Vec::new();
             let mut language = None;
             let mut failure = None;
             for hypotheses in chunks_by_index.into_values() {
@@ -1349,6 +1350,7 @@ pub fn rescore_with_config_strict(
                     texts.push(chunk.text);
                 }
                 words.extend(chunk.words);
+                qa_utterances.extend(chunk.qa_utterances);
             }
             if let Some(error) = failure {
                 SystemResult {
@@ -1368,6 +1370,7 @@ pub fn rescore_with_config_strict(
                         language,
                         text,
                         words,
+                        qa_utterances,
                     }],
                     latency_ms: None,
                     audio_ms: None,
@@ -1419,6 +1422,9 @@ fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
             text: chunk.text.clone(),
             speaker: None,
             words,
+            agreement_score: None,
+            flagged_for_review: false,
+            contested_spans: Vec::new(),
             keyterms: Vec::new(),
         }]
     };
@@ -1631,6 +1637,9 @@ mod tests {
                     text: self.text.clone(),
                     speaker: None,
                     words,
+                    agreement_score: None,
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                 }],
                 model_provenance: Vec::new(),
@@ -1675,6 +1684,9 @@ mod tests {
                         confidence: Some(1.0),
                         estimated: false,
                     }],
+                    agreement_score: None,
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                 }],
                 model_provenance: Vec::new(),
@@ -2782,6 +2794,7 @@ mod tests {
                             language: Some(language.into()),
                             text: text.into(),
                             words: vec![word(text)],
+                            qa_utterances: Vec::new(),
                         }],
                         latency_ms: None,
                         audio_ms: None,
@@ -2840,6 +2853,7 @@ mod tests {
                             language: Some("en".into()),
                             text: "hello".into(),
                             words: Vec::new(),
+                            qa_utterances: Vec::new(),
                         }],
                         latency_ms: None,
                         audio_ms: None,

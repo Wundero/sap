@@ -1178,6 +1178,43 @@ mod tests {
         .unwrap();
         assert!(rendered.contains("Filtered data:"));
         assert!(rendered.contains("eval_only=1"));
+
+        let rendered = execute(&[
+            "report".into(),
+            "--corpus".into(),
+            corpus_path.display().to_string(),
+            "--run".into(),
+            output_path.display().to_string(),
+            "--models".into(),
+            models_path.display().to_string(),
+        ])
+        .await
+        .unwrap();
+        assert!(rendered.contains("Filtered data:"));
+        assert!(rendered.contains("tuning"));
+        assert!(rendered.contains("eval_only=1"));
+        let json = execute(&[
+            "report".into(),
+            "--corpus".into(),
+            corpus_path.display().to_string(),
+            "--run".into(),
+            output_path.display().to_string(),
+            "--models".into(),
+            models_path.display().to_string(),
+            "--json".into(),
+        ])
+        .await
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["excluded_by_allowed_uses"][0]["purpose"], "tuning");
+        assert_eq!(value["excluded_by_allowed_uses"][0]["items"], 1);
+        assert!(
+            value["systems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|system| system["missing_items"] == 0)
+        );
     }
 
     #[tokio::test]

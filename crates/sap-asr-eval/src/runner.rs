@@ -1217,18 +1217,18 @@ pub fn rescore_with_config_strict(
         .map(|model| (model.name.as_str(), model))
         .collect();
     let mut rescored = filtered;
-    if let Some(excluded) = excluded {
+    if let Some(excluded) = &excluded {
         if let Some(existing) = rescored
             .excluded_by_allowed_uses
             .iter_mut()
             .find(|entry| entry.purpose == AllowedUse::Tuning)
         {
             existing.items += excluded.items;
-            for (source, count) in excluded.sources {
-                *existing.sources.entry(source).or_default() += count;
+            for (source, count) in &excluded.sources {
+                *existing.sources.entry(source.clone()).or_default() += count;
             }
         } else {
-            rescored.excluded_by_allowed_uses.push(excluded);
+            rescored.excluded_by_allowed_uses.push(excluded.clone());
         }
     }
     for spec in &mut rescored.models {
@@ -2331,6 +2331,18 @@ mod tests {
         );
         assert_eq!(rescored.excluded_by_allowed_uses, vec![excluded.unwrap()]);
 
+        let prior_exclusions = rescored.excluded_by_allowed_uses.clone();
+        let (rescored_again, excluded_again) =
+            rescore_with_config_strict(&rescored, &config, false).unwrap();
+        assert_eq!(excluded_again, None);
+        assert_eq!(rescored_again.excluded_by_allowed_uses, prior_exclusions);
+        assert_eq!(
+            rescored_again.systems["consensus"]
+                .keys()
+                .collect::<Vec<_>>(),
+            vec!["one"]
+        );
+
         let error = rescore_with_config_strict(&record, &config, true).unwrap_err();
         assert!(error.to_string().contains("strict"));
         assert!(error.to_string().contains("eval_only"));
@@ -2343,6 +2355,103 @@ mod tests {
             RescoreError::AllowedUse(AllowedUseError::Empty { .. })
         ));
         assert!(error.to_string().contains("tuning"));
+    }
+
+    #[tokio::test]
+    async fn resume_clears_stale_tuning_exclusions_from_rescored_run() {
+        let directory = tempfile::tempdir().unwrap();
+        write_audio(&directory.path().join("one.wav"));
+        write_audio(&directory.path().join("two.wav"));
+        let mut corpus = two_item_corpus();
+        corpus.schema = 2;
+        corpus.sources = BTreeMap::from([
+            (
+                "open".into(),
+                Source {
+                    allowed_uses: vec![AllowedUse::Evaluation, AllowedUse::Tuning],
+                },
+            ),
+            (
+                "eval_only".into(),
+                Source {
+                    allowed_uses: vec![AllowedUse::Evaluation],
+                },
+            ),
+            (
+                "tuning_only".into(),
+                Source {
+                    allowed_uses: vec![AllowedUse::Tuning],
+                },
+            ),
+        ]);
+        corpus.items[0].source_id = Some("open".into());
+        corpus.items[1].source_id = Some("eval_only".into());
+        let mut third = corpus.items[1].clone();
+        third.id = "three".into();
+        third.session = "s3".into();
+        third.audio.path = "three.wav".into();
+        third.source_id = Some("tuning_only".into());
+        corpus.items.push(third);
+        let run_models = || -> Vec<(ModelSpec, Box<dyn Transcriber>)> {
+            vec![
+                (spec("first", 1.0), Box::new(Fixed::text("hello"))),
+                (spec("second", 1.0), Box::new(Fixed::text("world"))),
+            ]
+        };
+        let record = run_with_transcribers(
+            &corpus,
+            directory.path(),
+            1_000,
+            serde_json::Value::Null,
+            run_models(),
+        )
+        .await
+        .unwrap();
+        let config = RunnerConfig {
+            window_ms: 1_000,
+            settings: serde_json::Value::Null,
+            stage: ModelStage::Asr,
+            mode: EvaluationMode::Consensus,
+            language_mode: LanguageMode::Given,
+            models: vec![model_config("first", 1.0), model_config("second", 1.0)],
+        };
+        let (rescored, _) = rescore_with_config_strict(&record, &config, false).unwrap();
+        assert_eq!(
+            rescored.systems["consensus"].keys().collect::<Vec<_>>(),
+            vec!["one"]
+        );
+        assert!(
+            rescored
+                .excluded_by_allowed_uses
+                .iter()
+                .any(|entry| entry.purpose == AllowedUse::Tuning)
+        );
+
+        let resumed = run_with_transcribers_options(
+            &corpus,
+            directory.path(),
+            1_000,
+            serde_json::Value::Null,
+            run_models(),
+            RunOptions {
+                existing: Some(rescored),
+                ..RunOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            resumed.systems["consensus"].keys().collect::<Vec<_>>(),
+            vec!["one", "two"]
+        );
+        assert_eq!(
+            resumed.excluded_by_allowed_uses,
+            vec![ExcludedItems {
+                purpose: AllowedUse::Evaluation,
+                items: 1,
+                sources: BTreeMap::from([("tuning_only".into(), 1)]),
+            }]
+        );
     }
 
     #[tokio::test]

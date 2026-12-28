@@ -1015,7 +1015,10 @@ async fn e2e_mixed_corpus_skips_disallowed_items_and_records_uses() {
         items: 1,
         sources: BTreeMap::from([("tuning_only".into(), 1)]),
     };
-    assert_eq!(outcome.report.excluded_by_allowed_uses, vec![expected_excluded.clone()]);
+    assert_eq!(
+        outcome.report.excluded_by_allowed_uses,
+        vec![expected_excluded.clone()]
+    );
     assert!(outcome.report.render_text().contains("Filtered data:"));
     assert!(outcome.report.render_text().contains("tuning_only=1"));
     assert_eq!(
@@ -1031,7 +1034,10 @@ async fn e2e_mixed_corpus_skips_disallowed_items_and_records_uses() {
         outcome.run.allowed_uses["one"].allowed_uses,
         vec![AllowedUse::Evaluation, AllowedUse::Tuning]
     );
-    assert_eq!(outcome.run.excluded_by_allowed_uses, vec![expected_excluded]);
+    assert_eq!(
+        outcome.run.excluded_by_allowed_uses,
+        vec![expected_excluded]
+    );
 }
 
 fn upload_only_config(server: &str, database: &str) -> E2eConfig {

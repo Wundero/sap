@@ -6,8 +6,6 @@ edition = "2024"
 
 [features]
 acoustic-wake = ["sap-wake/sherpa"]
-candle-cuda = ["sap-candle/cuda"]
-candle-metal = ["sap-candle/metal"]
 
 [[bin]]
 name = "sap"

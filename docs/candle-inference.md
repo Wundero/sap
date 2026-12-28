@@ -11,8 +11,9 @@ them.
 `crates/sap-candle` provides the `native` backend factory using Candle 0.11.1:
 
 - Architecture `whisper` (Whisper model directory packaged as a tar archive or an
-  unpacked directory) on CPU, or CUDA/Metal when built with the optional `cuda`/`metal`
-  crate features (`--features candle-cuda` on `sap-server`).
+  unpacked directory) on CPU, or CUDA/Metal when built with the optional `sap-candle` `cuda`/`metal`
+  features (`cargo build -p sap-server --features sap-candle/cuda` or
+  `--features sap-candle/metal`).
 - The model manifest must declare `architecture = "whisper"`, `backend = "native"`,
   and `stages = ["asr"]`.
 - The weight artifact is a tar archive containing `config.json`, `tokenizer.json`, and

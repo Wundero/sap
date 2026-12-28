@@ -214,6 +214,7 @@ mod tests {
                 ModelStatus::Failed,
                 Some("old".into()),
             )],
+            warnings: Vec::new(),
         };
         ensure_model_provenance(
             &mut transcript,

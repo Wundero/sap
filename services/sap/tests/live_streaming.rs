@@ -334,8 +334,10 @@ async fn reconnect_past_old_cap_keeps_absolute_offset() {
                     text: "earlier".into(),
                     speaker: None,
                     words: Vec::new(),
+                    keyterms: Vec::new(),
                 }],
                 model_provenance: Vec::new(),
+                warnings: Vec::new(),
             },
         )
         .await
@@ -369,8 +371,10 @@ async fn track_publish_supersedes_legacy_null_track_row() {
             text: "legacy".into(),
             speaker: None,
             words: Vec::new(),
+            keyterms: Vec::new(),
         }],
         model_provenance: Vec::new(),
+        warnings: Vec::new(),
     };
     store
         .publish_provisional_transcript(sap_server::auth::LOCAL_OWNER, session, &legacy)
@@ -386,8 +390,10 @@ async fn track_publish_supersedes_legacy_null_track_row() {
             text: "current".into(),
             speaker: None,
             words: Vec::new(),
+            keyterms: Vec::new(),
         }],
         model_provenance: Vec::new(),
+        warnings: Vec::new(),
     };
     store
         .publish_provisional_transcript_track(

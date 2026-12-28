@@ -34,6 +34,7 @@ export interface Transcript {
   language?: string | null;
   utterances: TranscriptUtterance[];
   model_provenance?: ModelProvenance[];
+  warnings?: string[];
 }
 
 export type CorrectionKind = "replace" | "insert" | "delete";

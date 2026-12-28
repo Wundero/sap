@@ -36,7 +36,7 @@ pub(crate) struct CreateRecording {
     #[schema(nullable = false)]
     media_type: Option<String>,
     #[serde(default)]
-    #[schema(value_type = crate::wire::PolicyInput)]
+    #[schema(value_type = crate::wire::TranscribePolicy)]
     policy: Value,
     #[serde(default)]
     #[schema(value_type = Option<crate::wire::RollingCorrectionConfig>)]
@@ -132,6 +132,7 @@ pub(crate) async fn create_recording(
         request.rolling_correction.clone(),
     )
     .map_err(ApiError::BadRequest)?;
+    sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
     let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
     crate::compliance::validate_backends(&state, &requirements).await?;
     let draft_mode = request.draft_mode.unwrap_or(match request.source {
@@ -833,7 +834,7 @@ fn parse_range(value: Option<&str>, size: i64) -> Result<Option<(u64, u64)>, Api
 #[schema(as = RetryRecordingTranscription)]
 pub(crate) struct RetryRequest {
     #[serde(default)]
-    #[schema(value_type = crate::wire::PolicyInput, nullable = false)]
+    #[schema(value_type = crate::wire::TranscribePolicy, nullable = false)]
     policy: Option<Value>,
 }
 
@@ -898,6 +899,7 @@ pub(crate) async fn transcribe_again(
             policy
         }
     };
+    sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
     let requirements = state.compliance.requirements_for_policy(&policy);
     crate::compliance::validate_backends(&state, &requirements).await?;
     let Some(key) = key else {

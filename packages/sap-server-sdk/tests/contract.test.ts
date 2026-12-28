@@ -26,6 +26,9 @@ type Assert<Value extends true> = Value;
 type _OperationIdsMatchApiTypes = Assert<Equal<keyof typeof operations, keyof ApiOperations>>;
 type _ClientIdsMatchApiTypes = Assert<Equal<keyof GeneratedClient, keyof ApiOperations>>;
 type _CreateJobBody = Assert<Equal<RequestBodyFor<"createJob">, components["schemas"]["CreateJob"]>>;
+type _TranscribePolicyDraftHintsOptional = Assert<
+  Equal<components["schemas"]["TranscribePolicy"]["draft_hints"], boolean | undefined>
+>;
 type _CreateJobResponse = Assert<
   Equal<OperationResponse<"createJob">, components["schemas"]["CreatedJob"]>
 >;
@@ -313,6 +316,34 @@ describe("generated Zod contracts", () => {
         createdAt: "2026-12-23T10:00:00.000Z",
         data: { job_id: "job-1", audio_id: null },
       }).success,
+    ).toBe(true);
+  });
+
+  test("transcribe policy validates prompt and keyterms limits", () => {
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        prompt: "A board meeting about drug safety.",
+        keyterms: ["CBT", { keys: ["CBT", "see BT"] }],
+      }).success,
+    ).toBe(true);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({ prompt: "x".repeat(513) }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        keyterms: Array.from({ length: 129 }, (_, index) => `term${index}`),
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({ keyterms: [{ keys: [] }] }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        keyterms: [{ keys: ["CBT"], extra: true }],
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({ keyterms: ["CBT"] }).success,
     ).toBe(true);
   });
 

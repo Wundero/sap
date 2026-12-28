@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::KeytermMatch;
+
 /// Whether a transcript is still a live estimate or an authoritative result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -79,6 +81,10 @@ pub struct Utterance {
     pub speaker: Option<Speaker>,
     /// Words belonging to this unit.
     pub words: Vec<Word>,
+    /// Keyterm matches detected in this unit's text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schema(required = false)]
+    pub keyterms: Vec<KeytermMatch>,
 }
 
 /// The processing stage a model contributed to.
@@ -139,6 +145,10 @@ pub struct Transcript {
     #[serde(default)]
     #[schema(required = true)]
     pub model_provenance: Vec<ModelProvenance>,
+    /// Non-fatal processing notes, such as models that ignored biasing options.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schema(required = false)]
+    pub warnings: Vec<String>,
 }
 
 #[cfg(test)]
@@ -170,6 +180,7 @@ mod tests {
                 error: None,
                 manifest_id: Some("qwen3-asr-1.7b".into()),
             }],
+            warnings: Vec::new(),
         };
         let value = serde_json::to_value(&transcript).unwrap();
         assert_eq!(value["model_provenance"][0]["purpose"], "asr");

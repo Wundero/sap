@@ -203,6 +203,7 @@ mod tests {
                 language: None,
                 utterances: Vec::new(),
                 model_provenance: Vec::new(),
+                warnings: Vec::new(),
             })
         }
     }

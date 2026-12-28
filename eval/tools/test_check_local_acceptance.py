@@ -1,6 +1,8 @@
 """Tests for local acceptance checks in consensus and single-model modes."""
 
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -120,6 +122,34 @@ class LocalAcceptanceTest(unittest.TestCase):
         failures, _lines, transcripts = check_local_acceptance.check(
             criteria(), corpus(), single_run(), single_report()
         )
+        self.assertEqual(failures, [])
+        self.assertTrue(any("hello world" in line for line in transcripts))
+
+    def test_external_reference_file_loads_with_data_dir(self):
+        corpus = {
+            "items": [
+                {
+                    "id": "one",
+                    "domain": "misc",
+                    "origin": "natural",
+                    "reference": {
+                        "kind": "human_verified",
+                        "file": {"path": "references/one.json", "sha256": "a" * 64},
+                    },
+                }
+            ]
+        }
+        with tempfile.TemporaryDirectory() as data_dir:
+            references = Path(data_dir) / "references"
+            references.mkdir()
+            (references / "one.json").write_text(
+                json.dumps(
+                    {"segments": [{"language": "en", "text": "hello world"}]}
+                )
+            )
+            failures, _lines, transcripts = check_local_acceptance.check(
+                criteria(), corpus, single_run(), single_report(), data_dir=data_dir
+            )
         self.assertEqual(failures, [])
         self.assertTrue(any("hello world" in line for line in transcripts))
 

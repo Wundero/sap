@@ -540,6 +540,16 @@ fn report_command(args: &[String]) -> Result<String, String> {
             .resolve_references(data_dir)
             .map_err(|error| error.to_string())?;
     }
+    if let Some(item) = corpus
+        .items
+        .iter()
+        .find(|item| item.reference.file.is_some() && !item.reference.has_inline_text())
+    {
+        return Err(format!(
+            "item {:?} has an external reference file; pass --data-dir to load it",
+            item.id
+        ));
+    }
     corpus = corpus
         .filtered(&parse_filter(&parsed)?)
         .map_err(|error| error.to_string())?;
@@ -719,6 +729,7 @@ mod tests {
     fn run_record() -> RunRecord {
         RunRecord {
             corpus_version: "v1".into(),
+            item_ids: vec!["one".into()],
             window_ms: 30_000,
             settings: serde_json::Value::Null,
             stage: ModelStage::Asr,
@@ -817,6 +828,7 @@ mod tests {
         };
         RunRecord {
             corpus_version: corpus.version.clone(),
+            item_ids: corpus.items.iter().map(|item| item.id.clone()).collect(),
             window_ms: 30_000,
             settings: serde_json::Value::Null,
             stage: ModelStage::Asr,
@@ -933,6 +945,33 @@ mod tests {
             .await
             .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn report_rejects_external_references_without_data_dir() {
+        let directory = tempfile::tempdir().unwrap();
+        let corpus_path = directory.path().join("corpus.json");
+        let run_path = directory.path().join("run.json");
+        let mut external = corpus();
+        external.items[0].reference.segments.clear();
+        external.items[0].reference.file = Some(crate::manifest::ReferenceFile {
+            path: "references/one.json".into(),
+            url: None,
+            sha256: "a".repeat(64),
+        });
+        std::fs::write(&corpus_path, serde_json::to_vec(&external).unwrap()).unwrap();
+        std::fs::write(&run_path, serde_json::to_vec(&run_record()).unwrap()).unwrap();
+
+        let error = execute(&[
+            "report".into(),
+            "--corpus".into(),
+            corpus_path.display().to_string(),
+            "--run".into(),
+            run_path.display().to_string(),
+        ])
+        .await
+        .unwrap_err();
+        assert!(error.contains("--data-dir"), "{error}");
     }
 
     #[tokio::test]

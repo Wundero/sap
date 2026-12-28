@@ -1,13 +1,7 @@
 //! Diarization service entry point.
 
 use anyhow::Context;
-use axum::{
-    Router, middleware,
-    routing::{get, post},
-};
-use onnx_diarization::handler::{
-    AppState, SherpaDiarizer, SherpaEmbedder, diarize, embed, health, require_bearer,
-};
+use onnx_diarization::handler::{AppState, SherpaDiarizer, SherpaEmbedder, router};
 use sherpa_onnx::{
     FastClusteringConfig, OfflineSpeakerDiarizationConfig, OfflineSpeakerSegmentationModelConfig,
     OfflineSpeakerSegmentationPyannoteModelConfig, SpeakerEmbeddingExtractorConfig,
@@ -75,18 +69,7 @@ async fn main() -> anyhow::Result<()> {
     let internal_token = env::var("SAP_INTERNAL_TOKEN")
         .ok()
         .filter(|value| !value.is_empty());
-    let protected = Router::new()
-        .route("/diarize", post(diarize))
-        .route("/embed", post(embed))
-        .route_layer(middleware::from_fn_with_state(
-            internal_token,
-            require_bearer,
-        ))
-        .with_state(state);
-    let app = Router::new()
-        .route("/health", get(health))
-        .merge(protected)
-        .layer(TraceLayer::new_for_http());
+    let app = router(state, internal_token).layer(TraceLayer::new_for_http());
 
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}"))
         .await

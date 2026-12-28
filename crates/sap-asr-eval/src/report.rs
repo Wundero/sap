@@ -85,7 +85,7 @@ pub struct SystemReport {
     /// Speed, real-time factor, and GPU memory measurements.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub performance: Option<Performance>,
-    /// Language detection accuracy when language was auto-detected or reported.
+    /// Language detection accuracy for auto-detected runs, when measured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language_detection: Option<LanguageDetection>,
 }
@@ -773,10 +773,12 @@ pub fn compare_runs(
     split: Option<Split>,
 ) -> Result<SideBySideReport, ReportError> {
     let mut side_by_side_runs = Vec::new();
+    let mut selected_by_run = Vec::new();
     let mut group_order = Vec::<(String, String, ScoringUnit)>::new();
     let mut group_values: BTreeMap<(String, String), Vec<SideBySideValue>> = BTreeMap::new();
     for (label, run) in runs {
         let selected = select_system(run, system, label)?;
+        selected_by_run.push(selected.clone());
         let report = report_split(corpus, run, None, tolerance, split)?;
         let system_report = report
             .systems
@@ -826,16 +828,15 @@ pub fn compare_runs(
                 unit,
                 runs: runs
                     .iter()
-                    .map(|(label, _)| {
+                    .zip(&selected_by_run)
+                    .map(|((label, _), selected)| {
                         values
                             .iter()
                             .find(|value| &value.label == label)
                             .cloned()
                             .unwrap_or_else(|| SideBySideValue {
                                 label: label.clone(),
-                                system: values
-                                    .first()
-                                    .map_or_else(String::new, |value| value.system.clone()),
+                                system: selected.clone(),
                                 wer: None,
                                 counts: None,
                                 sessions: 0,
@@ -1002,7 +1003,7 @@ fn performance_summary(
         latencies[index.min(latencies.len() - 1)]
     });
     let real_time_factor =
-        (timed_items > 0 && audio_ms > 0).then(|| latency_ms as f64 / audio_ms as f64);
+        (timed_items > 0 && audio_ms > 0).then_some(latency_ms as f64 / audio_ms as f64);
     Some(Performance {
         timed_items,
         audio_ms,
@@ -1030,7 +1031,6 @@ fn language_detection(
         accuracy: None,
         by_language: BTreeMap::new(),
     };
-    let mut any_detected = false;
     for item in &corpus.items {
         if split.is_some_and(|split| item.split != split)
             || item.reference.kind != ReferenceKind::HumanVerified
@@ -1063,7 +1063,6 @@ fn language_detection(
             .or_default();
         counts.items += 1;
         if let Some(detected_language) = result.detected_language() {
-            any_detected = true;
             detection.detected += 1;
             counts.detected += 1;
             if same_language(detected_language, reference_language) {
@@ -1072,7 +1071,7 @@ fn language_detection(
             }
         }
     }
-    if detection.items == 0 || (run.language_mode != LanguageMode::Auto && !any_detected) {
+    if detection.items == 0 || run.language_mode != LanguageMode::Auto {
         return None;
     }
     detection.accuracy = Some(detection.correct as f64 / detection.items as f64);
@@ -1300,6 +1299,7 @@ mod tests {
     fn run(corpus: &Corpus, model: &str, consensus: &str) -> RunRecord {
         RunRecord {
             corpus_version: corpus.version.clone(),
+            item_ids: corpus.items.iter().map(|item| item.id.clone()).collect(),
             window_ms: 30_000,
             settings: serde_json::Value::Null,
             stage: crate::runner::ModelStage::Asr,
@@ -1584,6 +1584,10 @@ mod tests {
         assert!(text.contains("language detection: 1/2 correct (50.00%)"));
         assert!(text.contains("RTF 0.375"));
         assert!(text.contains("peak GPU memory: 1234 MiB"));
+
+        run.language_mode = LanguageMode::Given;
+        let given = crate::report::report(&corpus, &run, None, 0.0).unwrap();
+        assert!(given.systems[0].language_detection.is_none());
     }
 
     #[test]
@@ -1621,5 +1625,33 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(error, ReportError::SystemNotFound { .. }));
+    }
+
+    #[test]
+    fn side_by_side_missing_group_uses_each_runs_selected_system() {
+        let mut corpus = corpus();
+        corpus.items.truncate(2);
+        corpus.items[1].reference.segments[0].language = "fr".into();
+        corpus.items[1].reference.segments[0].text = "bonjour".into();
+        let legacy = run(&corpus, "hello world", "hello world");
+        let mut single = run(&corpus, "hello", "hello");
+        single.systems.remove("consensus");
+        single.systems.get_mut("one").unwrap().remove("b");
+        let comparison = compare_runs(
+            &corpus,
+            &[("legacy".into(), &legacy), ("single".into(), &single)],
+            None,
+            0.0,
+            Some(Split::Test),
+        )
+        .unwrap();
+        let french = comparison
+            .groups
+            .iter()
+            .find(|group| group.language == "fr")
+            .unwrap();
+        assert_eq!(french.runs[0].system, "consensus");
+        assert_eq!(french.runs[1].system, "one");
+        assert_eq!(french.runs[1].wer, None);
     }
 }

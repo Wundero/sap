@@ -1744,6 +1744,11 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
   writes `.retired_at` next to cached weights removed from a new snapshot; active
   bindings clear the marker (covering rollback), and the retention worker prunes
   retired cache directories only once `audit.retention_seconds` has elapsed.
+- **Gate and lifecycle fail closed on partial state**: resumed runs require the
+  recorded manifest commit from the first progress write; the gate counts missing
+  or failed diarization items even when an ASR system is selected; model versions
+  reject changed manifest TOML; and lifecycle manifest file writes run inside the
+  DB transaction hook so file errors roll the lifecycle change back.
 ## CI runner cost audit (2026-12-27)
 
 - **Billing exhaustion was driven by stacked-PR CI volume**: the private repo's December runs consumed ~2,119 actual job-minutes, or ~3,100 billed minutes after GitHub's per-job minute rounding, against GitHub Free's $12 included compute (~2,000 x64 Linux minutes). Dec 28 alone used ~1,108 actual job-minutes from two waves of merging `main` into ~40 PR branches. `ci.yml` had no concurrency cancellation, ran every job for every PR regardless of paths, and four sub-minute jobs (Python services x3, Client SDK React, Server SDK) each bill a full rounded minute. The Platform job is ~68% of successful-CI usage (avg 7.6 actual / 8.2 billed min); cache storage is 8.68 GB of the 10 GB limit, and one Playwright cache miss added 18 min to a run.

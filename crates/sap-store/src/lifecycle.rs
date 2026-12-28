@@ -44,6 +44,25 @@ impl Store {
         checksum: &str,
         manifest_toml: &str,
     ) -> Result<ModelPromotion, StoreError> {
+        self.activate_model_version_then(model_id, version, checksum, manifest_toml, |_| Ok(()))
+            .await
+    }
+
+    /// Publishes a model version and runs `publish` before committing the transaction.
+    ///
+    /// Any error from `publish` rolls the lifecycle change back so the database
+    /// never records an active version whose manifest file was not published.
+    pub async fn activate_model_version_then<F>(
+        &self,
+        model_id: &str,
+        version: &str,
+        checksum: &str,
+        manifest_toml: &str,
+        publish: F,
+    ) -> Result<ModelPromotion, StoreError>
+    where
+        F: FnOnce(&ModelPromotion) -> Result<(), StoreError>,
+    {
         let mut tx = self.pool.begin().await?;
         let existing = sqlx::query(
             "SELECT checksum, manifest_toml, active FROM model_versions \
@@ -58,6 +77,12 @@ impl Store {
             if existing_checksum != checksum {
                 return Err(StoreError::Conflict(format!(
                     "model '{model_id}' version '{version}' is immutable and already exists with checksum {existing_checksum}"
+                )));
+            }
+            let existing_manifest: String = row.try_get("manifest_toml")?;
+            if existing_manifest != manifest_toml {
+                return Err(StoreError::Conflict(format!(
+                    "model '{model_id}' version '{version}' is immutable and already exists with different manifest content"
                 )));
             }
         }
@@ -88,7 +113,6 @@ impl Store {
                 (model_id, version, checksum, manifest_toml, active, activated_at, retired_at) \
              VALUES ($1, $2, $3, $4, true, now(), NULL) \
              ON CONFLICT (model_id, version) DO UPDATE SET \
-                manifest_toml = EXCLUDED.manifest_toml, \
                 active = true, \
                 activated_at = now(), \
                 retired_at = NULL",
@@ -104,8 +128,10 @@ impl Store {
             Some(row) => Some(record_from_row(&row)?),
             None => None,
         };
+        let promotion = ModelPromotion { active, retired };
+        publish(&promotion)?;
         tx.commit().await?;
-        Ok(ModelPromotion { active, retired })
+        Ok(promotion)
     }
 
     /// Rolls a model back to its most recently retired version.
@@ -113,6 +139,21 @@ impl Store {
         &self,
         model_id: &str,
     ) -> Result<ModelPromotion, StoreError> {
+        self.rollback_model_version_then(model_id, |_| Ok(())).await
+    }
+
+    /// Rolls a model back and runs `publish` before committing the transaction.
+    ///
+    /// Any error from `publish` rolls the lifecycle change back so the database
+    /// never records an active version whose manifest file was not published.
+    pub async fn rollback_model_version_then<F>(
+        &self,
+        model_id: &str,
+        publish: F,
+    ) -> Result<ModelPromotion, StoreError>
+    where
+        F: FnOnce(&ModelPromotion) -> Result<(), StoreError>,
+    {
         let mut tx = self.pool.begin().await?;
         let current = sqlx::query(
             "SELECT model_id, version, checksum, manifest_toml, active, \
@@ -166,11 +207,13 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         let active = version_row(&mut tx, model_id, &target_version).await?;
-        tx.commit().await?;
-        Ok(ModelPromotion {
+        let promotion = ModelPromotion {
             active,
             retired: Some(current),
-        })
+        };
+        publish(&promotion)?;
+        tx.commit().await?;
+        Ok(promotion)
     }
 
     /// Lists stored versions in deterministic model/activation order.
@@ -295,5 +338,20 @@ sha256 = "{checksum}"
             .await
             .unwrap_err();
         assert!(matches!(error, StoreError::Conflict(_)));
+
+        // Nor with the same checksum but modified manifest content.
+        let changed_toml = second_toml.replace("Apache-2.0", "MIT");
+        assert_ne!(changed_toml, second_toml);
+        let error = store
+            .activate_model_version(&model_id, "1.1.0", &second_checksum, &changed_toml)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, StoreError::Conflict(_)));
+        let versions = store.list_model_versions(Some(&model_id)).await.unwrap();
+        let second = versions
+            .iter()
+            .find(|version| version.version == "1.1.0")
+            .unwrap();
+        assert_eq!(second.manifest_toml, second_toml);
     }
 }

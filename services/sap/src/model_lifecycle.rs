@@ -1,9 +1,10 @@
 //! Promotion and rollback of model manifest files with durable history.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use sap_processing::ModelManifest;
-use sap_store::{ModelPromotion, Store};
+use sap_store::{ModelPromotion, Store, StoreError};
 
 /// Result of a model promotion or rollback applied to the manifest directory.
 #[derive(Debug, Clone)]
@@ -31,21 +32,39 @@ pub async fn promote(
     })?;
     let manifest = ModelManifest::load(candidate_path).map_err(|error| error.to_string())?;
     let checksum = manifest.binding().checksum;
+    let target = Mutex::new(None);
     let promotion = store
-        .activate_model_version(&manifest.id, &manifest.version, &checksum, &manifest_toml)
+        .activate_model_version_then(
+            &manifest.id,
+            &manifest.version,
+            &checksum,
+            &manifest_toml,
+            |_| {
+                std::fs::create_dir_all(manifest_dir).map_err(|error| {
+                    StoreError::Lifecycle(format!(
+                        "create manifest directory {}: {error}",
+                        manifest_dir.display()
+                    ))
+                })?;
+                let path = active_manifest_path(manifest_dir, &manifest.id)
+                    .map_err(StoreError::Lifecycle)?;
+                write_atomic(&path, manifest_toml.as_bytes()).map_err(StoreError::Lifecycle)?;
+                *target
+                    .lock()
+                    .map_err(|_| StoreError::Lifecycle("manifest target lock poisoned".into()))? =
+                    Some(path);
+                Ok(())
+            },
+        )
         .await
         .map_err(|error| error.to_string())?;
-    std::fs::create_dir_all(manifest_dir).map_err(|error| {
-        format!(
-            "create manifest directory {}: {error}",
-            manifest_dir.display()
-        )
-    })?;
-    let target = active_manifest_path(manifest_dir, &manifest.id)?;
-    write_atomic(&target, manifest_toml.as_bytes())?;
+    let manifest_path = target
+        .into_inner()
+        .map_err(|_| "manifest target lock poisoned".to_owned())?
+        .ok_or_else(|| "manifest path was not recorded".to_owned())?;
     Ok(LifecycleOutcome {
         promotion,
-        manifest_path: target,
+        manifest_path,
     })
 }
 
@@ -55,15 +74,28 @@ pub async fn rollback(
     model_id: &str,
     manifest_dir: &Path,
 ) -> Result<LifecycleOutcome, String> {
+    let target = Mutex::new(None);
     let promotion = store
-        .rollback_model_version(model_id)
+        .rollback_model_version_then(model_id, |promotion| {
+            let path = active_manifest_path(manifest_dir, &promotion.active.model_id)
+                .map_err(StoreError::Lifecycle)?;
+            write_atomic(&path, promotion.active.manifest_toml.as_bytes())
+                .map_err(StoreError::Lifecycle)?;
+            *target
+                .lock()
+                .map_err(|_| StoreError::Lifecycle("manifest target lock poisoned".into()))? =
+                Some(path);
+            Ok(())
+        })
         .await
         .map_err(|error| error.to_string())?;
-    let target = active_manifest_path(manifest_dir, model_id)?;
-    write_atomic(&target, promotion.active.manifest_toml.as_bytes())?;
+    let manifest_path = target
+        .into_inner()
+        .map_err(|_| "manifest target lock poisoned".to_owned())?
+        .ok_or_else(|| "manifest path was not recorded".to_owned())?;
     Ok(LifecycleOutcome {
         promotion,
-        manifest_path: target,
+        manifest_path,
     })
 }
 
@@ -202,6 +234,64 @@ sha256 = "{checksum}"
         assert_eq!(
             std::fs::read_to_string(&outcome.manifest_path).unwrap(),
             first
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn lifecycle_file_errors_do_not_commit_db_state() {
+        let url = std::env::var("TEST_DATABASE_URL")
+            .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
+        let store = Store::connect(&url).await.unwrap();
+        let root =
+            std::env::temp_dir().join(format!("sap-lifecycle-fail-{}", uuid::Uuid::new_v4()));
+        let model_id = format!("cli-lifecycle-fail-{}", uuid::Uuid::new_v4().simple());
+        let first_checksum = "a".repeat(64);
+        let second_checksum = "b".repeat(64);
+        let first = manifest_toml(&model_id, "1.0.0", &first_checksum);
+        let second = manifest_toml(&model_id, "1.1.0", &second_checksum);
+        let first_path = root.join("first.toml");
+        let second_path = root.join("second.toml");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(&first_path, &first).unwrap();
+        std::fs::write(&second_path, &second).unwrap();
+
+        let promote_dir = root.join("promote");
+        std::fs::create_dir_all(&promote_dir).unwrap();
+        std::fs::write(promote_dir.join("a.toml"), &first).unwrap();
+        std::fs::write(promote_dir.join("b.toml"), &second).unwrap();
+        let error = promote(&store, &first_path, &promote_dir)
+            .await
+            .unwrap_err();
+        assert!(error.contains("more than one manifest"), "{error}");
+        assert!(
+            store
+                .list_model_versions(Some(&model_id))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        let rollback_dir = root.join("rollback");
+        std::fs::create_dir_all(&rollback_dir).unwrap();
+        promote(&store, &first_path, &rollback_dir).await.unwrap();
+        promote(&store, &second_path, &rollback_dir).await.unwrap();
+        std::fs::write(
+            rollback_dir.join("duplicate.toml"),
+            manifest_toml(&model_id, "0.9.0", &"c".repeat(64)),
+        )
+        .unwrap();
+        let error = rollback(&store, &model_id, &rollback_dir)
+            .await
+            .unwrap_err();
+        assert!(error.contains("more than one manifest"), "{error}");
+        let versions = store.list_model_versions(Some(&model_id)).await.unwrap();
+        let active: Vec<_> = versions.iter().filter(|version| version.active).collect();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].version, "1.1.0");
+        assert_eq!(
+            std::fs::read_to_string(rollback_dir.join(format!("{model_id}.toml"))).unwrap(),
+            second
         );
         let _ = std::fs::remove_dir_all(root);
     }

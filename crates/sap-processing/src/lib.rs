@@ -501,6 +501,8 @@ impl Transcriber for ProcessingPipeline {
     }
 }
 
+type SpeakerWordGroup = (Option<String>, Vec<(Word, Option<(usize, usize)>)>);
+
 fn assign_speakers(utterances: &mut Vec<Utterance>, turns: &[DiarizationTurn]) {
     if turns.is_empty() {
         return;
@@ -519,7 +521,7 @@ fn assign_speakers(utterances: &mut Vec<Utterance>, turns: &[DiarizationTurn]) {
             continue;
         }
         let offsets = word_offsets(&utterance.text, &utterance.words);
-        let mut groups: Vec<(Option<String>, Vec<(Word, Option<(usize, usize)>)>)> = Vec::new();
+        let mut groups: Vec<SpeakerWordGroup> = Vec::new();
         for (word, offset) in std::mem::take(&mut utterance.words)
             .into_iter()
             .zip(offsets)

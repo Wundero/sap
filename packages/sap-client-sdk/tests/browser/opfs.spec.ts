@@ -60,6 +60,37 @@ test.describe("OPFS durability (Chromium)", () => {
     expect(result.pendingAfter).toBe(1);
   });
 
+  test("concurrent append and prune requests stay serialized", async ({ page }) => {
+    await gotoHarness(page);
+    const sessionId = newSessionId();
+
+    const result = await page.evaluate(async (sid) => {
+      const store = window.sdk.createStorage();
+      await store.init(sid);
+      const frame = (seq: number) =>
+        window.sdk.encodeFrame(seq, Uint8Array.of(seq).buffer, window.sdk.FRAME_AUDIO);
+      await Promise.all([
+        store.appendChunk(frame(0)),
+        store.appendChunk(frame(1)),
+        store.pruneChunks(1),
+        store.appendChunk(frame(2)),
+        store.pruneChunks(2),
+      ]);
+      const state = await store.getState();
+      const unacked = await store.getUnackedChunks();
+      store.dispose?.();
+      return {
+        pending: state.pendingChunks.map((chunk) => chunk.seq),
+        unacked: unacked.map((f) => window.sdk.decodeFrame(f).sequenceIndex),
+        highestAcked: state.highestAckedSequence,
+      };
+    }, sessionId);
+
+    expect(result.pending).toEqual([2]);
+    expect(result.unacked).toEqual([2]);
+    expect(result.highestAcked).toBe(1);
+  });
+
   test("chunks survive a worker restart (durable storage)", async ({ page }) => {
     await gotoHarness(page);
     const sessionId = newSessionId();

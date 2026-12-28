@@ -111,6 +111,7 @@ async fn setup() -> (
         live_transcriber: Some(Arc::new(FakeStreaming {
             state: Arc::new(FakeState::default()),
         })),
+        pipeline: None,
         tts: None,
         agent: None,
         acoustic_wake: None,

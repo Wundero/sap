@@ -2635,7 +2635,16 @@ mod tests {
             stage: ModelStage::Asr,
             mode: EvaluationMode::Consensus,
             language_mode: LanguageMode::Given,
+            hardware: None,
             peak_gpu_memory_mb: None,
+            allowed_uses: BTreeMap::from([(
+                "one".into(),
+                RecordedUses {
+                    source_id: None,
+                    allowed_uses: vec![AllowedUse::Tuning],
+                },
+            )]),
+            excluded_by_allowed_uses: Vec::new(),
             models: vec![
                 ModelSpec {
                     kind: ModelKind::Primary,
@@ -2705,7 +2714,16 @@ mod tests {
             stage: ModelStage::Asr,
             mode: EvaluationMode::Consensus,
             language_mode: LanguageMode::Given,
+            hardware: None,
             peak_gpu_memory_mb: None,
+            allowed_uses: BTreeMap::from([(
+                "one".into(),
+                RecordedUses {
+                    source_id: None,
+                    allowed_uses: vec![AllowedUse::Tuning],
+                },
+            )]),
+            excluded_by_allowed_uses: Vec::new(),
             models: vec![spec("legacy", 1.0)],
             systems: BTreeMap::from([(
                 "legacy".into(),

@@ -1032,10 +1032,12 @@ mod tests {
 
     fn word(text: &str, start_ms: u64, end_ms: u64) -> sap_domain::Word {
         sap_domain::Word {
+            id: uuid::Uuid::new_v4(),
             start_ms,
             end_ms,
             text: text.into(),
             confidence: None,
+            estimated: false,
         }
     }
 

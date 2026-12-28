@@ -2667,28 +2667,36 @@ mod tests {
                 text: "hello world good morning".into(),
                 words: vec![
                     sap_domain::Word {
+                        id: uuid::Uuid::new_v4(),
                         start_ms: 20,
                         end_ms: 420,
                         text: "hello".into(),
                         confidence: None,
+                        estimated: false,
                     },
                     sap_domain::Word {
+                        id: uuid::Uuid::new_v4(),
                         start_ms: 520,
                         end_ms: 950,
                         text: "world".into(),
                         confidence: None,
+                        estimated: false,
                     },
                     sap_domain::Word {
+                        id: uuid::Uuid::new_v4(),
                         start_ms: 1_120,
                         end_ms: 1_420,
                         text: "good".into(),
                         confidence: None,
+                        estimated: false,
                     },
                     sap_domain::Word {
+                        id: uuid::Uuid::new_v4(),
                         start_ms: 1_520,
                         end_ms: 1_950,
                         text: "morning".into(),
                         confidence: None,
+                        estimated: false,
                     },
                 ],
             }];
@@ -2761,22 +2769,28 @@ mod tests {
                 text: "hello world bonjour".into(),
                 words: vec![
                     sap_domain::Word {
+                        id: uuid::Uuid::new_v4(),
                         start_ms: 20,
                         end_ms: 420,
                         text: "hello".into(),
                         confidence: None,
+                        estimated: false,
                     },
                     sap_domain::Word {
+                        id: uuid::Uuid::new_v4(),
                         start_ms: 520,
                         end_ms: 950,
                         text: "world".into(),
                         confidence: None,
+                        estimated: false,
                     },
                     sap_domain::Word {
+                        id: uuid::Uuid::new_v4(),
                         start_ms: 1_120,
                         end_ms: 1_620,
                         text: "bonjour".into(),
                         confidence: None,
+                        estimated: false,
                     },
                 ],
             }];

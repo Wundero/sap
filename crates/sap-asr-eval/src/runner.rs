@@ -2635,6 +2635,7 @@ mod tests {
             stage: ModelStage::Asr,
             mode: EvaluationMode::Consensus,
             language_mode: LanguageMode::Given,
+            hardware: None,
             peak_gpu_memory_mb: None,
             models: vec![
                 ModelSpec {
@@ -2646,6 +2647,14 @@ mod tests {
                     ..spec("parakeet", 1.0)
                 },
             ],
+            allowed_uses: BTreeMap::from([(
+                "one".into(),
+                RecordedUses {
+                    source_id: None,
+                    allowed_uses: vec![AllowedUse::Evaluation, AllowedUse::Tuning],
+                },
+            )]),
+            excluded_by_allowed_uses: Vec::new(),
             systems: BTreeMap::new(),
             e2e_failed_items: BTreeSet::new(),
             diarization: BTreeMap::new(),
@@ -2705,8 +2714,17 @@ mod tests {
             stage: ModelStage::Asr,
             mode: EvaluationMode::Consensus,
             language_mode: LanguageMode::Given,
+            hardware: None,
             peak_gpu_memory_mb: None,
             models: vec![spec("legacy", 1.0)],
+            allowed_uses: BTreeMap::from([(
+                "one".into(),
+                RecordedUses {
+                    source_id: None,
+                    allowed_uses: vec![AllowedUse::Evaluation, AllowedUse::Tuning],
+                },
+            )]),
+            excluded_by_allowed_uses: Vec::new(),
             systems: BTreeMap::from([(
                 "legacy".into(),
                 BTreeMap::from([(

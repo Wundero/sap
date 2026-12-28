@@ -619,6 +619,7 @@ async fn session_api_validates_and_exposes_rolling_correction() {
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let app = sap_server::api::router(sap_server::api::AppState {
+        shutdown: Default::default(),
         store: store.clone(),
         auth,
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),

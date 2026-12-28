@@ -1541,6 +1541,7 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - **Reconnect survival**: corrections are ordinary ordered recording events, so WebSocket replay, `after` cursors, and `GET /v1/recordings/{id}/events` deliver missed corrections; SDK controllers reapply correction events after replaying or refreshing the provisional transcript and deduplicate correction IDs in `RecordingObserver`.
 - **GPU cap**: the worker role spawns `SAP_ROLLING_CORRECTION_CONCURRENCY` correction loops (default 1). Each loop processes one claimed window with a 30-second model timeout and failures are skipped instead of retried, matching best-effort correction semantics.
 - **Test database migrations**: existing local `sap`/`sap_test` databases carried a different migration history (`VersionMismatch`/old rows), so verification used a fresh `sap_issue47_test` database.
+- **Migration number after main merge**: main added `0028_processing_stage_results.sql` before this branch merged, so the rolling-correction schema lives in `0029_rolling_correction.sql`; keeping both at `0028` made sqlx fail with a duplicate migration version on fresh databases.
 
 ## S3 IAM role credentials (issue #30)
 

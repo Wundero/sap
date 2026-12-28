@@ -2085,12 +2085,14 @@ mod tests {
             speaker: None,
             words: vec![
                 Word {
+                    id: uuid::Uuid::new_v4(),
                     start_ms: 0,
                     end_ms: 500,
                     text: "hello".into(),
                     confidence: None,
                 },
                 Word {
+                    id: uuid::Uuid::new_v4(),
                     start_ms: 500,
                     end_ms: 1000,
                     text: "world".into(),

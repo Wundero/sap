@@ -65,6 +65,18 @@ the primary ranking signal because confidence calibration differs between model 
 The shared processing pipeline then runs optional diarization and snippet matching on the
 merged transcript.
 
+## Resumable stages
+
+Workers persist intermediate stage results in Postgres keyed by job, stage, and window
+index, together with the audio metadata, effective policy, and model identities that
+produced them. Each completed bounded ASR window is saved before the next window starts,
+so a retry skips windows that already have a matching saved result and resumes from the
+first missing one. Completed diarization turns are saved too, so retries of diarization or
+speaker matching do not call ASR again. Saved results whose audio, policy, or model
+identity differs are ignored and replaced. Saves are fenced by the work item lease token,
+so a worker that lost its lease cannot overwrite newer results. Intermediate stage rows are
+deleted with their job under the normal retention policy.
+
 ## Evaluation
 
 `crates/sap-asr-eval` scores individual models and consensus on a versioned corpus, by

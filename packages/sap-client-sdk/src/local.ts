@@ -125,11 +125,19 @@ export interface LocalTranscriptionInput {
   frames: AsyncIterable<LocalPcmFrame>;
   language?: string;
   signal?: AbortSignal;
+  /**
+   * Finalize buffered audio when the frame iterable ends. Defaults to true for
+   * batch callers; streaming callers pass false and call `flush()` on their
+   * provider instance when the session ends.
+   */
+  finalizeOnEnd?: boolean;
 }
 
 export interface LocalTranscriberInstance {
   /** Produce provisional/final text updates for incoming PCM frames. */
   transcribe(input: LocalTranscriptionInput): AsyncIterable<LocalTranscriptUpdate>;
+  /** Emit final updates for buffered audio in a streaming session. */
+  flush?(): AsyncIterable<LocalTranscriptUpdate>;
   close?(): void | Promise<void>;
 }
 
@@ -578,6 +586,7 @@ export class LocalTranscriptionSession {
       this.instance = await this.loadSelection(selection);
       return this.instance;
     } catch (error) {
+      if (this.options.signal?.aborted === true) throw error;
       const fallback = await this.loadFastFallback(registry, hasWebGpu);
       if (fallback !== null) return fallback;
       throw error;
@@ -656,16 +665,17 @@ export class LocalTranscriptionSession {
   /** Feed one PCM segment/frame through the loaded provider. */
   public async transcribeFrame(frame: LocalPcmFrame): Promise<void> {
     const instance = await this.load();
+    const input = () => ({
+      frames: singleFrame(frame),
+      language: this.options.language,
+      finalizeOnEnd: false,
+    });
     try {
-      await this.consume(
-        instance.transcribe({ frames: singleFrame(frame), language: this.options.language }),
-      );
+      await this.consume(instance.transcribe(input()));
     } catch (error) {
       if (!(await this.fallbackToFastModel())) throw error;
       const fallback = this.instance!;
-      await this.consume(
-        fallback.transcribe({ frames: singleFrame(frame), language: this.options.language }),
-      );
+      await this.consume(fallback.transcribe(input()));
     }
   }
 
@@ -675,8 +685,14 @@ export class LocalTranscriptionSession {
   }
 
   public async close(): Promise<void> {
-    await this.instance?.close?.();
+    const instance = this.instance;
+    if (instance === null) return;
     this.instance = null;
+    try {
+      if (instance.flush !== undefined) await this.consume(instance.flush());
+    } finally {
+      await instance.close?.();
+    }
   }
 
   private async consume(updates: AsyncIterable<LocalTranscriptUpdate>): Promise<void> {
@@ -1011,6 +1027,7 @@ interface PcmWindowState {
   draftId: string;
   revision: number;
   lastEmitSamples: number;
+  language?: string;
 }
 
 interface WindowTranscriptionContext {
@@ -1086,19 +1103,53 @@ function createWindowedTranscriber(
         : {}),
     };
   };
+  const finalizeStates = async function* (
+    keys: Iterable<string>,
+    fallbackLanguage: string | undefined,
+    signal?: AbortSignal,
+  ): AsyncGenerator<LocalTranscriptUpdate> {
+    for (const key of keys) {
+      if (signal?.aborted) return;
+      const state = states.get(key);
+      if (state === undefined || state.sampleCount === 0) continue;
+      const parts = key.split(":");
+      const frame: LocalPcmFrame = {
+        samples: new Float32Array(0),
+        sampleRate: 16_000,
+        startMs: state.startMs,
+        endMs: state.startMs + state.sampleCount / 16,
+        streamId: Number(parts[0] ?? 0),
+        channelIndex: Number(parts[1] ?? 0),
+      };
+      const samples = concatSamples(state.chunks, state.sampleCount);
+      const endMs = state.startMs + state.sampleCount / 16;
+      const result = await processor(samples, {
+        startMs: state.startMs,
+        endMs,
+        language: state.language ?? fallbackLanguage,
+      });
+      if (signal?.aborted) return;
+      if (result.text.trim().length > 0) {
+        yield updateFor(state, result, {
+          startMs: state.startMs,
+          endMs,
+          final: true,
+          frame,
+        });
+      }
+      resetWindowState(state, endMs);
+    }
+  };
   return {
     async *transcribe(input) {
       const touched = new Set<string>();
-      let frameCount = 0;
-      let inputSamples = 0;
       for await (const frame of input.frames) {
         if (input.signal?.aborted) return;
-        frameCount += 1;
-        inputSamples += frame.samples.length;
         if (frame.samples.length === 0) continue;
         const key = `${frame.streamId}:${frame.channelIndex}`;
         touched.add(key);
         const state = stateFor(key, frame.startMs);
+        state.language = input.language;
         let offset = 0;
         while (offset < frame.samples.length) {
           if (input.signal?.aborted) return;
@@ -1149,38 +1200,11 @@ function createWindowedTranscriber(
           }
         }
       }
-      const isBatch = frameCount > 1 || inputSamples >= minUpdateSamples;
-      if (!isBatch) return;
-      for (const key of touched) {
-        const state = states.get(key);
-        if (state === undefined || state.sampleCount === 0) continue;
-        const parts = key.split(":");
-        const frame: LocalPcmFrame = {
-          samples: new Float32Array(0),
-          sampleRate: 16_000,
-          startMs: state.startMs,
-          endMs: state.startMs + state.sampleCount / 16,
-          streamId: Number(parts[0] ?? 0),
-          channelIndex: Number(parts[1] ?? 0),
-        };
-        const samples = concatSamples(state.chunks, state.sampleCount);
-        const endMs = state.startMs + state.sampleCount / 16;
-        const result = await processor(samples, {
-          startMs: state.startMs,
-          endMs,
-          language: input.language,
-        });
-        if (input.signal?.aborted) return;
-        if (result.text.trim().length > 0) {
-          yield updateFor(state, result, {
-            startMs: state.startMs,
-            endMs,
-            final: true,
-            frame,
-          });
-        }
-        resetWindowState(state, endMs);
-      }
+      if (input.finalizeOnEnd === false) return;
+      yield* finalizeStates(touched, input.language, input.signal);
+    },
+    flush() {
+      return finalizeStates(states.keys(), undefined);
     },
     close() {
       states.clear();
@@ -1257,6 +1281,9 @@ export async function loadCactusWhistle(
     transcribe(input) {
       if (closed) throw new Error("Cactus Whistle session is closed");
       return windowed.transcribe(input);
+    },
+    flush() {
+      return windowed.flush!();
     },
     async close() {
       if (closed) return;
@@ -1364,15 +1391,22 @@ export async function loadMoonshineModel(
     }
     return updates;
   };
+  let lastFrame: LocalPcmFrame | null = null;
+  let pendingForceUpdate = false;
+  const forceUpdate = (signal?: AbortSignal): LocalTranscriptUpdate[] => {
+    if (signal?.aborted || stream === null || lastFrame === null || !pendingForceUpdate) return [];
+    pendingForceUpdate = false;
+    const transcript = stream.transcribe(runtime.TranscribeFlags?.ForceUpdate ?? 1);
+    return collectLines(transcript, lastFrame);
+  };
   let closed = false;
   return {
     async *transcribe(input) {
       if (closed) throw new Error("Moonshine transcriber is closed");
-      let frameCount = 0;
-      let lastFrame: LocalPcmFrame | null = null;
       for await (const frame of input.frames) {
         if (input.signal?.aborted) return;
-        frameCount += 1;
+        lastFrame = frame;
+        pendingForceUpdate = true;
         let transcript: MoonshineTranscript;
         if (stream !== null) {
           stream.addAudio(frame.samples, 16_000);
@@ -1384,10 +1418,12 @@ export async function loadMoonshineModel(
         }
         for (const update of collectLines(transcript, frame)) yield update;
       }
-      if (stream !== null && frameCount > 1 && lastFrame !== null) {
-        const transcript = stream.transcribe(runtime.TranscribeFlags?.ForceUpdate ?? 1);
-        for (const update of collectLines(transcript, lastFrame)) yield update;
-      }
+      if (input.finalizeOnEnd === false) return;
+      for (const update of forceUpdate(input.signal)) yield update;
+    },
+    async *flush() {
+      if (closed) return;
+      for (const update of forceUpdate()) yield update;
     },
     close() {
       if (closed) return;
@@ -1501,6 +1537,9 @@ export async function loadParakeetModel(
     transcribe(input) {
       if (closed) throw new Error("Parakeet session is closed");
       return windowed.transcribe(input);
+    },
+    flush() {
+      return windowed.flush!();
     },
     async close() {
       if (closed) return;

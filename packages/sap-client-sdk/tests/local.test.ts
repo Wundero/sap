@@ -446,6 +446,7 @@ test("Moonshine loader uses the real streaming API and emits replacing line upda
   let closedStream = 0;
   let loadedOptions: Record<string, unknown> | undefined;
   const addedAudio: number[] = [];
+  const forceFlags: Array<number | undefined> = [];
   const snapshots = [
     {
       lines: [
@@ -473,7 +474,21 @@ test("Moonshine loader uses the real streaming API and emits replacing line upda
               addAudio(audio: Float32Array) {
                 addedAudio.push(audio.length);
               },
-              transcribe() {
+              transcribe(flags?: number) {
+                forceFlags.push(flags);
+                if (flags === 1) {
+                  return {
+                    lines: [
+                      {
+                        id: "200",
+                        text: "trailing",
+                        startTime: 1,
+                        duration: 0.5,
+                        isComplete: true,
+                      },
+                    ],
+                  };
+                }
                 const transcript = snapshots[Math.min(pass, snapshots.length - 1)]!;
                 pass += 1;
                 return transcript;
@@ -500,23 +515,19 @@ test("Moonshine loader uses the real streaming API and emits replacing line upda
     PINNED_MODEL_FILES["moonshine-tiny"]!.map((file) => file.name).sort(),
   );
   const updates: LocalTranscriptUpdate[] = [];
-  for await (const update of instance.transcribe({
-    frames: (async function* () {
-      yield pcmFrame(0, 500);
-    })(),
-  })) {
-    updates.push(update);
-  }
-  expect(addedAudio).toEqual([8_000]);
-  expect(updates).toHaveLength(1);
-  for await (const update of instance.transcribe({
-    frames: (async function* () {
-      yield pcmFrame(500, 1_000);
-    })(),
-  })) {
-    updates.push(update);
-  }
-  expect(updates.map((update) => update.text)).toEqual(["hello", "hello world"]);
+  const session = new LocalTranscriptionSession(
+    { language: "en", provider: instance },
+    (update) => {
+      updates.push(update);
+    },
+  );
+  await session.transcribeFrame(pcmFrame(0, 500));
+  await session.transcribeFrame(pcmFrame(500, 1_000));
+  expect(addedAudio).toEqual([8_000, 8_000]);
+  session.setCommittedMs(2_000);
+  await session.close();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(updates.map((update) => update.text)).toEqual(["hello", "hello world", "trailing"]);
   expect(updates[1]).toMatchObject({
     draftId: updates[0]!.draftId,
     revision: 2,
@@ -524,10 +535,87 @@ test("Moonshine loader uses the real streaming API and emits replacing line upda
     endMs: 1000,
     final: true,
   });
+  expect(updates[2]).toMatchObject({
+    text: "trailing",
+    startMs: 1000,
+    endMs: 1500,
+    final: true,
+  });
+  expect(forceFlags.filter((flag) => flag === 1)).toHaveLength(1);
   await instance.close?.();
   await instance.close?.();
   expect(closedStream).toBe(1);
   expect(closedTranscriber).toBe(1);
+});
+
+test("windowed provider finalizes incremental trailing audio on session close", async () => {
+  const languages: Array<string | undefined> = [];
+  const runtime = {
+    async createWhistle() {
+      return {
+        async transcribe(samples: Float32Array, options?: { language?: string }) {
+          languages.push(options?.language);
+          return { text: `samples:${samples.length}`, language: "en" };
+        },
+      };
+    },
+  };
+  const assets = memoryAssets(dummyModelBytes(PINNED_MODEL_FILES["cactus-whistle"]!));
+
+  const shortInstance = await loadCactusWhistle(assets, {
+    runtime,
+    validateChecksums: false,
+    windowMs: 2_000,
+    minUpdateMs: 1_000,
+  });
+  const shortUpdates: LocalTranscriptUpdate[] = [];
+  const shortSession = new LocalTranscriptionSession(
+    { language: "fr", provider: shortInstance },
+    (update) => {
+      shortUpdates.push(update);
+    },
+  );
+  for (let start = 0; start < 500; start += 100) {
+    await shortSession.transcribeFrame(pcmFrame(start, start + 100));
+  }
+  expect(shortUpdates).toHaveLength(0);
+  shortSession.setCommittedMs(500);
+  await shortSession.close();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(shortUpdates).toHaveLength(1);
+  expect(shortUpdates[0]).toMatchObject({
+    text: "samples:8000",
+    startMs: 0,
+    endMs: 500,
+    final: true,
+  });
+
+  const longInstance = await loadCactusWhistle(assets, {
+    runtime,
+    validateChecksums: false,
+    windowMs: 2_000,
+    minUpdateMs: 1_000,
+  });
+  const longUpdates: LocalTranscriptUpdate[] = [];
+  const longSession = new LocalTranscriptionSession(
+    { language: "en", provider: longInstance },
+    (update) => {
+      longUpdates.push(update);
+    },
+  );
+  for (let start = 0; start < 2_500; start += 100) {
+    await longSession.transcribeFrame(pcmFrame(start, start + 100));
+  }
+  longSession.setCommittedMs(3_000);
+  await longSession.close();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const finals = longUpdates.filter((update) => update.final === true);
+  expect(finals.map((update) => [update.startMs, update.endMs, update.text])).toEqual([
+    [0, 2_000, "samples:32000"],
+    [2_000, 2_500, "samples:8000"],
+  ]);
+  expect(languages).toContain("fr");
+  expect(languages).toContain("en");
 });
 
 test("Parakeet loader falls back from WebGPU to WASM, windows audio, and releases memory", async () => {

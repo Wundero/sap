@@ -487,6 +487,8 @@ pub struct RunHooks<'a> {
     pub memory_probe: Option<Arc<dyn Fn() -> Option<u64> + Send + Sync>>,
     /// Called after each item is recorded so interrupted runs can resume.
     pub on_progress: Option<&'a mut ProgressCallback<'a>>,
+    /// SHA-256 of the exact corpus manifest bytes evaluated, recorded from the start.
+    pub corpus_commit: Option<String>,
 }
 
 /// Options shared by ASR and diarization runs.
@@ -724,6 +726,7 @@ pub async fn run_with_transcribers_options(
             &settings,
             &specs,
         )?;
+        validate_resume_commit(existing, options.hooks.corpus_commit.as_deref())?;
     }
     let (corpus, use_exclusions) = corpus.filter_allowed(AllowedUse::Evaluation, false)?;
     let corpus = corpus.resolve_references(data_dir)?;
@@ -735,6 +738,7 @@ pub async fn run_with_transcribers_options(
         hooks,
     } = options;
     let mut on_progress = hooks.on_progress;
+    let corpus_commit = hooks.corpus_commit;
 
     let mut captured = Vec::new();
     let mut weighted = Vec::new();
@@ -786,11 +790,12 @@ pub async fn run_with_transcribers_options(
             if let Some(excluded) = use_exclusions {
                 existing.excluded_by_allowed_uses.push(excluded);
             }
+            existing.corpus_commit = corpus_commit;
             existing
         }
         None => RunRecord {
             corpus_version: corpus.version.clone(),
-            corpus_commit: None,
+            corpus_commit,
             window_ms,
             settings,
             stage: ModelStage::Asr,
@@ -928,6 +933,7 @@ pub async fn run_diarization_with_diarizers(
             &settings,
             &specs,
         )?;
+        validate_resume_commit(existing, options.hooks.corpus_commit.as_deref())?;
     }
     let (corpus, use_exclusions) = corpus.filter_allowed(AllowedUse::Evaluation, false)?;
     let corpus = corpus.resolve_references(data_dir)?;
@@ -939,6 +945,7 @@ pub async fn run_diarization_with_diarizers(
         hooks,
     } = options;
     let mut on_progress = hooks.on_progress;
+    let corpus_commit = hooks.corpus_commit;
 
     let recorded_uses = corpus.recorded_uses();
     let mut record = match existing {
@@ -961,11 +968,12 @@ pub async fn run_diarization_with_diarizers(
             if let Some(excluded) = use_exclusions {
                 existing.excluded_by_allowed_uses.push(excluded);
             }
+            existing.corpus_commit = corpus_commit;
             existing
         }
         None => RunRecord {
             corpus_version: corpus.version.clone(),
-            corpus_commit: None,
+            corpus_commit,
             window_ms,
             settings,
             stage: ModelStage::Diarization,
@@ -1092,6 +1100,21 @@ fn validate_resume(
         return mismatch("saved run has different models");
     }
     Ok(())
+}
+
+fn validate_resume_commit(
+    existing: &RunRecord,
+    corpus_commit: Option<&str>,
+) -> Result<(), RunError> {
+    let Some(expected) = corpus_commit else {
+        return Ok(());
+    };
+    let mismatch = |detail: &str| Err(RunError::ResumeMismatch(detail.to_owned()));
+    match existing.corpus_commit.as_deref() {
+        Some(actual) if actual == expected => Ok(()),
+        Some(_) => mismatch("saved run was recorded against a different corpus manifest"),
+        None => mismatch("saved run has no recorded corpus commit"),
+    }
 }
 
 struct LanguageGuard {
@@ -1745,6 +1768,7 @@ mod tests {
                 hooks: RunHooks {
                     memory_probe: Some(probe),
                     on_progress: None,
+                    corpus_commit: None,
                 },
             },
         )
@@ -1837,6 +1861,7 @@ mod tests {
                 hooks: RunHooks {
                     memory_probe: None,
                     on_progress: Some(&mut progress),
+                    corpus_commit: Some("commit-one".into()),
                 },
             },
         )
@@ -1846,6 +1871,7 @@ mod tests {
         let partial = saved.lock().unwrap().clone().unwrap();
         assert!(partial.systems["only"].contains_key("one"));
         assert!(!partial.systems["only"].contains_key("two"));
+        assert_eq!(partial.corpus_commit.as_deref(), Some("commit-one"));
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
         let resumed = run_with_transcribers_options(
@@ -1857,8 +1883,11 @@ mod tests {
             RunOptions {
                 mode: EvaluationMode::Single,
                 language_mode: LanguageMode::Given,
-                existing: Some(partial),
-                hooks: RunHooks::default(),
+                existing: Some(partial.clone()),
+                hooks: RunHooks {
+                    corpus_commit: Some("commit-one".into()),
+                    ..RunHooks::default()
+                },
             },
         )
         .await
@@ -1866,6 +1895,49 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
         assert!(resumed.systems["only"].contains_key("one"));
         assert!(resumed.systems["only"].contains_key("two"));
+        assert_eq!(resumed.corpus_commit.as_deref(), Some("commit-one"));
+
+        let mismatched = run_with_transcribers_options(
+            &two_item_corpus(),
+            directory.path(),
+            30_000,
+            serde_json::Value::Null,
+            make_models(Arc::clone(&calls)),
+            RunOptions {
+                mode: EvaluationMode::Single,
+                language_mode: LanguageMode::Given,
+                existing: Some(partial.clone()),
+                hooks: RunHooks {
+                    corpus_commit: Some("commit-two".into()),
+                    ..RunHooks::default()
+                },
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(mismatched, RunError::ResumeMismatch(_)));
+
+        let mut commitless = partial;
+        commitless.corpus_commit = None;
+        let missing = run_with_transcribers_options(
+            &two_item_corpus(),
+            directory.path(),
+            30_000,
+            serde_json::Value::Null,
+            make_models(Arc::clone(&calls)),
+            RunOptions {
+                mode: EvaluationMode::Single,
+                language_mode: LanguageMode::Given,
+                existing: Some(commitless),
+                hooks: RunHooks {
+                    corpus_commit: Some("commit-one".into()),
+                    ..RunHooks::default()
+                },
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(missing, RunError::ResumeMismatch(_)));
     }
 
     #[tokio::test]

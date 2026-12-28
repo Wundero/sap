@@ -301,13 +301,7 @@ async fn run_command(args: &[String]) -> Result<String, String> {
                 "cannot resume from existing run {output:?} (pass --overwrite to replace it): {error}"
             )
         })?;
-        if let Some(commit) = &run.corpus_commit
-            && commit != &corpus_commit
-        {
-            return Err(format!(
-                "existing run {output:?} was recorded against golden-set commit {commit}, but the corpus manifest is now {corpus_commit} (pass --overwrite to replace it)"
-            ));
-        }
+        validate_resume_commit(output, &run, &corpus_commit)?;
         Some(run)
     };
     let progress_output = output.to_owned();
@@ -318,6 +312,7 @@ async fn run_command(args: &[String]) -> Result<String, String> {
     let hooks = RunHooks {
         memory_probe: Some(default_gpu_memory_probe()),
         on_progress: Some(&mut on_progress),
+        corpus_commit: Some(corpus_commit),
     };
     let mut record = run_corpus_resumable(
         &corpus,
@@ -329,7 +324,6 @@ async fn run_command(args: &[String]) -> Result<String, String> {
     )
     .await
     .map_err(|error| error.to_string())?;
-    record.corpus_commit = Some(corpus_commit);
     record
         .excluded_by_allowed_uses
         .retain(|entry| entry.purpose != AllowedUse::Evaluation);
@@ -349,6 +343,22 @@ async fn run_command(args: &[String]) -> Result<String, String> {
         systems,
         output
     ))
+}
+
+fn validate_resume_commit(
+    output: &str,
+    run: &RunRecord,
+    corpus_commit: &str,
+) -> Result<(), String> {
+    match run.corpus_commit.as_deref() {
+        Some(commit) if commit == corpus_commit => Ok(()),
+        Some(commit) => Err(format!(
+            "existing run {output:?} was recorded against golden-set commit {commit}, but the corpus manifest is now {corpus_commit} (pass --overwrite to replace it)"
+        )),
+        None => Err(format!(
+            "existing run {output:?} has no recorded corpus commit, so it cannot be resumed safely against the current corpus manifest (pass --overwrite to replace it)"
+        )),
+    }
 }
 
 fn parse_number<T: std::str::FromStr>(parsed: &Parsed, name: &str) -> Result<Option<T>, String> {
@@ -497,18 +507,15 @@ async fn e2e_command(args: &[String]) -> Result<String, String> {
                 "cannot resume from existing run {output:?} (pass --overwrite to replace it): {error}"
             )
         })?;
-        if let Some(commit) = &run.corpus_commit
-            && commit != &corpus_commit
-        {
-            return Err(format!(
-                "existing run {output:?} was recorded against golden-set commit {commit}, but the corpus manifest is now {corpus_commit} (pass --overwrite to replace it)"
-            ));
-        }
+        validate_resume_commit(output, &run, &corpus_commit)?;
         Some(run)
     };
     let progress_output = output.to_owned();
+    let progress_commit = corpus_commit.clone();
     let mut on_progress = move |record: &RunRecord| -> Result<(), String> {
-        let bytes = serde_json::to_vec_pretty(record).map_err(|error| error.to_string())?;
+        let mut record = record.clone();
+        record.corpus_commit = Some(progress_commit.clone());
+        let bytes = serde_json::to_vec_pretty(&record).map_err(|error| error.to_string())?;
         write_atomic(Path::new(&progress_output), &bytes)
     };
     let mut outcome = run_e2e(
@@ -1426,6 +1433,7 @@ mod tests {
             record.systems.keys().cloned().collect::<Vec<_>>(),
             vec!["only".to_string()]
         );
+        assert!(record.corpus_commit.is_some());
         let result = &record.systems["only"]["one"];
         assert_eq!(result.transcript.as_deref(), Some("hello world"));
         assert_eq!(result.detected_language(), Some("fr"));
@@ -1433,6 +1441,17 @@ mod tests {
         assert_eq!(result.audio_ms, Some(2_000));
 
         execute(&args).await.unwrap();
+
+        std::fs::write(&corpus_path, serde_json::to_vec_pretty(&corpus()).unwrap()).unwrap();
+        let mismatch = execute(&args).await.unwrap_err();
+        assert!(mismatch.contains("corpus manifest is now"), "{mismatch}");
+
+        let mut legacy: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&output_path).unwrap()).unwrap();
+        legacy.as_object_mut().unwrap().remove("corpus_commit");
+        std::fs::write(&output_path, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let missing = execute(&args).await.unwrap_err();
+        assert!(missing.contains("no recorded corpus commit"), "{missing}");
         server.verify().await;
     }
 

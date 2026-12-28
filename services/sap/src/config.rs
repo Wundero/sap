@@ -4,6 +4,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
+use sap_processing::{
+    ComplianceLevel, CompliancePolicy, DeploymentCompliance, ModelRegistry, PipelineSpec,
+    S3WeightConfig, ValidatedPipeline,
+};
 use serde::Deserialize;
 
 pub struct Config {
@@ -17,6 +21,7 @@ pub struct Config {
     pub asr_url: Option<String>,
     pub asr_primary_url: Option<String>,
     pub asr_tertiary_url: Option<String>,
+    pub live_models: sap_processing::StreamingModelConfig,
     pub asr_primary_weight: f32,
     pub asr_secondary_weight: f32,
     pub asr_tertiary_weight: f32,
@@ -37,9 +42,59 @@ pub struct Config {
     pub shutdown_timeout: std::time::Duration,
     pub worker_id: String,
     pub worker_concurrency: usize,
+    pub rolling_correction_concurrency: usize,
     pub worker_queues: Vec<String>,
     pub log_filter: Option<String>,
     pub log_format: String,
+    pub model_pipeline: Option<ModelPipelineConfig>,
+    pub compliance: DeploymentCompliance,
+    pub cluster: Option<ClusterConfig>,
+}
+
+/// Cluster membership and placement settings for this node.
+#[derive(Debug, Clone)]
+pub struct ClusterConfig {
+    /// Gossip topic shared by the cluster.
+    pub topic: String,
+    /// Static seed peers (`node_id` or `node_id@addr`).
+    pub seeds: Vec<String>,
+    /// DNS TXT record names used for platform discovery.
+    pub discovery_dns: Vec<String>,
+    /// Explicitly admitted peer node ids.
+    pub allowed_peers: Vec<String>,
+    /// Shared join secret for nodes not in `allowed_peers`.
+    pub secret: Option<String>,
+    /// Optional stable iroh endpoint secret key.
+    pub key: Option<String>,
+    /// Whether iroh relay servers are disabled.
+    pub relay_disabled: bool,
+    /// Optional local iroh bind address.
+    pub bind: Option<SocketAddr>,
+    /// Peer heartbeat interval in milliseconds.
+    pub heartbeat_ms: u64,
+    /// Platform discovery refresh interval in milliseconds.
+    pub discovery_interval_ms: u64,
+    /// Peer liveness timeout in milliseconds.
+    pub peer_timeout_ms: u64,
+}
+
+/// Validated model registry and pipeline configuration for this node.
+#[derive(Clone)]
+pub struct ModelPipelineConfig {
+    /// Manifest files reloaded for new sessions.
+    pub manifests: Vec<PathBuf>,
+    /// Verified weight cache directory.
+    pub cache_dir: PathBuf,
+    /// Deployment licence policy.
+    pub compliance: CompliancePolicy,
+    /// Raw pipeline specification reloaded with manifests.
+    pub spec: PipelineSpec,
+    /// Validated pipeline bindings.
+    pub pipeline: ValidatedPipeline,
+    /// S3 bucket that stores model weights.
+    pub s3: S3WeightConfig,
+    /// Worker ASR window bound.
+    pub window_ms: u64,
 }
 
 #[derive(Default, Deserialize)]
@@ -64,6 +119,40 @@ struct FileConfig {
     retention: RetentionConfig,
     #[serde(default)]
     logging: LoggingConfig,
+    #[serde(default)]
+    live: LiveConfigFile,
+    #[serde(default)]
+    models: ModelsConfig,
+    #[serde(default)]
+    compliance: ComplianceConfig,
+    pipeline: Option<PipelineSpec>,
+    #[serde(default)]
+    cluster: ClusterFileConfig,
+}
+
+#[derive(Default, Deserialize)]
+struct ClusterFileConfig {
+    enabled: Option<bool>,
+    topic: Option<String>,
+    seeds: Option<Vec<String>>,
+    discovery_dns: Option<Vec<String>>,
+    allowed_peers: Option<Vec<String>>,
+    secret: Option<String>,
+    key: Option<String>,
+    relay: Option<String>,
+    bind: Option<String>,
+    heartbeat_ms: Option<u64>,
+    discovery_interval_ms: Option<u64>,
+    peer_timeout_ms: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+struct ModelsConfig {
+    manifest_dir: Option<PathBuf>,
+    manifests: Option<Vec<PathBuf>>,
+    cache_dir: Option<PathBuf>,
+    commercial_use: Option<bool>,
+    s3: Option<S3WeightConfig>,
 }
 
 #[derive(Default, Deserialize)]
@@ -139,6 +228,21 @@ struct LoggingConfig {
 }
 
 #[derive(Default, Deserialize)]
+struct LiveConfigFile {
+    fallback_url: Option<String>,
+    #[serde(default)]
+    fast_languages: HashMap<String, String>,
+}
+
+#[derive(Default, Deserialize)]
+struct ComplianceConfig {
+    default_level: Option<String>,
+    #[serde(alias = "max_level", alias = "loosest_allowed_level")]
+    loosest_level: Option<String>,
+    require_override_reason: Option<bool>,
+}
+
+#[derive(Default, Deserialize)]
 struct WorkerConfig {
     asr_url: Option<String>,
     asr_primary_url: Option<String>,
@@ -151,12 +255,13 @@ struct WorkerConfig {
     diarization_url: Option<String>,
     id: Option<String>,
     concurrency: Option<usize>,
+    rolling_correction_concurrency: Option<usize>,
     queues: Option<Vec<String>>,
 }
 
 impl Config {
     pub fn load() -> Result<Self, String> {
-        let file = load_file()?;
+        let (file, config_dir) = load_file()?;
         let database_url = std::env::var("DATABASE_URL")
             .ok()
             .or(file.database.url)
@@ -215,15 +320,9 @@ impl Config {
         if !api && !worker {
             return Err("roles must include api and/or worker".into());
         }
-        let embedding_url = std::env::var("SAP_EMBEDDING_URL")
-            .ok()
-            .or(file.embedding.url);
-        let tts_primary_url = std::env::var("SAP_TTS_PRIMARY_URL")
-            .ok()
-            .or(file.tts.primary_url);
-        let tts_fallback_url = std::env::var("SAP_TTS_FALLBACK_URL")
-            .ok()
-            .or(file.tts.fallback_url);
+        let embedding_url = env_nonempty("SAP_EMBEDDING_URL").or(file.embedding.url);
+        let tts_primary_url = env_nonempty("SAP_TTS_PRIMARY_URL").or(file.tts.primary_url);
+        let tts_fallback_url = env_nonempty("SAP_TTS_FALLBACK_URL").or(file.tts.fallback_url);
         let tts_default_voice = std::env::var("SAP_TTS_DEFAULT_VOICE")
             .ok()
             .or(file.tts.default_voice)
@@ -273,13 +372,17 @@ impl Config {
         if worker_concurrency == 0 {
             return Err("worker concurrency must be at least 1".into());
         }
-        let asr_url = std::env::var("SAP_ASR_URL").ok().or(file.worker.asr_url);
-        let asr_primary_url = std::env::var("SAP_ASR_PRIMARY_URL")
-            .ok()
-            .or(file.worker.asr_primary_url);
-        let asr_tertiary_url = std::env::var("SAP_ASR_TERTIARY_URL")
-            .ok()
-            .or(file.worker.asr_tertiary_url);
+        let rolling_correction_concurrency = env_parse("SAP_ROLLING_CORRECTION_CONCURRENCY")?
+            .or(env_parse("SAP_ROLLING_CORRECTION_MAX_CONCURRENCY")?)
+            .or(file.worker.rolling_correction_concurrency)
+            .unwrap_or(1);
+        if rolling_correction_concurrency == 0 {
+            return Err("rolling correction concurrency must be at least 1".into());
+        }
+        let asr_url = env_nonempty("SAP_ASR_URL").or(file.worker.asr_url);
+        let asr_primary_url = env_nonempty("SAP_ASR_PRIMARY_URL").or(file.worker.asr_primary_url);
+        let asr_tertiary_url =
+            env_nonempty("SAP_ASR_TERTIARY_URL").or(file.worker.asr_tertiary_url);
         let asr_primary_weight = env_parse("SAP_ASR_PRIMARY_WEIGHT")?
             .or(file.worker.asr_primary_weight)
             .unwrap_or(1.0);
@@ -300,15 +403,40 @@ impl Config {
                 "SAP_QA_FLAG_THRESHOLD/worker.qa_flag_threshold must be between 0 and 1".into(),
             );
         }
-        let diarization_url = std::env::var("SAP_DIARIZATION_URL")
-            .ok()
-            .or(file.worker.diarization_url);
-        if worker && asr_url.is_none() && asr_primary_url.is_none() && asr_tertiary_url.is_none() {
+        let diarization_url = env_nonempty("SAP_DIARIZATION_URL").or(file.worker.diarization_url);
+        let compliance = build_compliance(file.compliance)?;
+        let model_pipeline = build_model_pipeline(
+            file.models,
+            file.pipeline,
+            config_dir.as_deref(),
+            asr_window_ms,
+        )?;
+        let cluster = build_cluster_config(file.cluster)?;
+        if worker
+            && model_pipeline.is_none()
+            && asr_url.is_none()
+            && asr_primary_url.is_none()
+            && asr_tertiary_url.is_none()
+        {
             return Err(
-                "worker role requires at least one of SAP_ASR_URL, SAP_ASR_PRIMARY_URL, or SAP_ASR_TERTIARY_URL"
+                "worker role requires a model pipeline or at least one of SAP_ASR_URL, SAP_ASR_PRIMARY_URL, or SAP_ASR_TERTIARY_URL"
                     .into(),
             );
         }
+        let live_fallback_url = std::env::var("SAP_LIVE_FALLBACK_URL")
+            .ok()
+            .or_else(|| std::env::var("SAP_LIVE_MODEL_URL").ok())
+            .filter(|value| !value.trim().is_empty())
+            .or(file.live.fallback_url)
+            .filter(|value| !value.trim().is_empty());
+        let mut live_fast_languages = normalize_fast_languages(file.live.fast_languages);
+        if let Ok(value) = std::env::var("SAP_LIVE_FAST_LANGUAGES") {
+            live_fast_languages.extend(parse_live_fast_languages(&value)?);
+        }
+        let live_models = sap_processing::StreamingModelConfig {
+            fallback_url: live_fallback_url,
+            fast_languages: live_fast_languages.into_iter().collect(),
+        };
         Ok(Self {
             database_url,
             bind,
@@ -320,6 +448,7 @@ impl Config {
             asr_url,
             asr_primary_url,
             asr_tertiary_url,
+            live_models,
             asr_primary_weight,
             asr_secondary_weight,
             asr_tertiary_weight,
@@ -343,10 +472,332 @@ impl Config {
                 .or(file.worker.id)
                 .unwrap_or_else(|| format!("worker-{}", std::process::id())),
             worker_concurrency,
+            rolling_correction_concurrency,
             worker_queues,
             log_filter,
             log_format,
+            model_pipeline,
+            compliance,
+            cluster,
         })
+    }
+}
+
+fn build_cluster_config(file: ClusterFileConfig) -> Result<Option<ClusterConfig>, String> {
+    let has_file_settings = file.topic.is_some()
+        || file.seeds.as_ref().is_some_and(|seeds| !seeds.is_empty())
+        || file
+            .discovery_dns
+            .as_ref()
+            .is_some_and(|names| !names.is_empty())
+        || file
+            .allowed_peers
+            .as_ref()
+            .is_some_and(|peers| !peers.is_empty())
+        || file.secret.is_some()
+        || file.key.is_some()
+        || file.relay.is_some()
+        || file.bind.is_some()
+        || file.heartbeat_ms.is_some()
+        || file.discovery_interval_ms.is_some()
+        || file.peer_timeout_ms.is_some();
+    let enabled = parse_env_bool("SAP_CLUSTER_ENABLED")?
+        .or(file.enabled)
+        .unwrap_or(has_file_settings);
+    if !enabled {
+        return Ok(None);
+    }
+    let topic = std::env::var("SAP_CLUSTER_TOPIC")
+        .ok()
+        .or(file.topic)
+        .unwrap_or_else(|| "sap".into());
+    let topic = topic.trim().to_owned();
+    if topic.is_empty() || topic.len() > 128 {
+        return Err("cluster topic must be 1..=128 characters".into());
+    }
+    let seeds = std::env::var("SAP_CLUSTER_SEEDS")
+        .ok()
+        .map(|value| split_csv(&value))
+        .or(file.seeds)
+        .unwrap_or_default();
+    let discovery_dns = std::env::var("SAP_CLUSTER_DISCOVERY_DNS")
+        .ok()
+        .map(|value| split_csv(&value))
+        .or(file.discovery_dns)
+        .unwrap_or_default();
+    let allowed_peers = std::env::var("SAP_CLUSTER_ALLOWED_PEERS")
+        .ok()
+        .map(|value| split_csv(&value))
+        .or(file.allowed_peers)
+        .unwrap_or_default();
+    let secret = std::env::var("SAP_CLUSTER_SECRET")
+        .ok()
+        .or(file.secret)
+        .filter(|value| !value.is_empty());
+    if allowed_peers.is_empty() && secret.is_none() {
+        return Err(
+            "cluster requires cluster.allowed_peers / SAP_CLUSTER_ALLOWED_PEERS or cluster.secret / SAP_CLUSTER_SECRET so unknown peers are rejected"
+                .into(),
+        );
+    }
+    for peer in &allowed_peers {
+        let node = sap_cluster::NodeId::new(peer.trim())
+            .map_err(|error| format!("invalid cluster.allowed_peers entry '{peer}': {error}"))?;
+        node.to_endpoint_id()
+            .map_err(|error| format!("invalid cluster.allowed_peers entry '{peer}': {error}"))?;
+    }
+    for seed in &seeds {
+        sap_cluster::PeerSeed::parse_static(seed)
+            .map_err(|error| format!("invalid cluster seed: {error}"))?;
+    }
+    if discovery_dns.iter().any(|name| name.trim().is_empty()) {
+        return Err("cluster.discovery_dns entries must not be empty".into());
+    }
+    let key = std::env::var("SAP_CLUSTER_KEY")
+        .ok()
+        .or(file.key)
+        .filter(|value| !value.is_empty());
+    if let Some(key) = &key {
+        sap_cluster::node_identity(Some(key))
+            .map_err(|error| format!("invalid cluster key: {error}"))?;
+    }
+    let relay = std::env::var("SAP_CLUSTER_RELAY")
+        .ok()
+        .or(file.relay)
+        .unwrap_or_else(|| "default".into());
+    let relay_disabled = match relay.trim().to_ascii_lowercase().as_str() {
+        "default" => false,
+        "disabled" | "off" => true,
+        other => {
+            return Err(format!(
+                "cluster.relay/SAP_CLUSTER_RELAY must be 'default' or 'disabled', got '{other}'"
+            ));
+        }
+    };
+    let bind_value = std::env::var("SAP_CLUSTER_BIND").ok().or(file.bind);
+    let bind = bind_value
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::parse::<SocketAddr>)
+        .transpose()
+        .map_err(|error| format!("invalid cluster.bind/SAP_CLUSTER_BIND: {error}"))?;
+    let heartbeat_ms = env_parse("SAP_CLUSTER_HEARTBEAT_MS")?
+        .or(file.heartbeat_ms)
+        .unwrap_or(2_000);
+    let discovery_interval_ms = env_parse("SAP_CLUSTER_DISCOVERY_INTERVAL_MS")?
+        .or(file.discovery_interval_ms)
+        .unwrap_or(30_000);
+    let peer_timeout_ms = env_parse("SAP_CLUSTER_PEER_TIMEOUT_MS")?
+        .or(file.peer_timeout_ms)
+        .unwrap_or(10_000);
+    if heartbeat_ms == 0 || discovery_interval_ms == 0 || peer_timeout_ms == 0 {
+        return Err(
+            "cluster heartbeat, discovery interval, and peer timeout must be positive".into(),
+        );
+    }
+    if peer_timeout_ms < heartbeat_ms {
+        return Err("cluster.peer_timeout_ms must be at least cluster.heartbeat_ms".into());
+    }
+    Ok(Some(ClusterConfig {
+        topic,
+        seeds,
+        discovery_dns,
+        allowed_peers,
+        secret,
+        key,
+        relay_disabled,
+        bind,
+        heartbeat_ms,
+        discovery_interval_ms,
+        peer_timeout_ms,
+    }))
+}
+
+fn split_csv(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn normalize_fast_languages(
+    entries: impl IntoIterator<Item = (String, String)>,
+) -> HashMap<String, String> {
+    let mut normalized = HashMap::new();
+    for (language, url) in entries {
+        let language = sap_processing::streaming::normalize_language_code(&language);
+        if !language.is_empty() && !url.trim().is_empty() {
+            normalized.insert(language, url.trim().to_owned());
+        }
+    }
+    normalized
+}
+
+fn parse_live_fast_languages(value: &str) -> Result<HashMap<String, String>, String> {
+    let mut parsed = HashMap::new();
+    for entry in value
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+    {
+        let Some((language, url)) = entry.split_once('=') else {
+            return Err(format!(
+                "invalid SAP_LIVE_FAST_LANGUAGES entry {entry:?}; expected language=url"
+            ));
+        };
+        let language = sap_processing::streaming::normalize_language_code(language);
+        let url = url.trim();
+        if language.is_empty() || url.is_empty() {
+            return Err(format!(
+                "invalid SAP_LIVE_FAST_LANGUAGES entry {entry:?}; expected language=url"
+            ));
+        }
+        parsed.insert(language, url.to_owned());
+    }
+    Ok(parsed)
+}
+
+fn build_compliance(config: ComplianceConfig) -> Result<DeploymentCompliance, String> {
+    let loosest_raw = std::env::var("SAP_COMPLIANCE_LOOSEST_LEVEL")
+        .ok()
+        .or(config.loosest_level);
+    let loosest_level = match loosest_raw {
+        Some(value) => ComplianceLevel::parse(&value).map_err(|error| error.to_string())?,
+        None => ComplianceLevel::Open,
+    };
+    let default_raw = std::env::var("SAP_COMPLIANCE_DEFAULT_LEVEL")
+        .ok()
+        .or(config.default_level);
+    let default_level = match default_raw {
+        Some(value) => ComplianceLevel::parse(&value).map_err(|error| error.to_string())?,
+        None => loosest_level,
+    };
+    if default_level > loosest_level {
+        return Err(format!(
+            "compliance default level '{default_level}' is looser than the loosest allowed level '{loosest_level}'"
+        ));
+    }
+    let require_override_reason = match parse_env_bool("SAP_COMPLIANCE_REQUIRE_OVERRIDE_REASON")? {
+        Some(value) => value,
+        None => config.require_override_reason.unwrap_or(false),
+    };
+    Ok(DeploymentCompliance {
+        default_level,
+        loosest_level,
+        require_override_reason,
+    })
+}
+
+fn env_nonempty(name: &str) -> Option<String> {
+    nonempty(std::env::var(name).ok())
+}
+
+fn nonempty(value: Option<String>) -> Option<String> {
+    value.filter(|value| !value.is_empty())
+}
+
+fn build_model_pipeline(
+    models: ModelsConfig,
+    pipeline: Option<PipelineSpec>,
+    config_dir: Option<&Path>,
+    window_ms: u64,
+) -> Result<Option<ModelPipelineConfig>, String> {
+    let Some(spec) = pipeline else {
+        if models.manifest_dir.is_some() || models.manifests.is_some() {
+            return Err(
+                "model manifests are configured but [pipeline] is missing; add a pipeline section or remove [models]"
+                    .into(),
+            );
+        }
+        return Ok(None);
+    };
+    let mut paths = Vec::new();
+    if let Some(manifests) = models.manifests {
+        for manifest in manifests {
+            paths.push(resolve_config_path(config_dir, manifest));
+        }
+    }
+    if let Some(directory) = models.manifest_dir {
+        let directory = resolve_config_path(config_dir, directory);
+        let entries = std::fs::read_dir(&directory).map_err(|error| {
+            format!(
+                "read model manifest directory {}: {error}",
+                directory.display()
+            )
+        })?;
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                format!(
+                    "read model manifest directory {}: {error}",
+                    directory.display()
+                )
+            })?;
+            let path = entry.path();
+            if path.extension().is_some_and(|ext| ext == "toml") {
+                paths.push(path);
+            }
+        }
+        paths.sort();
+    }
+    if paths.is_empty() {
+        return Err(
+            "model pipeline is configured but no model manifests were provided; set models.manifests or models.manifest_dir"
+                .into(),
+        );
+    }
+    let compliance = CompliancePolicy {
+        commercial_use: match parse_env_bool("SAP_COMMERCIAL_USE")? {
+            Some(value) => value,
+            None => models.commercial_use.unwrap_or(true),
+        },
+    };
+    let s3 = models
+        .s3
+        .ok_or("models.s3 is required to fetch model weights when [pipeline] is configured")?;
+    let registry =
+        ModelRegistry::load_paths(&paths, compliance).map_err(|error| error.to_string())?;
+    let backends = crate::backends::registry();
+    let pipeline = ValidatedPipeline::from_spec(&spec, &registry, &backends)
+        .map_err(|error| error.to_string())?;
+    let cache_dir = match std::env::var_os("SAP_WEIGHT_CACHE_DIR") {
+        Some(value) => PathBuf::from(value),
+        None => models
+            .cache_dir
+            .map(|directory| resolve_config_path(config_dir, directory))
+            .unwrap_or_else(|| std::env::temp_dir().join("sap-models")),
+    };
+    Ok(Some(ModelPipelineConfig {
+        manifests: paths,
+        cache_dir,
+        compliance,
+        spec,
+        pipeline,
+        s3,
+        window_ms,
+    }))
+}
+
+fn resolve_config_path(config_dir: Option<&Path>, path: PathBuf) -> PathBuf {
+    if path.is_absolute() {
+        path
+    } else if let Some(directory) = config_dir {
+        directory.join(path)
+    } else {
+        path
+    }
+}
+
+fn parse_env_bool(name: &str) -> Result<Option<bool>, String> {
+    let Ok(value) = std::env::var(name) else {
+        return Ok(None);
+    };
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" => Ok(Some(true)),
+        "0" | "false" | "no" => Ok(Some(false)),
+        _ => Err(format!("invalid {name} value: {value}")),
     }
 }
 
@@ -361,15 +812,23 @@ fn env_parse<T: std::str::FromStr>(name: &str) -> Result<Option<T>, String> {
         .transpose()
 }
 
-fn load_file() -> Result<FileConfig, String> {
+fn load_file() -> Result<(FileConfig, Option<PathBuf>), String> {
     let path = std::env::var("SAP_CONFIG")
         .ok()
         .map(PathBuf::from)
         .filter(|path| path.exists());
     let Some(path) = path else {
-        return Ok(FileConfig::default());
+        return Ok((FileConfig::default(), None));
     };
-    load_toml(&path)
+    load_config_file(&path)
+}
+
+fn load_config_file(path: &Path) -> Result<(FileConfig, Option<PathBuf>), String> {
+    let directory = path
+        .parent()
+        .filter(|directory| !directory.as_os_str().is_empty())
+        .map(Path::to_path_buf);
+    load_toml(path).map(|config| (config, directory))
 }
 
 fn load_toml(path: &Path) -> Result<FileConfig, String> {
@@ -452,6 +911,145 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cluster_is_disabled_without_configuration() {
+        assert!(
+            build_cluster_config(ClusterFileConfig::default())
+                .unwrap()
+                .is_none()
+        );
+        let explicitly_disabled = ClusterFileConfig {
+            enabled: Some(false),
+            secret: Some("unused".into()),
+            ..ClusterFileConfig::default()
+        };
+        assert!(build_cluster_config(explicitly_disabled).unwrap().is_none());
+    }
+
+    #[test]
+    fn parses_and_validates_cluster_configuration() {
+        let cluster = build_cluster_config(ClusterFileConfig {
+            enabled: Some(true),
+            topic: Some("speech".into()),
+            seeds: Some(vec![]),
+            discovery_dns: Some(vec!["_sap._tcp.example.test".into()]),
+            allowed_peers: Some(vec![]),
+            secret: Some("cluster-secret".into()),
+            relay: Some("disabled".into()),
+            heartbeat_ms: Some(500),
+            peer_timeout_ms: Some(2_000),
+            ..ClusterFileConfig::default()
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(cluster.topic, "speech");
+        assert!(cluster.relay_disabled);
+        assert_eq!(cluster.heartbeat_ms, 500);
+        assert_eq!(cluster.discovery_dns, vec!["_sap._tcp.example.test"]);
+
+        let missing_admission = build_cluster_config(ClusterFileConfig {
+            enabled: Some(true),
+            ..ClusterFileConfig::default()
+        })
+        .unwrap_err();
+        assert!(missing_admission.contains("unknown peers are rejected"));
+
+        let bad_seed = build_cluster_config(ClusterFileConfig {
+            enabled: Some(true),
+            secret: Some("secret".into()),
+            seeds: Some(vec!["not a peer".into()]),
+            ..ClusterFileConfig::default()
+        })
+        .unwrap_err();
+        assert!(bad_seed.contains("invalid cluster seed"));
+
+        let bad_timeout = build_cluster_config(ClusterFileConfig {
+            enabled: Some(true),
+            secret: Some("secret".into()),
+            heartbeat_ms: Some(2_000),
+            peer_timeout_ms: Some(1_000),
+            ..ClusterFileConfig::default()
+        })
+        .unwrap_err();
+        assert!(bad_timeout.contains("peer_timeout_ms"));
+
+        let bad_allowlist = build_cluster_config(ClusterFileConfig {
+            allowed_peers: Some(vec!["not-a-real-key".into()]),
+            ..ClusterFileConfig::default()
+        })
+        .unwrap_err();
+        assert!(bad_allowlist.contains("allowed_peers"), "{bad_allowlist}");
+
+        let relay_only = build_cluster_config(ClusterFileConfig {
+            relay: Some("disabled".into()),
+            ..ClusterFileConfig::default()
+        });
+        // Relay-only still enables clustering and then fails admission validation.
+        assert!(
+            relay_only
+                .unwrap_err()
+                .contains("unknown peers are rejected")
+        );
+        let timing_only = build_cluster_config(ClusterFileConfig {
+            heartbeat_ms: Some(500),
+            secret: Some("secret".into()),
+            ..ClusterFileConfig::default()
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(timing_only.heartbeat_ms, 500);
+    }
+
+    #[test]
+    fn parses_live_models_separately_from_worker_asr() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [worker]
+            asr_url = "http://whisper"
+            asr_primary_url = "http://qwen"
+
+            [live]
+            fallback_url = "ws://live-fallback/stream"
+            [live.fast_languages]
+            EN = "ws://live-en/stream"
+            "pt-BR" = "ws://live-ptbr/stream"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            config.live.fallback_url.as_deref(),
+            Some("ws://live-fallback/stream")
+        );
+        let fast = normalize_fast_languages(config.live.fast_languages);
+        assert_eq!(
+            fast.get("en").map(String::as_str),
+            Some("ws://live-en/stream")
+        );
+        assert_eq!(
+            fast.get("pt-br").map(String::as_str),
+            Some("ws://live-ptbr/stream")
+        );
+        assert_eq!(config.worker.asr_url.as_deref(), Some("http://whisper"));
+    }
+
+    #[test]
+    fn parses_live_fast_language_env_map() {
+        let parsed = parse_live_fast_languages("en=ws://en/stream, fr=ws://fr/stream").unwrap();
+        assert_eq!(parsed.get("en").map(String::as_str), Some("ws://en/stream"));
+        assert_eq!(parsed.get("fr").map(String::as_str), Some("ws://fr/stream"));
+        assert!(parse_live_fast_languages("broken").is_err());
+    }
+
+    #[test]
+    fn empty_model_urls_are_treated_as_unset() {
+        assert_eq!(nonempty(Some(String::new())), None);
+        assert_eq!(nonempty(None), None);
+        assert_eq!(
+            nonempty(Some("http://model:8080".into())).as_deref(),
+            Some("http://model:8080")
+        );
+    }
+
+    #[test]
     fn parses_named_destinations_and_default() {
         let config: FileConfig = toml::from_str(
             r#"
@@ -474,6 +1072,187 @@ mod tests {
         assert_eq!(registry.default_name(), "archive");
         assert!(registry.contains("local"));
         assert!(registry.contains("archive"));
+    }
+    fn model_manifest(license: &str, commercial_use: &str) -> String {
+        format!(
+            r#"
+schema = 1
+id = "asr"
+version = "1.0.0"
+backend = "sidecar"
+protocol = "onnx_asr"
+
+[capabilities]
+stages = ["asr"]
+
+[license]
+spdx = "{license}"
+commercial_use = "{commercial_use}"
+
+[weights]
+uri = "s3://sap-models/asr/model.bin"
+sha256 = "{}"
+"#,
+            "a".repeat(64)
+        )
+    }
+
+    fn model_config(directory: &Path, commercial_use: Option<bool>, with_s3: bool) -> ModelsConfig {
+        ModelsConfig {
+            manifest_dir: Some(directory.to_path_buf()),
+            manifests: None,
+            cache_dir: Some(directory.join("cache")),
+            commercial_use,
+            s3: with_s3.then(|| S3WeightConfig {
+                endpoint: "http://localhost:9000".into(),
+                bucket: "sap-models".into(),
+                region: "us-east-1".into(),
+                access_key_id: "key".into(),
+                secret_access_key: "secret".into(),
+                session_token: None,
+            }),
+        }
+    }
+
+    #[test]
+    fn parses_compliance_defaults_ceiling_and_reason_policy() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [compliance]
+            default_level = "private"
+            loosest_level = "baa"
+            require_override_reason = true
+            "#,
+        )
+        .unwrap();
+        let compliance = build_compliance(config.compliance).unwrap();
+        assert_eq!(compliance.default_level, ComplianceLevel::Private);
+        assert_eq!(compliance.loosest_level, ComplianceLevel::Baa);
+        assert!(compliance.require_override_reason);
+
+        let error = build_compliance(ComplianceConfig {
+            default_level: Some("open".into()),
+            loosest_level: Some("private".into()),
+            require_override_reason: None,
+        })
+        .unwrap_err();
+        assert!(error.contains("looser than the loosest"), "{error}");
+
+        let defaulted = build_compliance(ComplianceConfig {
+            default_level: None,
+            loosest_level: Some("baa".into()),
+            require_override_reason: None,
+        })
+        .unwrap();
+        assert_eq!(defaulted.default_level, ComplianceLevel::Baa);
+    }
+
+    #[test]
+    fn validates_model_pipeline_when_configuration_loads() {
+        let directory =
+            std::env::temp_dir().join(format!("sap-config-pipeline-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join("asr.toml"),
+            model_manifest("Apache-2.0", "allowed"),
+        )
+        .unwrap();
+        let pipeline: PipelineSpec =
+            toml::from_str("asr = [{ model = \"asr\", url = \"http://sidecar:9000\" }]").unwrap();
+        let config = build_model_pipeline(
+            model_config(&directory, None, true),
+            Some(pipeline.clone()),
+            None,
+            30_000,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(config.pipeline.asr.len(), 1);
+        assert_eq!(config.pipeline.asr[0].model.id, "asr");
+        assert_eq!(config.window_ms, 30_000);
+
+        let unknown: PipelineSpec =
+            toml::from_str("asr = [{ model = \"missing\", url = \"http://sidecar:9000\" }]")
+                .unwrap();
+        let error = build_model_pipeline(
+            model_config(&directory, None, true),
+            Some(unknown),
+            None,
+            30_000,
+        )
+        .err()
+        .unwrap();
+        assert!(error.contains("unknown model 'missing'"), "{error}");
+
+        let without_s3 = build_model_pipeline(
+            model_config(&directory, None, false),
+            Some(pipeline),
+            None,
+            30_000,
+        )
+        .err()
+        .unwrap();
+        assert!(without_s3.contains("models.s3 is required"), "{without_s3}");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn accepts_native_whisper_pipeline_without_sidecar_url() {
+        let directory =
+            std::env::temp_dir().join(format!("sap-config-native-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let manifest = model_manifest("Apache-2.0", "allowed").replace(
+            "backend = \"sidecar\"",
+            "backend = \"native\"\narchitecture = \"whisper\"",
+        );
+        assert!(manifest.contains("backend = \"native\""));
+        std::fs::write(directory.join("asr.toml"), manifest).unwrap();
+        let pipeline: PipelineSpec = toml::from_str("asr = [{ model = \"asr\" }]").unwrap();
+        let config = build_model_pipeline(
+            model_config(&directory, None, true),
+            Some(pipeline),
+            None,
+            30_000,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            config.pipeline.asr[0].model.backend,
+            sap_processing::BackendKind::Native
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn enforces_commercial_use_when_loading_model_configuration() {
+        let directory =
+            std::env::temp_dir().join(format!("sap-config-licence-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(
+            directory.join("asr.toml"),
+            model_manifest("CC-BY-NC-4.0", "not_allowed"),
+        )
+        .unwrap();
+        let pipeline: PipelineSpec =
+            toml::from_str("asr = [{ model = \"asr\", url = \"http://sidecar:9000\" }]").unwrap();
+        let error = build_model_pipeline(
+            model_config(&directory, None, true),
+            Some(pipeline.clone()),
+            None,
+            30_000,
+        )
+        .err()
+        .unwrap();
+        assert!(error.contains("does not allow commercial use"), "{error}");
+        let allowed = build_model_pipeline(
+            model_config(&directory, Some(false), true),
+            Some(pipeline),
+            None,
+            30_000,
+        )
+        .unwrap();
+        assert!(allowed.is_some());
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]
@@ -537,5 +1316,49 @@ mod tests {
             };
             assert!(error.contains(expected), "unexpected error: {error}");
         }
+    }
+
+    #[test]
+    fn resolves_relative_model_paths_against_the_config_directory() {
+        let directory =
+            std::env::temp_dir().join(format!("sap-config-relative-{}", uuid::Uuid::now_v7()));
+        let models = directory.join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        std::fs::write(
+            models.join("asr.toml"),
+            model_manifest("Apache-2.0", "allowed"),
+        )
+        .unwrap();
+        let config_path = directory.join("config.toml");
+        std::fs::write(
+            &config_path,
+            r#"
+[models]
+manifest_dir = "models"
+cache_dir = "weights"
+
+[models.s3]
+endpoint = "http://localhost:9000"
+bucket = "sap-models"
+region = "us-east-1"
+access_key_id = "key"
+secret_access_key = "secret"
+
+[pipeline]
+asr = [{ model = "asr", url = "http://sidecar:9000" }]
+"#,
+        )
+        .unwrap();
+        let (file, config_dir) = load_config_file(&config_path).unwrap();
+        assert_eq!(config_dir.as_deref(), Some(directory.as_path()));
+        let pipeline =
+            build_model_pipeline(file.models, file.pipeline, config_dir.as_deref(), 30_000)
+                .unwrap()
+                .unwrap();
+        assert_eq!(pipeline.manifests, vec![models.join("asr.toml")]);
+        if std::env::var_os("SAP_WEIGHT_CACHE_DIR").is_none() {
+            assert_eq!(pipeline.cache_dir, directory.join("weights"));
+        }
+        let _ = std::fs::remove_dir_all(directory);
     }
 }

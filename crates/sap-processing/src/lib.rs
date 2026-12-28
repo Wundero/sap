@@ -1,8 +1,10 @@
 //! Shared speech processing operations used by live and asynchronous callers.
 
+mod correction;
 pub mod qa;
 mod rover;
 
+pub use correction::diff_fast_vs_accurate;
 pub use rover::{
     PARAKEET_LANGUAGES, QWEN3_LANGUAGES, WHISPER_LANGUAGES, WeightedHypothesis, rover_vote,
     rover_vote_hypotheses, rover_vote_hypotheses_with_threshold,
@@ -11,13 +13,50 @@ pub use rover::{
 use crate::qa::DEFAULT_QA_FLAG_THRESHOLD;
 use rover::{language_supported, normalize_language};
 
+mod benchmark;
+mod compliance;
+mod pipeline;
+mod registry;
 mod speaker_match;
+mod stages;
+mod weights;
+
+pub use benchmark::{BenchmarkReport, BenchmarkSample, benchmark_transcriber, report_row};
+pub use compliance::{
+    ComplianceData, ComplianceDeclaration, ComplianceError, ComplianceInput, ComplianceLevel,
+    ComplianceRequest, ComplianceRequirements, ComplianceResolution, DeploymentCompliance,
+    ModelCompliance,
+};
+pub use pipeline::{
+    AsrSlotSpec, BuiltPipeline, DiarizationSpec, PipelineSpec, SubstageSpec, ValidatedAsrSlot,
+    ValidatedDiarization, ValidatedPipeline, ValidatedSubstage, prepare_pipeline_weights,
+};
+pub use registry::{
+    BackendKind, Capabilities, CommercialUse, CompliancePolicy, MANIFEST_SCHEMA, ModelBinding,
+    ModelError, ModelLicense, ModelManifest, ModelRegistry, SidecarProtocol, StageKind,
+    WeightArtifact,
+};
+pub use stages::{
+    AsrStage, BackendFactory, BackendOptions, BackendRegistry, BoundAsr, BoundDiarizer,
+    ClusteringStage, DiarizationPipeline, DiarizationStage, FaultIsolatedTranscriber,
+    SegmentationStage, SidecarBackendFactory, SpeakerEmbeddingStage, SpeechSegment, StageIdentity,
+};
+pub use weights::{ModelCache, S3WeightConfig, S3WeightSource, WeightSource};
 
 pub use speaker_match::{
     DEFAULT_MATCH_THRESHOLD, MAX_EMBED_CLIP_SECONDS, SpeakerCandidate, cosine_similarity,
     match_speakers,
 };
 
+pub mod streaming;
+
+pub use streaming::{
+    LIVE_LATENCY_CEILING_MS, LIVE_LATENCY_TARGET_MS, LiveModelRouter, ModelSelection, ModelTier,
+    StreamEvent, StreamingLatencyReport, StreamingModelConfig, StreamingSession,
+    WebSocketStreamingSession, measure_streaming_latency,
+};
+
+use std::borrow::Cow;
 use std::io::Cursor;
 
 use async_trait::async_trait;
@@ -53,6 +92,9 @@ pub struct TranscribePolicy {
     /// Agreement threshold below which consensus utterances are flagged for review.
     #[serde(default)]
     pub qa_flag_threshold: Option<f64>,
+    /// Effective compliance constraints for this request, resolved by the API.
+    #[serde(default)]
+    pub compliance: Option<ComplianceRequirements>,
 }
 
 /// Durable storage for intermediate processing stage results.
@@ -131,6 +173,25 @@ pub trait Transcriber: Send + Sync {
     ) -> Result<Transcript, TranscribeError> {
         Err(TranscribeError::new(
             "transcriber does not support storage sources",
+        ))
+    }
+
+    /// Whether this implementation owns a stateful streaming live session.
+    fn supports_streaming(&self) -> bool {
+        false
+    }
+
+    /// Opens an independent streaming live session for one stream/channel.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when streaming is unsupported or the model is unreachable.
+    async fn open_stream(
+        &self,
+        _language: Option<&str>,
+    ) -> Result<Box<dyn StreamingSession>, TranscribeError> {
+        Err(TranscribeError::new(
+            "transcriber does not support live streaming",
         ))
     }
 }
@@ -252,6 +313,18 @@ impl Transcriber for ChunkedTranscriber {
 
     fn supported_languages(&self) -> Option<&'static [&'static str]> {
         self.inner.supported_languages()
+    }
+
+    fn supports_source(&self) -> bool {
+        self.inner.supports_source()
+    }
+
+    async fn transcribe_source(
+        &self,
+        url: &str,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        self.inner.transcribe_source(url, policy).await
     }
 }
 
@@ -537,7 +610,8 @@ impl Transcriber for MultiModelTranscriber {
 pub struct TranscribeError(pub String);
 
 impl TranscribeError {
-    fn new(message: impl Into<String>) -> Self {
+    /// Creates a model or stage transcription error.
+    pub fn new(message: impl Into<String>) -> Self {
         Self(message.into())
     }
 }
@@ -623,10 +697,11 @@ impl Diarizer for HttpDiarizer {
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
     ) -> Result<Vec<DiarizationTurn>, TranscribeError> {
+        let wav = decode_to_wav(audio.bytes, audio.media_type).await?;
         let mut request = apply_bearer(
             self.client
                 .post(format!("{}/diarize", self.base_url))
-                .body(audio.bytes.to_vec()),
+                .body(wav.into_owned()),
             self.token.as_deref(),
         );
         if let Some(min) = policy.min_speakers {
@@ -688,9 +763,14 @@ impl ProcessingPipeline {
         policy: &TranscribePolicy,
         stages: Option<&dyn StageStore>,
     ) -> Result<Transcript, TranscribeError> {
+        let wav = decode_to_wav(audio.bytes, audio.media_type).await?;
+        let decoded = AudioInput {
+            bytes: wav.as_ref(),
+            media_type: "audio/wav",
+        };
         let mut transcript = self
             .transcriber
-            .transcribe_tracked(audio, policy, stages)
+            .transcribe_tracked(decoded, policy, stages)
             .await?;
         if let Some(diarizer) = &self.diarizer {
             let models = json!({"diarizer": diarizer.model_identity()});
@@ -702,15 +782,7 @@ impl ProcessingPipeline {
                         })?
                     }
                     None => {
-                        let turns = diarizer
-                            .diarize(
-                                AudioInput {
-                                    bytes: audio.bytes,
-                                    media_type: audio.media_type,
-                                },
-                                policy,
-                            )
-                            .await?;
+                        let turns = diarizer.diarize(decoded, policy).await?;
                         let value = serde_json::to_value(&turns).map_err(|error| {
                             TranscribeError(format!("cannot encode diarization result: {error}"))
                         })?;
@@ -719,15 +791,7 @@ impl ProcessingPipeline {
                     }
                 }
             } else {
-                diarizer
-                    .diarize(
-                        AudioInput {
-                            bytes: audio.bytes,
-                            media_type: audio.media_type,
-                        },
-                        policy,
-                    )
-                    .await?
+                diarizer.diarize(decoded, policy).await?
             };
             assign_speakers(&mut transcript.utterances, &turns);
         }
@@ -1027,10 +1091,20 @@ impl Embedder for HttpEmbedder {
     }
 }
 
-/// Decodes encoded audio to mono 16 kHz WAV bytes using `ffmpeg`.
+/// Decodes encoded audio to mono 16 kHz signed 16-bit WAV bytes.
+///
+/// Canonical 16 kHz mono PCM16 WAV input is returned borrowed without copying.
 #[tracing::instrument(skip_all, level = "debug", fields(bytes = bytes.len(), media_type))]
-pub async fn decode_to_wav(bytes: &[u8], media_type: &str) -> Result<Vec<u8>, TranscribeError> {
-    pcm16k_to_wav(&decode_pcm16k(bytes, media_type).await?)
+pub async fn decode_to_wav<'a>(
+    bytes: &'a [u8],
+    media_type: &str,
+) -> Result<Cow<'a, [u8]>, TranscribeError> {
+    if is_canonical_wav_pcm16k(bytes) {
+        return Ok(Cow::Borrowed(bytes));
+    }
+    Ok(Cow::Owned(pcm16k_to_wav(
+        &decode_pcm16k(bytes, media_type).await?,
+    )?))
 }
 
 /// Decodes encoded audio and returns its duration in milliseconds.
@@ -1105,9 +1179,35 @@ async fn run_ffmpeg(bytes: &[u8], format: &str) -> Result<Vec<u8>, TranscribeErr
     Ok(output)
 }
 
+fn is_canonical_wav_spec(spec: &hound::WavSpec) -> bool {
+    spec.channels == 1
+        && spec.sample_rate == 16_000
+        && spec.bits_per_sample == 16
+        && spec.sample_format == hound::SampleFormat::Int
+}
+
+fn is_canonical_wav_pcm16k(bytes: &[u8]) -> bool {
+    hound::WavReader::new(Cursor::new(bytes))
+        .is_ok_and(|reader| is_canonical_wav_spec(&reader.spec()))
+}
+
+fn decode_canonical_wav_pcm16k(bytes: &[u8]) -> Option<Vec<i16>> {
+    let mut reader = hound::WavReader::new(Cursor::new(bytes)).ok()?;
+    if !is_canonical_wav_spec(&reader.spec()) {
+        return None;
+    }
+    reader.samples::<i16>().collect::<Result<Vec<_>, _>>().ok()
+}
+
 /// Decodes encoded audio to mono 16 kHz signed 16-bit PCM samples.
 #[tracing::instrument(skip_all, level = "debug", fields(bytes = bytes.len(), media_type = _media_type))]
 pub async fn decode_pcm16k(bytes: &[u8], _media_type: &str) -> Result<Vec<i16>, TranscribeError> {
+    let owned = bytes.to_vec();
+    if let Ok(Some(samples)) =
+        tokio::task::spawn_blocking(move || decode_canonical_wav_pcm16k(&owned)).await
+    {
+        return Ok(samples);
+    }
     let owned = bytes.to_vec();
     if let Ok(Ok(samples)) =
         tokio::task::spawn_blocking(move || symphonia_decode_pcm16k(&owned)).await
@@ -1661,6 +1761,7 @@ impl Transcriber for PrimaryHttpTranscriber {
             .iter()
             .enumerate()
             .map(|(index, token)| Word {
+                id: uuid::Uuid::new_v4(),
                 start_ms: index as u64 * step,
                 end_ms: (index as u64 + 1) * step,
                 text: if index == 0 {
@@ -2003,6 +2104,7 @@ fn response_words(tokens: &[Token]) -> Vec<Word> {
         boundary = false;
         words.push((
             Word {
+                id: uuid::Uuid::new_v4(),
                 start_ms,
                 end_ms,
                 text: trimmed.to_owned(),
@@ -2197,10 +2299,11 @@ mod tests {
             })))
             .mount(&server)
             .await;
+        let wav = pcm16k_to_wav(&[0; 160]).unwrap();
         let turns = HttpDiarizer::new(server.uri())
             .diarize(
                 AudioInput {
-                    bytes: b"audio",
+                    bytes: &wav,
                     media_type: "audio/wav",
                 },
                 &TranscribePolicy {
@@ -2221,6 +2324,7 @@ mod tests {
             contested_spans: Vec::new(),
             words: vec![
                 Word {
+                    id: uuid::Uuid::new_v4(),
                     start_ms: 0,
                     end_ms: 400,
                     text: "hello".into(),
@@ -2228,6 +2332,7 @@ mod tests {
                     estimated: false,
                 },
                 Word {
+                    id: uuid::Uuid::new_v4(),
                     start_ms: 400,
                     end_ms: 900,
                     text: " world".into(),
@@ -2241,6 +2346,48 @@ mod tests {
         assert_eq!(utterances[0].speaker.as_ref().unwrap().id, "speaker_00");
         assert_eq!(utterances[1].speaker.as_ref().unwrap().id, "speaker_01");
         assert_eq!(utterances[1].text, " world");
+    }
+
+    #[test]
+    fn single_speaker_split_preserves_utterance_words() {
+        let turns = vec![DiarizationTurn {
+            start_ms: 0,
+            end_ms: 1000,
+            speaker: "a".into(),
+        }];
+        let mut utterances = vec![Utterance {
+            id: uuid::Uuid::new_v4(),
+            start_ms: 0,
+            end_ms: 1000,
+            text: "hello world".into(),
+            speaker: None,
+            words: vec![
+                Word {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: 500,
+                    text: "hello".into(),
+                    confidence: None,
+                    estimated: false,
+                },
+                Word {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 500,
+                    end_ms: 1000,
+                    text: " world".into(),
+                    confidence: None,
+                    estimated: false,
+                },
+            ],
+            agreement_score: None,
+            flagged_for_review: false,
+            contested_spans: Vec::new(),
+        }];
+        assign_speakers(&mut utterances, &turns);
+        assert_eq!(utterances.len(), 1);
+        assert_eq!(utterances[0].speaker.as_ref().unwrap().id, "a");
+        assert_eq!(utterances[0].words.len(), 2);
+        assert_eq!(utterances[0].words[1].text, " world");
     }
 
     #[test]
@@ -2265,6 +2412,7 @@ mod tests {
             speaker: None,
             words: vec![
                 Word {
+                    id: uuid::Uuid::new_v4(),
                     start_ms: 0,
                     end_ms: 500,
                     text: "hello".into(),
@@ -2272,6 +2420,7 @@ mod tests {
                     estimated: false,
                 },
                 Word {
+                    id: uuid::Uuid::new_v4(),
                     start_ms: 500,
                     end_ms: 1000,
                     text: "world".into(),
@@ -2312,6 +2461,7 @@ mod tests {
                 text: (*text).into(),
                 confidence: None,
                 estimated: false,
+                id: uuid::Uuid::new_v4(),
             })
             .collect();
         let mut utterances = vec![Utterance {
@@ -2805,6 +2955,160 @@ mod tests {
         );
     }
 
+    const WEBM_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/tone.webm");
+
+    type CapturedAudio = std::sync::Arc<std::sync::Mutex<Option<(Vec<u8>, String)>>>;
+
+    struct CapturingTranscriber(CapturedAudio);
+
+    #[async_trait]
+    impl Transcriber for CapturingTranscriber {
+        async fn transcribe(
+            &self,
+            audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<Transcript, TranscribeError> {
+            *self.0.lock().unwrap() = Some((audio.bytes.to_vec(), audio.media_type.to_owned()));
+            Ok(Transcript {
+                status: TranscriptStatus::Final,
+                language: Some("en".into()),
+                utterances: vec![Utterance {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: 500,
+                    text: "hello".into(),
+                    speaker: None,
+                    words: vec![Word {
+                        id: uuid::Uuid::new_v4(),
+                        start_ms: 0,
+                        end_ms: 500,
+                        text: "hello".into(),
+                        confidence: None,
+                        estimated: false,
+                    }],
+                    agreement_score: None,
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
+                }],
+            })
+        }
+    }
+
+    struct CapturingDiarizer(CapturedAudio);
+
+    #[async_trait]
+    impl Diarizer for CapturingDiarizer {
+        async fn diarize(
+            &self,
+            audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<Vec<DiarizationTurn>, TranscribeError> {
+            *self.0.lock().unwrap() = Some((audio.bytes.to_vec(), audio.media_type.to_owned()));
+            Ok(vec![DiarizationTurn {
+                start_ms: 0,
+                end_ms: 500,
+                speaker: "speaker_00".into(),
+            }])
+        }
+    }
+
+    #[tokio::test]
+    async fn pipeline_shares_decoded_wav_with_transcriber_and_diarizer() {
+        let transcriber_seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let diarizer_seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let pipeline = ProcessingPipeline::new(
+            Box::new(CapturingTranscriber(transcriber_seen.clone())),
+            Some(Box::new(CapturingDiarizer(diarizer_seen.clone()))),
+        );
+        let transcript = pipeline
+            .transcribe(
+                AudioInput {
+                    bytes: WEBM_FIXTURE,
+                    media_type: "audio/webm",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            transcript.utterances[0].speaker.as_ref().unwrap().id,
+            "speaker_00"
+        );
+        let transcriber_audio = transcriber_seen.lock().unwrap().clone().unwrap();
+        let diarizer_audio = diarizer_seen.lock().unwrap().clone().unwrap();
+        assert_eq!(transcriber_audio, diarizer_audio);
+        assert_eq!(transcriber_audio.1, "audio/wav");
+        assert!(transcriber_audio.0.starts_with(b"RIFF"));
+        let reader = hound::WavReader::new(Cursor::new(&transcriber_audio.0)).unwrap();
+        assert_eq!(reader.spec().sample_rate, 16_000);
+        assert_eq!(reader.spec().channels, 1);
+    }
+
+    #[tokio::test]
+    async fn http_diarizer_converts_webm_to_16k_wav() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/diarize"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"turns": []})),
+            )
+            .mount(&server)
+            .await;
+        HttpDiarizer::new(server.uri())
+            .diarize(
+                AudioInput {
+                    bytes: WEBM_FIXTURE,
+                    media_type: "audio/webm",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        let body = &requests[0].body;
+        assert!(body.starts_with(b"RIFF"));
+        let reader = hound::WavReader::new(Cursor::new(body)).unwrap();
+        assert_eq!(reader.spec().sample_rate, 16_000);
+        assert_eq!(reader.spec().channels, 1);
+    }
+
+    fn wav_at_rate(sample_rate: u32, samples: &[i16]) -> Vec<u8> {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut bytes = Vec::new();
+        let mut writer = hound::WavWriter::new(Cursor::new(&mut bytes), spec).unwrap();
+        for sample in samples {
+            writer.write_sample(*sample).unwrap();
+        }
+        writer.finalize().unwrap();
+        bytes
+    }
+
+    #[tokio::test]
+    async fn decode_to_wav_borrows_canonical_wav() {
+        let wav = pcm16k_to_wav(&[0_i16; 16]).unwrap();
+        let decoded = decode_to_wav(&wav, "audio/wav").await.unwrap();
+        assert!(matches!(decoded, Cow::Borrowed(_)));
+    }
+
+    #[tokio::test]
+    async fn decodes_48khz_wav_to_16k_with_correct_duration() {
+        let wav = wav_at_rate(48_000, &vec![0_i16; 48_000]);
+        let decoded = decode_pcm16k(&wav, "audio/wav").await.unwrap();
+        assert!(
+            (decoded.len() as i64 - 16_000).abs() <= 100,
+            "decoded {} samples",
+            decoded.len()
+        );
+        let duration = audio_duration_ms(&wav, "audio/wav").await.unwrap();
+        assert!((duration as i64 - 1000).abs() <= 10, "duration {duration}");
+    }
+
     #[derive(Default)]
     struct MemoryStageStore {
         entries: std::sync::Mutex<std::collections::HashMap<String, Value>>,
@@ -3108,6 +3412,7 @@ mod tests {
                 .iter()
                 .enumerate()
                 .map(|(index, text)| Word {
+                    id: uuid::Uuid::new_v4(),
                     start_ms: index as u64 * 100,
                     end_ms: (index + 1) as u64 * 100,
                     text: (*text).to_owned(),

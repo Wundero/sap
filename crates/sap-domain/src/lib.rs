@@ -1,10 +1,16 @@
 //! Shared domain types for the speech platform.
 
+mod correction;
 mod identity;
 mod recording;
 mod session;
 mod transcript;
 
+pub use correction::{
+    CorrectionEvent, CorrectionKind, CorrectionMode, CorrectionRange, CorrectionSpan,
+    DEFAULT_WINDOW_LIFETIME_SECONDS, MAX_TURN_COUNT, MAX_WINDOW_LIFETIME_SECONDS, MIN_TURN_COUNT,
+    MIN_WINDOW_LIFETIME_SECONDS, RollingCorrectionConfig,
+};
 pub use identity::{ApiKeyId, AppId, PrincipalId, ResourceKind, ResourceOwner, TenantId};
 pub use recording::{
     RecordingId, RecordingPartStatus, RecordingSource, RecordingStatus, derive_recording_status,
@@ -99,7 +105,7 @@ impl WorkKind {
 }
 
 /// Lifecycle of a durable job.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum JobStatus {
     /// Waiting for work to complete.

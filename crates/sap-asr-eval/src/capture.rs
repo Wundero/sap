@@ -1,6 +1,7 @@
 //! Captures model output while the production pipeline runs.
 
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use sap_domain::{Transcript, Word};
@@ -59,6 +60,7 @@ impl CapturedTranscript {
             words = text
                 .split_whitespace()
                 .map(|word| Word {
+                    id: uuid::Uuid::new_v4(),
                     start_ms: 0,
                     end_ms: 0,
                     text: word.to_owned(),
@@ -104,6 +106,12 @@ pub struct SystemResult {
     /// Saved chunk hypotheses used to re-vote with changed weights.
     #[serde(default)]
     pub chunks: Vec<CapturedTranscript>,
+    /// Wall-clock latency spent producing this result, when measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<u64>,
+    /// Duration of the item audio, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_ms: Option<u64>,
 }
 
 impl SystemResult {
@@ -112,6 +120,54 @@ impl SystemResult {
     pub fn is_usable(&self) -> bool {
         self.error.is_none() && self.transcript.is_some()
     }
+
+    /// Returns the first non-empty language reported by the model.
+    #[must_use]
+    pub fn detected_language(&self) -> Option<&str> {
+        self.chunks.iter().find_map(|chunk| {
+            chunk
+                .language
+                .as_deref()
+                .map(str::trim)
+                .filter(|language| !language.is_empty())
+        })
+    }
+}
+
+/// One diarization speaker turn captured for an item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordedTurn {
+    /// Turn start offset in milliseconds.
+    pub start_ms: u64,
+    /// Turn end offset in milliseconds.
+    pub end_ms: u64,
+    /// Speaker identifier within the recording.
+    pub speaker: String,
+}
+
+/// Saved diarization output or failure for one item.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct DiarizationResult {
+    /// Speaker turns returned by the diarizer.
+    #[serde(default)]
+    pub turns: Vec<RecordedTurn>,
+    /// Why this diarizer failed, if it did.
+    #[serde(default)]
+    pub error: Option<String>,
+    /// Wall-clock latency spent producing this result, when measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<u64>,
+    /// Duration of the item audio, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_ms: Option<u64>,
+}
+
+impl DiarizationResult {
+    /// Whether the result completed without an error.
+    #[must_use]
+    pub fn is_usable(&self) -> bool {
+        self.error.is_none()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -119,6 +175,7 @@ struct CaptureState {
     chunks: Vec<CapturedTranscript>,
     error: Option<String>,
     next_index: usize,
+    latency: Option<Duration>,
 }
 
 /// Shared accumulator for one transcriber's calls.
@@ -133,6 +190,7 @@ impl Capture {
         state.chunks.clear();
         state.error = None;
         state.next_index = 0;
+        state.latency = None;
     }
 
     fn success(&self, transcript: &Transcript) {
@@ -152,6 +210,11 @@ impl Capture {
         }
     }
 
+    fn add_latency(&self, elapsed: Duration) {
+        let mut state = self.state.lock().expect("capture lock poisoned");
+        state.latency = Some(state.latency.unwrap_or_default() + elapsed);
+    }
+
     pub(crate) fn result(&self) -> SystemResult {
         let state = self.state.lock().expect("capture lock poisoned");
         let transcript = (!state.chunks.is_empty()).then(|| {
@@ -166,6 +229,10 @@ impl Capture {
             transcript,
             error: state.error.clone(),
             chunks: state.chunks.clone(),
+            latency_ms: state
+                .latency
+                .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)),
+            audio_ms: None,
         }
     }
 }
@@ -189,7 +256,10 @@ impl Transcriber for RecordingTranscriber {
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
-        match self.inner.transcribe(audio, policy).await {
+        let started = Instant::now();
+        let result = self.inner.transcribe(audio, policy).await;
+        self.capture.add_latency(started.elapsed());
+        match result {
             Ok(transcript) => {
                 self.capture.success(&transcript);
                 Ok(transcript)

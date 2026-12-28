@@ -8,6 +8,8 @@ Status: **implemented foundation.** `@sam-audio/client-sdk` now exposes recordin
 - `RecordingObserver` follows `/v1/recordings/{id}/events/stream` with reconnect and durable `after` cursors; `GET /events?after=` is available for polling clients.
 - Session endpoints remain for conversation internals but delegate to the same recording upload/stream implementation.
 
+- `LiveRecordingController` and `RecordingObserver` apply durable rolling `correction` events to the provisional transcript using stable utterance/word IDs; final transcripts ignore late corrections. `applyCorrection` is exported for custom clients.
+
 ## Async upload, job, and result client
 
 - `RecordingsClient` supports complete file uploads with resumable, checksummed chunks and progress.
@@ -25,7 +27,7 @@ Status: **implemented foundation.** `@sam-audio/client-sdk` now exposes recordin
 - Unknown languages use Whistle detection for the whole recording. Known languages use the fast/high profile selection, with automatic fallback to server live transcription.
 - Custom providers may accept PCM segments, PCM streams, or streaming update iterators. Drafts are gated on committed audio.
 - Drafts remain untrusted annotations. Final processing may use them as best-effort hints when the recording policy sets `draft_hints: true`.
-- Built-in runtime adapters still need validation against the real Cactus/Moonshine/Parakeet packages and pinned model manifests; see [model-loader-gaps.md](model-loader-gaps.md).
+- Built-in runtime adapters are pinned to `cactus-needle@0.3.0`, `@moonshine-ai/moonshine-wasm@0.1.6`, and `parakeet.js@1.4.4`, with pinned manifests in `config/on-device-models.json`, windowing/memory release, and download progress/cancel/cache. Real Chromium inference is covered for Cactus Whistle when `SAP_WHISTLE_MODEL_PATH` is set; remaining mobile/older-phone and Moonshine/Parakeet real-weight validation is tracked in [model-loader-gaps.md](model-loader-gaps.md).
 
 ## Model hosting
 

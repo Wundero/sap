@@ -1,0 +1,49 @@
+name: Prepare release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prepare-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.repository == 'Wundero/sap' && github.ref == 'refs/heads/main'
+    environment: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.5.0
+      - uses: knope-dev/action@19617851f9f13ab2f27a05989c55efb18aca3675 # v2.1.2
+        with:
+          version: 0.24.0
+      - run: bun install --frozen-lockfile
+      - name: Prepare versions and changelogs
+        id: prepare
+        run: scripts/prepare-release.sh
+      - uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        id: app-token
+        if: steps.prepare.outputs.changed == 'true'
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: Wundero
+          repositories: sap
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Open or update release PR
+        if: steps.prepare.outputs.changed == 'true'
+        env:
+          RELEASE_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: bun scripts/create-release-pr.mjs

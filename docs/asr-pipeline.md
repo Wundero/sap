@@ -83,8 +83,11 @@ globally with `SAP_QA_FLAG_THRESHOLD` / `worker.qa_flag_threshold` and per reque
 `policy.qa_flag_threshold`). See [qa-calibration.md](qa-calibration.md) for choosing the
 default against the evaluation corpus.
 
-The shared processing pipeline then runs optional diarization and snippet matching on the
-merged transcript.
+The shared processing pipeline decodes encoded input once to 16 kHz mono WAV and shares it
+with ASR and optional diarization; workers decode once when speaker matching is configured
+and reuse that borrowed canonical WAV for ASR, diarization, and speaker embedding clips.
+Long recordings still hold one full decoded WAV in memory plus a transient request/clip
+copy (~2x decoded size, ~700 MB for 3 hours at 16 kHz mono PCM16).
 
 ## Resumable stages
 

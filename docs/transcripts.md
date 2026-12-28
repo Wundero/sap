@@ -33,3 +33,12 @@ The review threshold defaults to `0.7`, can be set globally with
 recording policy with `qa_flag_threshold` in `[0, 1]`. Older stored transcripts without
 these fields deserialize with `agreement_score: null`, `flagged_for_review: false`, and
 no contested spans.
+
+## Rolling corrections
+
+Rolling-corrected live windows are stored as durable `correction` recording events rather
+than rewriting transcript rows. Each span refers to a stable utterance ID and, when the
+fast transcript has words, stable word IDs plus indices. Provisional transcript rows are
+never mutated by corrections, and a correction window is skipped if a final transcript
+already exists. Clients apply spans to the provisional transcript in event order; reconnect
+replays the durable event stream.

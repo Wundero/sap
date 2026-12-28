@@ -42,12 +42,14 @@ async fn conversation_turn_gets_answer_and_streams_spoken_reply() {
         .await;
 
     let app = api::router(api::AppState {
+        cluster: None,
         shutdown: Default::default(),
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
+        pipeline: None,
         tts: Some(Arc::new(TtsService::new(
             Some(tts.uri()),
             None,
@@ -61,6 +63,7 @@ async fn conversation_turn_gets_answer_and_streams_spoken_reply() {
         ))),
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

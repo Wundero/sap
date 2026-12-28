@@ -1,0 +1,23 @@
+{{- if and .Values.audio.persistence.enabled (not .Values.audio.persistence.existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "sap.audioClaimName" . }}
+  labels:
+    {{- include "sap.commonLabels" . | nindent 4 }}
+  annotations:
+    # Keep stored audio across helm uninstall; delete the PVC manually when done.
+    "helm.sh/resource-policy": keep
+spec:
+  accessModes:
+    {{- toYaml .Values.audio.persistence.accessModes | nindent 4 }}
+  resources:
+    requests:
+      storage: {{ .Values.audio.persistence.size }}
+  {{- with .Values.audio.persistence.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.audio.persistence.volumeName }}
+  volumeName: {{ . | quote }}
+  {{- end }}
+{{- end }}

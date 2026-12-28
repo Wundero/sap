@@ -1,0 +1,7 @@
+# Discoveries — PR #93: Corpus allowed uses
+
+### Allowed uses enforcement (issue #59)
+
+- **One shared predicate**: `allows_use` backs `Corpus::item_allows`, `RunRecord::item_allows`, and all filtering helpers. `run`/`e2e`/`report`/`compare` require `evaluation`; `rescore`/`report --models` require `tuning`. Saved runs record each item's `RecordedUses` (source and effective uses) plus `excluded_by_allowed_uses`; older run files with no recorded uses are refused for tuning/training. Filtering leaves disallowed items out by default, prints counts/sources, fails under `--strict`, and errors when nothing remains. Changing permission requires editing the manifest; there is no override flag.
+- **Re-rescoring preserves tuning exclusions**: `rescore` keeps its prior `tuning` exclusion marker when the run's items were already filtered (a repeated rescore sees no new exclusions), and merges counts if a later rescore excludes more. Otherwise `report`/`compare` would stop re-filtering the corpus and report previously excluded items as missing or include them in comparisons. Resuming an evaluation run clears stale non-evaluation markers because the resumed item set may include items added by the resumed execution.
+- **History note**: the earlier #54 entry deferred mutation/tuning enforcement to #59; it is now implemented and enforced for every current tool, with the rule documented in `AGENTS.md` and `eval/README.md` for future tuning/training tools.

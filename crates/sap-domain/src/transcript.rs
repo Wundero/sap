@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Whether a transcript is still a live estimate or an authoritative result.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TranscriptStatus {
     /// Produced from partial context and subject to replacement.
@@ -28,8 +28,12 @@ impl TranscriptStatus {
 }
 
 /// A recognized word with its time range.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+#[schema(as = TranscriptWord)]
 pub struct Word {
+    /// Stable identifier used to reference this word in corrections.
+    #[serde(default)]
+    pub id: Uuid,
     /// Start offset in milliseconds from the start of the audio object.
     pub start_ms: u64,
     /// End offset in milliseconds.
@@ -37,6 +41,7 @@ pub struct Word {
     /// Recognized text, including leading whitespace when supplied by the model.
     pub text: String,
     /// Optional model confidence.
+    #[schema(required = true)]
     pub confidence: Option<f32>,
     /// Whether the time range was estimated rather than reported by the model.
     #[serde(default)]
@@ -44,18 +49,22 @@ pub struct Word {
 }
 
 /// How a speaker is identified in a transcript.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[schema(as = TranscriptSpeaker)]
 pub struct Speaker {
     /// Cluster or identity label, stable within this transcript.
     pub id: String,
     /// Optional caller-owned external identity resolved from snippets.
+    #[schema(required = true)]
     pub external_id: Option<String>,
     /// Optional display name resolved from a known speaker.
+    #[schema(required = true)]
     pub name: Option<String>,
 }
 
 /// A run of words where consensus models disagreed.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+#[schema(as = TranscriptContestedSpan)]
 pub struct ContestedSpan {
     /// First word index in the utterance, inclusive.
     pub start_word: usize,
@@ -72,7 +81,8 @@ pub struct ContestedSpan {
 }
 
 /// One contiguous spoken unit.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
+#[schema(as = TranscriptUtterance)]
 pub struct Utterance {
     /// Stable identifier used to revise this unit without replacing the transcript.
     pub id: Uuid,
@@ -83,26 +93,32 @@ pub struct Utterance {
     /// Transcript text for this unit.
     pub text: String,
     /// Speaker assigned to this unit, when known.
+    #[schema(required = true)]
     pub speaker: Option<Speaker>,
     /// Words belonging to this unit.
     pub words: Vec<Word>,
     /// Consensus agreement score in `[0.0, 1.0]`, or `None` when unscored.
     #[serde(default)]
+    #[schema(required = true)]
     pub agreement_score: Option<f64>,
     /// Whether agreement fell below the review threshold.
     #[serde(default)]
+    #[schema(required = true)]
     pub flagged_for_review: bool,
     /// Contested word runs detected by multi-model consensus.
     #[serde(default)]
+    #[schema(required = true)]
     pub contested_spans: Vec<ContestedSpan>,
 }
 
 /// A complete transcript for an audio object or session.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct Transcript {
     /// Lifecycle of this result.
+    #[schema(inline)]
     pub status: TranscriptStatus,
     /// Detected or requested language.
+    #[schema(required = true)]
     pub language: Option<String>,
     /// Ordered spoken units.
     pub utterances: Vec<Utterance>,

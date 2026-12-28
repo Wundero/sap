@@ -29,16 +29,19 @@ async fn upload_recording_resumes_checks_checksums_and_deletes() {
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local.clone() as Arc<dyn AudioStore>)]);
     let app = api::router(api::AppState {
+        cluster: None,
         shutdown: Default::default(),
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
+        pipeline: None,
         tts: None,
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -153,16 +156,19 @@ async fn concurrent_chunk_write_keeps_winner_blob_and_cleans_loser() {
         HashMap::from([("local".to_owned(), local.clone() as Arc<dyn AudioStore>)]);
     let auth = AuthService::for_local_tests(store.clone()).await.unwrap();
     let state = api::AppState {
+        cluster: None,
         shutdown: Default::default(),
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
+        pipeline: None,
         tts: None,
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     };
     let session = store
         .create_session(
@@ -254,16 +260,19 @@ async fn finalize_locks_session_against_racing_chunk() {
         HashMap::from([("local".to_owned(), local.clone() as Arc<dyn AudioStore>)]);
     let auth = AuthService::for_local_tests(store.clone()).await.unwrap();
     let state = api::AppState {
+        cluster: None,
         shutdown: Default::default(),
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
+        pipeline: None,
         tts: None,
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     };
     let session = store
         .create_session(
@@ -375,16 +384,19 @@ async fn recording_finalize_retry_revisions_and_internal_error_mapping() {
         HashMap::from([("local".to_owned(), local.clone() as Arc<dyn AudioStore>)]);
     let auth = AuthService::for_local_tests(store.clone()).await.unwrap();
     let app = api::router(api::AppState {
+        cluster: None,
         shutdown: Default::default(),
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
+        pipeline: None,
         tts: None,
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -622,16 +634,19 @@ async fn audio_upload_publishes_linked_recording_and_job() {
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let auth = AuthService::for_local_tests(store.clone()).await.unwrap();
     let app = api::router(api::AppState {
+        cluster: None,
         shutdown: Default::default(),
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
+        pipeline: None,
         tts: None,
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -714,16 +729,19 @@ async fn recording_stream_streams_new_durable_events_after_connect() {
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let auth = AuthService::for_local_tests(store.clone()).await.unwrap();
     let app = api::router(api::AppState {
+        cluster: None,
         shutdown: Default::default(),
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
+        pipeline: None,
         tts: None,
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

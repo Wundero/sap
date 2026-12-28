@@ -1,0 +1,157 @@
+{{- if .Values.api.enabled }}
+{{- $defaults := include "sap.apiEnvDefaults" . | fromYaml }}
+{{- $env := mergeOverwrite $defaults (deepCopy (.Values.api.env | default dict)) }}
+{{- $configMap := include "sap.configMapName" . }}
+{{- $audioClaim := include "sap.audioClaimName" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "sap.fullname" . }}-api
+  labels:
+    {{- include "sap.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  replicas: {{ .Values.api.replicaCount }}
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      {{- include "sap.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: api
+  template:
+    metadata:
+      labels:
+        {{- include "sap.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: api
+        {{- with .Values.api.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- if .Values.api.podAnnotations }}
+      annotations:
+        {{- toYaml .Values.api.podAnnotations | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "sap.serviceAccountName" . }}
+      terminationGracePeriodSeconds: {{ default .Values.shutdown.terminationGracePeriodSeconds .Values.api.terminationGracePeriodSeconds }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 6 }}
+      {{- end }}
+      {{- with .Values.api.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.api.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.api.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.api.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.api.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.api.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      containers:
+        - name: api
+          image: {{ .Values.api.image.repository }}:{{ .Values.api.image.tag | default .Chart.AppVersion }}
+          imagePullPolicy: {{ .Values.api.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.api.port }}
+              protocol: TCP
+          env:
+            {{- range $name := keys $env | sortAlpha }}
+            - name: {{ $name }}
+              value: {{ index $env $name | toString | quote }}
+            {{- end }}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sap.secretName" . }}
+                  key: {{ index .Values.secrets.keys "databaseUrl" | quote }}
+            - name: SAP_INTERNAL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sap.secretName" . }}
+                  key: {{ index .Values.secrets.keys "internalToken" | quote }}
+                  optional: true
+            - name: SAP_WEBHOOK_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sap.secretName" . }}
+                  key: {{ index .Values.secrets.keys "webhookEncryptionKey" | quote }}
+                  optional: true
+            {{- with .Values.api.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.api.envFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.api.livenessProbe }}
+          livenessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.api.readinessProbe }}
+          readinessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.api.startupProbe }}
+          startupProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.api.resources | nindent 12 }}
+          {{- with .Values.api.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.api.lifecycle }}
+          lifecycle:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if or $configMap $audioClaim .Values.api.volumeMounts }}
+          volumeMounts:
+            {{- if $configMap }}
+            - name: sap-config
+              mountPath: {{ .Values.sapConfig.mountPath | quote }}
+              readOnly: true
+            {{- end }}
+            {{- if $audioClaim }}
+            - name: sap-audio
+              mountPath: {{ .Values.audio.dir | quote }}
+            {{- end }}
+            {{- with .Values.api.volumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- end }}
+      {{- if or $configMap $audioClaim .Values.api.volumes }}
+      volumes:
+        {{- if $configMap }}
+        - name: sap-config
+          configMap:
+            name: {{ $configMap }}
+        {{- end }}
+        {{- if $audioClaim }}
+        - name: sap-audio
+          persistentVolumeClaim:
+            claimName: {{ $audioClaim }}
+        {{- end }}
+        {{- with .Values.api.volumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- end }}
+{{- end }}

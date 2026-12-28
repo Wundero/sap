@@ -1,0 +1,24 @@
+SAP {{ .Chart.Version }} has been installed as release "{{ .Release.Name }}" in namespace "{{ .Release.Namespace }}".
+
+Components:
+- API Deployment: {{ include "sap.fullname" . }}-api (Service {{ include "sap.fullname" . }}-api:{{ .Values.api.service.port }})
+- Worker Deployment: {{ include "sap.fullname" . }}-worker (enabled={{ .Values.worker.enabled }})
+- Model services enabled: {{- range $name, $svc := .Values.modelServices }}{{- if $svc.enabled }} {{ $name }}{{- end }}{{- end }}
+- NetworkPolicy protecting model services: {{ .Values.networkPolicy.enabled }}
+
+Next steps:
+1. Bootstrap the first sysadmin key (store it safely; it is printed once):
+   kubectl -n {{ .Release.Namespace }} exec -it deploy/{{ include "sap.fullname" . }}-api -- \
+     env SAP_BOOTSTRAP_CONFIRM=1 sap bootstrap-sysadmin
+
+2. Create an app key and a worker key with the admin API. To run the worker role,
+   set secrets.data.workerKey (or secrets.existingSecret) and upgrade.
+
+3. If models are enabled, make model weights available under /models in each model pod
+   (for example an EFS ReadWriteMany PVC via modelServiceDefaults.volumes/volumeMounts)
+   and install the NVIDIA device plugin/GPU Operator together with Karpenter GPU nodes.
+   See docs/platform-kubernetes.md for EKS/Karpenter setup, S3 workload identity, and
+   private model networking.
+
+4. Local audio destinations need shared RWX storage; prefer an S3 destination in
+   sapConfig.toml on Kubernetes.

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use axum::Json;
@@ -18,25 +19,36 @@ use crate::api::{ApiError, AppState};
 use crate::auth::{Action, AuthCaller};
 use crate::tts::TtsError;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct CreateConversation {
     #[serde(default)]
+    #[schema(nullable = false)]
     destination: Option<String>,
     #[serde(default = "default_media_type")]
     media_type: String,
     #[serde(default)]
+    #[schema(value_type = crate::wire::PolicyInput)]
     policy: Value,
     #[serde(default)]
+    #[schema(value_type = Option<crate::wire::RollingCorrectionConfig>)]
+    rolling_correction: Option<Value>,
+    #[serde(default)]
+    #[schema(nullable = false)]
     voice: Option<String>,
     #[serde(default)]
+    #[schema(nullable = false)]
     language: Option<String>,
     #[serde(default)]
     wake_phrases: Vec<String>,
     #[serde(default)]
+    #[schema(nullable = false)]
     end_of_thought_silence_ms: Option<u64>,
     #[serde(default)]
+    #[schema(nullable = false)]
     wake_phrase_tolerance: Option<f64>,
     #[serde(default)]
+    #[schema(nullable = false)]
     wake_backend: Option<String>,
     #[serde(default)]
     grant: Option<crate::grants::NewGrant>,
@@ -46,6 +58,16 @@ fn default_media_type() -> String {
     "audio/webm".into()
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/conversations",
+    operation_id = "createConversation",
+    tag = "conversations",
+    summary = "Create a conversation",
+    params(crate::wire::IdempotencyKeyHeader),
+    request_body = CreateConversation,
+    responses((status = 200, description = "Successful response", body = crate::wire::CreatedConversation))
+)]
 pub(crate) async fn create_conversation(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -83,12 +105,14 @@ pub(crate) async fn create_conversation(
     {
         return Err(ApiError::Forbidden);
     }
-    let policy = if request.policy.is_null() {
-        json!({})
-    } else {
-        request.policy.clone()
-    };
+    let mut policy = crate::rolling::normalize_policy(
+        request.policy.clone(),
+        request.rolling_correction.clone(),
+    )
+    .map_err(ApiError::BadRequest)?;
     crate::api::validate_policy(&policy)?;
+    let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+    crate::compliance::validate_backends(&state, &requirements).await?;
     let config = json!({
         "voice": &request.voice,
         "language": &request.language,
@@ -251,6 +275,16 @@ pub(crate) async fn create_conversation(
     crate::idempotency::json_response(result.status, result.body)
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/conversations/{conversation_id}/grants",
+    operation_id = "createConversationGrant",
+    tag = "grants",
+    summary = "Create a conversation grant",
+    params(("conversation_id" = Uuid, Path), crate::wire::IdempotencyKeyHeader),
+    request_body = crate::grants::NewGrant,
+    responses((status = 200, description = "Successful response", body = crate::wire::CreatedGrant))
+)]
 pub(crate) async fn create_conversation_grant(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -347,6 +381,15 @@ pub(crate) async fn create_conversation_grant(
     crate::idempotency::json_response(result.status, result.body)
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/conversations/{conversation_id}",
+    operation_id = "getConversation",
+    tag = "conversations",
+    summary = "Get a conversation",
+    params(("conversation_id" = Uuid, Path)),
+    responses((status = 200, description = "Successful response", body = crate::wire::Conversation))
+)]
 pub(crate) async fn get_conversation(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -371,6 +414,15 @@ pub(crate) async fn get_conversation(
     })))
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/conversations/{conversation_id}/stop",
+    operation_id = "stopConversation",
+    tag = "conversations",
+    summary = "Stop a conversation",
+    params(("conversation_id" = Uuid, Path), crate::wire::IdempotencyKeyHeader),
+    responses((status = 204, description = "No content"))
+)]
 pub(crate) async fn stop_conversation(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -476,11 +528,23 @@ impl Drop for ClaimRenewal {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct CreateTurn {
+    #[schema(min_length = 1, pattern = "\\S")]
     text: String,
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/conversations/{conversation_id}/turns",
+    operation_id = "createTurn",
+    tag = "conversations",
+    summary = "Create a conversation turn",
+    params(("conversation_id" = Uuid, Path), crate::wire::IdempotencyKeyHeader),
+    request_body = CreateTurn,
+    responses((status = 200, description = "Successful response", body = crate::wire::CreatedTurn))
+)]
 pub(crate) async fn create_turn(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -676,6 +740,15 @@ pub(crate) async fn create_turn(
     }
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/conversations/{conversation_id}/turns/{turn_id}/audio",
+    operation_id = "uploadTurnAudio",
+    tag = "conversations",
+    summary = "Synthesize spoken audio for a turn",
+    params(("conversation_id" = Uuid, Path), ("turn_id" = Uuid, Path)),
+    responses((status = 202, description = "Successful response", body = inline(crate::wire::BinaryBody), content_type = "audio/wav"))
+)]
 pub(crate) async fn turn_audio(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -722,12 +795,23 @@ pub(crate) async fn turn_audio(
     Ok(crate::tts::tts_response(result))
 }
 
-#[derive(Deserialize, Default)]
+#[derive(Deserialize, Default, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub(crate) struct StreamTicketQuery {
     #[serde(default)]
-    ticket: Option<String>,
+    pub ticket: Option<String>,
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/conversations/{conversation_id}/stream",
+    operation_id = "attachConversationStream",
+    tag = "conversations",
+    summary = "Attach the conversation WebSocket",
+    params(("conversation_id" = Uuid, Path), StreamTicketQuery),
+    responses((status = 101, description = "WebSocket upgrade")),
+    extensions(("x-websocket" = json!(true)))
+)]
 pub(crate) async fn attach_stream(
     State(state): State<AppState>,
     caller: Option<AuthCaller>,
@@ -766,6 +850,13 @@ pub(crate) async fn attach_stream(
         .get_conversation(owner, ConversationId(conversation_id))
         .await?
         .ok_or_else(|| ApiError::NotFound("conversation not found".into()))?;
+    let session = state
+        .store
+        .get_session(owner, conversation.session_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("session not found".into()))?;
+    let requirements = state.compliance.requirements_for_policy(&session.policy);
+    crate::compliance::validate_backends(&state, &requirements).await?;
     let expires_at = caller
         .grant()
         .map(|grant| tokio::time::Instant::now() + grant.expires_in);
@@ -842,14 +933,27 @@ async fn handle_conversation_socket(
         .and_then(Value::as_u64)
         .unwrap_or(1000);
     let mut active = wake_matcher.is_empty();
-    let mut live = crate::session::LiveSession::new(&state, owner, session.clone())
-        .await
-        .ok();
+    let mut live = match crate::session::LiveSession::new(&state, owner, session.clone()).await {
+        Ok(live) => Some(live),
+        Err(error) => {
+            let _ = crate::session::send(
+                &mut socket,
+                json!({
+                    "type": "error",
+                    "code": "compliance_denied",
+                    "message": error,
+                    "fatal": true
+                }),
+            )
+            .await;
+            return;
+        }
+    };
     let mut last_audio = Instant::now();
     let mut last_transcript = None;
     let mut last_transcript_change = Instant::now();
     let mut last_transcript_text = String::new();
-    let mut last_live: Option<Instant> = None;
+    let mut last_live: HashMap<(u16, u16), Instant> = HashMap::new();
     let mut pending: Option<Message> = None;
 
     loop {
@@ -924,21 +1028,55 @@ async fn handle_conversation_socket(
                         continue;
                     }
                 }
-                if let Some(live) = &mut live {
-                    live.push(chunk.payload).await;
+                if let Some(live) = &mut live
+                    && let Err(error) = live
+                        .push_chunk(chunk.stream_id, chunk.channel_index, chunk.payload)
+                        .await
+                {
+                    tracing::debug!(%error, "conversation live audio buffering deferred");
                 }
                 last_audio = Instant::now();
-                let due =
-                    last_live.is_none_or(|instant| instant.elapsed() >= Duration::from_millis(500));
-                if due
-                    && let Some(live) = &mut live
-                    && let Ok(Some((transcript, new_pcm))) = live.publish(&state).await
-                {
-                    last_live = Some(Instant::now());
+                let track_key = (chunk.stream_id, chunk.channel_index);
+                let streaming = state
+                    .live_transcriber
+                    .as_ref()
+                    .is_some_and(|transcriber| transcriber.supports_streaming());
+                let due = streaming
+                    || last_live
+                        .get(&track_key)
+                        .is_none_or(|instant| instant.elapsed() >= Duration::from_millis(500));
+                let update = if due {
+                    match &mut live {
+                        Some(live) => match live
+                            .publish_track(&state, chunk.stream_id, chunk.channel_index)
+                            .await
+                        {
+                            Ok(update) => update,
+                            Err(error) => {
+                                tracing::debug!(%error, "conversation live transcription deferred");
+                                None
+                            }
+                        },
+                        None => None,
+                    }
+                } else {
+                    None
+                };
+                if let Some(update) = update {
+                    let stream_id = update.stream_id;
+                    let channel_index = update.channel_index;
+                    let transcript = update.transcript;
+                    let new_pcm = update.new_pcm;
+                    last_live.insert((stream_id, channel_index), Instant::now());
                     let text = transcript_text(&transcript);
                     let _ = crate::session::send(
                         &mut socket,
-                        json!({"type": "transcript", "transcript": transcript}),
+                        json!({
+                            "type": "transcript",
+                            "stream_id": stream_id,
+                            "channel_index": channel_index,
+                            "transcript": transcript,
+                        }),
                     )
                     .await;
                     let acoustic_match = acoustic_wake

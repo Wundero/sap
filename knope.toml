@@ -1,0 +1,69 @@
+# Release intent comes only from .changeset files so every package is bumped explicitly.
+[changes]
+ignore_conventional_commits = true
+
+# TypeScript SDKs
+[packages."@sam-audio/client-sdk"]
+versioned_files = ["packages/sap-client-sdk/package.json"]
+changelog = "packages/sap-client-sdk/CHANGELOG.md"
+
+[packages."@sam-audio/client-sdk-react"]
+versioned_files = ["packages/sap-client-sdk-react/package.json"]
+changelog = "packages/sap-client-sdk-react/CHANGELOG.md"
+
+[packages."@sam-audio/server-sdk"]
+versioned_files = ["packages/sap-server-sdk/package.json"]
+changelog = "packages/sap-server-sdk/CHANGELOG.md"
+
+# Server binaries
+[packages.sap-server]
+versioned_files = ["services/sap/Cargo.toml", "Cargo.lock"]
+changelog = "services/sap/CHANGELOG.md"
+
+[packages.onnx-whisper]
+versioned_files = ["services/onnx-whisper/Cargo.toml", "Cargo.lock"]
+changelog = "services/onnx-whisper/CHANGELOG.md"
+
+[packages.onnx-diarization]
+versioned_files = ["services/onnx-diarization/Cargo.toml", "Cargo.lock"]
+changelog = "services/onnx-diarization/CHANGELOG.md"
+
+[packages.onnx-parakeet]
+versioned_files = ["services/onnx-parakeet/Cargo.toml", "Cargo.lock"]
+changelog = "services/onnx-parakeet/CHANGELOG.md"
+
+# Python model service containers
+[packages.vllm-qwen3-asr]
+versioned_files = [
+  "services/vllm-qwen3-asr/pyproject.toml",
+  { path = "services/vllm-qwen3-asr/uv.lock", regex = '\[\[package\]\]\nname = "vllm-qwen3-asr"\nversion = "(?<version>[^"]+)"' },
+]
+changelog = "services/vllm-qwen3-asr/CHANGELOG.md"
+
+[packages.vllm-qwen3-tts]
+versioned_files = [
+  "services/vllm-qwen3-tts/pyproject.toml",
+  { path = "services/vllm-qwen3-tts/uv.lock", regex = '\[\[package\]\]\nname = "vllm-qwen3-tts"\nversion = "(?<version>[^"]+)"' },
+]
+changelog = "services/vllm-qwen3-tts/CHANGELOG.md"
+
+[packages.torch-chatterbox]
+versioned_files = [
+  "services/torch-chatterbox/pyproject.toml",
+  { path = "services/torch-chatterbox/uv.lock", regex = '\[\[package\]\]\nname = "torch-chatterbox"\nversion = "(?<version>[^"]+)"' },
+]
+changelog = "services/torch-chatterbox/CHANGELOG.md"
+
+[[workflows]]
+name = "prepare-release"
+
+[[workflows.steps]]
+type = "PrepareRelease"
+allow_empty = true
+
+[[workflows]]
+name = "check-changes"
+
+[[workflows.steps]]
+type = "PrepareRelease"
+allow_empty = true

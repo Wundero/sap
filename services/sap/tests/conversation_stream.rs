@@ -82,6 +82,7 @@ async fn conversation_ws_wakes_answers_and_streams_audio() {
         .mount(&tts)
         .await;
     let app = api::router(api::AppState {
+        shutdown: Default::default(),
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),

@@ -115,6 +115,7 @@ async fn named_sources_are_validated_at_request_time_and_credentials_stay_out_of
         models: None,
         compliance: Default::default(),
         audit: Default::default(),
+        shutdown: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

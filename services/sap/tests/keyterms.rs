@@ -67,6 +67,7 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
         speaker_sources: Default::default(),
         compliance: Default::default(),
         audit: Default::default(),
+        shutdown: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

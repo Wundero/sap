@@ -38,6 +38,7 @@ async fn speaker_sample_api_stores_computes_and_deletes_sample() {
         )]);
     let registry = AudioStoreRegistry::new("local", stores).unwrap();
     let app = api::router(api::AppState {
+        shutdown: Default::default(),
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: registry.clone(),

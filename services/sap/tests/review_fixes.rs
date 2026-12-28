@@ -119,6 +119,7 @@ fn state_with(
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let mut state = api::AppState {
+        shutdown: Default::default(),
         store: store.clone(),
         auth: AuthService::new(store.clone(), AuthMode::Required),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),

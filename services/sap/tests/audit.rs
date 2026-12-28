@@ -106,6 +106,7 @@ fn router(store: Store, root: &std::path::Path, audit: AuditConfig) -> axum::Rou
             ..RuntimeCompliance::default()
         },
         audit,
+        shutdown: Default::default(),
     })
 }
 
@@ -341,6 +342,7 @@ async fn session_does_not_start_when_audit_write_fails() {
         compliance,
         audit: AuditConfig::default(),
         speaker_sources: Default::default(),
+        shutdown: Default::default(),
     });
     let (address, server) = serve(app_router).await;
     let client = reqwest::Client::new();

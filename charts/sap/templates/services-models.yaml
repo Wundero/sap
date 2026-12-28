@@ -1,0 +1,30 @@
+{{- $root := . }}
+{{- range $name, $value := .Values.modelServices }}
+{{- if $value.enabled }}
+{{- $svc := mergeOverwrite (deepCopy $root.Values.modelServiceDefaults) (deepCopy $value) }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "sap.modelServiceName" (dict "root" $root "name" $name) }}
+  labels:
+    {{- include "sap.commonLabels" $root | nindent 4 }}
+    app.kubernetes.io/component: model
+    sap/model: {{ $name }}
+  {{- with $svc.serviceAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "sap.selectorLabels" $root | nindent 4 }}
+    app.kubernetes.io/component: model
+    sap/model: {{ $name }}
+  ports:
+    - name: http
+      port: {{ $svc.port }}
+      targetPort: http
+      protocol: TCP
+{{- end }}
+{{- end }}

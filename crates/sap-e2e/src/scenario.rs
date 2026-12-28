@@ -311,6 +311,7 @@ async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String>
         speaker_sources: Default::default(),
         compliance: Default::default(),
         audit: Default::default(),
+        shutdown: Default::default(),
     });
     let api_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -428,12 +429,14 @@ async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String>
         sap_processing::ComplianceRequirements::for_level(sap_processing::ComplianceLevel::Open),
         None,
         Vec::new(),
+        Default::default(),
     ));
     let assembly_worker = tokio::spawn(sap_server::worker::run_session_assembly(
         store.clone(),
         audio_stores,
         vec!["default".into()],
         "long-session-assembly".into(),
+        Default::default(),
     ));
 
     let deadline = tokio::time::Instant::now() + input.timeout;

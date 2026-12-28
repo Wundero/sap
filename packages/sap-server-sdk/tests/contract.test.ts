@@ -413,7 +413,8 @@ describe("generated Zod contracts", () => {
 });
 
 const WRAPPER_EXCLUSIONS: Record<string, string> = {
-  health: "raw health/readiness probe",
+  health: "raw health probe",
+  ready: "raw readiness probe",
   openapiPublic: "low-level OpenAPI document endpoint",
   attachConversationStream: "WebSocket conversation stream; caller connects directly",
   streamRecordingEvents: "WebSocket recording event stream",

@@ -27,11 +27,40 @@ services:
     volumes:
       - platform_s3_data:/data
 
+  sap-server:
+    build:
+      context: ..
+      dockerfile: services/sap/Dockerfile
+    environment:
+      DATABASE_URL: postgres://sap:sap@postgres:5432/sap
+      SAP_ROLES: ${SAP_ROLES:-api}
+      SAP_BIND: 0.0.0.0:8080
+      SAP_AUDIO_DIR: /var/lib/sap/audio
+      SAP_AUTH_MODE: ${SAP_AUTH_MODE:-api_key}
+      SAP_WORKER_KEY: ${SAP_WORKER_KEY:-}
+      SAP_INTERNAL_TOKEN: ${SAP_INTERNAL_TOKEN:-}
+      SAP_ASR_URL: http://onnx-whisper:8080
+      SAP_ASR_PRIMARY_URL: http://vllm-qwen3-asr:8000
+      SAP_ASR_TERTIARY_URL: http://onnx-parakeet:8080
+      SAP_DIARIZATION_URL: http://onnx-diarization:8080
+      SAP_EMBEDDING_URL: http://onnx-diarization:8080
+      SAP_TTS_PRIMARY_URL: http://vllm-qwen3-tts:8000
+      SAP_TTS_FALLBACK_URL: http://torch-chatterbox:8000
+    ports:
+      - "8080:8080"
+    volumes:
+      - platform_audio_data:/var/lib/sap/audio
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   onnx-whisper:
     profiles: ["asr"]
     build:
       context: ..
       dockerfile: services/onnx-whisper/Dockerfile
+    environment:
+      SAP_INTERNAL_TOKEN: ${SAP_INTERNAL_TOKEN:-}
     ports:
       - "127.0.0.1:8081:8080"
     volumes:
@@ -42,16 +71,20 @@ services:
     build:
       context: ..
       dockerfile: services/onnx-parakeet/Dockerfile
+    environment:
+      SAP_INTERNAL_TOKEN: ${SAP_INTERNAL_TOKEN:-}
     ports:
       - "127.0.0.1:8084:8080"
     volumes:
       - ./models/parakeet-tdt:/models/parakeet-tdt:ro
 
   onnx-diarization:
-    profiles: ["asr"]
+    profiles: ["asr", "diarization"]
     build:
       context: ..
       dockerfile: services/onnx-diarization/Dockerfile
+    environment:
+      SAP_INTERNAL_TOKEN: ${SAP_INTERNAL_TOKEN:-}
     ports:
       - "127.0.0.1:8082:8080"
     volumes:
@@ -59,10 +92,12 @@ services:
       - ./models/3dspeaker-embedding:/models/3dspeaker-embedding:ro
 
   vllm-qwen3-asr:
-    profiles: ["asr"]
+    profiles: ["asr", "gpu"]
     build:
       context: ../services/vllm-qwen3-asr
       dockerfile: Dockerfile
+    environment:
+      SAP_INTERNAL_TOKEN: ${SAP_INTERNAL_TOKEN:-}
     ports:
       - "127.0.0.1:8085:8000"
     volumes:
@@ -75,6 +110,46 @@ services:
               count: 1
               capabilities: [gpu]
 
+  vllm-qwen3-tts:
+    profiles: ["tts", "gpu"]
+    build:
+      context: ../services/vllm-qwen3-tts
+      dockerfile: Dockerfile
+    environment:
+      SAP_INTERNAL_TOKEN: ${SAP_INTERNAL_TOKEN:-}
+    ports:
+      - "127.0.0.1:8086:8000"
+    volumes:
+      - ./models/qwen3-tts-1.7b:/models/qwen3-tts-1.7b:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  torch-chatterbox:
+    profiles: ["tts", "gpu"]
+    build:
+      context: ../services/torch-chatterbox
+      dockerfile: Dockerfile
+    environment:
+      SAP_INTERNAL_TOKEN: ${SAP_INTERNAL_TOKEN:-}
+    ports:
+      - "127.0.0.1:8087:8000"
+    volumes:
+      - ./models/chatterbox-multilingual-v3:/models/chatterbox-multilingual-v3:ro
+      - ./models/chatterbox-finetunes:/models/chatterbox-finetunes:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
 volumes:
   platform_pg_data:
   platform_s3_data:
+  platform_audio_data:

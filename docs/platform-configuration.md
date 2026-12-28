@@ -7,6 +7,7 @@ file. Environment variables override file values.
 [server]
 bind = "0.0.0.0:8080"
 roles = ["api", "worker"]
+shutdown_timeout_seconds = 25 # handler drain grace before workers release work
 
 [database]
 url = "postgres://sap:sap@postgres:5432/sap"
@@ -106,8 +107,9 @@ type = "s3"
 endpoint = "https://s3.us-east-1.amazonaws.com"
 bucket = "speech-archive"
 region = "us-east-1"
-access_key_id = "..."
-secret_access_key = "..."
+# Static credentials are optional. Omit both to use AWS ambient credentials.
+# access_key_id = "..."
+# secret_access_key = "..."
 # session_token = "..."
 
 [speaker_sources]
@@ -161,7 +163,17 @@ audio_snippet_column = "audio"
   `database.url`. When diarization is configured, the shared processing pipeline assigns
   speakers by overlapping transcript words with diarization turns.
 - The S3 destination uses path-style requests and accepts a custom endpoint, so it works
-  with MinIO and other S3-compatible services.
+  with MinIO and other S3-compatible services. Static keys remain supported in TOML or
+  via `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (and optional `AWS_SESSION_TOKEN`).
+- When `access_key_id` and `secret_access_key` are omitted, S3 uses the AWS ambient
+  credential chain: static environment keys, EKS web identity (`AWS_WEB_IDENTITY_TOKEN_FILE`
+  + `AWS_ROLE_ARN`) or Pod Identity (`AWS_CONTAINER_CREDENTIALS_FULL_URI` +
+  `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`), ECS task roles
+  (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`), and EC2 instance roles. Temporary credentials
+  are refreshed as they approach expiry, including across long multipart uploads, and
+  signed GET URLs include the temporary session token. Set only one of `access_key_id` or
+  `secret_access_key` and the destination fails configuration; `session_token` requires
+  both static keys.
 - `SAP_EMBEDDING_URL` or `embedding.url` enables speaker snippet embedding computation.
   `SAP_EMBEDDING_MODEL` or `embedding.model` records the model id on new samples and triggers
   background re-embedding of older samples from their retained audio when it changes.
@@ -199,6 +211,18 @@ audio_snippet_column = "audio"
 - `SAP_LLM_URL`, `SAP_LLM_MODEL`, `SAP_LLM_API_KEY`, and `SAP_LLM_SYSTEM_PROMPT` configure
   conversation replies.
 - `SAP_WORKER_QUEUES` selects queue partitions (comma-separated).
+- `SAP_SHUTDOWN_TIMEOUT_SECONDS` (or `server.shutdown_timeout_seconds`) sets the
+  graceful-shutdown grace period, default 25 seconds. SIGTERM and Ctrl+C share the same
+  path: `/ready` fails immediately, the API stops accepting connections and tells live
+  WebSocket clients to reconnect, and workers stop claiming new work. In-flight jobs may
+  finish until the deadline; work still running then is released back to the queue. The
+  process allows an additional 5 seconds for releases and server shutdown to complete.
+- `SAP_MIGRATE_ON_START=false` skips embedded schema migrations on server startup; use
+  with `sap migrate` (or the Helm migration job) when a deployment applies migrations
+  separately. Defaults to `true`. `sap migrate` connects with `DATABASE_URL`, applies
+  embedded migrations, and exits; it is safe to run alongside other instances because
+  `sqlx` serializes migrations with a Postgres advisory lock. See
+  [platform-kubernetes.md](platform-kubernetes.md) for the Helm setup.
 - `SAP_RETENTION_SECONDS` enables periodic pruning of finished jobs, result transcript
   rows, and unreferenced audio objects older than the interval.
 - `[compliance]` sets the deployment default level and hard ceiling. Sessions create,
@@ -251,11 +275,15 @@ audio_snippet_column = "audio"
 
 ## Authentication and application ownership
 
-- `SAP_AUTH_MODE` defaults to `api_key`; every `/v1/*` route except `/health` requires an
+- `GET /health` is the liveness probe and stays `200 ok`. `GET /ready` is the readiness
+  probe; it returns `200 ready` normally and `503 draining` as soon as shutdown starts.
+- `SAP_AUTH_MODE` defaults to `api_key`; every `/v1/*` route except `/health` and `/ready` requires an
   `Authorization: Bearer` credential. `disabled` is accepted only with
   `SAP_ALLOW_INSECURE_LOCAL=1` and a loopback `SAP_BIND`.
 - Create the first sysadmin credential once with `SAP_BOOTSTRAP_CONFIRM=1
   DATABASE_URL=... sap bootstrap-sysadmin`. It prints the key once and stores only a hash.
+  See [platform-deployment.md](platform-deployment.md#first-time-credential-setup) for the
+  container bootstrap and app/worker key setup flow.
 - Use the sysadmin API to create tenants, apps, app API keys, allowed upload destinations,
   OIDC mappings, and worker credentials. App resources are isolated by tenant and app;
   resource routes require the caller's app ownership and scopes.

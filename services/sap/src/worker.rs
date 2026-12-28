@@ -4,6 +4,7 @@ use std::sync::Arc;
 use futures_util::Stream;
 use std::time::Duration;
 
+use crate::speaker_sources::SpeakerSource;
 use async_trait::async_trait;
 use sap_audio_store::AudioStoreRegistry;
 use sap_domain::{
@@ -15,9 +16,7 @@ use sap_processing::{
     ensure_model_provenance, match_speakers, postprocess_transcript, replace_names_in_transcript,
 };
 use sap_store::{Claim, Store};
-
-use crate::speaker_sources::SpeakerSource;
-use sap_worker::{HandlerError, HandlerOutcome, WorkHandler, WorkerOptions, run_once};
+use sap_worker::{HandlerError, HandlerOutcome, WorkHandler, WorkerOptions, run_loop};
 use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 use tokio_util::io::StreamReader;
@@ -448,6 +447,7 @@ pub async fn run(
     default_requirements: ComplianceRequirements,
     pipeline: Option<Arc<crate::model_pipeline::ModelPipelineRuntime>>,
     audit_sinks: Vec<String>,
+    shutdown: crate::shutdown::Shutdown,
 ) {
     let handler = TranscriptionHandler {
         store,
@@ -468,16 +468,7 @@ pub async fn run(
         queues,
         retry_delay: Duration::from_secs(5),
     };
-    loop {
-        match run_once(&handler.store, &handler, &options).await {
-            Ok(true) => {}
-            Ok(false) => tokio::time::sleep(Duration::from_millis(250)).await,
-            Err(error) => {
-                tracing::error!(%error, "worker iteration failed");
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-        }
-    }
+    run_loop(&handler.store, &handler, &options, shutdown.subscribe()).await;
 }
 
 struct AssembleSessionHandler {
@@ -593,6 +584,7 @@ pub async fn run_session_assembly(
     audio_stores: AudioStoreRegistry,
     queues: Vec<String>,
     worker_id: String,
+    shutdown: crate::shutdown::Shutdown,
 ) {
     let handler = AssembleSessionHandler {
         store,
@@ -605,16 +597,7 @@ pub async fn run_session_assembly(
         queues,
         retry_delay: Duration::from_secs(5),
     };
-    loop {
-        match run_once(&handler.store, &handler, &options).await {
-            Ok(true) => {}
-            Ok(false) => tokio::time::sleep(Duration::from_millis(250)).await,
-            Err(error) => {
-                tracing::error!(%error, "assembly worker iteration failed");
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-        }
-    }
+    run_loop(&handler.store, &handler, &options, shutdown.subscribe()).await;
 }
 
 #[cfg(test)]
@@ -629,6 +612,7 @@ mod tests {
         ChunkedTranscriber, DiarizationTurn, Diarizer, ProcessingPipeline, SecondaryHttpTranscriber,
     };
     use sap_store::Store;
+    use sap_worker::run_once;
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 

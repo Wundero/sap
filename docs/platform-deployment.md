@@ -1,0 +1,193 @@
+# Platform container deployment
+
+The platform ships one `sap-server` image for both runtime roles and a Compose
+stack that includes the server, Postgres, SeaweedFS, and every model service.
+For Kubernetes and EKS (including Karpenter GPU scheduling, workload identity,
+migration hooks, and model NetworkPolicies), see
+[platform-kubernetes.md](platform-kubernetes.md) and the chart in `charts/sap`.
+
+## sap-server image
+
+Build the image from the repository root:
+
+```bash
+docker build -f services/sap/Dockerfile -t sap-server .
+```
+
+The image is built with `cargo-chef` and runs on Debian `bookworm-slim` as the non-root
+`sap` user (UID/GID `10001`). It includes `ffmpeg` for live/recorded audio decoding,
+`curl` for health checks, and a writable `/var/lib/sap/audio` directory. The default
+image health check probes `GET /health` only when `SAP_ROLES` includes `api`; worker-only
+containers report healthy without opening an HTTP port.
+
+The same binary and image select roles with `SAP_ROLES`:
+
+- `SAP_ROLES=api` — public HTTP/WebSocket API and live processing, listening on
+  `SAP_BIND` (default `0.0.0.0:8080`).
+- `SAP_ROLES=worker` — claims and executes asynchronous work. Requires an active worker
+  credential in `SAP_WORKER_KEY` and at least one ASR URL (`SAP_ASR_URL`,
+  `SAP_ASR_PRIMARY_URL`, or `SAP_ASR_TERTIARY_URL`).
+- `SAP_ROLES=api,worker` — both roles in one process.
+
+All other configuration uses the same environment variables and `SAP_CONFIG` TOML file
+documented in [platform-configuration.md](platform-configuration.md). For a bootstrap
+run outside the default entrypoint, pass the subcommand after the image or service name:
+`docker run --rm sap-server bootstrap-sysadmin`.
+
+## Compose stack
+
+`docker/platform-compose.yml` defines the following services:
+
+| Service | Profiles | Host port | Notes |
+|---|---|---|---|
+| `postgres` | default | `5432` | Postgres 16 with pgvector |
+| `s3` | default | `8333` | SeaweedFS S3-compatible store |
+| `sap-server` | default | `8080` | API role by default; override `SAP_ROLES` to add the worker |
+| `onnx-whisper` | `asr` | `127.0.0.1:8081` | CPU Whisper ONNX model |
+| `onnx-parakeet` | `asr` | `127.0.0.1:8084` | CPU Parakeet ONNX model |
+| `onnx-diarization` | `diarization` | `127.0.0.1:8082` | CPU diarization and embeddings |
+| `vllm-qwen3-asr` | `asr`, `gpu` | `127.0.0.1:8085` | NVIDIA GPU ASR model |
+| `vllm-qwen3-tts` | `tts`, `gpu` | `127.0.0.1:8086` | NVIDIA GPU TTS model |
+| `torch-chatterbox` | `tts`, `gpu` | `127.0.0.1:8087` | NVIDIA GPU fallback TTS model |
+
+GPU services are never started by a plain `docker compose up`; select them with the
+`asr`/`tts` profiles or the `gpu` profile. Model weights are mounted read-only from
+`docker/models` into the containers. Fetch them before using model profiles:
+
+```bash
+scripts/fetch-models.sh
+```
+
+The script also prints the Hugging Face `huggingface-cli download` commands for the
+Qwen3-TTS and Chatterbox weights, which are not downloadable from the sherpa-onnx
+releases. Compose publishes model ports on `127.0.0.1` only; keep them on a trusted
+network and, when setting `SAP_INTERNAL_TOKEN`, use the same value for `sap-server` and
+every model service.
+
+Start the core stack (Postgres, SeaweedFS, and the API):
+
+```bash
+docker compose -f docker/platform-compose.yml up -d --build
+```
+
+Start the full stack including all model services:
+
+```bash
+docker compose -f docker/platform-compose.yml \
+  --profile asr --profile diarization --profile tts up -d --build
+```
+
+Start only the GPU model services alongside the API:
+
+```bash
+docker compose -f docker/platform-compose.yml --profile gpu up -d --build
+```
+
+The default `SAP_ROLES=api` keeps the core stack startable before a worker credential
+exists. After creating a worker key as shown below, enable the worker role with:
+
+```bash
+SAP_ROLES=api,worker SAP_WORKER_KEY="$WORKER_KEY" \
+  docker compose -f docker/platform-compose.yml up -d sap-server
+```
+
+## Local run on the RTX 4090 machine
+
+The local GPU host has an NVIDIA RTX 4090 (24 GB VRAM). Install the NVIDIA driver and
+NVIDIA Container Toolkit so Docker exposes the `nvidia` runtime, then verify it sees the
+GPU:
+
+```bash
+docker info --format '{{json .Runtimes}}'
+nvidia-smi
+```
+
+Download the model weights into `docker/models` on the internet-connected build host, then
+start the full stack from the repository root. The GPU services request one NVIDIA device
+each via Compose device reservations:
+
+```bash
+scripts/fetch-models.sh
+# Follow the printed huggingface-cli commands for qwen3-tts-1.7b and chatterbox-multilingual-v3.
+docker compose -f docker/platform-compose.yml \
+  --profile asr --profile diarization --profile tts up -d --build
+```
+
+Check container state and the published health endpoints:
+
+```bash
+docker compose -f docker/platform-compose.yml ps
+curl -fsS http://localhost:8080/health
+curl -fsS http://localhost:8081/health   # onnx-whisper
+curl -fsS http://localhost:8084/health   # onnx-parakeet
+curl -fsS http://localhost:8082/health   # onnx-diarization
+curl -fsS http://localhost:8085/health   # vllm-qwen3-asr
+curl -fsS http://localhost:8086/health   # vllm-qwen3-tts
+curl -fsS http://localhost:8087/health   # torch-chatterbox
+```
+
+`vllm-qwen3-asr` loads its model during startup; TTS models load lazily on the first
+request. If VRAM is tight, start only the profiles you need, for example
+`--profile asr --profile diarization` for transcription without TTS. Use `docker compose
+-f docker/platform-compose.yml logs -f sap-server` to inspect server logs. The Compose
+worker configuration points at the in-network service names (`onnx-whisper:8080`,
+`onnx-parakeet:8080`, `vllm-qwen3-asr:8000`, `onnx-diarization:8080`,
+`vllm-qwen3-tts:8000`, `torch-chatterbox:8000`), while the host-side test and eval tools
+use the published `127.0.0.1` ports above.
+
+## First-time credential setup
+
+`SAP_AUTH_MODE` defaults to `api_key`, so `/v1/*` routes require a tenant/app key while
+`/health` stays open. Bootstrap the first sysadmin credential once against the Compose
+Postgres service. Run the bootstrap command while only Postgres (and optionally the API)
+is running; `docker compose run` starts `postgres` because of `depends_on`:
+
+```bash
+docker compose -f docker/platform-compose.yml run --rm \
+  -e SAP_BOOTSTRAP_CONFIRM=1 sap-server bootstrap-sysadmin
+```
+
+Copy the printed `sapk_...` key immediately; it is shown once and only its hash is
+stored. Put it in your shell, then start the API if it is not already running:
+
+```bash
+export SAP_ADMIN_KEY='sapk_...'
+docker compose -f docker/platform-compose.yml up -d --build sap-server
+```
+
+Create a tenant, an app, allow the local audio destination, and mint an app key and a
+worker key (`jq` is used to extract IDs and secrets):
+
+```bash
+TENANT_ID=$(curl -fsS -X POST http://localhost:8080/v1/admin/tenants \
+  -H "Authorization: Bearer $SAP_ADMIN_KEY" -H 'Content-Type: application/json' \
+  -d '{"name":"local"}' | jq -r .id)
+
+APP_ID=$(curl -fsS -X POST http://localhost:8080/v1/admin/apps \
+  -H "Authorization: Bearer $SAP_ADMIN_KEY" -H 'Content-Type: application/json' \
+  -d "{\"tenant_id\":\"$TENANT_ID\",\"name\":\"local-app\"}" | jq -r .id)
+
+curl -fsS -X POST "http://localhost:8080/v1/admin/apps/$APP_ID/destinations" \
+  -H "Authorization: Bearer $SAP_ADMIN_KEY" -H 'Content-Type: application/json' \
+  -d '{"name":"local"}'
+
+APP_KEY=$(curl -fsS -X POST "http://localhost:8080/v1/admin/apps/$APP_ID/keys" \
+  -H "Authorization: Bearer $SAP_ADMIN_KEY" -H 'Content-Type: application/json' \
+  -d '{"role":"member","scopes":["audio:write","jobs:read","live:use","snippets:write","tts:use","conversation:use","grants:manage"]}' \
+  | jq -r .key)
+
+WORKER_KEY=$(curl -fsS -X POST http://localhost:8080/v1/admin/worker-keys \
+  -H "Authorization: Bearer $SAP_ADMIN_KEY" -H 'Content-Type: application/json' -d '{}' \
+  | jq -r .key)
+```
+
+The app key authenticates `/v1/*` requests as `Authorization: Bearer $APP_KEY`. The
+worker key is required for a worker role and can be passed on the Compose command line as
+shown above (`SAP_WORKER_KEY="$WORKER_KEY"`). Both keys are stored hashed in Postgres;
+save them in your password manager or secret store rather than in the repository. To
+protect model-service calls, also generate a shared internal token and pass it to every
+service that needs it, for example through a local `.env` file:
+
+```bash
+openssl rand -hex 32   # set as SAP_INTERNAL_TOKEN for sap-server and all model containers
+```

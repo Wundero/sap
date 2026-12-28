@@ -1,0 +1,62 @@
+{{- if .Values.migrations.enabled }}
+{{- $image := mergeOverwrite (deepCopy .Values.api.image) (deepCopy (.Values.migrations.image | default dict)) }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "sap.fullname" . }}-migrate
+  labels:
+    {{- include "sap.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: migration
+  annotations:
+    "helm.sh/hook": pre-install,pre-upgrade
+    "helm.sh/hook-weight": "-5"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: {{ .Values.migrations.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.migrations.activeDeadlineSeconds }}
+  ttlSecondsAfterFinished: {{ .Values.migrations.ttlSecondsAfterFinished }}
+  template:
+    metadata:
+      labels:
+        {{- include "sap.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: migration
+    spec:
+      restartPolicy: OnFailure
+      # The chart-created ServiceAccount is a normal (post-hook) resource and does
+      # not exist during pre-install; migrations only need the database URL.
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.api.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: migrate
+          image: {{ $image.repository }}:{{ $image.tag | default .Chart.AppVersion }}
+          imagePullPolicy: {{ $image.pullPolicy }}
+          args:
+            - migrate
+          env:
+            - name: DATABASE_URL
+              {{- if .Values.secrets.existingSecret }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sap.secretName" . }}
+                  key: {{ index .Values.secrets.keys "databaseUrl" | quote }}
+              {{- else }}
+              value: {{ .Values.secrets.data.databaseUrl | quote }}
+              {{- end }}
+            - name: SAP_LOG_FILTER
+              value: {{ .Values.logging.filter | quote }}
+            - name: SAP_LOG_FORMAT
+              value: {{ .Values.logging.format | quote }}
+          resources:
+            {{- toYaml .Values.migrations.resources | nindent 12 }}
+          {{- with .Values.api.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+{{- end }}

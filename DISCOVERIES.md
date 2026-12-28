@@ -2237,3 +2237,69 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - **No default switch without measurement**: the platform config defaults to the existing HTTP sherpa-onnx service and the sidecar defaults to `DIARIZATION_BACKEND=sherpa`. speakrs is opt-in via config; `eval/models.diarization.json`, `sap-asr-eval run --task diarization`, and `eval/tools/compare_diarization.py` provide the same-audio DER comparison path from #43. The real run on acquired audio/weights is pending; no DER numbers were fabricated.
 - **Speaker-sample re-embedding**: `speaker_samples` gained `embedding_model` (migration `0028`, existing rows `legacy`). `sap-server` re-embeds samples whose recorded model differs from the configured embedder's `model_id()` from retained audio at startup and every six hours; HTTP deployments set `embedding.model`/`SAP_EMBEDDING_MODEL` when changing embeddings.
 - **DiariZen is not added**: its code is MIT but published weights are CC BY-NC 4.0 because training included RAMC, MSDWild, and DIHARD-3; speakrs models are Apache-2.0 code plus MIT segmentation, CC BY 4.0 WeSpeaker embeddings, and CC BY 4.0 PLDA/VBx parameters.
+
+## sap-server image and Compose stack
+
+- **Image build dependencies**: the `sap-server` binary uses rustls through `reqwest`/`jsonwebtoken`, which pulls in `aws-lc-sys`; the cargo-chef builder installs `build-essential`, `cmake`, and `pkg-config` so its CMake build succeeds without the sherpa-onnx toolchain.
+- **Runtime glibc must match the builder**: `cargo-chef:latest-rust-1.99.1` is now Debian 13 (trixie, glibc 2.41), so a `debian:bookworm-slim` runtime (glibc 2.36) fails at startup with `GLIBC_2.38`/`GLIBC_2.39` not found. The `sap-server` runtime stage uses `debian:trixie-slim` instead. Existing ONNX Dockerfiles still use the bookworm runtime and should get the same fix when rebuilt.
+- **Worker-only health**: a `SAP_ROLES=worker` container never binds the API or serves `/health`, so the image healthcheck only probes `/health` when `SAP_ROLES` includes `api`; otherwise it exits healthy. CI checks the API health endpoint with `SAP_ROLES=api`.
+- **Compose role default**: the Compose `sap-server` service defaults to `SAP_ROLES=api` so a fresh stack starts before a worker credential exists. Workers require an active `SAP_WORKER_KEY` from `POST /v1/admin/worker-keys`; enable `api,worker` or `worker` by overriding `SAP_ROLES` and `SAP_WORKER_KEY`.
+- **In-network ports differ from published ports**: Compose publishes model services on `127.0.0.1:8081/8084/8082/8085/8086/8087`, but `sap-server` reaches them by service name on their container ports (`onnx-*:8080`, `vllm-*:8000`, `torch-chatterbox:8000`). The server itself keeps `SAP_AUDIO_DIR=/var/lib/sap/audio` backed by a named volume.
+- **Profile layout**: `asr` includes both CPU ONNX models and GPU Qwen3-ASR, `diarization` holds onnx-diarization, `tts` holds the two GPU TTS services, and the GPU services also carry the `gpu` profile. Weights remain host-mounted from `docker/models`; `scripts/fetch-models.sh` still requires manual Hugging Face downloads for the TTS and Chatterbox weights.
+
+## Graceful shutdown (#42)
+
+- **Shared drain deadline**: `Shutdown` broadcasts an optional deadline over a `watch` channel. The main process installs both `ctrl_c` and Unix `SIGTERM` handlers into one `shutdown_signal` future, marks readiness failed immediately (`GET /ready` returns `503 draining` while `/health` stays `200`), then awaits the API server and role workers up to the deadline plus a 5-second release/cleanup window before aborting leftovers.
+- **Worker release restores attempts**: `Store::release` returns a claimed work item to `pending` at `available_at = now()` and decrements `attempts`, so a shutdown deadline does not burn a retry. Workers stop claiming as soon as the drain signal is observed and cancel/release an in-flight handler at the deadline. Dropping a handler mid-flight may leave its internal processed-audio quota reservation until the quota TTL expires and is reconciled by another process; the work item lease itself is released immediately.
+- **Acknowledged audio boundary**: WebSocket chunks are acknowledged only after the object write, chunk row, and quota commit succeed. On drain, live recording/session/events and conversation sockets receive `{"type":"error","code":"server_shutting_down","fatal":true,"reconnect":true}` and close; any unacknowledged client frame is resent after reconnecting from the durable watermark.
+- **Webhook worker**: stops starting new claim rounds on drain but lets the current delivery finish before returning; the main drain wait bounds hung HTTP calls.
+
+## S3 IAM role credentials (issue #30)
+
+- **Ambient credential chain lives in `object_store`**: `AmazonS3Builder` selects static
+  keys first, then EKS web identity (`AWS_WEB_IDENTITY_TOKEN_FILE` + `AWS_ROLE_ARN`), ECS
+  task role (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`), EKS Pod Identity
+  (`AWS_CONTAINER_CREDENTIALS_FULL_URI` + `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`), and
+  finally EC2 IMDS (IMDSv2 with optional `AWS_METADATA_ENDPOINT` /
+  `AWS_EC2_METADATA_SERVICE_ENDPOINT` override). Credential providers are fetched lazily
+  per S3 request with a token cache that refreshes within five minutes of expiry, so
+  long multipart uploads refresh credentials between parts without extra code.
+- **Environment mapping is explicit rather than `AmazonS3Builder::from_env()`**: reading
+  only credential-related `AWS_*` variables guarantees the destination's configured
+  endpoint/bucket/region and path-style settings always win over ambient endpoint
+  variables such as `AWS_ENDPOINT_URL_S3`, and keeps explicit TOML keys isolated from
+  unrelated environment state.
+- **Temporary credentials in signed URLs**: presigning resolves the current credential
+  provider and includes `X-Amz-Security-Token` alongside `X-Amz-Signature`, so role-based
+  temp credentials work for `signed_get_url`.
+- **Limit**: `object_store` 0.14's container provider only supports bearer tokens from
+  `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`, not the plain `AWS_CONTAINER_AUTHORIZATION_TOKEN`
+  environment variable; ECS task roles (relative URI) and EKS Pod Identity (token file) work.
+
+## Helm chart for Kubernetes/EKS (issue #41)
+
+- **Migration locking is in sqlx 0.9**: the embedded `sqlx::migrate!` run takes a
+  Postgres advisory lock from `sqlx-postgres` and checks `_sqlx_migrations`, so several
+  API/worker replicas migrating on startup serialize safely. The chart adds a
+  `sap migrate` subcommand and a `pre-install,pre-upgrade` hook Job, plus
+  `SAP_MIGRATE_ON_START` (`Store::connect_without_migrations`) for deployments that
+  want a dedicated migration step; startup migration remains available for GitOps and
+  concurrent replicas (covered by `services/sap/tests/migrations.rs`).
+- **Helm hook ordering vs. chart-created Secrets**: a `pre-install` hook Job cannot
+  reference a Secret created by the same release because normal resources are applied
+  after hooks. The migration Job passes `DATABASE_URL` inline from `secrets.data` when
+  the chart creates the Secret, and uses `secretKeyRef` when `secrets.existingSecret`
+  is configured; the Job is deleted after success.
+- **Empty webhook key env is an error, not "unset"**: `Store::connect` treats
+  `SAP_WEBHOOK_ENCRYPTION_KEY=""` as an invalid 64-hex key. The chart therefore omits
+  empty optional keys from its Secret and uses `optional: true` secret refs so unset
+  keys leave the environment variables unset.
+- **Model weights are not baked into images**: Kubernetes model pods need a shared
+  volume mounted at `/models` (same layout as `docker/models`; EFS/ReadWriteMany PVC on
+  EKS). GPU model values request `nvidia.com/gpu` in requests and limits and tolerate
+  `nvidia.com/gpu:NoSchedule`; Karpenter GPU `EC2NodeClass`/`NodePool` settings are
+  documented in `docs/platform-kubernetes.md`.
+- **NetworkPolicy scope**: model Services are always `ClusterIP` and each model pod has
+  an ingress NetworkPolicy allowing only same-release `api`/`worker` pods. Policy
+  enforcement depends on the cluster CNI (EKS VPC CNI network policy or Cilium);
+  `networkPolicy.modelExtraIngress` covers probe/monitoring exceptions.

@@ -303,6 +303,21 @@ impl Store {
         Ok(Self { pool, webhook_key })
     }
 
+    /// Connects to Postgres without applying migrations.
+    ///
+    /// Used when a separate migration job has already migrated the schema; `sqlx`
+    /// still serializes normal [`Store::connect`] migrations with a Postgres
+    /// advisory lock, so any number of processes can safely migrate concurrently.
+    #[tracing::instrument(level = "debug", skip_all)]
+    pub async fn connect_without_migrations(database_url: &str) -> Result<Self, StoreError> {
+        let key = webhooks::encryption_key_from_environment()?;
+        let pool = PgPool::connect(database_url).await?;
+        Ok(Self {
+            pool,
+            webhook_key: key,
+        })
+    }
+
     /// Returns the connection pool for queries owned by other modules.
     #[must_use]
     pub fn pool(&self) -> &PgPool {
@@ -1192,6 +1207,27 @@ impl Store {
             self.release_job_quota(claim.job_id.0).await?;
         }
         Ok(outcome)
+    }
+
+    /// Releases a claimed work item back to pending without consuming an attempt.
+    ///
+    /// Returns `false` when the caller no longer owns an active lease.
+    #[tracing::instrument(level = "debug", skip_all, fields(work_id = %claim.work_id, job_id = %claim.job_id))]
+    pub async fn release(&self, claim: &Claim) -> Result<bool, StoreError> {
+        let result = sqlx::query(
+            "UPDATE work_items \
+             SET status = 'pending', available_at = now(), lease_owner = NULL, \
+                 lease_expires_at = NULL, attempts = GREATEST(attempts - 1, 0), \
+                 updated_at = now() \
+             WHERE id = $1 AND status = 'leased' AND lease_owner = $2 \
+               AND fencing_token = $3 AND lease_expires_at > now()",
+        )
+        .bind(claim.work_id.0)
+        .bind(&claim.owner)
+        .bind(claim.fencing_token)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
     }
 
     /// Creates an open session targeting a configured destination.

@@ -93,6 +93,7 @@ fn router(store: Store, root: &std::path::Path, compliance: RuntimeCompliance) -
         models: None,
         compliance,
         audit: Default::default(),
+        shutdown: Default::default(),
     })
 }
 

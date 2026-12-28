@@ -1,0 +1,139 @@
+{{- $root := . }}
+{{- range $name, $value := .Values.modelServices }}
+{{- if $value.enabled }}
+{{- $svc := mergeOverwrite (deepCopy $root.Values.modelServiceDefaults) (deepCopy $value) }}
+{{- $serviceName := include "sap.modelServiceName" (dict "root" $root "name" $name) }}
+{{- $envDefaults := include "sap.modelEnvDefaults" (dict "root" $root) | fromYaml }}
+{{- $env := mergeOverwrite $envDefaults (deepCopy ($svc.env | default dict)) }}
+{{- $resources := deepCopy ($svc.resources | default dict) }}
+{{- if $svc.gpu.enabled }}
+{{- $gpuCount := $svc.gpu.count | default 1 }}
+{{- $limits := get $resources "limits" | default dict }}
+{{- $requests := get $resources "requests" | default dict }}
+{{- $_ := set $limits "nvidia.com/gpu" $gpuCount }}
+{{- $_ := set $requests "nvidia.com/gpu" $gpuCount }}
+{{- $_ := set $resources "limits" $limits }}
+{{- $_ := set $resources "requests" $requests }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $serviceName }}
+  labels:
+    {{- include "sap.commonLabels" $root | nindent 4 }}
+    app.kubernetes.io/component: model
+    sap/model: {{ $name }}
+spec:
+  replicas: {{ $svc.replicaCount | default 1 }}
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+      maxSurge: 0
+  selector:
+    matchLabels:
+      {{- include "sap.selectorLabels" $root | nindent 6 }}
+      app.kubernetes.io/component: model
+      sap/model: {{ $name }}
+  template:
+    metadata:
+      labels:
+        {{- include "sap.selectorLabels" $root | nindent 8 }}
+        app.kubernetes.io/component: model
+        sap/model: {{ $name }}
+        {{- with $svc.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- with $svc.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "sap.serviceAccountName" $root }}
+      terminationGracePeriodSeconds: {{ $svc.terminationGracePeriodSeconds | default 60 }}
+      {{- with $root.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 6 }}
+      {{- end }}
+      {{- with $svc.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $svc.runtimeClassName }}
+      runtimeClassName: {{ . | quote }}
+      {{- end }}
+      {{- with $svc.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $svc.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $svc.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $svc.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $svc.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      containers:
+        - name: {{ $name }}
+          image: {{ $svc.image.repository }}:{{ $svc.image.tag | default $root.Chart.AppVersion }}
+          imagePullPolicy: {{ $svc.image.pullPolicy }}
+          ports:
+            - name: http
+              containerPort: {{ $svc.port }}
+              protocol: TCP
+          env:
+            {{- range $envName := keys $env | sortAlpha }}
+            - name: {{ $envName }}
+              value: {{ index $env $envName | toString | quote }}
+            {{- end }}
+            - name: SAP_INTERNAL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sap.secretName" $root }}
+                  key: {{ index $root.Values.secrets.keys "internalToken" | quote }}
+                  optional: true
+            {{- with $svc.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with $svc.envFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $svc.livenessProbe }}
+          livenessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $svc.readinessProbe }}
+          readinessProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $svc.startupProbe }}
+          startupProbe:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          resources:
+            {{- toYaml $resources | nindent 12 }}
+          {{- with $svc.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $svc.volumeMounts }}
+          volumeMounts:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      {{- with $svc.volumes }}
+      volumes:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+{{- end }}
+{{- end }}

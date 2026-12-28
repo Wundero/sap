@@ -300,6 +300,15 @@ pub(crate) async fn send(socket: &mut WebSocket, value: Value) -> Result<(), axu
     socket.send(Message::Text(value.to_string().into())).await
 }
 
+pub(crate) async fn send_reconnect(socket: &mut WebSocket) {
+    if send(socket, crate::shutdown::reconnect_message())
+        .await
+        .is_ok()
+    {
+        let _ = socket.send(Message::Close(None)).await;
+    }
+}
+
 type TrackKey = (u16, u16);
 
 /// One live transcript update produced for a stream/channel.

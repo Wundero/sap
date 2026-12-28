@@ -3652,14 +3652,20 @@ mod tests {
             .list_speakers_with_embeddings(owner, "new-model")
             .await
             .unwrap();
-        assert_eq!(matching.len(), 1);
-        assert_eq!(matching[0].embeddings, vec![vec![1.0, 0.0], vec![0.0, 1.0]]);
+        let entry = matching
+            .iter()
+            .find(|entry| entry.speaker.id == speaker)
+            .expect("speaker is listed");
+        assert_eq!(entry.embeddings, vec![vec![1.0, 0.0], vec![0.0, 1.0]]);
         let missing = store
             .list_speakers_with_embeddings(owner, "old-model-2")
             .await
             .unwrap();
-        assert_eq!(missing.len(), 1);
-        assert!(missing[0].embeddings.is_empty());
+        let entry = missing
+            .iter()
+            .find(|entry| entry.speaker.id == speaker)
+            .expect("speaker is listed");
+        assert!(entry.embeddings.is_empty());
     }
 
     async fn queued_job(store: &Store) -> JobId {

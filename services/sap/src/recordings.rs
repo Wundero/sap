@@ -22,27 +22,48 @@ use crate::auth::{Action, AuthCaller};
 use crate::upload::{parse_chunk, store_chunk};
 
 /// Creates a recording and its internal input session.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct CreateRecording {
+    #[schema(inline)]
     source: RecordingSource,
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
+    #[schema(nullable = false)]
     destination: Option<String>,
     #[serde(default)]
+    #[schema(nullable = false)]
     media_type: Option<String>,
     #[serde(default)]
+    #[schema(value_type = crate::wire::TranscribePolicy)]
     policy: Value,
     #[serde(default)]
+    #[schema(value_type = Option<crate::wire::RollingCorrectionConfig>)]
+    rolling_correction: Option<Value>,
+    #[serde(default)]
+    #[schema(inline, nullable = false)]
     draft_mode: Option<DraftMode>,
     #[serde(default)]
+    #[schema(minimum = 0)]
     expected_size_bytes: Option<i64>,
     #[serde(default)]
+    #[schema(pattern = "^[0-9a-fA-F]{64}$")]
     checksum_sha256: Option<String>,
     #[serde(default)]
     grant: Option<crate::grants::NewGrant>,
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/recordings",
+    operation_id = "createRecording",
+    tag = "recordings",
+    summary = "Create a recording",
+    params(crate::wire::IdempotencyKeyHeader),
+    request_body = CreateRecording,
+    responses((status = 200, description = "Successful response", body = crate::wire::CreatedRecording))
+)]
 pub(crate) async fn create_recording(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -106,12 +127,14 @@ pub(crate) async fn create_recording(
         .media_type
         .clone()
         .unwrap_or_else(|| "audio/webm".to_owned());
-    let policy = if request.policy.is_null() {
-        json!({})
-    } else {
-        request.policy.clone()
-    };
+    let mut policy = crate::rolling::normalize_policy(
+        request.policy.clone(),
+        request.rolling_correction.clone(),
+    )
+    .map_err(ApiError::BadRequest)?;
     sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
+    let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+    crate::compliance::validate_backends(&state, &requirements).await?;
     let draft_mode = request.draft_mode.unwrap_or(match request.source {
         RecordingSource::Live => DraftMode::Server,
         RecordingSource::Upload => DraftMode::Server,
@@ -341,6 +364,16 @@ pub(crate) async fn create_recording(
     crate::idempotency::json_response(result.status, result.body)
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/recordings/{recording_id}/grants",
+    operation_id = "createRecordingGrant",
+    tag = "grants",
+    summary = "Create a resource grant",
+    params(("recording_id" = Uuid, Path), crate::wire::IdempotencyKeyHeader),
+    request_body = crate::grants::NewGrant,
+    responses((status = 200, description = "Successful response", body = crate::wire::CreatedGrant))
+)]
 pub(crate) async fn create_grant(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -441,14 +474,24 @@ pub(crate) async fn create_grant(
     crate::idempotency::json_response(result.status, result.body)
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub(crate) struct ListQuery {
     #[serde(default)]
-    limit: Option<i64>,
+    pub limit: Option<i64>,
     #[serde(default)]
-    cursor: Option<Uuid>,
+    pub cursor: Option<Uuid>,
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/recordings",
+    operation_id = "listRecordings",
+    tag = "recordings",
+    summary = "List recordings",
+    params(ListQuery),
+    responses((status = 200, description = "Successful response", body = crate::wire::RecordingPage))
+)]
 pub(crate) async fn list_recordings(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -484,6 +527,15 @@ pub(crate) async fn list_recordings(
     Ok(Json(json!({"items": items, "next_cursor": next_cursor})))
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/recordings/{recording_id}",
+    operation_id = "getRecording",
+    tag = "recordings",
+    summary = "Get a recording",
+    params(("recording_id" = Uuid, Path)),
+    responses((status = 200, description = "Successful response", body = crate::wire::Recording))
+)]
 pub(crate) async fn get_recording(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -495,6 +547,15 @@ pub(crate) async fn get_recording(
     Ok(Json(snapshot(&state, owner, &record).await?))
 }
 
+#[utoipa::path(
+    delete,
+    path = "/v1/recordings/{recording_id}",
+    operation_id = "deleteRecording",
+    tag = "recordings",
+    summary = "Delete a recording",
+    params(("recording_id" = Uuid, Path)),
+    responses((status = 204, description = "No content"))
+)]
 pub(crate) async fn delete_recording(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -518,6 +579,15 @@ pub(crate) async fn delete_recording(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/recordings/{recording_id}/transcript",
+    operation_id = "getRecordingTranscript",
+    tag = "transcripts",
+    summary = "Get a canonical transcript",
+    params(("recording_id" = Uuid, Path)),
+    responses((status = 200, description = "Successful response", body = crate::wire::RecordingTranscript))
+)]
 pub(crate) async fn get_transcript(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -542,6 +612,15 @@ pub(crate) async fn get_transcript(
     })))
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/recordings/{recording_id}/transcript/revisions",
+    operation_id = "listTranscriptRevisions",
+    tag = "transcripts",
+    summary = "List final transcript revisions",
+    params(("recording_id" = Uuid, Path), RevisionQuery),
+    responses((status = 200, description = "Successful response", body = crate::wire::TranscriptRevisions))
+)]
 pub(crate) async fn get_revisions(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -582,22 +661,33 @@ pub(crate) async fn get_revisions(
     Ok(Json(json!({"revisions": revisions})))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub(crate) struct RevisionQuery {
     #[serde(default)]
-    stream_id: Option<u16>,
+    pub stream_id: Option<u16>,
     #[serde(default)]
-    channel_index: Option<u16>,
+    pub channel_index: Option<u16>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub(crate) struct AudioQuery {
     #[serde(default)]
-    stream_id: Option<u16>,
+    pub stream_id: Option<u16>,
     #[serde(default)]
-    channel_index: Option<u16>,
+    pub channel_index: Option<u16>,
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/recordings/{recording_id}/audio",
+    operation_id = "getRecordingAudio",
+    tag = "recordings",
+    summary = "Read or download recording audio",
+    params(("recording_id" = Uuid, Path), AudioQuery),
+    responses((status = 200, description = "Successful response", body = inline(crate::wire::BinaryBody), content_type = "application/octet-stream"))
+)]
 pub(crate) async fn get_audio(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -739,12 +829,25 @@ fn parse_range(value: Option<&str>, size: i64) -> Result<Option<(u64, u64)>, Api
     Ok(Some((start, end.min(size - 1))))
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+#[schema(as = RetryRecordingTranscription)]
 pub(crate) struct RetryRequest {
     #[serde(default)]
+    #[schema(value_type = crate::wire::TranscribePolicy, nullable = false)]
     policy: Option<Value>,
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/recordings/{recording_id}/transcriptions",
+    operation_id = "retranscribeRecording",
+    tag = "transcripts",
+    summary = "Request another transcription",
+    params(("recording_id" = Uuid, Path), crate::wire::IdempotencyKeyHeader),
+    request_body = RetryRequest,
+    responses((status = 200, description = "Successful response", body = crate::wire::JobIds))
+)]
 pub(crate) async fn transcribe_again(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -774,11 +877,31 @@ pub(crate) async fn transcribe_again(
             "cannot reprocess an open recording".into(),
         ));
     }
-    let policy = request
-        .policy
-        .filter(|value| !value.is_null())
-        .unwrap_or(session.policy);
+    let policy = match request.policy {
+        None => session.policy.clone(),
+        Some(mut policy) => {
+            if policy.is_null() {
+                policy = json!({});
+            }
+            let explicit_compliance = policy
+                .get("compliance")
+                .is_some_and(|value| !value.is_null());
+            if explicit_compliance {
+                crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+            } else {
+                if !policy.is_object() {
+                    return Err(ApiError::BadRequest("policy must be a JSON object".into()));
+                }
+                if let Some(compliance) = session.policy.get("compliance") {
+                    policy["compliance"] = compliance.clone();
+                }
+            }
+            policy
+        }
+    };
     sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
+    let requirements = state.compliance.requirements_for_policy(&policy);
+    crate::compliance::validate_backends(&state, &requirements).await?;
     let Some(key) = key else {
         let jobs = state
             .store
@@ -821,14 +944,24 @@ fn map_transcribe_error(error: sap_store::StoreError) -> ApiError {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub(crate) struct EventsQuery {
     #[serde(default)]
-    after: Option<i64>,
+    pub after: Option<i64>,
     #[serde(default)]
-    limit: Option<i64>,
+    pub limit: Option<i64>,
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/recordings/{recording_id}/events",
+    operation_id = "listRecordingEvents",
+    tag = "recordings",
+    summary = "List recording events",
+    params(("recording_id" = Uuid, Path), EventsQuery),
+    responses((status = 200, description = "Successful response", body = crate::wire::RecordingEvents))
+)]
 pub(crate) async fn get_events(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -854,6 +987,16 @@ pub(crate) async fn get_events(
     })))
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/recordings/{recording_id}/chunks",
+    operation_id = "uploadRecordingChunk",
+    tag = "recordings",
+    summary = "Upload a framed audio chunk",
+    params(("recording_id" = Uuid, Path)),
+    request_body(content = inline(crate::wire::BinaryBody), content_type = "application/octet-stream"),
+    responses((status = 200, description = "Successful response", body = crate::wire::ChunkAck))
+)]
 pub(crate) async fn upload_http_chunk(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -889,12 +1032,25 @@ pub(crate) async fn upload_http_chunk(
     Ok(Json(ack))
 }
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Deserialize, Default, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+#[schema(as = FinalizeRecording)]
 pub(crate) struct FinalizeRequest {
     #[serde(default)]
+    #[schema(pattern = "^[0-9a-fA-F]{64}$", nullable = false)]
     checksum_sha256: Option<String>,
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/recordings/{recording_id}/finalize",
+    operation_id = "finalizeRecording",
+    tag = "recordings",
+    summary = "Finalize a recording",
+    params(("recording_id" = Uuid, Path)),
+    request_body = FinalizeRequest,
+    responses((status = 200, description = "Successful response", body = crate::wire::JobIds))
+)]
 pub(crate) async fn finalize_http(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,

@@ -87,16 +87,19 @@ async fn oidc_tokens_validate_jwks_and_map_to_existing_principals() {
         cache_ttl: Duration::from_secs(300),
     });
     let app = api::router(api::AppState {
+        cluster: None,
         shutdown: Default::default(),
         store: store.clone(),
         auth,
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
+        pipeline: None,
         tts: None,
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

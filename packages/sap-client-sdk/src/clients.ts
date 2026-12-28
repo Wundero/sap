@@ -1,20 +1,18 @@
 /** Small REST clients for async jobs and speaker snippets. */
 
+import type { components } from "./api-types";
 import type { TranscribePolicy } from "./recordings";
 import { SdkRequestError, type SdkTransport } from "./transport";
 
-export interface Speaker {
-  id: string;
-  external_id: string;
-  display_name?: string | null;
-  samples?: unknown[];
-}
+type Schemas = components["schemas"];
+
+export type Speaker = Schemas["Speaker"];
 
 export class SpeakersClient {
   public constructor(private readonly transport: SdkTransport) {}
 
-  public create(externalId: string, displayName?: string): Promise<Speaker> {
-    return this.transport.json<Speaker>("/v1/speakers", {
+  public create(externalId: string, displayName?: string): Promise<Schemas["CreatedSpeaker"]> {
+    return this.transport.json<Schemas["CreatedSpeaker"]>("/v1/speakers", {
       method: "POST",
       body: JSON.stringify({
         external_id: externalId,
@@ -73,14 +71,7 @@ export class SpeakersClient {
   }
 }
 
-export interface AsyncJob {
-  id: string;
-  audio_id?: string;
-  status?: string;
-  result?: unknown;
-  error?: string | null;
-  [key: string]: unknown;
-}
+export type AsyncJob = Schemas["Job"];
 
 export class AsyncJobsClient {
   public constructor(private readonly transport: SdkTransport) {}
@@ -88,7 +79,7 @@ export class AsyncJobsClient {
   public async uploadAudio(
     audio: Blob | ArrayBuffer | Uint8Array,
     options: { destination?: string; mediaType?: string } = {},
-  ): Promise<{ id: string; size_bytes: number }> {
+  ): Promise<Schemas["UploadedAudio"]> {
     const body =
       audio instanceof Blob
         ? audio
@@ -112,8 +103,8 @@ export class AsyncJobsClient {
   public createJob(
     audioId: string,
     policy: TranscribePolicy = {},
-  ): Promise<AsyncJob> {
-    return this.transport.json<AsyncJob>("/v1/jobs", {
+  ): Promise<Schemas["CreatedJob"]> {
+    return this.transport.json<Schemas["CreatedJob"]>("/v1/jobs", {
       method: "POST",
       body: JSON.stringify({ audio_id: audioId, policy }),
     });

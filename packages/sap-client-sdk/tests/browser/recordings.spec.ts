@@ -65,9 +65,31 @@ test.describe("recordings end-to-end (browser)", () => {
     const result = await page.evaluate(async () => {
       const sdk = window.sdk as unknown as AnySdk;
       const baseUrl = window.location.origin;
+      // Fail the socket attempt immediately so the fallback is deterministic and
+      // never depends on the browser's TCP connection timeout.
+      class UnreachableWebSocket {
+        readyState = 0;
+        onopen: (() => void) | null = null;
+        onerror: ((event: unknown) => void) | null = null;
+        onclose: ((event: { code: number; reason: string; wasClean: boolean }) => void) | null =
+          null;
+        onmessage: ((event: unknown) => void) | null = null;
+        constructor(_url: string) {
+          queueMicrotask(() => {
+            this.readyState = 3;
+            this.onerror?.({});
+            this.onclose?.({ code: 1006, reason: "", wasClean: false });
+          });
+        }
+        send(_data: unknown) {}
+        close() {
+          this.readyState = 3;
+        }
+      }
       const transport = new sdk.SdkTransport({
         baseUrl,
         webSocketBaseUrl: "ws://127.0.0.1:3999",
+        WebSocket: UnreachableWebSocket as unknown as typeof WebSocket,
       });
       const client = new sdk.RecordingsClient(transport);
       const bytes = new Uint8Array(3000).fill(42);

@@ -29,7 +29,7 @@ impl std::fmt::Display for SessionId {
 }
 
 /// Who supplies provisional transcript text for a session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DraftMode {
     /// The server generates provisional transcripts.
@@ -50,7 +50,7 @@ impl DraftMode {
 }
 
 /// Lifecycle of a live session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SessionStatus {
     /// Accepting audio and drafts.
@@ -71,13 +71,15 @@ impl SessionStatus {
 }
 
 /// An untrusted provisional transcript range supplied by a client.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct DraftAnnotation {
     /// Stable client-owned draft identifier. Older clients may omit it.
     #[serde(default)]
+    #[schema(required = true)]
     pub draft_id: Option<Uuid>,
     /// Replaces the previous content for this draft when greater.
     #[serde(default)]
+    #[schema(required = true)]
     pub revision: Option<u64>,
     /// Stream within the session.
     pub stream_id: u16,
@@ -92,7 +94,7 @@ pub struct DraftAnnotation {
 }
 
 /// Lifecycle of a conversational agent session.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ConversationState {
     /// Accepting turns and audio.

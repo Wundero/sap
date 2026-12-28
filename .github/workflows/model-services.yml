@@ -1,0 +1,92 @@
+name: Model services
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "services/onnx-whisper/**"
+      - "services/onnx-parakeet/**"
+      - "services/onnx-diarization/**"
+      - "crates/sap-processing/**"
+      - "crates/sap-audio/**"
+      - "crates/sap-domain/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/model-services.yml"
+  pull_request:
+    paths:
+      - "services/onnx-whisper/**"
+      - "services/onnx-parakeet/**"
+      - "services/onnx-diarization/**"
+      - "crates/sap-processing/**"
+      - "crates/sap-audio/**"
+      - "crates/sap-domain/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/model-services.yml"
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  onnx-services:
+    name: ONNX model services (test)
+    runs-on: ubuntu-24.04-arm
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - name: Restore Cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-v3-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-cargo-v3-
+      - name: Install sherpa-onnx shared libraries
+        run: |
+          case "$(uname -m)" in
+            x86_64) asset="sherpa-onnx-v2.0.4-linux-x64-shared-lib.tar.bz2" ;;
+            aarch64) asset="sherpa-onnx-v2.0.4-linux-aarch64-shared-cpu-lib.tar.bz2" ;;
+            *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+          esac
+          curl -fsSL -o /tmp/sherpa-onnx.tar.bz2 \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/$asset"
+          sudo mkdir -p /opt/sherpa-onnx
+          sudo tar -xjf /tmp/sherpa-onnx.tar.bz2 -C /opt/sherpa-onnx --strip-components=1
+          rm /tmp/sherpa-onnx.tar.bz2
+          echo "SHERPA_ONNX_LIB_DIR=/opt/sherpa-onnx/lib" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=/opt/sherpa-onnx/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+      - name: Model service tests
+        run: cargo test -p onnx-whisper -p onnx-parakeet -p onnx-diarization
+      - name: Save Cargo cache
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-${{ runner.arch }}-cargo-v3-${{ hashFiles('**/Cargo.lock') }}

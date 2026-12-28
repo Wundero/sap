@@ -28,10 +28,13 @@ pub struct AppState {
     pub audio_stores: AudioStoreRegistry,
     pub embedder: Option<Arc<dyn Embedder>>,
     pub live_transcriber: Option<Arc<dyn Transcriber>>,
+    pub pipeline: Option<Arc<crate::model_pipeline::ModelPipelineRuntime>>,
+    pub cluster: Option<sap_cluster::ClusterHandle>,
     pub tts: Option<Arc<crate::tts::TtsService>>,
     pub agent: Option<Arc<crate::agent::AgentService>>,
     pub acoustic_wake: Option<Arc<dyn sap_wake::AcousticWakeBackend>>,
     pub models: Option<Arc<crate::models::ModelStore>>,
+    pub compliance: crate::compliance::RuntimeCompliance,
     pub shutdown: crate::shutdown::Shutdown,
 }
 
@@ -176,6 +179,13 @@ pub fn router_with_inventory(state: AppState) -> (Router, Vec<(&'static str, &'s
     let router = Router::new()
         .merge(public)
         .merge(protected)
+        .route("/docs", get(crate::docs::public_docs))
+        .route("/admin/docs", get(crate::docs::admin_docs))
+        .route("/docs/assets/swagger-ui.css", get(crate::docs::swagger_css))
+        .route(
+            "/docs/assets/swagger-ui-bundle.js",
+            get(crate::docs::swagger_bundle),
+        )
         .with_state(state);
     (router, inventory)
 }
@@ -330,10 +340,26 @@ fn ticket_target(path: &str) -> Option<(sap_domain::ResourceKind, Uuid, &'static
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/health",
+    operation_id = "health",
+    tag = "system",
+    summary = "Check server health",
+    responses((status = 200, description = "Successful response"))
+)]
 async fn health() -> &'static str {
     "ok"
 }
 
+#[utoipa::path(
+    get,
+    path = "/ready",
+    operation_id = "ready",
+    tag = "system",
+    summary = "Check server readiness",
+    responses((status = 200, description = "Successful response"))
+)]
 async fn ready(State(state): State<AppState>) -> (StatusCode, &'static str) {
     if state.shutdown.is_draining() {
         (StatusCode::SERVICE_UNAVAILABLE, "draining")
@@ -342,11 +368,22 @@ async fn ready(State(state): State<AppState>) -> (StatusCode, &'static str) {
     }
 }
 
-#[derive(Deserialize)]
-struct UploadQuery {
-    destination: Option<String>,
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct UploadQuery {
+    pub destination: Option<String>,
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/audio",
+    operation_id = "uploadAudio",
+    tag = "audio",
+    summary = "Upload complete audio",
+    params(UploadQuery),
+    request_body(content = inline(crate::wire::BinaryBody), content_type = "application/octet-stream"),
+    responses((status = 200, description = "Successful response", body = crate::wire::UploadedAudio))
+)]
 async fn upload_audio(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -366,6 +403,9 @@ async fn upload_audio(
     {
         return Err(ApiError::Forbidden);
     }
+    let mut policy = json!({});
+    let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+    crate::compliance::validate_backends(&state, &requirements).await?;
     let content_length = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
@@ -416,7 +456,7 @@ async fn upload_audio(
             &destination,
             sap_domain::DraftMode::Server,
             &media_type,
-            json!({}),
+            policy.clone(),
         )
         .await
     {
@@ -462,17 +502,32 @@ async fn upload_audio(
     })))
 }
 
-#[derive(Deserialize)]
-struct CreateJob {
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreateJob {
+    #[schema(value_type = Uuid)]
     audio_id: AudioObjectId,
     #[serde(default)]
+    #[schema(value_type = crate::wire::TranscribePolicy)]
     policy: Value,
     #[serde(default)]
+    #[schema(nullable = false)]
     queue: Option<String>,
     #[serde(default)]
+    #[schema(nullable = false)]
     priority: Option<i16>,
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/jobs",
+    operation_id = "createJob",
+    tag = "jobs",
+    summary = "Create a transcription job",
+    params(crate::wire::IdempotencyKeyHeader),
+    request_body = CreateJob,
+    responses((status = 200, description = "Successful response", body = crate::wire::CreatedJob))
+)]
 async fn create_job(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -494,12 +549,14 @@ async fn create_job(
     .await?;
     let request: CreateJob = crate::idempotency::parse_json(&headers, &body)
         .map_err(|message| ApiError::BadRequest(message.into()))?;
-    let policy = if request.policy.is_null() {
+    let mut policy = if request.policy.is_null() {
         json!({})
     } else {
         request.policy
     };
     sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
+    let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+    crate::compliance::validate_backends(&state, &requirements).await?;
     let queue = request.queue.unwrap_or_else(|| "default".into());
     let priority = request.priority.unwrap_or(0);
     let Some(key) = key else {
@@ -567,6 +624,15 @@ fn map_job_error(error: sap_store::StoreError) -> ApiError {
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/jobs/{job_id}",
+    operation_id = "getJob",
+    tag = "jobs",
+    summary = "Get a job",
+    params(("job_id" = Uuid, Path)),
+    responses((status = 200, description = "Successful response", body = crate::wire::Job))
+)]
 async fn get_job(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,

@@ -40,6 +40,20 @@ describe("OPFS store (in-memory backend)", () => {
     expect(state.pendingChunks.map((p) => p.seq)).toEqual([3, 4]);
   });
 
+  test("out-of-order prune never regresses the ack watermark", async () => {
+    const store = createStorage();
+    await store.init("s1");
+    for (let seq = 0; seq < 3; seq++) await store.appendChunk(frameFor(seq, `c${seq}`));
+
+    await store.pruneChunks(3);
+    await store.pruneChunks(2);
+
+    const state = await store.getState();
+    expect(state.highestAckedSequence).toBe(2);
+    expect(state.pendingChunks).toEqual([]);
+    expect(await store.getUnackedChunks()).toEqual([]);
+  });
+
   test("prune does not lose binary content of remaining chunks", async () => {
     const store = createStorage();
     await store.init("s1");

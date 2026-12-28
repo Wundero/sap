@@ -1,6 +1,24 @@
 {
-  "schema": 1,
+  "schema": 2,
   "version": "pilot-3",
+  "sources": {
+    "fleurs": {
+      "allowed_uses": [
+        "evaluation",
+        "tuning",
+        "training",
+        "speaker_identification"
+      ]
+    },
+    "ami": {
+      "allowed_uses": [
+        "evaluation",
+        "tuning",
+        "training",
+        "speaker_identification"
+      ]
+    }
+  },
   "items": [
     {
       "id": "fleurs-en-01",
@@ -30,6 +48,12 @@
             "text": "When you call someone who is thousands of miles away, you are using a satellite."
           }
         ]
+      },
+      "source_id": "fleurs",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "clean"
       }
     },
     {
@@ -60,6 +84,12 @@
             "text": "Now widely available throughout the archipelago, Javanese cuisine features an array of simply seasoned dishes, the predominant flavorings the Javanese favor being peanuts, chillies, sugar (especially Javanese coconut sugar) and various aromatic spices."
           }
         ]
+      },
+      "source_id": "fleurs",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "clean"
       }
     },
     {
@@ -90,6 +120,12 @@
             "text": "The U.N. also hopes to finalize a fund to help countries affected by global warming to cope with the impacts."
           }
         ]
+      },
+      "source_id": "fleurs",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "clean"
       }
     },
     {
@@ -120,6 +156,12 @@
             "text": "Il y a de nombreuses répercussions sociales et politiques telles que l'utilisation du système métrique, le passage de l'absolutisme au républicanisme, le nationalisme et la conviction que le pays appartient au peuple et non à un seul dirigeant."
           }
         ]
+      },
+      "source_id": "fleurs",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "clean"
       }
     },
     {
@@ -150,6 +192,12 @@
             "text": "Il n'avait pas non plus le pouvoir de déroger aux lois fiscales ni à celles sur les droits de douane entre les États."
           }
         ]
+      },
+      "source_id": "fleurs",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "clean"
       }
     },
     {
@@ -180,6 +228,12 @@
             "text": "Maintenant, largement disponible dans tout l’archipel, la cuisine javanaise propose un éventail de plats simplement assaisonnés, les saveurs prédominantes que les Javanais privilégient étant les cacahuètes, les piments, le sucre (en particulier le sucre de coco javanais) et diverses épices aromatiques."
           }
         ]
+      },
+      "source_id": "fleurs",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "clean"
       }
     },
     {
@@ -210,6 +264,12 @@
             "text": "Milenios atrás, un hombre llamado Aristarco comentó que el Sistema Solar giraba en torno al Sol."
           }
         ]
+      },
+      "source_id": "fleurs",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "clean"
       }
     },
     {
@@ -240,6 +300,12 @@
             "text": "Si bien existen informes que señalan que el número oficial de muertos es ocho y las autoridades han confirmado que cerca de 30 personas resultaron herida, aún se desconocen las cifras oficiales."
           }
         ]
+      },
+      "source_id": "fleurs",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "clean"
       }
     },
     {
@@ -270,6 +336,12 @@
             "text": "La gastronomía de Mayorca, como la de otras regiones similares del Mediterráneo, se basa en el pan, los vegetales y la carne (especialmente la porcina), y utiliza aceite de oliva en todas sus recetas."
           }
         ]
+      },
+      "source_id": "fleurs",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "clean"
       }
     },
     {
@@ -300,6 +372,12 @@
             "text": "I MEAN WE'RE NOT EVEN THERE YET"
           }
         ]
+      },
+      "source_id": "ami",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "clean"
       }
     },
     {
@@ -330,6 +408,12 @@
             "text": "YEAH THAT'S WHAT WE NEED YEAH"
           }
         ]
+      },
+      "source_id": "ami",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "clean"
       }
     },
     {
@@ -360,6 +444,12 @@
             "text": "YEAH WE WON'T MAKE IT DISAPPEAR BUT WE MIGHT THIN IT DOWN A BIT"
           }
         ]
+      },
+      "source_id": "ami",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "clean"
       }
     },
     {
@@ -390,6 +480,12 @@
             "text": "SO YOU TALK ABOUT SPEAKER CHARACTERISATION YOU SAY WHAT YOU'VE DONE AND"
           }
         ]
+      },
+      "source_id": "ami",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "clean"
       }
     },
     {
@@ -428,6 +524,12 @@
             "text": "Milenios atrás, un hombre llamado Aristarco comentó que el Sistema Solar giraba en torno al Sol."
           }
         ]
+      },
+      "source_id": "fleurs",
+      "speaker_count": 3,
+      "tags": {
+        "length": "short",
+        "noise": "clean"
       }
     },
     {
@@ -474,6 +576,12 @@
             "text": "When you call someone who is thousands of miles away, you are using a satellite."
           }
         ]
+      },
+      "source_id": "fleurs",
+      "speaker_count": 1,
+      "tags": {
+        "length": "long",
+        "noise": "clean"
       }
     }
   ],
@@ -490,6 +598,14 @@
       "en",
       "fr",
       "es"
+    ]
+  },
+  "subsets": {
+    "quick": [
+      "fleurs-en-01",
+      "fleurs-fr-01",
+      "fleurs-es-01",
+      "ami-meeting-en-001"
     ]
   }
 }

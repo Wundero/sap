@@ -1,4 +1,4 @@
-"""vllm-qwen3-asr: Qwen3-ASR served through the official qwen-asr runtime."""
+"""vllm-qwen3-asr: Qwen3-ASR served through native Transformers."""
 import asyncio
 import base64
 import hmac
@@ -17,23 +17,40 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("qwen3-asr")
 
 MODEL_PATH = os.environ.get("MODEL_PATH", "/models/qwen3-asr-1.7b")
+MAX_NEW_TOKENS = 1024
 LANGUAGE_NAMES = {
     "ar": "Arabic",
+    "cs": "Czech",
+    "da": "Danish",
     "de": "German",
+    "el": "Greek",
     "en": "English",
     "es": "Spanish",
+    "fa": "Persian",
+    "fi": "Finnish",
+    "fil": "Filipino",
     "fr": "French",
     "hi": "Hindi",
+    "hu": "Hungarian",
+    "id": "Indonesian",
     "it": "Italian",
     "ja": "Japanese",
     "ko": "Korean",
+    "mk": "Macedonian",
+    "ms": "Malay",
     "nl": "Dutch",
     "pl": "Polish",
     "pt": "Portuguese",
+    "ro": "Romanian",
     "ru": "Russian",
+    "sv": "Swedish",
+    "th": "Thai",
     "tr": "Turkish",
+    "vi": "Vietnamese",
+    "yue": "Cantonese",
     "zh": "Chinese",
 }
+LANGUAGE_CODES = {name.lower(): code for code, name in LANGUAGE_NAMES.items()}
 
 INTERNAL_TOKEN = os.environ.get("SAP_INTERNAL_TOKEN") or None
 
@@ -55,25 +72,27 @@ async def require_internal_token(request: Request, call_next):
 
 
 model = None
+processor = None
 inference_lock = threading.Lock()
 
 
 @app.on_event("startup")
 def load_model():
-    global model
+    global model, processor
     import torch
-    from qwen_asr import Qwen3ASRModel
+    from transformers import Qwen3ASRForConditionalGeneration, Qwen3ASRProcessor
 
     device = "cuda:0" if torch.cuda.is_available() else "cpu"
     dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
     logger.info("loading %s on %s", MODEL_PATH, device)
-    model = Qwen3ASRModel.from_pretrained(
+    loaded_processor = Qwen3ASRProcessor.from_pretrained(MODEL_PATH)
+    loaded_model = Qwen3ASRForConditionalGeneration.from_pretrained(
         MODEL_PATH,
         dtype=dtype,
         device_map=device,
-        max_inference_batch_size=1,
-        max_new_tokens=1024,
+        use_kernels=False,
     )
+    processor, model = loaded_processor, loaded_model
     logger.info("model loaded")
 
 
@@ -111,6 +130,17 @@ def language_name(code):
     )
 
 
+def language_code(name):
+    if not isinstance(name, str):
+        return None
+    normalized = name.strip().lower()
+    if not normalized:
+        return None
+    if normalized in LANGUAGE_NAMES:
+        return normalized
+    return LANGUAGE_CODES.get(normalized)
+
+
 def extract_request(payload):
     audio_base64 = None
     language = None
@@ -133,31 +163,37 @@ def extract_request(payload):
 
 def transcribe(audio_base64, language):
     import torch
-    from qwen_asr import parse_asr_output
-    from qwen_asr.inference.qwen3_asr import normalize_audios
 
     samples, rate = decode_audio(audio_base64)
-    wav = normalize_audios((samples, rate))[0]
-    prompt = model._build_text_prompt(context="", force_language=language)
-    inputs = model.processor(
-        text=[prompt], audio=[wav], return_tensors="pt", padding=True
+    if rate != 16000:
+        import librosa
+
+        samples = librosa.resample(samples, orig_sr=rate, target_sr=16000)
+    inputs = processor.apply_transcription_request(
+        audio=samples,
+        language=language,
+        prompt="",
+        return_tensors="pt",
     )
-    inputs = inputs.to(model.model.device).to(model.model.dtype)
+    inputs = inputs.to(model.device).to(model.dtype)
     with inference_lock:
-        generated = model.model.generate(
+        generated = model.generate(
             **inputs,
-            max_new_tokens=model.max_new_tokens,
+            max_new_tokens=MAX_NEW_TOKENS,
+            return_dict_in_generate=True,
             output_scores=True,
         )
     prompt_length = inputs["input_ids"].shape[1]
     token_ids = generated.sequences[:, prompt_length:]
-    tokenizer = model.processor.tokenizer
+    tokenizer = processor.tokenizer
     decoded = tokenizer.batch_decode(
         token_ids,
         skip_special_tokens=True,
         clean_up_tokenization_spaces=False,
     )[0]
-    _, text = parse_asr_output(decoded, user_language=language)
+    parsed = processor.parse_output(decoded)
+    text = parsed["transcription"]
+    detected_language = parsed.get("language") or language
 
     logprobs = []
     for step, logits in enumerate(generated.scores):
@@ -174,7 +210,7 @@ def transcribe(audio_base64, language):
                 "top_logprobs": [],
             }
         )
-    return text, logprobs
+    return text, language_code(detected_language), logprobs
 
 
 @app.post("/v1/chat/completions")
@@ -184,7 +220,9 @@ async def chat_completions(request: Request):
     try:
         payload = await request.json()
         audio_base64, language = extract_request(payload)
-        text, logprobs = await asyncio.to_thread(transcribe, audio_base64, language)
+        text, detected_language, logprobs = await asyncio.to_thread(
+            transcribe, audio_base64, language
+        )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except Exception as error:
@@ -196,6 +234,7 @@ async def chat_completions(request: Request):
         "object": "chat.completion",
         "created": int(time.time()),
         "model": payload.get("model", "qwen3-asr"),
+        "language": detected_language,
         "choices": [
             {
                 "index": 0,

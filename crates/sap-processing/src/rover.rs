@@ -95,9 +95,7 @@ pub fn rover_vote(hypotheses: Vec<(Transcript, f32)>) -> Result<Transcript, Tran
             "no ASR hypothesis contained recognized words",
         ));
     }
-    let language = inputs
-        .iter()
-        .find_map(|(transcript, _)| transcript.language.clone());
+    let language = weighted_language(&inputs);
     let (first, first_weight) = inputs.remove(0);
     let mut slots: Vec<Slot> = words(&first)
         .into_iter()
@@ -176,6 +174,35 @@ pub fn rover_vote(hypotheses: Vec<(Transcript, f32)>) -> Result<Transcript, Tran
     })
 }
 
+fn weighted_language(inputs: &[(Transcript, f32)]) -> Option<String> {
+    let mut totals: Vec<(String, f32)> = Vec::new();
+    for (transcript, weight) in inputs {
+        let Some(language) = transcript
+            .language
+            .as_deref()
+            .map(str::trim)
+            .filter(|language| !language.is_empty())
+        else {
+            continue;
+        };
+        if let Some((_, total)) = totals
+            .iter_mut()
+            .find(|(candidate, _)| candidate == language)
+        {
+            *total += weight;
+        } else {
+            totals.push((language.to_owned(), *weight));
+        }
+    }
+    totals
+        .into_iter()
+        .fold(None, |best: Option<(String, f32)>, current| match best {
+            Some(best) if best.1 >= current.1 => Some(best),
+            _ => Some(current),
+        })
+        .map(|(language, _)| language)
+}
+
 fn words(transcript: &Transcript) -> Vec<Word> {
     transcript
         .utterances
@@ -250,6 +277,14 @@ mod tests {
     use super::*;
 
     fn hypothesis(words: &[&str], weight: f32) -> (Transcript, f32) {
+        hypothesis_with_language(words, weight, Some("en"))
+    }
+
+    fn hypothesis_with_language(
+        words: &[&str],
+        weight: f32,
+        language: Option<&str>,
+    ) -> (Transcript, f32) {
         let words: Vec<Word> = words
             .iter()
             .enumerate()
@@ -263,7 +298,7 @@ mod tests {
         (
             Transcript {
                 status: TranscriptStatus::Final,
-                language: Some("en".into()),
+                language: language.map(str::to_owned),
                 utterances: vec![Utterance {
                     id: uuid::Uuid::new_v4(),
                     start_ms: 0,
@@ -324,5 +359,37 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(merged.utterances[0].text, "hello word");
+    }
+
+    #[test]
+    fn language_is_chosen_by_weighted_vote() {
+        let merged = rover_vote(vec![
+            hypothesis_with_language(&["bonjour"], 1.0, Some("en")),
+            hypothesis_with_language(&["bonjour"], 1.0, Some("fr")),
+            hypothesis_with_language(&["bonjour"], 0.8, Some("fr")),
+        ])
+        .unwrap();
+        assert_eq!(merged.language.as_deref(), Some("fr"));
+    }
+
+    #[test]
+    fn language_vote_ignores_missing_or_blank_labels() {
+        let merged = rover_vote(vec![
+            hypothesis_with_language(&["bonjour"], 2.0, None),
+            hypothesis_with_language(&["bonjour"], 2.0, Some("  ")),
+            hypothesis_with_language(&["bonjour"], 0.5, Some("fr")),
+        ])
+        .unwrap();
+        assert_eq!(merged.language.as_deref(), Some("fr"));
+    }
+
+    #[test]
+    fn language_tie_preserves_first_reported_language() {
+        let merged = rover_vote(vec![
+            hypothesis_with_language(&["bonjour"], 1.0, Some("en")),
+            hypothesis_with_language(&["bonjour"], 1.0, Some("fr")),
+        ])
+        .unwrap();
+        assert_eq!(merged.language.as_deref(), Some("en"));
     }
 }

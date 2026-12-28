@@ -18,6 +18,7 @@ pub mod recording_stream;
 pub mod recordings;
 pub mod retention;
 pub mod session;
+pub mod shutdown;
 pub mod snippets;
 pub mod speaker_sources;
 pub mod tts;

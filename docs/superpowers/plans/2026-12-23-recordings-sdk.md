@@ -90,7 +90,7 @@
 
 ### Task 8: React bindings and docs
 
-**Files:** `packages/sap-client-sdk-react/*`, docs updates, `DISCOVERIES.md`.
+**Files:** `packages/sap-client-sdk-react/*`, docs updates, a new file under `docs/discoveries/`.
 
 - Add provider and `useRecording`/`useRecordings` via `useSyncExternalStore`; no duplicated logic.
 - Add package build/test/typecheck scripts and workspace integration.

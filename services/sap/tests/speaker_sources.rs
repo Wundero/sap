@@ -102,6 +102,7 @@ async fn named_sources_are_validated_at_request_time_and_credentials_stay_out_of
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let app_router = api::router(api::AppState {
+        shutdown: Default::default(),
         store: store.clone(),
         auth: AuthService::new(store.clone(), AuthMode::Required),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
@@ -195,6 +196,28 @@ async fn named_sources_are_validated_at_request_time_and_credentials_stay_out_of
         .await
         .unwrap();
     assert_eq!(unauthorized.status(), reqwest::StatusCode::FORBIDDEN);
+
+    let non_compliant = client
+        .post(format!("{base}/v1/sessions"))
+        .bearer_auth(&member_key)
+        .json(&json!({
+            "policy": {
+                "compliance": {"level": "private"},
+                "speaker_source": {"name": "directory", "user_ids": ["u1"]}
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(non_compliant.status(), reqwest::StatusCode::BAD_REQUEST);
+    assert!(
+        non_compliant
+            .text()
+            .await
+            .unwrap()
+            .contains("compliance policy"),
+        "compliance rejection should explain the policy mismatch"
+    );
 
     for payload in [
         json!({"name": "directory", "user_ids": ["u1"], "api_base_url": "https://evil.example"}),

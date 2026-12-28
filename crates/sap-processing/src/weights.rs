@@ -1,5 +1,6 @@
 //! Direct S3 weight fetching, local caching, and checksum enforcement.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -12,7 +13,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use crate::registry::{ModelBinding, ModelError, is_safe_component, parse_s3_uri};
 
 /// Configuration for the S3-compatible bucket that stores model weights.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct S3WeightConfig {
     /// S3-compatible endpoint including scheme.
@@ -28,6 +29,22 @@ pub struct S3WeightConfig {
     /// Optional temporary credential session token.
     #[serde(default)]
     pub session_token: Option<String>,
+}
+
+impl fmt::Debug for S3WeightConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("S3WeightConfig")
+            .field("endpoint", &self.endpoint)
+            .field("bucket", &self.bucket)
+            .field("region", &self.region)
+            .field("access_key_id", &self.access_key_id)
+            .field("secret_access_key", &"<redacted>")
+            .field(
+                "session_token",
+                &self.session_token.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
 }
 
 /// A source that can open a streaming reader for a weight URI.
@@ -145,7 +162,7 @@ impl ModelCache {
     /// Fetches, verifies, caches, and returns the local weight path for `binding`.
     pub async fn ensure_cached(&self, binding: &ModelBinding) -> Result<PathBuf, ModelError> {
         let destination = self.cached_path(binding)?;
-        let marker = destination.with_extension("sha256");
+        let marker = marker_path(&destination, binding);
         if cache_hit(&destination, &marker, binding).await {
             return Ok(destination);
         }
@@ -266,6 +283,10 @@ impl ModelCache {
     }
 }
 
+fn marker_path(destination: &Path, binding: &ModelBinding) -> PathBuf {
+    destination.with_file_name(format!(".{}.verified", binding.weights.filename()))
+}
+
 async fn cache_hit(path: &Path, marker: &Path, binding: &ModelBinding) -> bool {
     let Ok(metadata) = tokio::fs::metadata(path).await else {
         return false;
@@ -342,6 +363,13 @@ mod tests {
     }
 
     fn binding(checksum: &str, data: &[u8]) -> ModelBinding {
+        binding_with_filename(checksum, data, None)
+    }
+
+    fn binding_with_filename(checksum: &str, data: &[u8], filename: Option<&str>) -> ModelBinding {
+        let filename = filename
+            .map(|filename| format!("filename = \"{filename}\"\n"))
+            .unwrap_or_default();
         let manifest = ModelManifest::parse(&format!(
             r#"
 schema = 1
@@ -360,7 +388,7 @@ commercial_use = "allowed"
 uri = "s3://models/test-model.bin"
 sha256 = "{checksum}"
 size_bytes = {}
-"#,
+{filename}"#,
             data.len()
         ))
         .unwrap();
@@ -407,7 +435,24 @@ size_bytes = {}
         assert!(error.to_string().contains("checksum mismatch"));
         let path = cache.cached_path(&binding).unwrap();
         assert!(!path.exists());
-        assert!(!path.with_extension("sha256").exists());
+        assert!(!marker_path(&path, &binding).exists());
+        assert_eq!(source.calls(), 1);
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn keeps_weights_whose_filename_ends_in_sha256() {
+        let data = b"weights ending in sha256";
+        let source = Arc::new(StaticSource::new(data));
+        let root =
+            std::env::temp_dir().join(format!("sap-model-cache-suffix-{}", uuid::Uuid::now_v7()));
+        let cache = ModelCache::new(&root, source.clone());
+        let binding = binding_with_filename(&checksum(data), data, Some("model.sha256"));
+
+        let path = cache.ensure_cached(&binding).await.unwrap();
+        assert_eq!(path.file_name().unwrap(), "model.sha256");
+        assert_eq!(tokio::fs::read(&path).await.unwrap(), data);
+        assert!(cache.ensure_cached(&binding).await.is_ok());
         assert_eq!(source.calls(), 1);
         let _ = tokio::fs::remove_dir_all(root).await;
     }
@@ -420,8 +465,12 @@ size_bytes = {}
             region: "us-east-1".into(),
             access_key_id: "key".into(),
             secret_access_key: "secret".into(),
-            session_token: None,
+            session_token: Some("session-token".into()),
         };
+        let debug = format!("{config:?}");
+        assert!(!debug.contains("\"secret\""));
+        assert!(!debug.contains("session-token"));
+        assert!(debug.contains("<redacted>"));
         let source = S3WeightSource::new(&config).unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()

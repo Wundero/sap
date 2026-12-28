@@ -147,6 +147,7 @@ export class ReliableAudioRecorder {
   private totalChunksAcked = 0;
   private capturing = false;
   private synced = false;
+  private pendingCapture: Promise<void> = Promise.resolve();
 
   public constructor(config: ReliableAudioRecorderConfig) {
     this.config = config;
@@ -234,6 +235,7 @@ export class ReliableAudioRecorder {
 
     if (this.multiCapture !== null) {
       const finalByChannel = await this.multiCapture.stop();
+      await this.pendingCapture;
       for (let channel = 0; channel < finalByChannel.length; channel++) {
         for (const blob of finalByChannel[channel]) {
           await this.appendFrame(await blob.arrayBuffer(), FRAME_AUDIO, channel);
@@ -241,6 +243,7 @@ export class ReliableAudioRecorder {
       }
     } else {
       const finalBlobs = await this.capture?.stop();
+      await this.pendingCapture;
       if (finalBlobs !== undefined) {
         for (const blob of finalBlobs) {
           await this.appendFrame(await blob.arrayBuffer(), FRAME_AUDIO, 0);
@@ -318,8 +321,12 @@ export class ReliableAudioRecorder {
     }
   }
 
-  private async onChunk(blob: Blob, channelIndex: number): Promise<void> {
-    await this.appendFrame(await blob.arrayBuffer(), FRAME_AUDIO, channelIndex);
+  private onChunk(blob: Blob, channelIndex: number): void {
+    const next = this.pendingCapture.then(async () => {
+      await this.appendFrame(await blob.arrayBuffer(), FRAME_AUDIO, channelIndex);
+    });
+    this.pendingCapture = next.catch(() => undefined);
+    void next;
   }
 
   private async appendFrame(

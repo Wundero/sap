@@ -10,13 +10,15 @@
   and `private` require zero retention and no foreign residency; `baa` permits retention
   but not foreign residency; `open` permits both. A session may always tighten; any
   looser level or qualifier needs `compliance:override` and a reason when configured.
-  `loosest_level` is a hard ceiling even for override keys. The resolved requirements are
+  `loosest_level` is a hard ceiling for both levels and qualifiers, even for override
+  keys. The resolved requirements are
   written back into `policy.compliance` so jobs, live sessions, and the audit trail
   (#36) all see the same effective policy.
 - **Filtering happens per session snapshot, not by dropping stages**: `ValidatedPipeline::permit`
   filters multiple ASR slots down to permitted models, but an ASR or diarization stage
   with no permitted backend is a hard error at session start/job execution. Filtered
-  snapshots are cached per requirement set and invalidated on manifest reload.
+  snapshots are cached per requirement set and tagged with the manifest stamp so an
+  in-flight build from an old snapshot cannot be served after a reload.
 - **Legacy HTTP endpoints are treated as open**: `[worker]` ASR URLs and `embedding.url`
   have no manifest compliance declaration, so strict sessions reject them instead of
   guessing they are private. Operators who need a strict level must move those backends

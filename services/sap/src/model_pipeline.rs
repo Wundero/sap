@@ -26,7 +26,7 @@ pub struct ModelPipelineRuntime {
     backends: Arc<BackendRegistry>,
     internal_token: Option<String>,
     current: RwLock<Arc<BuiltPipeline>>,
-    permitted: RwLock<HashMap<ComplianceRequirements, Arc<BuiltPipeline>>>,
+    permitted: RwLock<HashMap<ComplianceRequirements, (String, Arc<BuiltPipeline>)>>,
     registry: RwLock<ModelRegistry>,
     stamp: RwLock<String>,
     reload_lock: Mutex<()>,
@@ -99,12 +99,15 @@ impl ModelPipelineRuntime {
         if let Err(error) = self.refresh_if_changed().await {
             tracing::warn!(%error, "model pipeline reload failed; keeping the previous snapshot");
         }
+        let stamp = self.stamp.read().await.clone();
         let current = self.current.read().await.clone();
         let permitted = current.bindings.permit(requirements)?;
         if permitted == current.bindings {
             return Ok(current);
         }
-        if let Some(cached) = self.permitted.read().await.get(requirements).cloned() {
+        if let Some((cached_stamp, cached)) = self.permitted.read().await.get(requirements).cloned()
+            && cached_stamp == stamp
+        {
             return Ok(cached);
         }
         let built = Arc::new(
@@ -117,10 +120,15 @@ impl ModelPipelineRuntime {
             )
             .await?,
         );
-        self.permitted
-            .write()
-            .await
-            .insert(*requirements, built.clone());
+        // Entries are tagged with the manifest stamp; a concurrent reload clears
+        // the map and changes the stamp, so an in-flight build from the old
+        // snapshot can never be served after the reload completes.
+        if *self.stamp.read().await == stamp {
+            self.permitted
+                .write()
+                .await
+                .insert(*requirements, (stamp, built.clone()));
+        }
         Ok(built)
     }
 
@@ -233,7 +241,14 @@ impl Transcriber for DynamicTranscriber {
         url: &str,
         policy: &TranscribePolicy,
     ) -> Result<sap_domain::Transcript, TranscribeError> {
-        let pipeline = self.runtime.current().await;
+        let requirements = policy
+            .compliance
+            .unwrap_or_else(|| self.runtime.default_requirements());
+        let pipeline = self
+            .runtime
+            .pipeline_for(&requirements)
+            .await
+            .map_err(|error| TranscribeError::new(format!("compliance policy: {error}")))?;
         pipeline.transcriber.transcribe_source(url, policy).await
     }
 }
@@ -586,6 +601,156 @@ sha256 = "{checksum}"
             third_party.received_requests().await.unwrap().is_empty(),
             "a private session must never reach a third-party backend"
         );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+    struct GatedSource {
+        objects: BTreeMap<String, Vec<u8>>,
+        block_uri: String,
+        blocked: AtomicBool,
+        hit: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+
+    #[async_trait]
+    impl WeightSource for GatedSource {
+        async fn open(
+            &self,
+            uri: &str,
+        ) -> Result<Box<dyn tokio::io::AsyncRead + Unpin + Send>, ModelError> {
+            if uri == self.block_uri && !self.blocked.swap(true, Ordering::SeqCst) {
+                self.hit.notify_one();
+                self.release.notified().await;
+            }
+            let bytes = self
+                .objects
+                .get(uri)
+                .cloned()
+                .ok_or_else(|| ModelError::WeightSource(format!("missing fixture {uri}")))?;
+            Ok(Box::new(std::io::Cursor::new(bytes)))
+        }
+    }
+
+    #[tokio::test]
+    async fn concurrent_reload_does_not_cache_stale_filtered_pipeline() {
+        let directory =
+            std::env::temp_dir().join(format!("sap-runtime-race-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let private_path = directory.join("private.toml");
+        let open_path = directory.join("open.toml");
+        let old_bytes = b"private one".to_vec();
+        let new_bytes = b"private two".to_vec();
+        let open_bytes = b"open one".to_vec();
+        let old_uri = "s3://models/private/v1.bin";
+        let new_uri = "s3://models/private/v2.bin";
+        let open_uri = "s3://models/open/v1.bin";
+        let write_private = |version: &str, uri: &str, bytes: &[u8]| {
+            std::fs::write(
+                &private_path,
+                manifest_toml_for("private-asr", "private", true, false, uri, &sha256(bytes))
+                    .replace("version = \"1.0.0\"", &format!("version = \"{version}\"")),
+            )
+            .unwrap();
+        };
+        write_private("1.0.0", old_uri, &old_bytes);
+        std::fs::write(
+            &open_path,
+            manifest_toml_for(
+                "open-asr",
+                "open",
+                false,
+                true,
+                open_uri,
+                &sha256(&open_bytes),
+            ),
+        )
+        .unwrap();
+        let manifests = vec![private_path.clone(), open_path];
+        let source = Arc::new(GatedSource {
+            objects: BTreeMap::from([
+                (old_uri.to_owned(), old_bytes.clone()),
+                (new_uri.to_owned(), new_bytes),
+                (open_uri.to_owned(), open_bytes),
+            ]),
+            block_uri: old_uri.to_owned(),
+            blocked: AtomicBool::new(true),
+            hit: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        });
+        let spec: PipelineSpec = toml::from_str(
+            "asr = [\
+                { model = \"private-asr\", url = \"http://127.0.0.1:9\" },\
+                { model = \"open-asr\", url = \"http://127.0.0.1:10\" }\
+            ]",
+        )
+        .unwrap();
+        let registry = ModelRegistry::load_paths(&manifests, CompliancePolicy::default()).unwrap();
+        let backends = Arc::new(BackendRegistry::with_sidecar());
+        let pipeline = ValidatedPipeline::from_spec(&spec, &registry, &backends).unwrap();
+        let config = ModelPipelineConfig {
+            manifests,
+            cache_dir: directory.join("cache"),
+            compliance: CompliancePolicy::default(),
+            spec,
+            pipeline: pipeline.clone(),
+            s3: S3WeightConfig {
+                endpoint: "http://localhost:9000".into(),
+                bucket: "models".into(),
+                region: "us-east-1".into(),
+                access_key_id: "key".into(),
+                secret_access_key: "secret".into(),
+                session_token: None,
+            },
+            window_ms: 30_000,
+        };
+        let cache = Arc::new(ModelCache::new(&config.cache_dir, source.clone()));
+        let built = build_snapshot_with_pipeline(&config, &pipeline, &cache, &backends, None)
+            .await
+            .unwrap();
+        let stamp = manifest_stamp(&config.manifests).unwrap();
+        let runtime = Arc::new(ModelPipelineRuntime {
+            config,
+            cache,
+            backends,
+            internal_token: None,
+            current: RwLock::new(Arc::new(built)),
+            permitted: RwLock::new(HashMap::new()),
+            registry: RwLock::new(registry),
+            stamp: RwLock::new(stamp),
+            reload_lock: Mutex::new(()),
+            compliance: DeploymentCompliance::default(),
+            supports_source: AtomicBool::new(false),
+        });
+        // Pre-populate the new version's cache so the reload does not need the
+        // cache lock held by the in-flight old filtered build, then drop only
+        // the old version's cache entries so that build blocks in the source.
+        write_private("1.1.0", new_uri, b"private two");
+        let new_registry =
+            ModelRegistry::load_paths(&runtime.config.manifests, CompliancePolicy::default())
+                .unwrap();
+        let new_pipeline =
+            ValidatedPipeline::from_spec(&runtime.config.spec, &new_registry, &runtime.backends)
+                .unwrap();
+        prepare_pipeline_weights(&new_pipeline, &runtime.cache)
+            .await
+            .unwrap();
+        write_private("1.0.0", old_uri, &old_bytes);
+        std::fs::remove_dir_all(runtime.cache.root().join("private-asr").join("1.0.0")).unwrap();
+        source.blocked.store(false, Ordering::SeqCst);
+        let requirements = ComplianceRequirements::for_level(ComplianceLevel::Private);
+        let slow_runtime = runtime.clone();
+        let slow =
+            tokio::spawn(async move { slow_runtime.pipeline_for(&requirements).await.unwrap() });
+        source.hit.notified().await;
+
+        write_private("1.1.0", new_uri, b"private two");
+        assert!(runtime.refresh_if_changed().await.unwrap());
+        source.release.notify_one();
+        let stale = slow.await.unwrap();
+        assert_eq!(stale.bindings.asr[0].model.version, "1.0.0");
+
+        let fresh = runtime.pipeline_for(&requirements).await.unwrap();
+        assert_eq!(fresh.bindings.asr[0].model.version, "1.1.0");
+        assert_eq!(fresh.bindings.asr[0].model.id, "private-asr");
         let _ = std::fs::remove_dir_all(directory);
     }
 }

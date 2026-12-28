@@ -347,6 +347,13 @@ impl DeploymentCompliance {
                 .and_then(|request| request.allow_foreign_residency)
                 .unwrap_or(preset.allow_foreign_residency),
         };
+        let ceiling = ComplianceRequirements::for_level(self.loosest_level);
+        if requirements.is_looser_than(&ceiling) {
+            return Err(ComplianceError(format!(
+                "requested compliance requirements are looser than the loosest allowed level '{}'",
+                self.loosest_level
+            )));
+        }
         let loosened = requirements.is_looser_than(&baseline);
         let reason = request
             .and_then(|request| request.reason.as_deref())
@@ -497,6 +504,41 @@ mod tests {
             }))
             .unwrap();
         assert!(qualifier_loosened.loosened);
+    }
+
+    #[test]
+    fn loosest_level_ceiling_rejects_looser_qualifiers() {
+        let deployment = DeploymentCompliance {
+            default_level: ComplianceLevel::Private,
+            loosest_level: ComplianceLevel::Private,
+            require_override_reason: true,
+        };
+        let retention = deployment
+            .resolve(Some(&ComplianceRequest {
+                level: Some(ComplianceLevel::Private),
+                zero_retention: Some(false),
+                reason: Some("ceiling bypass".into()),
+                ..ComplianceRequest::default()
+            }))
+            .unwrap_err();
+        assert!(retention.to_string().contains("loosest allowed"));
+        let residency = deployment
+            .resolve(Some(&ComplianceRequest {
+                level: Some(ComplianceLevel::Private),
+                allow_foreign_residency: Some(true),
+                reason: Some("ceiling bypass".into()),
+                ..ComplianceRequest::default()
+            }))
+            .unwrap_err();
+        assert!(residency.to_string().contains("loosest allowed"));
+        let tightened = deployment
+            .resolve(Some(&ComplianceRequest {
+                level: Some(ComplianceLevel::Local),
+                ..ComplianceRequest::default()
+            }))
+            .unwrap();
+        assert_eq!(tightened.requirements.level, ComplianceLevel::Local);
+        assert!(!tightened.loosened);
     }
 
     #[test]

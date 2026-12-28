@@ -785,8 +785,7 @@ pub(crate) async fn transcribe_again(
                 .get("compliance")
                 .is_some_and(|value| !value.is_null());
             if explicit_compliance {
-                let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
-                crate::compliance::validate_backends(&state, &requirements).await?;
+                crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
             } else {
                 if !policy.is_object() {
                     return Err(ApiError::BadRequest("policy must be a JSON object".into()));
@@ -794,8 +793,6 @@ pub(crate) async fn transcribe_again(
                 if let Some(compliance) = session.policy.get("compliance") {
                     policy["compliance"] = compliance.clone();
                 }
-                let requirements = state.compliance.requirements_for_policy(&policy);
-                crate::compliance::validate_backends(&state, &requirements).await?;
             }
             policy
         }

@@ -124,9 +124,10 @@ region = "us-east-1"
 - `SAP_RETENTION_SECONDS` enables periodic pruning of finished jobs, result transcript
   rows, and unreferenced audio objects older than the interval.
 - `[compliance]` sets the deployment default level and hard ceiling. Sessions create,
-  recordings, conversations, uploads and jobs accept an optional `policy.compliance`
-  object (`level`, optional `zero_retention` and `allow_foreign_residency` qualifiers,
-  and `reason`) or a shorthand level string. Tightening from the default needs no
+  recordings, conversations and jobs accept an optional `policy.compliance` object
+  (`level`, optional `zero_retention` and `allow_foreign_residency` qualifiers, and
+  `reason`) or a shorthand level string; `POST /v1/audio` uploads always use the
+  deployment default. Tightening from the default needs no
   special permission; loosening needs an app key with the `compliance:override` scope
   and a reason when `require_override_reason` is true. The effective values are stored
   in `policy.compliance` on the session/job and returned by `GET /v1/sessions/{id}`.

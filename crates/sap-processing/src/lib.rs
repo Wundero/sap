@@ -2672,6 +2672,13 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn decode_to_wav_borrows_canonical_wav() {
+        let wav = pcm16k_to_wav(&[0_i16; 16]).unwrap();
+        let decoded = decode_to_wav(&wav, "audio/wav").await.unwrap();
+        assert!(matches!(decoded, Cow::Borrowed(_)));
+    }
+
+    #[tokio::test]
     async fn decodes_48khz_wav_to_16k_with_correct_duration() {
         let wav = wav_at_rate(48_000, &vec![0_i16; 48_000]);
         let decoded = decode_pcm16k(&wav, "audio/wav").await.unwrap();

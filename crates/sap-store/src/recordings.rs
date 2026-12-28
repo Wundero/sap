@@ -3,7 +3,7 @@
 use super::{SessionChunk, Store, StoreError};
 use sap_domain::{
     AudioObject, AudioObjectId, DraftAnnotation, RecordingId, RecordingSource, ResourceOwner,
-    SessionId,
+    SessionId, Transcript,
 };
 use serde_json::Value;
 use sqlx::{Postgres, Row, Transaction};
@@ -580,13 +580,20 @@ impl Store {
         .await?;
         rows.into_iter()
             .map(|row| {
+                let content: Value = row.try_get("content")?;
+                let transcript: Transcript = serde_json::from_value(content).map_err(|error| {
+                    StoreError::InvalidData(format!("invalid transcript: {error}"))
+                })?;
+                let content = serde_json::to_value(&transcript).map_err(|error| {
+                    StoreError::InvalidData(format!("invalid transcript: {error}"))
+                })?;
                 Ok((
                     row.try_get::<Option<i32>, _>("stream_id")?
                         .and_then(|value| u16::try_from(value).ok()),
                     row.try_get::<Option<i32>, _>("channel_index")?
                         .and_then(|value| u16::try_from(value).ok()),
                     row.try_get("status")?,
-                    row.try_get("content")?,
+                    content,
                     row.try_get("created_at")?,
                 ))
             })

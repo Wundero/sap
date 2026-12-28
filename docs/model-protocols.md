@@ -17,7 +17,8 @@ PCM as the input is fed, uses the earshot VAD to move a window boundary into a n
 silence gap when possible, encodes each bounded window as WAV, calls the existing inline
 model endpoints with only that window, offsets timestamps, and merges utterances. This caps
 each model request body, avoids cutting speech at fixed 30-second boundaries where silence
-exists, and avoids buffering the full decoded PCM.
+exists, and avoids buffering the full decoded PCM. Workers save each window result with the
+audio, policy, and model identity so retries resume from the first missing window.
 
 ## Storage-source protocol
 

@@ -36,7 +36,7 @@ pub(crate) struct CreateRecording {
     #[schema(nullable = false)]
     media_type: Option<String>,
     #[serde(default)]
-    #[schema(schema_with = crate::wire::free_form_object)]
+    #[schema(value_type = crate::wire::PolicyInput)]
     policy: Value,
     #[serde(default)]
     #[schema(value_type = Option<crate::wire::RollingCorrectionConfig>)]
@@ -127,11 +127,13 @@ pub(crate) async fn create_recording(
         .media_type
         .clone()
         .unwrap_or_else(|| "audio/webm".to_owned());
-    let policy = crate::rolling::normalize_policy(
+    let mut policy = crate::rolling::normalize_policy(
         request.policy.clone(),
         request.rolling_correction.clone(),
     )
     .map_err(ApiError::BadRequest)?;
+    let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+    crate::compliance::validate_backends(&state, &requirements).await?;
     let draft_mode = request.draft_mode.unwrap_or(match request.source {
         RecordingSource::Live => DraftMode::Server,
         RecordingSource::Upload => DraftMode::Server,
@@ -831,7 +833,7 @@ fn parse_range(value: Option<&str>, size: i64) -> Result<Option<(u64, u64)>, Api
 #[schema(as = RetryRecordingTranscription)]
 pub(crate) struct RetryRequest {
     #[serde(default)]
-    #[schema(schema_with = crate::wire::free_form_object, nullable = false)]
+    #[schema(value_type = crate::wire::PolicyInput, nullable = false)]
     policy: Option<Value>,
 }
 
@@ -874,7 +876,30 @@ pub(crate) async fn transcribe_again(
             "cannot reprocess an open recording".into(),
         ));
     }
-    let policy = request.policy.unwrap_or(session.policy);
+    let policy = match request.policy {
+        None => session.policy.clone(),
+        Some(mut policy) => {
+            if policy.is_null() {
+                policy = json!({});
+            }
+            let explicit_compliance = policy
+                .get("compliance")
+                .is_some_and(|value| !value.is_null());
+            if explicit_compliance {
+                crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+            } else {
+                if !policy.is_object() {
+                    return Err(ApiError::BadRequest("policy must be a JSON object".into()));
+                }
+                if let Some(compliance) = session.policy.get("compliance") {
+                    policy["compliance"] = compliance.clone();
+                }
+            }
+            policy
+        }
+    };
+    let requirements = state.compliance.requirements_for_policy(&policy);
+    crate::compliance::validate_backends(&state, &requirements).await?;
     let Some(key) = key else {
         let jobs = state
             .store

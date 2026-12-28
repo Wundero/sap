@@ -865,6 +865,21 @@ export interface components {
             /** Format: int64 */
             watermark: number;
         };
+        CompliancePolicy: {
+            allow_foreign_residency: boolean;
+            /** @enum {string} */
+            level: "local" | "private" | "baa" | "open";
+            overridden: boolean;
+            reason?: string;
+            zero_retention: boolean;
+        };
+        CompliancePolicyInput: ("local" | "private" | "baa" | "open") | {
+            allow_foreign_residency?: boolean;
+            /** @enum {string} */
+            level?: "local" | "private" | "baa" | "open";
+            reason?: string;
+            zero_retention?: boolean;
+        };
         Conversation: {
             config: {
                 [key: string]: unknown;
@@ -965,9 +980,7 @@ export interface components {
             grant?: null | components["schemas"]["NewGrant"];
             language?: string;
             media_type?: string;
-            policy?: {
-                [key: string]: unknown;
-            };
+            policy?: components["schemas"]["PolicyInput"];
             rolling_correction?: null | components["schemas"]["RollingCorrectionConfig"];
             voice?: string;
             wake_backend?: string;
@@ -978,9 +991,7 @@ export interface components {
         CreateJob: {
             /** Format: uuid */
             audio_id: string;
-            policy?: {
-                [key: string]: unknown;
-            };
+            policy?: components["schemas"]["PolicyInput"];
             /** Format: int32 */
             priority?: number;
             queue?: string;
@@ -1013,9 +1024,7 @@ export interface components {
             expected_size_bytes?: number | null;
             grant?: null | components["schemas"]["NewGrant"];
             media_type?: string;
-            policy?: {
-                [key: string]: unknown;
-            };
+            policy?: components["schemas"]["PolicyInput"];
             rolling_correction?: null | components["schemas"]["RollingCorrectionConfig"];
             /**
              * @description Where a recording's audio came from.
@@ -1032,9 +1041,7 @@ export interface components {
              */
             draft_mode?: "server" | "client";
             media_type?: string;
-            policy?: {
-                [key: string]: unknown;
-            };
+            policy?: components["schemas"]["PolicyInput"];
             rolling_correction?: null | components["schemas"]["RollingCorrectionConfig"];
         };
         CreateSpeaker: {
@@ -1099,9 +1106,7 @@ export interface components {
             id: string;
             media_type: string;
             parts: components["schemas"]["RecordingPart"][];
-            policy: {
-                [key: string]: unknown;
-            };
+            policy: components["schemas"]["Policy"];
             provisional: null | components["schemas"]["Transcript"];
             /** Format: uuid */
             session_id: string;
@@ -1262,6 +1267,16 @@ export interface components {
         OpenApiDocument: {
             [key: string]: unknown;
         };
+        Policy: {
+            compliance?: components["schemas"]["CompliancePolicy"];
+        } & {
+            [key: string]: unknown;
+        };
+        PolicyInput: {
+            compliance?: components["schemas"]["CompliancePolicyInput"];
+        } & {
+            [key: string]: unknown;
+        };
         Recording: {
             checksum_sha256: string | null;
             chunk_url: string;
@@ -1284,9 +1299,7 @@ export interface components {
             id: string;
             media_type: string;
             parts: components["schemas"]["RecordingPart"][];
-            policy: {
-                [key: string]: unknown;
-            };
+            policy: components["schemas"]["Policy"];
             provisional: null | components["schemas"]["Transcript"];
             /** Format: uuid */
             session_id: string;
@@ -1409,9 +1422,7 @@ export interface components {
             id: string;
         };
         RetryRecordingTranscription: {
-            policy?: {
-                [key: string]: unknown;
-            };
+            policy?: components["schemas"]["PolicyInput"];
         };
         RevokedGrant: {
             revoked: boolean;
@@ -1441,6 +1452,7 @@ export interface components {
             final_job_id: string | null;
             /** Format: uuid */
             id: string;
+            policy: components["schemas"]["Policy"];
             rolling_correction: null | components["schemas"]["RollingCorrectionConfig"];
             /**
              * @description Lifecycle of a live session.

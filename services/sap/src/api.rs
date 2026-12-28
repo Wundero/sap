@@ -33,6 +33,7 @@ pub struct AppState {
     pub agent: Option<Arc<crate::agent::AgentService>>,
     pub acoustic_wake: Option<Arc<dyn sap_wake::AcousticWakeBackend>>,
     pub models: Option<Arc<crate::models::ModelStore>>,
+    pub compliance: crate::compliance::RuntimeCompliance,
     pub shutdown: crate::shutdown::Shutdown,
 }
 
@@ -401,6 +402,9 @@ async fn upload_audio(
     {
         return Err(ApiError::Forbidden);
     }
+    let mut policy = json!({});
+    let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+    crate::compliance::validate_backends(&state, &requirements).await?;
     let content_length = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|value| value.to_str().ok())
@@ -451,7 +455,7 @@ async fn upload_audio(
             &destination,
             sap_domain::DraftMode::Server,
             &media_type,
-            json!({}),
+            policy.clone(),
         )
         .await
     {
@@ -503,7 +507,7 @@ pub(crate) struct CreateJob {
     #[schema(value_type = Uuid)]
     audio_id: AudioObjectId,
     #[serde(default)]
-    #[schema(schema_with = crate::wire::free_form_object)]
+    #[schema(value_type = crate::wire::PolicyInput)]
     policy: Value,
     #[serde(default)]
     #[schema(nullable = false)]
@@ -544,11 +548,13 @@ async fn create_job(
     .await?;
     let request: CreateJob = crate::idempotency::parse_json(&headers, &body)
         .map_err(|message| ApiError::BadRequest(message.into()))?;
-    let policy = if request.policy.is_null() {
+    let mut policy = if request.policy.is_null() {
         json!({})
     } else {
         request.policy
     };
+    let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+    crate::compliance::validate_backends(&state, &requirements).await?;
     let queue = request.queue.unwrap_or_else(|| "default".into());
     let priority = request.priority.unwrap_or(0);
     let Some(key) = key else {

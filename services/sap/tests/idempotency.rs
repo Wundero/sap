@@ -97,6 +97,7 @@ async fn setup_with_agent(
         }),
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

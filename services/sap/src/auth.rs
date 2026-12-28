@@ -57,6 +57,8 @@ pub enum Action {
     GrantsManage,
     /// Manage webhook destinations and deliveries.
     WebhooksManage,
+    /// Loosen a session's compliance level above the deployment default.
+    ComplianceOverride,
     /// Manage platform configuration.
     Admin,
 }
@@ -66,6 +68,7 @@ impl Action {
         match self {
             Self::ModelsRead | Self::Admin => None,
             Self::GrantsManage => Some("grants:manage"),
+            Self::ComplianceOverride => Some("compliance:override"),
             Self::AudioWrite => Some("audio:write"),
             Self::JobsCreate => Some("audio:write"),
             Self::JobsRead | Self::TranscriptRead => Some("jobs:read"),
@@ -173,6 +176,12 @@ impl Caller {
     /// Checks an operation that allows any valid delegated grant with permission.
     pub fn require_delegated(&self, action: Action) -> Result<(), AuthError> {
         self.check_permission(action)
+    }
+
+    /// Returns whether this caller has permission for `action` without producing an error.
+    #[must_use]
+    pub fn allows(&self, action: Action) -> bool {
+        self.check_permission(action).is_ok()
     }
 
     /// Checks an operation against a resource, allowing a matching grant.
@@ -583,6 +592,7 @@ pub fn all_scopes() -> HashSet<String> {
         "webhooks:manage",
         "metrics:read",
         "grants:manage",
+        "compliance:override",
     ]
     .into_iter()
     .map(str::to_owned)

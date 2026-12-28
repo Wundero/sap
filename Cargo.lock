@@ -3676,6 +3676,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "sap-e2e"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "onnx-diarization",
+ "onnx-parakeet",
+ "onnx-whisper",
+ "reqwest",
+ "sap-audio-store",
+ "sap-domain",
+ "sap-processing",
+ "sap-server",
+ "sap-store",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "sap-processing"
 version = "0.1.0"
 dependencies = [

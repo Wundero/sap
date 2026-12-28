@@ -17,6 +17,124 @@ pub(crate) fn free_form_object() -> utoipa::openapi::RefOr<utoipa::openapi::sche
         .into()
 }
 
+fn compliance_level_schema() -> utoipa::openapi::schema::Object {
+    use utoipa::openapi::schema::{ObjectBuilder, Type};
+    ObjectBuilder::new()
+        .schema_type(Type::String)
+        .enum_values(Some(["local", "private", "baa", "open"]))
+        .build()
+}
+
+#[derive(Serialize)]
+#[allow(dead_code)]
+pub(crate) struct CompliancePolicyInput;
+
+impl utoipa::PartialSchema for CompliancePolicyInput {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        use utoipa::openapi::schema::{
+            AdditionalProperties, ObjectBuilder, OneOfBuilder, Schema, Type,
+        };
+        let request = ObjectBuilder::new()
+            .schema_type(Type::Object)
+            .additional_properties(Some(AdditionalProperties::FreeForm(false)))
+            .property("level", compliance_level_schema())
+            .property(
+                "zero_retention",
+                ObjectBuilder::new().schema_type(Type::Boolean),
+            )
+            .property(
+                "allow_foreign_residency",
+                ObjectBuilder::new().schema_type(Type::Boolean),
+            )
+            .property("reason", ObjectBuilder::new().schema_type(Type::String))
+            .build();
+        utoipa::openapi::RefOr::T(Schema::OneOf(
+            OneOfBuilder::new()
+                .item(Schema::Object(compliance_level_schema()))
+                .item(Schema::Object(request))
+                .build(),
+        ))
+    }
+}
+
+impl ToSchema for CompliancePolicyInput {}
+
+#[derive(Serialize)]
+#[allow(dead_code)]
+pub(crate) struct CompliancePolicy;
+
+impl utoipa::PartialSchema for CompliancePolicy {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        use utoipa::openapi::schema::{ObjectBuilder, Schema, Type};
+        let object = ObjectBuilder::new()
+            .schema_type(Type::Object)
+            .property("level", compliance_level_schema())
+            .property(
+                "zero_retention",
+                ObjectBuilder::new().schema_type(Type::Boolean),
+            )
+            .property(
+                "allow_foreign_residency",
+                ObjectBuilder::new().schema_type(Type::Boolean),
+            )
+            .property(
+                "overridden",
+                ObjectBuilder::new().schema_type(Type::Boolean),
+            )
+            .property("reason", ObjectBuilder::new().schema_type(Type::String))
+            .required("level")
+            .required("zero_retention")
+            .required("allow_foreign_residency")
+            .required("overridden")
+            .build();
+        utoipa::openapi::RefOr::T(Schema::Object(object))
+    }
+}
+
+impl ToSchema for CompliancePolicy {}
+
+#[derive(Serialize)]
+#[allow(dead_code)]
+pub(crate) struct PolicyInput;
+
+impl utoipa::PartialSchema for PolicyInput {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        use utoipa::openapi::schema::{AdditionalProperties, ObjectBuilder, Schema, Type};
+        let object = ObjectBuilder::new()
+            .schema_type(Type::Object)
+            .additional_properties(Some(AdditionalProperties::FreeForm(true)))
+            .property(
+                "compliance",
+                utoipa::openapi::Ref::from_schema_name("CompliancePolicyInput"),
+            )
+            .build();
+        utoipa::openapi::RefOr::T(Schema::Object(object))
+    }
+}
+
+impl ToSchema for PolicyInput {}
+
+#[derive(Serialize)]
+#[allow(dead_code)]
+pub(crate) struct Policy;
+
+impl utoipa::PartialSchema for Policy {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        use utoipa::openapi::schema::{AdditionalProperties, ObjectBuilder, Schema, Type};
+        let object = ObjectBuilder::new()
+            .schema_type(Type::Object)
+            .additional_properties(Some(AdditionalProperties::FreeForm(true)))
+            .property(
+                "compliance",
+                utoipa::openapi::Ref::from_schema_name("CompliancePolicy"),
+            )
+            .build();
+        utoipa::openapi::RefOr::T(Schema::Object(object))
+    }
+}
+
+impl ToSchema for Policy {}
+
 #[derive(Serialize, ToSchema)]
 pub(crate) struct AddedSpeakerSample {
     pub id: Uuid,
@@ -361,7 +479,7 @@ pub(crate) struct Recording {
     pub session_id: Uuid,
     pub destination: String,
     pub media_type: String,
-    #[schema(schema_with = crate::wire::free_form_object)]
+    #[schema(value_type = crate::wire::Policy)]
     pub policy: Value,
     #[schema(inline)]
     pub draft_mode: DraftMode,
@@ -395,7 +513,7 @@ pub(crate) struct CreatedRecording {
     pub session_id: Uuid,
     pub destination: String,
     pub media_type: String,
-    #[schema(schema_with = crate::wire::free_form_object)]
+    #[schema(value_type = crate::wire::Policy)]
     pub policy: Value,
     #[schema(inline)]
     pub draft_mode: DraftMode,
@@ -479,6 +597,8 @@ pub(crate) struct Session {
     pub status: SessionStatus,
     #[schema(required = true)]
     pub final_job_id: Option<Uuid>,
+    #[schema(value_type = crate::wire::Policy, required = true)]
+    pub policy: Value,
     #[schema(value_type = Option<crate::wire::RollingCorrectionConfig>, required = true)]
     pub rolling_correction: Option<Value>,
 }

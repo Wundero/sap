@@ -46,6 +46,7 @@ impl CapturedTranscript {
                     end_ms: 0,
                     text: word.to_owned(),
                     confidence: None,
+                    estimated: true,
                 })
                 .collect();
         }

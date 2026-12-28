@@ -470,12 +470,13 @@ fn schemas() -> Value {
                             },
                             "TranscriptWord": {
                                 "type": "object",
-                                "required": ["start_ms", "end_ms", "text", "confidence"],
+                                "required": ["start_ms", "end_ms", "text", "confidence", "estimated"],
                                 "properties": {
                                     "start_ms": {"type": "integer"},
                                     "end_ms": {"type": "integer"},
                                     "text": {"type": "string"},
-                                    "confidence": {"type": ["number", "null"]}
+                                    "confidence": {"type": ["number", "null"]},
+                                    "estimated": {"type": "boolean"}
                                 }
                             },
                             "TranscriptUtterance": {

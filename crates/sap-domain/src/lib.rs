@@ -164,4 +164,14 @@ mod tests {
         assert_eq!(SessionId::new().0.get_version_num(), 7);
         assert_eq!(RecordingId::new().0.get_version_num(), 7);
     }
+
+    #[test]
+    fn word_estimated_flag_defaults_for_legacy_json() {
+        let word: Word =
+            serde_json::from_str(r#"{"start_ms":0,"end_ms":500,"text":"hello","confidence":0.9}"#)
+                .unwrap();
+        assert!(!word.estimated);
+        let serialized = serde_json::to_value(&word).unwrap();
+        assert_eq!(serialized["estimated"], false);
+    }
 }

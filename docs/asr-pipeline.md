@@ -33,7 +33,12 @@ inclusion-biased. A failed model attempt is omitted while remaining successes st
 produce a transcript; all models failing fails the work attempt.
 
 Primary ASR has no token timestamps, so its timestamps are distributed across decoded audio
-duration before voting. Secondary/tertiary token timestamps are used directly.
+duration and marked `estimated: true` before voting. Secondary/tertiary token timestamps are
+used directly and marked `estimated: false`. Consensus takes a word's timing from a
+real-timestamped vote in the slot whenever one exists, even if another model won the text
+vote. Words with only estimated timings are placed between their neighbouring timed words
+(or the audio bounds at the edges), and final word times are clamped to stay monotonic and
+non-overlapping.
 
 Qwen3 returns generated token log-probabilities, which are converted to per-word confidence.
 Parakeet returns token log-probabilities through sherpa-onnx and converts them per token.
@@ -64,5 +69,6 @@ domain and language. See [eval/README.md](../eval/README.md) for the manifest an
 ## Current limits
 
 - ROVER alignment is word-based and does not do phoneme/lattice voting.
-- Primary timestamps are approximate when its words win.
+- Primary-only words and transcripts still carry estimated timings; there is no forced
+  aligner to refine them against the audio.
 - Model failures are best-effort; there is no per-model circuit breaker yet.

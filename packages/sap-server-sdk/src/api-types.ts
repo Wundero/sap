@@ -1300,6 +1300,7 @@ export interface components {
         TranscriptWord: {
             confidence: number | null;
             end_ms: number;
+            estimated: boolean;
             start_ms: number;
             text: string;
         };

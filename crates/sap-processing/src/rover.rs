@@ -11,6 +11,7 @@ struct Vote {
     confidence: f32,
     start_ms: u64,
     end_ms: u64,
+    estimated: bool,
 }
 
 struct Slot {
@@ -72,13 +73,26 @@ impl Slot {
                     })
             })
             .expect("winner has representative");
+        let timing = self
+            .votes
+            .iter()
+            .filter(|vote| !vote.estimated && vote.normalized == normalized)
+            .max_by(|a, b| compare_votes(a, b))
+            .or_else(|| {
+                self.votes
+                    .iter()
+                    .filter(|vote| !vote.estimated)
+                    .max_by(|a, b| compare_votes(a, b))
+            })
+            .unwrap_or(representative);
         Vote {
             text: representative.text.clone(),
             normalized,
             weight: total_weight,
             confidence: weighted_confidence / total_weight.max(f32::EPSILON),
-            start_ms: representative.start_ms,
-            end_ms: representative.end_ms,
+            start_ms: timing.start_ms,
+            end_ms: timing.end_ms,
+            estimated: timing.estimated,
         }
     }
 }
@@ -96,6 +110,18 @@ pub fn rover_vote(hypotheses: Vec<(Transcript, f32)>) -> Result<Transcript, Tran
         ));
     }
     let language = weighted_language(&inputs);
+    let timeline_end = inputs
+        .iter()
+        .flat_map(|(transcript, _)| transcript.utterances.iter())
+        .map(|utterance| utterance.end_ms)
+        .chain(
+            inputs
+                .iter()
+                .flat_map(|(transcript, _)| words(transcript))
+                .map(|word| word.end_ms),
+        )
+        .max()
+        .unwrap_or(0);
     let (first, first_weight) = inputs.remove(0);
     let mut slots: Vec<Slot> = words(&first)
         .into_iter()
@@ -139,7 +165,7 @@ pub fn rover_vote(hypotheses: Vec<(Transcript, f32)>) -> Result<Transcript, Tran
         }
         slots = merged;
     }
-    let words_out: Vec<Word> = slots
+    let mut words_out: Vec<Word> = slots
         .iter()
         .map(|slot| {
             let winner = slot.winner();
@@ -148,9 +174,12 @@ pub fn rover_vote(hypotheses: Vec<(Transcript, f32)>) -> Result<Transcript, Tran
                 end_ms: winner.end_ms,
                 text: winner.text.trim().to_owned(),
                 confidence: Some(winner.confidence),
+                estimated: winner.estimated,
             }
         })
         .collect();
+    place_estimated_words(&mut words_out, timeline_end);
+    enforce_monotonic_times(&mut words_out);
     let text = words_out
         .iter()
         .map(|word| word.text.as_str())
@@ -221,6 +250,65 @@ fn vote_from_word(word: &Word, weight: f32) -> Vote {
         confidence: word.confidence.unwrap_or(1.0),
         start_ms: word.start_ms,
         end_ms: word.end_ms,
+        estimated: word.estimated,
+    }
+}
+
+fn compare_votes(a: &Vote, b: &Vote) -> std::cmp::Ordering {
+    a.weight
+        .partial_cmp(&b.weight)
+        .unwrap_or(std::cmp::Ordering::Equal)
+        .then_with(|| {
+            a.confidence
+                .partial_cmp(&b.confidence)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+}
+
+fn place_estimated_words(words: &mut [Word], timeline_end: u64) {
+    if words.iter().all(|word| word.estimated) {
+        return;
+    }
+    let mut index = 0_usize;
+    while index < words.len() {
+        if !words[index].estimated {
+            index += 1;
+            continue;
+        }
+        let run_start = index;
+        while index < words.len() && words[index].estimated {
+            index += 1;
+        }
+        let run_end = index;
+        let count = u64::try_from(run_end - run_start).unwrap_or(u64::MAX);
+        let left = if run_start == 0 {
+            0
+        } else {
+            words[run_start - 1].end_ms
+        };
+        let right = if run_end < words.len() {
+            words[run_end].start_ms.max(left)
+        } else {
+            timeline_end.max(left)
+        };
+        let span = right - left;
+        for (offset, word) in words[run_start..run_end].iter_mut().enumerate() {
+            let offset = u64::try_from(offset).unwrap_or(u64::MAX);
+            let start = left + span.saturating_mul(offset) / count.max(1);
+            let end = left + span.saturating_mul(offset.saturating_add(1)) / count.max(1);
+            word.start_ms = start;
+            word.end_ms = end.max(start);
+        }
+    }
+}
+
+fn enforce_monotonic_times(words: &mut [Word]) {
+    let mut previous_end = 0_u64;
+    for word in words {
+        word.end_ms = word.end_ms.max(word.start_ms);
+        word.start_ms = word.start_ms.max(previous_end);
+        word.end_ms = word.end_ms.max(word.start_ms);
+        previous_end = word.end_ms;
     }
 }
 
@@ -291,6 +379,7 @@ mod tests {
                 end_ms: (index + 1) as u64 * 100,
                 text: (*word).to_owned(),
                 confidence: Some(0.9),
+                estimated: false,
             })
             .collect();
         (
@@ -387,5 +476,125 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(merged.language.as_deref(), Some("en"));
+    }
+
+    fn timed_hypothesis(words: &[(&str, u64, u64, bool, f32)], weight: f32) -> (Transcript, f32) {
+        let words: Vec<Word> = words
+            .iter()
+            .map(|(text, start_ms, end_ms, estimated, confidence)| Word {
+                start_ms: *start_ms,
+                end_ms: *end_ms,
+                text: (*text).to_owned(),
+                confidence: Some(*confidence),
+                estimated: *estimated,
+            })
+            .collect();
+        let end_ms = words.iter().map(|word| word.end_ms).max().unwrap_or(0);
+        (
+            Transcript {
+                status: TranscriptStatus::Final,
+                language: Some("en".into()),
+                utterances: vec![Utterance {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms,
+                    text: words
+                        .iter()
+                        .map(|word| word.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    speaker: None,
+                    words,
+                }],
+            },
+            weight,
+        )
+    }
+
+    #[test]
+    fn timing_comes_from_a_model_with_real_timestamps() {
+        let merged = rover_vote(vec![
+            timed_hypothesis(&[("hello", 0, 7_500, true, 0.99)], 1.0),
+            timed_hypothesis(&[("hello", 0, 1_000, false, 0.5)], 1.0),
+        ])
+        .unwrap();
+        let word = &merged.utterances[0].words[0];
+        assert_eq!((word.start_ms, word.end_ms), (0, 1_000));
+        assert!(!word.estimated);
+    }
+
+    #[test]
+    fn estimated_only_words_are_placed_between_neighbours() {
+        let merged = rover_vote(vec![
+            timed_hypothesis(
+                &[
+                    ("hello", 0, 3_000, true, 0.99),
+                    ("there", 3_000, 6_000, true, 0.99),
+                    ("world", 6_000, 9_000, true, 0.99),
+                ],
+                1.0,
+            ),
+            timed_hypothesis(&[("hello", 0, 500, false, 0.8)], 1.0),
+            timed_hypothesis(&[("world", 2_000, 2_500, false, 0.8)], 1.0),
+        ])
+        .unwrap();
+        let words = &merged.utterances[0].words;
+        assert_eq!(words.len(), 3);
+        assert_eq!((words[0].start_ms, words[0].end_ms), (0, 500));
+        assert!(!words[0].estimated);
+        assert_eq!((words[1].start_ms, words[1].end_ms), (500, 2_000));
+        assert!(words[1].estimated);
+        assert_eq!((words[2].start_ms, words[2].end_ms), (2_000, 2_500));
+        assert!(!words[2].estimated);
+    }
+
+    #[test]
+    fn estimated_only_consensus_stays_marked_estimated() {
+        let merged = rover_vote(vec![timed_hypothesis(
+            &[
+                ("hello", 0, 500, true, 0.9),
+                ("world", 500, 1_000, true, 0.9),
+            ],
+            1.0,
+        )])
+        .unwrap();
+        assert!(merged.utterances[0].words.iter().all(|word| word.estimated));
+        assert_eq!(merged.utterances[0].words[1].start_ms, 500);
+    }
+
+    #[test]
+    fn output_word_times_never_go_backwards() {
+        let merged = rover_vote(vec![
+            timed_hypothesis(
+                &[
+                    ("hello", 0, 1_000, false, 0.9),
+                    ("world", 2_000, 3_000, false, 0.9),
+                ],
+                2.0,
+            ),
+            timed_hypothesis(
+                &[
+                    ("hello", 0, 100, false, 0.9),
+                    ("big", 100, 900, false, 0.9),
+                    ("world", 900, 1_000, false, 0.9),
+                ],
+                1.0,
+            ),
+        ])
+        .unwrap();
+        let words = &merged.utterances[0].words;
+        for pair in words.windows(2) {
+            assert!(
+                pair[0].end_ms <= pair[1].start_ms,
+                "{} ends {} after {} starts {}",
+                pair[0].text,
+                pair[0].end_ms,
+                pair[1].text,
+                pair[1].start_ms
+            );
+        }
+        for word in words {
+            assert!(word.start_ms <= word.end_ms);
+        }
     }
 }

@@ -367,6 +367,7 @@ mod tests {
                 end_ms: (index + 1) as u64 * 100,
                 text: format!(" {word}"),
                 confidence: Some(1.0),
+                estimated: false,
             })
             .collect();
         CapturedTranscript {

@@ -385,7 +385,7 @@ pub(crate) async fn add_sample(
     };
     let sample_id = match state
         .store
-        .add_speaker_sample(owner, speaker_id, &audio, &embedding)
+        .add_speaker_sample(owner, speaker_id, &audio, &embedding, &embedder.model_id())
         .await
     {
         Ok(id) => id,

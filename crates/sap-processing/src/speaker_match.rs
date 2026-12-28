@@ -6,7 +6,8 @@ use sap_domain::{ModelPurpose, ModelStatus, Transcript, Utterance};
 
 use crate::name_replace::ResolvedSpeaker;
 use crate::{
-    AudioInput, Embedder, TranscribeError, decode_pcm16k, merge_model_provenance, pcm16k_to_wav,
+    AudioInput, Embedder, ModelInfo, TranscribeError, decode_pcm16k, merge_model_provenance,
+    pcm16k_to_wav,
 };
 
 /// One enrolled speaker and its sample embeddings.
@@ -76,6 +77,47 @@ pub async fn match_speakers(
             })
             .await?;
         cluster_embeddings.insert(speaker_id, embedding);
+    }
+    match_speaker_embeddings(
+        transcript,
+        &cluster_embeddings,
+        candidates,
+        threshold,
+        &model,
+        speaker_labels,
+    )
+}
+
+/// Labels transcript utterances from precomputed diarization speaker embeddings.
+///
+/// This is the reusable-embedding path for backends that already return a
+/// centroid per speaker. `cluster_embeddings` maps diarization speaker labels to
+/// embeddings; speakers without an embedding or above `threshold` stay unmatched.
+/// `speaker_labels` overrides an external id's output label; returns matched
+/// speakers for in-transcript name replacement.
+pub fn match_speaker_embeddings(
+    transcript: &mut Transcript,
+    cluster_embeddings: &HashMap<String, Vec<f32>>,
+    candidates: &[SpeakerCandidate],
+    threshold: f32,
+    model: &ModelInfo,
+    speaker_labels: Option<&HashMap<String, String>>,
+) -> Result<Vec<ResolvedSpeaker>, TranscribeError> {
+    if candidates.is_empty() || !has_speakers(transcript) {
+        let reason = if candidates.is_empty() {
+            "no enrolled speaker candidates"
+        } else {
+            "transcript has no speaker turns"
+        };
+        merge_model_provenance(
+            &mut transcript.model_provenance,
+            [model.provenance(
+                ModelPurpose::Embedding,
+                ModelStatus::Skipped,
+                Some(reason.into()),
+            )],
+        );
+        return Ok(Vec::new());
     }
     let mut resolved = Vec::new();
     let mut seen = HashSet::new();
@@ -363,6 +405,59 @@ mod tests {
                 .error
                 .as_deref()
                 .is_some_and(|error| error.contains("no enrolled speaker candidates"))
+        );
+    }
+
+    #[test]
+    fn precomputed_embeddings_match_without_reembedding_audio() {
+        let mut transcript = Transcript {
+            status: sap_domain::TranscriptStatus::Final,
+            language: None,
+            utterances: vec![Utterance {
+                id: uuid::Uuid::new_v4(),
+                start_ms: 0,
+                end_ms: 1000,
+                text: "hello".into(),
+                speaker: Some(sap_domain::Speaker {
+                    id: "speaker_00".into(),
+                    external_id: None,
+                    name: None,
+                }),
+                words: Vec::new(),
+                keyterms: Vec::new(),
+            }],
+            model_provenance: Vec::new(),
+            warnings: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
+        };
+        let candidates = vec![SpeakerCandidate {
+            external_id: "customer-1".into(),
+            display_name: Some("Alex".into()),
+            candidate_names: Vec::new(),
+            embeddings: vec![vec![1.0, 0.0]],
+        }];
+        let embeddings = HashMap::from([("speaker_00".to_owned(), vec![1.0, 0.0])]);
+        let model = ModelInfo::new("embedder", "1");
+        match_speaker_embeddings(
+            &mut transcript,
+            &embeddings,
+            &candidates,
+            DEFAULT_MATCH_THRESHOLD,
+            &model,
+            None,
+        )
+        .unwrap();
+        let speaker = transcript.utterances[0].speaker.as_ref().unwrap();
+        assert_eq!(speaker.external_id.as_deref(), Some("customer-1"));
+        assert_eq!(speaker.name.as_deref(), Some("Alex"));
+        assert_eq!(transcript.model_provenance.len(), 1);
+        assert_eq!(
+            transcript.model_provenance[0].purpose,
+            ModelPurpose::Embedding
+        );
+        assert_eq!(
+            transcript.model_provenance[0].status,
+            ModelStatus::Succeeded
         );
     }
 

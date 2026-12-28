@@ -1,6 +1,10 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicU32;
 
+use sap_processing::diarization::{
+    BackendDiarizer, BackendEmbedder, DiarizationBackend, HttpDiarizationBackend,
+    SpeakrsDiarizationBackend, SpeakrsOptions,
+};
 use sap_processing::{
     ChunkedTranscriber, Embedder, HttpDiarizer, HttpEmbedder, ModelCompliance,
     MultiModelTranscriber, PrimaryHttpTranscriber, ProcessingPipeline, SecondaryHttpTranscriber,
@@ -9,7 +13,7 @@ use sap_processing::{
 use sap_server::agent::AgentService;
 use sap_server::api;
 use sap_server::auth::AuthService;
-use sap_server::config::Config;
+use sap_server::config::{Config, DiarizationBackendConfig};
 use sap_server::retention;
 use sap_server::shutdown::{Shutdown, wait_for_drain};
 use sap_server::tts::TtsService;
@@ -37,6 +41,28 @@ fn init_tracing(filter: Option<&str>, format: Option<&str>) {
             .init();
     } else {
         tracing_subscriber::fmt().with_env_filter(filter).init();
+    }
+}
+
+fn build_embedder(
+    embedding_url: Option<String>,
+    embedding_model: Option<String>,
+    diarization_backend: Option<&Arc<dyn DiarizationBackend>>,
+    internal_token: Option<&str>,
+) -> Option<Arc<dyn Embedder>> {
+    if let Some(url) = embedding_url {
+        let mut client = HttpEmbedder::new(url);
+        if let Some(model) = embedding_model {
+            client = client.with_model_id(model);
+        }
+        if let Some(token) = internal_token {
+            client = client.with_token(token);
+        }
+        Some(Arc::new(client) as Arc<dyn Embedder>)
+    } else {
+        diarization_backend
+            .filter(|backend| backend.supports_embeddings())
+            .map(|backend| Arc::new(BackendEmbedder::new(Arc::clone(backend))) as Arc<dyn Embedder>)
     }
 }
 
@@ -270,14 +296,68 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
     }
 
-    let embedder: Option<Arc<dyn Embedder>> = config.embedding_url.clone().map(|url| {
-        let client = HttpEmbedder::new(url);
-        let client = match &internal_token {
-            Some(token) => client.with_token(token),
-            None => client,
-        };
-        Arc::new(client) as Arc<dyn Embedder>
-    });
+    let diarization_backend: Option<Arc<dyn DiarizationBackend>> = match &config.diarization {
+        Some(DiarizationBackendConfig::Http { url }) => {
+            let client = HttpDiarizer::new(url.clone());
+            let client = match &internal_token {
+                Some(token) => client.with_token(token),
+                None => client,
+            };
+            Some(Arc::new(HttpDiarizationBackend::new(client)) as Arc<dyn DiarizationBackend>)
+        }
+        Some(DiarizationBackendConfig::Speakrs {
+            model_dir,
+            execution_mode,
+            max_chunk_seconds,
+            overlap_seconds,
+            ahc_threshold,
+            cross_chunk_threshold,
+        }) => {
+            let options = SpeakrsOptions {
+                execution_mode: execution_mode.parse()?,
+                max_chunk_ms: max_chunk_seconds.saturating_mul(1000),
+                overlap_ms: overlap_seconds.saturating_mul(1000),
+                ahc_threshold: *ahc_threshold,
+                cross_chunk_threshold: *cross_chunk_threshold,
+            };
+            let backend = SpeakrsDiarizationBackend::from_dir(model_dir.clone(), options)
+                .map_err(|error| error.to_string())?;
+            Some(Arc::new(backend) as Arc<dyn DiarizationBackend>)
+        }
+        None => None,
+    };
+    let embedder: Option<Arc<dyn Embedder>> = build_embedder(
+        config.embedding_url.clone(),
+        config.embedding_model.clone(),
+        diarization_backend.as_ref(),
+        internal_token.as_deref(),
+    );
+    if let Some(embedder) = embedder.clone() {
+        let reembed_store = store.clone();
+        let audio_stores = config.audio_stores.clone();
+        tokio::spawn(async move {
+            loop {
+                match sap_server::reembedding::reembed_stale_samples(
+                    &reembed_store,
+                    &audio_stores,
+                    embedder.as_ref(),
+                )
+                .await
+                {
+                    Ok(0) => {}
+                    Ok(count) => tracing::info!(
+                        samples = count,
+                        model = embedder.model_id(),
+                        "re-embedded stale speaker samples"
+                    ),
+                    Err(error) => {
+                        tracing::warn!(%error, "speaker sample re-embedding scan failed");
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(6 * 60 * 60)).await;
+            }
+        });
+    }
     let cluster_enabled = config.cluster.is_some();
     let model_runtime = if cluster_enabled {
         sap_server::model_pipeline::load_optional_managed_runtime(
@@ -527,16 +607,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let chunked: Box<dyn Transcriber> =
                 Box::new(ChunkedTranscriber::new(base, config.asr_window_ms));
-            match config.diarization_url.clone() {
-                Some(diarization_url) => Arc::new(ProcessingPipeline::new(
+            match &diarization_backend {
+                Some(backend) => Arc::new(ProcessingPipeline::new(
                     chunked,
-                    Some(Box::new({
-                        let client = HttpDiarizer::new(diarization_url);
-                        match &internal_token {
-                            Some(token) => client.with_token(token),
-                            None => client,
-                        }
-                    })),
+                    Some(Box::new(BackendDiarizer::new(backend.clone()))),
                 )),
                 None => Arc::from(chunked),
             }
@@ -664,6 +738,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn http_diarization_without_embedding_url_does_not_expose_an_embedder() {
+        let backend: Arc<dyn DiarizationBackend> = Arc::new(HttpDiarizationBackend::new(
+            HttpDiarizer::new("http://127.0.0.1:8082"),
+        ));
+        assert!(
+            build_embedder(None, None, Some(&backend), None).is_none(),
+            "HTTP diarization without embedding_url must leave embedder unset"
+        );
+        assert!(
+            build_embedder(
+                Some("http://127.0.0.1:8082".into()),
+                Some("3dspeaker".into()),
+                Some(&backend),
+                None,
+            )
+            .is_some()
+        );
+    }
 
     #[test]
     fn live_transcriber_prefers_streaming_models_and_keeps_legacy_fallback() {

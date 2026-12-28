@@ -1,6 +1,7 @@
 //! Shared speech processing operations used by live and asynchronous callers.
 
 mod correction;
+pub mod diarization;
 pub mod filler;
 pub mod find_replace;
 pub mod keyterms;
@@ -62,7 +63,7 @@ pub use weights::{ModelCache, S3WeightConfig, S3WeightSource, WeightSource};
 
 pub use speaker_match::{
     DEFAULT_MATCH_THRESHOLD, MAX_EMBED_CLIP_SECONDS, SpeakerCandidate, cosine_similarity,
-    match_speakers,
+    match_speaker_embeddings, match_speakers,
 };
 
 pub mod streaming;
@@ -421,6 +422,17 @@ pub struct AudioInput<'a> {
     pub media_type: &'a str,
 }
 
+/// A transcript plus reusable speaker embeddings computed during diarization.
+#[derive(Debug, Clone)]
+pub struct TranscriptionOutput {
+    /// Final transcript with speaker labels.
+    pub transcript: Transcript,
+    /// Per-speaker embeddings from the diarization backend, when available.
+    pub speaker_embeddings: Vec<diarization::SpeakerEmbedding>,
+    /// Model identifier of `speaker_embeddings`, when available.
+    pub embedding_model_id: Option<String>,
+}
+
 /// A speech recognition implementation.
 #[async_trait]
 #[allow(clippy::double_must_use)]
@@ -441,6 +453,20 @@ pub trait Transcriber: Send + Sync {
     ) -> Result<Transcript, TranscribeError> {
         let _ = stages;
         self.transcribe(audio, policy).await
+    }
+
+    /// Produces a transcript plus reusable diarization speaker embeddings.
+    async fn transcribe_output(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
+    ) -> Result<TranscriptionOutput, TranscribeError> {
+        Ok(TranscriptionOutput {
+            transcript: self.transcribe_tracked(audio, policy, stages).await?,
+            speaker_embeddings: Vec::new(),
+            embedding_model_id: None,
+        })
     }
 
     /// Stable identity of the model configuration that produces results.
@@ -988,6 +1014,23 @@ pub trait Diarizer: Send + Sync {
         policy: &TranscribePolicy,
     ) -> Result<Vec<DiarizationTurn>, TranscribeError>;
 
+    /// Returns speaker turns plus reusable speaker embeddings.
+    async fn diarize_output(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+    ) -> Result<diarization::DiarizationOutput, TranscribeError> {
+        Ok(diarization::DiarizationOutput {
+            turns: self.diarize(audio, policy).await?,
+            ..diarization::DiarizationOutput::default()
+        })
+    }
+
+    /// Identifier of the embedding model produced by [`Self::diarize_output`].
+    fn embedding_model_id(&self) -> Option<&str> {
+        None
+    }
+
     /// Identifies the diarization model this implementation invokes.
     fn model(&self) -> ModelInfo {
         ModelInfo::unknown()
@@ -1140,7 +1183,7 @@ impl ProcessingPipeline {
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
         stages: Option<&dyn StageStore>,
-    ) -> Result<Transcript, TranscribeError> {
+    ) -> Result<TranscriptionOutput, TranscribeError> {
         let wav = decode_to_wav(audio.bytes, audio.media_type).await?;
         let decoded = AudioInput {
             bytes: wav.as_ref(),
@@ -1150,6 +1193,8 @@ impl ProcessingPipeline {
             .transcriber
             .transcribe_tracked(decoded, policy, stages)
             .await?;
+        let mut speaker_embeddings = Vec::new();
+        let mut embedding_model_id = None;
         ensure_model_provenance(
             &mut transcript,
             &self.transcriber.models(),
@@ -1158,32 +1203,50 @@ impl ProcessingPipeline {
         if let Some(diarizer) = &self.diarizer {
             let model = diarizer.model();
             let models = json!({"diarizer": diarizer.model_identity()});
-            let turns = if let Some(stages) = stages {
+            let output = if let Some(stages) = stages {
                 match stages.load_stage("diarization", 0, &models).await? {
-                    Some(value) => {
-                        serde_json::from_value::<Vec<DiarizationTurn>>(value).map_err(|error| {
-                            TranscribeError(format!("invalid saved diarization result: {error}"))
-                        })?
+                    Some(value) if value.is_array() => {
+                        let turns = serde_json::from_value::<Vec<DiarizationTurn>>(value).map_err(
+                            |error| {
+                                TranscribeError(format!(
+                                    "invalid saved diarization result: {error}"
+                                ))
+                            },
+                        )?;
+                        diarization::DiarizationOutput {
+                            turns,
+                            ..diarization::DiarizationOutput::default()
+                        }
                     }
+                    Some(value) => serde_json::from_value::<diarization::DiarizationOutput>(value)
+                        .map_err(|error| {
+                            TranscribeError(format!("invalid saved diarization result: {error}"))
+                        })?,
                     None => {
-                        let turns = diarizer.diarize(decoded, policy).await?;
-                        let value = serde_json::to_value(&turns).map_err(|error| {
+                        let output = diarizer.diarize_output(decoded, policy).await?;
+                        let value = serde_json::to_value(&output).map_err(|error| {
                             TranscribeError(format!("cannot encode diarization result: {error}"))
                         })?;
                         stages.save_stage("diarization", 0, &models, &value).await?;
-                        turns
+                        output
                     }
                 }
             } else {
-                diarizer.diarize(decoded, policy).await?
+                diarizer.diarize_output(decoded, policy).await?
             };
             merge_model_provenance(
                 &mut transcript.model_provenance,
                 [model.provenance(ModelPurpose::Diarization, ModelStatus::Succeeded, None)],
             );
-            assign_speakers(&mut transcript.utterances, &turns);
+            assign_speakers(&mut transcript.utterances, &output.turns);
+            speaker_embeddings = output.speaker_embeddings;
+            embedding_model_id = diarizer.embedding_model_id().map(str::to_owned);
         }
-        Ok(transcript)
+        Ok(TranscriptionOutput {
+            transcript,
+            speaker_embeddings,
+            embedding_model_id,
+        })
     }
 }
 
@@ -1195,7 +1258,7 @@ impl Transcriber for ProcessingPipeline {
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
-        self.process(audio, policy, None).await
+        Ok(self.process(audio, policy, None).await?.transcript)
     }
 
     async fn transcribe_tracked(
@@ -1204,6 +1267,15 @@ impl Transcriber for ProcessingPipeline {
         policy: &TranscribePolicy,
         stages: Option<&dyn StageStore>,
     ) -> Result<Transcript, TranscribeError> {
+        Ok(self.process(audio, policy, stages).await?.transcript)
+    }
+
+    async fn transcribe_output(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
+    ) -> Result<TranscriptionOutput, TranscribeError> {
         self.process(audio, policy, stages).await
     }
 
@@ -1379,6 +1451,11 @@ pub trait Embedder: Send + Sync {
     fn model(&self) -> ModelInfo {
         ModelInfo::unknown()
     }
+
+    /// Identifier of the embedding model stored with speaker samples.
+    fn model_id(&self) -> String {
+        self.model().storage_id()
+    }
 }
 
 /// HTTP client for a speaker embedding service exposing `POST /embed`.
@@ -1387,6 +1464,7 @@ pub struct HttpEmbedder {
     base_url: String,
     token: Option<String>,
     model: ModelInfo,
+    model_id: Option<String>,
 }
 
 impl HttpEmbedder {
@@ -1398,6 +1476,7 @@ impl HttpEmbedder {
             base_url: base_url.into().trim_end_matches('/').to_owned(),
             token: None,
             model: ModelInfo::new("3dspeaker-embedding", "eres2net-base"),
+            model_id: None,
         }
     }
 
@@ -1419,6 +1498,13 @@ impl HttpEmbedder {
     #[must_use]
     pub fn with_manifest_id(mut self, manifest_id: impl Into<String>) -> Self {
         self.model = self.model.with_manifest_id(manifest_id);
+        self
+    }
+
+    /// Records the embedding model identifier stored with speaker samples.
+    #[must_use]
+    pub fn with_model_id(mut self, model_id: impl Into<String>) -> Self {
+        self.model_id = Some(model_id.into());
         self
     }
 }
@@ -1456,6 +1542,12 @@ impl Embedder for HttpEmbedder {
 
     fn model(&self) -> ModelInfo {
         self.model.clone()
+    }
+
+    fn model_id(&self) -> String {
+        self.model_id
+            .clone()
+            .unwrap_or_else(|| self.model.storage_id())
     }
 }
 

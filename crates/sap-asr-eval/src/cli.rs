@@ -364,6 +364,7 @@ async fn e2e_command(args: &[String]) -> Result<String, String> {
         "--mode",
         "--task",
         "--language-mode",
+        "--hardware",
         "--server-url",
         "--database-url",
         "--api-key",

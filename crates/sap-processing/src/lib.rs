@@ -49,7 +49,7 @@ use sap_domain::{
     TranscriptStatus, Utterance, Word, validate_keyterms, validate_prompt,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// Per-channel speaker settings that override top-level policy for one channel.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -120,7 +120,7 @@ pub struct TranscribePolicy {
     #[serde(default)]
     pub filter_filler_words: bool,
     /// Bounded untrusted hints assembled by the worker; never authoritative text.
-    #[serde(skip)]
+    #[serde(default, skip_deserializing)]
     pub hints: Vec<String>,
     /// Agreement threshold below which consensus utterances are flagged for review.
     #[serde(default)]
@@ -271,6 +271,28 @@ fn push_unique(target: &mut Vec<String>, values: impl IntoIterator<Item = String
     }
 }
 
+/// Durable storage for intermediate processing stage results.
+#[async_trait]
+#[allow(clippy::double_must_use)]
+pub trait StageStore: Send + Sync {
+    /// Loads a saved result for a stage when the model identity matches.
+    async fn load_stage(
+        &self,
+        stage: &str,
+        stage_index: i64,
+        models: &Value,
+    ) -> Result<Option<Value>, TranscribeError>;
+
+    /// Saves a stage result while the caller still owns its work lease.
+    async fn save_stage(
+        &self,
+        stage: &str,
+        stage_index: i64,
+        models: &Value,
+        result: &Value,
+    ) -> Result<(), TranscribeError>;
+}
+
 /// Audio input for a processing operation.
 #[derive(Clone, Copy)]
 pub struct AudioInput<'a> {
@@ -290,6 +312,22 @@ pub trait Transcriber: Send + Sync {
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError>;
+
+    /// Produces a transcript while persisting resumable intermediate stage results.
+    async fn transcribe_tracked(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
+    ) -> Result<Transcript, TranscribeError> {
+        let _ = stages;
+        self.transcribe(audio, policy).await
+    }
+
+    /// Stable identity of the model configuration that produces results.
+    fn model_identity(&self) -> Value {
+        json!({"kind": std::any::type_name::<Self>()})
+    }
 
     /// Whether this implementation can fetch audio directly from a storage URL.
     fn supports_source(&self) -> bool {
@@ -335,19 +373,17 @@ impl ChunkedTranscriber {
             window_ms: window_ms.max(1000),
         }
     }
-}
 
-#[async_trait]
-impl Transcriber for ChunkedTranscriber {
-    #[tracing::instrument(skip_all, level = "debug", fields(bytes = audio.bytes.len(), window_ms = self.window_ms))]
-    async fn transcribe(
+    async fn process(
         &self,
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
     ) -> Result<Transcript, TranscribeError> {
         let window_samples = usize::try_from(self.window_ms * 16)
             .unwrap_or(usize::MAX)
             .max(1);
+        let models = json!({"asr": self.model_identity()});
         let mut decoder = StreamingAudioDecoder::new()?;
         let mut pending = Vec::<i16>::new();
         let mut utterances = Vec::new();
@@ -355,6 +391,7 @@ impl Transcriber for ChunkedTranscriber {
         let mut provenance = Vec::new();
         let mut warnings = Vec::new();
         let mut offset_ms = 0_u64;
+        let mut window_index = 0_i64;
         for chunk in audio.bytes.chunks(64 * 1024) {
             decoder.push(chunk).await?;
             pending.extend(decoder.drain(std::time::Duration::from_millis(2)).await?);
@@ -366,12 +403,16 @@ impl Transcriber for ChunkedTranscriber {
                     &window,
                     policy,
                     offset_ms,
+                    window_index,
+                    stages,
+                    &models,
                     &mut utterances,
                     &mut language,
                     &mut provenance,
                     &mut warnings,
                 )
                 .await?;
+                window_index += 1;
                 offset_ms += u64::try_from(window.len() * 1000 / 16_000).unwrap_or(0);
             }
         }
@@ -388,12 +429,16 @@ impl Transcriber for ChunkedTranscriber {
                 &window,
                 policy,
                 offset_ms,
+                window_index,
+                stages,
+                &models,
                 &mut utterances,
                 &mut language,
                 &mut provenance,
                 &mut warnings,
             )
             .await?;
+            window_index += 1;
             offset_ms += u64::try_from(window.len() * 1000 / 16_000).unwrap_or(0);
         }
         let mut transcript = Transcript {
@@ -417,6 +462,27 @@ impl Transcriber for ChunkedTranscriber {
         }
         Ok(transcript)
     }
+}
+
+#[async_trait]
+impl Transcriber for ChunkedTranscriber {
+    #[tracing::instrument(skip_all, level = "debug", fields(bytes = audio.bytes.len(), window_ms = self.window_ms))]
+    async fn transcribe(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        self.process(audio, policy, None).await
+    }
+
+    async fn transcribe_tracked(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
+    ) -> Result<Transcript, TranscribeError> {
+        self.process(audio, policy, stages).await
+    }
 
     fn models(&self) -> Vec<ModelInfo> {
         self.inner.models()
@@ -425,14 +491,24 @@ impl Transcriber for ChunkedTranscriber {
     fn supported_languages(&self) -> Option<&'static [&'static str]> {
         self.inner.supported_languages()
     }
-}
 
+    fn model_identity(&self) -> Value {
+        json!({
+            "kind": "chunked",
+            "inner": self.inner.model_identity(),
+            "window_ms": self.window_ms,
+        })
+    }
+}
 #[allow(clippy::too_many_arguments)]
 async fn transcribe_window(
     inner: &dyn Transcriber,
     pcm: &[i16],
     policy: &TranscribePolicy,
     offset_ms: u64,
+    window_index: i64,
+    stages: Option<&dyn StageStore>,
+    models: &Value,
     utterances: &mut Vec<Utterance>,
     language: &mut Option<String>,
     provenance: &mut Vec<sap_domain::ModelProvenance>,
@@ -441,35 +517,64 @@ async fn transcribe_window(
     if pcm.is_empty() || !window_has_speech(pcm) {
         return Ok(());
     }
-    let wav = pcm16k_to_wav(pcm)?;
-    let mut part = inner
-        .transcribe(
-            AudioInput {
-                bytes: &wav,
-                media_type: "audio/wav",
-            },
-            policy,
-        )
-        .await?;
+    let mut part =
+        if let Some(stages) = stages {
+            match stages
+                .load_stage("asr_window", window_index, models)
+                .await?
+            {
+                Some(value) => Some(serde_json::from_value::<Transcript>(value).map_err(
+                    |error| TranscribeError(format!("invalid saved ASR window result: {error}")),
+                )?),
+                None => None,
+            }
+        } else {
+            None
+        };
+    if part.is_none() {
+        let wav = pcm16k_to_wav(pcm)?;
+        let mut fresh = inner
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                policy,
+            )
+            .await?;
+        ensure_model_provenance(&mut fresh, &inner.models(), ModelPurpose::Asr);
+        for utterance in &mut fresh.utterances {
+            utterance.start_ms += offset_ms;
+            utterance.end_ms += offset_ms;
+            for word in &mut utterance.words {
+                word.start_ms += offset_ms;
+                word.end_ms += offset_ms;
+            }
+            for span in &mut utterance.contested_spans {
+                span.start_ms += offset_ms;
+                span.end_ms += offset_ms;
+            }
+        }
+        if let Some(stages) = stages {
+            let value = serde_json::to_value(&fresh).map_err(|error| {
+                TranscribeError(format!("cannot encode ASR window result: {error}"))
+            })?;
+            stages
+                .save_stage("asr_window", window_index, models, &value)
+                .await?;
+        }
+        part = Some(fresh);
+    }
+    let Some(mut part) = part else {
+        return Ok(());
+    };
     ensure_model_provenance(&mut part, &inner.models(), ModelPurpose::Asr);
-    merge_model_provenance(provenance, part.model_provenance);
+    merge_model_provenance(provenance, std::mem::take(&mut part.model_provenance));
     if language.is_none() {
         *language = part.language.take();
     }
     push_unique(warnings, part.warnings);
-    for mut utterance in part.utterances {
-        utterance.start_ms += offset_ms;
-        utterance.end_ms += offset_ms;
-        for word in &mut utterance.words {
-            word.start_ms += offset_ms;
-            word.end_ms += offset_ms;
-        }
-        for span in &mut utterance.contested_spans {
-            span.start_ms += offset_ms;
-            span.end_ms += offset_ms;
-        }
-        utterances.push(utterance);
-    }
+    utterances.extend(part.utterances);
     Ok(())
 }
 
@@ -620,6 +725,15 @@ impl Transcriber for MultiModelTranscriber {
             .collect()
     }
 
+    fn model_identity(&self) -> Value {
+        json!({
+            "kind": "multi_model",
+            "models": self.models.iter().map(|(model, weight)| {
+                json!({"model": model.model_identity(), "weight": weight})
+            }).collect::<Vec<_>>(),
+        })
+    }
+
     fn supports_source(&self) -> bool {
         !self.models.is_empty() && self.models.iter().all(|(model, _)| model.supports_source())
     }
@@ -721,7 +835,7 @@ impl TranscribeError {
 }
 
 /// One speaker turn produced by diarization.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiarizationTurn {
     /// Start offset in milliseconds.
     pub start_ms: u64,
@@ -745,6 +859,11 @@ pub trait Diarizer: Send + Sync {
     /// Identifies the diarization model this implementation invokes.
     fn model(&self) -> ModelInfo {
         ModelInfo::unknown()
+    }
+
+    /// Stable identity of the diarization model configuration.
+    fn model_identity(&self) -> Value {
+        json!({"kind": std::any::type_name::<Self>()})
     }
 }
 
@@ -856,6 +975,13 @@ impl Diarizer for HttpDiarizer {
     fn model(&self) -> ModelInfo {
         self.model.clone()
     }
+
+    fn model_identity(&self) -> Value {
+        json!({
+            "kind": "diarization_http",
+            "base_url": self.base_url,
+        })
+    }
 }
 
 /// Transcription followed by optional diarization and speaker assignment.
@@ -873,6 +999,57 @@ impl ProcessingPipeline {
             diarizer,
         }
     }
+
+    async fn process(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
+    ) -> Result<Transcript, TranscribeError> {
+        let wav = decode_to_wav(audio.bytes, audio.media_type).await?;
+        let decoded = AudioInput {
+            bytes: &wav,
+            media_type: "audio/wav",
+        };
+        let mut transcript = self
+            .transcriber
+            .transcribe_tracked(decoded, policy, stages)
+            .await?;
+        ensure_model_provenance(
+            &mut transcript,
+            &self.transcriber.models(),
+            ModelPurpose::Asr,
+        );
+        if let Some(diarizer) = &self.diarizer {
+            let model = diarizer.model();
+            let models = json!({"diarizer": diarizer.model_identity()});
+            let turns = if let Some(stages) = stages {
+                match stages.load_stage("diarization", 0, &models).await? {
+                    Some(value) => {
+                        serde_json::from_value::<Vec<DiarizationTurn>>(value).map_err(|error| {
+                            TranscribeError(format!("invalid saved diarization result: {error}"))
+                        })?
+                    }
+                    None => {
+                        let turns = diarizer.diarize(decoded, policy).await?;
+                        let value = serde_json::to_value(&turns).map_err(|error| {
+                            TranscribeError(format!("cannot encode diarization result: {error}"))
+                        })?;
+                        stages.save_stage("diarization", 0, &models, &value).await?;
+                        turns
+                    }
+                }
+            } else {
+                diarizer.diarize(decoded, policy).await?
+            };
+            merge_model_provenance(
+                &mut transcript.model_provenance,
+                [model.provenance(ModelPurpose::Diarization, ModelStatus::Succeeded, None)],
+            );
+            assign_speakers(&mut transcript.utterances, &turns);
+        }
+        Ok(transcript)
+    }
 }
 
 #[async_trait]
@@ -883,27 +1060,23 @@ impl Transcriber for ProcessingPipeline {
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
-        let wav = decode_to_wav(audio.bytes, audio.media_type).await?;
-        let decoded = AudioInput {
-            bytes: &wav,
-            media_type: "audio/wav",
-        };
-        let mut transcript = self.transcriber.transcribe(decoded, policy).await?;
-        ensure_model_provenance(
-            &mut transcript,
-            &self.transcriber.models(),
-            ModelPurpose::Asr,
-        );
-        if let Some(diarizer) = &self.diarizer {
-            let model = diarizer.model();
-            let turns = diarizer.diarize(decoded, policy).await?;
-            merge_model_provenance(
-                &mut transcript.model_provenance,
-                [model.provenance(ModelPurpose::Diarization, ModelStatus::Succeeded, None)],
-            );
-            assign_speakers(&mut transcript.utterances, &turns);
-        }
-        Ok(transcript)
+        self.process(audio, policy, None).await
+    }
+
+    async fn transcribe_tracked(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
+    ) -> Result<Transcript, TranscribeError> {
+        self.process(audio, policy, stages).await
+    }
+
+    fn model_identity(&self) -> Value {
+        json!({
+            "asr": self.transcriber.model_identity(),
+            "diarizer": self.diarizer.as_ref().map(|diarizer| diarizer.model_identity()),
+        })
     }
 
     fn supported_languages(&self) -> Option<&'static [&'static str]> {
@@ -1848,6 +2021,14 @@ impl Transcriber for PrimaryHttpTranscriber {
     fn models(&self) -> Vec<ModelInfo> {
         vec![self.model.clone()]
     }
+
+    fn model_identity(&self) -> Value {
+        json!({
+            "kind": "primary_http",
+            "model": "qwen3-asr",
+            "base_url": self.base_url,
+        })
+    }
 }
 
 fn primary_word_confidences(entries: &[LogprobEntry], word_count: usize) -> Vec<f32> {
@@ -1948,6 +2129,14 @@ impl Transcriber for TertiaryHttpTranscriber {
 
     fn models(&self) -> Vec<ModelInfo> {
         vec![self.inner.model.clone()]
+    }
+
+    fn model_identity(&self) -> Value {
+        json!({
+            "kind": "tertiary_http",
+            "model": "parakeet-tdt",
+            "base_url": self.inner.base_url,
+        })
     }
 }
 
@@ -2154,6 +2343,14 @@ impl Transcriber for SecondaryHttpTranscriber {
                 None,
             )],
             warnings: unsupported_biasing_warnings(self.label, policy),
+        })
+    }
+
+    fn model_identity(&self) -> Value {
+        json!({
+            "kind": "secondary_http",
+            "model": "whisper-large-v3",
+            "base_url": self.base_url,
         })
     }
 }
@@ -3840,5 +4037,289 @@ mod tests {
         );
         let duration = audio_duration_ms(&wav, "audio/wav").await.unwrap();
         assert!((duration as i64 - 1000).abs() <= 10, "duration {duration}");
+    }
+
+    #[derive(Default)]
+    struct MemoryStageStore {
+        entries: std::sync::Mutex<std::collections::HashMap<String, Value>>,
+    }
+
+    impl MemoryStageStore {
+        fn key(stage: &str, stage_index: i64, models: &Value) -> String {
+            format!(
+                "{stage}:{stage_index}:{}",
+                serde_json::to_string(models).unwrap()
+            )
+        }
+
+        fn len(&self) -> usize {
+            self.entries.lock().unwrap().len()
+        }
+    }
+
+    #[async_trait]
+    impl StageStore for MemoryStageStore {
+        async fn load_stage(
+            &self,
+            stage: &str,
+            stage_index: i64,
+            models: &Value,
+        ) -> Result<Option<Value>, TranscribeError> {
+            Ok(self
+                .entries
+                .lock()
+                .unwrap()
+                .get(&Self::key(stage, stage_index, models))
+                .cloned())
+        }
+
+        async fn save_stage(
+            &self,
+            stage: &str,
+            stage_index: i64,
+            models: &Value,
+            result: &Value,
+        ) -> Result<(), TranscribeError> {
+            self.entries
+                .lock()
+                .unwrap()
+                .insert(Self::key(stage, stage_index, models), result.clone());
+            Ok(())
+        }
+    }
+
+    struct CountingTranscriber {
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        fail_at: Option<usize>,
+        label: &'static str,
+    }
+
+    #[async_trait]
+    impl Transcriber for CountingTranscriber {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<Transcript, TranscribeError> {
+            let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.fail_at == Some(call) {
+                return Err(TranscribeError("asr window failed".into()));
+            }
+            Ok(Transcript {
+                status: TranscriptStatus::Final,
+                language: Some("en".into()),
+                utterances: vec![Utterance {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: 500,
+                    text: format!("{}-{call}", self.label),
+                    speaker: None,
+                    words: Vec::new(),
+                    agreement_score: None,
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
+                }],
+                model_provenance: Vec::new(),
+                warnings: Vec::new(),
+            })
+        }
+
+        fn model_identity(&self) -> Value {
+            json!({"kind": "counting-asr", "label": self.label})
+        }
+    }
+
+    struct CountingDiarizer {
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        fail_at: Option<usize>,
+        label: &'static str,
+    }
+
+    #[async_trait]
+    impl Diarizer for CountingDiarizer {
+        async fn diarize(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<Vec<DiarizationTurn>, TranscribeError> {
+            let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.fail_at == Some(call) {
+                return Err(TranscribeError("diarization failed".into()));
+            }
+            Ok(vec![DiarizationTurn {
+                start_ms: 0,
+                end_ms: 3000,
+                speaker: "speaker_00".into(),
+            }])
+        }
+
+        fn model_identity(&self) -> Value {
+            json!({"kind": "counting-diarizer", "label": self.label})
+        }
+    }
+
+    fn chunked_audio() -> Vec<u8> {
+        let samples: Vec<i16> = sap_audio::io::generate_speech_like(16_000, 2.5)
+            .into_iter()
+            .map(|sample| (sample * 32767.0) as i16)
+            .collect();
+        pcm16k_to_wav(&samples).unwrap()
+    }
+
+    #[tokio::test]
+    async fn chunked_transcriber_resumes_from_first_missing_window() {
+        let stages = MemoryStageStore::default();
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let wav = chunked_audio();
+        let audio = AudioInput {
+            bytes: &wav,
+            media_type: "audio/wav",
+        };
+        let policy = TranscribePolicy::default();
+        let first = ChunkedTranscriber::new(
+            Box::new(CountingTranscriber {
+                calls: calls.clone(),
+                fail_at: Some(1),
+                label: "model-a",
+            }),
+            1000,
+        );
+        let error = first
+            .transcribe_tracked(audio, &policy, Some(&stages))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("asr window failed"));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(stages.len(), 1, "only the first completed window is saved");
+
+        let retry = ChunkedTranscriber::new(
+            Box::new(CountingTranscriber {
+                calls: calls.clone(),
+                fail_at: None,
+                label: "model-a",
+            }),
+            1000,
+        );
+        let transcript = retry
+            .transcribe_tracked(audio, &policy, Some(&stages))
+            .await
+            .unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 4);
+        assert_eq!(transcript.utterances.len(), 3);
+        assert_eq!(stages.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn saved_asr_windows_are_invalidated_by_model_changes() {
+        let stages = MemoryStageStore::default();
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let wav = chunked_audio();
+        let audio = AudioInput {
+            bytes: &wav,
+            media_type: "audio/wav",
+        };
+        let policy = TranscribePolicy::default();
+        let first = ChunkedTranscriber::new(
+            Box::new(CountingTranscriber {
+                calls: calls.clone(),
+                fail_at: None,
+                label: "model-a",
+            }),
+            1000,
+        );
+        first
+            .transcribe_tracked(audio, &policy, Some(&stages))
+            .await
+            .unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+
+        let other_model = ChunkedTranscriber::new(
+            Box::new(CountingTranscriber {
+                calls: calls.clone(),
+                fail_at: None,
+                label: "model-b",
+            }),
+            1000,
+        );
+        other_model
+            .transcribe_tracked(audio, &policy, Some(&stages))
+            .await
+            .unwrap();
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            6,
+            "changed model identity must not reuse saved windows"
+        );
+    }
+
+    #[tokio::test]
+    async fn diarization_retry_does_not_repeat_asr() {
+        let stages = MemoryStageStore::default();
+        let asr_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let diarize_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let wav = chunked_audio();
+        let audio = AudioInput {
+            bytes: &wav,
+            media_type: "audio/wav",
+        };
+        let policy = TranscribePolicy::default();
+        let first = ProcessingPipeline::new(
+            Box::new(ChunkedTranscriber::new(
+                Box::new(CountingTranscriber {
+                    calls: asr_calls.clone(),
+                    fail_at: None,
+                    label: "model-a",
+                }),
+                1000,
+            )),
+            Some(Box::new(CountingDiarizer {
+                calls: diarize_calls.clone(),
+                fail_at: Some(0),
+                label: "diarizer-a",
+            })),
+        );
+        first
+            .transcribe_tracked(audio, &policy, Some(&stages))
+            .await
+            .unwrap_err();
+        assert_eq!(asr_calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert_eq!(diarize_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            stages.len(),
+            3,
+            "ASR windows remain saved after diarization failed"
+        );
+
+        let retry = ProcessingPipeline::new(
+            Box::new(ChunkedTranscriber::new(
+                Box::new(CountingTranscriber {
+                    calls: asr_calls.clone(),
+                    fail_at: None,
+                    label: "model-a",
+                }),
+                1000,
+            )),
+            Some(Box::new(CountingDiarizer {
+                calls: diarize_calls.clone(),
+                fail_at: None,
+                label: "diarizer-a",
+            })),
+        );
+        let transcript = retry
+            .transcribe_tracked(audio, &policy, Some(&stages))
+            .await
+            .unwrap();
+        assert_eq!(
+            asr_calls.load(std::sync::atomic::Ordering::SeqCst),
+            3,
+            "diarization retry must not repeat ASR"
+        );
+        assert_eq!(diarize_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(
+            transcript.utterances[0].speaker.as_ref().unwrap().id,
+            "speaker_00"
+        );
+        assert_eq!(stages.len(), 4);
     }
 }

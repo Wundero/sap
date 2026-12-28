@@ -843,7 +843,7 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(merged.status, TranscriptStatus::Final);
-        assert_eq!(merged.language, None);
+        assert_eq!(merged.language.as_deref(), Some("en"));
         assert!(merged.utterances.is_empty());
 
         let empty = |language: Option<&str>| {

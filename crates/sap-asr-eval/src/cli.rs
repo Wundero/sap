@@ -5,6 +5,7 @@ use std::path::Path;
 
 use crate::e2e::{E2eConfig, E2eMargins, run_e2e};
 use crate::fetch::fetch_corpus;
+use crate::live::{LiveBenchmark, run_live_benchmark, validate_audio_path};
 use crate::manifest::{AllowedUse, Corpus, ExcludedItems, ItemFilter, Split};
 use crate::report::{compare_runs_strict, report_split_strict};
 use crate::runner::{
@@ -36,6 +37,9 @@ Usage:
   sap-asr-eval compare  --corpus <manifest.json> --run <run.json> --run <run.json> ... \
 [--data-dir <directory>] [--system <name>] [--split test|dev|all] [--json] [--strict] [filters]
   sap-asr-eval rescore  --run <run.json> --models <models.json> --output <run.json> [--strict]
+  sap-asr-eval live-bench --audio <file.wav> --url <ws://model/stream> \
+[--language <code>] [--chunk-ms <ms>] [--token <token>] [--realtime] \
+[--output <report.json>] [--json]
 Filters:
   --language <tag> --length <label> --speaker-count <n> --noise <label>
   --format <label> --subset <name> --quick";
@@ -59,6 +63,7 @@ pub async fn execute(args: &[String]) -> Result<String, String> {
         "report" => report_command(rest),
         "compare" => compare_command(rest),
         "rescore" => rescore_command(rest),
+        "live-bench" => live_bench_command(rest).await,
         "help" | "--help" | "-h" => Ok(USAGE.into()),
         other => Err(format!("unknown command {other:?}\n{USAGE}")),
     }
@@ -383,6 +388,7 @@ async fn e2e_command(args: &[String]) -> Result<String, String> {
         "--mode",
         "--task",
         "--language-mode",
+        "--hardware",
         "--server-url",
         "--database-url",
         "--api-key",
@@ -577,6 +583,68 @@ fn rescore_command(args: &[String]) -> Result<String, String> {
     ))
 }
 
+async fn live_bench_command(args: &[String]) -> Result<String, String> {
+    let parsed = parse(
+        args,
+        &[
+            "--audio",
+            "--url",
+            "--language",
+            "--chunk-ms",
+            "--token",
+            "--output",
+        ],
+        &["--realtime", "--json"],
+    )?;
+    let audio = Path::new(parsed.required("--audio")?).to_path_buf();
+    validate_audio_path(&audio)?;
+    let chunk_ms = parsed
+        .optional("--chunk-ms")
+        .map(str::parse::<u64>)
+        .transpose()
+        .map_err(|error| format!("invalid --chunk-ms: {error}"))?
+        .unwrap_or(100);
+    if chunk_ms < 20 {
+        return Err("--chunk-ms must be at least 20".into());
+    }
+    let benchmark = LiveBenchmark {
+        audio,
+        url: parsed.required("--url")?.to_owned(),
+        language: parsed.optional("--language").map(str::to_owned),
+        chunk_ms,
+        realtime: parsed.flags.contains("--realtime"),
+        token: parsed
+            .optional("--token")
+            .map(str::to_owned)
+            .or_else(|| std::env::var("SAP_INTERNAL_TOKEN").ok()),
+    };
+    let report = run_live_benchmark(&benchmark).await?;
+    let json = serde_json::to_string_pretty(&report).map_err(|error| error.to_string())?;
+    if let Some(output) = parsed.optional("--output") {
+        write_atomic(Path::new(output), format!("{json}\n").as_bytes())?;
+    }
+    if !report.meets_ceiling || !report.meets_target {
+        return Err(format!(
+            "live latency targets not met (target {} ms, ceiling {} ms): {json}",
+            report.target_ms, report.ceiling_ms
+        ));
+    }
+    if parsed.flags.contains("--json") {
+        Ok(format!("{json}\n"))
+    } else {
+        Ok(format!(
+            "live latency: p50 {} ms, p95 {} ms, max {} ms over {} chunk(s), {} text event(s) (target {} ms, ceiling {} ms)\n",
+            report.p50_ms,
+            report.p95_ms,
+            report.max_ms,
+            report.chunks,
+            report.text_events,
+            report.target_ms,
+            report.ceiling_ms
+        ))
+    }
+}
+
 fn report_command(args: &[String]) -> Result<String, String> {
     let mut value_options = vec![
         "--corpus",
@@ -595,6 +663,16 @@ fn report_command(args: &[String]) -> Result<String, String> {
         corpus = corpus
             .resolve_references(data_dir)
             .map_err(|error| error.to_string())?;
+    }
+    if let Some(item) = corpus
+        .items
+        .iter()
+        .find(|item| item.reference.file.is_some() && !item.reference.has_inline_text())
+    {
+        return Err(format!(
+            "item {:?} has an external reference file; pass --data-dir to load it",
+            item.id
+        ));
     }
     corpus = corpus
         .filtered(&parse_filter(&parsed)?)
@@ -799,6 +877,7 @@ mod tests {
         RunRecord {
             corpus_version: "v1".into(),
             corpus_commit: None,
+            item_ids: vec!["one".into()],
             window_ms: 30_000,
             settings: serde_json::Value::Null,
             stage: ModelStage::Asr,
@@ -836,6 +915,7 @@ mod tests {
                     },
                 )]),
             )]),
+            e2e_failed_items: BTreeSet::new(),
             diarization: BTreeMap::new(),
         }
     }
@@ -845,10 +925,12 @@ mod tests {
             .split_whitespace()
             .enumerate()
             .map(|(index, word)| sap_domain::Word {
+                id: uuid::Uuid::new_v4(),
                 start_ms: index as u64 * 100,
                 end_ms: (index + 1) as u64 * 100,
                 text: format!(" {word}"),
                 confidence: Some(1.0),
+                estimated: false,
             })
             .collect();
         CapturedTranscript {
@@ -908,6 +990,7 @@ mod tests {
         RunRecord {
             corpus_version: corpus.version.clone(),
             corpus_commit: None,
+            item_ids: corpus.items.iter().map(|item| item.id.clone()).collect(),
             window_ms: 30_000,
             settings: serde_json::Value::Null,
             stage: ModelStage::Asr,
@@ -935,6 +1018,7 @@ mod tests {
                 ("two".into(), result("world")),
                 ("consensus".into(), result("hello")),
             ]),
+            e2e_failed_items: BTreeSet::new(),
             diarization: BTreeMap::new(),
         }
     }
@@ -1204,6 +1288,43 @@ mod tests {
         .unwrap();
         assert!(rendered.contains("Filtered data:"));
         assert!(rendered.contains("eval_only=1"));
+
+        let rendered = execute(&[
+            "report".into(),
+            "--corpus".into(),
+            corpus_path.display().to_string(),
+            "--run".into(),
+            output_path.display().to_string(),
+            "--models".into(),
+            models_path.display().to_string(),
+        ])
+        .await
+        .unwrap();
+        assert!(rendered.contains("Filtered data:"));
+        assert!(rendered.contains("tuning"));
+        assert!(rendered.contains("eval_only=1"));
+        let json = execute(&[
+            "report".into(),
+            "--corpus".into(),
+            corpus_path.display().to_string(),
+            "--run".into(),
+            output_path.display().to_string(),
+            "--models".into(),
+            models_path.display().to_string(),
+            "--json".into(),
+        ])
+        .await
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["excluded_by_allowed_uses"][0]["purpose"], "tuning");
+        assert_eq!(value["excluded_by_allowed_uses"][0]["items"], 1);
+        assert!(
+            value["systems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|system| system["missing_items"] == 0)
+        );
     }
 
     #[tokio::test]
@@ -1297,6 +1418,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn report_rejects_external_references_without_data_dir() {
+        let directory = tempfile::tempdir().unwrap();
+        let corpus_path = directory.path().join("corpus.json");
+        let run_path = directory.path().join("run.json");
+        let mut external = corpus();
+        external.items[0].reference.segments.clear();
+        external.items[0].reference.file = Some(crate::manifest::ReferenceFile {
+            path: "references/one.json".into(),
+            url: None,
+            sha256: "a".repeat(64),
+        });
+        std::fs::write(&corpus_path, serde_json::to_vec(&external).unwrap()).unwrap();
+        std::fs::write(&run_path, serde_json::to_vec(&run_record()).unwrap()).unwrap();
+
+        let error = execute(&[
+            "report".into(),
+            "--corpus".into(),
+            corpus_path.display().to_string(),
+            "--run".into(),
+            run_path.display().to_string(),
+        ])
+        .await
+        .unwrap_err();
+        assert!(error.contains("--data-dir"), "{error}");
+    }
+
+    #[tokio::test]
     async fn rescore_and_report_apply_changed_weights_from_saved_run() {
         let directory = tempfile::tempdir().unwrap();
         let corpus_path = directory.path().join("corpus.json");
@@ -1353,8 +1501,15 @@ mod tests {
             sample_format: hound::SampleFormat::Int,
         };
         let mut writer = hound::WavWriter::create(path, spec).unwrap();
-        for _ in 0..32_000 {
-            writer.write_sample(0_i16).unwrap();
+        for index in 0..32_000 {
+            let t = (index % 16_000) as f32 / 16_000.0;
+            let envelope = 0.5 + 0.5 * (2.0 * std::f32::consts::PI * 4.0 * t).sin();
+            let f0 = 120.0 + 30.0 * (2.0 * std::f32::consts::PI * 3.0 * t).sin();
+            let tone = 0.7 * (2.0 * std::f32::consts::PI * f0 * t).sin()
+                + 0.3 * (2.0 * std::f32::consts::PI * 2.0 * f0 * t).sin()
+                + 0.2 * (2.0 * std::f32::consts::PI * 3.0 * f0 * t).sin();
+            let sample = (tone * envelope * 0.6).clamp(-1.0, 1.0) * f32::from(i16::MAX);
+            writer.write_sample(sample as i16).unwrap();
         }
         writer.finalize().unwrap();
     }

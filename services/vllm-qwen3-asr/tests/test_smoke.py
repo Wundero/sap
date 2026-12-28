@@ -89,24 +89,33 @@ class FakeInnerModel:
 
 
 class FakeProcessor:
-    def __init__(self, tokenizer):
+    def __init__(self, tokenizer, detected_language="German"):
         self.tokenizer = tokenizer
+        self.detected_language = detected_language
+        self.request = None
 
-    def __call__(self, **_kwargs):
+    def apply_transcription_request(self, **kwargs):
+        self.request = kwargs
         return FakeInputs({"input_ids": FakeArray([[1, 2, 3]])})
+
+    def parse_output(self, decoded):
+        return {
+            "language": self.detected_language,
+            "transcription": decoded.strip(),
+        }
 
 
 class FakeModel:
-    def __init__(self):
-        self.tokenizer = FakeTokenizer()
-        self.processor = FakeProcessor(self.tokenizer)
-        self.model = FakeInnerModel()
-        self.max_new_tokens = 1024
-        self.force_language = None
+    device = "cpu"
+    dtype = "float32"
 
-    def _build_text_prompt(self, context="", force_language=None):
-        self.force_language = force_language
-        return context
+    def __init__(self):
+        self.inner = FakeInnerModel()
+        self.generate_kwargs = None
+
+    def generate(self, **kwargs):
+        self.generate_kwargs = kwargs
+        return self.inner.generate(**kwargs)
 
 
 def test_health_not_loaded():
@@ -140,7 +149,7 @@ def test_chat_completions_model_not_loaded():
 
 
 def test_extract_request_reads_audio_and_language():
-    audio, language = serve.extract_request(
+    audio, language, context = serve.extract_request(
         {
             "messages": [
                 {
@@ -155,6 +164,33 @@ def test_extract_request_reads_audio_and_language():
     )
     assert audio == "AAAA"
     assert language == "French"
+    assert context == ""
+
+
+def test_extract_request_collects_prompt_and_keyterms_as_context():
+    long_prompt = "p" * 600
+    audio, language, context = serve.extract_request(
+        {
+            "messages": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "audio", "audio": "AAAA"},
+                        {"type": "text", "text": "Transcribe the audio."},
+                        {"type": "text", "text": long_prompt},
+                        {
+                            "type": "text",
+                            "text": "Use these key terms for guidance: CBT,see BT",
+                        },
+                    ],
+                }
+            ]
+        }
+    )
+    assert audio == "AAAA"
+    assert language is None
+    assert long_prompt in context
+    assert "Use these key terms for guidance: CBT,see BT" in context
 
 
 def test_extract_request_requires_audio():
@@ -182,7 +218,7 @@ def test_extract_request_maps_non_french_language_hints():
         ("mk", "Macedonian"),
         ("Indonesian", "Indonesian"),
     ]:
-        _, language = serve.extract_request(
+        _, language, _ = serve.extract_request(
             {
                 "messages": [
                     {
@@ -196,6 +232,16 @@ def test_extract_request_maps_non_french_language_hints():
             }
         )
         assert language == expected, hint
+
+
+def test_language_code_maps_names_and_codes():
+    assert serve.language_code("French") == "fr"
+    assert serve.language_code(" fr ") == "fr"
+    assert serve.language_code("Cantonese") == "yue"
+    assert serve.language_code("English") == "en"
+    assert serve.language_code("") is None
+    assert serve.language_code("Klingon") is None
+    assert serve.language_code(None) is None
 
 
 def test_every_qwen_language_is_mapped():
@@ -259,7 +305,7 @@ def test_extract_request_rejects_unsupported_language_hint():
 
 
 def test_extract_request_allows_auto_detection_without_hint():
-    audio, language = serve.extract_request(
+    audio, language, context = serve.extract_request(
         {
             "messages": [
                 {"role": "user", "content": [{"type": "audio", "audio": "AAAA"}]}
@@ -268,6 +314,7 @@ def test_extract_request_allows_auto_detection_without_hint():
     )
     assert audio == "AAAA"
     assert language is None
+    assert context == ""
 
 
 def test_transcribe_returns_text_and_logprobs(monkeypatch):
@@ -283,29 +330,22 @@ def test_transcribe_returns_text_and_logprobs(monkeypatch):
         )
 
     fake_torch.log_softmax = log_softmax
-    qwen = types.ModuleType("qwen_asr")
-    qwen.parse_asr_output = lambda decoded, user_language=None: (
-        user_language,
-        decoded.strip(),
-    )
-    inference = types.ModuleType("qwen_asr.inference")
-    inference.__path__ = []
-    qwen3 = types.ModuleType("qwen_asr.inference.qwen3_asr")
-    qwen3.normalize_audios = lambda audio: [audio]
-    qwen.inference = inference
-    inference.qwen3_asr = qwen3
     monkeypatch.setitem(sys.modules, "torch", fake_torch)
-    monkeypatch.setitem(sys.modules, "qwen_asr", qwen)
-    monkeypatch.setitem(sys.modules, "qwen_asr.inference", inference)
-    monkeypatch.setitem(sys.modules, "qwen_asr.inference.qwen3_asr", qwen3)
     monkeypatch.setattr(serve, "decode_audio", lambda _: ([0.0], 16000))
     fake_model = FakeModel()
+    fake_processor = FakeProcessor(FakeTokenizer())
     monkeypatch.setattr(serve, "model", fake_model)
+    monkeypatch.setattr(serve, "processor", fake_processor)
 
-    text, logprobs = serve.transcribe("AAAA", "German")
+    context = "A board meeting.\nUse these key terms for guidance: alpha"
+    text, language, logprobs = serve.transcribe("AAAA", "German", context)
 
     assert text == "hello"
-    assert fake_model.force_language == "German"
+    assert language == "de"
+    assert fake_processor.request["language"] == "German"
+    assert fake_processor.request["audio"] == [0.0]
+    assert fake_processor.request["prompt"] == context
+    assert fake_model.generate_kwargs["return_dict_in_generate"] is True
     assert [entry["token"] for entry in logprobs] == [" hel", "lo"]
     first = [-0.1, -2.0]
     first_total = sum(math.exp(value) for value in first)
@@ -324,14 +364,124 @@ def test_transcribe_returns_text_and_logprobs(monkeypatch):
     assert logprobs[0]["top_logprobs"] == []
 
 
+def test_transcribe_returns_detected_language(monkeypatch):
+    fake_torch = types.ModuleType("torch")
+    fake_torch.log_softmax = lambda values, dim=-1: FakeArray(
+        [0.0 for _ in values.data]
+    )
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setattr(serve, "decode_audio", lambda _: ([0.0], 16000))
+    monkeypatch.setattr(serve, "model", FakeModel())
+    monkeypatch.setattr(
+        serve,
+        "processor",
+        FakeProcessor(FakeTokenizer(), detected_language="French"),
+    )
+
+    text, language, _ = serve.transcribe("AAAA", None)
+
+    assert text == "hello"
+    assert language == "fr"
+
+
+def test_transcribe_falls_back_to_requested_language(monkeypatch):
+    fake_torch = types.ModuleType("torch")
+    fake_torch.log_softmax = lambda values, dim=-1: FakeArray(
+        [0.0 for _ in values.data]
+    )
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setattr(serve, "decode_audio", lambda _: ([0.0], 16000))
+    monkeypatch.setattr(serve, "model", FakeModel())
+    monkeypatch.setattr(
+        serve,
+        "processor",
+        FakeProcessor(FakeTokenizer(), detected_language=None),
+    )
+
+    text, language, _ = serve.transcribe("AAAA", "German")
+
+    assert text == "hello"
+    assert language == "de"
+
+
+def test_load_model_uses_native_transformers_without_hub_kernels(monkeypatch):
+    fake_torch = types.ModuleType("torch")
+    fake_torch.cuda = types.SimpleNamespace(is_available=lambda: False)
+    fake_torch.bfloat16 = "bf16"
+    fake_torch.float32 = "fp32"
+    calls = {}
+
+    class FakeNativeProcessor:
+        @classmethod
+        def from_pretrained(cls, path):
+            calls["processor_path"] = path
+            return "native-processor"
+
+    class FakeNativeModel:
+        @classmethod
+        def from_pretrained(cls, path, **kwargs):
+            calls["model_path"] = path
+            calls["model_kwargs"] = kwargs
+            return "native-model"
+
+    fake_transformers = types.ModuleType("transformers")
+    fake_transformers.Qwen3ASRProcessor = FakeNativeProcessor
+    fake_transformers.Qwen3ASRForConditionalGeneration = FakeNativeModel
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setitem(sys.modules, "transformers", fake_transformers)
+    monkeypatch.setattr(serve, "MODEL_PATH", "/tmp/qwen-model")
+    monkeypatch.setattr(serve, "model", None)
+    monkeypatch.setattr(serve, "processor", None)
+
+    serve.load_model()
+
+    assert serve.processor == "native-processor"
+    assert serve.model == "native-model"
+    assert calls["processor_path"] == "/tmp/qwen-model"
+    assert calls["model_path"] == "/tmp/qwen-model"
+    assert calls["model_kwargs"]["use_kernels"] is False
+
+
+def test_transcribe_resamples_audio_to_16k(monkeypatch):
+    fake_torch = types.ModuleType("torch")
+    fake_torch.log_softmax = lambda values, dim=-1: FakeArray(
+        [0.0 for _ in values.data]
+    )
+    fake_librosa = types.ModuleType("librosa")
+    seen = {}
+
+    def resample(audio, orig_sr, target_sr):
+        seen.update(audio=audio, orig_sr=orig_sr, target_sr=target_sr)
+        return [0.25, 0.25]
+
+    fake_librosa.resample = resample
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setitem(sys.modules, "librosa", fake_librosa)
+    monkeypatch.setattr(serve, "decode_audio", lambda _: ([0.5], 48000))
+    fake_processor = FakeProcessor(FakeTokenizer())
+    monkeypatch.setattr(serve, "model", FakeModel())
+    monkeypatch.setattr(serve, "processor", fake_processor)
+
+    text, _, _ = serve.transcribe("AAAA", "German")
+
+    assert text == "hello"
+    assert seen == {"audio": [0.5], "orig_sr": 48000, "target_sr": 16000}
+    assert fake_processor.request["audio"] == [0.25, 0.25]
+
+
 def test_chat_completions_returns_text_and_logprobs(monkeypatch):
     serve.model = object()
     seen = {}
 
-    def fake_transcribe(audio, language):
+    def fake_transcribe(audio, language, context=""):
         seen["audio"] = audio
         seen["language"] = language
-        return "bonjour", [{"token": " bon", "logprob": -0.2, "top_logprobs": []}]
+        seen["context"] = context
+        return (
+            "bonjour",
+            "fr",
+            [{"token": " bon", "logprob": -0.2, "top_logprobs": []}],
+        )
 
     monkeypatch.setattr(serve, "transcribe", fake_transcribe)
     try:
@@ -345,6 +495,11 @@ def test_chat_completions_returns_text_and_logprobs(monkeypatch):
                         "content": [
                             {"type": "audio", "audio": "AAAA"},
                             {"type": "text", "text": "The language is fr."},
+                            {"type": "text", "text": "A board meeting."},
+                            {
+                                "type": "text",
+                                "text": "Use these key terms for guidance: alpha,beta",
+                            },
                         ],
                     }
                 ],
@@ -354,8 +509,13 @@ def test_chat_completions_returns_text_and_logprobs(monkeypatch):
         serve.model = None
 
     assert response.status_code == 200
-    assert seen == {"audio": "AAAA", "language": "French"}
+    assert seen == {
+        "audio": "AAAA",
+        "language": "French",
+        "context": "A board meeting.\nUse these key terms for guidance: alpha,beta",
+    }
     body = response.json()
+    assert body["language"] == "fr"
     assert body["choices"][0]["message"]["content"] == "bonjour"
     assert body["choices"][0]["logprobs"] == [
         {"token": " bon", "logprob": -0.2, "top_logprobs": []}

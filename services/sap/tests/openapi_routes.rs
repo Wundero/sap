@@ -17,9 +17,12 @@ async fn router_routes_and_openapi_documents_stay_in_sync() {
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let state = AppState {
+        cluster: None,
+        shutdown: Default::default(),
         store: store.clone(),
         auth: AuthService::new(store, AuthMode::Disabled),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,

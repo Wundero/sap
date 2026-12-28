@@ -667,7 +667,7 @@ mod tests {
         Source, Tags,
     };
     use crate::runner::{EvaluationMode, LanguageMode, ModelKind, ModelSpec, RunRecord};
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     fn item(id: &str, domain: &str, text: &str, entity: Option<&str>) -> Item {
         let mut tags = Tags::default();
@@ -791,6 +791,8 @@ mod tests {
         RunRecord {
             corpus_version: corpus.version.clone(),
             corpus_commit: Some(golden.commit.clone()),
+            item_ids: corpus.items.iter().map(|item| item.id.clone()).collect(),
+            e2e_failed_items: BTreeSet::new(),
             window_ms: 30_000,
             settings: serde_json::Value::Null,
             stage: crate::runner::ModelStage::Asr,

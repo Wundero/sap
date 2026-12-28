@@ -40,9 +40,12 @@ async fn stream_stores_chunk_and_opt_in_draft_then_closes_session() {
         .unwrap();
 
     let app = api::router(api::AppState {
+        cluster: None,
+        shutdown: Default::default(),
         store: store.clone(),
         auth: auth.clone(),
         audio_stores,
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,

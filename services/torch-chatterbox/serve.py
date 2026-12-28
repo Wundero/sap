@@ -14,11 +14,14 @@ checkpoint plus dedicated single-language finetunes (zh-cmn, es-mx-latam,
 pt-br, es-es, pt-pt, hi). When the request language matches a finetune, the
 finetune is preferred over the general checkpoint (PRD §4.2).
 """
+import array
 import hmac
 import logging
 import os
 import struct
-from typing import Iterator, Optional
+import sys
+import threading
+from typing import Any, Iterator, Optional
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
@@ -49,7 +52,9 @@ async def require_internal_token(request: Request, call_next):
 # Lazy-loaded Chatterbox engine. `chatterbox` is never imported at module
 # import time so the service (and its tests) can run without it installed.
 engine = None
+engine_path: Optional[str] = None
 model_loaded = False
+_engine_lock = threading.RLock()
 
 DEFAULT_MODEL_PATH = "/models/chatterbox-multilingual-v3"
 DEFAULT_FINETUNE_PATH = "/models/chatterbox-finetunes"
@@ -158,45 +163,185 @@ def checkpoint_for(language: Optional[str]) -> str:
     return os.environ.get("MODEL_PATH", DEFAULT_MODEL_PATH)
 
 
-def load_model():
-    """Load Chatterbox-Multilingual V3 from MODEL_PATH. Called lazily on first request.
+def resolve_checkpoint(language: Optional[str]) -> str:
+    """Select the preferred checkpoint when it is staged, else the general model.
 
-    The import happens inside this function so the module stays importable
+    ``checkpoint_for`` describes the preference mapping; a finetune only wins
+    when its directory is present on disk (the general checkpoint is baked at
+    MODEL_PATH even when no single-language finetunes are staged).
+    """
+    preferred = checkpoint_for(language)
+    general = os.environ.get("MODEL_PATH", DEFAULT_MODEL_PATH)
+    if preferred != general and os.path.isdir(preferred):
+        return preferred
+    return general
+
+
+def _engine_language_id(language: Optional[str]) -> Optional[str]:
+    """Map an incoming language or finetune key to Chatterbox's language_id.
+
+    The package accepts only base language codes (``ar``, ``es``, ``zh``, ...),
+    not finetune keys such as ``es-mx-latam`` or ``zh-cmn``.
+    """
+    key = _normalize_language(language)
+    if key is None:
+        return None
+    if key in FINETUNE_CHECKPOINTS:
+        return key.split("-", maxsplit=1)[0]
+    return key
+
+
+def _engine_sample_rate(engine: Any) -> int:
+    """Return the engine's output sample rate (Chatterbox exposes ``sr``)."""
+    return int(getattr(engine, "sr", getattr(engine, "sample_rate", WAV_SAMPLE_RATE)))
+
+
+def _waveform_to_pcm(waveform: Any) -> bytes:
+    """Convert a model waveform (tensor/array/sequence in [-1, 1]) to 16-bit PCM."""
+    if hasattr(waveform, "detach"):
+        waveform = waveform.detach().cpu()
+    if hasattr(waveform, "tolist"):
+        waveform = waveform.tolist()
+
+    samples: list[int] = []
+
+    def _append(value: Any) -> None:
+        if isinstance(value, (list, tuple)):
+            for item in value:
+                _append(item)
+            return
+        clipped = max(-1.0, min(1.0, float(value)))
+        samples.append(int(clipped * 32767))
+
+    _append(waveform)
+    pcm = array.array("h", samples)
+    if sys.byteorder == "big":
+        pcm.byteswap()
+    return pcm.tobytes()
+
+
+def _generate_with_engine(engine: Any, text: str, language: Optional[str]) -> Iterator[bytes]:
+    """Generate audio with Chatterbox's local API and yield PCM chunks."""
+    waveform = engine.generate(text, language_id=_engine_language_id(language))
+    pcm = _waveform_to_pcm(waveform)
+    chunk_bytes = max(1, _engine_sample_rate(engine) // 20) * 2
+    for i in range(0, len(pcm), chunk_bytes):
+        yield pcm[i:i + chunk_bytes]
+
+
+def _patch_offline_cangjie() -> None:
+    """Load ``Cangjie5_TC.json`` from the checkpoint instead of the Hub.
+
+    chatterbox-tts 0.1.7 calls ``hf_hub_download(cache_dir=ckpt_dir)``, which
+    expects the Hugging Face cache layout rather than the flat file staged
+    under MODEL_PATH and fails under ``HF_HUB_OFFLINE=1``. Redirect that
+    filename to the staged file (falling back to MODEL_PATH for finetunes) so
+    Chinese tokenization never touches the network.
+    """
+    from chatterbox.models.tokenizers import tokenizer as tokenizer_module
+
+    original = getattr(
+        tokenizer_module, "_sap_original_hf_hub_download",
+        tokenizer_module.hf_hub_download,
+    )
+
+    def local_hf_hub_download(*args, **kwargs):
+        if kwargs.get("filename") == "Cangjie5_TC.json":
+            candidates = []
+            cache_dir = kwargs.get("cache_dir")
+            if cache_dir:
+                candidates.append(os.path.join(str(cache_dir), "Cangjie5_TC.json"))
+            candidates.append(
+                os.path.join(os.environ.get("MODEL_PATH", DEFAULT_MODEL_PATH),
+                             "Cangjie5_TC.json")
+            )
+            for candidate in candidates:
+                if os.path.isfile(candidate):
+                    return candidate
+            raise FileNotFoundError(
+                "Cangjie5_TC.json not staged under checkpoint or MODEL_PATH"
+            )
+        return original(*args, **kwargs)
+
+    tokenizer_module.hf_hub_download = local_hf_hub_download
+    tokenizer_module._sap_original_hf_hub_download = original
+
+
+def _release_engine(old_engine: Any) -> None:
+    """Drop the previous engine reference and release CUDA cache."""
+    del old_engine
+    try:
+        import torch
+    except ImportError:
+        return
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
+def load_model(language: Optional[str] = None):
+    """Load the selected local Chatterbox checkpoint via ``from_local``.
+
+    Weights are loaded from disk only (never downloaded at runtime). The
+    import happens inside this function so the module stays importable
     without chatterbox installed.
     """
-    global engine, model_loaded
-    model_path = os.environ.get("MODEL_PATH", DEFAULT_MODEL_PATH)
-    logger.info(f"Loading Chatterbox model from {model_path}...")
-    try:
-        from chatterbox.tts import ChatterboxMultilingualTTS
-        engine = ChatterboxMultilingualTTS.from_pretrained(
-            device="cuda",
-            pretrained_model_name_or_path=model_path,
-        )
+    global engine, engine_path, model_loaded
+    with _engine_lock:
+        model_path = resolve_checkpoint(language)
+        if model_loaded and engine is not None and engine_path == model_path:
+            return
+        logger.info(f"Loading Chatterbox model from {model_path}...")
+        try:
+            from chatterbox.mtl_tts import ChatterboxMultilingualTTS
+            _patch_offline_cangjie()
+        except Exception as e:
+            logger.error(f"Failed to load model: {e}")
+            raise
+        old_engine = engine
+        engine = None
+        engine_path = None
+        model_loaded = False
+        if old_engine is not None:
+            _release_engine(old_engine)
+        try:
+            loaded = ChatterboxMultilingualTTS.from_local(model_path, "cuda")
+            tokenizer = getattr(loaded, "tokenizer", None)
+            converter = getattr(tokenizer, "cangjie_converter", None)
+            if converter is not None and not getattr(converter, "word2cj", None):
+                raise RuntimeError(
+                    "Chinese Cangjie mapping failed to load; "
+                    "stage Cangjie5_TC.json with the model weights"
+                )
+        except Exception as e:
+            logger.error(f"Failed to load model: {e}")
+            raise
+        engine = loaded
+        engine_path = model_path
         model_loaded = True
         logger.info("Model loaded successfully")
-    except Exception as e:
-        logger.error(f"Failed to load model: {e}")
-        raise
 
 
 def synthesize(text: str, voice: str, language: Optional[str],
                response_format: str) -> Iterator[bytes]:
     """Stream synthesis: yield a 44-byte RIFF/WAVE header, then PCM chunks.
 
-    Chunks are yielded as produced — no whole-audio buffering. `voice` selects
-    a preset agent voice; preset prompts are bundled with the model. The
-    finetune preference (checkpoint_for) is applied by the engine callers
-    that select checkpoints per language; `language` is passed through for
-    conditioning. `response_format` is accepted for interface parity with
-    vllm-qwen3-tts; the wire format is always PCM (WAV container).
+    Chatterbox's local API generates a waveform tensor in one call; the
+    service slices it into ~50 ms PCM chunks as it yields the response.
+    ``voice`` is accepted for interface parity (preset voices use the
+    checkpoint's bundled conditionals; cloning is never exposed).
+    ``response_format`` is accepted for interface parity with vllm-qwen3-tts;
+    the wire format is always PCM (WAV container).
     """
-    if engine is None:
+    target = resolve_checkpoint(language)
+    with _engine_lock:
+        if engine is None or engine_path != target:
+            load_model(language)
+        loaded_engine = engine if engine_path == target else None
+    if loaded_engine is None:
         raise RuntimeError("engine not loaded; call load_model() first")
-    sample_rate = getattr(engine, "sample_rate", WAV_SAMPLE_RATE)
+    sample_rate = _engine_sample_rate(loaded_engine)
     yield wav_header(sample_rate=sample_rate)
-    for chunk in engine.generate_stream(text=text, voice=voice, language=language):
-        yield chunk
+    yield from _generate_with_engine(loaded_engine, text, language)
 
 
 @app.get("/health")
@@ -209,13 +354,20 @@ async def audio_speech(request: SpeechRequest):
     if not request.input.strip():
         raise HTTPException(status_code=400, detail="Input text is empty")
 
-    if not model_loaded:
+    target = resolve_checkpoint(request.language)
+    with _engine_lock:
+        needs_load = (
+            not model_loaded or engine is None or engine_path != target
+        )
+    if needs_load:
         try:
-            load_model()
+            load_model(request.language)
         except Exception as e:
             logger.error(f"Failed to load model: {e}")
 
-    if not model_loaded:
+    with _engine_lock:
+        ready = model_loaded and engine is not None and engine_path == target
+    if not ready:
         raise HTTPException(status_code=503, detail="Model not loaded")
 
     if request.response_format not in ("wav", "ogg"):

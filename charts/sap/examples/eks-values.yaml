@@ -1,0 +1,104 @@
+# Example EKS values. Replace account IDs, bucket, hostnames, and image tags.
+# Used by CI to lint/render the chart and referenced by docs/platform-kubernetes.md.
+
+api:
+  replicaCount: 2
+  image:
+    repository: 123456789012.dkr.ecr.us-east-1.amazonaws.com/sap-server
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  ingress:
+    enabled: true
+    className: alb
+    annotations:
+      alb.ingress.kubernetes.io/scheme: internet-facing
+      alb.ingress.kubernetes.io/target-type: ip
+      alb.ingress.kubernetes.io/healthcheck-path: /ready
+      alb.ingress.kubernetes.io/listen-ports: '[{"HTTPS":443}]'
+    hosts:
+      - host: sap.example.com
+        paths:
+          - path: /
+            pathType: Prefix
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+
+worker:
+  enabled: true
+  replicaCount: 2
+  image:
+    repository: 123456789012.dkr.ecr.us-east-1.amazonaws.com/sap-server
+    tag: "0.1.0"
+    pullPolicy: IfNotPresent
+  concurrency: 2
+
+serviceAccount:
+  create: true
+  name: sap-platform
+  annotations:
+    # IRSA: the role trusts the service account and grants S3 access. For EKS Pod
+    # Identity, remove this annotation and create a Pod Identity association instead.
+    eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/sap-platform
+
+secrets:
+  # Prefer a secret manager/External Secrets Operator to create this Secret.
+  # Keys: database-url, worker-key, internal-token, webhook-encryption-key.
+  create: false
+  existingSecret: sap-platform-secrets
+
+sapConfig:
+  create: true
+  toml: |
+    [server]
+    bind = "0.0.0.0:8080"
+    shutdown_timeout_seconds = 25
+
+    [audio]
+    default_destination = "archive"
+
+    [audio.destinations.archive]
+    type = "s3"
+    endpoint = "https://s3.us-east-1.amazonaws.com"
+    bucket = "sap-audio-123456789012-us-east-1"
+    region = "us-east-1"
+
+    [logging]
+    format = "json"
+
+    [worker]
+    concurrency = 2
+
+# Shared EFS ReadWriteMany volume containing the model weights (same layout as
+# docker/models). Create the PVC out of band or with an EFS StorageClass.
+modelServiceDefaults:
+  volumeMounts:
+    - name: models
+      mountPath: /models
+      readOnly: true
+  volumes:
+    - name: models
+      persistentVolumeClaim:
+        claimName: sap-models
+
+# Karpenter GPU nodes are tainted nvidia.com/gpu:NoSchedule; the GPU model values
+# already tolerate that taint. Keep nodeSelector empty so Karpenter provisions
+# from the GPU NodePool when a pod requests nvidia.com/gpu.
+modelServices:
+  vllm-qwen3-asr:
+    image:
+      repository: 123456789012.dkr.ecr.us-east-1.amazonaws.com/vllm-qwen3-asr
+      tag: "0.1.0"
+    replicaCount: 1
+  vllm-qwen3-tts:
+    image:
+      repository: 123456789012.dkr.ecr.us-east-1.amazonaws.com/vllm-qwen3-tts
+      tag: "0.1.0"
+    replicaCount: 1
+  torch-chatterbox:
+    image:
+      repository: 123456789012.dkr.ecr.us-east-1.amazonaws.com/torch-chatterbox
+      tag: "0.1.0"
+    replicaCount: 1

@@ -24,6 +24,8 @@ hickory-resolver = "0.26"
 jsonwebtoken = { version = "12", features = ["rust_crypto"] }
 sap-audio-store = { path = "../../crates/sap-audio-store", features = ["s3"] }
 sap-asr-eval = { path = "../../crates/sap-asr-eval" }
+sap-candle = { path = "../../crates/sap-candle" }
+sap-cluster = { path = "../../crates/sap-cluster" }
 sap-domain = { path = "../../crates/sap-domain" }
 sap-processing = { path = "../../crates/sap-processing" }
 sap-store = { path = "../../crates/sap-store" }
@@ -41,6 +43,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
 uuid.workspace = true
+utoipa = { version = "5", features = ["uuid", "chrono"] }
 
 [dev-dependencies]
 hyper = { version = "1", features = ["server", "http1"] }

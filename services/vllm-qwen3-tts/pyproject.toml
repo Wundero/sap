@@ -6,25 +6,36 @@ description = "Qwen3-TTS 1.7B served via vLLM-Omni with an OpenAI-compatible spe
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.110",
+    "numpy>=1.26",
     "pydantic>=2.6",
     "uvicorn>=0.29",
 ]
 
 [project.optional-dependencies]
 model = [
-    "numpy>=1.26",
+    "sap-orjson-compat",
     "soundfile>=0.12",
     "torch>=2.4",
     "transformers>=4.44",
-    "vllm>=0.6.0",
-    "vllm-omni",
+    "vllm==0.34.0",
+    "vllm-omni==0.34.0",
 ]
 
 [dependency-groups]
 dev = [
     "httpx>=0.27",
     "pytest>=8",
+    "sap-orjson-compat",
 ]
+
+[tool.uv]
+# vLLM requires setuptools<81 on Python >3.11; constrain so the resolver cannot backtrack vLLM.
+constraint-dependencies = ["setuptools<81"]
+# Upstream orjson is unpatched; sap-orjson-compat provides the vLLM-used API subset.
+exclude-dependencies = ["orjson"]
+
+[tool.uv.sources]
+sap-orjson-compat = { path = "orjson_compat" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

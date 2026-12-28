@@ -216,6 +216,41 @@ fn legacy_record(
     }
 }
 
+/// Builds audit records for a pipeline snapshot plus the independent legacy embedder.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pipeline_audit_records(
+    bindings: &ValidatedPipeline,
+    window_ms: Option<u64>,
+    embedder_configured: bool,
+    requirements: &ComplianceRequirements,
+    policy: &Value,
+    subject_ref: &Option<String>,
+    session_id: Option<SessionId>,
+    job_id: Option<JobId>,
+) -> Vec<NewModelAuditRecord> {
+    let mut records = records_for_bindings(
+        bindings,
+        window_ms,
+        requirements,
+        policy,
+        subject_ref,
+        session_id,
+        job_id,
+    );
+    if embedder_configured {
+        records.push(legacy_record(
+            LEGACY_EMBEDDER_MODEL,
+            "embeddings",
+            requirements,
+            policy,
+            subject_ref,
+            session_id,
+            job_id,
+        ));
+    }
+    records
+}
+
 /// Plans audit records for the active pipeline or legacy HTTP backends.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn plan_model_audit(
@@ -233,9 +268,10 @@ pub(crate) async fn plan_model_audit(
             .pipeline_for(requirements)
             .await
             .map_err(|error| ApiError::Unavailable(format!("compliance policy: {error}")))?;
-        return Ok(records_for_bindings(
+        return Ok(pipeline_audit_records(
             &built.bindings,
             Some(runtime.window_ms()),
+            embedder.is_some(),
             requirements,
             policy,
             subject_ref,
@@ -321,7 +357,8 @@ pub(crate) async fn ensure_audit_current(
         .map_err(ApiError::from)
 }
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Deserialize, Default, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub(crate) struct ListAuditQuery {
     #[serde(default)]
     session_id: Option<Uuid>,
@@ -340,6 +377,15 @@ pub(crate) struct ListAuditQuery {
 }
 
 /// Lists model audit records for the caller's app with lookup filters.
+#[utoipa::path(
+    get,
+    path = "/v1/audit-records",
+    operation_id = "listAuditRecords",
+    tag = "audit",
+    summary = "List model audit records",
+    params(ListAuditQuery),
+    responses((status = 200, description = "Successful response", body = crate::wire::ModelAuditRecordList))
+)]
 pub(crate) async fn list_audit_records(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -490,7 +536,7 @@ async fn deliver_cloudtrail_lake(
     endpoint: &str,
     region: &str,
     channel_arn: &str,
-    external_id: Option<&str>,
+    external_id: &str,
     access_key_id: Option<&str>,
     secret_access_key: Option<&str>,
     session_token: Option<&str>,
@@ -518,7 +564,7 @@ async fn deliver_cloudtrail_lake(
         .map_err(|error| format!("serialize audit payload: {error}"))?;
     let body = json!({
         "channelArn": channel_arn,
-        "externalId": external_id.unwrap_or_default(),
+        "externalId": external_id,
         "auditEvents": [{
             "eventData": event_data,
             "id": event_id,
@@ -601,7 +647,7 @@ async fn deliver_sink(sink: &AuditSinkConfig, payload: &Value) -> Result<(), Str
                 endpoint,
                 region,
                 channel_arn,
-                external_id.as_deref(),
+                external_id.as_str(),
                 access_key_id.as_deref(),
                 secret_access_key.as_deref(),
                 session_token.as_deref(),
@@ -781,6 +827,22 @@ shadow = [{ model = "shadow-asr", weight = 0.5, url = "http://127.0.0.1:10" }]
         let shadow = &records[1];
         assert_eq!(shadow.model_id, "shadow-asr");
         assert_eq!(shadow.parameters["weight"], 0.5);
+        let with_embedder = pipeline_audit_records(
+            &pipeline,
+            Some(30_000),
+            true,
+            &requirements,
+            &policy,
+            &None,
+            Some(session),
+            None,
+        );
+        let purposes: Vec<_> = with_embedder
+            .iter()
+            .map(|record| record.purpose.as_str())
+            .collect();
+        assert_eq!(purposes, vec!["asr", "shadow", "embeddings"]);
+        assert_eq!(with_embedder[2].model_id, "legacy-http-embedder");
         let _ = std::fs::remove_dir_all(directory);
     }
 

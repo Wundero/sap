@@ -2,22 +2,47 @@
 
 use async_trait::async_trait;
 use axum::{
-    Json,
+    Json, Router,
     body::Bytes,
-    extract::{Request, State},
+    extract::{DefaultBodyLimit, Request, State},
     http::{
         HeaderMap, HeaderValue, StatusCode,
         header::{AUTHORIZATION, WWW_AUTHENTICATE},
     },
-    middleware::Next,
+    middleware::{self, Next},
     response::{IntoResponse, Response},
+    routing::{get, post},
 };
+use sap_processing::decode_pcm16k;
 use serde::Serialize;
 use sherpa_onnx::{OfflineSpeakerDiarization, OfflineSpeakerDiarizationConfig};
 use std::io::Cursor;
 use std::sync::Arc;
 
 use crate::clustering::{cluster_constrained, unique_speaker_count};
+use sap_processing::diarization::DiarizationBackend;
+use sap_processing::{AudioInput, DiarizationTurn as BackendTurn, TranscribePolicy};
+
+/// Maximum accepted audio request body size, large enough for a 3-hour
+/// 16 kHz mono PCM16 WAV recording (~346 MB).
+pub const MAX_AUDIO_BODY_BYTES: usize = 512 * 1024 * 1024;
+
+/// Builds the diarization service router with an explicit audio body limit.
+pub fn router(state: AppState, internal_token: Option<String>) -> Router {
+    let protected = Router::new()
+        .route("/diarize", post(diarize))
+        .route("/embed", post(embed))
+        .route_layer(middleware::from_fn_with_state(
+            internal_token,
+            require_bearer,
+        ))
+        .with_state(state);
+
+    Router::new()
+        .route("/health", get(health))
+        .merge(protected)
+        .layer(DefaultBodyLimit::max(MAX_AUDIO_BODY_BYTES))
+}
 
 /// One speaker turn within a diarization result.
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -152,6 +177,7 @@ pub trait Diarizer: Send + Sync {
     async fn diarize(
         &self,
         samples: &[f32],
+        sample_rate: u32,
         min_speakers: Option<u32>,
         max_speakers: Option<u32>,
     ) -> Result<Vec<DiarizationTurn>, String>;
@@ -210,6 +236,7 @@ impl Diarizer for SherpaDiarizer {
     async fn diarize(
         &self,
         samples: &[f32],
+        _sample_rate: u32,
         min_speakers: Option<u32>,
         max_speakers: Option<u32>,
     ) -> Result<Vec<DiarizationTurn>, String> {
@@ -231,6 +258,106 @@ impl Diarizer for SherpaDiarizer {
     }
 }
 
+/// Adapts a pluggable backend to the service diarizer interface.
+pub struct BackendDiarizer {
+    backend: Arc<dyn DiarizationBackend>,
+}
+
+impl BackendDiarizer {
+    /// Wraps a diarization backend.
+    #[must_use]
+    pub fn new(backend: Arc<dyn DiarizationBackend>) -> Self {
+        Self { backend }
+    }
+}
+
+#[async_trait]
+impl Diarizer for BackendDiarizer {
+    async fn diarize(
+        &self,
+        samples: &[f32],
+        sample_rate: u32,
+        min_speakers: Option<u32>,
+        max_speakers: Option<u32>,
+    ) -> Result<Vec<DiarizationTurn>, String> {
+        let wav = encode_wav(samples, sample_rate)?;
+        let policy = TranscribePolicy {
+            min_speakers,
+            max_speakers,
+            ..TranscribePolicy::default()
+        };
+        let output = self
+            .backend
+            .diarize(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &policy,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(output.turns.into_iter().map(turn_to_service).collect())
+    }
+}
+
+/// Adapts a pluggable backend to the service embedding interface.
+pub struct BackendSpeakerEmbedder {
+    backend: Arc<dyn DiarizationBackend>,
+}
+
+impl BackendSpeakerEmbedder {
+    /// Wraps a diarization backend.
+    #[must_use]
+    pub fn new(backend: Arc<dyn DiarizationBackend>) -> Self {
+        Self { backend }
+    }
+}
+
+#[async_trait]
+impl SpeakerEmbedder for BackendSpeakerEmbedder {
+    async fn embed(&self, samples: &[f32], sample_rate: u32) -> Result<Vec<f32>, String> {
+        let wav = encode_wav(samples, sample_rate)?;
+        self.backend
+            .embed(AudioInput {
+                bytes: &wav,
+                media_type: "audio/wav",
+            })
+            .await
+            .map_err(|error| error.to_string())
+    }
+}
+
+fn turn_to_service(turn: BackendTurn) -> DiarizationTurn {
+    DiarizationTurn {
+        start: turn.start_ms as f64 / 1000.0,
+        end: turn.end_ms as f64 / 1000.0,
+        speaker: turn.speaker,
+    }
+}
+
+fn encode_wav(samples: &[f32], sample_rate: u32) -> Result<Vec<u8>, String> {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut bytes = Vec::new();
+    let mut writer = hound::WavWriter::new(Cursor::new(&mut bytes), spec)
+        .map_err(|error| format!("cannot encode wav: {error}"))?;
+    for sample in samples {
+        let value = (sample.clamp(-1.0, 1.0) * 32767.0) as i16;
+        writer
+            .write_sample(value)
+            .map_err(|error| format!("cannot encode wav: {error}"))?;
+    }
+    writer
+        .finalize()
+        .map_err(|error| format!("cannot encode wav: {error}"))?;
+    Ok(bytes)
+}
+
 /// Mock diarizer that returns fixed turns for testing.
 #[derive(Debug, Clone, Default)]
 pub struct MockDiarizer;
@@ -240,6 +367,7 @@ impl Diarizer for MockDiarizer {
     async fn diarize(
         &self,
         _samples: &[f32],
+        _sample_rate: u32,
         _min_speakers: Option<u32>,
         _max_speakers: Option<u32>,
     ) -> Result<Vec<DiarizationTurn>, String> {
@@ -300,6 +428,17 @@ pub fn decode_wav(bytes: &[u8]) -> Result<(Vec<f32>, i32), String> {
     Ok((mono, rate))
 }
 
+async fn decode_audio_16k(bytes: &[u8]) -> Result<Vec<f32>, (StatusCode, String)> {
+    let samples = decode_pcm16k(bytes, "audio/*")
+        .await
+        .map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))?;
+    let max = f32::from(i16::MAX);
+    Ok(samples
+        .into_iter()
+        .map(|sample| f32::from(sample) / max)
+        .collect())
+}
+
 /// Health check handler.
 #[tracing::instrument]
 pub async fn health() -> (StatusCode, &'static str) {
@@ -313,19 +452,16 @@ pub struct EmbedResponse {
     pub embedding: Vec<f32>,
 }
 
-/// Extract a speaker embedding from WAV audio.
+/// Extract a speaker embedding from encoded audio.
 #[tracing::instrument(skip(state, body))]
 pub async fn embed(
     State(state): State<AppState>,
     body: Bytes,
 ) -> Result<Json<EmbedResponse>, (StatusCode, String)> {
-    let (samples, sample_rate) =
-        decode_wav(&body).map_err(|error| (StatusCode::BAD_REQUEST, error))?;
-    let sample_rate = u32::try_from(sample_rate)
-        .map_err(|_| (StatusCode::BAD_REQUEST, "invalid sample rate".to_owned()))?;
+    let samples = decode_audio_16k(&body).await?;
     let embedding = state
         .embedder
-        .embed(&samples, sample_rate)
+        .embed(&samples, 16_000)
         .await
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(EmbedResponse { embedding }))
@@ -347,11 +483,11 @@ pub async fn diarize(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u32>().ok());
 
-    let (samples, _sample_rate) = decode_wav(&body).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let samples = decode_audio_16k(&body).await?;
 
     let turns = state
         .diarizer
-        .diarize(&samples, min_speakers, max_speakers)
+        .diarize(&samples, 16_000, min_speakers, max_speakers)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -399,6 +535,120 @@ mod tests {
         }
     }
 
+    fn make_silence_wav(seconds: u32) -> Vec<u8> {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut buf = Vec::new();
+        {
+            let mut writer = hound::WavWriter::new(Cursor::new(&mut buf), spec).unwrap();
+            for _ in 0..(seconds * 16_000) {
+                writer.write_sample(0_i16).unwrap();
+            }
+            writer.finalize().unwrap();
+        }
+        buf
+    }
+
+    #[test]
+    fn audio_body_limit_fits_three_hour_pcm16_wav() {
+        let three_hours = 3 * 60 * 60 * 16_000 * 2;
+        assert!(MAX_AUDIO_BODY_BYTES > three_hours + 44);
+    }
+
+    #[tokio::test]
+    async fn router_accepts_bodies_over_two_megabytes_for_diarize_and_embed() {
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let app = router(state(Arc::new(MockDiarizer)), None);
+        let wav = make_silence_wav(120);
+        assert!(wav.len() > 2 * 1024 * 1024);
+        for path in ["/diarize", "/embed"] {
+            let response = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(path)
+                        .body(axum::body::Body::from(wav.clone()))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK, "path {path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn diarize_resamples_48khz_wav_to_16khz_for_diarizer() {
+        struct SampleRecorder {
+            samples: std::sync::Mutex<Option<Vec<f32>>>,
+        }
+
+        #[async_trait]
+        impl Diarizer for SampleRecorder {
+            async fn diarize(
+                &self,
+                samples: &[f32],
+                _sample_rate: u32,
+                _min_speakers: Option<u32>,
+                _max_speakers: Option<u32>,
+            ) -> Result<Vec<DiarizationTurn>, String> {
+                *self.samples.lock().unwrap() = Some(samples.to_vec());
+                Ok(Vec::new())
+            }
+        }
+
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut wav = Vec::new();
+        {
+            let mut writer = hound::WavWriter::new(Cursor::new(&mut wav), spec).unwrap();
+            for _ in 0..48_000 {
+                writer.write_sample(0_i16).unwrap();
+            }
+            writer.finalize().unwrap();
+        }
+        let recorder = Arc::new(SampleRecorder {
+            samples: std::sync::Mutex::new(None),
+        });
+        let _ = diarize(
+            State(state(recorder.clone())),
+            HeaderMap::new(),
+            Bytes::from(wav),
+        )
+        .await
+        .unwrap();
+        let len = recorder.samples.lock().unwrap().as_ref().unwrap().len();
+        assert!(
+            (i64::try_from(len).unwrap() - 16_000).abs() <= 100,
+            "diarizer received {len} samples"
+        );
+    }
+
+    #[tokio::test]
+    async fn diarize_accepts_webm_opus_audio() {
+        const WEBM_OPUS: &[u8] =
+            include_bytes!("../../../crates/sap-processing/tests/fixtures/tone.webm");
+        let state = state(Arc::new(MockDiarizer));
+        let response = diarize(
+            State(state),
+            HeaderMap::new(),
+            Bytes::from_static(WEBM_OPUS),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.0.turns.len(), 2);
+    }
+
     #[tokio::test]
     async fn embed_returns_vector_from_mock() {
         let state = state(Arc::new(MockDiarizer));
@@ -437,6 +687,7 @@ mod tests {
         async fn diarize(
             &self,
             _samples: &[f32],
+            _sample_rate: u32,
             min_speakers: Option<u32>,
             max_speakers: Option<u32>,
         ) -> Result<Vec<DiarizationTurn>, String> {

@@ -103,5 +103,5 @@
 ### Task 8: Verification and handoff
 
 - [ ] Run `cargo fmt` for touched packages, `cargo test -p sap-domain`, store tests with `TEST_DATABASE_URL`, server tests with `TEST_DATABASE_URL`, and clippy `-D warnings`.
-- [ ] Record decisions and failures in `docs/discoveries/`.
+- [ ] Record decisions and failures in a new file under `docs/discoveries/`.
 - [ ] Commit in task-sized commits and push the branch.

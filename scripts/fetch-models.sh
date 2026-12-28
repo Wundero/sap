@@ -72,6 +72,49 @@ else
     echo "3D-Speaker embedding already present at $EMB_DIR/model.onnx"
 fi
 
+# 4b. speakrs diarization model bundle (pinned revision)
+SPEAKRS_DIR="$MODELS_DIR/speakrs"
+SPEAKRS_REVISION="67f963b6a1d94fcd4678948237b3cc8bd69bf1d8"
+SPEAKRS_FILES=(
+    plda_lda.npy plda_tr.npy plda_mu.npy plda_psi.npy
+    plda_mean1.npy plda_mean2.npy
+    wespeaker-voxceleb-resnet34.min_num_samples.txt
+    segmentation-3.0.safetensors
+    wespeaker-multimask-tail.safetensors
+)
+speakrs_complete() {
+    local file
+    for file in "${SPEAKRS_FILES[@]}"; do
+        [ -s "$SPEAKRS_DIR/$file" ] || return 1
+    done
+}
+if ! speakrs_complete; then
+    echo "Downloading speakrs diarization models..."
+    TMP="$(mktemp -d "$MODELS_DIR/.speakrs.XXXXXX")"
+    download_ok=1
+    for file in "${SPEAKRS_FILES[@]}"; do
+        if ! curl -fSL --retry 3 -o "$TMP/$file" \
+            "https://huggingface.co/avencera/speakrs-models/resolve/$SPEAKRS_REVISION/$file"; then
+            download_ok=0
+            break
+        fi
+        if [ ! -s "$TMP/$file" ]; then
+            download_ok=0
+            break
+        fi
+    done
+    if [ "$download_ok" -ne 1 ]; then
+        rm -rf "$TMP"
+        echo "ERROR: speakrs model download failed; existing directory left untouched" >&2
+        exit 1
+    fi
+    rm -rf "$SPEAKRS_DIR"
+    mv "$TMP" "$SPEAKRS_DIR"
+    echo "speakrs models → $SPEAKRS_DIR"
+else
+    echo "speakrs models already present at $SPEAKRS_DIR"
+fi
+
 # --- Live (streaming) model services ---
 
 # 5. FunASR-MLT-Nano (asr-live-fallback) — use Paraformer streaming model as fallback
@@ -133,13 +176,13 @@ else
 fi
 
 # --- Qwen3-ASR (vllm-qwen3-asr) ---
+# Native Transformers uses the official HF-format checkpoint (top-level audio_config/text_config).
 QWEN_DIR="$MODELS_DIR/qwen3-asr-1.7b"
-QWEN_REVISION="7278e1e70fe206f11671096ffdd38061171dd6e5"
+QWEN_REPO="Qwen/Qwen3-ASR-1.7B-hf"
+QWEN_REVISION="bcd2b5b7f32b480ab5790554cfa8347f246a14f3"
 QWEN_FILES=(
-    chat_template.json config.json generation_config.json merges.txt
-    model.safetensors.index.json preprocessor_config.json
-    tokenizer_config.json vocab.json
-    model-00001-of-00002.safetensors model-00002-of-00002.safetensors
+    chat_template.jinja config.json generation_config.json model.safetensors
+    processor_config.json tokenizer.json tokenizer_config.json
 )
 qwen_complete() {
     local file
@@ -153,7 +196,7 @@ if ! qwen_complete; then
     download_ok=1
     for file in "${QWEN_FILES[@]}"; do
         if ! curl -fSL --retry 3 -o "$TMP/$file" \
-            "https://huggingface.co/Qwen/Qwen3-ASR-1.7B/resolve/$QWEN_REVISION/$file"; then
+            "https://huggingface.co/$QWEN_REPO/resolve/$QWEN_REVISION/$file"; then
             download_ok=0
             break
         fi
@@ -177,14 +220,15 @@ fi
 # --- TTS model services (Phase 20) ---
 TTS_QWEN_DIR="$MODELS_DIR/qwen3-tts-1.7b"
 echo ""
-echo "NOTE: Qwen3-TTS-1.7B (vllm-qwen3-tts) must be downloaded from Hugging Face."
-echo "  huggingface-cli download Qwen/Qwen3-TTS-1.7B --local-dir $TTS_QWEN_DIR"
+echo "NOTE: Qwen3-TTS-12Hz-1.7B-CustomVoice (vllm-qwen3-tts) must be downloaded from Hugging Face."
+echo "  huggingface-cli download Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice --local-dir $TTS_QWEN_DIR"
 echo "  This step requires an internet-connected machine with huggingface-cli installed."
 
 CHATTERBOX_DIR="$MODELS_DIR/chatterbox-multilingual-v3"
 echo ""
-echo "NOTE: Chatterbox-Multilingual-V3 (torch-chatterbox) must be downloaded from Hugging Face."
-echo "  huggingface-cli download ResembleAI/chatterbox-multilingual-v3 --local-dir $CHATTERBOX_DIR"
+echo "NOTE: Chatterbox-Multilingual-V3 (torch-chatterbox) weights live in ResembleAI/chatterbox."
+echo "  huggingface-cli download ResembleAI/chatterbox --local-dir $CHATTERBOX_DIR \\"
+echo "    --include 've.pt' 't3_mtl23ls_v2.safetensors' 's3gen.pt' 'grapheme_mtl_merged_expanded_v1.json' 'conds.pt' 'Cangjie5_TC.json'"
 echo "  Fine-tuned presets are staged under $MODELS_DIR/chatterbox-finetunes (populated at build time)."
 echo "  NEVER download at runtime — models must be baked into Docker images."
 
@@ -196,6 +240,7 @@ for dir in \
     "$PARAKEET_DIR" \
     "$SEG_DIR" \
     "$EMB_DIR" \
+    "$SPEAKRS_DIR" \
     "$FUNASR_DIR" \
     "$ZIPF_DIR" \
     "$VAD_DIR" \

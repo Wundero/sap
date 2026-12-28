@@ -5,11 +5,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::capture::RecordedTurn;
-use crate::manifest::{AllowedUse, AllowedUseError, Corpus, ExcludedItems, ReferenceKind, Split};
+use crate::manifest::{
+    AllowedUse, AllowedUseError, Corpus, ExcludedItems, Reference, ReferenceKind, Split,
+};
 use crate::metrics::{
     DiarizationMetrics, SpeakerAttributedSummary, TimestampAccumulator, TimestampSummary,
-    diarization_error_rate, diarization_timestamp_accuracy, speaker_attributed_wer,
-    timestamp_accuracy,
+    diarization_error_rate, diarization_timestamp_accuracy, speaker_attributed_wer_by_language,
+    timestamp_accuracy_by_language,
 };
 use crate::normalize::{NORMALIZATION_VERSION, ScoringUnit, same_language, scoring_unit};
 use crate::runner::{LanguageMode, RunRecord};
@@ -97,7 +99,7 @@ pub struct SystemReport {
     /// Speed, real-time factor, and GPU memory measurements.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub performance: Option<Performance>,
-    /// Language detection accuracy when language was auto-detected or reported.
+    /// Language detection accuracy for auto-detected runs, when measured.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub language_detection: Option<LanguageDetection>,
 }
@@ -201,7 +203,11 @@ pub struct RoverSummary {
     pub mean_difference: f64,
     /// Whether consensus beat the best single model overall.
     pub beats_best_single: bool,
-    /// `keep_rover_default` or `reconsider_rover_default`.
+    /// Whether the compared data is a dev split whose items allow tuning.
+    #[serde(default)]
+    pub tuning_eligible: bool,
+    /// `keep_rover_default` or `reconsider_rover_default` on tuning-eligible dev data;
+    /// `diagnostic_only` otherwise (test-split reports are not tuning decisions).
     pub recommendation: String,
 }
 
@@ -446,6 +452,17 @@ pub fn report_split_strict(
             .collect()
     });
     let names = system_order(run);
+    let tuning_eligible = split == Some(Split::Dev) && {
+        let mut any = false;
+        let mut all = true;
+        for item in &corpus.items {
+            if item.reference.kind == ReferenceKind::HumanVerified {
+                any = true;
+                all &= corpus.item_allows(item, AllowedUse::Tuning);
+            }
+        }
+        any && all
+    };
 
     let capabilities = system_languages(run);
     let current: BTreeMap<&str, Evidence> = names
@@ -598,7 +615,7 @@ pub fn report_split_strict(
         });
     }
 
-    let rover = rover_summary(&systems);
+    let rover = rover_summary(&systems, tuning_eligible);
     let diarization = build_diarization_reports(corpus, run, split);
     Ok(Report {
         corpus_version: corpus.version.clone(),
@@ -630,7 +647,7 @@ fn model_infos(run: &RunRecord) -> Vec<ModelInfo> {
         .collect()
 }
 
-fn rover_summary(systems: &[SystemReport]) -> Option<RoverSummary> {
+fn rover_summary(systems: &[SystemReport], tuning_eligible: bool) -> Option<RoverSummary> {
     let consensus = systems.iter().find(|system| system.name == "consensus")?;
     let mut groups_compared = 0_usize;
     let mut groups_better = 0_usize;
@@ -663,7 +680,10 @@ fn rover_summary(systems: &[SystemReport]) -> Option<RoverSummary> {
         groups_worse,
         mean_difference,
         beats_best_single,
-        recommendation: if beats_best_single {
+        tuning_eligible,
+        recommendation: if !tuning_eligible {
+            "diagnostic_only".into()
+        } else if beats_best_single {
             "keep_rover_default".into()
         } else {
             "reconsider_rover_default".into()
@@ -701,8 +721,8 @@ impl DiarizationAccumulator {
         self.miss_ms += metrics.miss_ms;
         self.false_alarm_ms += metrics.false_alarm_ms;
         self.confusion_ms += metrics.confusion_ms;
-        self.reference_speakers = self.reference_speakers.max(metrics.reference_speakers);
-        self.mapped_speakers = self.mapped_speakers.max(metrics.mapped_speakers);
+        self.reference_speakers += metrics.reference_speakers;
+        self.mapped_speakers += metrics.mapped_speakers;
         if let Some(timestamps) = timestamps {
             self.timestamps.merge(timestamps);
         }
@@ -747,16 +767,20 @@ fn build_diarization_reports(
                 continue;
             }
             let mut supported = false;
-            let mut item_languages = BTreeSet::new();
-            for segment in &item.reference.segments {
-                item_languages.insert(segment.language.clone());
-                if supports_language(languages, &segment.language) {
+            let item_languages: BTreeSet<String> = item
+                .reference
+                .segments
+                .iter()
+                .map(|segment| segment.language.clone())
+                .collect();
+            for language in &item_languages {
+                if supports_language(languages, language) {
                     supported = true;
                 } else {
                     *unsupported
                         .entry(GroupKey {
                             domain: item.domain.clone(),
-                            language: segment.language.clone(),
+                            language: language.clone(),
                         })
                         .or_default() += 1;
                 }
@@ -772,14 +796,39 @@ fn build_diarization_reports(
                 missing_items += 1;
                 continue;
             }
-            let Some(metrics) = diarization_error_rate(&item.reference, &result.turns) else {
+            if item_languages.len() == 1 {
+                let Some(language) = item_languages.into_iter().next() else {
+                    continue;
+                };
+                let Some(metrics) = diarization_error_rate(&item.reference, &result.turns) else {
+                    continue;
+                };
+                let timestamps = diarization_timestamp_accuracy(&item.reference, &result.turns);
+                groups
+                    .entry(GroupKey {
+                        domain: item.domain.clone(),
+                        language,
+                    })
+                    .or_default()
+                    .add(&item.session, &metrics, timestamps.as_ref());
                 continue;
-            };
-            let timestamps = diarization_timestamp_accuracy(&item.reference, &result.turns);
+            }
+            let spans = language_spans(&item.reference);
             for language in item_languages {
                 if !supports_language(languages, &language) {
                     continue;
                 }
+                let Some((language_reference, language_turns)) =
+                    language_slice(&item.reference, &result.turns, &language, &spans)
+                else {
+                    continue;
+                };
+                let Some(metrics) = diarization_error_rate(&language_reference, &language_turns)
+                else {
+                    continue;
+                };
+                let timestamps =
+                    diarization_timestamp_accuracy(&language_reference, &language_turns);
                 groups
                     .entry(GroupKey {
                         domain: item.domain.clone(),
@@ -815,6 +864,122 @@ fn build_diarization_reports(
         });
     }
     reports
+}
+
+fn language_spans(reference: &Reference) -> BTreeMap<String, Vec<(u64, u64)>> {
+    let mut timed: Vec<(u64, u64, &str)> = reference
+        .segments
+        .iter()
+        .filter_map(|segment| {
+            let start = segment.start_ms?;
+            let end = segment.end_ms?;
+            (end > start).then_some((start, end, segment.language.as_str()))
+        })
+        .collect();
+    if timed.is_empty() {
+        return BTreeMap::new();
+    }
+    timed.sort_by_key(|(start, _, _)| *start);
+    let points: Vec<u64> = timed
+        .iter()
+        .flat_map(|(start, end, _)| [*start, *end])
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut per_language: BTreeMap<String, Vec<(u64, u64)>> = BTreeMap::new();
+    for window in points.windows(2) {
+        let (start, end) = (window[0], window[1]);
+        if end <= start {
+            continue;
+        }
+        let active: BTreeSet<&str> = timed
+            .iter()
+            .filter(|(segment_start, segment_end, _)| {
+                *segment_start <= start && *segment_end >= end
+            })
+            .map(|(_, _, language)| *language)
+            .collect();
+        if active.is_empty() {
+            let language = timed
+                .iter()
+                .rev()
+                .find(|(_, segment_end, _)| *segment_end <= start)
+                .map(|(_, _, language)| *language)
+                .or_else(|| {
+                    timed
+                        .iter()
+                        .find(|(segment_start, _, _)| *segment_start >= end)
+                        .map(|(_, _, language)| *language)
+                });
+            if let Some(language) = language {
+                per_language
+                    .entry(language.to_owned())
+                    .or_default()
+                    .push((start, end));
+            }
+        } else {
+            for language in active {
+                per_language
+                    .entry(language.to_owned())
+                    .or_default()
+                    .push((start, end));
+            }
+        }
+    }
+    per_language
+        .into_iter()
+        .map(|(language, spans)| {
+            let mut merged: Vec<(u64, u64)> = Vec::new();
+            for (start, end) in spans {
+                if let Some(last) = merged.last_mut()
+                    && last.1 == start
+                {
+                    last.1 = end;
+                } else {
+                    merged.push((start, end));
+                }
+            }
+            (language, merged)
+        })
+        .collect()
+}
+
+fn language_slice(
+    reference: &Reference,
+    turns: &[RecordedTurn],
+    language: &str,
+    spans: &BTreeMap<String, Vec<(u64, u64)>>,
+) -> Option<(Reference, Vec<RecordedTurn>)> {
+    let segments: Vec<_> = reference
+        .segments
+        .iter()
+        .filter(|segment| segment.language == language)
+        .cloned()
+        .collect();
+    if segments.is_empty() {
+        return None;
+    }
+    let language_reference = Reference {
+        kind: reference.kind,
+        segments,
+        file: reference.file.clone(),
+    };
+    let language_spans = spans.get(language)?;
+    let mut clipped = Vec::new();
+    for turn in turns {
+        for &(start, end) in language_spans {
+            let clipped_start = turn.start_ms.max(start);
+            let clipped_end = turn.end_ms.min(end);
+            if clipped_end > clipped_start {
+                clipped.push(RecordedTurn {
+                    start_ms: clipped_start,
+                    end_ms: clipped_end,
+                    speaker: turn.speaker.clone(),
+                });
+            }
+        }
+    }
+    Some((language_reference, clipped))
 }
 
 fn diarization_performance(
@@ -860,7 +1025,7 @@ fn aggregate_speaker_attributed(
         };
         found = true;
         counts.add(summary.counts);
-        speakers = speakers.max(summary.speakers);
+        speakers += summary.speakers;
         used_diarization |= summary.used_diarization;
     }
     if !found {
@@ -1023,23 +1188,24 @@ fn collect_evidence(
         score
             .by_language
             .retain(|language, _| supports_language(languages, language));
-        let unique_language = (score.by_language.len() == 1)
-            .then(|| score.by_language.keys().next().cloned())
-            .flatten();
-        let speaker_attributed = unique_language.as_ref().and_then(|_| {
-            speaker_attributed_wer(
-                &item.reference,
-                result,
-                diarization_turns_for(run, system, &item.id),
-            )
-        });
-        let timestamps = timestamp_accuracy(&item.reference, result);
+        let speaker_attributed = speaker_attributed_wer_by_language(
+            &item.reference,
+            result,
+            diarization_turns_for(run, system, &item.id),
+        );
+        let timestamps = timestamp_accuracy_by_language(&item.reference, result);
         for (language, counts) in score.by_language {
-            let attributed = if unique_language.as_deref() == Some(language.as_str()) {
-                speaker_attributed.clone()
-            } else {
-                None
-            };
+            let attributed = speaker_attributed
+                .as_ref()
+                .and_then(|by_language| by_language.get(&language).cloned());
+            let language_timestamps = timestamps.as_ref().and_then(|by_language| {
+                by_language.get(&language).cloned().or_else(|| {
+                    by_language
+                        .iter()
+                        .find(|(tag, _)| same_language(tag, &language))
+                        .map(|(_, accumulator)| accumulator.clone())
+                })
+            });
             evidence.contributions.push(Contribution {
                 item_id: item.id.clone(),
                 session: item.session.clone(),
@@ -1049,7 +1215,7 @@ fn collect_evidence(
                 },
                 counts,
                 speaker_attributed: attributed,
-                timestamps: timestamps.clone(),
+                timestamps: language_timestamps,
             });
         }
     }
@@ -1275,10 +1441,12 @@ pub fn compare_runs_strict(
     }
     let corpus = &filtered_corpus;
     let mut side_by_side_runs = Vec::new();
+    let mut selected_by_run = Vec::new();
     let mut group_order = Vec::<(String, String, ScoringUnit)>::new();
     let mut group_values: BTreeMap<(String, String), Vec<SideBySideValue>> = BTreeMap::new();
     for (label, run) in runs {
         let selected = select_system(run, system, label)?;
+        selected_by_run.push(selected.clone());
         let report = report_split(corpus, run, None, tolerance, split)?;
         let system_report = report
             .systems
@@ -1328,16 +1496,15 @@ pub fn compare_runs_strict(
                 unit,
                 runs: runs
                     .iter()
-                    .map(|(label, _)| {
+                    .zip(&selected_by_run)
+                    .map(|((label, _), selected)| {
                         values
                             .iter()
                             .find(|value| &value.label == label)
                             .cloned()
                             .unwrap_or_else(|| SideBySideValue {
                                 label: label.clone(),
-                                system: values
-                                    .first()
-                                    .map_or_else(String::new, |value| value.system.clone()),
+                                system: selected.clone(),
                                 wer: None,
                                 counts: None,
                                 sessions: 0,
@@ -1544,7 +1711,6 @@ fn language_detection(
         accuracy: None,
         by_language: BTreeMap::new(),
     };
-    let mut any_detected = false;
     for item in &corpus.items {
         if split.is_some_and(|split| item.split != split)
             || item.reference.kind != ReferenceKind::HumanVerified
@@ -1577,7 +1743,6 @@ fn language_detection(
             .or_default();
         counts.items += 1;
         if let Some(detected_language) = result.detected_language() {
-            any_detected = true;
             detection.detected += 1;
             counts.detected += 1;
             if same_language(detected_language, reference_language) {
@@ -1586,7 +1751,7 @@ fn language_detection(
             }
         }
     }
-    if detection.items == 0 || (run.language_mode != LanguageMode::Auto && !any_detected) {
+    if detection.items == 0 || run.language_mode != LanguageMode::Auto {
         return None;
     }
     detection.accuracy = Some(detection.correct as f64 / detection.items as f64);
@@ -1779,14 +1944,18 @@ impl Report {
             }
         }
         if let Some(rover) = &self.rover {
+            let recommendation = if rover.tuning_eligible {
+                rover.recommendation.as_str()
+            } else {
+                "diagnostic_only (not a tuning decision; use dev + tuning-allowed data)"
+            };
             output.push_str(&format!(
-                "\nROVER vs best single model: mean {:+.2} pp ({} better, {} tied, {} worse over {} group(s)); recommendation: {}\n",
+                "\nROVER vs best single model: mean {:+.2} pp ({} better, {} tied, {} worse over {} group(s)); recommendation: {recommendation}\n",
                 rover.mean_difference * 100.0,
                 rover.groups_better,
                 rover.groups_tied,
                 rover.groups_worse,
                 rover.groups_compared,
-                rover.recommendation
             ));
         }
         output
@@ -1920,6 +2089,7 @@ mod tests {
         RunRecord {
             corpus_version: corpus.version.clone(),
             corpus_commit: None,
+            item_ids: corpus.items.iter().map(|item| item.id.clone()).collect(),
             window_ms: 30_000,
             settings: serde_json::Value::Null,
             stage: crate::runner::ModelStage::Asr,
@@ -1956,6 +2126,7 @@ mod tests {
                         .collect(),
                 ),
             ]),
+            e2e_failed_items: BTreeSet::new(),
             diarization: BTreeMap::new(),
         }
     }
@@ -2207,6 +2378,10 @@ mod tests {
         assert!(text.contains("language detection: 1/2 correct (50.00%)"));
         assert!(text.contains("RTF 0.375"));
         assert!(text.contains("peak GPU memory: 1234 MiB"));
+
+        run.language_mode = LanguageMode::Given;
+        let given = crate::report::report(&corpus, &run, None, 0.0).unwrap();
+        assert!(given.systems[0].language_detection.is_none());
     }
 
     #[test]
@@ -2493,28 +2668,36 @@ mod tests {
                 text: "hello world good morning".into(),
                 words: vec![
                     sap_domain::Word {
+                        id: uuid::Uuid::new_v4(),
                         start_ms: 20,
                         end_ms: 420,
                         text: "hello".into(),
                         confidence: None,
+                        estimated: false,
                     },
                     sap_domain::Word {
+                        id: uuid::Uuid::new_v4(),
                         start_ms: 520,
                         end_ms: 950,
                         text: "world".into(),
                         confidence: None,
+                        estimated: false,
                     },
                     sap_domain::Word {
+                        id: uuid::Uuid::new_v4(),
                         start_ms: 1_120,
                         end_ms: 1_420,
                         text: "good".into(),
                         confidence: None,
+                        estimated: false,
                     },
                     sap_domain::Word {
+                        id: uuid::Uuid::new_v4(),
                         start_ms: 1_520,
                         end_ms: 1_950,
                         text: "morning".into(),
                         confidence: None,
+                        estimated: false,
                     },
                 ],
             }];
@@ -2539,6 +2722,118 @@ mod tests {
         assert!(text.contains("speaker-attributed WER: 0.00%"));
         assert!(text.contains("word timestamps:"));
         assert!(text.contains("turn timestamps:"));
+    }
+
+    #[test]
+    fn mixed_language_items_report_per_language_speaker_wer_and_timestamps() {
+        let mut corpus = corpus();
+        corpus.items.truncate(1);
+        corpus.items[0].reference.segments = vec![
+            Segment {
+                language: "en".into(),
+                text: "hello world".into(),
+                speaker: Some("A".into()),
+                start_ms: Some(0),
+                end_ms: Some(1_000),
+                words: Some(vec![
+                    crate::manifest::WordTiming {
+                        text: "hello".into(),
+                        start_ms: 0,
+                        end_ms: 400,
+                    },
+                    crate::manifest::WordTiming {
+                        text: "world".into(),
+                        start_ms: 500,
+                        end_ms: 900,
+                    },
+                ]),
+            },
+            Segment {
+                language: "fr".into(),
+                text: "bonjour".into(),
+                speaker: Some("B".into()),
+                start_ms: Some(1_000),
+                end_ms: Some(2_000),
+                words: Some(vec![crate::manifest::WordTiming {
+                    text: "bonjour".into(),
+                    start_ms: 1_100,
+                    end_ms: 1_600,
+                }]),
+            },
+        ];
+        let mut run = run(&corpus, "hello world bonjour", "hello world bonjour");
+        for system in ["one", "consensus"] {
+            let result = run.systems.get_mut(system).unwrap().get_mut("a").unwrap();
+            result.chunks = vec![CapturedTranscript {
+                index: 0,
+                language: Some("en".into()),
+                text: "hello world bonjour".into(),
+                words: vec![
+                    sap_domain::Word {
+                        id: uuid::Uuid::new_v4(),
+                        start_ms: 20,
+                        end_ms: 420,
+                        text: "hello".into(),
+                        confidence: None,
+                        estimated: false,
+                    },
+                    sap_domain::Word {
+                        id: uuid::Uuid::new_v4(),
+                        start_ms: 520,
+                        end_ms: 950,
+                        text: "world".into(),
+                        confidence: None,
+                        estimated: false,
+                    },
+                    sap_domain::Word {
+                        id: uuid::Uuid::new_v4(),
+                        start_ms: 1_120,
+                        end_ms: 1_620,
+                        text: "bonjour".into(),
+                        confidence: None,
+                        estimated: false,
+                    },
+                ],
+            }];
+        }
+        let report = report(&corpus, &run, None, 0.0).unwrap();
+        let system = report
+            .systems
+            .iter()
+            .find(|system| system.name == "one")
+            .unwrap();
+        let english = system
+            .groups
+            .iter()
+            .find(|group| group.language == "en")
+            .unwrap();
+        let french = system
+            .groups
+            .iter()
+            .find(|group| group.language == "fr")
+            .unwrap();
+        let english_speakers = english.speaker_attributed.as_ref().unwrap();
+        let french_speakers = french.speaker_attributed.as_ref().unwrap();
+        assert_eq!(
+            english_speakers.counts,
+            Counts {
+                ref_words: 2,
+                errors: 0
+            }
+        );
+        assert_eq!(
+            french_speakers.counts,
+            Counts {
+                ref_words: 1,
+                errors: 0
+            }
+        );
+        let english_timestamps = english.timestamps.as_ref().unwrap();
+        let french_timestamps = french.timestamps.as_ref().unwrap();
+        assert_eq!(english_timestamps.words.as_ref().unwrap().matched_words, 2);
+        assert_eq!(french_timestamps.words.as_ref().unwrap().matched_words, 1);
+        assert_eq!(english_timestamps.turns.as_ref().unwrap().matched_turns, 1);
+        assert_eq!(french_timestamps.turns.as_ref().unwrap().matched_turns, 1);
     }
 
     #[test]
@@ -2614,6 +2909,199 @@ mod tests {
     }
 
     #[test]
+    fn diarization_splits_multi_language_items_without_duplicate_audio() {
+        let mut corpus = corpus();
+        corpus.items.truncate(1);
+        corpus.items[0].reference.segments = vec![
+            Segment {
+                language: "en".into(),
+                text: "hello".into(),
+                speaker: Some("A".into()),
+                start_ms: Some(0),
+                end_ms: Some(1_000),
+                words: None,
+            },
+            Segment {
+                language: "fr".into(),
+                text: "bonjour".into(),
+                speaker: Some("B".into()),
+                start_ms: Some(1_000),
+                end_ms: Some(2_000),
+                words: None,
+            },
+        ];
+        let mut run = run(&corpus, "hello", "hello");
+        run.systems.clear();
+        run.models = vec![ModelSpec {
+            name: "diarizer".into(),
+            kind: ModelKind::Diarization,
+            version: "diarizer-1".into(),
+            url: "http://example.test".into(),
+            weight: 1.0,
+            languages: None,
+            manifest: None,
+        }];
+        run.diarization.insert(
+            "diarizer".into(),
+            BTreeMap::from([(
+                "a".into(),
+                DiarizationResult {
+                    turns: vec![
+                        RecordedTurn {
+                            start_ms: 0,
+                            end_ms: 1_000,
+                            speaker: "S0".into(),
+                        },
+                        RecordedTurn {
+                            start_ms: 1_000,
+                            end_ms: 2_000,
+                            speaker: "S1".into(),
+                        },
+                    ],
+                    error: None,
+                    latency_ms: None,
+                    audio_ms: None,
+                },
+            )]),
+        );
+        let report = report(&corpus, &run, None, 0.0).unwrap();
+        let system = &report.diarization[0];
+        assert_eq!(system.groups.len(), 2);
+        let english = system
+            .groups
+            .iter()
+            .find(|group| group.language == "en")
+            .unwrap();
+        let french = system
+            .groups
+            .iter()
+            .find(|group| group.language == "fr")
+            .unwrap();
+        assert_eq!(english.metrics.reference_speech_ms, 1_000);
+        assert_eq!(french.metrics.reference_speech_ms, 1_000);
+        assert_eq!(
+            english.metrics.reference_speech_ms + french.metrics.reference_speech_ms,
+            2_000
+        );
+        assert_eq!(
+            english
+                .timestamps
+                .as_ref()
+                .unwrap()
+                .turns
+                .as_ref()
+                .unwrap()
+                .matched_turns,
+            1
+        );
+        assert_eq!(
+            french
+                .timestamps
+                .as_ref()
+                .unwrap()
+                .turns
+                .as_ref()
+                .unwrap()
+                .matched_turns,
+            1
+        );
+    }
+
+    #[test]
+    fn diarization_unsupported_groups_count_items_not_segments() {
+        let mut corpus = corpus();
+        corpus.items.truncate(1);
+        corpus.items[0].reference.segments = vec![
+            Segment {
+                language: "zh".into(),
+                text: "你".into(),
+                speaker: Some("A".into()),
+                start_ms: Some(0),
+                end_ms: Some(1_000),
+                words: None,
+            },
+            Segment {
+                language: "zh".into(),
+                text: "好".into(),
+                speaker: Some("B".into()),
+                start_ms: Some(1_000),
+                end_ms: Some(2_000),
+                words: None,
+            },
+        ];
+        let mut run = run(&corpus, "hello", "hello");
+        run.systems.clear();
+        run.models = vec![ModelSpec {
+            name: "diarizer".into(),
+            kind: ModelKind::Diarization,
+            version: "diarizer-1".into(),
+            url: "http://example.test".into(),
+            weight: 1.0,
+            languages: Some(vec!["en".into()]),
+            manifest: None,
+        }];
+        run.diarization.insert(
+            "diarizer".into(),
+            BTreeMap::from([(
+                "a".into(),
+                DiarizationResult {
+                    turns: vec![RecordedTurn {
+                        start_ms: 0,
+                        end_ms: 2_000,
+                        speaker: "S0".into(),
+                    }],
+                    error: None,
+                    latency_ms: None,
+                    audio_ms: None,
+                },
+            )]),
+        );
+        let report = report(&corpus, &run, None, 0.0).unwrap();
+        let system = &report.diarization[0];
+        assert!(system.groups.is_empty());
+        assert_eq!(system.unsupported_groups.len(), 1);
+        assert_eq!(system.unsupported_groups[0].language, "zh");
+        assert_eq!(system.unsupported_groups[0].items, 1);
+    }
+
+    #[test]
+    fn rover_recommendation_requires_dev_split_and_tuning_allowed_items() {
+        let mut corpus = corpus();
+        corpus.schema = 2;
+        corpus.sources.insert(
+            "test".into(),
+            Source {
+                allowed_uses: vec![AllowedUse::Evaluation, AllowedUse::Tuning],
+            },
+        );
+        for item in &mut corpus.items {
+            item.source_id = Some("test".into());
+            item.split = Split::Dev;
+        }
+        let run = run(&corpus, "hello", "hello world");
+        let report = report_split(&corpus, &run, None, 0.0, Some(Split::Dev)).unwrap();
+        let rover = report.rover.as_ref().unwrap();
+        assert!(rover.tuning_eligible);
+        assert_eq!(rover.recommendation, "keep_rover_default");
+
+        corpus.sources.get_mut("test").unwrap().allowed_uses = vec![AllowedUse::Evaluation];
+        let report = report_split(&corpus, &run, None, 0.0, Some(Split::Dev)).unwrap();
+        let rover = report.rover.as_ref().unwrap();
+        assert!(!rover.tuning_eligible);
+        assert_eq!(rover.recommendation, "diagnostic_only");
+
+        corpus.sources.get_mut("test").unwrap().allowed_uses =
+            vec![AllowedUse::Evaluation, AllowedUse::Tuning];
+        for item in &mut corpus.items {
+            item.split = Split::Test;
+        }
+        let report = report_split(&corpus, &run, None, 0.0, Some(Split::Test)).unwrap();
+        let rover = report.rover.as_ref().unwrap();
+        assert!(!rover.tuning_eligible);
+        assert_eq!(rover.recommendation, "diagnostic_only");
+    }
+
+    #[test]
     fn rover_summary_shows_consensus_beating_best_single_model() {
         let corpus = corpus();
         let mut run = run(&corpus, "hello", "hello world");
@@ -2658,11 +3146,40 @@ mod tests {
         assert_eq!(rover.groups_better, 1);
         assert_eq!(rover.groups_worse, 0);
         assert!(rover.beats_best_single);
-        assert_eq!(rover.recommendation, "keep_rover_default");
+        assert!(!rover.tuning_eligible);
+        assert_eq!(rover.recommendation, "diagnostic_only");
         assert!(
             report
                 .render_text()
                 .contains("ROVER vs best single model: mean -50.00 pp")
         );
+    }
+
+    #[test]
+    fn side_by_side_missing_group_uses_each_runs_selected_system() {
+        let mut corpus = corpus();
+        corpus.items.truncate(2);
+        corpus.items[1].reference.segments[0].language = "fr".into();
+        corpus.items[1].reference.segments[0].text = "bonjour".into();
+        let legacy = run(&corpus, "hello world", "hello world");
+        let mut single = run(&corpus, "hello", "hello");
+        single.systems.remove("consensus");
+        single.systems.get_mut("one").unwrap().remove("b");
+        let comparison = compare_runs(
+            &corpus,
+            &[("legacy".into(), &legacy), ("single".into(), &single)],
+            None,
+            0.0,
+            Some(Split::Test),
+        )
+        .unwrap();
+        let french = comparison
+            .groups
+            .iter()
+            .find(|group| group.language == "fr")
+            .unwrap();
+        assert_eq!(french.runs[0].system, "consensus");
+        assert_eq!(french.runs[1].system, "one");
+        assert_eq!(french.runs[1].wer, None);
     }
 }

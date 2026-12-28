@@ -22,6 +22,8 @@ async fn app(primary: Option<String>, fallback: Option<String>) -> (Store, axum:
         .unwrap();
     let stores = std::collections::HashMap::new();
     let app = api::router(api::AppState {
+        cluster: None,
+        shutdown: Default::default(),
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap_or_else(|_| {
@@ -33,6 +35,7 @@ async fn app(primary: Option<String>, fallback: Option<String>) -> (Store, axum:
             )
             .unwrap()
         }),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,

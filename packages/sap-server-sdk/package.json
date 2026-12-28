@@ -14,7 +14,7 @@
   },
   "scripts": {
     "generate:openapi": "cargo run -q --manifest-path ../../services/sap/Cargo.toml -p sap-server --example dump_openapi public > openapi/public.json",
-    "generate:api": "openapi-typescript openapi/public.json -o src/api-types.ts",
+    "generate:api": "openapi-typescript openapi/public.json -o src/api-types.ts --default-non-nullable=false",
     "generate:zod": "bun scripts/generate-zod.mjs",
     "generate:client": "bun scripts/generate-generated.mjs",
     "generate:sdk": "bun run generate:api && bun run generate:zod && bun run generate:client",

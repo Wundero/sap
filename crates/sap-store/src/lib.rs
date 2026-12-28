@@ -2,6 +2,7 @@
 
 mod audit;
 mod auth;
+mod corrections;
 mod grants;
 mod idempotency;
 mod lifecycle;
@@ -14,6 +15,7 @@ pub use audit::{
     NewModelAuditRecord, append_model_audit_tx,
 };
 pub use auth::{ApiKeyPrincipal, OidcPrincipal};
+pub use corrections::CorrectionWindowRecord;
 pub use grants::{
     ConsumedTicket, GrantPrincipal, create_resource_grant_tx, issue_live_ticket_tx,
     issue_principal_live_ticket_tx, revoke_resource_grant_tx,
@@ -99,6 +101,8 @@ pub struct SpeakerRecord {
     pub external_id: String,
     /// Optional display name.
     pub display_name: Option<String>,
+    /// Candidate names used for in-transcript name replacement.
+    pub candidate_names: Vec<String>,
 }
 
 /// A stored speaker sample and its retained audio object.
@@ -112,6 +116,19 @@ pub struct SpeakerSampleRecord {
     pub audio: AudioObject,
     /// Embedding computed from the sample audio.
     pub embedding: Vec<f32>,
+    /// Identifier of the embedding model that produced `embedding`.
+    pub embedding_model: String,
+}
+
+/// A stored speaker sample whose embedding was produced by another model.
+#[derive(Debug, Clone)]
+pub struct StaleSpeakerSample {
+    /// Sample identifier to update.
+    pub sample_id: SpeakerSampleId,
+    /// Retained audio object used to recompute the embedding.
+    pub audio: AudioObject,
+    /// Embedding model currently recorded on the sample.
+    pub embedding_model: String,
 }
 /// A final transcript for one session stream/channel.
 #[derive(Debug, Clone)]
@@ -121,6 +138,19 @@ pub struct SessionTranscript {
     /// Channel identifier for multi-channel sessions.
     pub channel_index: Option<u16>,
     /// Transcript content.
+    pub transcript: Transcript,
+}
+
+/// Latest provisional transcript and processed audio position for one live track.
+#[derive(Debug, Clone)]
+pub struct SessionProvisionalTranscript {
+    /// Stream identifier for multi-stream sessions.
+    pub stream_id: Option<u16>,
+    /// Channel identifier for multi-channel sessions.
+    pub channel_index: Option<u16>,
+    /// Number of 16 kHz mono samples already consumed by live ASR.
+    pub processed_samples: Option<u64>,
+    /// Provisional transcript content.
     pub transcript: Transcript,
 }
 
@@ -237,6 +267,20 @@ pub struct JobSnapshot {
 }
 
 /// Handle to the platform's Postgres database.
+fn validate_embedding(embedding: &[f32]) -> Result<Vec<f64>, StoreError> {
+    if embedding.is_empty() || embedding.len() > 4096 {
+        return Err(StoreError::Validation(
+            "embedding must contain between 1 and 4096 values".into(),
+        ));
+    }
+    if embedding.iter().any(|value| !value.is_finite()) {
+        return Err(StoreError::Validation(
+            "embedding must contain finite values".into(),
+        ));
+    }
+    Ok(embedding.iter().map(|value| f64::from(*value)).collect())
+}
+
 #[derive(Clone)]
 pub struct Store {
     pool: PgPool,
@@ -260,6 +304,21 @@ impl Store {
         let pool = PgPool::connect(database_url).await?;
         sqlx::migrate!("./migrations").run(&pool).await?;
         Ok(Self { pool, webhook_key })
+    }
+
+    /// Connects to Postgres without applying migrations.
+    ///
+    /// Used when a separate migration job has already migrated the schema; `sqlx`
+    /// still serializes normal [`Store::connect`] migrations with a Postgres
+    /// advisory lock, so any number of processes can safely migrate concurrently.
+    #[tracing::instrument(level = "debug", skip_all)]
+    pub async fn connect_without_migrations(database_url: &str) -> Result<Self, StoreError> {
+        let key = webhooks::encryption_key_from_environment()?;
+        let pool = PgPool::connect(database_url).await?;
+        Ok(Self {
+            pool,
+            webhook_key: key,
+        })
     }
 
     /// Returns the connection pool for queries owned by other modules.
@@ -975,6 +1034,130 @@ impl Store {
         Ok(transcript_id)
     }
 
+    /// Loads an intermediate stage result when its audio, policy, and model identity match.
+    #[allow(clippy::too_many_arguments)]
+    #[tracing::instrument(level = "debug", skip_all, fields(job_id = %claim.job_id, stage, stage_index))]
+    pub async fn load_stage_result(
+        &self,
+        claim: &Claim,
+        stage: &str,
+        stage_index: i64,
+        audio_id: AudioObjectId,
+        audio: &Value,
+        policy: &Value,
+        models: &Value,
+    ) -> Result<Option<Value>, StoreError> {
+        if stage.is_empty() || stage.len() > 64 {
+            return Err(StoreError::Validation("invalid stage name".into()));
+        }
+        if stage_index < 0 {
+            return Err(StoreError::Validation(
+                "stage index must not be negative".into(),
+            ));
+        }
+        let result = sqlx::query_scalar::<_, Value>(
+            "SELECT result FROM processing_stage_results \
+             WHERE job_id = $1 AND stage = $2 AND stage_index = $3 \
+               AND tenant_id = $4 AND app_id = $5 \
+               AND audio_id = $6 AND audio = $7 AND policy = $8 AND models = $9",
+        )
+        .bind(claim.job_id.0)
+        .bind(stage)
+        .bind(stage_index)
+        .bind(claim.resource_owner.tenant_id.0)
+        .bind(claim.resource_owner.app_id.0)
+        .bind(audio_id.0)
+        .bind(audio)
+        .bind(policy)
+        .bind(models)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(result)
+    }
+
+    /// Saves an intermediate stage result while the claiming worker still holds its lease.
+    #[allow(clippy::too_many_arguments)]
+    #[tracing::instrument(level = "debug", skip_all, fields(job_id = %claim.job_id, stage, stage_index))]
+    pub async fn save_stage_result(
+        &self,
+        claim: &Claim,
+        stage: &str,
+        stage_index: i64,
+        audio_id: AudioObjectId,
+        audio: &Value,
+        policy: &Value,
+        models: &Value,
+        result: &Value,
+    ) -> Result<(), StoreError> {
+        if stage.is_empty() || stage.len() > 64 {
+            return Err(StoreError::Validation("invalid stage name".into()));
+        }
+        if stage_index < 0 {
+            return Err(StoreError::Validation(
+                "stage index must not be negative".into(),
+            ));
+        }
+        let mut tx = self.pool.begin().await?;
+        let leased = sqlx::query(
+            "SELECT 1 FROM work_items \
+             WHERE id = $1 AND job_id = $2 AND tenant_id = $3 AND app_id = $4 \
+               AND status = 'leased' AND lease_owner = $5 \
+               AND fencing_token = $6 AND lease_expires_at > now() \
+             FOR UPDATE",
+        )
+        .bind(claim.work_id.0)
+        .bind(claim.job_id.0)
+        .bind(claim.resource_owner.tenant_id.0)
+        .bind(claim.resource_owner.app_id.0)
+        .bind(&claim.owner)
+        .bind(claim.fencing_token)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if leased.is_none() {
+            return Err(StoreError::LeaseLost);
+        }
+        let job_audio = sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT audio_id FROM jobs \
+             WHERE id = $1 AND tenant_id = $2 AND app_id = $3",
+        )
+        .bind(claim.job_id.0)
+        .bind(claim.resource_owner.tenant_id.0)
+        .bind(claim.resource_owner.app_id.0)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if job_audio.flatten() != Some(audio_id.0) {
+            return Err(StoreError::Validation(
+                "job audio does not match stage audio".into(),
+            ));
+        }
+        sqlx::query(
+            "INSERT INTO processing_stage_results \
+             (job_id, stage, stage_index, audio_id, audio, policy, models, result, \
+              fencing_token, tenant_id, app_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
+             ON CONFLICT (job_id, stage, stage_index) DO UPDATE \
+             SET audio_id = EXCLUDED.audio_id, audio = EXCLUDED.audio, \
+                 policy = EXCLUDED.policy, models = EXCLUDED.models, \
+                 result = EXCLUDED.result, fencing_token = EXCLUDED.fencing_token, \
+                 updated_at = now()",
+        )
+        .bind(claim.job_id.0)
+        .bind(stage)
+        .bind(stage_index)
+        .bind(audio_id.0)
+        .bind(audio)
+        .bind(policy)
+        .bind(models)
+        .bind(result)
+        .bind(claim.fencing_token)
+        .bind(claim.resource_owner.tenant_id.0)
+        .bind(claim.resource_owner.app_id.0)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Records a failed attempt, either scheduling a retry or failing the work.
     #[tracing::instrument(level = "debug", skip_all, fields(work_id = %claim.work_id, job_id = %claim.job_id))]
     pub async fn fail(
@@ -1027,6 +1210,27 @@ impl Store {
             self.release_job_quota(claim.job_id.0).await?;
         }
         Ok(outcome)
+    }
+
+    /// Releases a claimed work item back to pending without consuming an attempt.
+    ///
+    /// Returns `false` when the caller no longer owns an active lease.
+    #[tracing::instrument(level = "debug", skip_all, fields(work_id = %claim.work_id, job_id = %claim.job_id))]
+    pub async fn release(&self, claim: &Claim) -> Result<bool, StoreError> {
+        let result = sqlx::query(
+            "UPDATE work_items \
+             SET status = 'pending', available_at = now(), lease_owner = NULL, \
+                 lease_expires_at = NULL, attempts = GREATEST(attempts - 1, 0), \
+                 updated_at = now() \
+             WHERE id = $1 AND status = 'leased' AND lease_owner = $2 \
+               AND fencing_token = $3 AND lease_expires_at > now()",
+        )
+        .bind(claim.work_id.0)
+        .bind(&claim.owner)
+        .bind(claim.fencing_token)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
     }
 
     /// Creates an open session targeting a configured destination.
@@ -1315,8 +1519,51 @@ impl Store {
         session_id: SessionId,
         transcript: &Transcript,
     ) -> Result<TranscriptId, StoreError> {
+        self.publish_provisional_transcript_scoped(owner, session_id, None, None, transcript)
+            .await
+    }
+
+    /// Stores a per-stream/channel provisional transcript and processed sample count.
+    ///
+    /// Only the previous provisional transcript for the same stream/channel is
+    /// superseded, so independent live tracks do not overwrite each other.
+    pub async fn publish_provisional_transcript_track(
+        &self,
+        owner: ResourceOwner,
+        session_id: SessionId,
+        stream_id: u16,
+        channel_index: u16,
+        processed_samples: u64,
+        transcript: &Transcript,
+    ) -> Result<TranscriptId, StoreError> {
+        let processed = i64::try_from(processed_samples)
+            .map_err(|_| StoreError::Validation("processed samples too large".into()))?;
+        self.publish_provisional_transcript_scoped(
+            owner,
+            session_id,
+            Some((stream_id, channel_index)),
+            Some(processed),
+            transcript,
+        )
+        .await
+    }
+
+    async fn publish_provisional_transcript_scoped(
+        &self,
+        owner: ResourceOwner,
+        session_id: SessionId,
+        track: Option<(u16, u16)>,
+        processed_samples: Option<i64>,
+        transcript: &Transcript,
+    ) -> Result<TranscriptId, StoreError> {
         let content = serde_json::to_value(transcript)
             .map_err(|error| StoreError::InvalidData(format!("invalid transcript: {error}")))?;
+        let (stream_id, channel_index) = match track {
+            Some((stream_id, channel_index)) => {
+                (Some(i32::from(stream_id)), Some(i32::from(channel_index)))
+            }
+            None => (None, None),
+        };
         let mut tx = self.pool.begin().await?;
         let status: String = sqlx::query_scalar(
             "SELECT status FROM sessions \
@@ -1333,33 +1580,45 @@ impl Store {
         }
         sqlx::query(
             "UPDATE transcripts SET status = 'superseded', updated_at = now() \
-             WHERE session_id = $1 AND status = 'provisional' AND job_id IS NULL",
+             WHERE session_id = $1 AND status = 'provisional' AND job_id IS NULL \
+               AND COALESCE(stream_id, 0) = COALESCE($2, 0) \
+               AND COALESCE(channel_index, 0) = COALESCE($3, 0)",
         )
         .bind(session_id.0)
+        .bind(stream_id)
+        .bind(channel_index)
         .execute(&mut *tx)
         .await?;
         let id = TranscriptId::new();
         sqlx::query(
             "INSERT INTO transcripts \
-             (id, session_id, status, content, tenant_id, app_id) \
-             VALUES ($1, $2, 'provisional', $3, $4, $5)",
+             (id, session_id, status, content, tenant_id, app_id, \
+              stream_id, channel_index, processed_samples) \
+             VALUES ($1, $2, 'provisional', $3, $4, $5, $6, $7, $8)",
         )
         .bind(id.0)
         .bind(session_id.0)
         .bind(&content)
         .bind(owner.tenant_id.0)
         .bind(owner.app_id.0)
+        .bind(stream_id)
+        .bind(channel_index)
+        .bind(processed_samples)
         .execute(&mut *tx)
         .await?;
         sqlx::query(
             "INSERT INTO recording_events \
              (recording_id, event_type, payload, tenant_id, app_id) \
              SELECT r.id, 'transcript', jsonb_build_object( \
-                 'status', 'provisional', 'transcript', $2::jsonb), r.tenant_id, r.app_id \
+                 'status', 'provisional', 'transcript', $2::jsonb, \
+                 'stream_id', $3::int, 'channel_index', $4::int), \
+                 r.tenant_id, r.app_id \
              FROM recordings r WHERE r.session_id = $1",
         )
         .bind(session_id.0)
         .bind(&content)
+        .bind(stream_id)
+        .bind(channel_index)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -1389,6 +1648,50 @@ impl Store {
                 })
             })
             .transpose()
+    }
+
+    /// Returns the latest provisional transcript for each live track.
+    pub async fn get_session_provisional_transcripts(
+        &self,
+        owner: ResourceOwner,
+        session_id: SessionId,
+    ) -> Result<Vec<SessionProvisionalTranscript>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT DISTINCT ON (COALESCE(stream_id, 0), COALESCE(channel_index, 0)) \
+                 content, COALESCE(stream_id, 0) AS stream_id, \
+                 COALESCE(channel_index, 0) AS channel_index, processed_samples \
+             FROM transcripts WHERE session_id = $1 \
+               AND status = 'provisional' AND job_id IS NULL \
+               AND tenant_id = $2 AND app_id = $3 \
+             ORDER BY COALESCE(stream_id, 0), COALESCE(channel_index, 0), \
+                      created_at DESC, id DESC",
+        )
+        .bind(session_id.0)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                let content: Value = row.try_get("content")?;
+                let transcript = serde_json::from_value(content).map_err(|error| {
+                    StoreError::InvalidData(format!("invalid transcript: {error}"))
+                })?;
+                let processed_samples = row
+                    .try_get::<Option<i64>, _>("processed_samples")?
+                    .and_then(|value| u64::try_from(value).ok());
+                Ok(SessionProvisionalTranscript {
+                    stream_id: row
+                        .try_get::<Option<i32>, _>("stream_id")?
+                        .and_then(|value| u16::try_from(value).ok()),
+                    channel_index: row
+                        .try_get::<Option<i32>, _>("channel_index")?
+                        .and_then(|value| u16::try_from(value).ok()),
+                    processed_samples,
+                    transcript,
+                })
+            })
+            .collect()
     }
 
     /// Returns final transcripts for a session grouped by stream/channel.
@@ -2311,10 +2614,19 @@ impl Store {
         owner: ResourceOwner,
         external_id: &str,
         display_name: Option<&str>,
+        candidate_names: &[String],
     ) -> Result<SpeakerId, StoreError> {
         let id = SpeakerId::new();
         let mut tx = self.pool.begin().await?;
-        create_speaker_tx(&mut tx, owner, id, external_id, display_name).await?;
+        create_speaker_tx(
+            &mut tx,
+            owner,
+            id,
+            external_id,
+            display_name,
+            candidate_names,
+        )
+        .await?;
         tx.commit().await?;
         Ok(id)
     }
@@ -2326,7 +2638,7 @@ impl Store {
         id: SpeakerId,
     ) -> Result<Option<SpeakerRecord>, StoreError> {
         let row = sqlx::query(
-            "SELECT id, external_id, display_name FROM speakers \
+            "SELECT id, external_id, display_name, candidate_names FROM speakers \
              WHERE id = $1 AND tenant_id = $2 AND app_id = $3",
         )
         .bind(id.0)
@@ -2341,6 +2653,7 @@ impl Store {
             id: SpeakerId(row.try_get("id")?),
             external_id: row.try_get("external_id")?,
             display_name: row.try_get("display_name")?,
+            candidate_names: row.try_get("candidate_names")?,
         }))
     }
 
@@ -2352,18 +2665,14 @@ impl Store {
         speaker_id: SpeakerId,
         audio: &AudioObject,
         embedding: &[f32],
+        embedding_model: &str,
     ) -> Result<SpeakerSampleId, StoreError> {
-        if embedding.is_empty() || embedding.len() > 4096 {
+        let embedding = validate_embedding(embedding)?;
+        if embedding_model.trim().is_empty() {
             return Err(StoreError::Validation(
-                "embedding must contain between 1 and 4096 values".into(),
+                "embedding model identifier must not be empty".into(),
             ));
         }
-        if embedding.iter().any(|value| !value.is_finite()) {
-            return Err(StoreError::Validation(
-                "embedding must contain finite values".into(),
-            ));
-        }
-        let embedding: Vec<f64> = embedding.iter().map(|value| f64::from(*value)).collect();
         let mut tx = self.pool.begin().await?;
         let owns_speaker = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM speakers \
@@ -2394,13 +2703,14 @@ impl Store {
         let sample_id = SpeakerSampleId::new();
         sqlx::query(
             "INSERT INTO speaker_samples \
-             (id, speaker_id, audio_id, embedding, tenant_id, app_id) \
-             VALUES ($1, $2, $3, $4, $5, $6)",
+             (id, speaker_id, audio_id, embedding, embedding_model, tenant_id, app_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(sample_id.0)
         .bind(speaker_id.0)
         .bind(audio.id.0)
         .bind(&embedding)
+        .bind(embedding_model)
         .bind(owner.tenant_id.0)
         .bind(owner.app_id.0)
         .execute(&mut *tx)
@@ -2416,7 +2726,7 @@ impl Store {
         speaker_id: SpeakerId,
     ) -> Result<Vec<SpeakerSampleRecord>, StoreError> {
         let rows = sqlx::query(
-            "SELECT s.id, s.speaker_id, s.embedding, a.id AS audio_id, \
+            "SELECT s.id, s.speaker_id, s.embedding, s.embedding_model, a.id AS audio_id, \
                     a.destination, a.object_key, a.media_type, a.size_bytes \
              FROM speaker_samples s JOIN audio_objects a ON a.id = s.audio_id \
              WHERE s.speaker_id = $1 AND s.tenant_id = $2 AND s.app_id = $3 \
@@ -2441,19 +2751,79 @@ impl Store {
                         size_bytes: row.try_get("size_bytes")?,
                     },
                     embedding: embedding.into_iter().map(|value| value as f32).collect(),
+                    embedding_model: row.try_get("embedding_model")?,
                 })
             })
             .collect()
     }
 
-    /// Lists every speaker with its sample embeddings for matching.
-    #[tracing::instrument(level = "debug", skip_all)]
+    /// Lists stored samples whose embedding model differs from `current_model`.
+    #[tracing::instrument(level = "debug", skip_all, fields(current_model))]
+    pub async fn list_stale_speaker_samples(
+        &self,
+        current_model: &str,
+    ) -> Result<Vec<StaleSpeakerSample>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT s.id, s.embedding_model, a.id AS audio_id, \
+                    a.destination, a.object_key, a.media_type, a.size_bytes \
+             FROM speaker_samples s JOIN audio_objects a ON a.id = s.audio_id \
+             WHERE s.embedding_model <> $1 \
+             ORDER BY s.created_at",
+        )
+        .bind(current_model)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(StaleSpeakerSample {
+                    sample_id: SpeakerSampleId(row.try_get("id")?),
+                    audio: AudioObject {
+                        id: AudioObjectId(row.try_get("audio_id")?),
+                        destination: row.try_get("destination")?,
+                        object_key: row.try_get("object_key")?,
+                        media_type: row.try_get("media_type")?,
+                        size_bytes: row.try_get("size_bytes")?,
+                    },
+                    embedding_model: row.try_get("embedding_model")?,
+                })
+            })
+            .collect()
+    }
+
+    /// Replaces a sample embedding and records the model that produced it.
+    #[tracing::instrument(level = "debug", skip_all, fields(sample_id = %sample_id, embedding_dim = embedding.len()))]
+    pub async fn update_speaker_sample_embedding(
+        &self,
+        sample_id: SpeakerSampleId,
+        embedding: &[f32],
+        embedding_model: &str,
+    ) -> Result<bool, StoreError> {
+        let embedding = validate_embedding(embedding)?;
+        if embedding_model.trim().is_empty() {
+            return Err(StoreError::Validation(
+                "embedding model identifier must not be empty".into(),
+            ));
+        }
+        let result = sqlx::query(
+            "UPDATE speaker_samples SET embedding = $1, embedding_model = $2 WHERE id = $3",
+        )
+        .bind(&embedding)
+        .bind(embedding_model)
+        .bind(sample_id.0)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    /// Lists every speaker with its sample embeddings from `embedding_model` for matching.
+    #[tracing::instrument(level = "debug", skip_all, fields(embedding_model))]
     pub async fn list_speakers_with_embeddings(
         &self,
         owner: ResourceOwner,
+        embedding_model: &str,
     ) -> Result<Vec<SpeakerWithEmbeddings>, StoreError> {
         let rows = sqlx::query(
-            "SELECT id, external_id, display_name FROM speakers \
+            "SELECT id, external_id, display_name, candidate_names FROM speakers \
              WHERE tenant_id = $1 AND app_id = $2 ORDER BY created_at",
         )
         .bind(owner.tenant_id.0)
@@ -2466,11 +2836,13 @@ impl Store {
                 id: SpeakerId(row.try_get("id")?),
                 external_id: row.try_get("external_id")?,
                 display_name: row.try_get("display_name")?,
+                candidate_names: row.try_get("candidate_names")?,
             };
             let embeddings = self
                 .list_speaker_samples(owner, speaker.id)
                 .await?
                 .into_iter()
+                .filter(|sample| sample.embedding_model == embedding_model)
                 .map(|sample| sample.embedding)
                 .collect();
             output.push(SpeakerWithEmbeddings {
@@ -2989,19 +3361,23 @@ pub async fn create_speaker_tx(
     id: SpeakerId,
     external_id: &str,
     display_name: Option<&str>,
+    candidate_names: &[String],
 ) -> Result<(), StoreError> {
     if external_id.trim().is_empty() {
         return Err(StoreError::Validation(
             "external_id must not be empty".into(),
         ));
     }
+    sap_domain::validate_candidate_names(candidate_names).map_err(StoreError::Validation)?;
     sqlx::query(
-        "INSERT INTO speakers (id, external_id, display_name, tenant_id, app_id) \
-         VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO speakers \
+         (id, external_id, display_name, candidate_names, tenant_id, app_id) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
     )
     .bind(id.0)
     .bind(external_id)
     .bind(display_name)
+    .bind(candidate_names.to_vec())
     .bind(owner.tenant_id.0)
     .bind(owner.app_id.0)
     .execute(&mut **tx)
@@ -3389,6 +3765,83 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn speaker_samples_track_model_and_list_stale_embeddings() {
+        let (_guard, store, _lock) = store().await;
+        let owner = owner();
+        let speaker = store
+            .create_speaker(owner, &format!("s-{}", Uuid::new_v4()), None, &[])
+            .await
+            .unwrap();
+        let audio = AudioObject {
+            id: AudioObjectId::new(),
+            destination: "local".into(),
+            object_key: format!("{}.wav", Uuid::new_v4()),
+            media_type: "audio/wav".into(),
+            size_bytes: 4,
+        };
+        let sample = store
+            .add_speaker_sample(owner, speaker, &audio, &[0.5, 0.25], "legacy-model")
+            .await
+            .unwrap();
+        let stored = store.list_speaker_samples(owner, speaker).await.unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].embedding_model, "legacy-model");
+        let stale = store.list_stale_speaker_samples("new-model").await.unwrap();
+        let entry = stale
+            .iter()
+            .find(|entry| entry.sample_id == sample)
+            .expect("stale sample is listed");
+        assert_eq!(entry.embedding_model, "legacy-model");
+        assert_eq!(entry.audio.id, audio.id);
+        assert!(
+            store
+                .update_speaker_sample_embedding(sample, &[1.0, 0.0], "new-model")
+                .await
+                .unwrap()
+        );
+        let updated = store.list_speaker_samples(owner, speaker).await.unwrap();
+        assert_eq!(updated[0].embedding_model, "new-model");
+        assert_eq!(updated[0].embedding, vec![1.0, 0.0]);
+        assert!(
+            store
+                .list_stale_speaker_samples("new-model")
+                .await
+                .unwrap()
+                .iter()
+                .all(|entry| entry.sample_id != sample)
+        );
+        let second_audio = AudioObject {
+            id: AudioObjectId::new(),
+            destination: "local".into(),
+            object_key: format!("{}.wav", Uuid::new_v4()),
+            media_type: "audio/wav".into(),
+            size_bytes: 4,
+        };
+        store
+            .add_speaker_sample(owner, speaker, &second_audio, &[0.0, 1.0], "new-model")
+            .await
+            .unwrap();
+        let matching = store
+            .list_speakers_with_embeddings(owner, "new-model")
+            .await
+            .unwrap();
+        let entry = matching
+            .iter()
+            .find(|entry| entry.speaker.id == speaker)
+            .expect("speaker is listed");
+        assert_eq!(entry.embeddings, vec![vec![1.0, 0.0], vec![0.0, 1.0]]);
+        let missing = store
+            .list_speakers_with_embeddings(owner, "old-model-2")
+            .await
+            .unwrap();
+        let entry = missing
+            .iter()
+            .find(|entry| entry.speaker.id == speaker)
+            .expect("speaker is listed");
+        assert!(entry.embeddings.is_empty());
+    }
+
     async fn queued_job(store: &Store) -> JobId {
         let audio = AudioObject {
             id: AudioObjectId::new(),
@@ -3584,6 +4037,213 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn stage_results_match_identity_and_reject_stale_writers() {
+        let (_guard, store, _db_lock) = store().await;
+        let job = queued_job(&store).await;
+        let audio_id = store
+            .get_job(owner(), job)
+            .await
+            .unwrap()
+            .unwrap()
+            .job
+            .audio_id;
+        let first = store
+            .claim("worker-a", &[WorkKind::Transcribe], Duration::from_secs(30))
+            .await
+            .unwrap()
+            .unwrap();
+        let audio = serde_json::json!({"id": audio_id.0, "media_type": "audio/wav"});
+        let policy = serde_json::json!({"language": "en"});
+        let models = serde_json::json!({"asr": {"base_url": "model-a"}});
+        store
+            .save_stage_result(
+                &first,
+                "asr_window",
+                0,
+                audio_id,
+                &audio,
+                &policy,
+                &models,
+                &serde_json::json!({"text": "first"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .load_stage_result(&first, "asr_window", 0, audio_id, &audio, &policy, &models)
+                .await
+                .unwrap(),
+            Some(serde_json::json!({"text": "first"}))
+        );
+        assert!(
+            store
+                .load_stage_result(
+                    &first,
+                    "asr_window",
+                    0,
+                    audio_id,
+                    &serde_json::json!({"id": audio_id.0, "media_type": "audio/ogg"}),
+                    &policy,
+                    &models,
+                )
+                .await
+                .unwrap()
+                .is_none(),
+            "changed audio identity must not reuse a saved result"
+        );
+        assert!(
+            store
+                .load_stage_result(
+                    &first,
+                    "asr_window",
+                    0,
+                    audio_id,
+                    &audio,
+                    &serde_json::json!({"language": "fr"}),
+                    &models,
+                )
+                .await
+                .unwrap()
+                .is_none(),
+            "changed policy must not reuse a saved result"
+        );
+        let other_models = serde_json::json!({"asr": {"base_url": "model-b"}});
+        assert!(
+            store
+                .load_stage_result(
+                    &first,
+                    "asr_window",
+                    0,
+                    audio_id,
+                    &audio,
+                    &policy,
+                    &other_models,
+                )
+                .await
+                .unwrap()
+                .is_none(),
+            "changed model identity must not reuse a saved result"
+        );
+
+        sqlx::query("UPDATE work_items SET lease_expires_at = now() - interval '1 second'")
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let second = store
+            .claim("worker-b", &[WorkKind::Transcribe], Duration::from_secs(30))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(second.fencing_token, first.fencing_token + 1);
+        assert!(matches!(
+            store
+                .save_stage_result(
+                    &first,
+                    "asr_window",
+                    0,
+                    audio_id,
+                    &audio,
+                    &policy,
+                    &models,
+                    &serde_json::json!({"text": "stale"}),
+                )
+                .await,
+            Err(StoreError::LeaseLost)
+        ));
+        assert_eq!(
+            store
+                .load_stage_result(&second, "asr_window", 0, audio_id, &audio, &policy, &models)
+                .await
+                .unwrap(),
+            Some(serde_json::json!({"text": "first"}))
+        );
+
+        store
+            .save_stage_result(
+                &second,
+                "asr_window",
+                0,
+                audio_id,
+                &audio,
+                &policy,
+                &other_models,
+                &serde_json::json!({"text": "second"}),
+            )
+            .await
+            .unwrap();
+        assert!(
+            store
+                .load_stage_result(&second, "asr_window", 0, audio_id, &audio, &policy, &models)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            store
+                .load_stage_result(
+                    &second,
+                    "asr_window",
+                    0,
+                    audio_id,
+                    &audio,
+                    &policy,
+                    &other_models,
+                )
+                .await
+                .unwrap(),
+            Some(serde_json::json!({"text": "second"}))
+        );
+    }
+
+    #[tokio::test]
+    async fn retention_deletes_intermediate_stage_results() {
+        let (_guard, store, _db_lock) = store().await;
+        let job = queued_job(&store).await;
+        let audio_id = store
+            .get_job(owner(), job)
+            .await
+            .unwrap()
+            .unwrap()
+            .job
+            .audio_id;
+        let claim = store
+            .claim("worker", &[WorkKind::Transcribe], Duration::from_secs(30))
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .save_stage_result(
+                &claim,
+                "asr_window",
+                0,
+                audio_id,
+                &serde_json::json!({"id": audio_id.0}),
+                &serde_json::json!({"language": "en"}),
+                &serde_json::json!({"asr": "model-a"}),
+                &serde_json::json!({"text": "cached"}),
+            )
+            .await
+            .unwrap();
+        store.complete(&claim, serde_json::json!({})).await.unwrap();
+        sqlx::query("UPDATE jobs SET updated_at = now() - interval '1 day' WHERE id = $1")
+            .bind(job.0)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        store
+            .prune_finished_jobs(Duration::from_secs(3600))
+            .await
+            .unwrap();
+        let remaining: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM processing_stage_results WHERE job_id = $1")
+                .bind(job.0)
+                .fetch_one(store.pool())
+                .await
+                .unwrap();
+        assert_eq!(remaining, 0);
+    }
+
+    #[tokio::test]
     async fn claim_respects_queue_partition_and_priority() {
         let (_guard, store, _db_lock) = store().await;
         let audio = AudioObject {
@@ -3723,6 +4383,9 @@ mod tests {
                     status: sap_domain::TranscriptStatus::Final,
                     language: Some("en".into()),
                     utterances: Vec::new(),
+                    model_provenance: Vec::new(),
+                    skipped_speaker_ids: Vec::new(),
+                    warnings: Vec::new(),
                 },
             )
             .await
@@ -3776,6 +4439,9 @@ mod tests {
                     status: sap_domain::TranscriptStatus::Final,
                     language: Some("new".into()),
                     utterances: Vec::new(),
+                    model_provenance: Vec::new(),
+                    skipped_speaker_ids: Vec::new(),
+                    warnings: Vec::new(),
                 },
             )
             .await
@@ -3915,6 +4581,9 @@ mod tests {
                     status: sap_domain::TranscriptStatus::Final,
                     language: Some("en".into()),
                     utterances: Vec::new(),
+                    model_provenance: Vec::new(),
+                    skipped_speaker_ids: Vec::new(),
+                    warnings: Vec::new(),
                 },
             )
             .await

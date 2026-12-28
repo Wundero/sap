@@ -1,16 +1,38 @@
 //! Shared domain types for the speech platform.
 
+mod correction;
 mod identity;
+mod keyterms;
 mod recording;
 mod session;
+mod speakers;
 mod transcript;
 
+pub use correction::{
+    CorrectionEvent, CorrectionKind, CorrectionMode, CorrectionRange, CorrectionSpan,
+    DEFAULT_WINDOW_LIFETIME_SECONDS, MAX_TURN_COUNT, MAX_WINDOW_LIFETIME_SECONDS, MIN_TURN_COUNT,
+    MIN_WINDOW_LIFETIME_SECONDS, RollingCorrectionConfig,
+};
 pub use identity::{ApiKeyId, AppId, PrincipalId, ResourceKind, ResourceOwner, TenantId};
+pub use keyterms::{
+    FindReplaceEntry, KeytermEntry, KeytermMatch, MAX_FIND_REPLACE_ENTRIES,
+    MAX_FIND_REPLACE_KEY_CHARS, MAX_FIND_REPLACE_KEYS, MAX_FIND_REPLACE_TOTAL_CHARS,
+    MAX_FIND_REPLACE_VALUE_CHARS, MAX_KEYTERM_CHARS, MAX_KEYTERMS, MAX_KEYTERMS_TOTAL_CHARS,
+    MAX_PROMPT_CHARS, PREMADE_MODES, validate_find_replace, validate_keyterms, validate_prompt,
+};
 pub use recording::{
     RecordingId, RecordingPartStatus, RecordingSource, RecordingStatus, derive_recording_status,
 };
 pub use session::{ConversationState, DraftAnnotation, DraftMode, SessionId, SessionStatus};
-pub use transcript::{Speaker, Transcript, TranscriptStatus, Utterance, Word};
+pub use speakers::{
+    MAX_CANDIDATE_NAME_CHARS, MAX_CANDIDATE_NAMES, MAX_CANDIDATE_NAMES_TOTAL_CHARS,
+    MAX_CHANNEL_SPEAKERS, MAX_SPEAKER_ID_BYTES, MAX_SPEAKER_IDS, MAX_SPEAKER_LABEL_CHARS,
+    MAX_SPEAKER_LABELS, validate_candidate_names, validate_speaker_ids, validate_speaker_labels,
+};
+pub use transcript::{
+    ModelProvenance, ModelPurpose, ModelStatus, Speaker, Transcript, TranscriptStatus, Utterance,
+    Word,
+};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -99,7 +121,7 @@ impl WorkKind {
 }
 
 /// Lifecycle of a durable job.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum JobStatus {
     /// Waiting for work to complete.
@@ -163,5 +185,15 @@ mod tests {
         assert_eq!(JobId::new().0.get_version_num(), 7);
         assert_eq!(SessionId::new().0.get_version_num(), 7);
         assert_eq!(RecordingId::new().0.get_version_num(), 7);
+    }
+
+    #[test]
+    fn word_estimated_flag_defaults_for_legacy_json() {
+        let word: Word =
+            serde_json::from_str(r#"{"start_ms":0,"end_ms":500,"text":"hello","confidence":0.9}"#)
+                .unwrap();
+        assert!(!word.estimated);
+        let serialized = serde_json::to_value(&word).unwrap();
+        assert_eq!(serialized["estimated"], false);
     }
 }

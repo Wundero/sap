@@ -26,15 +26,18 @@ pub struct AppState {
     pub store: Store,
     pub auth: AuthService,
     pub audio_stores: AudioStoreRegistry,
+    pub speaker_sources: crate::speaker_sources::SpeakerSourceRegistry,
     pub embedder: Option<Arc<dyn Embedder>>,
     pub live_transcriber: Option<Arc<dyn Transcriber>>,
     pub pipeline: Option<Arc<crate::model_pipeline::ModelPipelineRuntime>>,
+    pub cluster: Option<sap_cluster::ClusterHandle>,
     pub tts: Option<Arc<crate::tts::TtsService>>,
     pub agent: Option<Arc<crate::agent::AgentService>>,
     pub acoustic_wake: Option<Arc<dyn sap_wake::AcousticWakeBackend>>,
     pub models: Option<Arc<crate::models::ModelStore>>,
     pub compliance: crate::compliance::RuntimeCompliance,
     pub audit: crate::config::AuditConfig,
+    pub shutdown: crate::shutdown::Shutdown,
 }
 
 macro_rules! register_routes {
@@ -163,6 +166,9 @@ pub fn router_with_inventory(state: AppState) -> (Router, Vec<(&'static str, &'s
         "/v1/admin/apps/{app_id}/destinations" => [
             post: crate::admin::allow_destination
         ],
+        "/v1/admin/apps/{app_id}/speaker-sources" => [
+            post: crate::admin::allow_speaker_source
+        ],
         "/v1/admin/oidc-identities" => [post: crate::admin::bind_oidc],
         "/v1/admin/worker-keys" => [post: crate::admin::create_worker_key],
         "/v1/admin/quotas" => [post: crate::admin::set_quota],
@@ -173,11 +179,19 @@ pub fn router_with_inventory(state: AppState) -> (Router, Vec<(&'static str, &'s
         Router::<AppState>::new(),
         inventory,
         "/health" => [get: health],
+        "/ready" => [get: ready],
         "/openapi/public.json" => [get: crate::openapi::public_openapi],
     );
     let router = Router::new()
         .merge(public)
         .merge(protected)
+        .route("/docs", get(crate::docs::public_docs))
+        .route("/admin/docs", get(crate::docs::admin_docs))
+        .route("/docs/assets/swagger-ui.css", get(crate::docs::swagger_css))
+        .route(
+            "/docs/assets/swagger-ui-bundle.js",
+            get(crate::docs::swagger_bundle),
+        )
         .with_state(state);
     (router, inventory)
 }
@@ -332,15 +346,50 @@ fn ticket_target(path: &str) -> Option<(sap_domain::ResourceKind, Uuid, &'static
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/health",
+    operation_id = "health",
+    tag = "system",
+    summary = "Check server health",
+    responses((status = 200, description = "Successful response"))
+)]
 async fn health() -> &'static str {
     "ok"
 }
 
-#[derive(Deserialize)]
-struct UploadQuery {
-    destination: Option<String>,
+#[utoipa::path(
+    get,
+    path = "/ready",
+    operation_id = "ready",
+    tag = "system",
+    summary = "Check server readiness",
+    responses((status = 200, description = "Successful response"))
+)]
+async fn ready(State(state): State<AppState>) -> (StatusCode, &'static str) {
+    if state.shutdown.is_draining() {
+        (StatusCode::SERVICE_UNAVAILABLE, "draining")
+    } else {
+        (StatusCode::OK, "ready")
+    }
 }
 
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct UploadQuery {
+    pub destination: Option<String>,
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/audio",
+    operation_id = "uploadAudio",
+    tag = "audio",
+    summary = "Upload complete audio",
+    params(UploadQuery),
+    request_body(content = inline(crate::wire::BinaryBody), content_type = "application/octet-stream"),
+    responses((status = 200, description = "Successful response", body = crate::wire::UploadedAudio))
+)]
 async fn upload_audio(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -469,17 +518,32 @@ async fn upload_audio(
     })))
 }
 
-#[derive(Deserialize)]
-struct CreateJob {
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreateJob {
+    #[schema(value_type = Uuid)]
     audio_id: AudioObjectId,
     #[serde(default)]
+    #[schema(value_type = crate::wire::TranscribePolicy)]
     policy: Value,
     #[serde(default)]
+    #[schema(nullable = false)]
     queue: Option<String>,
     #[serde(default)]
+    #[schema(nullable = false)]
     priority: Option<i16>,
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/jobs",
+    operation_id = "createJob",
+    tag = "jobs",
+    summary = "Create a transcription job",
+    params(crate::wire::IdempotencyKeyHeader),
+    request_body = CreateJob,
+    responses((status = 200, description = "Successful response", body = crate::wire::CreatedJob))
+)]
 async fn create_job(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -506,37 +570,45 @@ async fn create_job(
     } else {
         request.policy
     };
+    sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
     let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+    crate::speaker_sources::validate_policy(&state, owner, &mut policy, &requirements).await?;
     crate::compliance::validate_backends(&state, &requirements).await?;
     let mut audit_records =
         crate::audit::plan_session_audit(&state, &requirements, &policy, None, None, None).await?;
     let queue = request.queue.unwrap_or_else(|| "default".into());
     let priority = request.priority.unwrap_or(0);
     let Some(key) = key else {
-        let reservation =
-            crate::quotas::Reservation::create(&state, owner, None, "concurrent_jobs", 1, 86_400)
-                .await?;
-        let id = state
+        let reservation_id = Uuid::now_v7();
+        let sinks = state.audit.sink_names();
+        let mut tx = state
             .store
-            .create_job_in(owner, request.audio_id, policy, &queue, priority)
+            .pool()
+            .begin()
             .await
-            .map_err(map_job_error)?;
+            .map_err(sap_store::StoreError::from)?;
+        sap_store::reserve_quota_in_tx(
+            &mut tx,
+            reservation_id,
+            owner,
+            None,
+            &[sap_store::QuotaRequest {
+                dimension: "concurrent_jobs".into(),
+                amount: 1,
+            }],
+            86_400,
+        )
+        .await?;
+        let id =
+            sap_store::create_job_in_tx(&mut tx, owner, request.audio_id, policy, &queue, priority)
+                .await
+                .map_err(map_job_error)?;
         for record in &mut audit_records {
             record.job_id = Some(id);
         }
-        if let Err(error) = crate::audit::append_session_audit(&state, owner, &audit_records).await
-        {
-            let _ = sqlx::query("DELETE FROM jobs WHERE id = $1")
-                .bind(id.0)
-                .execute(state.store.pool())
-                .await;
-            return Err(error);
-        }
-        state
-            .store
-            .set_job_quota_reservation(owner, id, reservation.id())
-            .await?;
-        let _ = reservation.disarm();
+        sap_store::append_model_audit_tx(&mut tx, owner, &audit_records, &sinks).await?;
+        sap_store::set_job_quota_reservation_tx(&mut tx, owner, id, reservation_id).await?;
+        tx.commit().await.map_err(sap_store::StoreError::from)?;
         return Ok(Json(json!({"id": id, "queue": queue, "priority": priority})).into_response());
     };
 
@@ -596,6 +668,15 @@ fn map_job_error(error: sap_store::StoreError) -> ApiError {
     }
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/jobs/{job_id}",
+    operation_id = "getJob",
+    tag = "jobs",
+    summary = "Get a job",
+    params(("job_id" = Uuid, Path)),
+    responses((status = 200, description = "Successful response", body = crate::wire::Job))
+)]
 async fn get_job(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,

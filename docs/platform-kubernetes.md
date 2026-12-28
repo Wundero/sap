@@ -1,0 +1,266 @@
+# Kubernetes and EKS deployment
+
+The Helm chart in [`charts/sap`](../charts/sap) deploys the platform as separate
+workloads on any Kubernetes cluster, with EKS/Karpenter examples included. It deploys:
+
+- `api` — the public HTTP/WebSocket `sap-server` process (`SAP_ROLES=api`).
+- `worker` — the asynchronous `sap-server` process (`SAP_ROLES=worker`).
+- Six independent model services (`onnx-whisper`, `onnx-parakeet`,
+  `onnx-diarization`, `vllm-qwen3-asr`, `vllm-qwen3-tts`, `torch-chatterbox`).
+
+Each component has its own Deployment, replica count, resources, image, env, probes,
+and optional HorizontalPodAutoscaler. Model services are only exposed through
+ClusterIP Services. Postgres and S3/SeaweedFS are external dependencies configured
+through values or a TOML config mounted from a ConfigMap/Secret.
+
+## Install
+
+Build and push the images to your registry (the Compose stack shows the Dockerfiles),
+create a model-weights PVC if you use model services, then install the chart:
+
+```bash
+helm lint charts/sap
+helm upgrade --install sap charts/sap \
+  --namespace sap --create-namespace \
+  -f charts/sap/examples/eks-values.yaml
+```
+
+The chart's default secret values are placeholders. Supply real credentials through
+`secrets.data` (simple installs) or, preferably, `secrets.existingSecret` with the keys
+`database-url`, `worker-key`, `internal-token`, and `webhook-encryption-key` (key names
+are configurable under `secrets.keys`). A worker only starts once `worker-key` is an
+active credential from `POST /v1/admin/worker-keys`.
+
+Bootstrap the first sysadmin key once against the installed API:
+
+```bash
+kubectl -n sap exec -it deploy/sap-api -- \
+  env SAP_BOOTSTRAP_CONFIRM=1 sap bootstrap-sysadmin
+```
+
+The same binary can be run as a one-off migration or bootstrap job. Use
+`SAP_CONFIG`/`sapConfig` for file-only configuration such as S3 destinations:
+
+```toml
+[audio]
+default_destination = "archive"
+
+[audio.destinations.archive]
+type = "s3"
+endpoint = "https://s3.us-east-1.amazonaws.com"
+bucket = "sap-audio-us-east-1"
+region = "us-east-1"
+# Omit access_key_id/secret_access_key to use the AWS workload identity chain.
+```
+
+## Separately scaled roles
+
+`api.replicaCount` and `worker.replicaCount` are independent; model services have
+their own `replicaCount` under `modelServices.<name>`. Optional HPA blocks exist for
+API, worker, and each model service:
+
+```yaml
+api:
+  replicaCount: 2
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+worker:
+  replicaCount: 3
+  concurrency: 2
+```
+
+Workers can also be scaled by increasing `worker.concurrency` inside each pod. Model
+services scale by replicas (one GPU per replica by default); set
+`modelServices.<name>.gpu.count` when a pod needs multiple GPUs or `gpu.enabled: false`
+for CPU-only pools. The API and worker must see the same audio store: prefer S3 via
+`sapConfig`, or enable `audio.persistence` with a ReadWriteMany PVC (for example EFS).
+A chart-created audio PVC carries `helm.sh/resource-policy: keep`, so `helm uninstall`
+leaves the PVC and stored audio intact; delete the PVC manually when the data is no
+longer needed.
+
+## Database migrations with several replicas
+
+The chart runs `sap migrate` as a `pre-install,pre-upgrade` Helm hook Job before
+rolling out the API and worker. The job uses `backoffLimit`, a deadline, and
+`hook-delete-policy: before-hook-creation,hook-succeeded`; override its image with
+`migrations.image` if needed.
+
+Both safety layers are enabled by default:
+
+1. The hook applies migrations once before a Helm rollout.
+2. API and worker processes still apply embedded migrations on startup unless
+   `migrations.runOnStart=false` (or `SAP_MIGRATE_ON_START=false`). `sqlx`'s Postgres
+   migrator takes a database advisory lock, checks `_sqlx_migrations`, and applies
+   each migration transactionally, so concurrent replicas serialize instead of
+   duplicating work. `Store::connect_without_migrations` supports the skip path.
+
+When using GitOps/`kubectl apply` without Helm hooks, leave `migrations.runOnStart=true`
+or run `sap migrate` as a Job before updating Deployments. Keep migrations
+backward-compatible during rolling updates: old pods may run briefly beside the new
+schema.
+
+## Secrets and workload identity
+
+`secrets.create=true` creates a Secret from `secrets.data`; setting
+`secrets.existingSecret` uses a pre-created Secret instead (recommended with External
+Secrets Operator/Secrets Manager). Empty optional values are omitted from the created
+Secret so their env vars remain unset rather than set to an empty string (the webhook
+encryption key must be 64 hex characters when set). The pre-install/pre-upgrade
+migration hook reads `DATABASE_URL` from a secretKeyRef; when the chart creates the
+Secret it also creates a short-lived hook Secret at hook-weight `-10` so the hook can
+run before regular resources exist, and deletes it after success.
+
+For AWS access from S3 destinations, configure a shared ServiceAccount:
+
+```yaml
+serviceAccount:
+  create: true
+  name: sap-platform
+  annotations:
+    # EKS IRSA:
+    eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/sap-platform
+```
+
+With IRSA, EKS injects `AWS_ROLE_ARN` and `AWS_WEB_IDENTITY_TOKEN_FILE` and the
+`object_store` S3 credential chain uses those credentials. With EKS Pod Identity,
+remove the annotation and create a Pod Identity association for the ServiceAccount;
+use `serviceAccount.annotations` for any provider-specific annotations. Static keys,
+`AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY`, or `AWS_WEB_IDENTITY_TOKEN_FILE` can be
+set through `api.env`/`worker.env` or `extraEnv` if you do not use workload identity.
+For secret-manager webhook keys, set `SAP_WEBHOOK_ENCRYPTION_KEY_FILE`/`_COMMAND`
+through `env`/`extraEnv` instead of the inline key.
+
+Probes are fully configurable as Kubernetes probe objects:
+
+```yaml
+api:
+  livenessProbe:
+    httpGet: {path: /health, port: http}
+  readinessProbe:
+    httpGet: {path: /ready, port: http}
+modelServices:
+  vllm-qwen3-asr:
+    startupProbe:
+      httpGet: {path: /health, port: http}
+      periodSeconds: 5
+      failureThreshold: 60
+```
+
+API readiness uses `/ready`, which becomes `503` immediately on SIGTERM while liveness
+stays `/health`; `shutdown.timeoutSeconds` (default 25) matches the server drain grace
+and `terminationGracePeriodSeconds` defaults to 45 to cover drain plus release work.
+Worker pods have no HTTP listener and therefore no HTTP probes; they drain on SIGTERM.
+
+## GPU scheduling and Karpenter on EKS
+
+GPU model services (`vllm-qwen3-asr`, `vllm-qwen3-tts`, `torch-chatterbox`) request
+`nvidia.com/gpu` in both requests and limits (`gpu.enabled: true`, `gpu.count: 1`) and
+tolerate the common `nvidia.com/gpu:NoSchedule` taint. They also support
+`nodeSelector`, `affinity`, `topologySpreadConstraints`, `runtimeClassName`, and
+`priorityClassName`. The GPU values intentionally leave `nodeSelector` empty so
+Karpenter can provision a GPU node in response to the resource request.
+
+Install the NVIDIA device plugin (or NVIDIA GPU Operator) on EKS and use the
+Karpenter AL2023 NVIDIA-compatible AMIs. Example Karpenter v1 resources:
+
+```yaml
+apiVersion: karpenter.k8s.aws/v1
+kind: EC2NodeClass
+metadata:
+  name: sap-gpu
+spec:
+  amiFamily: AL2023
+  role: KarpenterNodeRole-sap
+  subnetSelectorTerms:
+    - tags:
+        karpenter.sh/discovery: sap-cluster
+  securityGroupSelectorTerms:
+    - tags:
+        karpenter.sh/discovery: sap-cluster
+  blockDeviceMappings:
+    - deviceName: /dev/xvda
+      ebs:
+        volumeSize: 100Gi
+        volumeType: gp3
+---
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: sap-gpu
+spec:
+  disruption:
+    consolidationPolicy: WhenEmptyOrUnderutilized
+    consolidateAfter: 1m
+  template:
+    spec:
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: sap-gpu
+      taints:
+        - key: nvidia.com/gpu
+          value: "true"
+          effect: NoSchedule
+      requirements:
+        - key: kubernetes.io/arch
+          operator: In
+          values: ["amd64"]
+        - key: karpenter.k8s.aws/instance-gpu-count
+          operator: Gt
+          values: ["0"]
+        - key: karpenter.k8s.aws/instance-gpu-manufacturer
+          operator: In
+          values: ["nvidia"]
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: ["on-demand", "spot"]
+        - key: karpenter.k8s.aws/instance-family
+          operator: In
+          values: ["g5", "g6", "g6e", "p5"]
+```
+
+Adjust subnet/security-group discovery tags, IAM role, AMI family, and instance
+families for your account. Add a matching CPU NodePool for the API, worker, and CPU
+model pods. GPU pods tolerate the taint by default; if your NodePool uses a different
+taint, set `tolerations` on each GPU model service. Model images do not bake weights
+in; mount a shared `modelServiceDefaults.volumes`/`volumeMounts` PVC (EFS or an
+initialized EBS volume) at `/models`, with the same layout as `docker/models`:
+
+```yaml
+modelServiceDefaults:
+  volumeMounts:
+    - name: models
+      mountPath: /models
+      readOnly: true
+  volumes:
+    - name: models
+      persistentVolumeClaim:
+        claimName: sap-models
+```
+
+## Network policy and private model services
+
+Every enabled model service is a `ClusterIP` Service with a NetworkPolicy that only
+allows ingress on the model port from pods in the same release with component label
+`api` or `worker`. There is no model Ingress template and no public exposure path.
+Enable a CNI that enforces NetworkPolicy (for example the EKS VPC CNI network policy
+controller or Cilium); otherwise policies are rendered but not enforced. Some CNIs
+also subject kubelet HTTP probes to policy: if model probes time out, add the node
+CIDR or monitoring namespace with `networkPolicy.modelExtraIngress`, and keep
+`SAP_INTERNAL_TOKEN` set for defense in depth.
+
+The API Service is `ClusterIP` by default; enable `api.ingress` (for example with the
+AWS Load Balancer Controller) when external access is required. WebSockets work over
+the same Ingress; configure timeouts/idle annotations as needed for live streams.
+
+## Validation and CI
+
+`scripts/check-helm-chart.sh` runs `helm lint` and renders default, EKS example, and
+upgrade manifests, asserting the separate workloads, `SAP_CONFIG` wiring, migration
+hook, probes, GPU resources, ClusterIP model Services, and one NetworkPolicy per model
+service. CI runs
+that script and installs the chart on a kind cluster with a fresh Postgres, two API
+replicas, and a pre-install migration hook, then checks `/ready` through the Service.

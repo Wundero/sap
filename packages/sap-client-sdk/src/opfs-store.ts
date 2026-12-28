@@ -99,9 +99,9 @@ export function highestAckedForChannel(state: StoreState, channel: number): numb
  * - a channel-`c` chunk with seq `s` is UNACKED iff `s >= watermark`,
  *   equivalently `s > highestAckedForChannel(state, c)` where that value is
  *   `watermark - 1`;
- * - `pruneChunks(watermark, c)` sets channel `c`'s acked watermark to
- *   `watermark - 1` and removes channel-`c` pending chunks with
- *   `seq < watermark`;
+ * - `pruneChunks(watermark, c)` advances channel `c`'s acked watermark to
+ *   `max(current, watermark - 1)` (duplicate/out-of-order acks never regress it)
+ *   and removes channel-`c` pending chunks with `seq < watermark`;
  * - `getUnackedChunks()` returns pending chunks whose `seq` exceeds their own
  *   channel's acked watermark;
  * - the initial acked watermark for every channel is -1 (nothing acked).
@@ -241,21 +241,23 @@ export class MemoryStore implements OPFSStore {
 
   public async pruneChunks(watermark: number, channel = 0): Promise<void> {
     const session = this.requireSession();
+    const previous = highestAckedForChannel(session.state, channel);
+    const acked = Math.max(previous, watermark - 1);
     if (channel === 0) {
-      session.state.highestAckedSequence = watermark - 1;
+      session.state.highestAckedSequence = acked;
     } else {
       session.state.highestAckedByChannel = {
         ...session.state.highestAckedByChannel,
-        [String(channel)]: watermark - 1,
+        [String(channel)]: acked,
       };
     }
     for (const pending of session.state.pendingChunks) {
-      if (pendingChannel(pending) === channel && pending.seq < watermark) {
+      if (pendingChannel(pending) === channel && pending.seq <= acked) {
         session.frames.delete(pendingKey(pending));
       }
     }
     session.state.pendingChunks = session.state.pendingChunks.filter(
-      (p) => pendingChannel(p) !== channel || p.seq >= watermark,
+      (p) => pendingChannel(p) !== channel || p.seq > acked,
     );
   }
 

@@ -316,32 +316,57 @@ impl ValidatedPipeline {
         internal_token: Option<&str>,
         window_ms: u64,
     ) -> Result<BuiltPipeline, ModelError> {
+        self.build_with_weights(backends, internal_token, window_ms, &BTreeMap::new())
+            .await
+    }
+
+    /// Builds runtime stages, supplying verified local weight paths for in-process backends.
+    pub async fn build_with_weights(
+        &self,
+        backends: &BackendRegistry,
+        internal_token: Option<&str>,
+        window_ms: u64,
+        weights: &BTreeMap<String, PathBuf>,
+    ) -> Result<BuiltPipeline, ModelError> {
         let mut asr_models = Vec::with_capacity(self.asr.len());
         for slot in &self.asr {
             let factory = bindings_factory(backends, &slot.model, StageKind::Asr)?;
             let options = BackendOptions {
                 internal_token: internal_token.map(str::to_owned),
                 base_url: slot.url.clone(),
+                weights_path: weights.get(&weight_key(&slot.model)).cloned(),
             };
             let stage = factory.build_asr(slot.model.clone(), &options).await?;
-            let transcriber: Box<dyn Transcriber> = stage;
+            let stage: Box<dyn Transcriber> = stage;
+            let transcriber: Arc<dyn Transcriber> = Arc::from(stage);
             asr_models.push((transcriber, slot.weight));
         }
-        let base: Box<dyn Transcriber> = if asr_models.len() == 1 {
-            asr_models
-                .pop()
+        let preview = asr_models
+            .first()
+            .expect("validated pipeline has at least one ASR model")
+            .0
+            .clone();
+        let voting_models: Vec<(Box<dyn Transcriber>, f32)> = asr_models
+            .into_iter()
+            .map(|(transcriber, weight)| {
+                (
+                    Box::new(SharedTranscriber(transcriber)) as Box<dyn Transcriber>,
+                    weight,
+                )
+            })
+            .collect();
+        let base: Box<dyn Transcriber> = if voting_models.len() == 1 {
+            voting_models
+                .into_iter()
+                .next()
                 .expect("validated pipeline has at least one ASR model")
                 .0
         } else {
-            Box::new(MultiModelTranscriber::new(asr_models))
+            Box::new(MultiModelTranscriber::new(voting_models))
         };
-        let asr: Arc<dyn Transcriber> = Arc::from(base);
-        let chunked: Box<dyn Transcriber> = Box::new(ChunkedTranscriber::new(
-            Box::new(SharedTranscriber(asr.clone())),
-            window_ms,
-        ));
+        let chunked: Box<dyn Transcriber> = Box::new(ChunkedTranscriber::new(base, window_ms));
         let diarizer = if let Some(diarization) = &self.diarization {
-            Some(build_diarizer(diarization, backends, internal_token).await?)
+            Some(build_diarizer(diarization, backends, internal_token, weights).await?)
         } else {
             None
         };
@@ -355,6 +380,7 @@ impl ValidatedPipeline {
             let options = BackendOptions {
                 internal_token: internal_token.map(str::to_owned),
                 base_url: slot.url.clone(),
+                weights_path: weights.get(&weight_key(&slot.model)).cloned(),
             };
             let stage = factory.build_asr(slot.model.clone(), &options).await?;
             let inner: Box<dyn Transcriber> = stage;
@@ -368,7 +394,7 @@ impl ValidatedPipeline {
         }
         Ok(BuiltPipeline {
             bindings: self.clone(),
-            asr,
+            asr: preview,
             transcriber,
             shadow,
         })
@@ -398,6 +424,23 @@ impl Transcriber for SharedTranscriber {
     ) -> Result<sap_domain::Transcript, TranscribeError> {
         self.0.transcribe_source(url, policy).await
     }
+
+    fn model_identity(&self) -> serde_json::Value {
+        self.0.model_identity()
+    }
+
+    async fn transcribe_tracked(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn crate::StageStore>,
+    ) -> Result<sap_domain::Transcript, TranscribeError> {
+        self.0.transcribe_tracked(audio, policy, stages).await
+    }
+}
+
+fn weight_key(binding: &ModelBinding) -> String {
+    format!("{}@{}", binding.id, binding.version)
 }
 
 /// Runtime stages built from a validated pipeline.
@@ -460,7 +503,7 @@ pub async fn prepare_pipeline_weights(
 ) -> Result<BTreeMap<String, PathBuf>, ModelError> {
     let mut unique = BTreeMap::new();
     for binding in pipeline.model_bindings() {
-        let key = format!("{}@{}", binding.id, binding.version);
+        let key = weight_key(binding);
         unique.entry(key).or_insert_with(|| binding.clone());
     }
     let mut paths = BTreeMap::new();
@@ -646,12 +689,14 @@ async fn build_diarizer(
     diarization: &ValidatedDiarization,
     backends: &BackendRegistry,
     internal_token: Option<&str>,
+    weights: &BTreeMap<String, PathBuf>,
 ) -> Result<Box<dyn Diarizer>, ModelError> {
     if let Some(whole) = &diarization.model {
         let factory = bindings_factory(backends, &whole.model, StageKind::Diarization)?;
         let options = BackendOptions {
             internal_token: internal_token.map(str::to_owned),
             base_url: whole.url.clone(),
+            weights_path: weights.get(&weight_key(&whole.model)).cloned(),
         };
         let stage = factory
             .build_diarization(whole.model.clone(), &options)
@@ -670,6 +715,7 @@ async fn build_diarizer(
             &BackendOptions {
                 internal_token: internal_token.map(str::to_owned),
                 base_url: segmentation_spec.url.clone(),
+                weights_path: weights.get(&weight_key(&segmentation_spec.model)).cloned(),
             },
         )
         .await?;
@@ -684,6 +730,7 @@ async fn build_diarizer(
             &BackendOptions {
                 internal_token: internal_token.map(str::to_owned),
                 base_url: embedding_spec.url.clone(),
+                weights_path: weights.get(&weight_key(&embedding_spec.model)).cloned(),
             },
         )
         .await?;
@@ -699,6 +746,7 @@ async fn build_diarizer(
             &BackendOptions {
                 internal_token: internal_token.map(str::to_owned),
                 base_url: clustering_spec.url.clone(),
+                weights_path: weights.get(&weight_key(&clustering_spec.model)).cloned(),
             },
         )
         .await?;
@@ -941,6 +989,9 @@ sha256 = "{checksum}"
                 status: sap_domain::TranscriptStatus::Final,
                 language: None,
                 utterances: Vec::new(),
+                model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
+                warnings: Vec::new(),
             })
         }
     }
@@ -1127,7 +1178,7 @@ clustering = { model = "native-cluster" }
         );
         // The composite sub-stage diarizer is still a Diarizer behind the same pipeline.
         let built_diarization = validated.diarization.as_ref().unwrap();
-        let boxed = build_diarizer(built_diarization, &backends, None)
+        let boxed = build_diarizer(built_diarization, &backends, None, &BTreeMap::new())
             .await
             .unwrap();
         let turns = boxed
@@ -1143,6 +1194,170 @@ clustering = { model = "native-cluster" }
         assert_eq!(turns.len(), 1);
         assert_eq!(turns[0].speaker, "speaker-0");
         assert_eq!(builds.load(Ordering::SeqCst), 9);
+    }
+
+    struct CapturingFactory {
+        seen: Arc<std::sync::Mutex<Option<PathBuf>>>,
+    }
+
+    #[async_trait]
+    impl BackendFactory for CapturingFactory {
+        fn kind(&self) -> BackendKind {
+            BackendKind::Native
+        }
+
+        fn validate_stage(
+            &self,
+            _binding: &ModelBinding,
+            _stage: StageKind,
+            _url: Option<&str>,
+        ) -> Result<(), ModelError> {
+            Ok(())
+        }
+
+        async fn build_asr(
+            &self,
+            binding: ModelBinding,
+            options: &BackendOptions,
+        ) -> Result<Box<dyn AsrStage>, ModelError> {
+            *self.seen.lock().unwrap() = options.weights_path.clone();
+            Ok(Box::new(FakeAsr(binding)))
+        }
+    }
+
+    struct PreviewAsr {
+        binding: ModelBinding,
+        calls: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl StageIdentity for PreviewAsr {
+        fn model_binding(&self) -> &ModelBinding {
+            &self.binding
+        }
+    }
+
+    #[async_trait]
+    impl Transcriber for PreviewAsr {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<sap_domain::Transcript, TranscribeError> {
+            self.calls.lock().unwrap().push(self.binding.id.clone());
+            Ok(sap_domain::Transcript {
+                status: sap_domain::TranscriptStatus::Final,
+                language: None,
+                utterances: Vec::new(),
+                model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
+                warnings: Vec::new(),
+            })
+        }
+    }
+
+    struct PreviewFactory {
+        calls: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    #[async_trait]
+    impl BackendFactory for PreviewFactory {
+        fn kind(&self) -> BackendKind {
+            BackendKind::Native
+        }
+
+        fn validate_stage(
+            &self,
+            _binding: &ModelBinding,
+            _stage: StageKind,
+            _url: Option<&str>,
+        ) -> Result<(), ModelError> {
+            Ok(())
+        }
+
+        async fn build_asr(
+            &self,
+            binding: ModelBinding,
+            _options: &BackendOptions,
+        ) -> Result<Box<dyn AsrStage>, ModelError> {
+            Ok(Box::new(PreviewAsr {
+                binding,
+                calls: self.calls.clone(),
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn build_with_weights_passes_cached_path_to_native_backend() {
+        let registry = registry(&[("native-asr", "native", None, &["asr"])]);
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        let mut backends = BackendRegistry::new();
+        backends.register(Arc::new(CapturingFactory { seen: seen.clone() }));
+        let validated = ValidatedPipeline::from_toml(
+            "asr = [{ model = \"native-asr\" }]",
+            &registry,
+            &backends,
+        )
+        .unwrap();
+        let path = PathBuf::from("/tmp/cached-model.tar");
+        let weights = BTreeMap::from([("native-asr@1.0.0".to_owned(), path.clone())]);
+        validated
+            .build_with_weights(&backends, None, 30_000, &weights)
+            .await
+            .unwrap();
+        assert_eq!(*seen.lock().unwrap(), Some(path));
+    }
+
+    #[tokio::test]
+    async fn live_preview_uses_only_the_first_asr_model() {
+        let registry = registry(&[
+            ("first", "native", None, &["asr"]),
+            ("second", "native", None, &["asr"]),
+        ]);
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut backends = BackendRegistry::new();
+        backends.register(Arc::new(PreviewFactory {
+            calls: calls.clone(),
+        }));
+        let source = r#"
+asr = [
+  { model = "first", weight = 1.0 },
+  { model = "second", weight = 1.0 },
+]
+"#;
+        let validated = ValidatedPipeline::from_toml(source, &registry, &backends).unwrap();
+        let built = validated.build(&backends, None, 30_000).await.unwrap();
+        built
+            .asr
+            .transcribe(
+                AudioInput {
+                    bytes: b"audio",
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(*calls.lock().unwrap(), vec!["first".to_owned()]);
+
+        calls.lock().unwrap().clear();
+        let samples: Vec<i16> = sap_audio::io::generate_speech_like(16_000, 1.0)
+            .into_iter()
+            .map(|sample| (sample * 32767.0) as i16)
+            .collect();
+        let wav = crate::pcm16k_to_wav(&samples).unwrap();
+        let _ = built
+            .transcriber
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await;
+        let mut called = calls.lock().unwrap().clone();
+        called.sort();
+        assert_eq!(called, vec!["first".to_owned(), "second".to_owned()]);
     }
 
     #[test]

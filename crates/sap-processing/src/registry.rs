@@ -207,6 +207,12 @@ pub struct ModelManifest {
     /// Optional architecture label used by model discovery and evaluation.
     #[serde(default)]
     pub architecture: Option<String>,
+    /// Optional runtime host memory requirement in MiB for cluster placement.
+    #[serde(default)]
+    pub memory_mb: Option<u64>,
+    /// Optional accelerator memory requirement in MiB; zero or absent means CPU-capable.
+    #[serde(default)]
+    pub gpu_memory_mb: Option<u64>,
     /// Execution backend kind.
     pub backend: BackendKind,
     /// Optional sidecar wire protocol override.
@@ -230,6 +236,15 @@ pub struct ModelBinding {
     pub id: String,
     /// Immutable model version.
     pub version: String,
+    /// Optional architecture label used by in-process backends.
+    #[serde(default)]
+    pub architecture: Option<String>,
+    /// Optional runtime host memory requirement in MiB for cluster placement.
+    #[serde(default)]
+    pub memory_mb: Option<u64>,
+    /// Optional accelerator memory requirement in MiB for cluster placement.
+    #[serde(default)]
+    pub gpu_memory_mb: Option<u64>,
     /// SHA-256 digest of the weight object.
     pub checksum: String,
     /// Execution backend kind.
@@ -253,6 +268,9 @@ impl From<&ModelManifest> for ModelBinding {
         Self {
             id: manifest.id.clone(),
             version: manifest.version.clone(),
+            architecture: manifest.architecture.clone(),
+            memory_mb: manifest.memory_mb,
+            gpu_memory_mb: manifest.gpu_memory_mb,
             checksum: manifest.weights.sha256.clone(),
             backend: manifest.backend,
             protocol: manifest.protocol,
@@ -472,6 +490,12 @@ impl ModelManifest {
                 self.id, self.version
             )));
         }
+        if self.memory_mb == Some(0) {
+            return Err(invalid(format!(
+                "model '{}' version '{}' memory_mb must be greater than zero",
+                self.id, self.version
+            )));
+        }
         if self.license.spdx.trim().is_empty() {
             return Err(invalid(format!(
                 "model '{}' version '{}' must declare its licence",
@@ -687,7 +711,19 @@ pub(crate) fn parse_s3_uri(uri: &str) -> Result<(&str, &str), String> {
             "invalid weight URI '{uri}'; expected s3://bucket/key"
         ));
     };
-    if bucket.is_empty() || key.is_empty() || key.ends_with('/') || key.contains("//") {
+    let key_has_unsafe_component = key
+        .split('/')
+        .any(|segment| segment.is_empty() || segment == "." || segment == "..");
+    if bucket.is_empty()
+        || bucket == "."
+        || bucket == ".."
+        || key.is_empty()
+        || key.ends_with('/')
+        || key.starts_with('/')
+        || key.contains('\\')
+        || key.contains('\0')
+        || key_has_unsafe_component
+    {
         return Err(format!(
             "invalid weight URI '{uri}'; expected s3://bucket/key"
         ));
@@ -760,6 +796,19 @@ size_bytes = 12
             "https://example.test/model.tar",
         );
         assert!(ModelManifest::parse(&bad_uri).is_err());
+        for bad_key in [
+            "s3://sap-models/../escape/model.tar",
+            "s3://sap-models/whisper/./model.tar",
+            "s3://sap-models/whisper\\model.tar",
+            "s3://sap-models//whisper/model.tar",
+        ] {
+            let manifest = manifest_toml("whisper", "1.0.0", &"a".repeat(64))
+                .replace("s3://sap-models/whisper/1.0.0/model.tar", bad_key);
+            assert!(
+                ModelManifest::parse(&manifest).is_err(),
+                "expected invalid weight URI for {bad_key:?}"
+            );
+        }
     }
 
     #[test]

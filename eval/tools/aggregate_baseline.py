@@ -9,10 +9,33 @@ allowed only when explicitly labelled.
 
 import argparse
 import json
+import re
 from pathlib import Path
 
 SCHEMA_VERSION = 1
 MEASUREMENT_KINDS = ("measured", "synthetic_fixture")
+PLACEHOLDER_HARDWARE = re.compile(
+    r"\b(synthetic|fixture|pending|mock|fake|placeholder|unknown|unspecified|none|null)\b"
+)
+ROVER_RECOMMENDATIONS = (
+    "keep_rover_default",
+    "reconsider_rover_default",
+    "diagnostic_only",
+)
+
+
+def validate_measured_hardware(hardware):
+    text = str(hardware).strip()
+    if PLACEHOLDER_HARDWARE.search(text.lower()):
+        raise RuntimeError(
+            "measured baselines cannot use synthetic or pending hardware"
+        )
+    words = re.findall(r"[A-Za-z0-9][A-Za-z0-9._+-]*", text)
+    if len(words) < 2 or not any(character.isdigit() for character in text):
+        raise RuntimeError(
+            "measured baselines require a concrete hardware description "
+            "with a model and driver/runtime version"
+        )
 
 
 def build_baseline(report, measurement_kind, note=None, hardware=None):
@@ -37,20 +60,20 @@ def build_baseline(report, measurement_kind, note=None, hardware=None):
             "baseline needs hardware provenance; pass --hardware or record it on the run"
         )
     if measurement_kind == "measured":
-        lowered = str(resolved_hardware).lower()
-        if "synthetic" in lowered or "fixture" in lowered or "pending" in lowered:
-            raise RuntimeError(
-                "measured baselines cannot claim synthetic or pending hardware"
-            )
+        validate_measured_hardware(resolved_hardware)
     system_names = {system.get("name") for system in report.get("systems", [])}
     rover = report.get("rover")
     if "consensus" in system_names and rover is None:
         raise RuntimeError("consensus report is missing the ROVER comparison summary")
     if rover is not None:
         recommendation = rover.get("recommendation")
-        if recommendation not in ("keep_rover_default", "reconsider_rover_default"):
+        if recommendation not in ROVER_RECOMMENDATIONS:
             raise RuntimeError(
                 f"unexpected ROVER recommendation {recommendation!r}"
+            )
+        if rover.get("tuning_eligible") is False and recommendation != "diagnostic_only":
+            raise RuntimeError(
+                "non-tuning report must use the diagnostic_only ROVER recommendation"
             )
     if measurement_kind == "synthetic_fixture" and not note:
         note = (

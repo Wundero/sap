@@ -19,6 +19,7 @@ tower-http = { workspace = true }
 sherpa-onnx = { workspace = true }
 hound = { workspace = true }
 async-trait = { workspace = true }
+sap-processing = { path = "../../crates/sap-processing" }
 
 [dev-dependencies]
 serde_json = { workspace = true }

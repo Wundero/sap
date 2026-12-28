@@ -1,0 +1,11 @@
+# Discoveries — PR #70: feat: restore rolling correction for live transcripts
+
+## Issue #47 — Rolling correction for live transcripts
+
+- **Turns are live utterances**: the unified platform's live processor emits transcript utterances rather than the old fast-tier `turn_end` event. Completed utterances are the turn boundary, so correction triggers and windows are utterance-snapped by construction and a single long utterance fires only after it completes.
+- **Postgres replaces Redis/shared volume**: durable checkpoint state (`rolling_correction_state`), deduplicated turn IDs (`rolling_correction_turns`), claimed windows (`correction_windows`), and emitted corrections (`recording_events` with `event_type = 'correction'`) all live in Postgres. Correction audio is decoded from configured audio-destination session chunks, and the diff runs in `sap-processing`.
+- **Stable references**: `Word` gained an `id` UUID (serde default keeps older JSON readable); correction spans carry `utterance_id`, optional `from_word_id`/`to_word_id`, word indices, timestamps, and old/new text. Unworded utterances still diff via tokenized text anchored to the utterance ID.
+- **Late corrections cannot overwrite finals**: window completion re-checks for a final transcript inside the transaction; if present the window is marked `skipped` and no correction event is written. The SDK also refuses to apply corrections once transcript status is `final`/`superseded`.
+- **Reconnect survival**: corrections are ordinary ordered recording events, so WebSocket replay, `after` cursors, and `GET /v1/recordings/{id}/events` deliver missed corrections; SDK controllers reapply correction events after replaying or refreshing the provisional transcript and deduplicate correction IDs in `RecordingObserver`.
+- **GPU cap**: the worker role spawns `SAP_ROLLING_CORRECTION_CONCURRENCY` correction loops (default 1). Each loop processes one claimed window with a 30-second model timeout and failures are skipped instead of retried, matching best-effort correction semantics.
+- **Test database migrations**: existing local `sap`/`sap_test` databases carried a different migration history (`VersionMismatch`/old rows), so verification used a fresh `sap_issue47_test` database.

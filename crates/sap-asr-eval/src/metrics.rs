@@ -29,9 +29,9 @@ pub struct DiarizationMetrics {
     pub confusion_ms: u64,
     /// `(miss + false_alarm + confusion) / reference_speech`.
     pub error_rate: f64,
-    /// Number of distinct reference speakers.
+    /// Number of reference speakers scored (summed across items in aggregate reports).
     pub reference_speakers: usize,
-    /// Number of reference speakers mapped to a hypothesis speaker.
+    /// Number of reference speakers mapped to a hypothesis speaker (summed across items in aggregate reports).
     pub mapped_speakers: usize,
 }
 
@@ -81,7 +81,7 @@ pub struct SpeakerAttributedSummary {
     pub counts: Counts,
     /// Speaker-attributed WER (`counts.errors / counts.ref_words`).
     pub wer: f64,
-    /// Number of reference speakers scored.
+    /// Number of reference speakers scored (summed across items in aggregate reports).
     pub speakers: usize,
     /// Whether speaker attribution used diarization turns from the run.
     pub used_diarization: bool,
@@ -163,16 +163,35 @@ pub fn timestamp_accuracy(
     reference: &Reference,
     result: &SystemResult,
 ) -> Option<TimestampAccumulator> {
+    let by_language = timestamp_accuracy_by_language(reference, result)?;
+    let mut accumulator = TimestampAccumulator::default();
+    for language in by_language.values() {
+        accumulator.merge(language);
+    }
+    (!accumulator.is_empty()).then_some(accumulator)
+}
+
+/// Computes word and turn timestamp accuracy partitioned by reference language.
+///
+/// Each word and turn error belongs to exactly one language, so multi-language items
+/// do not duplicate the same timing errors in every language group.
+#[must_use]
+pub fn timestamp_accuracy_by_language(
+    reference: &Reference,
+    result: &SystemResult,
+) -> Option<BTreeMap<String, TimestampAccumulator>> {
     let segments = &reference.segments;
     if segments.is_empty() || !segments.iter().any(|segment| segment.start_ms.is_some()) {
         return None;
     }
+    let fallback_language = hypothesis_language(segments);
     let hypothesis_words: Vec<WordTimingToken> = result
         .chunks
         .iter()
         .flat_map(|chunk| chunk.words.iter())
         .flat_map(|word| {
-            let language = hypothesis_language(segments);
+            let midpoint = word.start_ms + (word.end_ms.saturating_sub(word.start_ms)) / 2;
+            let language = language_at_time(segments, midpoint).unwrap_or(fallback_language);
             normalize(&word.text, language)
                 .into_iter()
                 .map(|text| WordTimingToken {
@@ -192,7 +211,7 @@ pub fn timestamp_accuracy(
     }
 
     let mut reference_tokens = Vec::new();
-    let mut turn_spans = Vec::<(usize, usize, u64, u64)>::new();
+    let mut turn_spans = Vec::<(usize, usize, u64, u64, String)>::new();
     for segment in segments {
         let start_index = reference_tokens.len();
         if let Some(words) = &segment.words {
@@ -200,6 +219,7 @@ pub fn timestamp_accuracy(
                 for text in normalize(&word.text, &segment.language) {
                     reference_tokens.push(ReferenceToken {
                         text,
+                        language: segment.language.clone(),
                         start_ms: Some(word.start_ms),
                         end_ms: Some(word.end_ms),
                     });
@@ -209,6 +229,7 @@ pub fn timestamp_accuracy(
             for text in normalize(&segment.text, &segment.language) {
                 reference_tokens.push(ReferenceToken {
                     text,
+                    language: segment.language.clone(),
                     start_ms: None,
                     end_ms: None,
                 });
@@ -218,7 +239,13 @@ pub fn timestamp_accuracy(
         if end_index > start_index
             && let (Some(start_ms), Some(end_ms)) = (segment.start_ms, segment.end_ms)
         {
-            turn_spans.push((start_index, end_index - 1, start_ms, end_ms));
+            turn_spans.push((
+                start_index,
+                end_index - 1,
+                start_ms,
+                end_ms,
+                segment.language.clone(),
+            ));
         }
     }
     if reference_tokens.is_empty() {
@@ -235,7 +262,7 @@ pub fn timestamp_accuracy(
             .collect::<Vec<_>>(),
     );
 
-    let mut accumulator = TimestampAccumulator::default();
+    let mut by_language: BTreeMap<String, TimestampAccumulator> = BTreeMap::new();
     for &(reference_index, hypothesis_index) in &matches {
         let reference_token = &reference_tokens[reference_index];
         let hypothesis_token = &hypothesis_words[hypothesis_index];
@@ -244,6 +271,9 @@ pub fn timestamp_accuracy(
         {
             let start_error = reference_start.abs_diff(hypothesis_token.start_ms) as f64;
             let end_error = reference_end.abs_diff(hypothesis_token.end_ms) as f64;
+            let accumulator = by_language
+                .entry(reference_token.language.clone())
+                .or_default();
             accumulator.word_start_errors.push(start_error);
             accumulator.word_end_errors.push(end_error);
             accumulator
@@ -252,7 +282,7 @@ pub fn timestamp_accuracy(
         }
     }
 
-    for (start_index, end_index, reference_start, reference_end) in turn_spans {
+    for (start_index, end_index, reference_start, reference_end, language) in turn_spans {
         let Some(first) = matched_reference_index(&matches, start_index) else {
             continue;
         };
@@ -273,16 +303,15 @@ pub fn timestamp_accuracy(
         };
         let onset = reference_start.abs_diff(hypothesis_words[first_hypothesis].start_ms) as f64;
         let offset = reference_end.abs_diff(hypothesis_words[last_hypothesis].end_ms) as f64;
+        let accumulator = by_language.entry(language).or_default();
         accumulator.turn_onset_errors.push(onset);
         accumulator.turn_offset_errors.push(offset);
         accumulator
             .turn_boundary_errors
             .push((onset + offset) / 2.0);
     }
-    if accumulator.is_empty() {
-        return None;
-    }
-    Some(accumulator)
+    by_language.retain(|_, accumulator| !accumulator.is_empty());
+    (!by_language.is_empty()).then_some(by_language)
 }
 
 /// Computes turn-boundary accuracy for diarization output.
@@ -327,13 +356,48 @@ pub fn diarization_timestamp_accuracy(
 ///
 /// Hypothesis words are attributed by diarization turns when supplied (speakers
 /// are mapped to reference speakers by maximum temporal overlap), otherwise by
-/// overlap with the timed reference speakers.
+/// overlap with the timed reference speakers. For multi-language items the
+/// result is summed over languages; use [`speaker_attributed_wer_by_language`]
+/// to attribute words and scores to individual language groups.
 #[must_use]
 pub fn speaker_attributed_wer(
     reference: &Reference,
     result: &SystemResult,
     hypothesis_turns: Option<&[RecordedTurn]>,
 ) -> Option<SpeakerAttributedSummary> {
+    let by_language = speaker_attributed_wer_by_language(reference, result, hypothesis_turns)?;
+    let mut counts = Counts::default();
+    let mut used_diarization = false;
+    for summary in by_language.values() {
+        counts.add(summary.counts);
+        used_diarization |= summary.used_diarization;
+    }
+    let wer = counts.wer()?;
+    let speakers = reference
+        .segments
+        .iter()
+        .filter_map(|segment| segment.speaker.as_ref())
+        .collect::<BTreeSet<_>>()
+        .len();
+    Some(SpeakerAttributedSummary {
+        counts,
+        wer,
+        speakers,
+        used_diarization,
+    })
+}
+
+/// Computes speaker-attributed WER partitioned by reference segment language.
+///
+/// Each hypothesis word is normalized with the language of the reference turn at
+/// its midpoint and contributes to exactly one language, so mixed-language items
+/// get per-language speaker-attributed WER without double counting.
+#[must_use]
+pub fn speaker_attributed_wer_by_language(
+    reference: &Reference,
+    result: &SystemResult,
+    hypothesis_turns: Option<&[RecordedTurn]>,
+) -> Option<BTreeMap<String, SpeakerAttributedSummary>> {
     let segments = &reference.segments;
     if segments.len() < 2
         || !segments.iter().all(|segment| {
@@ -360,19 +424,16 @@ pub fn speaker_attributed_wer(
     }
 
     let mapping = hypothesis_turns.map(|turns| speaker_mapping(&reference_turns, turns).0);
-    let language = hypothesis_language(segments);
-    let mut attributed: BTreeMap<String, Vec<String>> = reference_speakers
-        .iter()
-        .map(|speaker| (speaker.clone(), Vec::new()))
-        .collect();
+    let mut attributed: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
     let mut used_diarization = false;
     for chunk in &result.chunks {
         for word in &chunk.words {
+            let midpoint = word.start_ms + (word.end_ms.saturating_sub(word.start_ms)) / 2;
+            let language = language_at_time(segments, midpoint).unwrap_or("und");
             let tokens = normalize(&word.text, language);
             if tokens.is_empty() {
                 continue;
             }
-            let midpoint = word.start_ms + (word.end_ms.saturating_sub(word.start_ms)) / 2;
             let speaker = if let (Some(turns), Some(mapping)) = (hypothesis_turns, &mapping) {
                 let hypothesis_speaker = turns
                     .iter()
@@ -397,42 +458,58 @@ pub fn speaker_attributed_wer(
                 speaker_at_time(segments, midpoint)
             };
             if let Some(speaker) = speaker {
-                attributed.entry(speaker).or_default().extend(tokens);
+                attributed
+                    .entry((language.to_owned(), speaker))
+                    .or_default()
+                    .extend(tokens);
             }
         }
     }
 
-    let mut reference_by_speaker: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut reference_by_language: BTreeMap<String, BTreeMap<String, Vec<String>>> =
+        BTreeMap::new();
     for segment in segments {
         let Some(speaker) = &segment.speaker else {
             continue;
         };
-        reference_by_speaker
+        reference_by_language
+            .entry(segment.language.clone())
+            .or_default()
             .entry(speaker.clone())
             .or_default()
             .extend(normalize(&segment.text, &segment.language));
     }
-    let mut counts = Counts::default();
-    let mut speakers = 0_usize;
-    for (speaker, reference_tokens) in &reference_by_speaker {
-        if reference_tokens.is_empty() {
-            continue;
+    let mut summaries = BTreeMap::new();
+    for (language, reference_by_speaker) in reference_by_language {
+        let mut counts = Counts::default();
+        let mut speakers = 0_usize;
+        for (speaker, reference_tokens) in &reference_by_speaker {
+            if reference_tokens.is_empty() {
+                continue;
+            }
+            speakers += 1;
+            let hypothesis_tokens = attributed
+                .get(&(language.clone(), speaker.clone()))
+                .map_or(&[][..], Vec::as_slice);
+            let reference_refs: Vec<&str> = reference_tokens.iter().map(String::as_str).collect();
+            let hypothesis_refs: Vec<&str> = hypothesis_tokens.iter().map(String::as_str).collect();
+            counts.ref_words += u64::try_from(reference_tokens.len()).unwrap_or(u64::MAX);
+            counts.errors +=
+                u64::try_from(levenshtein(&reference_refs, &hypothesis_refs)).unwrap_or(u64::MAX);
         }
-        speakers += 1;
-        let hypothesis_tokens = attributed.get(speaker).map_or(&[][..], Vec::as_slice);
-        let reference_refs: Vec<&str> = reference_tokens.iter().map(String::as_str).collect();
-        let hypothesis_refs: Vec<&str> = hypothesis_tokens.iter().map(String::as_str).collect();
-        counts.ref_words += u64::try_from(reference_tokens.len()).unwrap_or(u64::MAX);
-        counts.errors +=
-            u64::try_from(levenshtein(&reference_refs, &hypothesis_refs)).unwrap_or(u64::MAX);
+        if let Some(wer) = counts.wer() {
+            summaries.insert(
+                language,
+                SpeakerAttributedSummary {
+                    counts,
+                    wer,
+                    speakers,
+                    used_diarization,
+                },
+            );
+        }
     }
-    let wer = counts.wer()?;
-    Some(SpeakerAttributedSummary {
-        counts,
-        wer,
-        speakers,
-        used_diarization,
-    })
+    (!summaries.is_empty()).then_some(summaries)
 }
 
 fn word_overlap(word_start: u64, word_end: u64, turn: &RecordedTurn) -> u64 {
@@ -474,9 +551,34 @@ fn hypothesis_language(segments: &[Segment]) -> &str {
     }
 }
 
+fn language_at_time(segments: &[Segment], time_ms: u64) -> Option<&str> {
+    if let Some(segment) = segments.iter().find(|segment| {
+        segment
+            .start_ms
+            .zip(segment.end_ms)
+            .is_some_and(|(start, end)| time_ms >= start && time_ms <= end)
+    }) {
+        return Some(&segment.language);
+    }
+    segments
+        .iter()
+        .filter_map(|segment| {
+            let (start, end) = segment.start_ms.zip(segment.end_ms)?;
+            let distance = if time_ms < start {
+                start - time_ms
+            } else {
+                time_ms.saturating_sub(end)
+            };
+            Some((distance, segment.language.as_str()))
+        })
+        .min_by_key(|(distance, _)| *distance)
+        .map(|(_, language)| language)
+}
+
 #[derive(Debug, Clone)]
 struct ReferenceToken {
     text: String,
+    language: String,
     start_ms: Option<u64>,
     end_ms: Option<u64>,
 }
@@ -930,10 +1032,12 @@ mod tests {
 
     fn word(text: &str, start_ms: u64, end_ms: u64) -> sap_domain::Word {
         sap_domain::Word {
+            id: uuid::Uuid::new_v4(),
             start_ms,
             end_ms,
             text: text.into(),
             confidence: None,
+            estimated: false,
         }
     }
 
@@ -1056,6 +1160,63 @@ mod tests {
         let swapped = speaker_attributed_wer(&reference, &wrong, None).unwrap();
         assert_eq!(swapped.counts.ref_words, 4);
         assert_eq!(swapped.counts.errors, 4);
+    }
+
+    #[test]
+    fn mixed_language_metrics_are_partitioned_by_language() {
+        let mut english = segment("en", "café", Some("A"), Some(0), Some(1_000));
+        english.words = Some(vec![crate::manifest::WordTiming {
+            text: "café".into(),
+            start_ms: 100,
+            end_ms: 400,
+        }]);
+        let mut french = segment("fr", "bonjour", Some("B"), Some(1_000), Some(2_000));
+        french.words = Some(vec![crate::manifest::WordTiming {
+            text: "bonjour".into(),
+            start_ms: 1_100,
+            end_ms: 1_600,
+        }]);
+        let reference = reference(vec![english, french]);
+        let result = result(vec![CapturedTranscript {
+            index: 0,
+            language: Some("en".into()),
+            text: "café bonjour".into(),
+            words: vec![word("café", 120, 420), word("bonjour", 1_120, 1_620)],
+        }]);
+        let timestamps = timestamp_accuracy_by_language(&reference, &result).unwrap();
+        let english_words = timestamps["en"].summary().unwrap().words.unwrap();
+        let french_words = timestamps["fr"].summary().unwrap().words.unwrap();
+        assert_eq!(english_words.matched_words, 1);
+        assert_eq!(french_words.matched_words, 1);
+        assert_eq!(
+            english_words.matched_words + french_words.matched_words,
+            2,
+            "timing errors must not be duplicated across languages"
+        );
+        let speaker = speaker_attributed_wer_by_language(&reference, &result, None).unwrap();
+        assert_eq!(
+            speaker["en"].counts,
+            Counts {
+                ref_words: 1,
+                errors: 0
+            }
+        );
+        assert_eq!(
+            speaker["fr"].counts,
+            Counts {
+                ref_words: 1,
+                errors: 0
+            }
+        );
+        let total = speaker_attributed_wer(&reference, &result, None).unwrap();
+        assert_eq!(
+            total.counts,
+            Counts {
+                ref_words: 2,
+                errors: 0
+            }
+        );
+        assert_eq!(total.speakers, 2);
     }
 
     #[test]

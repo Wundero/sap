@@ -83,15 +83,18 @@ fn router(store: Store, root: &std::path::Path, compliance: RuntimeCompliance) -
         store: store.clone(),
         auth: AuthService::new(store, AuthMode::Required),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,
+        cluster: None,
         tts: None,
         agent: None,
         acoustic_wake: None,
         models: None,
         compliance,
         audit: Default::default(),
+        shutdown: Default::default(),
     })
 }
 

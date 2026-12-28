@@ -43,10 +43,12 @@ impl CapturedTranscript {
             words = text
                 .split_whitespace()
                 .map(|word| Word {
+                    id: uuid::Uuid::new_v4(),
                     start_ms: 0,
                     end_ms: 0,
                     text: word.to_owned(),
                     confidence: None,
+                    estimated: true,
                 })
                 .collect();
         }
@@ -232,5 +234,9 @@ impl Transcriber for RecordingTranscriber {
                 Err(error)
             }
         }
+    }
+
+    fn supported_languages(&self) -> Option<&'static [&'static str]> {
+        self.inner.supported_languages()
     }
 }

@@ -7,11 +7,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use sap_domain::{Transcript, TranscriptStatus, Utterance};
+use sap_domain::{Transcript, TranscriptStatus, Utterance, Word};
 use sap_processing::{
     AudioInput, ChunkedTranscriber, DiarizationTurn, Diarizer, HttpDiarizer, MultiModelTranscriber,
-    PrimaryHttpTranscriber, SecondaryHttpTranscriber, TertiaryHttpTranscriber, TranscribeError,
-    TranscribePolicy, Transcriber, audio_duration_ms, rover_vote,
+    PARAKEET_LANGUAGES, PrimaryHttpTranscriber, QWEN3_LANGUAGES, SecondaryHttpTranscriber,
+    TertiaryHttpTranscriber, TranscribeError, TranscribePolicy, Transcriber, WHISPER_LANGUAGES,
+    WeightedHypothesis, audio_duration_ms, rover_vote_hypotheses,
 };
 use serde::{Deserialize, Serialize};
 
@@ -310,6 +311,9 @@ pub struct RunRecord {
     /// SHA-256 of the exact corpus manifest bytes evaluated, when recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corpus_commit: Option<String>,
+    /// Corpus item identifiers selected by the run's filters.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub item_ids: Vec<String>,
     /// Production chunk size.
     pub window_ms: u64,
     /// Recorded decode or runtime settings.
@@ -339,6 +343,9 @@ pub struct RunRecord {
     pub excluded_by_allowed_uses: Vec<ExcludedItems>,
     /// Item results by system name (`consensus` plus model labels in consensus mode).
     pub systems: BTreeMap<String, BTreeMap<String, SystemResult>>,
+    /// Item ids whose end-to-end checks failed and must be rerun on resume.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub e2e_failed_items: BTreeSet<String>,
     /// Diarization results by model label and item id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub diarization: BTreeMap<String, BTreeMap<String, DiarizationResult>>,
@@ -439,9 +446,18 @@ impl ModelProvider for HttpModelProvider {
     fn transcriber(&self, model: &ModelConfig) -> Result<Box<dyn Transcriber>, RunError> {
         reject_manifest(model)?;
         match &model.kind {
-            ModelKind::Primary => Ok(Box::new(PrimaryHttpTranscriber::new(model.url.clone()))),
-            ModelKind::Secondary => Ok(Box::new(SecondaryHttpTranscriber::new(model.url.clone()))),
-            ModelKind::Tertiary => Ok(Box::new(TertiaryHttpTranscriber::new(model.url.clone()))),
+            ModelKind::Primary => Ok(Box::new(
+                PrimaryHttpTranscriber::new(model.url.clone())
+                    .with_model(model.name.clone(), model.version.clone()),
+            )),
+            ModelKind::Secondary => Ok(Box::new(
+                SecondaryHttpTranscriber::new(model.url.clone())
+                    .with_model(model.name.clone(), model.version.clone()),
+            )),
+            ModelKind::Tertiary => Ok(Box::new(
+                TertiaryHttpTranscriber::new(model.url.clone())
+                    .with_model(model.name.clone(), model.version.clone()),
+            )),
             ModelKind::Diarization => Err(RunError::WrongStage {
                 model: model.name.clone(),
                 kind: model.kind.as_str().to_owned(),
@@ -457,7 +473,10 @@ impl ModelProvider for HttpModelProvider {
     fn diarizer(&self, model: &ModelConfig) -> Result<Box<dyn Diarizer>, RunError> {
         reject_manifest(model)?;
         match &model.kind {
-            ModelKind::Diarization => Ok(Box::new(HttpDiarizer::new(model.url.clone()))),
+            ModelKind::Diarization => Ok(Box::new(
+                HttpDiarizer::new(model.url.clone())
+                    .with_model(model.name.clone(), model.version.clone()),
+            )),
             other => Err(RunError::WrongStage {
                 model: model.name.clone(),
                 kind: other.as_str().to_owned(),
@@ -581,6 +600,12 @@ impl MemoryMonitor {
         }
     }
 
+    fn current(&self) -> Option<u64> {
+        self.seen
+            .load(Ordering::Relaxed)
+            .then(|| self.peak.load(Ordering::Relaxed))
+    }
+
     async fn finish(mut self) -> Option<u64> {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
@@ -588,9 +613,17 @@ impl MemoryMonitor {
         if let Some(handle) = self.handle.take() {
             let _ = handle.await;
         }
-        self.seen
-            .load(Ordering::Relaxed)
-            .then(|| self.peak.load(Ordering::Relaxed))
+        self.current()
+    }
+}
+
+fn update_peak(record: &mut RunRecord, peak: Option<u64>) {
+    if let Some(peak) = peak {
+        record.peak_gpu_memory_mb = Some(
+            record
+                .peak_gpu_memory_mb
+                .map_or(peak, |existing| existing.max(peak)),
+        );
     }
 }
 
@@ -716,9 +749,14 @@ pub async fn run_with_transcribers_options(
         return Err(RunError::InvalidSingleModels(models.len()));
     }
     let specs: Vec<ModelSpec> = models.iter().map(|(spec, _)| spec.clone()).collect();
+    let (corpus, use_exclusions) = corpus.filter_allowed(AllowedUse::Evaluation, false)?;
+    let corpus = corpus.resolve_references(data_dir)?;
+    let item_ids: Vec<String> = corpus.items.iter().map(|item| item.id.clone()).collect();
     if let Some(existing) = &options.existing {
         validate_resume(
             existing,
+            &corpus.version,
+            &item_ids,
             ModelStage::Asr,
             options.mode,
             options.language_mode,
@@ -728,8 +766,6 @@ pub async fn run_with_transcribers_options(
         )?;
         validate_resume_commit(existing, options.hooks.corpus_commit.as_deref())?;
     }
-    let (corpus, use_exclusions) = corpus.filter_allowed(AllowedUse::Evaluation, false)?;
-    let corpus = corpus.resolve_references(data_dir)?;
     let monitor = MemoryMonitor::start(options.hooks.memory_probe.clone());
     let RunOptions {
         mode,
@@ -741,29 +777,14 @@ pub async fn run_with_transcribers_options(
     let corpus_commit = hooks.corpus_commit;
 
     let mut captured = Vec::new();
-    let mut weighted = Vec::new();
+    let mut shared_models = Vec::new();
     for (spec, inner) in models {
         let capture = Capture::default();
-        captured.push((spec.name.clone(), capture.clone()));
-        let guarded: Box<dyn Transcriber> = Box::new(LanguageGuard {
-            inner,
-            languages: spec.languages.clone(),
-        });
-        weighted.push((
-            Box::new(RecordingTranscriber::new(guarded, capture)) as Box<dyn Transcriber>,
-            spec.weight,
-        ));
+        captured.push((spec.name.clone(), capture));
+        let inner: Arc<dyn Transcriber> = Arc::from(inner);
+        shared_models.push((spec, inner));
     }
-    let base: Box<dyn Transcriber> = if weighted.len() == 1 {
-        weighted.remove(0).0
-    } else {
-        Box::new(MultiModelTranscriber::new(weighted))
-    };
     let consensus_capture = Capture::default();
-    let transcriber = RecordingTranscriber::new(
-        Box::new(ChunkedTranscriber::new(base, window_ms)),
-        consensus_capture.clone(),
-    );
 
     let mut system_names: Vec<String> = specs.iter().map(|spec| spec.name.clone()).collect();
     if mode == EvaluationMode::Consensus {
@@ -784,9 +805,7 @@ pub async fn run_with_transcribers_options(
                 .allowed_uses
                 .retain(|item_id, _| item_ids.contains(item_id.as_str()));
             existing.allowed_uses.extend(recorded_uses);
-            existing
-                .excluded_by_allowed_uses
-                .retain(|excluded| excluded.purpose != AllowedUse::Evaluation);
+            existing.excluded_by_allowed_uses.clear();
             if let Some(excluded) = use_exclusions {
                 existing.excluded_by_allowed_uses.push(excluded);
             }
@@ -796,6 +815,7 @@ pub async fn run_with_transcribers_options(
         None => RunRecord {
             corpus_version: corpus.version.clone(),
             corpus_commit,
+            item_ids: item_ids.clone(),
             window_ms,
             settings,
             stage: ModelStage::Asr,
@@ -810,6 +830,7 @@ pub async fn run_with_transcribers_options(
                 .iter()
                 .map(|name| (name.clone(), BTreeMap::new()))
                 .collect(),
+            e2e_failed_items: BTreeSet::new(),
             diarization: BTreeMap::new(),
         },
     };
@@ -842,6 +863,7 @@ pub async fn run_with_transcribers_options(
             })?;
         let media_type = media_type(&item.audio.path);
         let audio_ms = audio_duration_ms(&bytes, media_type).await.ok();
+        let item_languages = item_languages(item);
         let language = match language_mode {
             LanguageMode::Given => unique_language(item),
             LanguageMode::Auto => None,
@@ -851,6 +873,28 @@ pub async fn run_with_transcribers_options(
             ..TranscribePolicy::default()
         };
         let started = Instant::now();
+        let mut weighted = Vec::new();
+        for ((spec, inner), (_, capture)) in shared_models.iter().zip(&captured) {
+            let guarded: Box<dyn Transcriber> = Box::new(LanguageGuard {
+                inner: Box::new(SharedTranscriber(Arc::clone(inner))),
+                languages: spec.languages.clone(),
+                item_languages: item_languages.clone(),
+            });
+            weighted.push((
+                Box::new(RecordingTranscriber::new(guarded, capture.clone()))
+                    as Box<dyn Transcriber>,
+                spec.weight,
+            ));
+        }
+        let base: Box<dyn Transcriber> = if weighted.len() == 1 {
+            weighted.remove(0).0
+        } else {
+            Box::new(MultiModelTranscriber::new(weighted))
+        };
+        let transcriber = RecordingTranscriber::new(
+            Box::new(ChunkedTranscriber::new(base, window_ms)),
+            consensus_capture.clone(),
+        );
         let _ = transcriber
             .transcribe(
                 AudioInput {
@@ -888,18 +932,13 @@ pub async fn run_with_transcribers_options(
                 .expect("consensus system exists")
                 .insert(item.id.clone(), result);
         }
+        update_peak(&mut record, monitor.current());
         if let Some(callback) = on_progress.as_mut() {
             callback(&record).map_err(RunError::Progress)?;
         }
     }
 
-    if let Some(peak) = monitor.finish().await {
-        record.peak_gpu_memory_mb = Some(
-            record
-                .peak_gpu_memory_mb
-                .map_or(peak, |existing| existing.max(peak)),
-        );
-    }
+    update_peak(&mut record, monitor.finish().await);
     Ok(record)
 }
 
@@ -923,9 +962,14 @@ pub async fn run_diarization_with_diarizers(
         return Err(RunError::InvalidSingleModels(models.len()));
     }
     let specs: Vec<ModelSpec> = models.iter().map(|(spec, _)| spec.clone()).collect();
+    let (corpus, use_exclusions) = corpus.filter_allowed(AllowedUse::Evaluation, false)?;
+    let corpus = corpus.resolve_references(data_dir)?;
+    let item_ids: Vec<String> = corpus.items.iter().map(|item| item.id.clone()).collect();
     if let Some(existing) = &options.existing {
         validate_resume(
             existing,
+            &corpus.version,
+            &item_ids,
             ModelStage::Diarization,
             options.mode,
             options.language_mode,
@@ -935,8 +979,6 @@ pub async fn run_diarization_with_diarizers(
         )?;
         validate_resume_commit(existing, options.hooks.corpus_commit.as_deref())?;
     }
-    let (corpus, use_exclusions) = corpus.filter_allowed(AllowedUse::Evaluation, false)?;
-    let corpus = corpus.resolve_references(data_dir)?;
     let monitor = MemoryMonitor::start(options.hooks.memory_probe.clone());
     let RunOptions {
         mode,
@@ -962,9 +1004,7 @@ pub async fn run_diarization_with_diarizers(
                 .allowed_uses
                 .retain(|item_id, _| item_ids.contains(item_id.as_str()));
             existing.allowed_uses.extend(recorded_uses);
-            existing
-                .excluded_by_allowed_uses
-                .retain(|excluded| excluded.purpose != AllowedUse::Evaluation);
+            existing.excluded_by_allowed_uses.clear();
             if let Some(excluded) = use_exclusions {
                 existing.excluded_by_allowed_uses.push(excluded);
             }
@@ -974,6 +1014,7 @@ pub async fn run_diarization_with_diarizers(
         None => RunRecord {
             corpus_version: corpus.version.clone(),
             corpus_commit,
+            item_ids: item_ids.clone(),
             window_ms,
             settings,
             stage: ModelStage::Diarization,
@@ -985,6 +1026,7 @@ pub async fn run_diarization_with_diarizers(
             allowed_uses: recorded_uses,
             excluded_by_allowed_uses: use_exclusions.into_iter().collect(),
             systems: BTreeMap::new(),
+            e2e_failed_items: BTreeSet::new(),
             diarization: specs
                 .iter()
                 .map(|spec| (spec.name.clone(), BTreeMap::new()))
@@ -1048,18 +1090,13 @@ pub async fn run_diarization_with_diarizers(
                 .expect("diarizer system exists")
                 .insert(item.id.clone(), saved);
         }
+        update_peak(&mut record, monitor.current());
         if let Some(callback) = on_progress.as_mut() {
             callback(&record).map_err(RunError::Progress)?;
         }
     }
 
-    if let Some(peak) = monitor.finish().await {
-        record.peak_gpu_memory_mb = Some(
-            record
-                .peak_gpu_memory_mb
-                .map_or(peak, |existing| existing.max(peak)),
-        );
-    }
+    update_peak(&mut record, monitor.finish().await);
     Ok(record)
 }
 
@@ -1071,8 +1108,11 @@ fn recorded_turn(turn: DiarizationTurn) -> RecordedTurn {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_resume(
     existing: &RunRecord,
+    corpus_version: &str,
+    item_ids: &[String],
     stage: ModelStage,
     mode: EvaluationMode,
     language_mode: LanguageMode,
@@ -1081,6 +1121,12 @@ fn validate_resume(
     specs: &[ModelSpec],
 ) -> Result<(), RunError> {
     let mismatch = |detail: &str| Err(RunError::ResumeMismatch(detail.to_owned()));
+    if existing.corpus_version != corpus_version {
+        return mismatch("saved run has a different corpus version");
+    }
+    if existing.item_ids != item_ids {
+        return mismatch("saved run used a different corpus item set or filters");
+    }
     if existing.stage != stage {
         return mismatch("saved run has a different evaluation stage");
     }
@@ -1117,9 +1163,48 @@ fn validate_resume_commit(
     }
 }
 
+struct SharedTranscriber(Arc<dyn Transcriber>);
+
+#[async_trait]
+impl Transcriber for SharedTranscriber {
+    async fn transcribe(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        self.0.transcribe(audio, policy).await
+    }
+
+    async fn transcribe_tracked(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn sap_processing::StageStore>,
+    ) -> Result<Transcript, TranscribeError> {
+        self.0.transcribe_tracked(audio, policy, stages).await
+    }
+
+    fn model_identity(&self) -> serde_json::Value {
+        self.0.model_identity()
+    }
+
+    fn supports_source(&self) -> bool {
+        self.0.supports_source()
+    }
+
+    async fn transcribe_source(
+        &self,
+        url: &str,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        self.0.transcribe_source(url, policy).await
+    }
+}
+
 struct LanguageGuard {
     inner: Box<dyn Transcriber>,
     languages: Option<Vec<String>>,
+    item_languages: Vec<String>,
 }
 
 #[async_trait]
@@ -1129,12 +1214,15 @@ impl Transcriber for LanguageGuard {
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
-        if let (Some(languages), Some(language)) = (&self.languages, &policy.language)
-            && !languages
-                .iter()
-                .any(|supported| same_language(supported, language))
-        {
-            return Err(TranscribeError(format!("unsupported language {language}")));
+        if let Some(languages) = &self.languages {
+            for language in self.item_languages.iter().chain(policy.language.iter()) {
+                if !languages
+                    .iter()
+                    .any(|supported| same_language(supported, language))
+                {
+                    return Err(TranscribeError(format!("unsupported language {language}")));
+                }
+            }
         }
         self.inner.transcribe(audio, policy).await
     }
@@ -1169,20 +1257,30 @@ pub fn rescore_with_config_strict(
         return Err(RescoreError::MissingModel((*name).to_owned()));
     }
     let (filtered, excluded) = run.filter_allowed(AllowedUse::Tuning, strict)?;
-    let weights: BTreeMap<&str, f32> = config
+    let replacements: BTreeMap<&str, &ModelConfig> = config
         .models
         .iter()
-        .map(|model| (model.name.as_str(), model.weight))
+        .map(|model| (model.name.as_str(), model))
         .collect();
     let mut rescored = filtered;
-    rescored
-        .excluded_by_allowed_uses
-        .retain(|entry| entry.purpose != AllowedUse::Tuning);
     if let Some(excluded) = &excluded {
-        rescored.excluded_by_allowed_uses.push(excluded.clone());
+        if let Some(existing) = rescored
+            .excluded_by_allowed_uses
+            .iter_mut()
+            .find(|entry| entry.purpose == AllowedUse::Tuning)
+        {
+            existing.items += excluded.items;
+            for (source, count) in &excluded.sources {
+                *existing.sources.entry(source.clone()).or_default() += count;
+            }
+        } else {
+            rescored.excluded_by_allowed_uses.push(excluded.clone());
+        }
     }
     for spec in &mut rescored.models {
-        spec.weight = weights[spec.name.as_str()];
+        let replacement = replacements[spec.name.as_str()];
+        spec.weight = replacement.weight;
+        spec.languages = replacement.languages.clone();
     }
 
     let item_ids: BTreeSet<String> = rescored
@@ -1192,7 +1290,7 @@ pub fn rescore_with_config_strict(
         .collect();
     let mut consensus_results = BTreeMap::new();
     for item_id in item_ids {
-        let mut chunks_by_index: BTreeMap<usize, Vec<(Transcript, f32)>> = BTreeMap::new();
+        let mut chunks_by_index: BTreeMap<usize, Vec<WeightedHypothesis>> = BTreeMap::new();
         for spec in &rescored.models {
             let Some(result) = rescored
                 .systems
@@ -1214,7 +1312,11 @@ pub fn rescore_with_config_strict(
                 chunks_by_index
                     .entry(chunk.index)
                     .or_default()
-                    .push((transcript_from_chunk(chunk), spec.weight));
+                    .push(WeightedHypothesis {
+                        transcript: transcript_from_chunk(chunk),
+                        weight: spec.weight,
+                        supported_languages: model_languages(&spec.kind),
+                    });
             }
         }
 
@@ -1232,15 +1334,11 @@ pub fn rescore_with_config_strict(
             let mut language = None;
             let mut failure = None;
             for hypotheses in chunks_by_index.into_values() {
-                let mut voted = if hypotheses.len() == 1 {
-                    hypotheses.into_iter().next().expect("single hypothesis").0
-                } else {
-                    match rover_vote(hypotheses) {
-                        Ok(transcript) => transcript,
-                        Err(error) => {
-                            failure = Some(error.to_string());
-                            break;
-                        }
+                let mut voted = match rover_vote_hypotheses(hypotheses) {
+                    Ok(transcript) => transcript,
+                    Err(error) => {
+                        failure = Some(error.to_string());
+                        break;
                     }
                 };
                 if language.is_none() {
@@ -1284,10 +1382,34 @@ pub fn rescore_with_config_strict(
     Ok((rescored, excluded))
 }
 
+fn model_languages(kind: &ModelKind) -> Option<&'static [&'static str]> {
+    Some(match kind {
+        ModelKind::Primary => QWEN3_LANGUAGES,
+        ModelKind::Secondary => WHISPER_LANGUAGES,
+        ModelKind::Tertiary => PARAKEET_LANGUAGES,
+        ModelKind::Diarization | ModelKind::Custom(_) => return None,
+    })
+}
+
 fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
-    let start_ms = chunk.words.first().map_or(0, |word| word.start_ms);
-    let end_ms = chunk.words.last().map_or(0, |word| word.end_ms);
-    let utterances = if chunk.words.is_empty() && chunk.text.trim().is_empty() {
+    let mut words = chunk.words.clone();
+    if words.is_empty() && !chunk.text.trim().is_empty() {
+        words = chunk
+            .text
+            .split_whitespace()
+            .map(|word| Word {
+                id: uuid::Uuid::new_v4(),
+                start_ms: 0,
+                end_ms: 0,
+                text: word.to_owned(),
+                confidence: None,
+                estimated: true,
+            })
+            .collect();
+    }
+    let start_ms = words.first().map_or(0, |word| word.start_ms);
+    let end_ms = words.last().map_or(0, |word| word.end_ms);
+    let utterances = if words.is_empty() {
         Vec::new()
     } else {
         vec![Utterance {
@@ -1296,24 +1418,33 @@ fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
             end_ms,
             text: chunk.text.clone(),
             speaker: None,
-            words: chunk.words.clone(),
+            words,
+            keyterms: Vec::new(),
         }]
     };
     Transcript {
         status: TranscriptStatus::Final,
         language: chunk.language.clone(),
         utterances,
+        model_provenance: Vec::new(),
+        skipped_speaker_ids: Vec::new(),
+        warnings: Vec::new(),
     }
 }
 
-fn unique_language(item: &crate::manifest::Item) -> Option<String> {
-    let languages: BTreeSet<&str> = item
-        .reference
+fn item_languages(item: &crate::manifest::Item) -> Vec<String> {
+    item.reference
         .segments
         .iter()
-        .map(|segment| segment.language.as_str())
-        .collect();
-    (languages.len() == 1).then(|| languages.into_iter().next().unwrap_or_default().to_owned())
+        .map(|segment| segment.language.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+fn unique_language(item: &crate::manifest::Item) -> Option<String> {
+    let languages = item_languages(item);
+    (languages.len() == 1).then(|| languages[0].clone())
 }
 
 fn media_type(path: &str) -> &'static str {
@@ -1482,10 +1613,12 @@ mod tests {
                 .split_whitespace()
                 .enumerate()
                 .map(|(index, word)| Word {
+                    id: uuid::Uuid::new_v4(),
                     start_ms: u64::try_from(index * 100).unwrap(),
                     end_ms: u64::try_from(index * 100 + 100).unwrap(),
                     text: format!(" {word}"),
                     confidence: Some(1.0),
+                    estimated: false,
                 })
                 .collect();
             Ok(Transcript {
@@ -1498,7 +1631,11 @@ mod tests {
                     text: self.text.clone(),
                     speaker: None,
                     words,
+                    keyterms: Vec::new(),
                 }],
+                model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
+                warnings: Vec::new(),
             })
         }
     }
@@ -1531,12 +1668,18 @@ mod tests {
                     text: "hello".into(),
                     speaker: None,
                     words: vec![Word {
+                        id: uuid::Uuid::new_v4(),
                         start_ms: 0,
                         end_ms: 100,
                         text: "hello".into(),
                         confidence: Some(1.0),
+                        estimated: false,
                     }],
+                    keyterms: Vec::new(),
                 }],
+                model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
+                warnings: Vec::new(),
             })
         }
     }
@@ -1661,8 +1804,15 @@ mod tests {
             sample_format: hound::SampleFormat::Int,
         };
         let mut writer = hound::WavWriter::create(path, spec).unwrap();
-        for _ in 0..32_000 {
-            writer.write_sample(0_i16).unwrap();
+        for index in 0..32_000 {
+            let t = (index % 16_000) as f32 / 16_000.0;
+            let envelope = 0.5 + 0.5 * (2.0 * std::f32::consts::PI * 4.0 * t).sin();
+            let f0 = 120.0 + 30.0 * (2.0 * std::f32::consts::PI * 3.0 * t).sin();
+            let tone = 0.7 * (2.0 * std::f32::consts::PI * f0 * t).sin()
+                + 0.3 * (2.0 * std::f32::consts::PI * 2.0 * f0 * t).sin()
+                + 0.2 * (2.0 * std::f32::consts::PI * 3.0 * f0 * t).sin();
+            let sample = (tone * envelope * 0.6).clamp(-1.0, 1.0) * f32::from(i16::MAX);
+            writer.write_sample(sample as i16).unwrap();
         }
         writer.finalize().unwrap();
     }
@@ -1941,6 +2091,138 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn resume_rejects_different_corpus_version_and_filtered_items() {
+        let directory = tempfile::tempdir().unwrap();
+        write_audio(&directory.path().join("one.wav"));
+        write_audio(&directory.path().join("two.wav"));
+        let make_models = || -> Vec<(ModelSpec, Box<dyn Transcriber>)> {
+            vec![(spec("only", 1.0), Box::new(Fixed::text("hello")))]
+        };
+        let record = run_with_transcribers_options(
+            &two_item_corpus(),
+            directory.path(),
+            30_000,
+            serde_json::Value::Null,
+            make_models(),
+            RunOptions {
+                mode: EvaluationMode::Single,
+                ..RunOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(record.item_ids, vec!["one", "two"]);
+
+        let mut changed_version = two_item_corpus();
+        changed_version.version = "v2".into();
+        let error = run_with_transcribers_options(
+            &changed_version,
+            directory.path(),
+            30_000,
+            serde_json::Value::Null,
+            make_models(),
+            RunOptions {
+                mode: EvaluationMode::Single,
+                existing: Some(record.clone()),
+                ..RunOptions::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, RunError::ResumeMismatch(_)));
+        assert!(error.to_string().contains("corpus version"));
+
+        let mut filtered = two_item_corpus();
+        filtered.items.truncate(1);
+        let error = run_with_transcribers_options(
+            &filtered,
+            directory.path(),
+            30_000,
+            serde_json::Value::Null,
+            make_models(),
+            RunOptions {
+                mode: EvaluationMode::Single,
+                existing: Some(record),
+                ..RunOptions::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, RunError::ResumeMismatch(_)));
+        assert!(error.to_string().contains("item set or filters"));
+    }
+
+    #[tokio::test]
+    async fn resume_preserves_peak_gpu_memory_from_progress_writes() {
+        let directory = tempfile::tempdir().unwrap();
+        write_audio(&directory.path().join("one.wav"));
+        write_audio(&directory.path().join("two.wav"));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let make_models = |calls: Arc<std::sync::atomic::AtomicUsize>| {
+            let models: Vec<(ModelSpec, Box<dyn Transcriber>)> = vec![(
+                spec("only", 1.0),
+                Box::new(Counting {
+                    calls,
+                    policy_languages: Arc::new(std::sync::Mutex::new(Vec::new())),
+                    language: Some("en".into()),
+                }),
+            )];
+            models
+        };
+        let saved = Arc::new(std::sync::Mutex::new(None));
+        let saved_callback = Arc::clone(&saved);
+        let mut progress = move |record: &RunRecord| -> Result<(), String> {
+            *saved_callback.lock().unwrap() = Some(record.clone());
+            if record.systems["only"].contains_key("one") {
+                Err("simulated interruption".into())
+            } else {
+                Ok(())
+            }
+        };
+        let probe: Arc<dyn Fn() -> Option<u64> + Send + Sync> = Arc::new(|| Some(111));
+        let error = run_with_transcribers_options(
+            &two_item_corpus(),
+            directory.path(),
+            30_000,
+            serde_json::Value::Null,
+            make_models(Arc::clone(&calls)),
+            RunOptions {
+                mode: EvaluationMode::Single,
+                language_mode: LanguageMode::Given,
+                existing: None,
+                hooks: RunHooks {
+                    memory_probe: Some(probe),
+                    on_progress: Some(&mut progress),
+                    corpus_commit: None,
+                },
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, RunError::Progress(_)));
+        let partial = saved.lock().unwrap().clone().unwrap();
+        assert_eq!(partial.peak_gpu_memory_mb, Some(111));
+
+        let resumed = run_with_transcribers_options(
+            &two_item_corpus(),
+            directory.path(),
+            30_000,
+            serde_json::Value::Null,
+            make_models(Arc::clone(&calls)),
+            RunOptions {
+                mode: EvaluationMode::Single,
+                language_mode: LanguageMode::Given,
+                existing: Some(partial),
+                hooks: RunHooks::default(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(resumed.peak_gpu_memory_mb, Some(111));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
     async fn resume_rejects_different_models() {
         let directory = tempfile::tempdir().unwrap();
         write_audio(&directory.path().join("one.wav"));
@@ -2053,7 +2335,13 @@ mod tests {
             stage: ModelStage::Asr,
             mode: EvaluationMode::Consensus,
             language_mode: LanguageMode::Given,
-            models: vec![model_config("first", 1.0), model_config("second", 2.0)],
+            models: vec![
+                ModelConfig {
+                    languages: Some(vec!["en".into()]),
+                    ..model_config("first", 1.0)
+                },
+                model_config("second", 2.0),
+            ],
         };
         let rescored = rescore_with_config(&loaded, &config).unwrap();
         assert_eq!(
@@ -2061,6 +2349,7 @@ mod tests {
             Some("world world")
         );
         assert_eq!(rescored.models[1].weight, 2.0);
+        assert_eq!(rescored.models[0].languages, Some(vec!["en".into()]));
     }
 
     #[tokio::test]
@@ -2185,6 +2474,18 @@ mod tests {
         );
         assert_eq!(rescored.excluded_by_allowed_uses, vec![excluded.unwrap()]);
 
+        let prior_exclusions = rescored.excluded_by_allowed_uses.clone();
+        let (rescored_again, excluded_again) =
+            rescore_with_config_strict(&rescored, &config, false).unwrap();
+        assert_eq!(excluded_again, None);
+        assert_eq!(rescored_again.excluded_by_allowed_uses, prior_exclusions);
+        assert_eq!(
+            rescored_again.systems["consensus"]
+                .keys()
+                .collect::<Vec<_>>(),
+            vec!["one"]
+        );
+
         let error = rescore_with_config_strict(&record, &config, true).unwrap_err();
         assert!(error.to_string().contains("strict"));
         assert!(error.to_string().contains("eval_only"));
@@ -2197,6 +2498,103 @@ mod tests {
             RescoreError::AllowedUse(AllowedUseError::Empty { .. })
         ));
         assert!(error.to_string().contains("tuning"));
+    }
+
+    #[tokio::test]
+    async fn resume_clears_stale_tuning_exclusions_from_rescored_run() {
+        let directory = tempfile::tempdir().unwrap();
+        write_audio(&directory.path().join("one.wav"));
+        write_audio(&directory.path().join("two.wav"));
+        let mut corpus = two_item_corpus();
+        corpus.schema = 2;
+        corpus.sources = BTreeMap::from([
+            (
+                "open".into(),
+                Source {
+                    allowed_uses: vec![AllowedUse::Evaluation, AllowedUse::Tuning],
+                },
+            ),
+            (
+                "eval_only".into(),
+                Source {
+                    allowed_uses: vec![AllowedUse::Evaluation],
+                },
+            ),
+            (
+                "tuning_only".into(),
+                Source {
+                    allowed_uses: vec![AllowedUse::Tuning],
+                },
+            ),
+        ]);
+        corpus.items[0].source_id = Some("open".into());
+        corpus.items[1].source_id = Some("eval_only".into());
+        let mut third = corpus.items[1].clone();
+        third.id = "three".into();
+        third.session = "s3".into();
+        third.audio.path = "three.wav".into();
+        third.source_id = Some("tuning_only".into());
+        corpus.items.push(third);
+        let run_models = || -> Vec<(ModelSpec, Box<dyn Transcriber>)> {
+            vec![
+                (spec("first", 1.0), Box::new(Fixed::text("hello"))),
+                (spec("second", 1.0), Box::new(Fixed::text("world"))),
+            ]
+        };
+        let record = run_with_transcribers(
+            &corpus,
+            directory.path(),
+            1_000,
+            serde_json::Value::Null,
+            run_models(),
+        )
+        .await
+        .unwrap();
+        let config = RunnerConfig {
+            window_ms: 1_000,
+            settings: serde_json::Value::Null,
+            stage: ModelStage::Asr,
+            mode: EvaluationMode::Consensus,
+            language_mode: LanguageMode::Given,
+            models: vec![model_config("first", 1.0), model_config("second", 1.0)],
+        };
+        let (rescored, _) = rescore_with_config_strict(&record, &config, false).unwrap();
+        assert_eq!(
+            rescored.systems["consensus"].keys().collect::<Vec<_>>(),
+            vec!["one"]
+        );
+        assert!(
+            rescored
+                .excluded_by_allowed_uses
+                .iter()
+                .any(|entry| entry.purpose == AllowedUse::Tuning)
+        );
+
+        let resumed = run_with_transcribers_options(
+            &corpus,
+            directory.path(),
+            1_000,
+            serde_json::Value::Null,
+            run_models(),
+            RunOptions {
+                existing: Some(rescored),
+                ..RunOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            resumed.systems["consensus"].keys().collect::<Vec<_>>(),
+            vec!["one", "two"]
+        );
+        assert_eq!(
+            resumed.excluded_by_allowed_uses,
+            vec![ExcludedItems {
+                purpose: AllowedUse::Evaluation,
+                items: 1,
+                sources: BTreeMap::from([("tuning_only".into(), 1)]),
+            }]
+        );
     }
 
     #[tokio::test]
@@ -2262,6 +2660,215 @@ mod tests {
         assert_eq!(
             record.systems["consensus"]["one"].transcript.as_deref(),
             Some("ni hao ni hao")
+        );
+    }
+
+    #[tokio::test]
+    async fn model_unsupported_language_in_mixed_item_is_not_called_or_voted() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("one.wav");
+        write_audio(&path);
+        let mut corpus = corpus();
+        corpus.items[0].reference.segments = vec![
+            crate::manifest::Segment {
+                language: "en".into(),
+                text: "hello".into(),
+                speaker: None,
+                start_ms: None,
+                end_ms: None,
+                words: None,
+            },
+            crate::manifest::Segment {
+                language: "zh".into(),
+                text: "你好".into(),
+                speaker: None,
+                start_ms: None,
+                end_ms: None,
+                words: None,
+            },
+        ];
+        let mut english_only = spec("english_only", 1.0);
+        english_only.languages = Some(vec!["en".into()]);
+        let mut chinese_only = spec("chinese_only", 1.0);
+        chinese_only.languages = Some(vec!["zh".into()]);
+        let models: Vec<(ModelSpec, Box<dyn Transcriber>)> = vec![
+            (english_only, Box::new(Fixed::text("hello"))),
+            (chinese_only, Box::new(Fixed::text("ni hao"))),
+            (
+                spec("multilingual", 1.0),
+                Box::new(Fixed::text("hello ni hao")),
+            ),
+        ];
+        let record = run_with_transcribers(
+            &corpus,
+            directory.path(),
+            1_000,
+            serde_json::Value::Null,
+            models,
+        )
+        .await
+        .unwrap();
+        for (name, missing) in [("english_only", "zh"), ("chinese_only", "en")] {
+            let unsupported = &record.systems[name]["one"];
+            assert!(!unsupported.is_usable());
+            assert!(
+                unsupported
+                    .error
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains(&format!("unsupported language {missing}"))
+            );
+        }
+        assert_eq!(
+            record.systems["consensus"]["one"].transcript.as_deref(),
+            Some("hello ni hao hello ni hao")
+        );
+    }
+
+    #[test]
+    fn rescore_filters_models_unsupported_for_consensus_language() {
+        use crate::capture::{CapturedTranscript, SystemResult};
+        let word = |text: &str| Word {
+            id: uuid::Uuid::new_v4(),
+            start_ms: 0,
+            end_ms: 100,
+            text: text.into(),
+            confidence: Some(0.9),
+            estimated: false,
+        };
+        let mut run = RunRecord {
+            corpus_version: "v1".into(),
+            corpus_commit: None,
+            item_ids: Vec::new(),
+            window_ms: 1_000,
+            settings: serde_json::Value::Null,
+            stage: ModelStage::Asr,
+            mode: EvaluationMode::Consensus,
+            language_mode: LanguageMode::Given,
+            hardware: None,
+            peak_gpu_memory_mb: None,
+            models: vec![
+                ModelSpec {
+                    kind: ModelKind::Primary,
+                    ..spec("qwen", 1.0)
+                },
+                ModelSpec {
+                    kind: ModelKind::Tertiary,
+                    ..spec("parakeet", 1.0)
+                },
+            ],
+            allowed_uses: BTreeMap::from([(
+                "one".into(),
+                RecordedUses {
+                    source_id: None,
+                    allowed_uses: vec![AllowedUse::Evaluation, AllowedUse::Tuning],
+                },
+            )]),
+            excluded_by_allowed_uses: Vec::new(),
+            systems: BTreeMap::new(),
+            e2e_failed_items: BTreeSet::new(),
+            diarization: BTreeMap::new(),
+        };
+        for (name, language, text) in [("qwen", "zh", "你好"), ("parakeet", "en", "hello")] {
+            run.systems.insert(
+                name.into(),
+                BTreeMap::from([(
+                    "one".into(),
+                    SystemResult {
+                        transcript: Some(text.into()),
+                        error: None,
+                        chunks: vec![CapturedTranscript {
+                            index: 0,
+                            language: Some(language.into()),
+                            text: text.into(),
+                            words: vec![word(text)],
+                        }],
+                        latency_ms: None,
+                        audio_ms: None,
+                    },
+                )]),
+            );
+        }
+        let config = RunnerConfig {
+            window_ms: 1_000,
+            settings: serde_json::Value::Null,
+            stage: ModelStage::Asr,
+            mode: EvaluationMode::Consensus,
+            language_mode: LanguageMode::Given,
+            models: vec![
+                ModelConfig {
+                    kind: ModelKind::Primary,
+                    ..model_config("qwen", 1.0)
+                },
+                ModelConfig {
+                    kind: ModelKind::Tertiary,
+                    ..model_config("parakeet", 1.0)
+                },
+            ],
+        };
+        let rescored = rescore_with_config(&run, &config).unwrap();
+        assert_eq!(
+            rescored.systems["consensus"]["one"].transcript.as_deref(),
+            Some("你好")
+        );
+    }
+
+    #[test]
+    fn rescore_accepts_saved_chunks_without_words() {
+        use crate::capture::{CapturedTranscript, SystemResult};
+        let run = RunRecord {
+            corpus_version: "v1".into(),
+            corpus_commit: None,
+            item_ids: Vec::new(),
+            window_ms: 1_000,
+            settings: serde_json::Value::Null,
+            stage: ModelStage::Asr,
+            mode: EvaluationMode::Consensus,
+            language_mode: LanguageMode::Given,
+            hardware: None,
+            peak_gpu_memory_mb: None,
+            models: vec![spec("legacy", 1.0)],
+            systems: BTreeMap::from([(
+                "legacy".into(),
+                BTreeMap::from([(
+                    "one".into(),
+                    SystemResult {
+                        transcript: Some("hello".into()),
+                        error: None,
+                        chunks: vec![CapturedTranscript {
+                            index: 0,
+                            language: Some("en".into()),
+                            text: "hello".into(),
+                            words: Vec::new(),
+                        }],
+                        latency_ms: None,
+                        audio_ms: None,
+                    },
+                )]),
+            )]),
+            allowed_uses: BTreeMap::from([(
+                "one".into(),
+                RecordedUses {
+                    source_id: None,
+                    allowed_uses: vec![AllowedUse::Evaluation, AllowedUse::Tuning],
+                },
+            )]),
+            excluded_by_allowed_uses: Vec::new(),
+            e2e_failed_items: BTreeSet::new(),
+            diarization: BTreeMap::new(),
+        };
+        let config = RunnerConfig {
+            window_ms: 1_000,
+            settings: serde_json::Value::Null,
+            stage: ModelStage::Asr,
+            mode: EvaluationMode::Consensus,
+            language_mode: LanguageMode::Given,
+            models: vec![model_config("legacy", 1.0)],
+        };
+        let rescored = rescore_with_config(&run, &config).unwrap();
+        assert_eq!(
+            rescored.systems["consensus"]["one"].transcript.as_deref(),
+            Some("hello")
         );
     }
 
@@ -2433,6 +3040,7 @@ mod tests {
         assert_eq!(record.stage, ModelStage::Asr);
         assert_eq!(record.mode, EvaluationMode::Consensus);
         assert_eq!(record.language_mode, LanguageMode::Given);
+        assert!(record.item_ids.is_empty());
         assert_eq!(record.models[0].kind, ModelKind::Primary);
         assert_eq!(record.models[0].manifest, None);
         assert_eq!(record.peak_gpu_memory_mb, None);

@@ -49,7 +49,11 @@ impl Transcriber for FakeLive {
                 text: "hey there".into(),
                 speaker: None,
                 words: Vec::new(),
+                keyterms: Vec::new(),
             }],
+            model_provenance: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
         })
     }
 }
@@ -112,9 +116,12 @@ fn state_with(
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let mut state = api::AppState {
+        cluster: None,
+        shutdown: Default::default(),
         store: store.clone(),
         auth: AuthService::new(store.clone(), AuthMode::Required),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,

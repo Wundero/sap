@@ -26,6 +26,9 @@ type Assert<Value extends true> = Value;
 type _OperationIdsMatchApiTypes = Assert<Equal<keyof typeof operations, keyof ApiOperations>>;
 type _ClientIdsMatchApiTypes = Assert<Equal<keyof GeneratedClient, keyof ApiOperations>>;
 type _CreateJobBody = Assert<Equal<RequestBodyFor<"createJob">, components["schemas"]["CreateJob"]>>;
+type _TranscribePolicyDraftHintsOptional = Assert<
+  Equal<components["schemas"]["TranscribePolicy"]["draft_hints"], boolean | undefined>
+>;
 type _CreateJobResponse = Assert<
   Equal<OperationResponse<"createJob">, components["schemas"]["CreatedJob"]>
 >;
@@ -35,7 +38,9 @@ type _GetConversationPath = Assert<
 type _GetConversationRequestPath = Assert<
   Equal<OperationRequest<"getConversation">["path"], { conversation_id: string }>
 >;
-type _NoQuery = Assert<Equal<QueryParamsFor<"listRecordings">, never>>;
+type _RecordingQuery = Assert<
+  Equal<QueryParamsFor<"listRecordings">, { limit?: number; cursor?: string }>
+>;
 type _UploadAudioBody = Assert<Equal<RequestBodyFor<"uploadAudio">, BodyInit>>;
 type _UploadAudioArgsRequired = Assert<
   Equal<OperationArgs<"uploadAudio">, [request: OperationRequest<"uploadAudio">]>
@@ -121,7 +126,7 @@ function expectedOperations() {
 describe("generated low-level operations", () => {
   test("every public OpenAPI method and path has a generated operation", () => {
     const expected = expectedOperations();
-    expect(expected.size).toBe(53);
+    expect(expected.size).toBe(54);
     expect(Object.keys(operations).sort()).toEqual([...expected.keys()].sort());
 
     const client = createGeneratedClient({
@@ -314,6 +319,134 @@ describe("generated Zod contracts", () => {
     ).toBe(true);
   });
 
+  test("transcribe policy validates prompt and keyterms limits", () => {
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        prompt: "A board meeting about drug safety.",
+        keyterms: ["CBT", { keys: ["CBT", "see BT"] }],
+        find_replace: [
+          { key: "CBT", value: "Cognitive Behavioral Therapy", replace: true, keys: ["see BT"] },
+          { key: "cf.", value: "compare" },
+        ],
+        mode: "legal",
+        filter_filler_words: true,
+      }).success,
+    ).toBe(true);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({ filter_filler_words: "yes" }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({ prompt: "x".repeat(513) }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        keyterms: Array.from({ length: 129 }, (_, index) => `term${index}`),
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({ keyterms: [{ keys: [] }] }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        keyterms: [{ keys: ["CBT"], extra: true }],
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({ keyterms: ["CBT"] }).success,
+    ).toBe(true);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        find_replace: [{ key: "CBT", value: "Cognitive Behavioral Therapy" }],
+      }).success,
+    ).toBe(true);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        find_replace: [{ key: "CBT" }],
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        find_replace: Array.from({ length: 129 }, (_, index) => ({
+          key: `term${index}`,
+          value: "value",
+        })),
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        find_replace: [{ key: "x".repeat(129), value: "value" }],
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        find_replace: [{ key: "key", value: "x".repeat(513) }],
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        find_replace: [
+          {
+            key: "key",
+            value: "value",
+            keys: Array.from({ length: 129 }, (_, index) => `k${index}`),
+          },
+        ],
+      }).success,
+    ).toBe(false);
+  });
+
+  test("speaker labels, channel settings, and candidate names validate", () => {
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        speaker_labels: { alice: "Clinician" },
+        replace_labels_in_transcript: false,
+        channel_speakers: [
+          { speaker_ids: ["alice"], speaker_match_threshold: 0.8 },
+          { speaker_labels: { bob: "Patient" }, replace_labels_in_transcript: true },
+        ],
+      }).success,
+    ).toBe(true);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        channel_speakers: [{ speaker_match_threshold: 2 }],
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.CreateSpeakerSchema.safeParse({
+        external_id: "alice",
+        display_name: "Alice",
+        candidate_names: ["Dr. Alice Smith", "Alice Smith"],
+      }).success,
+    ).toBe(true);
+    expect(
+      generatedZod.CreateSpeakerSchema.safeParse({
+        external_id: "alice",
+        candidate_names: ["x".repeat(129)],
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.CreateSpeakerSchema.safeParse({
+        external_id: "alice",
+        candidate_names: Array.from({ length: 129 }, (_, index) => `name-${index}`),
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        speaker_labels: { alice: "x".repeat(129) },
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        channel_speakers: Array.from({ length: 65 }, () => ({})),
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        channel_speakers: [{ speaker_labels: { alice: "x".repeat(129) } }],
+      }).success,
+    ).toBe(false);
+  });
+
   test("generated Zod source is up to date with openapi/public.json", () => {
     const sdkRoot = fileURLToPath(new URL("..", import.meta.url));
     const result = Bun.spawnSync(["bun", "scripts/generate-zod.mjs", "--check"], {
@@ -323,10 +456,34 @@ describe("generated Zod contracts", () => {
     });
     expect(result.exitCode).toBe(0);
   });
+
+  test("transcript schema requires model provenance", () => {
+    const base = {
+      status: "final",
+      language: "en",
+      utterances: [],
+    };
+    expect(generatedZod.TranscriptSchema.safeParse(base).success).toBe(false);
+    const parsed = generatedZod.TranscriptSchema.safeParse({
+      ...base,
+      model_provenance: [
+        {
+          model: "qwen3-asr",
+          version: "1.7b",
+          purpose: "asr",
+          status: "failed",
+          error: "timeout",
+          manifest_id: null,
+        },
+      ],
+    });
+    expect(parsed.success).toBe(true);
+  });
 });
 
 const WRAPPER_EXCLUSIONS: Record<string, string> = {
-  health: "raw health/readiness probe",
+  health: "raw health probe",
+  ready: "raw readiness probe",
   openapiPublic: "low-level OpenAPI document endpoint",
   attachConversationStream: "WebSocket conversation stream; caller connects directly",
   streamRecordingEvents: "WebSocket recording event stream",
@@ -384,9 +541,9 @@ describe("SDK wrapper coverage", () => {
     const excluded = Object.keys(WRAPPER_EXCLUSIONS);
     const uncovered = allOperations.filter((operationId) => !wrapped.has(operationId)).sort();
 
-    expect(allOperations).toHaveLength(53);
+    expect(allOperations).toHaveLength(54);
     expect(wrapped.size).toBe(47);
-    expect(excluded).toHaveLength(6);
+    expect(excluded).toHaveLength(7);
     expect(new Set(excluded).size).toBe(excluded.length);
     expect(wrapped.size + excluded.length).toBe(allOperations.length);
     expect(uncovered).toEqual([...excluded].sort());

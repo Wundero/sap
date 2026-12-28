@@ -7,12 +7,22 @@ file. Environment variables override file values.
 [server]
 bind = "0.0.0.0:8080"
 roles = ["api", "worker"]
+shutdown_timeout_seconds = 25 # handler drain grace before workers release work
 
 [database]
 url = "postgres://sap:sap@postgres:5432/sap"
 
 [embedding]
 url = "http://diarization:8082" # optional; provides /embed and /diarize
+# model = "3dspeaker-eres2net-base" # recorded with new speaker samples for re-embedding
+
+[diarization]
+backend = "http" # "http" (current service) or "speakrs"; see docs/diarization-backends.md
+# url = "http://onnx-diarization:8082"
+# model_dir = "/models/speakrs"
+# execution_mode = "cpu" # cpu, cuda, cuda-fast, coreml, coreml-fast, migraphx
+# max_chunk_seconds = 1800
+# overlap_seconds = 10
 
 [wake]
 backend = "text" # or "acoustic" (requires build feature acoustic-wake and model_path)
@@ -49,11 +59,34 @@ primary_url = "http://vllm-qwen3-tts:8000" # optional
 fallback_url = "http://torch-chatterbox:8001" # optional
 default_voice = "default"
 
+# Optional: iroh clustering. Single-node deployments omit this table entirely.
+[cluster]
+# enabled = true # implied when any cluster setting is present; default false
+topic = "sap"
+seeds = ["<peer-endpoint-id>@10.0.0.11:4000"] # or just "<peer-endpoint-id>"
+# discovery_dns = ["_sap-cluster.example.internal"] # DNS TXT platform discovery
+# allowed_peers = ["<peer-endpoint-id>"] # explicit allowlist
+# secret = "shared-join-secret" # or SAP_CLUSTER_SECRET; needed with dynamic joins
+# key = "<hex or base32 iroh secret key>" # stable node identity; generated if absent
+relay = "default" # or "disabled" for private networks
+# bind = "0.0.0.0:0"
+# heartbeat_ms = 2000
+# discovery_interval_ms = 30000
+# peer_timeout_ms = 10000
+
+[live]
+# Live streaming models are configured separately from worker final-pass models.
+fallback_url = "ws://onnx-parakeet:8084/stream" # multilingual streaming fallback
+[live.fast_languages]
+en = "ws://asr-live-fast-en:8080/stream"
+# es = "ws://asr-live-fast-es:8080/stream"
+
 [worker]
 asr_url = "http://onnx-whisper:8081" # Whisper, weight 0.8
 asr_primary_url = "http://vllm-qwen3-asr:8000" # Qwen3-ASR, weight 1.0
 asr_tertiary_url = "http://onnx-parakeet:8084" # Parakeet, weight 1.0
 asr_window_ms = 30000
+rolling_correction_concurrency = 1
 asr_primary_weight = 1.0
 asr_secondary_weight = 0.8
 asr_tertiary_weight = 1.0
@@ -73,20 +106,53 @@ type = "s3"
 endpoint = "https://s3.us-east-1.amazonaws.com"
 bucket = "speech-archive"
 region = "us-east-1"
-access_key_id = "..."
-secret_access_key = "..."
+# Static credentials are optional. Omit both to use AWS ambient credentials.
+# access_key_id = "..."
+# secret_access_key = "..."
 # session_token = "..."
+
+[speaker_sources]
+default_cache_ttl_seconds = 7200 # fallback when Cache-Control is absent
+
+[speaker_sources.sources.directory]
+type = "api"
+base_url = "https://snippets.example.com"
+allowed_hosts = ["snippets.example.com"]
+# token = "..."
+
+[speaker_sources.sources.hr]
+type = "postgres"
+url = "postgres://readonly:password@db.example.com/hr"
+table_name = "speaker_snippets"
+user_id_column = "user_id"
+audio_snippet_column = "audio"
 ```
 
 - `roles` is `api`, `worker`, or both. A local process can run both; production can deploy
   the same binary twice.
 - `[models]` and `[pipeline]` replace the fixed three-slot ASR wiring with TOML model
-  manifests (immutable version, checksum, capabilities, licence, backend). `[models.s3]`
+  manifests (immutable version, checksum, capabilities, licence, backend). `backend =
+  "native"` runs supported models in-process through Candle (`architecture = "whisper"`);
+  `SAP_CANDLE_DEVICE`, `SAP_CANDLE_CONCURRENCY`, and `SAP_CANDLE_QUEUE_TIMEOUT_MS`
+  configure that tier; see [candle-inference.md](candle-inference.md). `[models.s3]`
   supplies the bucket for direct weight downloads into `models.cache_dir`; selected
   manifests are validated when config loads, including commercial-use restrictions and
   backend stage compatibility. See [model-registry.md](model-registry.md) for the manifest
   schema, pipeline example, sub-stage diarization and reload/new-session semantics. Legacy
   `[worker]` ASR and diarization URL fields still work when `[pipeline]` is omitted.
+- `[cluster]` is optional. With no cluster configuration the server runs standalone
+  and never creates an iroh endpoint. Enabling clustering requires
+  `allowed_peers`/`SAP_CLUSTER_ALLOWED_PEERS` or `secret`/`SAP_CLUSTER_SECRET` so
+  unknown peers are rejected. DNS TXT discovery records contain `node_id` or
+  `node_id@addr` entries (comma-separated). `SAP_CLUSTER_ENABLED`,
+  `SAP_CLUSTER_TOPIC`, `SAP_CLUSTER_SEEDS`, `SAP_CLUSTER_DISCOVERY_DNS`,
+  `SAP_CLUSTER_ALLOWED_PEERS`, `SAP_CLUSTER_SECRET`, `SAP_CLUSTER_KEY`,
+  `SAP_CLUSTER_RELAY`, `SAP_CLUSTER_BIND`, `SAP_CLUSTER_HEARTBEAT_MS`,
+  `SAP_CLUSTER_DISCOVERY_INTERVAL_MS`, and `SAP_CLUSTER_PEER_TIMEOUT_MS` override the
+  matching file values. Nodes advertise hardware, loaded models, and request load and
+  compute deterministic placement locally; gossip carries only placement/load, never
+  jobs or sessions, and weights still download directly from S3. See
+  [clustering.md](clustering.md).
 - `SAP_CONFIG` selects the file. Without a file, the default is one local destination
   named `local` rooted at `SAP_AUDIO_DIR` (default `./data/audio`).
 - `SAP_DEFAULT_DESTINATION` overrides `audio.default_destination` and requires that the
@@ -96,26 +162,73 @@ secret_access_key = "..."
   `database.url`. When diarization is configured, the shared processing pipeline assigns
   speakers by overlapping transcript words with diarization turns.
 - The S3 destination uses path-style requests and accepts a custom endpoint, so it works
-  with MinIO and other S3-compatible services.
+  with MinIO and other S3-compatible services. Static keys remain supported in TOML or
+  via `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` (and optional `AWS_SESSION_TOKEN`).
+- When `access_key_id` and `secret_access_key` are omitted, S3 uses the AWS ambient
+  credential chain: static environment keys, EKS web identity (`AWS_WEB_IDENTITY_TOKEN_FILE`
+  + `AWS_ROLE_ARN`) or Pod Identity (`AWS_CONTAINER_CREDENTIALS_FULL_URI` +
+  `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`), ECS task roles
+  (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`), and EC2 instance roles. Temporary credentials
+  are refreshed as they approach expiry, including across long multipart uploads, and
+  signed GET URLs include the temporary session token. Set only one of `access_key_id` or
+  `secret_access_key` and the destination fails configuration; `session_token` requires
+  both static keys.
 - `SAP_EMBEDDING_URL` or `embedding.url` enables speaker snippet embedding computation.
+  `SAP_EMBEDDING_MODEL` or `embedding.model` records the model id on new samples and triggers
+  background re-embedding of older samples from their retained audio when it changes.
+- `SAP_DIARIZATION_BACKEND=http|speakrs` selects the diarization backend (also
+  `diarization.backend`). `SAP_SPEAKRS_MODEL_DIR`, `SAP_SPEAKRS_MODE`,
+  `SAP_DIARIZATION_MAX_CHUNK_SECONDS`, and `SAP_DIARIZATION_OVERLAP_SECONDS` configure the
+  in-process speakrs backend. See [diarization-backends.md](diarization-backends.md).
 - `SAP_TTS_PRIMARY_URL`, `SAP_TTS_FALLBACK_URL`, and `SAP_TTS_DEFAULT_VOICE` configure
   streaming TTS.
 - `SAP_ASR_PRIMARY_URL`, `SAP_ASR_TERTIARY_URL`, `SAP_ASR_PRIMARY_WEIGHT`,
   `SAP_ASR_TERTIARY_WEIGHT`, and `SAP_ASR_SECONDARY_WEIGHT` configure multi-model ROVER.
+  ROVER only merges hypotheses in the consensus detected language and skips or ignores
+  models whose declared supported languages exclude it (Qwen3-ASR: 30 languages,
+  Parakeet-TDT: 25 European languages, Whisper large-v3: 99 languages).
 - `SAP_WAKE_BACKEND=text|acoustic` and `SAP_WAKE_MODEL_PATH` configure wake detection.
 - `SAP_ASR_WINDOW_MS` bounds worker model request windows; model weights tune ROVER.
-- `SAP_MODEL_CACHE_DIR` overrides `models.cache_dir` for verified model weight downloads;
-  `SAP_COMMERCIAL_USE` (`1`/`0`/`true`/`false`/`yes`/`no`) overrides `models.commercial_use`.
+- `SAP_LIVE_FALLBACK_URL` (or `SAP_LIVE_MODEL_URL`) and `SAP_LIVE_FAST_LANGUAGES`
+  (`en=ws://...,es=ws://...`) configure live streaming models independently of the worker
+  ASR URLs. `[live]` / `[live.fast_languages]` provide the same file configuration.
+  Sessions with no matching language use the multilingual fallback. When no live streaming
+  model is configured, server-side live provisional transcription falls back to the legacy
+  request/response path using `SAP_ASR_URL`, `SAP_ASR_PRIMARY_URL`, or
+  `SAP_ASR_TERTIARY_URL` in that order.
+- `onnx-parakeet` exposes `/stream` only when `PARAKEET_STREAM_MODEL_PATH` points at a
+  streaming FastConformer-TDT model directory; `PARAKEET_STREAM_MODEL_TYPE` overrides the
+  sherpa-onnx model type (default `nemo_transducer`).
+- `SAP_WEIGHT_CACHE_DIR` overrides `models.cache_dir` for verified server model weight
+  downloads; `SAP_COMMERCIAL_USE` (`1`/`0`/`true`/`false`/`yes`/`no`) overrides
+  `models.commercial_use`.
+- `SAP_ROLLING_CORRECTION_CONCURRENCY` (alias `SAP_ROLLING_CORRECTION_MAX_CONCURRENCY`,
+  or `worker.rolling_correction_concurrency`) caps concurrent rolling-correction
+  re-transcription workers, bounding continuous background GPU load; default 1. Rolling
+  correction uses `SAP_ASR_PRIMARY_URL` when configured, otherwise the live transcriber.
 - `SAP_WORKER_QUEUES` selects queue partitions.
 - `SAP_LLM_URL`, `SAP_LLM_MODEL`, `SAP_LLM_API_KEY`, and `SAP_LLM_SYSTEM_PROMPT` configure
   conversation replies.
 - `SAP_WORKER_QUEUES` selects queue partitions (comma-separated).
+- `SAP_SHUTDOWN_TIMEOUT_SECONDS` (or `server.shutdown_timeout_seconds`) sets the
+  graceful-shutdown grace period, default 25 seconds. SIGTERM and Ctrl+C share the same
+  path: `/ready` fails immediately, the API stops accepting connections and tells live
+  WebSocket clients to reconnect, and workers stop claiming new work. In-flight jobs may
+  finish until the deadline; work still running then is released back to the queue. The
+  process allows an additional 5 seconds for releases and server shutdown to complete.
+- `SAP_MIGRATE_ON_START=false` skips embedded schema migrations on server startup; use
+  with `sap migrate` (or the Helm migration job) when a deployment applies migrations
+  separately. Defaults to `true`. `sap migrate` connects with `DATABASE_URL`, applies
+  embedded migrations, and exits; it is safe to run alongside other instances because
+  `sqlx` serializes migrations with a Postgres advisory lock. See
+  [platform-kubernetes.md](platform-kubernetes.md) for the Helm setup.
 - `SAP_RETENTION_SECONDS` enables periodic pruning of finished jobs, result transcript
   rows, and unreferenced audio objects older than the interval.
 - `[compliance]` sets the deployment default level and hard ceiling. Sessions create,
-  recordings, conversations, uploads and jobs accept an optional `policy.compliance`
-  object (`level`, optional `zero_retention` and `allow_foreign_residency` qualifiers,
-  and `reason`) or a shorthand level string. Tightening from the default needs no
+  recordings, conversations and jobs accept an optional `policy.compliance` object
+  (`level`, optional `zero_retention` and `allow_foreign_residency` qualifiers, and
+  `reason`) or a shorthand level string; `POST /v1/audio` uploads always use the
+  deployment default. Tightening from the default needs no
   special permission; loosening needs an app key with the `compliance:override` scope
   and a reason when `require_override_reason` is true. The effective values are stored
   in `policy.compliance` on the session/job and returned by `GET /v1/sessions/{id}`.
@@ -137,23 +250,42 @@ secret_access_key = "..."
 - Uploads select a destination with `POST /v1/audio?destination=archive`. Omission uses
   the default. The destination name and object key are stored with the audio metadata;
   workers resolve the same name from their own configuration.
+- `[speaker_sources.sources.<name>]` defines named external API (`type = "api"`) and
+  Postgres (`type = "postgres"`) speaker sources. Credentials, URLs, table and column
+  names stay in this file; jobs reference only the source name and user ids. Each source
+  may declare a `[compliance]` profile and is checked against session compliance rules.
+  `POST /v1/admin/apps/{app_id}/speaker-sources` allows a source for an app. See
+  [speaker-snippets.md](speaker-snippets.md).
 - `SAP_MODEL_MANIFEST` points to a JSON manifest of on-device models, each file declaring an
-  upstream URL and SHA-256. `SAP_MODEL_CACHE_DIR` (default system temp `sap-models`)
-  stores verified downloads. The API serves the manifest at `GET /v1/models` and files at
-  `GET /v1/models/{id}/files/{name}` with range and ETag support, so client pages do not
-  need to allow upstream model hosts in CSP.
+  immutable upstream URL, size, and SHA-256. Models can also declare `license` and
+  `attribution` metadata; a ready-to-use pinned manifest ships at
+  `config/on-device-models.json` (Cactus Whistle, Moonshine Tiny/Small Streaming, Parakeet v3).
+  `SAP_MODEL_CACHE_DIR` (default system temp `sap-models`) stores verified downloads. The API
+  serves the manifest at `GET /v1/models` and files at `GET /v1/models/{id}/files/{name}` with
+  range and ETag support, so client pages do not need to allow upstream model hosts in CSP.
 - Recording uploads and events live under `/v1/recordings`: create/list/get/delete,
   `/transcript`, `/transcript/revisions`, `/audio`, `/transcriptions`, `/events`,
   `/stream`, `/chunks`, and `/finalize`. Set `draft_hints: true` in a session/recording
-  policy to allow bounded client draft text as best-effort final ASR hints.
+  policy to allow bounded client draft text as best-effort final ASR hints. Policies also
+  accept `prompt` (up to 512 characters) and `keyterms` (plain strings or `{ "keys": [...] }`
+  groups, up to 128 entries, 128 characters per spelling, 2048 characters total) for primary
+  model contextual biasing; unsupported models are reported in transcript `warnings`.
+  Policies also accept `find_replace` rules (`{key, value, replace, keys?}`, up to 128 rules,
+  128 characters per key or alternate spelling, 128 alternates per rule, 512 characters per
+  value, 2048 characters total) and premade `mode` names (`pharmaceutical`, `legal`) that
+  bundle prompt, keyterms, and replacements.
 
 ## Authentication and application ownership
 
-- `SAP_AUTH_MODE` defaults to `api_key`; every `/v1/*` route except `/health` requires an
+- `GET /health` is the liveness probe and stays `200 ok`. `GET /ready` is the readiness
+  probe; it returns `200 ready` normally and `503 draining` as soon as shutdown starts.
+- `SAP_AUTH_MODE` defaults to `api_key`; every `/v1/*` route except `/health` and `/ready` requires an
   `Authorization: Bearer` credential. `disabled` is accepted only with
   `SAP_ALLOW_INSECURE_LOCAL=1` and a loopback `SAP_BIND`.
 - Create the first sysadmin credential once with `SAP_BOOTSTRAP_CONFIRM=1
   DATABASE_URL=... sap bootstrap-sysadmin`. It prints the key once and stores only a hash.
+  See [platform-deployment.md](platform-deployment.md#first-time-credential-setup) for the
+  container bootstrap and app/worker key setup flow.
 - Use the sysadmin API to create tenants, apps, app API keys, allowed upload destinations,
   OIDC mappings, and worker credentials. App resources are isolated by tenant and app;
   resource routes require the caller's app ownership and scopes.

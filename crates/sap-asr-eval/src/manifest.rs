@@ -630,17 +630,33 @@ impl Corpus {
             ),
             None => None,
         };
-        let items = self
+        let items: Vec<Item> = self
             .items
             .iter()
             .filter(|item| subset.is_none_or(|ids| ids.contains(&item.id)))
             .filter(|item| filter.matches(item))
             .cloned()
             .collect();
-        Ok(Self {
+        let retained: BTreeSet<&str> = items.iter().map(|item| item.id.as_str()).collect();
+        let subsets = self
+            .subsets
+            .iter()
+            .filter_map(|(name, ids)| {
+                let kept: Vec<String> = ids
+                    .iter()
+                    .filter(|id| retained.contains(id.as_str()))
+                    .cloned()
+                    .collect();
+                (!kept.is_empty()).then(|| (name.clone(), kept))
+            })
+            .collect();
+        let filtered = Self {
             items,
+            subsets,
             ..self.clone()
-        })
+        };
+        filtered.validate()?;
+        Ok(filtered)
     }
 
     /// Checks manifest rules independent of whether media has been fetched.
@@ -1681,6 +1697,46 @@ mod tests {
             .subsets
             .insert("broken".into(), vec!["missing".into()]);
         assert!(bad_subset.validate().is_err());
+    }
+
+    #[test]
+    fn filtered_corpus_prunes_subsets_to_retained_items() {
+        let mut short = sourced_item();
+        short.id = "short".into();
+        short.tags.length = Some("short".into());
+        let mut long = sourced_item();
+        long.id = "long".into();
+        long.session = "s2".into();
+        long.tags.length = Some("long".into());
+        let mut corpus = sourced_corpus(vec![short, long]);
+        corpus
+            .subsets
+            .insert("quick".into(), vec!["short".into(), "long".into()]);
+        corpus
+            .subsets
+            .insert("long_only".into(), vec!["long".into()]);
+
+        let filtered = corpus
+            .filtered(&ItemFilter {
+                length: Some("short".into()),
+                ..ItemFilter::default()
+            })
+            .unwrap();
+        filtered.validate().unwrap();
+        assert_eq!(filtered.items.len(), 1);
+        assert_eq!(filtered.subsets["quick"], vec!["short"]);
+        assert!(!filtered.subsets.contains_key("long_only"));
+
+        let quick = corpus
+            .filtered(&ItemFilter {
+                subset: Some("quick".into()),
+                length: Some("short".into()),
+                ..ItemFilter::default()
+            })
+            .unwrap();
+        quick.validate().unwrap();
+        assert_eq!(quick.items[0].id, "short");
+        assert_eq!(quick.subsets["quick"], vec!["short"]);
     }
 
     #[test]

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
-use sap_domain::{ApiKeyId, AppId, TenantId};
+use sap_domain::{ApiKeyId, AppId, AudioObject, AudioObjectId, DraftMode, TenantId};
 use sap_processing::{ComplianceLevel, DeploymentCompliance};
 use sap_server::api;
 use sap_server::auth::{AuthMode, AuthService, all_scopes, generate_api_key, hash_credential};
@@ -105,6 +105,9 @@ fn router(store: Store, root: &std::path::Path, audit: AuditConfig) -> axum::Rou
             ..RuntimeCompliance::default()
         },
         audit,
+        shutdown: Default::default(),
+        cluster: None,
+        speaker_sources: Default::default(),
     })
 }
 
@@ -297,7 +300,11 @@ async fn session_does_not_start_when_audit_write_fails() {
     let key = app_key(
         &store,
         app,
-        &["live:use".to_owned(), "jobs:read".to_owned()],
+        &[
+            "live:use".to_owned(),
+            "jobs:read".to_owned(),
+            "audio:write".to_owned(),
+        ],
     )
     .await;
     sqlx::query(
@@ -339,6 +346,9 @@ async fn session_does_not_start_when_audit_write_fails() {
         models: None,
         compliance,
         audit: AuditConfig::default(),
+        shutdown: Default::default(),
+        cluster: None,
+        speaker_sources: Default::default(),
     });
     let (address, server) = serve(app_router).await;
     let client = reqwest::Client::new();
@@ -368,6 +378,71 @@ async fn session_does_not_start_when_audit_write_fails() {
         sessions, 0,
         "failed audit write must not leave a started session"
     );
+
+    let owner = sap_domain::ResourceOwner {
+        tenant_id: tenant,
+        app_id: app,
+    };
+    let session_id = store
+        .create_session(owner, "local", DraftMode::Server, "audio/wav", json!({}))
+        .await
+        .unwrap();
+    let audio_id = AudioObjectId::new();
+    store
+        .create_audio_linked(
+            owner,
+            &AudioObject {
+                id: audio_id,
+                destination: "local".into(),
+                object_key: format!("linked-{audio_id}"),
+                media_type: "audio/wav".into(),
+                size_bytes: 5,
+            },
+            session_id,
+        )
+        .await
+        .unwrap();
+    let job = client
+        .post(format!("http://{address}/v1/jobs"))
+        .bearer_auth(&key)
+        .json(&json!({"audio_id": audio_id}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(job.status(), 500);
+    let jobs: i64 = sqlx::query_scalar("SELECT count(*) FROM jobs WHERE app_id = $1")
+        .bind(app.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(jobs, 0, "failed audit write must not leave a job");
+    let session_status: (String, Option<uuid::Uuid>) =
+        sqlx::query_as("SELECT status, final_job_id FROM sessions WHERE id = $1")
+            .bind(session_id.0)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(session_status.0, "open");
+    assert!(session_status.1.is_none());
+    let session_jobs: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM session_jobs WHERE app_id = $1")
+            .bind(app.0)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+    assert_eq!(session_jobs, 0);
+    let events: i64 = sqlx::query_scalar("SELECT count(*) FROM webhook_events WHERE app_id = $1")
+        .bind(app.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(events, 0, "failed audit write must roll back job.created");
+    let work_items: i64 = sqlx::query_scalar("SELECT count(*) FROM work_items WHERE app_id = $1")
+        .bind(app.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+    assert_eq!(work_items, 0);
     server.abort();
     let _ = tokio::fs::remove_dir_all(root).await;
     drop(store);

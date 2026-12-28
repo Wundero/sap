@@ -1163,6 +1163,7 @@ pub fn public_document() -> Value {
     use OperationSpec as Op;
     document(&[
         Op::new("/health", "get", "health", "Check server health", "system"),
+        Op::new("/ready", "get", "ready", "Check server readiness", "system"),
         Op::new(
             "/openapi/public.json",
             "get",

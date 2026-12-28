@@ -902,6 +902,12 @@
       },
       "ModelDescriptor": {
         "properties": {
+          "attribution": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "detects_language": {
             "type": "boolean"
           },
@@ -919,6 +925,12 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "license": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "memory_bytes": {
             "type": [
@@ -940,6 +952,8 @@
           "languages",
           "detects_language",
           "memory_bytes",
+          "license",
+          "attribution",
           "files"
         ],
         "type": "object"
@@ -1951,6 +1965,9 @@
           "end_ms": {
             "type": "integer"
           },
+          "estimated": {
+            "type": "boolean"
+          },
           "start_ms": {
             "type": "integer"
           },
@@ -1962,7 +1979,8 @@
           "start_ms",
           "end_ms",
           "text",
-          "confidence"
+          "confidence",
+          "estimated"
         ],
         "type": "object"
       },

@@ -197,6 +197,7 @@ pub async fn run_with_transcribers(
     if models.is_empty() {
         return Err(RunError::NoModels);
     }
+    let corpus = corpus.resolve_references(data_dir)?;
 
     let mut captured = Vec::new();
     let mut weighted = Vec::new();
@@ -443,6 +444,7 @@ fn media_type(path: &str) -> &'static str {
     {
         "wav" => "audio/wav",
         "mp3" => "audio/mpeg",
+        "webm" => "audio/webm",
         "flac" => "audio/flac",
         "ogg" | "opus" => "audio/ogg",
         "m4a" | "mp4" => "audio/mp4",
@@ -491,6 +493,9 @@ pub enum RunError {
     /// The runner configuration is invalid.
     #[error(transparent)]
     Config(#[from] RunConfigError),
+    /// The corpus manifest or a fetched reference file is invalid.
+    #[error(transparent)]
+    Manifest(#[from] crate::manifest::ManifestError),
     /// No models were supplied.
     #[error("at least one model is required")]
     NoModels,
@@ -517,7 +522,7 @@ mod tests {
 
     use super::*;
     use crate::manifest::{
-        Access, AudioSource, Item, License, Origin, Reference, ReferenceKind, Segment, Split,
+        Access, AudioSource, Item, License, Origin, Reference, ReferenceKind, Segment, Split, Tags,
     };
 
     struct Fixed {
@@ -540,10 +545,12 @@ mod tests {
                 .split_whitespace()
                 .enumerate()
                 .map(|(index, word)| Word {
+                    id: uuid::Uuid::new_v4(),
                     start_ms: u64::try_from(index * 100).unwrap(),
                     end_ms: u64::try_from(index * 100 + 100).unwrap(),
                     text: format!(" {word}"),
                     confidence: Some(1.0),
+                    estimated: false,
                 })
                 .collect();
             Ok(Transcript {
@@ -567,6 +574,7 @@ mod tests {
         Corpus {
             schema: 1,
             version: "v1".into(),
+            sources: BTreeMap::new(),
             items: vec![Item {
                 id: "one".into(),
                 domain: "misc".into(),
@@ -574,10 +582,15 @@ mod tests {
                 split: Split::Test,
                 access: Access::Restricted,
                 origin: Origin::Natural,
+                source_id: None,
+                allowed_uses: None,
+                speaker_count: None,
+                tags: Tags::default(),
                 audio: AudioSource {
                     path: "one.wav".into(),
                     url: None,
                     sha256: "a".repeat(64),
+                    variants: BTreeMap::new(),
                 },
                 source: None,
                 license: License {
@@ -590,10 +603,16 @@ mod tests {
                     segments: vec![Segment {
                         language: "en".into(),
                         text: "hello".into(),
+                        speaker: None,
+                        start_ms: None,
+                        end_ms: None,
+                        words: None,
                     }],
+                    file: None,
                 },
             }],
             coverage: None,
+            subsets: BTreeMap::new(),
         }
     }
 

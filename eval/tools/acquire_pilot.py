@@ -1,18 +1,78 @@
 #!/usr/bin/env python3
-"""Acquire a small pilot corpus from pinned openly licensed sources."""
+"""Acquire an evaluation corpus from pinned, openly licensed sources."""
 
 import argparse
+import copy
 import hashlib
 import io
 import json
+import os
+import re
 import struct
+import subprocess
 import tarfile
+import tempfile
 import urllib.parse
 import urllib.request
 import wave
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 
 USER_AGENT = "sap-asr-eval-pilot/1"
+
+ALLOWED_USES = ("evaluation", "tuning", "training", "speaker_identification")
+
+# FLEURS dev/test TSV columns. Column 0 is the sentence id shared across
+# languages, not a speaker id; FLEURS does not publish speaker ids.
+FLEURS_COLUMNS = ("sentence_id", "filename", "text", "normalized", "words", "samples", "gender")
+
+UNVERIFIED_LICENSES = {
+    "",
+    "NOASSERTION",
+    "UNKNOWN",
+    "unconfirmed",
+    "pending",
+    "proprietary",
+    "Proprietary",
+}
+
+TARGET_CATEGORIES = (
+    "read_speech",
+    "conversation_2",
+    "conversation_3plus",
+    "short",
+    "medium",
+    "long",
+    "long_over_1h",
+    "long_over_2h",
+    "clean",
+    "noisy",
+    "distant",
+    "code_switching",
+    "clinical",
+)
+
+_EXISTING_ITEMS = {}
+
+VARIANT_PRESETS = {
+    "webm_opus": {
+        "format": "webm_opus",
+        "extension": ".webm",
+        "ffmpeg_args": ["-c:a", "libopus", "-b:a", "64k", "-f", "webm"],
+    },
+    "mp3": {
+        "format": "mp3",
+        "extension": ".mp3",
+        "ffmpeg_args": ["-c:a", "libmp3lame", "-b:a", "96k", "-f", "mp3"],
+    },
+    "wav_48k": {
+        "format": "wav",
+        "extension": ".wav",
+        "sample_rate_hz": 48000,
+        "ffmpeg_args": ["-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le"],
+    },
+}
 
 
 def fetch(url):
@@ -71,6 +131,141 @@ def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def item_files(item):
+    files = [(item["audio"]["path"], item["audio"]["sha256"])]
+    for variant in item["audio"].get("variants", {}).values():
+        files.append((variant["path"], variant["sha256"]))
+    reference = item.get("reference", {})
+    if reference.get("file"):
+        files.append((reference["file"]["path"], reference["file"]["sha256"]))
+    return files
+
+
+def item_asset_errors(item, data_dir):
+    data_dir = Path(data_dir)
+    errors = []
+    for relative, expected in item_files(item):
+        path = data_dir / relative
+        if not path.is_file():
+            errors.append(f"{item['id']}: missing {relative}")
+            continue
+        actual = sha256_file(path)
+        if actual != expected:
+            errors.append(
+                f"{item['id']}: checksum mismatch for {relative}: "
+                f"expected {expected}, got {actual}"
+            )
+    return errors
+
+
+def verify_item_assets(item, data_dir):
+    errors = item_asset_errors(item, data_dir)
+    if errors:
+        raise RuntimeError("; ".join(errors))
+
+
+def verify_manifest_assets(manifest, data_dir):
+    errors = []
+    for item in manifest["items"]:
+        errors.extend(item_asset_errors(item, data_dir))
+    if errors:
+        raise RuntimeError(
+            "manifest asset verification failed:\n" + "\n".join(errors)
+        )
+    return len(manifest["items"])
+
+
+def set_existing_manifest(manifest):
+    global _EXISTING_ITEMS
+    _EXISTING_ITEMS = {
+        item["id"]: item for item in (manifest or {}).get("items", [])
+    }
+
+
+def cached_item(item_id, data_dir, source_id=None, description_parts=()):
+    item = _EXISTING_ITEMS.get(item_id)
+    if item is None:
+        return None
+    if source_id is not None and item.get("source_id") != source_id:
+        return None
+    description = item.get("source", {}).get("description", "")
+    if any(part not in description for part in description_parts):
+        return None
+    if item_asset_errors(item, data_dir):
+        return None
+    return copy.deepcopy(item)
+
+
+def duration_seconds(rate, channels, width, pcm):
+    if not rate or not channels or not width:
+        return 0.0
+    return len(pcm) / (rate * channels * width)
+
+
+def length_label(seconds):
+    if seconds >= 3600:
+        return "long"
+    if seconds >= 600:
+        return "medium"
+    return "short"
+
+
+def license_record(license_info, source_id):
+    if not isinstance(license_info, dict):
+        raise RuntimeError(f"source {source_id!r} needs a license record")
+    for field in ("spdx", "url", "attribution"):
+        value = license_info.get(field)
+        if not isinstance(value, str) or not value.strip():
+            raise RuntimeError(
+                f"source {source_id!r} license needs a non-empty {field}"
+            )
+    if license_info["spdx"].strip() in UNVERIFIED_LICENSES:
+        raise RuntimeError(
+            f"source {source_id!r} has unverified license "
+            f"{license_info['spdx']!r}"
+        )
+    return {
+        "spdx": license_info["spdx"],
+        "url": license_info["url"],
+        "attribution": license_info["attribution"],
+    }
+
+
+def validate_license_review(source):
+    review = source.get("license_review")
+    if not isinstance(review, dict):
+        raise RuntimeError(
+            f"source {source['id']!r} needs a recorded license_review"
+        )
+    for field in ("checked", "evidence", "notes"):
+        value = review.get(field)
+        if not isinstance(value, str) or not value.strip():
+            raise RuntimeError(
+                f"source {source['id']!r} license_review needs non-empty {field}"
+            )
+
+
+def require_data_dir_outside_repo(data_dir, repo):
+    data_dir = Path(data_dir).resolve()
+    repo = Path(repo).resolve()
+    try:
+        data_dir.relative_to(repo)
+    except ValueError:
+        return
+    raise RuntimeError(
+        f"data directory {data_dir} is inside the repository; keep audio and "
+        "fetched references outside git, for example under /srv/sap-eval"
+    )
+
+
 def decode_wav(data):
     if data[:4] != b"RIFF" or data[8:12] != b"WAVE":
         raise RuntimeError("not a RIFF/WAVE file")
@@ -122,139 +317,874 @@ def transcode_to_pcm16(audio):
     return channels, rate, pcm, encode_pcm16_wav(channels, rate, pcm)
 
 
-def write_item(data_dir, audio_bytes, item):
-    path = data_dir / item["audio"]["path"]
+def resolve_variant(spec):
+    if isinstance(spec, str):
+        if spec not in VARIANT_PRESETS:
+            raise RuntimeError(f"unknown audio variant {spec!r}")
+        preset = VARIANT_PRESETS[spec]
+        return {"name": spec, **preset}
+    if not isinstance(spec, dict) or not spec.get("name"):
+        raise RuntimeError(f"audio variant needs a name: {spec!r}")
+    name = spec["name"]
+    variant = dict(VARIANT_PRESETS.get(name, {}))
+    variant.update(spec)
+    if "extension" not in variant:
+        raise RuntimeError(f"audio variant {name!r} needs an extension")
+    if not str(variant["extension"]).startswith("."):
+        variant["extension"] = "." + str(variant["extension"])
+    if "ffmpeg_args" not in variant:
+        raise RuntimeError(f"audio variant {name!r} needs ffmpeg_args")
+    variant.setdefault("format", name)
+    return variant
+
+
+def variant_destination(primary_path, variant_name, extension):
+    candidate = primary_path.with_suffix(extension)
+    if candidate == primary_path:
+        candidate = primary_path.with_name(
+            f"{primary_path.stem}.{variant_name}{extension}"
+        )
+    return candidate
+
+
+def generate_variant(source_path, destination_path, variant):
+    ffmpeg = os.environ.get("FFMPEG", "ffmpeg")
+    destination_path.parent.mkdir(parents=True, exist_ok=True)
+    command = [
+        ffmpeg,
+        "-y",
+        "-loglevel",
+        "error",
+        "-i",
+        str(source_path),
+        *variant["ffmpeg_args"],
+        str(destination_path),
+    ]
+    try:
+        subprocess.run(command, check=True, capture_output=True, text=True)
+    except FileNotFoundError as error:
+        raise RuntimeError(
+            "ffmpeg is required to generate audio variants; install ffmpeg "
+            "or set FFMPEG to its path"
+        ) from error
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError(
+            f"ffmpeg failed for variant {variant['name']!r}: {error.stderr.strip()}"
+        ) from error
+
+
+def generate_variants(data_dir, primary_path, variants_spec):
+    variants = {}
+    for spec in variants_spec:
+        variant = resolve_variant(spec)
+        destination = variant_destination(
+            primary_path, variant["name"], variant["extension"]
+        )
+        generate_variant(primary_path, destination, variant)
+        entry = {
+            "path": destination.relative_to(data_dir).as_posix(),
+            "sha256": sha256(destination.read_bytes()),
+        }
+        if variant.get("format"):
+            entry["format"] = variant["format"]
+        if variant.get("sample_rate_hz"):
+            entry["sample_rate_hz"] = int(variant["sample_rate_hz"])
+        variants[variant["name"]] = entry
+    return variants
+
+
+def write_reference_file(data_dir, item_id, segments, url_template=None):
+    if not segments:
+        raise RuntimeError(f"item {item_id!r} has no reference segments to externalize")
+    relative = f"references/{item_id}.json"
+    path = data_dir / relative
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(audio_bytes)
-    return {
+    content = (
+        json.dumps({"segments": segments}, indent=2, ensure_ascii=False) + "\n"
+    ).encode("utf-8")
+    path.write_bytes(content)
+    entry = {"path": relative, "sha256": sha256(content)}
+    if url_template:
+        entry["url"] = url_template.format(id=item_id)
+    return entry
+
+
+def merge_tags(*tag_sets):
+    merged = {}
+    for tags in tag_sets:
+        if not tags:
+            continue
+        for key, value in tags.items():
+            if key == "extra" and isinstance(value, dict):
+                merged.setdefault("extra", {}).update(value)
+            else:
+                merged[key] = value
+    return merged
+
+
+def write_item(
+    data_dir,
+    audio_bytes,
+    item,
+    variants=(),
+    reference_external=False,
+    reference_url=None,
+):
+    audio_path = data_dir / item["audio"]["path"]
+    audio_path.parent.mkdir(parents=True, exist_ok=True)
+    audio_path.write_bytes(audio_bytes)
+
+    audio = {
+        "path": item["audio"]["path"],
+        "sha256": sha256(audio_bytes),
+    }
+    generated = generate_variants(data_dir, audio_path, variants)
+    if generated:
+        audio["variants"] = generated
+
+    reference = item["reference"]
+    if reference_external:
+        reference = {
+            "kind": reference["kind"],
+            "file": write_reference_file(
+                data_dir, item["id"], reference["segments"], reference_url
+            ),
+        }
+
+    result = {
         "id": item["id"],
         "domain": item["domain"],
         "session": item["session"],
         "split": item["split"],
-        "access": "public",
+        "access": item.get("access", "public"),
         "origin": item.get("origin", "natural"),
-        "audio": {
-            "path": item["audio"]["path"],
-            "sha256": sha256(audio_bytes),
-        },
-        "source": item["source"],
-        "license": item["license"],
-        "reference": item["reference"],
     }
+    if item.get("source_id") is not None:
+        result["source_id"] = item["source_id"]
+    if item.get("allowed_uses") is not None:
+        result["allowed_uses"] = item["allowed_uses"]
+    if item.get("speaker_count") is not None:
+        result["speaker_count"] = item["speaker_count"]
+    if item.get("tags"):
+        result["tags"] = item["tags"]
+    result["audio"] = audio
+    result["source"] = item["source"]
+    result["license"] = {
+        "spdx": item["license"]["spdx"],
+        "url": item["license"]["url"],
+        "attribution": item["license"]["attribution"],
+    }
+    result["reference"] = reference
+    return result
 
 
-def acquire_fleurs(source, license_info, data_dir):
-    base = f"data/{source['config']}"
-    revision = source["revision"]
-    tsv_url = (
-        f"https://huggingface.co/datasets/google/fleurs/resolve/"
-        f"{revision}/{base}/{source['split']}.tsv"
-    )
-    archive_url = (
-        f"https://huggingface.co/datasets/google/fleurs/resolve/"
-        f"{revision}/{base}/audio/{source['split']}.tar.gz"
-    )
-    rows = {}
-    for line in fetch_bytes(tsv_url).decode("utf-8").splitlines():
+def reference_segments(item, data_dir):
+    reference = item["reference"]
+    if reference.get("segments"):
+        return reference["segments"]
+    file_spec = reference.get("file")
+    if file_spec:
+        content = json.loads((data_dir / file_spec["path"]).read_text())
+        return content["segments"]
+    return []
+
+
+def parse_fleurs_tsv(content):
+    rows = []
+    for line in content.decode("utf-8").splitlines():
         columns = line.split("\t")
-        if len(columns) >= 3:
-            rows[columns[1]] = (columns[0], columns[2])
+        if len(columns) < 3:
+            continue
+        row = dict(zip(FLEURS_COLUMNS, columns))
+        if not row["filename"].strip() or not row["text"].strip():
+            continue
+        rows.append(
+            {
+                "sentence_id": row["sentence_id"].strip(),
+                "filename": Path(row["filename"].strip()).name,
+                "text": row["text"].strip(),
+                "gender": row.get("gender", "").strip().lower(),
+            }
+        )
+    return rows
 
-    wanted = source["count"]
-    speakers = set()
+
+def select_fleurs_rows(rows, count):
+    """Pick distinct sentence prompts deterministically in TSV order.
+
+    Column 0 is the parallel sentence id, not a speaker id. Selecting one clip
+    per sentence avoids near-duplicate references; speaker identity is not
+    available from FLEURS metadata.
+    """
+    selected = []
+    seen = set()
+    for row in rows:
+        if row["sentence_id"] in seen:
+            continue
+        seen.add(row["sentence_id"])
+        selected.append(row)
+        if len(selected) == count:
+            break
+    return selected
+
+
+def build_fleurs_item(source, config, item_id, row, filename, license_info):
+    revision = config["revision"]
+    session = f"fleurs-{config['language']}-{Path(filename).stem}"
+    extra = {"speech": ["read"]}
+    if row.get("gender"):
+        extra["gender"] = [row["gender"]]
+    tags = merge_tags(source.get("tags"), config.get("tags"))
+    tags["extra"] = {**tags.get("extra", {}), **extra}
+    description = (
+        f"google/fleurs {config['config']} {config['split']} "
+        f"archive member {filename}; sentence id {row['sentence_id']}; "
+        f"gender {row.get('gender') or 'unknown'}; transcoded to mono PCM16; "
+        f"revision {revision}; FLEURS publishes no speaker IDs so the session "
+        "is this recording"
+    )
+    item = {
+        "id": item_id,
+        "domain": config.get("domain", "misc"),
+        "session": session,
+        "split": config.get("corpus_split", "test"),
+        "source_id": source["id"],
+        "speaker_count": 1,
+        "tags": tags,
+        "audio": {"path": f"audio/{item_id}.wav"},
+        "source": {
+            "description": description,
+            "url": source.get("url", "https://huggingface.co/datasets/google/fleurs"),
+        },
+        "license": license_info,
+        "reference": {
+            "kind": "human_verified",
+            "segments": [{"language": config["language"], "text": row["text"]}],
+        },
+    }
+    if config.get("allowed_uses") is not None:
+        item["allowed_uses"] = config["allowed_uses"]
+    return item
+
+
+def acquire_fleurs(source, data_dir):
     items = []
-    with fetch(archive_url) as response:
-        with tarfile.open(fileobj=response, mode="r|gz") as archive:
-            for member in archive:
-                if not member.isfile():
-                    continue
-                filename = Path(member.name).name
-                if filename not in rows:
-                    continue
-                speaker, text = rows[filename]
-                if speaker in speakers:
-                    continue
-                extracted = archive.extractfile(member)
-                if extracted is None:
-                    continue
-                _, _, _, audio = transcode_to_pcm16(extracted.read())
-                speakers.add(speaker)
-                index = len(items) + 1
-                item_id = f"fleurs-{source['language']}-{index:02}"
-                item = {
-                    "id": item_id,
-                    "domain": "misc",
-                    "session": f"fleurs-{source['language']}-{speaker}",
-                    "split": "test",
-                    "audio": {"path": f"audio/{item_id}.wav"},
-                    "source": {
-                        "description": (
-                            f"google/fleurs {source['config']} {source['split']} "
-                            f"archive member {filename}; speaker {speaker}; "
-                            f"transcoded to mono PCM16; revision {revision}"
-                        ),
-                        "url": "https://huggingface.co/datasets/google/fleurs",
-                    },
-                    "license": license_info,
-                    "reference": {
-                        "kind": "human_verified",
-                        "segments": [
-                            {"language": source["language"], "text": text}
-                        ],
-                    },
-                }
-                items.append(write_item(data_dir, audio, item))
-                if len(items) >= wanted:
-                    break
-    if len(items) < wanted:
-        raise RuntimeError(
-            f"found {len(items)} distinct {source['language']} speakers, need {wanted}"
+    data_dir = Path(data_dir)
+    license_info = license_record(source.get("license"), source["id"])
+    for config in source["items"]:
+        base = f"data/{config['config']}"
+        revision = config["revision"]
+        language = config["language"]
+        wanted = config["count"]
+        prefix = config.get("id_prefix", f"fleurs-{language}")
+        corpus_split = config.get("corpus_split", "test")
+        description_parts = (
+            f"google/fleurs {config['config']} {config['split']} archive member",
+            f"revision {revision}",
+        )
+        item_ids = [f"{prefix}-{index:02}" for index in range(1, wanted + 1)]
+        reusable = {
+            item_id: cached_item(
+                item_id,
+                data_dir,
+                source_id=source["id"],
+                description_parts=description_parts,
+            )
+            for item_id in item_ids
+        }
+        if all(reusable.values()):
+            items.extend(reusable[item_id] for item_id in item_ids)
+            continue
+
+        tsv_url = (
+            f"https://huggingface.co/datasets/google/fleurs/resolve/"
+            f"{revision}/{base}/{config['split']}.tsv"
+        )
+        archive_url = (
+            f"https://huggingface.co/datasets/google/fleurs/resolve/"
+            f"{revision}/{base}/audio/{config['split']}.tar.gz"
+        )
+        selected = select_fleurs_rows(
+            parse_fleurs_tsv(fetch_bytes(tsv_url)), wanted
+        )
+        if len(selected) < wanted:
+            raise RuntimeError(
+                f"found {len(selected)} distinct {language} sentences, need {wanted}"
+            )
+        needed = {}
+        results = [None] * wanted
+        for index, row in enumerate(selected):
+            item_id = item_ids[index]
+            if reusable[item_id] is not None:
+                results[index] = reusable[item_id]
+            else:
+                needed[row["filename"]] = (index, row)
+
+        if needed:
+            with fetch(archive_url) as response:
+                with tarfile.open(fileobj=response, mode="r|gz") as archive:
+                    for member in archive:
+                        if not member.isfile():
+                            continue
+                        filename = Path(member.name).name
+                        if filename not in needed:
+                            continue
+                        index, row = needed.pop(filename)
+                        extracted = archive.extractfile(member)
+                        if extracted is None:
+                            continue
+                        _, _, _, audio = transcode_to_pcm16(extracted.read())
+                        item = build_fleurs_item(
+                            source, config, item_ids[index], row, filename, license_info
+                        )
+                        variants = [
+                            *source.get("variants", []),
+                            *config.get("variants", []),
+                        ]
+                        results[index] = write_item(
+                            data_dir,
+                            audio,
+                            item,
+                            variants=variants,
+                            reference_external=config.get(
+                                "reference_external",
+                                source.get("reference_external", False),
+                            ),
+                            reference_url=config.get(
+                                "reference_url", source.get("reference_url")
+                            ),
+                        )
+                        if not needed:
+                            break
+        if needed:
+            raise RuntimeError(
+                f"FLEURS archive for {language} was missing: "
+                + ", ".join(sorted(needed))
+            )
+        items.extend(results)
+    return items
+
+
+def acquire_ami(source, data_dir):
+    license_info = license_record(source.get("license"), source["id"])
+    data_dir = Path(data_dir)
+    items = []
+    cached = []
+    for row_spec in source["items"]:
+        cached.append(
+            cached_item(
+                row_spec["id"],
+                data_dir,
+                source_id=source["id"],
+                description_parts=(
+                    f"{source['dataset']} {source['config']} "
+                    f"{source['split']} row {row_spec['offset']}",
+                    f"revision {source['revision']}",
+                ),
+            )
+        )
+    if all(cached):
+        return cached
+    verify_dataset_revision(source["dataset"], source["revision"])
+    for index, row_spec in enumerate(source["items"]):
+        if cached[index] is not None:
+            items.append(cached[index])
+            continue
+        query = urllib.parse.urlencode(
+            {
+                "dataset": source["dataset"],
+                "config": source["config"],
+                "split": source["split"],
+                "offset": row_spec["offset"],
+                "length": 1,
+                "revision": source["revision"],
+            }
+        )
+        payload = json.loads(
+            fetch_bytes(f"https://datasets-server.huggingface.co/rows?{query}")
+        )
+        row = payload["rows"][0]["row"]
+        audio = row["audio"]
+        audio_url = audio[0]["src"] if isinstance(audio, list) else audio["src"]
+        require_pinned_audio_url(audio_url, source["revision"])
+        _, _, _, media = transcode_to_pcm16(fetch_bytes(audio_url))
+        item_id = row_spec["id"]
+        item = {
+            "id": item_id,
+            "domain": row_spec.get("domain", "meetings"),
+            "session": f"ami-{row['meeting_id']}",
+            "split": row_spec.get("corpus_split", "test"),
+            "source_id": source["id"],
+            "speaker_count": row_spec.get(
+                "speaker_count", source.get("speaker_count")
+            ),
+            "tags": merge_tags(source.get("tags"), row_spec.get("tags")),
+            "audio": {"path": f"audio/{item_id}.wav"},
+            "source": {
+                "description": (
+                    f"{source['dataset']} {source['config']} "
+                    f"{source['split']} row {row_spec['offset']}; "
+                    f"meeting {row['meeting_id']}; speaker {row.get('speaker_id')}; "
+                    f"transcoded to mono PCM16; revision {source['revision']}"
+                ),
+                "url": source.get(
+                    "url", "https://huggingface.co/datasets/edinburghcstr/ami"
+                ),
+            },
+            "license": license_info,
+            "reference": {
+                "kind": "human_verified",
+                "segments": [{"language": "en", "text": row["text"]}],
+            },
+        }
+        if row_spec.get("allowed_uses") is not None:
+            item["allowed_uses"] = row_spec["allowed_uses"]
+        variants = [*source.get("variants", []), *row_spec.get("variants", [])]
+        items.append(
+            write_item(
+                data_dir,
+                media,
+                item,
+                variants=variants,
+                reference_external=row_spec.get(
+                    "reference_external", source.get("reference_external", False)
+                ),
+                reference_url=row_spec.get(
+                    "reference_url", source.get("reference_url")
+                ),
+            )
         )
     return items
 
 
-def acquire_ami_row(row_spec, configuration, license_info, data_dir):
+def _statement_url(payload, revision, label):
+    parts = payload if isinstance(payload, list) else [payload]
+    for part in parts:
+        url = part.get("src")
+        if url:
+            require_pinned_audio_url(url, revision)
+            return url
+    raise RuntimeError(f"row has no {label} URL")
+
+
+def parse_ami_meeting_segments(archive, meeting):
+    members = sorted(
+        name
+        for name in archive.namelist()
+        if name.startswith(f"words/{meeting}.") and name.endswith(".words.xml")
+    )
+    if not members:
+        raise RuntimeError(f"no AMI word annotations for meeting {meeting}")
+    segments = []
+    for member in members:
+        filename = Path(member).name
+        parts = filename.split(".")
+        if len(parts) < 4:
+            raise RuntimeError(f"unexpected AMI annotation name {filename!r}")
+        speaker = parts[1]
+        root = ET.fromstring(archive.read(member))
+        turns = []
+        for element in root:
+            if element.tag.rsplit("}", 1)[-1] != "w":
+                continue
+            if element.attrib.get("punc") == "true":
+                continue
+            word = (element.text or "").strip()
+            if not word:
+                continue
+            start = float(element.attrib.get("starttime", "0"))
+            end = float(element.attrib.get("endtime", start))
+            if turns and start - turns[-1]["end"] <= 2.0:
+                turn = turns[-1]
+                turn["words"].append(word)
+                turn["end"] = max(turn["end"], end)
+            else:
+                turns.append({"start": start, "end": end, "words": [word]})
+        for turn in turns:
+            segments.append(
+                {
+                    "language": "en",
+                    "text": " ".join(turn["words"]),
+                    "speaker": speaker,
+                    "start_ms": int(round(turn["start"] * 1000)),
+                    "end_ms": int(round(turn["end"] * 1000)),
+                }
+            )
+    segments.sort(key=lambda segment: (segment["start_ms"], segment["speaker"]))
+    return segments, len(members)
+
+
+def acquire_ami_full(source, data_dir):
+    data_dir = Path(data_dir)
+    license_info = license_record(source.get("license"), source["id"])
+    annotations_url = source["annotations_url"]
+    annotations_sha = source["annotations_sha256"]
+    template = source["audio_url_template"]
+    items = []
+    cached = [
+        cached_item(
+            spec["id"],
+            data_dir,
+            source_id=source["id"],
+            description_parts=(
+                f"AMI Meeting Corpus {spec['meeting']} full meeting",
+                f"annotations sha256 {annotations_sha}",
+            ),
+        )
+        for spec in source["items"]
+    ]
+    if all(cached):
+        return cached
+
+    annotations = fetch_bytes(annotations_url)
+    actual_sha = sha256(annotations)
+    if actual_sha != annotations_sha:
+        raise RuntimeError(
+            f"AMI annotations checksum mismatch: expected {annotations_sha}, "
+            f"got {actual_sha}"
+        )
+    archive = zipfile.ZipFile(io.BytesIO(annotations))
+    for index, spec in enumerate(source["items"]):
+        if cached[index] is not None:
+            items.append(cached[index])
+            continue
+        item_id = spec["id"]
+        meeting = spec["meeting"]
+        audio_url = template.format(meeting=meeting)
+        if not audio_url.startswith("https://"):
+            raise RuntimeError(f"AMI audio URL must use https: {audio_url}")
+        segments, speaker_count = parse_ami_meeting_segments(archive, meeting)
+        channels, rate, pcm, audio = transcode_to_pcm16(fetch_bytes(audio_url))
+        seconds = duration_seconds(rate, channels, 2, pcm)
+        default_tags = {
+            "length": length_label(seconds),
+            "noise": "clean",
+            "extra": {"speech": ["conversation"]},
+        }
+        tags = merge_tags(default_tags, source.get("tags"), spec.get("tags"))
+        source_url = source.get("url", "https://groups.inf.ed.ac.uk/ami/corpus/")
+        item = {
+            "id": item_id,
+            "domain": spec.get("domain", "meetings"),
+            "session": f"ami-{meeting}",
+            "split": spec.get("corpus_split", "test"),
+            "source_id": source["id"],
+            "speaker_count": speaker_count,
+            "tags": tags,
+            "audio": {"path": f"audio/{item_id}.wav"},
+            "source": {
+                "description": (
+                    f"AMI Meeting Corpus {meeting} full meeting ({audio_url}); "
+                    f"speakers {speaker_count}; duration {seconds:.1f}s; "
+                    f"manual word annotations {annotations_url} "
+                    f"sha256 {annotations_sha}; transcoded to mono PCM16"
+                ),
+                "url": source_url,
+            },
+            "license": license_info,
+            "reference": {"kind": "human_verified", "segments": segments},
+        }
+        if spec.get("allowed_uses") is not None:
+            item["allowed_uses"] = spec["allowed_uses"]
+        variants = [*source.get("variants", []), *spec.get("variants", [])]
+        items.append(
+            write_item(
+                data_dir,
+                audio,
+                item,
+                variants=variants,
+                reference_external=spec.get(
+                    "reference_external", source.get("reference_external", False)
+                ),
+                reference_url=spec.get(
+                    "reference_url", source.get("reference_url")
+                ),
+            )
+        )
+    return items
+
+
+TEXTGRID_INTERVAL = re.compile(
+    r'xmin\s*=\s*([0-9.eE+-]+)\s+xmax\s*=\s*([0-9.eE+-]+)\s+'
+    r'text\s*=\s*"((?:[^"\\]|\\.)*)"'
+)
+
+
+def parse_textgrid(content, speaker):
+    text = content.decode("utf-8")
+    segments = []
+    for match in TEXTGRID_INTERVAL.finditer(text):
+        start = float(match.group(1))
+        end = float(match.group(2))
+        words = match.group(3).replace('\\"', '"')
+        words = re.sub(r"<UNIN[^>]*>", " ", words)
+        words = re.sub(r"</?UNSURE>", "", words)
+        words = re.sub(r"\s+", " ", words).strip()
+        if not words:
+            continue
+        segments.append(
+            {
+                "language": "en",
+                "text": words,
+                "speaker": speaker,
+                "start_ms": int(round(start * 1000)),
+                "end_ms": int(round(end * 1000)),
+            }
+        )
+    segments.sort(key=lambda segment: (segment["start_ms"], segment["speaker"]))
+    return segments
+
+
+def mix_audio_tracks(tracks):
+    if len(tracks) == 1:
+        channels, rate, pcm, audio = transcode_to_pcm16(tracks[0])
+        return channels, rate, pcm, audio
+    ffmpeg = os.environ.get("FFMPEG", "ffmpeg")
+    with tempfile.TemporaryDirectory() as directory:
+        directory = Path(directory)
+        inputs = []
+        for index, data in enumerate(tracks):
+            path = directory / f"track{index}.wav"
+            path.write_bytes(data)
+            inputs.append(path)
+        output = directory / "mixed.wav"
+        command = [ffmpeg, "-y", "-loglevel", "error"]
+        for path in inputs:
+            command.extend(["-i", str(path)])
+        command.extend(
+            [
+                "-filter_complex",
+                f"amix=inputs={len(inputs)}:duration=longest:normalize=0",
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-c:a",
+                "pcm_s16le",
+                str(output),
+            ]
+        )
+        try:
+            subprocess.run(command, check=True, capture_output=True, text=True)
+        except FileNotFoundError as error:
+            raise RuntimeError(
+                "ffmpeg is required to mix speaker tracks; install ffmpeg "
+                "or set FFMPEG to its path"
+            ) from error
+        except subprocess.CalledProcessError as error:
+            raise RuntimeError(
+                f"ffmpeg failed mixing speaker tracks: {error.stderr.strip()}"
+            ) from error
+        return transcode_to_pcm16(output.read_bytes())
+
+
+def acquire_primock(source, data_dir):
+    data_dir = Path(data_dir)
+    license_info = license_record(source.get("license"), source["id"])
+    revision = source["revision"]
+    items = []
+    for spec in source["items"]:
+        item_id = spec["id"]
+        consultation = spec["consultation"]
+        cached = cached_item(
+            item_id,
+            data_dir,
+            source_id=source["id"],
+            description_parts=(
+                f"PriMock57 {consultation} mock primary-care consultation",
+                f"revision {revision}",
+            ),
+        )
+        if cached is not None:
+            items.append(cached)
+            continue
+        tracks = []
+        segments = []
+        for role, speaker in (("doctor", "Doctor"), ("patient", "Patient")):
+            audio_url = (
+                f"https://media.githubusercontent.com/media/savkov/primock57/"
+                f"{revision}/audio/{consultation}_{role}.wav"
+            )
+            transcript_url = (
+                f"https://raw.githubusercontent.com/savkov/primock57/"
+                f"{revision}/transcripts/{consultation}_{role}.TextGrid"
+            )
+            tracks.append(fetch_bytes(audio_url))
+            segments.extend(parse_textgrid(fetch_bytes(transcript_url), speaker))
+        segments.sort(key=lambda segment: (segment["start_ms"], segment["speaker"]))
+        channels, rate, pcm, audio = mix_audio_tracks(tracks)
+        seconds = duration_seconds(rate, channels, 2, pcm)
+        default_tags = {
+            "length": length_label(seconds),
+            "noise": "clean",
+            "extra": {"speech": ["conversation"], "clinical": ["true"]},
+        }
+        tags = merge_tags(default_tags, source.get("tags"), spec.get("tags"))
+        item = {
+            "id": item_id,
+            "domain": spec.get("domain", "therapy"),
+            "session": f"primock57-{consultation}",
+            "split": spec.get("corpus_split", "test"),
+            "source_id": source["id"],
+            "speaker_count": 2,
+            "tags": tags,
+            "audio": {"path": f"audio/{item_id}.wav"},
+            "source": {
+                "description": (
+                    f"PriMock57 {consultation} mock primary-care consultation; "
+                    f"doctor and patient tracks mixed; duration {seconds:.1f}s; "
+                    f"manual TextGrid transcripts; revision {revision}; "
+                    "transcoded to mono PCM16"
+                ),
+                "url": source.get(
+                    "url", "https://github.com/savkov/primock57"
+                ),
+            },
+            "license": license_info,
+            "reference": {"kind": "human_verified", "segments": segments},
+        }
+        if spec.get("allowed_uses") is not None:
+            item["allowed_uses"] = spec["allowed_uses"]
+        variants = [*source.get("variants", []), *spec.get("variants", [])]
+        items.append(
+            write_item(
+                data_dir,
+                audio,
+                item,
+                variants=variants,
+                reference_external=spec.get(
+                    "reference_external", source.get("reference_external", False)
+                ),
+                reference_url=spec.get(
+                    "reference_url", source.get("reference_url")
+                ),
+            )
+        )
+    return items
+
+
+def acquire_summe(source, data_dir):
+    data_dir = Path(data_dir)
+    license_info = license_record(source.get("license"), source["id"])
+    revision = source["revision"]
+    items = []
+    cached = [
+        cached_item(
+            spec["id"],
+            data_dir,
+            source_id=source["id"],
+            description_parts=(
+                f"SUMM-RE {spec['meeting_id']}",
+                f"revision {revision}",
+            ),
+        )
+        for spec in source["items"]
+    ]
+    if all(cached):
+        return cached
+    verify_dataset_revision(source["dataset"], revision)
+    rows_spec = source.get("rows", {})
     query = urllib.parse.urlencode(
         {
-            "dataset": configuration["dataset"],
-            "config": configuration["config"],
-            "split": configuration["split"],
-            "offset": row_spec["offset"],
-            "length": 1,
-            "revision": configuration["revision"],
+            "dataset": source["dataset"],
+            "config": source["config"],
+            "split": source["split"],
+            "offset": rows_spec.get("offset", 0),
+            "length": rows_spec.get("length", 10),
+            "revision": revision,
         }
     )
     payload = json.loads(
         fetch_bytes(f"https://datasets-server.huggingface.co/rows?{query}")
     )
-    row = payload["rows"][0]["row"]
-    audio = row["audio"]
-    audio_url = audio[0]["src"] if isinstance(audio, list) else audio["src"]
-    require_pinned_audio_url(audio_url, configuration["revision"])
-    _, _, _, media = transcode_to_pcm16(fetch_bytes(audio_url))
-    item_id = row_spec["id"]
-    item = {
-        "id": item_id,
-        "domain": "meetings",
-        "session": f"ami-{row['meeting_id']}",
-        "split": "test",
-        "audio": {"path": f"audio/{item_id}.wav"},
-        "source": {
-            "description": (
-                f"{configuration['dataset']} {configuration['config']} "
-                f"{configuration['split']} row {row_spec['offset']}; "
-                f"meeting {row['meeting_id']}; speaker {row.get('speaker_id')}; "
-                f"transcoded to mono PCM16; revision {configuration['revision']}"
-            ),
-            "url": "https://huggingface.co/datasets/edinburghcstr/ami",
-        },
-        "license": license_info,
-        "reference": {
-            "kind": "human_verified",
-            "segments": [{"language": "en", "text": row["text"]}],
-        },
-    }
-    return write_item(data_dir, media, item)
+    rows_by_meeting = {}
+    for entry in payload.get("rows", []):
+        row = entry["row"]
+        rows_by_meeting.setdefault(row["meeting_id"], []).append(row)
+
+    for index, spec in enumerate(source["items"]):
+        if cached[index] is not None:
+            items.append(cached[index])
+            continue
+        item_id = spec["id"]
+        meeting_id = spec["meeting_id"]
+        rows = rows_by_meeting.get(meeting_id)
+        if not rows:
+            raise RuntimeError(
+                f"SUMM-RE rows did not include meeting {meeting_id!r}"
+            )
+        tracks = []
+        segments = []
+        speakers = set()
+        for row in rows:
+            speaker_id = row["speaker_id"]
+            speakers.add(speaker_id)
+            audio_url = _statement_url(row["audio"], revision, "SUMM-RE audio")
+            tracks.append(fetch_bytes(audio_url))
+            for segment in row.get("segments", []):
+                text = (segment.get("transcript") or "").strip()
+                if not text:
+                    continue
+                segments.append(
+                    {
+                        "language": source.get("language", "fr"),
+                        "text": text,
+                        "speaker": speaker_id,
+                        "start_ms": int(round(float(segment["start"]) * 1000)),
+                        "end_ms": int(round(float(segment["end"]) * 1000)),
+                    }
+                )
+        segments.sort(key=lambda segment: (segment["start_ms"], segment["speaker"]))
+        channels, rate, pcm, audio = mix_audio_tracks(tracks)
+        seconds = duration_seconds(rate, channels, 2, pcm)
+        default_tags = {
+            "length": length_label(seconds),
+            "noise": "clean",
+            "extra": {"speech": ["conversation"]},
+        }
+        tags = merge_tags(default_tags, source.get("tags"), spec.get("tags"))
+        item = {
+            "id": item_id,
+            "domain": spec.get("domain", "meetings"),
+            "session": f"summre-{meeting_id}",
+            "split": spec.get("corpus_split", "test"),
+            "source_id": source["id"],
+            "speaker_count": len(speakers),
+            "tags": tags,
+            "audio": {"path": f"audio/{item_id}.wav"},
+            "source": {
+                "description": (
+                    f"SUMM-RE {meeting_id} conversation mixed from "
+                    f"{len(tracks)} speaker track(s); speakers {len(speakers)}; "
+                    f"duration {seconds:.1f}s; {source['config']} "
+                    f"{source['split']} rows; revision {revision}; "
+                    "transcoded to mono PCM16"
+                ),
+                "url": source.get(
+                    "url", "https://huggingface.co/datasets/linagora/SUMM-RE"
+                ),
+            },
+            "license": license_info,
+            "reference": {"kind": "human_verified", "segments": segments},
+        }
+        if spec.get("allowed_uses") is not None:
+            item["allowed_uses"] = spec["allowed_uses"]
+        variants = [*source.get("variants", []), *spec.get("variants", [])]
+        items.append(
+            write_item(
+                data_dir,
+                audio,
+                item,
+                variants=variants,
+                reference_external=spec.get(
+                    "reference_external", source.get("reference_external", True)
+                ),
+                reference_url=spec.get(
+                    "reference_url", source.get("reference_url")
+                ),
+            )
+        )
+    return items
 
 
 def read_wave(path):
@@ -268,25 +1198,77 @@ def read_wave(path):
     return params, frames
 
 
-def acquire_composed(spec, fleurs_items, license_info, data_dir):
-    chosen = []
-    for language in spec["languages"]:
-        match = next(
-            (
-                item
-                for item in fleurs_items
-                if item["reference"]["segments"][0]["language"] == language
-            ),
-            None,
-        )
-        if match is None:
-            raise RuntimeError(f"no FLEURS item available for {language}")
-        chosen.append(match)
-    sequence = chosen * int(spec.get("repeat", 1))
+def shift_segment(segment, offset_ms, prefix=None, fallback_speaker=None):
+    shifted = copy.deepcopy(segment)
+    if shifted.get("start_ms") is not None:
+        shifted["start_ms"] += offset_ms
+    if shifted.get("end_ms") is not None:
+        shifted["end_ms"] += offset_ms
+    for word in shifted.get("words") or []:
+        word["start_ms"] += offset_ms
+        word["end_ms"] += offset_ms
+    if shifted.get("speaker") is not None:
+        if prefix:
+            shifted["speaker"] = f"{prefix}:{shifted['speaker']}"
+    elif fallback_speaker is not None:
+        shifted["speaker"] = fallback_speaker
+    return shifted
+
+
+def acquire_composed(spec, source_items, source, data_dir):
+    data_dir = Path(data_dir)
+    if spec.get("item_ids"):
+        by_id = {item["id"]: item for item in source_items}
+        chosen = []
+        for item_id in spec["item_ids"]:
+            if item_id not in by_id:
+                raise RuntimeError(
+                    f"composed item {spec['id']!r} references unknown "
+                    f"source item {item_id!r}"
+                )
+            chosen.append(by_id[item_id])
+    else:
+        chosen = []
+        for language in spec["languages"]:
+            match = next(
+                (
+                    item
+                    for item in source_items
+                    if reference_segments(item, data_dir)
+                    and reference_segments(item, data_dir)[0]["language"]
+                    == language
+                ),
+                None,
+            )
+            if match is None:
+                raise RuntimeError(f"no source item available for {language}")
+            chosen.append(match)
+    repeat = int(spec.get("repeat", 1))
+    if repeat < 1:
+        raise RuntimeError("composed repeat must be positive")
+    sequence = chosen * repeat
+    source_ids = [item["id"] for item in sequence]
+    description = (
+        "composed from "
+        + ", ".join(source_ids)
+        + "; human-verified segments shifted by concatenation offsets"
+    )
+    cached = cached_item(
+        spec["id"],
+        data_dir,
+        source_id=source["id"],
+        description_parts=(f"composed from {', '.join(source_ids)}",),
+    )
+    if cached is not None:
+        return cached
 
     params = None
     pieces = []
     silence = b""
+    total_frames = 0
+    distinct_ids = list(dict.fromkeys(source_ids))
+    use_prefix = len(distinct_ids) > 1
+    segments = []
     for index, item in enumerate(sequence):
         current, frames = read_wave(data_dir / item["audio"]["path"])
         if params is None:
@@ -297,7 +1279,18 @@ def acquire_composed(spec, fleurs_items, license_info, data_dir):
             raise RuntimeError("composed sources have different WAV formats")
         if index:
             pieces.append(silence)
+            total_frames += rate // 4
+        start_ms = int(round(total_frames / rate * 1000))
         pieces.append(frames)
+        total_frames += len(frames) // (channels * width)
+        prefix = item["id"] if use_prefix else None
+        fallback = (
+            f"S{index + 1}" if spec.get("label_turns") else None
+        )
+        for segment in reference_segments(item, data_dir):
+            segments.append(
+                shift_segment(segment, start_ms, prefix, fallback)
+            )
     media = b"".join(pieces)
 
     buffer = io.BytesIO()
@@ -307,87 +1300,413 @@ def acquire_composed(spec, fleurs_items, license_info, data_dir):
         wav.setframerate(params[2])
         wav.writeframes(media)
 
+    seconds = total_frames / rate
+    minimum = spec.get("min_duration_seconds")
+    if minimum is not None and seconds < float(minimum):
+        raise RuntimeError(
+            f"composed item {spec['id']!r} is {seconds:.1f}s, "
+            f"below required {float(minimum):.1f}s"
+        )
+    duration_tags = []
+    if seconds >= 3600:
+        duration_tags.append("over_1h")
+    if seconds >= 7200:
+        duration_tags.append("over_2h")
+    default_tags = {
+        "length": length_label(seconds),
+        "extra": {"duration": duration_tags},
+    }
+    if spec.get("label_turns"):
+        default_tags["extra"]["speech"] = ["conversation"]
+    tags = merge_tags(default_tags, source.get("tags"), spec.get("tags"))
+
     item_id = spec["id"]
-    source_ids = [item["id"] for item in sequence]
+    license_info = license_record(source.get("license"), source["id"])
+    speakers = {
+        segment["speaker"]
+        for segment in segments
+        if segment.get("speaker") is not None
+    }
+    speaker_count = spec.get("speaker_count")
+    if speaker_count is None:
+        speaker_count = len(speakers) or source.get("speaker_count")
     item = {
         "id": item_id,
         "domain": spec.get("domain", "mixed"),
         "session": spec["session"],
-        "split": "test",
+        "split": spec.get("corpus_split", "test"),
         "origin": "composed",
+        "source_id": source["id"],
+        "speaker_count": speaker_count,
+        "tags": tags,
         "audio": {"path": f"audio/{item_id}.wav"},
         "source": {
-            "description": "composed from " + ", ".join(source_ids),
-            "url": "https://huggingface.co/datasets/google/fleurs",
+            "description": description + f"; duration {seconds:.1f}s",
+            "url": source.get(
+                "url", "https://huggingface.co/datasets/google/fleurs"
+            ),
         },
-        "license": {
-            "spdx": license_info["spdx"],
-            "url": license_info["url"],
-            "attribution": license_info["attribution"],
-        },
-        "reference": {
-            "kind": "human_verified",
-            "segments": [
-                segment
-                for item in sequence
-                for segment in item["reference"]["segments"]
-            ],
-        },
+        "license": license_info,
+        "reference": {"kind": "human_verified", "segments": segments},
     }
-    return write_item(data_dir, buffer.getvalue(), item)
+    if spec.get("allowed_uses") is not None:
+        item["allowed_uses"] = spec["allowed_uses"]
+    variants = [*source.get("variants", []), *spec.get("variants", [])]
+    return write_item(
+        data_dir,
+        buffer.getvalue(),
+        item,
+        variants=variants,
+        reference_external=spec.get(
+            "reference_external", source.get("reference_external", False)
+        ),
+        reference_url=spec.get("reference_url", source.get("reference_url")),
+    )
+
+
+def validate_sources(spec):
+    sources = spec.get("sources")
+    if not isinstance(sources, list) or not sources:
+        raise RuntimeError("acquisition spec must define a non-empty sources list")
+    require_review = bool(spec.get("require_reviewed_licenses", False))
+    by_id = {}
+    for source in sources:
+        source_id = source.get("id")
+        if not isinstance(source_id, str) or not source_id.strip():
+            raise RuntimeError("each source needs a non-empty id")
+        if source_id in by_id:
+            raise RuntimeError(f"duplicate source id {source_id!r}")
+        allowed = source.get("allowed_uses")
+        if not isinstance(allowed, list) or not allowed:
+            raise RuntimeError(f"source {source_id!r} must list allowed_uses")
+        if len(set(allowed)) != len(allowed):
+            raise RuntimeError(f"source {source_id!r} repeats an allowed use")
+        unknown = [value for value in allowed if value not in ALLOWED_USES]
+        if unknown:
+            raise RuntimeError(
+                f"source {source_id!r} has unknown allowed uses: {unknown}"
+            )
+        adapter = source.get("adapter")
+        if not isinstance(adapter, str) or not adapter:
+            raise RuntimeError(f"source {source_id!r} needs an adapter name")
+        license_record(source.get("license"), source_id)
+        if require_review or "license_review" in source:
+            validate_license_review(source)
+        by_id[source_id] = source
+    return by_id
+
+
+def validate_item_uses(item, sources_by_id):
+    source_id = item.get("source_id")
+    if source_id not in sources_by_id:
+        raise RuntimeError(
+            f"item {item.get('id')!r} references unknown source {source_id!r}"
+        )
+    allowed = item.get("allowed_uses")
+    if allowed is None:
+        return
+    if len(set(allowed)) != len(allowed):
+        raise RuntimeError(f"item {item['id']!r} repeats an allowed use")
+    unknown = [value for value in allowed if value not in ALLOWED_USES]
+    if unknown:
+        raise RuntimeError(
+            f"item {item['id']!r} has unknown allowed uses: {unknown}"
+        )
+    widened = [
+        value
+        for value in allowed
+        if value not in sources_by_id[source_id]["allowed_uses"]
+    ]
+    if widened:
+        raise RuntimeError(
+            f"item {item['id']!r} widens source {source_id!r} allowed uses: {widened}"
+        )
+
+
+def validate_targets(targets):
+    if not isinstance(targets, list) or not targets:
+        raise RuntimeError("targets must be a non-empty list")
+    seen = set()
+    normalized = []
+    for entry in targets:
+        if not isinstance(entry, dict):
+            raise RuntimeError(f"target entry must be an object: {entry!r}")
+        language = entry.get("language")
+        category = entry.get("category")
+        count = entry.get("target", entry.get("count"))
+        if not isinstance(language, str) or not language.strip():
+            raise RuntimeError(f"target needs a language: {entry!r}")
+        if category not in TARGET_CATEGORIES:
+            raise RuntimeError(
+                f"target {language!r} has unknown category {category!r}"
+            )
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0:
+            raise RuntimeError(
+                f"target {language!r}/{category!r} needs a non-negative count"
+            )
+        key = (language, category)
+        if key in seen:
+            raise RuntimeError(f"duplicate target for {language}/{category}")
+        seen.add(key)
+        normalized.append(
+            {"language": language, "category": category, "target": count}
+        )
+    return normalized
+
+
+def _resolved_segments(item, data_dir):
+    try:
+        return reference_segments(item, data_dir)
+    except (OSError, KeyError, ValueError, TypeError):
+        return item.get("reference", {}).get("segments", []) or []
+
+
+def _item_languages(item, data_dir=None):
+    languages = set(item.get("tags", {}).get("language", []) or [])
+    for segment in _resolved_segments(item, data_dir):
+        language = segment.get("language")
+        if language:
+            languages.add(language)
+    return languages
+
+
+def category_matches(item, category, data_dir=None):
+    tags = item.get("tags", {}) or {}
+    extra = tags.get("extra", {}) or {}
+    if category == "read_speech":
+        return "read" in (extra.get("speech") or [])
+    if category in ("conversation_2", "conversation_3plus"):
+        if item.get("origin") != "natural":
+            return False
+        speakers = item.get("speaker_count") or 0
+        if category == "conversation_2":
+            return speakers == 2
+        return speakers >= 3
+    if category in ("short", "medium", "long"):
+        return tags.get("length") == category
+    if category == "long_over_1h":
+        return bool({"over_1h", "over_2h"} & set(extra.get("duration") or []))
+    if category == "long_over_2h":
+        return "over_2h" in (extra.get("duration") or [])
+    if category in ("clean", "noisy", "distant"):
+        return tags.get("noise") == category
+    if category == "code_switching":
+        if item.get("domain") == "mixed":
+            return True
+        if "code_switching" in (extra.get("speech") or []):
+            return True
+        segment_languages = {
+            segment.get("language")
+            for segment in _resolved_segments(item, data_dir)
+            if segment.get("language")
+        }
+        return len(segment_languages) > 1
+    if category == "clinical":
+        return (
+            item.get("domain") in ("therapy", "clinical", "medical")
+            or bool(extra.get("clinical"))
+        )
+    raise RuntimeError(f"unknown target category {category!r}")
+
+
+def compute_coverage(items, targets, data_dir=None):
+    normalized = validate_targets(targets)
+    entries = []
+    gaps = []
+    for target in normalized:
+        language = target["language"]
+        category = target["category"]
+        actual = sum(
+            1
+            for item in items
+            if language in _item_languages(item, data_dir)
+            and category_matches(item, category, data_dir)
+        )
+        gap = max(0, target["target"] - actual)
+        entry = {
+            "language": language,
+            "category": category,
+            "target": target["target"],
+            "actual": actual,
+            "gap": gap,
+            "status": "met" if gap == 0 else "gap",
+        }
+        entries.append(entry)
+        if gap:
+            gaps.append(
+                {
+                    "language": language,
+                    "category": category,
+                    "target": target["target"],
+                    "actual": actual,
+                    "gap": gap,
+                }
+            )
+    return {"targets": entries, "gaps": gaps}
+
+
+def write_json_atomic(path, payload):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(
+        json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+    )
+    temporary.replace(path)
+
+
+def validate_generated_manifest(manifest, data_dir=None):
+    ids = set()
+    session_splits = {}
+    for item in manifest["items"]:
+        item_id = item["id"]
+        if item_id in ids:
+            raise RuntimeError(f"duplicate generated item id {item_id!r}")
+        ids.add(item_id)
+        session = item["session"]
+        split = item["split"]
+        if session in session_splits and session_splits[session] != split:
+            raise RuntimeError(
+                f"session {session!r} appears in both dev and test"
+            )
+        session_splits[session] = split
+        reference = item.get("reference", {})
+        if reference.get("kind") != "human_verified":
+            raise RuntimeError(
+                f"item {item_id!r} reference is not human_verified"
+            )
+        segments = _resolved_segments(item, data_dir)
+        if not segments:
+            raise RuntimeError(f"item {item_id!r} has no reference segments")
+        if item.get("origin") == "natural" and (item.get("speaker_count") or 0) >= 2:
+            speakers = {
+                segment.get("speaker")
+                for segment in segments
+                if segment.get("speaker") is not None
+            }
+            if len(speakers) < 2:
+                raise RuntimeError(
+                    f"item {item_id!r} has {item.get('speaker_count')} "
+                    "speakers but lacks speaker turns"
+                )
+
+
+ADAPTERS = {
+    "fleurs": acquire_fleurs,
+    "ami": acquire_ami,
+    "ami_full": acquire_ami_full,
+    "primock": acquire_primock,
+    "summe": acquire_summe,
+}
+
+
+def build_manifest(spec, data_dir, existing_manifest=None):
+    data_dir = Path(data_dir)
+    sources_by_id = validate_sources(spec)
+    if "targets" in spec:
+        validate_targets(spec["targets"])
+    items_by_source = {}
+    items = []
+    set_existing_manifest(existing_manifest)
+    try:
+        for source in spec["sources"]:
+            adapter_name = source["adapter"]
+            adapter = ADAPTERS.get(adapter_name)
+            if adapter is None:
+                raise RuntimeError(
+                    f"unknown adapter {adapter_name!r} for source {source['id']!r}"
+                )
+            acquired = adapter(source, data_dir)
+            items_by_source[source["id"]] = acquired
+            items.extend(acquired)
+            print(f"acquired {len(acquired)} item(s) from source {source['id']}")
+
+        for composed in spec.get("composed", []):
+            source_id = composed.get("source_id")
+            if source_id not in sources_by_id:
+                raise RuntimeError(
+                    f"composed item {composed.get('id')!r} needs a known source_id"
+                )
+            item = acquire_composed(
+                composed,
+                items_by_source.get(source_id, []),
+                sources_by_id[source_id],
+                data_dir,
+            )
+            items.append(item)
+            print(f"composed {item['id']}")
+    finally:
+        set_existing_manifest(None)
+
+    for item in items:
+        validate_item_uses(item, sources_by_id)
+
+    manifest = {
+        "schema": 2,
+        "version": spec["corpus_version"],
+        "sources": {
+            source["id"]: {"allowed_uses": list(source["allowed_uses"])}
+            for source in spec["sources"]
+        },
+        "items": items,
+    }
+    if "coverage" in spec:
+        manifest["coverage"] = spec["coverage"]
+    if "subsets" in spec:
+        manifest["subsets"] = spec["subsets"]
+    validate_generated_manifest(manifest, data_dir)
+    return manifest
+
+
+def coverage_report_for(spec, manifest, data_dir):
+    targets = spec.get("targets")
+    if not targets:
+        return None
+    report = compute_coverage(manifest["items"], targets, data_dir)
+    return {"version": spec["corpus_version"], **report}
 
 
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--spec", required=True)
     parser.add_argument("--data-dir", required=True)
+    parser.add_argument(
+        "--verify-only",
+        action="store_true",
+        help="verify existing manifest files and coverage without downloading",
+    )
     args = parser.parse_args()
 
     repo = Path(__file__).resolve().parents[2]
     spec_path = Path(args.spec)
     spec = json.loads(spec_path.read_text())
     data_dir = Path(args.data_dir).resolve()
-    data_dir.mkdir(parents=True, exist_ok=True)
-
-    if spec.get("ami_rows"):
-        configuration = spec["ami"]
-        verify_dataset_revision(
-            configuration["dataset"], configuration["revision"]
-        )
-
-    items = []
-    fleurs_items = []
-    for source in spec["fleurs"]:
-        acquired = acquire_fleurs(
-            source, spec["licenses"]["fleurs"], data_dir
-        )
-        fleurs_items.extend(acquired)
-        items.extend(acquired)
-        print(f"acquired {len(acquired)} FLEURS {source['language']} clips")
-
-    for row_spec in spec["ami_rows"]:
-        item = acquire_ami_row(
-            row_spec, spec["ami"], spec["licenses"]["ami"], data_dir
-        )
-        items.append(item)
-        print(f"acquired AMI row {row_spec['offset']} as {item['id']}")
-
-    for composed in spec.get("composed", []):
-        item = acquire_composed(
-            composed, fleurs_items, spec["licenses"]["fleurs"], data_dir
-        )
-        items.append(item)
-        print(f"composed {item['id']}")
-
-    manifest = {
-        "schema": 1,
-        "version": spec["corpus_version"],
-        "items": items,
-    }
-    if "coverage" in spec:
-        manifest["coverage"] = spec["coverage"]
     manifest_path = repo / spec["manifest_path"]
+
+    if args.verify_only:
+        if not manifest_path.is_file():
+            raise RuntimeError(f"manifest {manifest_path} does not exist")
+        manifest = json.loads(manifest_path.read_text())
+        count = verify_manifest_assets(manifest, data_dir)
+        validate_generated_manifest(manifest, data_dir)
+        report = coverage_report_for(spec, manifest, data_dir)
+        if report is not None and spec.get("coverage_report_path"):
+            write_json_atomic(repo / spec["coverage_report_path"], report)
+        print(f"verified {count} item(s) in {manifest_path}")
+        return
+
+    require_data_dir_outside_repo(data_dir, repo)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    existing = None
+    if manifest_path.is_file():
+        existing = json.loads(manifest_path.read_text())
+    manifest = build_manifest(spec, data_dir, existing_manifest=existing)
+    count = verify_manifest_assets(manifest, data_dir)
     write_manifest(manifest_path, manifest)
+    report = coverage_report_for(spec, manifest, data_dir)
+    if report is not None and spec.get("coverage_report_path"):
+        write_json_atomic(repo / spec["coverage_report_path"], report)
+    print(f"verified {count} item file set(s)")
 
 
 if __name__ == "__main__":

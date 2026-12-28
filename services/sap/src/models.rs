@@ -46,6 +46,12 @@ pub struct ModelDescriptor {
     /// Approximate memory requirement in bytes.
     #[serde(default)]
     pub memory_bytes: Option<u64>,
+    /// License identifier for the model weights (for example `Apache-2.0`).
+    #[serde(default)]
+    pub license: Option<String>,
+    /// Attribution and upstream provenance text for the model weights.
+    #[serde(default)]
+    pub attribution: Option<String>,
     /// File entries served by the proxy.
     #[serde(default)]
     pub files: Vec<ModelFileDescriptor>,
@@ -463,5 +469,48 @@ mod tests {
         let result = ModelStore::from_path(&path, std::env::temp_dir());
         let _ = std::fs::remove_file(&path);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn shipped_manifest_pins_all_built_in_models_with_licenses() {
+        let manifest: ModelManifest =
+            serde_json::from_str(include_str!("../../../config/on-device-models.json"))
+                .expect("shipped manifest parses");
+        let mut ids = Vec::new();
+        for model in &manifest.models {
+            ids.push(model.id.as_str());
+            assert!(
+                model
+                    .license
+                    .as_deref()
+                    .is_some_and(|value| !value.is_empty())
+            );
+            assert!(!model.version.is_empty());
+            assert!(!model.files.is_empty(), "{} has no files", model.id);
+            for file in &model.files {
+                assert!(
+                    is_sha256_hex(&file.sha256),
+                    "{}/{} sha256",
+                    model.id,
+                    file.name
+                );
+                assert!(
+                    file.url.starts_with("https://"),
+                    "{}/{} url",
+                    model.id,
+                    file.name
+                );
+                assert!(file.size_bytes.is_some_and(|size| size > 0));
+            }
+        }
+        assert_eq!(
+            ids,
+            vec![
+                "cactus-whistle",
+                "moonshine-tiny",
+                "moonshine-small",
+                "parakeet-v3"
+            ]
+        );
     }
 }

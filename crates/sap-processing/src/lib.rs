@@ -1,9 +1,11 @@
 //! Shared speech processing operations used by live and asynchronous callers.
 
+mod correction;
 pub mod keyterms;
 mod rover;
 pub mod text;
 
+pub use correction::diff_fast_vs_accurate;
 pub use keyterms::{annotate_keyterms, detect_keyterm_matches, expand_keyterms};
 pub use rover::rover_vote;
 
@@ -1650,6 +1652,7 @@ impl Transcriber for PrimaryHttpTranscriber {
             .iter()
             .enumerate()
             .map(|(index, token)| Word {
+                id: uuid::Uuid::new_v4(),
                 start_ms: index as u64 * step,
                 end_ms: (index as u64 + 1) * step,
                 text: if index == 0 {
@@ -1658,6 +1661,7 @@ impl Transcriber for PrimaryHttpTranscriber {
                     format!(" {token}")
                 },
                 confidence: Some(confidences[index]),
+                estimated: true,
             })
             .collect::<Vec<_>>();
         let utterance_end = words.last().map_or(duration_ms, |word| word.end_ms);
@@ -1983,10 +1987,12 @@ fn response_words(tokens: &[Token]) -> Vec<Word> {
         boundary = false;
         words.push((
             Word {
+                id: uuid::Uuid::new_v4(),
                 start_ms,
                 end_ms,
                 text: trimmed.to_owned(),
                 confidence: Some(token.confidence as f32),
+                estimated: false,
             },
             1,
         ));
@@ -2154,6 +2160,12 @@ mod tests {
         assert_eq!(result.utterances[0].text, "hello world");
         assert_eq!(result.utterances[0].end_ms, 900);
         assert_eq!(result.utterances[0].words.len(), 2);
+        assert!(
+            result.utterances[0]
+                .words
+                .iter()
+                .all(|word| !word.estimated)
+        );
     }
 
     #[tokio::test]
@@ -2192,16 +2204,20 @@ mod tests {
             speaker: None,
             words: vec![
                 Word {
+                    id: uuid::Uuid::new_v4(),
                     start_ms: 0,
                     end_ms: 400,
                     text: "hello".into(),
                     confidence: None,
+                    estimated: false,
                 },
                 Word {
+                    id: uuid::Uuid::new_v4(),
                     start_ms: 400,
                     end_ms: 900,
                     text: " world".into(),
                     confidence: None,
+                    estimated: false,
                 },
             ],
             keyterms: Vec::new(),
@@ -2235,16 +2251,20 @@ mod tests {
             speaker: None,
             words: vec![
                 Word {
+                    id: uuid::Uuid::new_v4(),
                     start_ms: 0,
                     end_ms: 500,
                     text: "hello".into(),
                     confidence: None,
+                    estimated: false,
                 },
                 Word {
+                    id: uuid::Uuid::new_v4(),
                     start_ms: 500,
                     end_ms: 1000,
                     text: "world".into(),
                     confidence: None,
+                    estimated: false,
                 },
             ],
             keyterms: Vec::new(),
@@ -2352,6 +2372,12 @@ mod tests {
             .unwrap();
         assert_eq!(transcript.utterances[0].text, "hello world");
         assert_eq!(transcript.utterances[0].words.len(), 2);
+        assert!(
+            transcript.utterances[0]
+                .words
+                .iter()
+                .all(|word| word.estimated)
+        );
         assert_eq!(transcript.language, None);
     }
 

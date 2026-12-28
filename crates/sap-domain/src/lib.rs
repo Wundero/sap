@@ -1,11 +1,17 @@
 //! Shared domain types for the speech platform.
 
+mod correction;
 mod identity;
 mod keyterms;
 mod recording;
 mod session;
 mod transcript;
 
+pub use correction::{
+    CorrectionEvent, CorrectionKind, CorrectionMode, CorrectionRange, CorrectionSpan,
+    DEFAULT_WINDOW_LIFETIME_SECONDS, MAX_TURN_COUNT, MAX_WINDOW_LIFETIME_SECONDS, MIN_TURN_COUNT,
+    MIN_WINDOW_LIFETIME_SECONDS, RollingCorrectionConfig,
+};
 pub use identity::{ApiKeyId, AppId, PrincipalId, ResourceKind, ResourceOwner, TenantId};
 pub use keyterms::{
     KeytermEntry, KeytermMatch, MAX_KEYTERM_CHARS, MAX_KEYTERMS, MAX_KEYTERMS_TOTAL_CHARS,
@@ -168,5 +174,15 @@ mod tests {
         assert_eq!(JobId::new().0.get_version_num(), 7);
         assert_eq!(SessionId::new().0.get_version_num(), 7);
         assert_eq!(RecordingId::new().0.get_version_num(), 7);
+    }
+
+    #[test]
+    fn word_estimated_flag_defaults_for_legacy_json() {
+        let word: Word =
+            serde_json::from_str(r#"{"start_ms":0,"end_ms":500,"text":"hello","confidence":0.9}"#)
+                .unwrap();
+        assert!(!word.estimated);
+        let serialized = serde_json::to_value(&word).unwrap();
+        assert_eq!(serialized["estimated"], false);
     }
 }

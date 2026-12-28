@@ -27,6 +27,8 @@ pub(crate) struct CreateConversation {
     #[serde(default)]
     policy: Value,
     #[serde(default)]
+    rolling_correction: Option<Value>,
+    #[serde(default)]
     voice: Option<String>,
     #[serde(default)]
     language: Option<String>,
@@ -83,11 +85,11 @@ pub(crate) async fn create_conversation(
     {
         return Err(ApiError::Forbidden);
     }
-    let policy = if request.policy.is_null() {
-        json!({})
-    } else {
-        request.policy.clone()
-    };
+    let policy = crate::rolling::normalize_policy(
+        request.policy.clone(),
+        request.rolling_correction.clone(),
+    )
+    .map_err(ApiError::BadRequest)?;
     sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
     let config = json!({
         "voice": &request.voice,

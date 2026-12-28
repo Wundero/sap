@@ -6,6 +6,8 @@ use async_trait::async_trait;
 use sap_domain::WorkKind;
 use sap_store::{Claim, Store, StoreError};
 use serde_json::Value;
+use tokio::sync::watch;
+use tokio::time::Instant;
 
 /// A failure reported by a work handler.
 #[derive(Debug, Clone, thiserror::Error)]
@@ -73,6 +75,39 @@ impl WorkerOptions {
     }
 }
 
+/// Runs work until the shutdown receiver reports a drain deadline.
+///
+/// The loop stops claiming as soon as draining starts. In-flight work may finish until
+/// the deadline, after which its lease is released so another worker can claim it.
+pub async fn run_loop<H: WorkHandler>(
+    store: &Store,
+    handler: &H,
+    options: &WorkerOptions,
+    mut shutdown: watch::Receiver<Option<Instant>>,
+) {
+    loop {
+        if shutdown.borrow().is_some() {
+            return;
+        }
+        match run_once_until(store, handler, options, Some(&mut shutdown)).await {
+            Ok(true) => {}
+            Ok(false) => {
+                tokio::select! {
+                    () = tokio::time::sleep(Duration::from_millis(250)) => {}
+                    () = wait_for_drain(&mut shutdown) => return,
+                }
+            }
+            Err(error) => {
+                tracing::error!(worker_id = %options.worker_id, %error, "worker iteration failed");
+                tokio::select! {
+                    () = tokio::time::sleep(Duration::from_secs(1)) => {}
+                    () = wait_for_drain(&mut shutdown) => return,
+                }
+            }
+        }
+    }
+}
+
 /// Claims and executes one available work item, if any.
 ///
 /// Returns `true` when an item was claimed and an outcome was recorded, including a
@@ -83,20 +118,50 @@ pub async fn run_once<H: WorkHandler>(
     handler: &H,
     options: &WorkerOptions,
 ) -> Result<bool, WorkerError> {
+    run_once_until(store, handler, options, None).await
+}
+
+async fn run_once_until<H: WorkHandler>(
+    store: &Store,
+    handler: &H,
+    options: &WorkerOptions,
+    mut shutdown: Option<&mut watch::Receiver<Option<Instant>>>,
+) -> Result<bool, WorkerError> {
     let queues = if options.queues.is_empty() {
         vec!["default".to_owned()]
     } else {
         options.queues.clone()
     };
-    let Some(claim) = store
-        .claim_from(&options.worker_id, &options.kinds, &queues, options.lease)
-        .await?
-    else {
+    let claim = match shutdown.as_deref_mut() {
+        None => {
+            store
+                .claim_from(&options.worker_id, &options.kinds, &queues, options.lease)
+                .await?
+        }
+        Some(receiver) => {
+            if receiver.borrow().is_some() {
+                return Ok(false);
+            }
+            let claim = tokio::select! {
+                biased;
+                () = wait_for_drain(receiver) => return Ok(false),
+                claim = store.claim_from(&options.worker_id, &options.kinds, &queues, options.lease) => claim?,
+            };
+            if receiver.borrow().is_some()
+                && let Some(claim) = claim.as_ref()
+            {
+                release_claim(store, claim, options).await;
+                return Ok(false);
+            }
+            claim
+        }
+    };
+    let Some(claim) = claim else {
         tracing::trace!(worker_id = %options.worker_id, "no work available");
         return Ok(false);
     };
     tracing::debug!(worker_id = %options.worker_id, job_id = %claim.job_id, kind = ?claim.kind, "claimed work");
-    let outcome = execute_with_renewal(store, handler, &claim, options).await;
+    let outcome = execute_with_renewal(store, handler, &claim, options, shutdown).await;
     match outcome {
         Ok(HandlerOutcome::Complete(result)) => {
             store.complete(&claim, result).await?;
@@ -115,6 +180,42 @@ pub async fn run_once<H: WorkHandler>(
                 .await?;
             Ok(true)
         }
+        Err(ExecutionError::Released) => Ok(false),
+    }
+}
+
+async fn wait_for_drain(shutdown: &mut watch::Receiver<Option<Instant>>) {
+    if shutdown.borrow().is_some() {
+        return;
+    }
+    loop {
+        if shutdown.changed().await.is_err() {
+            return;
+        }
+        if shutdown.borrow().is_some() {
+            return;
+        }
+    }
+}
+
+async fn release_claim(store: &Store, claim: &Claim, options: &WorkerOptions) {
+    match store.release(claim).await {
+        Ok(true) => tracing::info!(
+            worker_id = %options.worker_id,
+            job_id = %claim.job_id,
+            "released work at shutdown deadline"
+        ),
+        Ok(false) => tracing::warn!(
+            worker_id = %options.worker_id,
+            job_id = %claim.job_id,
+            "work lease was already lost before shutdown release"
+        ),
+        Err(error) => tracing::error!(
+            worker_id = %options.worker_id,
+            job_id = %claim.job_id,
+            %error,
+            "failed to release work at shutdown deadline"
+        ),
     }
 }
 
@@ -122,6 +223,40 @@ enum ExecutionError {
     Store(StoreError),
     LeaseLost,
     Handler(HandlerError),
+    Released,
+}
+
+async fn renew_lease(
+    store: &Store,
+    claim: &Claim,
+    options: &WorkerOptions,
+) -> Result<(), ExecutionError> {
+    let renewed = store
+        .renew(claim, options.lease)
+        .await
+        .map_err(ExecutionError::Store)?;
+    if !renewed {
+        return Err(ExecutionError::LeaseLost);
+    }
+    if let Some(id) = store
+        .job_quota_reservation(claim.job_id)
+        .await
+        .map_err(ExecutionError::Store)?
+    {
+        let ttl = i64::try_from(options.lease.as_secs())
+            .unwrap_or(300)
+            .saturating_add(300);
+        if !store
+            .renew_quota(id, ttl)
+            .await
+            .map_err(ExecutionError::Store)?
+        {
+            return Err(ExecutionError::Store(sap_store::StoreError::Validation(
+                "quota reservation expired".into(),
+            )));
+        }
+    }
+    Ok(())
 }
 
 #[tracing::instrument(skip_all, level = "debug", fields(worker_id = %options.worker_id, work_id = %claim.work_id, job_id = %claim.job_id))]
@@ -130,37 +265,46 @@ async fn execute_with_renewal<H: WorkHandler>(
     handler: &H,
     claim: &Claim,
     options: &WorkerOptions,
+    mut shutdown: Option<&mut watch::Receiver<Option<Instant>>>,
 ) -> Result<HandlerOutcome, ExecutionError> {
     let work = handler.handle(claim);
     tokio::pin!(work);
     let renew_every = options.renewal_interval();
+    let mut deadline = match shutdown.as_deref() {
+        Some(receiver) => *receiver.borrow(),
+        None => None,
+    };
     loop {
-        tokio::select! {
-            result = &mut work => return result.map_err(ExecutionError::Handler),
-            () = tokio::time::sleep(renew_every) => {
-                let renewed = store.renew(claim, options.lease).await
-                    .map_err(ExecutionError::Store)?;
-                if !renewed {
-                    return Err(ExecutionError::LeaseLost);
+        let renew = tokio::time::sleep(renew_every);
+        tokio::pin!(renew);
+        if let Some(at) = deadline {
+            tokio::select! {
+                biased;
+                result = &mut work => return result.map_err(ExecutionError::Handler),
+                () = tokio::time::sleep_until(at) => {
+                    release_claim(store, claim, options).await;
+                    return Err(ExecutionError::Released);
                 }
-                if let Some(id) = store
-                    .job_quota_reservation(claim.job_id)
-                    .await
-                    .map_err(ExecutionError::Store)?
-                {
-                    let ttl = i64::try_from(options.lease.as_secs())
-                        .unwrap_or(300)
-                        .saturating_add(300);
-                    if !store
-                        .renew_quota(id, ttl)
-                        .await
-                        .map_err(ExecutionError::Store)?
-                    {
-                        return Err(ExecutionError::Store(sap_store::StoreError::Validation(
-                            "quota reservation expired".into(),
-                        )));
-                    }
+                () = &mut renew => renew_lease(store, claim, options).await?,
+            }
+        } else if let Some(receiver) = shutdown.as_deref_mut() {
+            tokio::select! {
+                biased;
+                result = &mut work => return result.map_err(ExecutionError::Handler),
+                changed = receiver.changed() => {
+                    deadline = if changed.is_ok() {
+                        *receiver.borrow()
+                    } else {
+                        Some(Instant::now())
+                    };
                 }
+                () = &mut renew => renew_lease(store, claim, options).await?,
+            }
+        } else {
+            tokio::select! {
+                biased;
+                result = &mut work => return result.map_err(ExecutionError::Handler),
+                () = &mut renew => renew_lease(store, claim, options).await?,
             }
         }
     }

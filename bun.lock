@@ -15,10 +15,14 @@
     "packages/sap-client-sdk": {
       "name": "@sam-audio/client-sdk",
       "version": "0.1.0",
+      "dependencies": {
+        "zod": "catalog:",
+      },
       "devDependencies": {
         "@playwright/test": "1.66.1",
         "@types/bun": "latest",
         "cactus-needle": "0.3.0",
+        "openapi-typescript": "^7.13.0",
         "oxlint": "^1.99.0",
         "typescript": "catalog:",
       },

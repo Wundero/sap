@@ -73,10 +73,7 @@ export type {
   RecordingUploadState,
   RecordingUploaderOptions,
   RecordingsClientOptions,
-  Transcript,
   TranscriptSpeaker,
-  TranscriptUtterance,
-  TranscriptWord,
 } from "./recordings";
 export {
   encodeUploadFrame,

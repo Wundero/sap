@@ -23,16 +23,21 @@ use uuid::Uuid;
 use crate::api::{ApiError, AppState};
 use crate::auth::{Action, AuthCaller};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct CreateSession {
+    #[schema(nullable = false)]
     destination: Option<String>,
     #[serde(default = "default_draft_mode")]
+    #[schema(inline)]
     draft_mode: DraftMode,
     #[serde(default = "default_media_type")]
     media_type: String,
     #[serde(default)]
+    #[schema(value_type = crate::wire::PolicyInput)]
     policy: Value,
     #[serde(default)]
+    #[schema(value_type = Option<crate::wire::RollingCorrectionConfig>)]
     rolling_correction: Option<Value>,
 }
 
@@ -44,6 +49,16 @@ fn default_media_type() -> String {
     "audio/webm".into()
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/sessions",
+    operation_id = "createSession",
+    tag = "sessions",
+    summary = "Create a live session",
+    params(crate::wire::IdempotencyKeyHeader),
+    request_body = CreateSession,
+    responses((status = 200, description = "Successful response", body = crate::wire::CreatedSession))
+)]
 pub(crate) async fn create_session(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -185,6 +200,15 @@ pub(crate) async fn create_session(
     Ok(response)
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/sessions/{session_id}",
+    operation_id = "getSession",
+    tag = "sessions",
+    summary = "Get a session",
+    params(("session_id" = Uuid, Path)),
+    responses((status = 200, description = "Successful response", body = crate::wire::Session))
+)]
 pub(crate) async fn get_session(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -208,6 +232,15 @@ pub(crate) async fn get_session(
     })))
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/sessions/{session_id}/transcript",
+    operation_id = "getSessionTranscript",
+    tag = "sessions",
+    summary = "Get a session transcript",
+    params(("session_id" = Uuid, Path)),
+    responses((status = 200, description = "Successful response", body = crate::wire::SessionTranscript))
+)]
 pub(crate) async fn get_transcript(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -250,6 +283,16 @@ pub(crate) async fn get_transcript(
     })))
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/sessions/{session_id}/stream",
+    operation_id = "attachSessionStream",
+    tag = "sessions",
+    summary = "Attach the session WebSocket",
+    params(("session_id" = Uuid, Path), crate::recording_stream::StreamQuery),
+    responses((status = 101, description = "WebSocket upgrade")),
+    extensions(("x-websocket" = json!(true)))
+)]
 pub(crate) async fn attach_stream(
     state: State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -271,7 +314,35 @@ pub(crate) async fn attach_stream(
             record.destination
         )));
     }
+    route_cluster_session(&state, id).await?;
     crate::recording_stream::attach_session_stream(state, owner, path, query, upgrade).await
+}
+
+/// Routes a live session to its sticky healthy node and requires this node to own it.
+pub(crate) async fn route_cluster_session(
+    state: &AppState,
+    session_id: SessionId,
+) -> Result<(), ApiError> {
+    let Some(cluster) = &state.cluster else {
+        return Ok(());
+    };
+    let Some(pipeline) = &state.pipeline else {
+        return Ok(());
+    };
+    let required = pipeline.required_models().await;
+    if required.is_empty() {
+        return Ok(());
+    }
+    let required: Vec<_> = required.into_iter().collect();
+    let route = cluster
+        .route_session(&session_id.to_string(), &required, sap_cluster::unix_ms())
+        .map_err(|error| ApiError::Unavailable(error.to_string()))?;
+    if route.primary() != Some(&cluster.node_id()) {
+        return Err(ApiError::Unavailable(format!(
+            "session {session_id} is routed to another cluster node"
+        )));
+    }
+    Ok(())
 }
 
 pub(crate) async fn send(socket: &mut WebSocket, value: Value) -> Result<(), axum::Error> {

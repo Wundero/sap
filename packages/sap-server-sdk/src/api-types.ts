@@ -852,12 +852,17 @@ export interface components {
             id: string;
         };
         ChunkAck: {
+            /** Format: int64 */
             bytes_acked: number;
+            /** Format: int32 */
             channel_index: number;
+            /** Format: int64 */
             sequence_index: number;
+            /** Format: int32 */
             stream_id: number;
             /** @enum {string} */
             type: "chunk_ack";
+            /** Format: int64 */
             watermark: number;
         };
         CompliancePolicy: {
@@ -883,18 +888,103 @@ export interface components {
             id: string;
             /** Format: uuid */
             session_id: string;
-            /** @enum {string} */
+            /**
+             * @description Lifecycle of a conversational agent session.
+             * @enum {string}
+             */
             state: "active" | "stopped";
+        };
+        /** @description Durable correction payload attached to a recording event. */
+        CorrectionEvent: {
+            /**
+             * Format: uuid
+             * @description Session owning the transcript.
+             */
+            session_id: string;
+            /** @description Spans to apply to the provisional transcript. */
+            spans: components["schemas"]["CorrectionSpan"][];
+            /** @description Audio range covered by the correction pass. */
+            window: components["schemas"]["CorrectionRange"];
+            /**
+             * Format: uuid
+             * @description Identifier of the correction window that produced this event.
+             */
+            window_id: string;
+        };
+        /**
+         * @description The edit operation encoded by a correction span.
+         * @enum {string}
+         */
+        CorrectionKind: "replace" | "insert" | "delete";
+        /** @description A time range covered by one correction pass. */
+        CorrectionRange: {
+            /**
+             * Format: int64
+             * @description Exclusive end offset in milliseconds.
+             */
+            end_ms: number;
+            /**
+             * Format: int64
+             * @description Inclusive start offset in milliseconds.
+             */
+            start_ms: number;
+        };
+        /**
+         * @description A correction span anchored to a stable utterance and optional word IDs.
+         *
+         *     `from_word_index` is inclusive and `to_word_index` is exclusive for replace and
+         *     delete spans. Insert spans have `from_word_index == to_word_index` and insert
+         *     before the word at that index.
+         */
+        CorrectionSpan: {
+            /**
+             * Format: int64
+             * @description Start timestamp of the affected words in milliseconds.
+             */
+            from_ms: number;
+            /**
+             * Format: uuid
+             * @description Stable identifier of the first affected word, when available.
+             */
+            from_word_id?: string | null;
+            /** @description Inclusive starting word index within the utterance. */
+            from_word_index: number;
+            /** @description Kind of correction. */
+            kind: components["schemas"]["CorrectionKind"];
+            /** @description Fast-tier text being replaced or removed. */
+            old_text?: string;
+            /** @description Corrected text; empty for delete spans. */
+            text: string;
+            /**
+             * Format: int64
+             * @description End timestamp of the affected words in milliseconds.
+             */
+            to_ms: number;
+            /**
+             * Format: uuid
+             * @description Stable identifier of the last affected word, when available.
+             */
+            to_word_id?: string | null;
+            /** @description Exclusive ending word index within the utterance. */
+            to_word_index: number;
+            /**
+             * Format: uuid
+             * @description Stable utterance identifier in the provisional transcript.
+             */
+            utterance_id: string;
         };
         CreateConversation: {
             destination?: string;
+            /** Format: int64 */
             end_of_thought_silence_ms?: number;
-            grant?: components["schemas"]["NewGrant"] | null;
+            grant?: null | components["schemas"]["NewGrant"];
             language?: string;
             media_type?: string;
             policy?: components["schemas"]["PolicyInput"];
+            rolling_correction?: null | components["schemas"]["RollingCorrectionConfig"];
             voice?: string;
             wake_backend?: string;
+            /** Format: double */
             wake_phrase_tolerance?: number;
             wake_phrases?: string[];
         };
@@ -902,6 +992,7 @@ export interface components {
             /** Format: uuid */
             audio_id: string;
             policy?: components["schemas"]["PolicyInput"];
+            /** Format: int32 */
             priority?: number;
             queue?: string;
         };
@@ -910,43 +1001,56 @@ export interface components {
             operation: "stream" | "events";
             /** Format: uuid */
             resource_id: string;
-            /** @constant */
+            /** @enum {string} */
             resource_kind: "recording";
         } | {
-            /** @constant */
+            /** @enum {string} */
             operation: "stream";
             /** Format: uuid */
             resource_id: string;
-            /** @constant */
+            /** @enum {string} */
             resource_kind: "conversation";
         };
+        /** @description Creates a recording and its internal input session. */
         CreateRecording: {
             checksum_sha256?: string | null;
             destination?: string;
-            /** @enum {string} */
+            /**
+             * @description Who supplies provisional transcript text for a session.
+             * @enum {string}
+             */
             draft_mode?: "server" | "client";
+            /** Format: int64 */
             expected_size_bytes?: number | null;
-            grant?: components["schemas"]["NewGrant"] | null;
+            grant?: null | components["schemas"]["NewGrant"];
             media_type?: string;
             policy?: components["schemas"]["PolicyInput"];
-            /** @enum {string} */
+            rolling_correction?: null | components["schemas"]["RollingCorrectionConfig"];
+            /**
+             * @description Where a recording's audio came from.
+             * @enum {string}
+             */
             source: "live" | "upload";
             title?: string | null;
         };
         CreateSession: {
             destination?: string;
-            /** @enum {string} */
+            /**
+             * @description Who supplies provisional transcript text for a session.
+             * @enum {string}
+             */
             draft_mode?: "server" | "client";
             media_type?: string;
             policy?: components["schemas"]["PolicyInput"];
+            rolling_correction?: null | components["schemas"]["RollingCorrectionConfig"];
         };
         CreateSpeaker: {
             display_name?: string | null;
             external_id: string;
-            grant?: components["schemas"]["NewGrant"] | null;
+            grant?: null | components["schemas"]["NewGrant"];
         };
         CreateTtsResource: {
-            grant?: components["schemas"]["NewGrant"] | null;
+            grant?: null | components["schemas"]["NewGrant"];
         };
         CreateTurn: {
             text: string;
@@ -975,6 +1079,7 @@ export interface components {
         CreatedJob: {
             /** Format: uuid */
             id: string;
+            /** Format: int32 */
             priority: number;
             queue: string;
         };
@@ -984,11 +1089,16 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             destination: string;
-            /** @enum {string} */
+            /**
+             * @description Who supplies provisional transcript text for a session.
+             * @enum {string}
+             */
             draft_mode: "server" | "client";
             drafts: components["schemas"]["DraftAnnotation"][];
+            /** Format: int64 */
             event_cursor: number;
             events_url: string;
+            /** Format: int64 */
             expected_size_bytes: number | null;
             finalize_url: string;
             grant?: components["schemas"]["CreatedGrant"];
@@ -997,15 +1107,22 @@ export interface components {
             media_type: string;
             parts: components["schemas"]["RecordingPart"][];
             policy: components["schemas"]["Policy"];
-            provisional: components["schemas"]["Transcript"] | null;
+            provisional: null | components["schemas"]["Transcript"];
             /** Format: uuid */
             session_id: string;
-            /** @enum {string} */
+            /**
+             * @description Where a recording's audio came from.
+             * @enum {string}
+             */
             source: "live" | "upload";
-            /** @enum {string} */
+            /**
+             * @description Overall recording lifecycle.
+             * @enum {string}
+             */
             status: "recording" | "uploading" | "processing" | "ready" | "partial" | "failed";
             stream_url: string;
             title: string | null;
+            /** Format: int64 */
             uploaded_bytes: number;
         };
         CreatedSession: {
@@ -1043,14 +1160,39 @@ export interface components {
             /** Format: uri */
             url: string;
         };
+        /** @description An untrusted provisional transcript range supplied by a client. */
         DraftAnnotation: {
+            /**
+             * Format: int32
+             * @description Channel within the stream.
+             */
             channel_index: number;
-            /** Format: uuid */
+            /**
+             * Format: uuid
+             * @description Stable client-owned draft identifier. Older clients may omit it.
+             */
             draft_id: string | null;
+            /**
+             * Format: int64
+             * @description End offset in milliseconds.
+             */
             end_ms: number;
+            /**
+             * Format: int64
+             * @description Replaces the previous content for this draft when greater.
+             */
             revision: number | null;
+            /**
+             * Format: int64
+             * @description Start offset in milliseconds from the start of the session audio.
+             */
             start_ms: number;
+            /**
+             * Format: int32
+             * @description Stream within the session.
+             */
             stream_id: number;
+            /** @description Draft text. Never authoritative and never passed to agent tools. */
             text: string;
         };
         FinalizeRecording: {
@@ -1063,7 +1205,10 @@ export interface components {
             /** Format: uuid */
             id: string;
             result: unknown;
-            /** @enum {string} */
+            /**
+             * @description Lifecycle of a durable job.
+             * @enum {string}
+             */
             status: "queued" | "running" | "succeeded" | "failed";
         };
         JobCreatedEventData: {
@@ -1077,6 +1222,7 @@ export interface components {
             job_ids: string[];
         };
         LiveTicket: {
+            /** Format: int64 */
             expires_in_seconds: number;
             ticket: string;
             url: string;
@@ -1088,6 +1234,7 @@ export interface components {
             id: string;
             languages: string[];
             license: string | null;
+            /** Format: int64 */
             memory_bytes: number | null;
             name: string;
             version: string;
@@ -1096,29 +1243,44 @@ export interface components {
             media_type: string;
             name: string;
             sha256: string;
+            /** Format: int64 */
             size_bytes: number | null;
             url: string;
         };
         ModelManifest: {
             models: components["schemas"]["ModelDescriptor"][];
         };
+        /** @description Provenance for one model involved in producing a transcript. */
         ModelProvenance: {
+            /** @description Failure or skip reason when the model did not succeed. */
             error: string | null;
+            /** @description Optional model manifest identifier when a model registry is configured. */
             manifest_id: string | null;
+            /** @description Model identifier, such as the service or model family name. */
             model: string;
+            /** @description Processing stage the model served. */
             purpose: components["schemas"]["ModelPurpose"];
+            /** @description Whether the model succeeded, failed, or was skipped. */
             status: components["schemas"]["ModelStatus"];
+            /** @description Model version or revision. */
             version: string;
         };
-        /** @enum {string} */
+        /** @description The processing stage a model contributed to. */
         ModelPurpose: "asr" | "diarization" | "embedding";
-        /** @enum {string} */
+        /** @description Outcome of one model for a transcript. */
         ModelStatus: "succeeded" | "failed" | "skipped";
+        /** @description Parameters for issuing a delegated resource grant. */
         NewGrant: {
-            /** @enum {string} */
+            /** @description Optional grant role; defaults to member. */
             role?: "member" | "viewer";
+            /** @description Optional scopes; defaults depend on the resource. */
             scopes?: string[];
+            /**
+             * Format: int64
+             * @description Optional lifetime in seconds, clamped to one minute through one day.
+             */
             ttl_seconds?: number;
+            /** @description App-local user reference. */
             user_ref: string;
         };
         OpenApiDocument: {
@@ -1126,10 +1288,12 @@ export interface components {
         };
         Policy: {
             compliance?: components["schemas"]["CompliancePolicy"];
+        } & {
             [key: string]: unknown;
         };
         PolicyInput: {
             compliance?: components["schemas"]["CompliancePolicyInput"];
+        } & {
             [key: string]: unknown;
         };
         Recording: {
@@ -1138,11 +1302,16 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             destination: string;
-            /** @enum {string} */
+            /**
+             * @description Who supplies provisional transcript text for a session.
+             * @enum {string}
+             */
             draft_mode: "server" | "client";
             drafts: components["schemas"]["DraftAnnotation"][];
+            /** Format: int64 */
             event_cursor: number;
             events_url: string;
+            /** Format: int64 */
             expected_size_bytes: number | null;
             finalize_url: string;
             /** Format: uuid */
@@ -1150,23 +1319,34 @@ export interface components {
             media_type: string;
             parts: components["schemas"]["RecordingPart"][];
             policy: components["schemas"]["Policy"];
-            provisional: components["schemas"]["Transcript"] | null;
+            provisional: null | components["schemas"]["Transcript"];
             /** Format: uuid */
             session_id: string;
-            /** @enum {string} */
+            /**
+             * @description Where a recording's audio came from.
+             * @enum {string}
+             */
             source: "live" | "upload";
-            /** @enum {string} */
+            /**
+             * @description Overall recording lifecycle.
+             * @enum {string}
+             */
             status: "recording" | "uploading" | "processing" | "ready" | "partial" | "failed";
             stream_url: string;
             title: string | null;
+            /** Format: int64 */
             uploaded_bytes: number;
         };
         RecordingEvent: {
-            data: unknown;
+            data: {
+                [key: string]: unknown;
+            };
+            /** Format: int64 */
             id: number;
             type: string;
         };
         RecordingEvents: {
+            /** Format: int64 */
             event_cursor: number;
             events: components["schemas"]["RecordingEvent"][];
         };
@@ -1176,55 +1356,85 @@ export interface components {
             next_cursor: string | null;
         };
         RecordingPart: {
+            /** Format: int64 */
             acked_chunks: number;
             /** Format: uuid */
             audio_id: string | null;
+            /** Format: int64 */
             bytes_acked: number;
+            /** Format: int32 */
             channel_index: number;
             /** Format: uuid */
             job_id: string | null;
             job_status: string | null;
+            /** Format: int64 */
             next_sequence: number;
+            /** Format: int64 */
             revision: number;
-            /** @enum {string} */
+            /**
+             * @description Lifecycle of one recording stream/channel part.
+             * @enum {string}
+             */
             status: "awaiting_upload" | "uploading" | "processing" | "ready" | "failed";
+            /** Format: int32 */
             stream_id: number;
-            transcript: components["schemas"]["Transcript"] | null;
+            transcript: null | components["schemas"]["Transcript"];
         };
         RecordingSummary: {
             /** Format: date-time */
             created_at: string;
+            /** Format: int64 */
             event_cursor: number;
             /** Format: uuid */
             id: string;
             parts: {
+                /** Format: int32 */
                 channel_index: number;
-                /** @enum {string} */
+                /**
+                 * @description Lifecycle of one recording stream/channel part.
+                 * @enum {string}
+                 */
                 status: "awaiting_upload" | "uploading" | "processing" | "ready" | "failed";
+                /** Format: int32 */
                 stream_id: number;
             }[];
-            /** @enum {string} */
+            /**
+             * @description Where a recording's audio came from.
+             * @enum {string}
+             */
             source: "live" | "upload";
-            /** @enum {string} */
+            /**
+             * @description Overall recording lifecycle.
+             * @enum {string}
+             */
             status: "recording" | "uploading" | "processing" | "ready" | "partial" | "failed";
             title: string | null;
         };
         RecordingTranscript: {
             drafts: components["schemas"]["DraftAnnotation"][];
             parts: components["schemas"]["RecordingTranscriptPart"][];
-            provisional: components["schemas"]["Transcript"] | null;
+            provisional: null | components["schemas"]["Transcript"];
             /** Format: uuid */
             recording_id: string;
-            /** @enum {string} */
+            /**
+             * @description Overall recording lifecycle.
+             * @enum {string}
+             */
             status: "recording" | "uploading" | "processing" | "ready" | "partial" | "failed";
         };
         RecordingTranscriptPart: {
+            /** Format: int32 */
             channel_index: number;
+            /** Format: int64 */
             revision: number;
-            /** @enum {string} */
+            /**
+             * @description Lifecycle of one recording stream/channel part.
+             * @enum {string}
+             */
             status: "awaiting_upload" | "uploading" | "processing" | "ready" | "failed";
+            /** Format: int32 */
             stream_id: number;
-            transcript: components["schemas"]["Transcript"] | null;
+            transcript: null | components["schemas"]["Transcript"];
         };
         RedeliveredWebhook: {
             /** Format: uuid */
@@ -1236,7 +1446,21 @@ export interface components {
         RevokedGrant: {
             revoked: boolean;
         };
+        RollingCorrectionConfig: {
+            enabled: boolean;
+            mode?: components["schemas"]["RollingCorrectionMode"];
+            /** Format: int64 */
+            turn_count?: number | null;
+            /**
+             * Format: int64
+             * @default 30
+             */
+            window_lifetime_seconds: number | null;
+        };
+        /** @enum {string} */
+        RollingCorrectionMode: "window_lifetime" | "turn_count";
         RotateWebhookSecretResult: {
+            /** Format: int64 */
             previous_secret_expires_in: number;
             secret: string;
         };
@@ -1248,7 +1472,11 @@ export interface components {
             /** Format: uuid */
             id: string;
             policy: components["schemas"]["Policy"];
-            /** @enum {string} */
+            rolling_correction: null | components["schemas"]["RollingCorrectionConfig"];
+            /**
+             * @description Lifecycle of a live session.
+             * @enum {string}
+             */
             status: "open" | "closed";
         };
         SessionClosedEventData: {
@@ -1257,16 +1485,22 @@ export interface components {
         SessionTranscript: {
             /** Format: uuid */
             final_job_id: string | null;
-            provisional: components["schemas"]["Transcript"] | null;
+            provisional: null | components["schemas"]["Transcript"];
+            provisional_transcripts?: components["schemas"]["SessionTranscriptEntry"][];
             /** Format: uuid */
             session_id: string;
-            /** @enum {string} */
+            /**
+             * @description Lifecycle of a live session.
+             * @enum {string}
+             */
             status: "open" | "closed";
-            transcript: components["schemas"]["Transcript"] | null;
+            transcript: null | components["schemas"]["Transcript"];
             transcripts: components["schemas"]["SessionTranscriptEntry"][];
         };
         SessionTranscriptEntry: {
+            /** Format: int32 */
             channel_index: number | null;
+            /** Format: int32 */
             stream_id: number | null;
             transcript: components["schemas"]["Transcript"];
         };
@@ -1281,14 +1515,19 @@ export interface components {
                 /** Format: uuid */
                 id: string;
                 media_type: string;
+                /** Format: int64 */
                 size_bytes: number;
             }[];
         };
+        /** @description A complete transcript for an audio object or session. */
         Transcript: {
+            /** @description Detected or requested language. */
             language: string | null;
+            /** @description Models that produced, failed, or were skipped for this result. */
             model_provenance: components["schemas"]["ModelProvenance"][];
-            /** @enum {string} */
+            /** @description Lifecycle of this result. */
             status: "provisional" | "final" | "superseded";
+            /** @description Ordered spoken units. */
             utterances: components["schemas"]["TranscriptUtterance"][];
         };
         TranscriptReadyEventData: {
@@ -1296,37 +1535,78 @@ export interface components {
             transcript_id: string;
         };
         TranscriptRevision: {
+            /** Format: int32 */
             channel_index: number;
             /** Format: date-time */
             created_at: string;
+            /** Format: int64 */
             revision: number;
             /** @enum {string} */
             status: "final" | "superseded";
+            /** Format: int32 */
             stream_id: number;
             transcript: components["schemas"]["Transcript"];
         };
         TranscriptRevisions: {
             revisions: components["schemas"]["TranscriptRevision"][];
         };
+        /** @description How a speaker is identified in a transcript. */
         TranscriptSpeaker: {
+            /** @description Optional caller-owned external identity resolved from snippets. */
             external_id: string | null;
+            /** @description Cluster or identity label, stable within this transcript. */
             id: string;
+            /** @description Optional display name resolved from a known speaker. */
             name: string | null;
         };
+        /** @description One contiguous spoken unit. */
         TranscriptUtterance: {
+            /**
+             * Format: int64
+             * @description End offset in milliseconds.
+             */
             end_ms: number;
-            /** Format: uuid */
+            /**
+             * Format: uuid
+             * @description Stable identifier used to revise this unit without replacing the transcript.
+             */
             id: string;
-            speaker: components["schemas"]["TranscriptSpeaker"] | null;
+            speaker: null | components["schemas"]["TranscriptSpeaker"];
+            /**
+             * Format: int64
+             * @description Start offset in milliseconds.
+             */
             start_ms: number;
+            /** @description Transcript text for this unit. */
             text: string;
+            /** @description Words belonging to this unit. */
             words: components["schemas"]["TranscriptWord"][];
         };
+        /** @description A recognized word with its time range. */
         TranscriptWord: {
+            /**
+             * Format: float
+             * @description Optional model confidence.
+             */
             confidence: number | null;
+            /**
+             * Format: int64
+             * @description End offset in milliseconds.
+             */
             end_ms: number;
-            estimated: boolean;
+            /** @description Whether the time range was estimated rather than reported by the model. */
+            estimated?: boolean;
+            /**
+             * Format: uuid
+             * @description Stable identifier used to reference this word in corrections.
+             */
+            id?: string;
+            /**
+             * Format: int64
+             * @description Start offset in milliseconds from the start of the audio object.
+             */
             start_ms: number;
+            /** @description Recognized text, including leading whitespace when supplied by the model. */
             text: string;
         };
         TtsRequest: {
@@ -1339,6 +1619,7 @@ export interface components {
             id: string;
             /** Format: uuid */
             recording_id: string;
+            /** Format: int64 */
             size_bytes: number;
         };
         VerifiedWebhookEndpoint: {
@@ -1349,6 +1630,7 @@ export interface components {
             };
         };
         WebhookDelivery: {
+            /** Format: int64 */
             attempts: number;
             /** Format: uuid */
             endpoint_id: string;
@@ -1358,6 +1640,7 @@ export interface components {
             /** Format: uuid */
             id: string;
             last_error?: string | null;
+            /** Format: int64 */
             last_status?: number | null;
             /** @enum {string} */
             status: "pending" | "succeeded" | "failed";
@@ -1514,7 +1797,9 @@ export interface operations {
     };
     uploadAudio: {
         parameters: {
-            query?: never;
+            query?: {
+                destination?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -1741,7 +2026,9 @@ export interface operations {
     };
     attachConversationStream: {
         parameters: {
-            query?: never;
+            query?: {
+                ticket?: string;
+            };
             header?: never;
             path: {
                 conversation_id: string;
@@ -2142,7 +2429,10 @@ export interface operations {
     };
     listRecordings: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+                cursor?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -2314,7 +2604,10 @@ export interface operations {
     };
     getRecordingAudio: {
         parameters: {
-            query?: never;
+            query?: {
+                stream_id?: number;
+                channel_index?: number;
+            };
             header?: never;
             path: {
                 recording_id: string;
@@ -2404,7 +2697,10 @@ export interface operations {
     };
     listRecordingEvents: {
         parameters: {
-            query?: never;
+            query?: {
+                after?: number;
+                limit?: number;
+            };
             header?: never;
             path: {
                 recording_id: string;
@@ -2447,7 +2743,10 @@ export interface operations {
     };
     streamRecordingEvents: {
         parameters: {
-            query?: never;
+            query?: {
+                after?: number;
+                ticket?: string;
+            };
             header?: never;
             path: {
                 recording_id: string;
@@ -2584,7 +2883,10 @@ export interface operations {
     };
     streamRecordingInput: {
         parameters: {
-            query?: never;
+            query?: {
+                after?: number;
+                ticket?: string;
+            };
             header?: never;
             path: {
                 recording_id: string;
@@ -2668,7 +2970,10 @@ export interface operations {
     };
     listTranscriptRevisions: {
         parameters: {
-            query?: never;
+            query?: {
+                stream_id?: number;
+                channel_index?: number;
+            };
             header?: never;
             path: {
                 recording_id: string;
@@ -2850,7 +3155,10 @@ export interface operations {
     };
     attachSessionStream: {
         parameters: {
-            query?: never;
+            query?: {
+                after?: number;
+                ticket?: string;
+            };
             header?: never;
             path: {
                 session_id: string;
@@ -3114,7 +3422,9 @@ export interface operations {
     };
     addSpeakerSample: {
         parameters: {
-            query?: never;
+            query?: {
+                destination?: string;
+            };
             header?: never;
             path: {
                 speaker_id: string;
@@ -3432,7 +3742,9 @@ export interface operations {
     };
     listWebhookDeliveries: {
         parameters: {
-            query?: never;
+            query?: {
+                endpoint_id?: string;
+            };
             header?: never;
             path?: never;
             cookie?: never;

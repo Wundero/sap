@@ -207,6 +207,12 @@ pub struct ModelManifest {
     /// Optional architecture label used by model discovery and evaluation.
     #[serde(default)]
     pub architecture: Option<String>,
+    /// Optional runtime host memory requirement in MiB for cluster placement.
+    #[serde(default)]
+    pub memory_mb: Option<u64>,
+    /// Optional accelerator memory requirement in MiB; zero or absent means CPU-capable.
+    #[serde(default)]
+    pub gpu_memory_mb: Option<u64>,
     /// Execution backend kind.
     pub backend: BackendKind,
     /// Optional sidecar wire protocol override.
@@ -233,6 +239,12 @@ pub struct ModelBinding {
     /// Optional architecture label used by in-process backends.
     #[serde(default)]
     pub architecture: Option<String>,
+    /// Optional runtime host memory requirement in MiB for cluster placement.
+    #[serde(default)]
+    pub memory_mb: Option<u64>,
+    /// Optional accelerator memory requirement in MiB for cluster placement.
+    #[serde(default)]
+    pub gpu_memory_mb: Option<u64>,
     /// SHA-256 digest of the weight object.
     pub checksum: String,
     /// Execution backend kind.
@@ -257,6 +269,8 @@ impl From<&ModelManifest> for ModelBinding {
             id: manifest.id.clone(),
             version: manifest.version.clone(),
             architecture: manifest.architecture.clone(),
+            memory_mb: manifest.memory_mb,
+            gpu_memory_mb: manifest.gpu_memory_mb,
             checksum: manifest.weights.sha256.clone(),
             backend: manifest.backend,
             protocol: manifest.protocol,
@@ -473,6 +487,12 @@ impl ModelManifest {
         if self.capabilities.stages.is_empty() {
             return Err(invalid(format!(
                 "model '{}' version '{}' must declare at least one capability stage",
+                self.id, self.version
+            )));
+        }
+        if self.memory_mb == Some(0) {
+            return Err(invalid(format!(
+                "model '{}' version '{}' memory_mb must be greater than zero",
                 self.id, self.version
             )));
         }

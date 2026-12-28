@@ -16,6 +16,8 @@ name = "Qwen3-ASR 1.7B"
 architecture = "qwen3_asr"
 backend = "sidecar" # native | onnx | sidecar | vendor
 protocol = "qwen_chat" # sidecar only: qwen_chat | onnx_asr | onnx_diarization
+# memory_mb = 4096 # optional cluster placement runtime RAM requirement
+# gpu_memory_mb = 8192 # optional accelerator requirement; absent/0 means CPU-capable
 
 [capabilities]
 stages = ["asr"] # asr, diarization, segmentation, speaker_embedding, clustering
@@ -43,6 +45,10 @@ size_bytes = 123456789
 # filename = "model.tar" # optional; defaults to the final URI path segment
 ```
 
+- Optional `memory_mb` / `gpu_memory_mb` fields declare runtime host and accelerator
+  memory requirements for cluster placement. Without `memory_mb`, placement estimates
+  runtime host memory from the weight artifact size with runtime overhead; without
+  `gpu_memory_mb`, a model is CPU-capable unless the node explicitly targets a GPU device.
 - Checksums are 64 hexadecimal SHA-256 characters. A manifest missing a checksum,
   capability stage, licence, or safe weight path fails validation. `capabilities.source_url`
   is descriptive metadata for discovery/audit; the server's pipeline stages currently

@@ -1,0 +1,9 @@
+# Discoveries — PR #17: feat(api): migrate OpenAPI to utoipa with generated SDKs
+
+## Utoipa OpenAPI migration
+
+- **Separate Utoipa documents**: `PublicApi` and `AdminApi` derive independent OpenAPI 3.1 documents in `services/sap/src/openapi.rs`; every Axum handler carries `#[utoipa::path]`, and a shared `Modify` adds the bearer scheme plus standard 400/401/403 responses and `security`. Rendered Swagger UI pages live at `/docs` and `/admin/docs`; they are intentionally outside the API route inventory, and the admin page prompts for a bearer key because `/openapi/admin.json` stays admin-protected. Swagger UI CSS/JS assets are vendored under `services/sap/src/docs/assets` (v5.36.0, Apache-2.0) and served from `/docs/assets/*`, so docs work offline with no CDN.
+- **Optional vs nullable in Utoipa**: `Option<T>` is always nullable in generated schemas. Optional request fields that are not nullable in the wire contract need `#[schema(nullable = false)]`; required nullable response fields need `#[schema(required = true)]`.
+- **Free-form JSON maps**: `#[schema(value_type = Object)]` on `serde_json::Value` emits `{ "type": "object" }`, which `openapi-typescript` turns into `Record<string, never>`. Use `schema_with = crate::wire::free_form_object` to emit `additionalProperties: true`.
+- **Strict tagged unions**: Utoipa did not propagate `#[serde(deny_unknown_fields)]` into internally tagged enum variants, so `CreateLiveTicket` uses a manual `PartialSchema` to keep `additionalProperties: false` and the two-branch `oneOf`.
+- **SDK generation**: `packages/sap-server-sdk` keeps generating TS + Zod + low-level client from `openapi/public.json`; `packages/sap-client-sdk` now generates `src/api-types.ts` from the same spec, aliases its wire types to those components, generates `src/zod.ts` via the shared `generate-zod.mjs` (`--input`/`--output`), and ships it at `@sap/client-sdk/zod`.

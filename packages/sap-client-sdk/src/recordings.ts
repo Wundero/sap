@@ -16,149 +16,28 @@ import {
   type Transcript,
 } from "./transcript";
 
-export type RecordingSource = "live" | "upload";
-export type RecordingStatus =
-  | "recording"
-  | "uploading"
-  | "processing"
-  | "ready"
-  | "partial"
-  | "failed";
-export type RecordingPartStatus =
-  | "awaiting_upload"
-  | "uploading"
-  | "processing"
-  | "ready"
-  | "failed";
+export type { ModelProvenance, ModelPurpose, ModelStatus } from "./transcript";
 
-export type ModelPurpose = "asr" | "diarization" | "embedding";
-export type ModelStatus = "succeeded" | "failed" | "skipped";
+import type { components } from "./api-types";
 
-export interface ModelProvenance {
-  model: string;
-  version: string;
-  purpose: ModelPurpose;
-  status: ModelStatus;
-  error: string | null;
-  manifest_id: string | null;
-}
+type Schemas = components["schemas"];
 
-export interface TranscriptSpeaker {
-  id: string;
-  external_id: string | null;
-  name: string | null;
-}
+export type TranscriptSpeaker = Schemas["TranscriptSpeaker"];
 
-export interface TranscriptWord {
-  start_ms: number;
-  end_ms: number;
-  text: string;
-  confidence: number | null;
-}
-
-export interface TranscriptUtterance {
-  id: string;
-  start_ms: number;
-  end_ms: number;
-  text: string;
-  speaker: TranscriptSpeaker | null;
-  words: TranscriptWord[];
-}
-
-export interface Transcript {
-  status: "provisional" | "final" | "superseded";
-  language: string | null;
-  utterances: TranscriptUtterance[];
-  model_provenance: ModelProvenance[];
-}
-
-export interface RecordingPart {
-  stream_id: number;
-  channel_index: number;
-  status: RecordingPartStatus;
-  audio_id: string | null;
-  job_id: string | null;
-  job_status: string | null;
-  acked_chunks: number;
-  next_sequence: number;
-  bytes_acked: number;
-  revision: number;
-  transcript: Transcript | null;
-}
-
-export interface ClientDraft {
+export type RecordingSource = Schemas["Recording"]["source"];
+export type RecordingStatus = Schemas["Recording"]["status"];
+export type RecordingPartStatus = Schemas["RecordingPart"]["status"];
+export type RecordingPart = Schemas["RecordingPart"];
+export type ClientDraft = Omit<Schemas["DraftAnnotation"], "draft_id" | "revision"> & {
   draft_id?: string | null;
   revision?: number | null;
-  stream_id: number;
-  channel_index: number;
-  start_ms: number;
-  end_ms: number;
-  text: string;
-}
-
-export interface RecordingSnapshot {
-  id: string;
-  source: RecordingSource;
-  title: string | null;
-  created_at: string;
-  status: RecordingStatus;
-  session_id: string;
-  destination: string;
-  media_type: string;
-  policy: Record<string, unknown>;
-  draft_mode: "server" | "client";
-  expected_size_bytes: number | null;
-  checksum_sha256: string | null;
-  uploaded_bytes: number;
-  parts: RecordingPart[];
-  provisional: Transcript | null;
-  drafts: ClientDraft[];
-  event_cursor: number;
-  stream_url: string;
-  events_url: string;
-  chunk_url: string;
-  finalize_url: string;
-}
-
-export interface DelegatedGrantRequest {
-  user_ref: string;
-  role?: string;
-  scopes?: string[];
-  ttl_seconds?: number;
-}
-
-export interface CreateRecordingRequest {
-  source: RecordingSource;
-  title?: string;
-  destination?: string;
-  media_type?: string;
-  policy?: Record<string, unknown>;
-  draft_mode?: "server" | "client";
-  expected_size_bytes?: number;
-  checksum_sha256?: string;
-  grant?: DelegatedGrantRequest;
-}
-
-export interface RecordingSummary {
-  id: string;
-  source: RecordingSource;
-  title: string | null;
-  status: RecordingStatus;
-  created_at: string;
-  parts: Array<Pick<RecordingPart, "stream_id" | "channel_index" | "status">>;
-  event_cursor: number;
-}
-
-export interface RecordingList {
-  items: RecordingSummary[];
-  next_cursor: string | null;
-}
-
-export interface RecordingEvent {
-  id: number;
-  type: string;
-  data: Record<string, unknown>;
-}
+};
+export type RecordingSnapshot = Schemas["Recording"];
+export type DelegatedGrantRequest = Schemas["NewGrant"];
+export type CreateRecordingRequest = Schemas["CreateRecording"];
+export type RecordingSummary = Schemas["RecordingSummary"];
+export type RecordingList = Schemas["RecordingPage"];
+export type RecordingEvent = Schemas["RecordingEvent"];
 
 export interface RecordingObserverState {
   snapshot: RecordingSnapshot | null;

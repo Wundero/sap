@@ -161,7 +161,7 @@ impl RollingCorrectionConfig {
 }
 
 /// The edit operation encoded by a correction span.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CorrectionKind {
     /// Replace one or more words with new text.
@@ -177,7 +177,7 @@ pub enum CorrectionKind {
 /// `from_word_index` is inclusive and `to_word_index` is exclusive for replace and
 /// delete spans. Insert spans have `from_word_index == to_word_index` and insert
 /// before the word at that index.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct CorrectionSpan {
     /// Stable utterance identifier in the provisional transcript.
     pub utterance_id: Uuid,
@@ -197,6 +197,7 @@ pub struct CorrectionSpan {
     pub to_ms: u64,
     /// Fast-tier text being replaced or removed.
     #[serde(default)]
+    #[schema(required = false)]
     pub old_text: String,
     /// Corrected text; empty for delete spans.
     pub text: String,
@@ -205,7 +206,7 @@ pub struct CorrectionSpan {
 }
 
 /// A time range covered by one correction pass.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct CorrectionRange {
     /// Inclusive start offset in milliseconds.
     pub start_ms: u64,
@@ -214,11 +215,12 @@ pub struct CorrectionRange {
 }
 
 /// Durable correction payload attached to a recording event.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct CorrectionEvent {
     /// Identifier of the correction window that produced this event.
     pub window_id: Uuid,
     /// Session owning the transcript.
+    #[schema(value_type = Uuid)]
     pub session_id: SessionId,
     /// Audio range covered by the correction pass.
     pub window: CorrectionRange,

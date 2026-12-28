@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
-use sap_processing::{AudioInput, Embedder, TranscribeError};
+use sap_processing::{AudioInput, Embedder, ModelInfo, TranscribeError};
 use sap_server::api;
 use sap_store::Store;
 use serde_json::Value;
@@ -13,6 +13,10 @@ struct FakeEmbedder;
 impl Embedder for FakeEmbedder {
     async fn embed(&self, audio: AudioInput<'_>) -> Result<Vec<f32>, TranscribeError> {
         Ok(vec![audio.bytes.len() as f32, 0.5, 0.25])
+    }
+
+    fn model(&self) -> ModelInfo {
+        ModelInfo::new("fake-embedder", "1")
     }
 }
 
@@ -114,7 +118,7 @@ async fn speaker_sample_api_stores_computes_and_deletes_sample() {
             .fetch_one(store.pool())
             .await
             .unwrap();
-    assert_eq!(model, "unspecified");
+    assert_eq!(model, "fake-embedder@1");
     assert_eq!(embedding.len(), 3);
 
     let key = format!(

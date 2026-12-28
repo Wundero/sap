@@ -9,11 +9,13 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use sap_domain::{
-    DraftAnnotation, DraftMode, ResourceOwner, SessionId, Transcript, TranscriptStatus,
+    DraftAnnotation, DraftMode, ModelPurpose, ResourceOwner, SessionId, Transcript,
+    TranscriptStatus,
 };
 use sap_processing::{
     AudioInput, StreamingAudioDecoder, TranscribePolicy, Transcriber, annotate_keyterms,
-    audio_duration_ms, decode_pcm16k, pcm16k_to_wav, postprocess_with,
+    audio_duration_ms, decode_pcm16k, ensure_model_provenance, merge_model_provenance,
+    pcm16k_to_wav, postprocess_with,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -534,6 +536,7 @@ impl LiveSession {
                     status: TranscriptStatus::Provisional,
                     language: None,
                     utterances: Vec::new(),
+                    model_provenance: Vec::new(),
                     skipped_speaker_ids: Vec::new(),
                     warnings: Vec::new(),
                 },
@@ -645,6 +648,7 @@ impl LiveSession {
                         status: TranscriptStatus::Provisional,
                         language: None,
                         utterances: Vec::new(),
+                        model_provenance: Vec::new(),
                         skipped_speaker_ids: Vec::new(),
                         warnings: Vec::new(),
                     },
@@ -777,6 +781,7 @@ impl LiveSession {
                     return Err(error.to_string());
                 }
             };
+            ensure_model_provenance(&mut window, &transcriber.models(), ModelPurpose::Asr);
             postprocess_with(
                 &mut window,
                 policy.keyterms.as_deref(),
@@ -787,6 +792,10 @@ impl LiveSession {
                     track.transcript.warnings.push(warning);
                 }
             }
+            merge_model_provenance(
+                &mut track.transcript.model_provenance,
+                window.model_provenance,
+            );
             for mut utterance in window.utterances {
                 utterance.start_ms += base_ms;
                 utterance.end_ms += base_ms;
@@ -801,6 +810,11 @@ impl LiveSession {
                 track.transcript.language = window.language;
             }
         }
+        ensure_model_provenance(
+            &mut track.transcript,
+            &transcriber.models(),
+            ModelPurpose::Asr,
+        );
         track.transcript.status = TranscriptStatus::Provisional;
         track.processed_samples = end_samples;
         let transcript = track.transcript.clone();

@@ -532,6 +532,22 @@ async fn recording_finalize_retry_revisions_and_internal_error_mapping() {
         .unwrap();
     assert_eq!(snapshot["status"], "ready");
     assert_eq!(snapshot["parts"][0]["revision"], 1);
+    assert_eq!(
+        snapshot["parts"][0]["transcript"]["model_provenance"],
+        json!([])
+    );
+    let transcript_response: Value = client
+        .get(format!("http://{address}/v1/recordings/{id}/transcript"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        transcript_response["parts"][0]["transcript"]["model_provenance"],
+        json!([])
+    );
     let revisions: Value = client
         .get(format!(
             "http://{address}/v1/recordings/{id}/transcript/revisions"
@@ -544,6 +560,10 @@ async fn recording_finalize_retry_revisions_and_internal_error_mapping() {
         .unwrap();
     assert_eq!(revisions["revisions"].as_array().unwrap().len(), 1);
     assert_eq!(revisions["revisions"][0]["revision"], 1);
+    assert_eq!(
+        revisions["revisions"][0]["transcript"]["model_provenance"],
+        json!([])
+    );
 
     // A missing stored chunk is an internal failure, not a 400 validation error.
     let created_internal: Value = client

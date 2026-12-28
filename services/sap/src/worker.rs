@@ -6,11 +6,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use sap_audio_store::AudioStoreRegistry;
-use sap_domain::{AudioObject, AudioObjectId, DraftAnnotation, SessionId, SessionStatus, WorkKind};
+use sap_domain::{
+    AudioObject, AudioObjectId, DraftAnnotation, ModelPurpose, SessionId, SessionStatus, WorkKind,
+};
 use sap_processing::{
     AudioInput, ComplianceData, ComplianceRequirements, DEFAULT_MATCH_THRESHOLD, Embedder,
     ModelCompliance, StageStore, TranscribeError, TranscribePolicy, Transcriber, decode_to_wav,
-    match_speaker_embeddings, match_speakers, postprocess_with,
+    ensure_model_provenance, match_speaker_embeddings, match_speakers, postprocess_with,
 };
 use sap_store::{Claim, Store};
 use sap_worker::{HandlerError, HandlerOutcome, WorkHandler, WorkerOptions, run_loop};
@@ -221,8 +223,10 @@ impl WorkHandler for TranscriptionHandler {
                         .skipped_speaker_ids
                         .extend(resolution.skipped_speaker_ids);
                     let candidates = resolution.candidates;
+                    let embedding_model_id = embedder.model_id();
                     let use_precomputed = !output.speaker_embeddings.is_empty()
-                        && output.embedding_model_id.as_deref() == Some(embedder.model_id());
+                        && output.embedding_model_id.as_deref()
+                            == Some(embedding_model_id.as_str());
                     if use_precomputed {
                         let embeddings = output
                             .speaker_embeddings
@@ -234,7 +238,9 @@ impl WorkHandler for TranscriptionHandler {
                             &embeddings,
                             &candidates,
                             threshold,
-                        );
+                            &embedder.model(),
+                        )
+                        .map_err(|error| HandlerError::new(error.to_string()))?;
                     } else {
                         match_speakers(
                             AudioInput {
@@ -252,6 +258,11 @@ impl WorkHandler for TranscriptionHandler {
                 }
                 transcript
             };
+            ensure_model_provenance(
+                &mut transcript,
+                &self.transcriber.models(),
+                ModelPurpose::Asr,
+            );
             postprocess_with(
                 &mut transcript,
                 policy.keyterms.as_deref(),
@@ -628,6 +639,7 @@ mod tests {
                     words: Vec::new(),
                     keyterms: Vec::new(),
                 }],
+                model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
             })
@@ -655,6 +667,7 @@ mod tests {
                     words: Vec::new(),
                     keyterms: Vec::new(),
                 }],
+                model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
             })
@@ -935,7 +948,12 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(snapshot.job.status, sap_domain::JobStatus::Succeeded);
-        assert_eq!(snapshot.result.unwrap()["utterances"][0]["text"], "hello");
+        let result = snapshot.result.unwrap();
+        assert_eq!(result["utterances"][0]["text"], "hello");
+        assert_eq!(result["model_provenance"][0]["model"], "whisper-large-v3");
+        assert_eq!(result["model_provenance"][0]["version"], "large-v3");
+        assert_eq!(result["model_provenance"][0]["purpose"], "asr");
+        assert_eq!(result["model_provenance"][0]["status"], "succeeded");
         let final_transcripts: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM transcripts WHERE job_id = $1 AND status = 'final'",
         )
@@ -1599,6 +1617,7 @@ mod tests {
                     words: Vec::new(),
                     keyterms: Vec::new(),
                 }],
+                model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
             })
@@ -1682,8 +1701,8 @@ mod tests {
             Ok(vec![1.0, 0.0])
         }
 
-        fn model_id(&self) -> &str {
-            "test-embedder"
+        fn model(&self) -> sap_processing::ModelInfo {
+            sap_processing::ModelInfo::new("test-embedder", "1")
         }
     }
 
@@ -1963,7 +1982,7 @@ mod tests {
                 speaker_id,
                 &sample_audio,
                 &[1.0, 0.0],
-                "test-embedder",
+                "test-embedder@1",
             )
             .await
             .unwrap();
@@ -2063,7 +2082,7 @@ mod tests {
                 speaker_id,
                 &sample_audio,
                 &[1.0, 0.0],
-                "test-embedder",
+                "test-embedder@1",
             )
             .await
             .unwrap();
@@ -2079,7 +2098,7 @@ mod tests {
                 None,
                 diarize_calls,
                 None,
-                Some("test-embedder"),
+                Some("test-embedder@1"),
             ),
             embedder: Some(Arc::new(StageEmbedder {
                 calls: embed_calls.clone(),
@@ -2124,7 +2143,7 @@ mod tests {
             (
                 format!("current-{}", uuid::Uuid::new_v4()),
                 [0.0, 1.0],
-                "test-embedder",
+                "test-embedder@1",
             ),
         ] {
             let speaker_id = store

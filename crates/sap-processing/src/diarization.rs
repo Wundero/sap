@@ -14,8 +14,8 @@ use speakrs::{
 };
 
 use crate::{
-    AudioInput, DiarizationTurn, Diarizer, Embedder, HttpDiarizer, HttpEmbedder, TranscribeError,
-    TranscribePolicy, cosine_similarity, decode_pcm16k,
+    AudioInput, DiarizationTurn, Diarizer, Embedder, HttpDiarizer, HttpEmbedder, ModelInfo,
+    TranscribeError, TranscribePolicy, cosine_similarity, decode_pcm16k,
 };
 
 /// Stable identifier of the speakrs WeSpeaker embedding model.
@@ -78,9 +78,19 @@ pub trait DiarizationBackend: Send + Sync {
         false
     }
 
+    /// Identifies the diarization model this backend invokes.
+    fn model(&self) -> ModelInfo {
+        ModelInfo::unknown()
+    }
+
     /// Identifier of the embedding model used by this backend.
     fn embedding_model_id(&self) -> &str {
         "unspecified"
+    }
+
+    /// Identifies the embedding model used by this backend.
+    fn embedding_model(&self) -> ModelInfo {
+        ModelInfo::unknown()
     }
 
     /// Stable identity of the backend configuration for resumable stages.
@@ -142,8 +152,19 @@ impl DiarizationBackend for HttpDiarizationBackend {
         self.embedder.is_some()
     }
 
+    fn model(&self) -> ModelInfo {
+        self.diarizer.model()
+    }
+
     fn embedding_model_id(&self) -> &str {
         &self.embedding_model_id
+    }
+
+    fn embedding_model(&self) -> ModelInfo {
+        self.embedder
+            .as_ref()
+            .map(Embedder::model)
+            .unwrap_or_else(ModelInfo::unknown)
     }
 
     fn model_identity(&self) -> serde_json::Value {
@@ -193,6 +214,10 @@ impl Diarizer for BackendDiarizer {
             .then(|| self.backend.embedding_model_id())
     }
 
+    fn model(&self) -> ModelInfo {
+        self.backend.model()
+    }
+
     fn model_identity(&self) -> serde_json::Value {
         self.backend.model_identity()
     }
@@ -217,8 +242,12 @@ impl Embedder for BackendEmbedder {
         self.backend.embed(audio).await
     }
 
-    fn model_id(&self) -> &str {
-        self.backend.embedding_model_id()
+    fn model(&self) -> ModelInfo {
+        self.backend.embedding_model()
+    }
+
+    fn model_id(&self) -> String {
+        self.backend.embedding_model_id().to_owned()
     }
 }
 
@@ -537,8 +566,16 @@ impl DiarizationBackend for SpeakrsDiarizationBackend {
         true
     }
 
+    fn model(&self) -> ModelInfo {
+        ModelInfo::new("speakrs", "0.8.1")
+    }
+
     fn embedding_model_id(&self) -> &str {
         SPEAKRS_EMBEDDING_MODEL_ID
+    }
+
+    fn embedding_model(&self) -> ModelInfo {
+        ModelInfo::new("speakrs", "0.8.1/wespeaker-voxceleb-resnet34")
     }
 
     fn model_identity(&self) -> serde_json::Value {

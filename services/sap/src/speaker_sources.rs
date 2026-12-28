@@ -185,7 +185,7 @@ impl SpeakerSource for StoredSpeakerSource {
     ) -> Result<SpeakerResolution, SpeakerSourceError> {
         let speakers = self
             .store
-            .list_speakers_with_embeddings(owner, embedder.model_id())
+            .list_speakers_with_embeddings(owner, &embedder.model_id())
             .await
             .map_err(|error| SpeakerSourceError::new(error.to_string()))?;
         let restricted = !ids.is_empty();

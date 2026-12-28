@@ -16,7 +16,7 @@ pub async fn reembed_stale_samples(
 ) -> Result<usize, String> {
     let model_id = embedder.model_id();
     let stale = store
-        .list_stale_speaker_samples(model_id)
+        .list_stale_speaker_samples(&model_id)
         .await
         .map_err(|error| error.to_string())?;
     let mut updated = 0_usize;
@@ -67,7 +67,7 @@ pub async fn reembed_stale_samples(
             }
         };
         match store
-            .update_speaker_sample_embedding(sample.sample_id, &embedding, model_id)
+            .update_speaker_sample_embedding(sample.sample_id, &embedding, &model_id)
             .await
         {
             Ok(true) => updated += 1,

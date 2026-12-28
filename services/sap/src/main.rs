@@ -2,9 +2,9 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU32;
 
 use sap_processing::{
-    ChunkedTranscriber, Embedder, HttpDiarizer, HttpEmbedder, MultiModelTranscriber,
-    PrimaryHttpTranscriber, ProcessingPipeline, SecondaryHttpTranscriber, TertiaryHttpTranscriber,
-    Transcriber,
+    ChunkedTranscriber, Embedder, HttpDiarizer, HttpEmbedder, ModelCompliance,
+    MultiModelTranscriber, PrimaryHttpTranscriber, ProcessingPipeline, SecondaryHttpTranscriber,
+    TertiaryHttpTranscriber, Transcriber,
 };
 use sap_server::agent::AgentService;
 use sap_server::api;
@@ -60,8 +60,22 @@ async fn shutdown_signal() -> std::io::Result<()> {
     }
 }
 
+fn migrate_on_start() -> Result<bool, String> {
+    match std::env::var("SAP_MIGRATE_ON_START").ok().as_deref() {
+        None | Some("1") | Some("true") | Some("TRUE") | Some("yes") | Some("on") => Ok(true),
+        Some("0") | Some("false") | Some("FALSE") | Some("no") | Some("off") => Ok(false),
+        Some(other) => Err(format!("invalid SAP_MIGRATE_ON_START value: {other}")),
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("migrate") {
+        init_tracing(None, None);
+        let database_url = std::env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is required")?;
+        Store::connect(&database_url).await?;
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("bootstrap-sysadmin") {
         init_tracing(None, None);
         if std::env::var("SAP_BOOTSTRAP_CONFIRM").as_deref() != Ok("1") {
@@ -79,7 +93,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let internal_token = std::env::var("SAP_INTERNAL_TOKEN")
         .ok()
         .filter(|token| !token.is_empty());
-    let store = Store::connect(&config.database_url).await?;
+    let store = if migrate_on_start()? {
+        Store::connect(&config.database_url).await?
+    } else {
+        Store::connect_without_migrations(&config.database_url).await?
+    };
     let quota_store = store.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
@@ -136,6 +154,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             config.api,
             config.worker,
             internal_token.clone(),
+            config.compliance,
         )
         .await?
     } else {
@@ -144,6 +163,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             config.api,
             config.worker,
             internal_token.clone(),
+            config.compliance,
         )
         .await?
     };
@@ -307,6 +327,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             sap_server::tts::listen_cancellations(database_url, sender).await;
         });
     }
+    let runtime_compliance = sap_server::compliance::RuntimeCompliance {
+        settings: config.compliance,
+        legacy_asr: live_transcriber
+            .is_some()
+            .then(ModelCompliance::unknown_remote),
+        embedder: embedder.is_some().then(ModelCompliance::unknown_remote),
+        rescorer: None,
+        shadow_models: Vec::new(),
+    };
     let mut drain_tasks = tokio::task::JoinSet::new();
     if config.api {
         let models = sap_server::models::ModelStore::from_env().map(Arc::new);
@@ -322,6 +351,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             agent: agent.clone(),
             acoustic_wake: acoustic_wake.clone(),
             models,
+            compliance: runtime_compliance,
             shutdown: shutdown.clone(),
         };
         let bind = config.bind;
@@ -410,6 +440,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         drain_tasks.spawn(async move {
             webhook::run_worker(webhook_store, webhook_shutdown).await;
         });
+        let worker_compliance_profile = if model_runtime.is_some() {
+            None
+        } else {
+            live_transcriber
+                .is_some()
+                .then(ModelCompliance::unknown_remote)
+        };
+        let embedder_compliance = embedder.is_some().then(ModelCompliance::unknown_remote);
+        let default_requirements = config.compliance.default_requirements();
         for index in 0..config.worker_concurrency {
             let store = store.clone();
             let audio_stores = config.audio_stores.clone();
@@ -428,6 +467,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     embedder,
                     queues,
                     worker_id,
+                    worker_compliance_profile,
+                    embedder_compliance,
+                    default_requirements,
                     worker_shutdown,
                 )
                 .await;

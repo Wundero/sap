@@ -41,6 +41,7 @@ async fn upload_recording_resumes_checks_checksums_and_deletes() {
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -167,6 +168,7 @@ async fn concurrent_chunk_write_keeps_winner_blob_and_cleans_loser() {
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     };
     let session = store
         .create_session(
@@ -270,6 +272,7 @@ async fn finalize_locks_session_against_racing_chunk() {
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     };
     let session = store
         .create_session(
@@ -393,6 +396,7 @@ async fn recording_finalize_retry_revisions_and_internal_error_mapping() {
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -642,6 +646,7 @@ async fn audio_upload_publishes_linked_recording_and_job() {
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -736,6 +741,7 @@ async fn recording_stream_streams_new_durable_events_after_connect() {
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

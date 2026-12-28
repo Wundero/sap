@@ -1,0 +1,6 @@
+apiVersion: v2
+name: sap
+description: SAP speech platform (API, worker, and CPU/GPU model services)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

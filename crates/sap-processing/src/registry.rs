@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::compliance::{ComplianceDeclaration, ComplianceLevel, ModelCompliance};
+
 /// Current model manifest schema version.
 pub const MANIFEST_SCHEMA: u32 = 1;
 
@@ -220,6 +222,9 @@ pub struct ModelManifest {
     pub capabilities: Capabilities,
     /// Licence and commercial-use metadata.
     pub license: ModelLicense,
+    /// Compliance level and retention/residency qualifiers.
+    #[serde(default)]
+    pub compliance: ComplianceDeclaration,
     /// Immutable weight object.
     pub weights: WeightArtifact,
 }
@@ -246,6 +251,8 @@ pub struct ModelBinding {
     pub backend: BackendKind,
     /// Sidecar wire protocol, when applicable.
     pub protocol: Option<SidecarProtocol>,
+    /// Resolved compliance profile for this backend.
+    pub compliance: ModelCompliance,
     /// SPDX licence identifier.
     pub spdx: String,
     /// Commercial-use permission declared by the manifest.
@@ -267,6 +274,7 @@ impl From<&ModelManifest> for ModelBinding {
             checksum: manifest.weights.sha256.clone(),
             backend: manifest.backend,
             protocol: manifest.protocol,
+            compliance: manifest.compliance.resolve(manifest.backend),
             spdx: manifest.license.spdx.clone(),
             commercial_use: manifest.license.commercial_use,
             capabilities: manifest.capabilities.clone(),
@@ -387,6 +395,32 @@ pub enum ModelError {
     /// Weight source configuration is invalid.
     #[error("invalid model weight source: {0}")]
     WeightSource(String),
+    /// A selected model is not permitted by the session's compliance requirements.
+    #[error(
+        "model '{id}' version '{version}' is not permitted at compliance level '{level}': {reason}"
+    )]
+    ComplianceDenied {
+        /// Model id.
+        id: String,
+        /// Model version.
+        version: String,
+        /// Session compliance level.
+        level: ComplianceLevel,
+        /// Plain-language denial reason.
+        reason: String,
+    },
+    /// No configured backend is permitted for a required pipeline stage.
+    #[error(
+        "no permitted backend for required stage '{stage}' at compliance level '{level}': {details}"
+    )]
+    NoPermittedBackend {
+        /// Session compliance level.
+        level: ComplianceLevel,
+        /// Stage that would otherwise be dropped.
+        stage: String,
+        /// Rejected models and why.
+        details: String,
+    },
     /// A backend cannot build a stage in this server build.
     #[error("model backend '{backend}' cannot build stage '{stage}' for model '{id}': {message}")]
     BackendUnavailable {

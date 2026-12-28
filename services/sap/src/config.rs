@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
 use sap_processing::{
-    CompliancePolicy, ModelRegistry, PipelineSpec, S3WeightConfig, ValidatedPipeline,
+    ComplianceLevel, CompliancePolicy, DeploymentCompliance, ModelRegistry, PipelineSpec,
+    S3WeightConfig, ValidatedPipeline,
 };
 use serde::Deserialize;
 
@@ -44,6 +45,7 @@ pub struct Config {
     pub log_filter: Option<String>,
     pub log_format: String,
     pub model_pipeline: Option<ModelPipelineConfig>,
+    pub compliance: DeploymentCompliance,
     pub cluster: Option<ClusterConfig>,
 }
 
@@ -117,6 +119,8 @@ struct FileConfig {
     logging: LoggingConfig,
     #[serde(default)]
     models: ModelsConfig,
+    #[serde(default)]
+    compliance: ComplianceConfig,
     pipeline: Option<PipelineSpec>,
     #[serde(default)]
     cluster: ClusterFileConfig,
@@ -217,6 +221,14 @@ struct RetentionConfig {
 struct LoggingConfig {
     filter: Option<String>,
     format: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct ComplianceConfig {
+    default_level: Option<String>,
+    #[serde(alias = "max_level", alias = "loosest_allowed_level")]
+    loosest_level: Option<String>,
+    require_override_reason: Option<bool>,
 }
 
 #[derive(Default, Deserialize)]
@@ -372,6 +384,7 @@ impl Config {
             .or(file.worker.asr_window_ms)
             .unwrap_or(30_000);
         let diarization_url = env_nonempty("SAP_DIARIZATION_URL").or(file.worker.diarization_url);
+        let compliance = build_compliance(file.compliance)?;
         let model_pipeline = build_model_pipeline(
             file.models,
             file.pipeline,
@@ -428,6 +441,7 @@ impl Config {
             log_filter,
             log_format,
             model_pipeline,
+            compliance,
             cluster,
         })
     }
@@ -571,6 +585,37 @@ fn split_csv(value: &str) -> Vec<String> {
         .filter(|part| !part.is_empty())
         .map(str::to_owned)
         .collect()
+}
+
+fn build_compliance(config: ComplianceConfig) -> Result<DeploymentCompliance, String> {
+    let loosest_raw = std::env::var("SAP_COMPLIANCE_LOOSEST_LEVEL")
+        .ok()
+        .or(config.loosest_level);
+    let loosest_level = match loosest_raw {
+        Some(value) => ComplianceLevel::parse(&value).map_err(|error| error.to_string())?,
+        None => ComplianceLevel::Open,
+    };
+    let default_raw = std::env::var("SAP_COMPLIANCE_DEFAULT_LEVEL")
+        .ok()
+        .or(config.default_level);
+    let default_level = match default_raw {
+        Some(value) => ComplianceLevel::parse(&value).map_err(|error| error.to_string())?,
+        None => loosest_level,
+    };
+    if default_level > loosest_level {
+        return Err(format!(
+            "compliance default level '{default_level}' is looser than the loosest allowed level '{loosest_level}'"
+        ));
+    }
+    let require_override_reason = match parse_env_bool("SAP_COMPLIANCE_REQUIRE_OVERRIDE_REASON")? {
+        Some(value) => value,
+        None => config.require_override_reason.unwrap_or(false),
+    };
+    Ok(DeploymentCompliance {
+        default_level,
+        loosest_level,
+        require_override_reason,
+    })
 }
 
 fn env_nonempty(name: &str) -> Option<String> {
@@ -954,6 +999,39 @@ sha256 = "{}"
                 session_token: None,
             }),
         }
+    }
+
+    #[test]
+    fn parses_compliance_defaults_ceiling_and_reason_policy() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [compliance]
+            default_level = "private"
+            loosest_level = "baa"
+            require_override_reason = true
+            "#,
+        )
+        .unwrap();
+        let compliance = build_compliance(config.compliance).unwrap();
+        assert_eq!(compliance.default_level, ComplianceLevel::Private);
+        assert_eq!(compliance.loosest_level, ComplianceLevel::Baa);
+        assert!(compliance.require_override_reason);
+
+        let error = build_compliance(ComplianceConfig {
+            default_level: Some("open".into()),
+            loosest_level: Some("private".into()),
+            require_override_reason: None,
+        })
+        .unwrap_err();
+        assert!(error.contains("looser than the loosest"), "{error}");
+
+        let defaulted = build_compliance(ComplianceConfig {
+            default_level: None,
+            loosest_level: Some("baa".into()),
+            require_override_reason: None,
+        })
+        .unwrap();
+        assert_eq!(defaulted.default_level, ComplianceLevel::Baa);
     }
 
     #[test]

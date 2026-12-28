@@ -304,41 +304,6 @@ pub async fn transcribe(
     }))
 }
 
-/// Mock ASR engine for unit tests.
-#[cfg(test)]
-pub struct MockAsrEngine {
-    result: Result<AsrResult, String>,
-}
-
-#[cfg(test)]
-impl MockAsrEngine {
-    /// Create a mock that always returns `result`.
-    #[must_use]
-    pub fn new(result: Result<AsrResult, String>) -> Self {
-        Self { result }
-    }
-}
-
-#[cfg(test)]
-#[async_trait]
-impl AsrEngine for MockAsrEngine {
-    async fn recognize(
-        &self,
-        _samples: &[f32],
-        _sample_rate: i32,
-        language: &str,
-    ) -> Result<AsrResult, String> {
-        match &self.result {
-            Ok(result) => Ok(AsrResult {
-                text: result.text.clone(),
-                tokens: result.tokens.clone(),
-                language: language.to_string(),
-            }),
-            Err(err) => Err(err.clone()),
-        }
-    }
-}
-
 /// Request to fetch a bounded audio range from a storage HTTP URL.
 #[derive(Debug, Deserialize)]
 pub struct SourceRequest {
@@ -388,6 +353,41 @@ pub async fn transcribe_source(
         );
     }
     transcribe(state, headers, bytes).await
+}
+
+/// Mock ASR engine for unit tests.
+#[cfg(test)]
+pub struct MockAsrEngine {
+    result: Result<AsrResult, String>,
+}
+
+#[cfg(test)]
+impl MockAsrEngine {
+    /// Create a mock that always returns `result`.
+    #[must_use]
+    pub fn new(result: Result<AsrResult, String>) -> Self {
+        Self { result }
+    }
+}
+
+#[cfg(test)]
+#[async_trait]
+impl AsrEngine for MockAsrEngine {
+    async fn recognize(
+        &self,
+        _samples: &[f32],
+        _sample_rate: i32,
+        language: &str,
+    ) -> Result<AsrResult, String> {
+        match &self.result {
+            Ok(result) => Ok(AsrResult {
+                text: result.text.clone(),
+                tokens: result.tokens.clone(),
+                language: language.to_string(),
+            }),
+            Err(err) => Err(err.clone()),
+        }
+    }
 }
 
 #[cfg(test)]

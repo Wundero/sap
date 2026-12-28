@@ -7,9 +7,9 @@ use std::time::Duration;
 use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
 use sap_domain::Transcript;
 use sap_processing::{
-    ChunkedTranscriber, Embedder, HttpDiarizer, HttpEmbedder, MultiModelTranscriber,
-    PrimaryHttpTranscriber, ProcessingPipeline, SecondaryHttpTranscriber, TertiaryHttpTranscriber,
-    Transcriber,
+    ChunkedTranscriber, ComplianceLevel, ComplianceRequirements, Embedder, HttpDiarizer,
+    HttpEmbedder, ModelCompliance, MultiModelTranscriber, PrimaryHttpTranscriber,
+    ProcessingPipeline, SecondaryHttpTranscriber, TertiaryHttpTranscriber, Transcriber,
 };
 use sap_server::api;
 use sap_server::auth::AuthService;
@@ -342,7 +342,7 @@ async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String>
         agent: None,
         acoustic_wake: None,
         models: None,
-        compliance: Default::default(),
+        compliance: sap_server::compliance::RuntimeCompliance::default(),
         shutdown: shutdown.clone(),
     });
     let api_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -450,9 +450,7 @@ async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String>
             return Err(format!("finalize did not queue a job: {finalized}"));
         }
 
-        let embedder_compliance = embedder
-            .as_ref()
-            .map(|_| sap_processing::ModelCompliance::unknown_remote());
+        let embedder_compliance = embedder.as_ref().map(|_| ModelCompliance::unknown_remote());
         guard.workers.push(tokio::spawn(sap_server::worker::run(
             store.clone(),
             audio_stores.clone(),
@@ -461,9 +459,9 @@ async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String>
             Default::default(),
             vec!["default".into()],
             "long-session-transcribe".into(),
-            Some(sap_processing::ModelCompliance::unknown_remote()),
+            Some(ModelCompliance::unknown_remote()),
             embedder_compliance,
-            sap_processing::DeploymentCompliance::default().default_requirements(),
+            ComplianceRequirements::for_level(ComplianceLevel::Open),
             shutdown.clone(),
         )));
         guard

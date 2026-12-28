@@ -237,6 +237,19 @@ export const PolicySchema = z.object({
   stream_id: z.number().int().min(0).max(65535).nullable().optional()
 }).loose();
 
+export const ModelPurposeSchema = z.enum(["asr","diarization","embedding"]);
+
+export const ModelStatusSchema = z.enum(["succeeded","failed","skipped"]);
+
+export const ModelProvenanceSchema = z.object({
+  error: z.string().nullable(),
+  manifest_id: z.string().nullable(),
+  model: z.string(),
+  purpose: ModelPurposeSchema,
+  status: ModelStatusSchema,
+  version: z.string()
+}).loose();
+
 export const KeytermMatchSchema = z.object({
   confidence: z.number(),
   end_index: z.number().int(),
@@ -273,6 +286,7 @@ export const TranscriptUtteranceSchema = z.object({
 
 export const TranscriptSchema = z.object({
   language: z.string().nullable(),
+  model_provenance: z.array(ModelProvenanceSchema),
   skipped_speaker_ids: z.array(z.string()).optional(),
   status: z.enum(["provisional","final","superseded"]),
   utterances: z.array(TranscriptUtteranceSchema),

@@ -262,17 +262,24 @@ it:
 - **Diarization error rate (DER):** runs saved with `run --task diarization`
   report frame-based DER (10 ms frames) with optimal speaker mapping, plus miss, false
   alarm, and confusion time in milliseconds. Turn-onset/offset accuracy is reported when
-  timed reference and hypothesis turns overlap.
+  timed reference and hypothesis turns overlap. Multi-language items are partitioned by
+  language time spans so each language group counts only its own portion of the audio.
 - **Speaker-attributed WER:** computed for items whose reference segments all carry
   speakers and turn times. Hypothesis words are attributed with diarization turns when
   the run has a diarization result (speaker mapping by maximum temporal overlap), or by
-  reference-turn timing otherwise. WER is summed per reference speaker.
+  reference-turn timing otherwise. WER is summed per reference speaker. Multi-language
+  items normalize each hypothesis word with the language of the reference turn at its
+  middle and report per-language speaker-attributed WER instead of omitting it.
 - **Timestamp accuracy:** word start/end and boundary MAE/p95 over aligned reference
   word timings, and turn onset/offset MAE/p95 over matched reference turn boundaries.
-  Timings that are entirely zero are treated as unavailable rather than exact.
+  Timings that are entirely zero are treated as unavailable rather than exact. For
+  multi-language items each timing error is assigned to one language group so aggregate
+  reports do not count it multiple times.
 - **ROVER comparison:** consensus reports include per-group comparisons against every
-  single model and an aggregate `rover` summary (`beats_best_single`,
-  `recommendation: keep_rover_default` or `reconsider_rover_default`).
+  single model and an aggregate `rover` summary (`beats_best_single` and
+  `tuning_eligible`). Only dev reports whose items allow tuning carry a
+  `keep_rover_default` or `reconsider_rover_default` recommendation; test-split and
+  other reports use `diagnostic_only` and must not be treated as a tuning decision.
 
 Aggregate baseline artifacts are built with `eval/tools/aggregate_baseline.py`, which
 requires model versions and non-synthetic hardware provenance for measured baselines.

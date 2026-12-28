@@ -1268,6 +1268,31 @@ export interface components {
         ModelManifest: {
             models: components["schemas"]["ModelDescriptor"][];
         };
+        /** @description Provenance for one model involved in producing a transcript. */
+        ModelProvenance: {
+            /** @description Failure or skip reason when the model did not succeed. */
+            error: string | null;
+            /** @description Optional model manifest identifier when a model registry is configured. */
+            manifest_id: string | null;
+            /** @description Model identifier, such as the service or model family name. */
+            model: string;
+            /** @description Processing stage the model served. */
+            purpose: components["schemas"]["ModelPurpose"];
+            /** @description Whether the model succeeded, failed, or was skipped. */
+            status: components["schemas"]["ModelStatus"];
+            /** @description Model version or revision. */
+            version: string;
+        };
+        /**
+         * @description The processing stage a model contributed to.
+         * @enum {string}
+         */
+        ModelPurpose: "asr" | "diarization" | "embedding";
+        /**
+         * @description Outcome of one model for a transcript.
+         * @enum {string}
+         */
+        ModelStatus: "succeeded" | "failed" | "skipped";
         /** @description Parameters for issuing a delegated resource grant. */
         NewGrant: {
             /** @description Optional grant role; defaults to member. */
@@ -1585,6 +1610,8 @@ export interface components {
         Transcript: {
             /** @description Detected or requested language. */
             language: string | null;
+            /** @description Models that produced, failed, or were skipped for this result. */
+            model_provenance: components["schemas"]["ModelProvenance"][];
             /** @description Speaker or user identifiers whose reference snippets were missing or undecodable. */
             skipped_speaker_ids?: string[];
             /** @description Lifecycle of this result. */

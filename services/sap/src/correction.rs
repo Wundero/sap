@@ -134,6 +134,7 @@ impl CorrectionHandler {
             status: TranscriptStatus::Provisional,
             language: accurate.language.clone(),
             utterances: window.fast_utterances.clone(),
+            model_provenance: Vec::new(),
             skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
         };

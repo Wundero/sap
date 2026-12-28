@@ -85,7 +85,7 @@ PORT=8083 onnx-diarization
 ### Embedding model changes
 
 `speaker_samples.embedding_model` records the model that produced each stored embedding
-(migration `0029_speaker_embedding_model.sql`; existing rows are `legacy`). Speaker
+(migration `0031_speaker_embedding_model.sql`; existing rows are `legacy`). Speaker
 matching only loads samples whose `embedding_model` equals the configured embedder's
 `model_id()`, so legacy or differently modeled vectors are never compared against new
 queries. `sap-server` runs `reembedding::reembed_stale_samples` at startup and every six

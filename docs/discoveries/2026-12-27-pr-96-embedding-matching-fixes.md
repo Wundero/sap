@@ -17,7 +17,7 @@
   now takes the current model id and filters stored samples by `embedding_model`, and the
   worker passes `embedder.model_id()`. Store and worker tests cover mixed old/new samples.
 - **Migration collision from base merge**: base added `0028_processing_stage_results.sql`;
-  this PR's migration was renumbered to `0029_speaker_embedding_model.sql`.
+  this PR's migration was renumbered to `0031_speaker_embedding_model.sql`.
 - **speakrs backend identity for resumable stages**: `BackendDiarizer::model_identity`
   now delegates to the backend's configuration identity instead of a generic adapter type
   name, so switching HTTP URLs or speakrs chunk/threshold/mode settings invalidates cached

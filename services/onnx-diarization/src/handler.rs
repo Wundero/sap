@@ -13,6 +13,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use sap_processing::decode_pcm16k;
 use serde::Serialize;
 use sherpa_onnx::{OfflineSpeakerDiarization, OfflineSpeakerDiarizationConfig};
 use std::io::Cursor;
@@ -427,6 +428,17 @@ pub fn decode_wav(bytes: &[u8]) -> Result<(Vec<f32>, i32), String> {
     Ok((mono, rate))
 }
 
+async fn decode_audio_16k(bytes: &[u8]) -> Result<Vec<f32>, (StatusCode, String)> {
+    let samples = decode_pcm16k(bytes, "audio/*")
+        .await
+        .map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))?;
+    let max = f32::from(i16::MAX);
+    Ok(samples
+        .into_iter()
+        .map(|sample| f32::from(sample) / max)
+        .collect())
+}
+
 /// Health check handler.
 #[tracing::instrument]
 pub async fn health() -> (StatusCode, &'static str) {
@@ -440,19 +452,16 @@ pub struct EmbedResponse {
     pub embedding: Vec<f32>,
 }
 
-/// Extract a speaker embedding from WAV audio.
+/// Extract a speaker embedding from encoded audio.
 #[tracing::instrument(skip(state, body))]
 pub async fn embed(
     State(state): State<AppState>,
     body: Bytes,
 ) -> Result<Json<EmbedResponse>, (StatusCode, String)> {
-    let (samples, sample_rate) =
-        decode_wav(&body).map_err(|error| (StatusCode::BAD_REQUEST, error))?;
-    let sample_rate = u32::try_from(sample_rate)
-        .map_err(|_| (StatusCode::BAD_REQUEST, "invalid sample rate".to_owned()))?;
+    let samples = decode_audio_16k(&body).await?;
     let embedding = state
         .embedder
-        .embed(&samples, sample_rate)
+        .embed(&samples, 16_000)
         .await
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(EmbedResponse { embedding }))
@@ -474,13 +483,11 @@ pub async fn diarize(
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u32>().ok());
 
-    let (samples, sample_rate) = decode_wav(&body).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
-    let sample_rate = u32::try_from(sample_rate)
-        .map_err(|_| (StatusCode::BAD_REQUEST, "invalid sample rate".to_owned()))?;
+    let samples = decode_audio_16k(&body).await?;
 
     let turns = state
         .diarizer
-        .diarize(&samples, sample_rate, min_speakers, max_speakers)
+        .diarize(&samples, 16_000, min_speakers, max_speakers)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -574,6 +581,72 @@ mod tests {
                 .unwrap();
             assert_eq!(response.status(), StatusCode::OK, "path {path}");
         }
+    }
+
+    #[tokio::test]
+    async fn diarize_resamples_48khz_wav_to_16khz_for_diarizer() {
+        struct SampleRecorder {
+            samples: std::sync::Mutex<Option<Vec<f32>>>,
+        }
+
+        #[async_trait]
+        impl Diarizer for SampleRecorder {
+            async fn diarize(
+                &self,
+                samples: &[f32],
+                _sample_rate: u32,
+                _min_speakers: Option<u32>,
+                _max_speakers: Option<u32>,
+            ) -> Result<Vec<DiarizationTurn>, String> {
+                *self.samples.lock().unwrap() = Some(samples.to_vec());
+                Ok(Vec::new())
+            }
+        }
+
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: 48_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut wav = Vec::new();
+        {
+            let mut writer = hound::WavWriter::new(Cursor::new(&mut wav), spec).unwrap();
+            for _ in 0..48_000 {
+                writer.write_sample(0_i16).unwrap();
+            }
+            writer.finalize().unwrap();
+        }
+        let recorder = Arc::new(SampleRecorder {
+            samples: std::sync::Mutex::new(None),
+        });
+        let _ = diarize(
+            State(state(recorder.clone())),
+            HeaderMap::new(),
+            Bytes::from(wav),
+        )
+        .await
+        .unwrap();
+        let len = recorder.samples.lock().unwrap().as_ref().unwrap().len();
+        assert!(
+            (i64::try_from(len).unwrap() - 16_000).abs() <= 100,
+            "diarizer received {len} samples"
+        );
+    }
+
+    #[tokio::test]
+    async fn diarize_accepts_webm_opus_audio() {
+        const WEBM_OPUS: &[u8] =
+            include_bytes!("../../../crates/sap-processing/tests/fixtures/tone.webm");
+        let state = state(Arc::new(MockDiarizer));
+        let response = diarize(
+            State(state),
+            HeaderMap::new(),
+            Bytes::from_static(WEBM_OPUS),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.0.turns.len(), 2);
     }
 
     #[tokio::test]

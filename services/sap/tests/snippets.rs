@@ -37,6 +37,7 @@ async fn speaker_sample_api_stores_computes_and_deletes_sample() {
             local.clone() as Arc<dyn AudioStore>,
         )]);
     let app = api::router(api::AppState {
+        cluster: None,
         shutdown: Default::default(),
         store: store.clone(),
         auth: auth.clone(),

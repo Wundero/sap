@@ -335,10 +335,13 @@ async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String>
         audio_stores: audio_stores.clone(),
         embedder: embedder.clone(),
         live_transcriber: None,
+        pipeline: None,
+        cluster: None,
         tts: None,
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
         shutdown: shutdown.clone(),
     });
     let api_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -446,6 +449,9 @@ async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String>
             return Err(format!("finalize did not queue a job: {finalized}"));
         }
 
+        let embedder_compliance = embedder
+            .as_ref()
+            .map(|_| sap_processing::ModelCompliance::unknown_remote());
         guard.workers.push(tokio::spawn(sap_server::worker::run(
             store.clone(),
             audio_stores.clone(),
@@ -453,6 +459,9 @@ async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String>
             embedder,
             vec!["default".into()],
             "long-session-transcribe".into(),
+            Some(sap_processing::ModelCompliance::unknown_remote()),
+            embedder_compliance,
+            sap_processing::DeploymentCompliance::default().default_requirements(),
             shutdown.clone(),
         )));
         guard

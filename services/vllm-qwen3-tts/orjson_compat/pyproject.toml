@@ -1,0 +1,12 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "sap-orjson-compat"
+version = "0.1.0"
+description = "Small memory-safe orjson compatibility shim for vLLM"
+requires-python = ">=3.11"
+
+[tool.setuptools]
+py-modules = ["orjson"]

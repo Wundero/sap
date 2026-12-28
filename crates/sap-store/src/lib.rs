@@ -962,6 +962,130 @@ impl Store {
         Ok(transcript_id)
     }
 
+    /// Loads an intermediate stage result when its audio, policy, and model identity match.
+    #[allow(clippy::too_many_arguments)]
+    #[tracing::instrument(level = "debug", skip_all, fields(job_id = %claim.job_id, stage, stage_index))]
+    pub async fn load_stage_result(
+        &self,
+        claim: &Claim,
+        stage: &str,
+        stage_index: i64,
+        audio_id: AudioObjectId,
+        audio: &Value,
+        policy: &Value,
+        models: &Value,
+    ) -> Result<Option<Value>, StoreError> {
+        if stage.is_empty() || stage.len() > 64 {
+            return Err(StoreError::Validation("invalid stage name".into()));
+        }
+        if stage_index < 0 {
+            return Err(StoreError::Validation(
+                "stage index must not be negative".into(),
+            ));
+        }
+        let result = sqlx::query_scalar::<_, Value>(
+            "SELECT result FROM processing_stage_results \
+             WHERE job_id = $1 AND stage = $2 AND stage_index = $3 \
+               AND tenant_id = $4 AND app_id = $5 \
+               AND audio_id = $6 AND audio = $7 AND policy = $8 AND models = $9",
+        )
+        .bind(claim.job_id.0)
+        .bind(stage)
+        .bind(stage_index)
+        .bind(claim.resource_owner.tenant_id.0)
+        .bind(claim.resource_owner.app_id.0)
+        .bind(audio_id.0)
+        .bind(audio)
+        .bind(policy)
+        .bind(models)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(result)
+    }
+
+    /// Saves an intermediate stage result while the claiming worker still holds its lease.
+    #[allow(clippy::too_many_arguments)]
+    #[tracing::instrument(level = "debug", skip_all, fields(job_id = %claim.job_id, stage, stage_index))]
+    pub async fn save_stage_result(
+        &self,
+        claim: &Claim,
+        stage: &str,
+        stage_index: i64,
+        audio_id: AudioObjectId,
+        audio: &Value,
+        policy: &Value,
+        models: &Value,
+        result: &Value,
+    ) -> Result<(), StoreError> {
+        if stage.is_empty() || stage.len() > 64 {
+            return Err(StoreError::Validation("invalid stage name".into()));
+        }
+        if stage_index < 0 {
+            return Err(StoreError::Validation(
+                "stage index must not be negative".into(),
+            ));
+        }
+        let mut tx = self.pool.begin().await?;
+        let leased = sqlx::query(
+            "SELECT 1 FROM work_items \
+             WHERE id = $1 AND job_id = $2 AND tenant_id = $3 AND app_id = $4 \
+               AND status = 'leased' AND lease_owner = $5 \
+               AND fencing_token = $6 AND lease_expires_at > now() \
+             FOR UPDATE",
+        )
+        .bind(claim.work_id.0)
+        .bind(claim.job_id.0)
+        .bind(claim.resource_owner.tenant_id.0)
+        .bind(claim.resource_owner.app_id.0)
+        .bind(&claim.owner)
+        .bind(claim.fencing_token)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if leased.is_none() {
+            return Err(StoreError::LeaseLost);
+        }
+        let job_audio = sqlx::query_scalar::<_, Option<Uuid>>(
+            "SELECT audio_id FROM jobs \
+             WHERE id = $1 AND tenant_id = $2 AND app_id = $3",
+        )
+        .bind(claim.job_id.0)
+        .bind(claim.resource_owner.tenant_id.0)
+        .bind(claim.resource_owner.app_id.0)
+        .fetch_optional(&mut *tx)
+        .await?;
+        if job_audio.flatten() != Some(audio_id.0) {
+            return Err(StoreError::Validation(
+                "job audio does not match stage audio".into(),
+            ));
+        }
+        sqlx::query(
+            "INSERT INTO processing_stage_results \
+             (job_id, stage, stage_index, audio_id, audio, policy, models, result, \
+              fencing_token, tenant_id, app_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) \
+             ON CONFLICT (job_id, stage, stage_index) DO UPDATE \
+             SET audio_id = EXCLUDED.audio_id, audio = EXCLUDED.audio, \
+                 policy = EXCLUDED.policy, models = EXCLUDED.models, \
+                 result = EXCLUDED.result, fencing_token = EXCLUDED.fencing_token, \
+                 updated_at = now()",
+        )
+        .bind(claim.job_id.0)
+        .bind(stage)
+        .bind(stage_index)
+        .bind(audio_id.0)
+        .bind(audio)
+        .bind(policy)
+        .bind(models)
+        .bind(result)
+        .bind(claim.fencing_token)
+        .bind(claim.resource_owner.tenant_id.0)
+        .bind(claim.resource_owner.app_id.0)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Records a failed attempt, either scheduling a retry or failing the work.
     #[tracing::instrument(level = "debug", skip_all, fields(work_id = %claim.work_id, job_id = %claim.job_id))]
     pub async fn fail(
@@ -3589,6 +3713,213 @@ mod tests {
         assert_eq!(objects.audio.len(), 1);
         assert!(store.get_job(owner(), job).await.unwrap().is_none());
         assert!(store.get_job(owner(), pending_job).await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn stage_results_match_identity_and_reject_stale_writers() {
+        let (_guard, store, _db_lock) = store().await;
+        let job = queued_job(&store).await;
+        let audio_id = store
+            .get_job(owner(), job)
+            .await
+            .unwrap()
+            .unwrap()
+            .job
+            .audio_id;
+        let first = store
+            .claim("worker-a", &[WorkKind::Transcribe], Duration::from_secs(30))
+            .await
+            .unwrap()
+            .unwrap();
+        let audio = serde_json::json!({"id": audio_id.0, "media_type": "audio/wav"});
+        let policy = serde_json::json!({"language": "en"});
+        let models = serde_json::json!({"asr": {"base_url": "model-a"}});
+        store
+            .save_stage_result(
+                &first,
+                "asr_window",
+                0,
+                audio_id,
+                &audio,
+                &policy,
+                &models,
+                &serde_json::json!({"text": "first"}),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .load_stage_result(&first, "asr_window", 0, audio_id, &audio, &policy, &models)
+                .await
+                .unwrap(),
+            Some(serde_json::json!({"text": "first"}))
+        );
+        assert!(
+            store
+                .load_stage_result(
+                    &first,
+                    "asr_window",
+                    0,
+                    audio_id,
+                    &serde_json::json!({"id": audio_id.0, "media_type": "audio/ogg"}),
+                    &policy,
+                    &models,
+                )
+                .await
+                .unwrap()
+                .is_none(),
+            "changed audio identity must not reuse a saved result"
+        );
+        assert!(
+            store
+                .load_stage_result(
+                    &first,
+                    "asr_window",
+                    0,
+                    audio_id,
+                    &audio,
+                    &serde_json::json!({"language": "fr"}),
+                    &models,
+                )
+                .await
+                .unwrap()
+                .is_none(),
+            "changed policy must not reuse a saved result"
+        );
+        let other_models = serde_json::json!({"asr": {"base_url": "model-b"}});
+        assert!(
+            store
+                .load_stage_result(
+                    &first,
+                    "asr_window",
+                    0,
+                    audio_id,
+                    &audio,
+                    &policy,
+                    &other_models,
+                )
+                .await
+                .unwrap()
+                .is_none(),
+            "changed model identity must not reuse a saved result"
+        );
+
+        sqlx::query("UPDATE work_items SET lease_expires_at = now() - interval '1 second'")
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let second = store
+            .claim("worker-b", &[WorkKind::Transcribe], Duration::from_secs(30))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(second.fencing_token, first.fencing_token + 1);
+        assert!(matches!(
+            store
+                .save_stage_result(
+                    &first,
+                    "asr_window",
+                    0,
+                    audio_id,
+                    &audio,
+                    &policy,
+                    &models,
+                    &serde_json::json!({"text": "stale"}),
+                )
+                .await,
+            Err(StoreError::LeaseLost)
+        ));
+        assert_eq!(
+            store
+                .load_stage_result(&second, "asr_window", 0, audio_id, &audio, &policy, &models)
+                .await
+                .unwrap(),
+            Some(serde_json::json!({"text": "first"}))
+        );
+
+        store
+            .save_stage_result(
+                &second,
+                "asr_window",
+                0,
+                audio_id,
+                &audio,
+                &policy,
+                &other_models,
+                &serde_json::json!({"text": "second"}),
+            )
+            .await
+            .unwrap();
+        assert!(
+            store
+                .load_stage_result(&second, "asr_window", 0, audio_id, &audio, &policy, &models)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            store
+                .load_stage_result(
+                    &second,
+                    "asr_window",
+                    0,
+                    audio_id,
+                    &audio,
+                    &policy,
+                    &other_models,
+                )
+                .await
+                .unwrap(),
+            Some(serde_json::json!({"text": "second"}))
+        );
+    }
+
+    #[tokio::test]
+    async fn retention_deletes_intermediate_stage_results() {
+        let (_guard, store, _db_lock) = store().await;
+        let job = queued_job(&store).await;
+        let audio_id = store
+            .get_job(owner(), job)
+            .await
+            .unwrap()
+            .unwrap()
+            .job
+            .audio_id;
+        let claim = store
+            .claim("worker", &[WorkKind::Transcribe], Duration::from_secs(30))
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .save_stage_result(
+                &claim,
+                "asr_window",
+                0,
+                audio_id,
+                &serde_json::json!({"id": audio_id.0}),
+                &serde_json::json!({"language": "en"}),
+                &serde_json::json!({"asr": "model-a"}),
+                &serde_json::json!({"text": "cached"}),
+            )
+            .await
+            .unwrap();
+        store.complete(&claim, serde_json::json!({})).await.unwrap();
+        sqlx::query("UPDATE jobs SET updated_at = now() - interval '1 day' WHERE id = $1")
+            .bind(job.0)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        store
+            .prune_finished_jobs(Duration::from_secs(3600))
+            .await
+            .unwrap();
+        let remaining: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM processing_stage_results WHERE job_id = $1")
+                .bind(job.0)
+                .fetch_one(store.pool())
+                .await
+                .unwrap();
+        assert_eq!(remaining, 0);
     }
 
     #[tokio::test]

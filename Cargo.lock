@@ -2040,6 +2040,7 @@ dependencies = [
  "async-trait",
  "axum",
  "hound",
+ "sap-processing",
  "serde",
  "serde_json",
  "sherpa-onnx",

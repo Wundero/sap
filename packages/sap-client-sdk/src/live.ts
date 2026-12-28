@@ -10,6 +10,13 @@ import {
 import { PcmAudioCapture } from "./pcm-capture";
 import type { ClientDraft, RecordingsClient, RecordingSnapshot } from "./recordings";
 import type { AudioCodec } from "./types";
+import {
+  applyCorrection,
+  isCorrectionEvent,
+  isTranscript,
+  type CorrectionEvent,
+  type Transcript,
+} from "./transcript";
 
 export type LocalTranscriptionMode = "disabled" | "local" | "fallback";
 
@@ -36,6 +43,8 @@ export interface LiveRecordingState {
   recordingId: string | null;
   snapshot: RecordingSnapshot | null;
   lastEvent: Record<string, unknown> | null;
+  /** Server transcript with durable rolling corrections applied. */
+  transcript: Transcript | null;
   error: string | null;
 }
 
@@ -47,8 +56,10 @@ export class LiveRecordingController {
     recordingId: null,
     snapshot: null,
     lastEvent: null,
+    transcript: null,
     error: null,
   };
+  private corrections = new Map<string, CorrectionEvent>();
   private recorder: ReliableAudioRecorderType | null = null;
   private stream: MediaStream | null = null;
   private ownsStream = false;
@@ -109,7 +120,9 @@ export class LiveRecordingController {
       localTranscription: localRequested ? "local" : "disabled",
       error: null,
       lastEvent: null,
+      transcript: null,
     });
+    this.corrections = new Map();
     this.localMode = localRequested ? "local" : "disabled";
 
     try {
@@ -218,8 +231,9 @@ export class LiveRecordingController {
     await pcm?.stop().catch(() => undefined);
     this.frameQueue = [];
     this.oldestFrameAt = null;
+    // Flush the trailing local window before delivery drains so final drafts
+    // can still be sent as remaining chunk acknowledgements arrive.
     await this.localSession?.close().catch(() => undefined);
-    this.localSession = null;
     try {
       await this.recorder?.stop();
       if (!this.synced) {
@@ -241,6 +255,7 @@ export class LiveRecordingController {
       throw error;
     } finally {
       this.stopping = false;
+      this.localSession = null;
       this.recorder = null;
       this.stopOwnedStream();
     }
@@ -333,6 +348,7 @@ export class LiveRecordingController {
 
   private onServerEvent(event: Record<string, unknown>): void {
     this.update({ lastEvent: event });
+    this.applyTranscriptEvent(event);
     this.options.onEvent?.(event);
     if (
       event.type === "transcript" ||
@@ -341,6 +357,47 @@ export class LiveRecordingController {
     ) {
       void this.refreshSnapshot();
     }
+  }
+
+  private applyTranscriptEvent(event: Record<string, unknown>): void {
+    if (event.type === "transcript" && isTranscript(event.transcript)) {
+      this.setTranscript(event.transcript);
+      return;
+    }
+    if (event.type === "correction" && isCorrectionEvent(event)) {
+      this.applyCorrection(event);
+      return;
+    }
+    if (event.type !== "event") return;
+    const data = event.data;
+    if (event.event_type === "transcript" && typeof data === "object" && data !== null) {
+      const transcript = (data as Record<string, unknown>).transcript;
+      if (isTranscript(transcript)) this.setTranscript(transcript);
+    } else if (event.event_type === "correction" && isCorrectionEvent(data)) {
+      this.applyCorrection(data);
+    }
+  }
+
+  private setTranscript(transcript: Transcript): void {
+    let next = transcript;
+    for (const correction of this.corrections.values()) {
+      next = applyCorrection(next, correction);
+    }
+    this.update({ transcript: next });
+  }
+
+  private applyCorrection(correction: CorrectionEvent): void {
+    const key = correction.window_id ?? JSON.stringify(correction);
+    if (this.corrections.has(key)) return;
+    this.corrections.set(key, correction);
+    const current = this.state.transcript;
+    if (current === null) return;
+    this.update({ transcript: applyCorrection(current, correction) });
+  }
+
+  /** Returns the current server transcript with corrections applied. */
+  public getTranscript(): Transcript | null {
+    return this.state.transcript;
   }
 
   private async refreshSnapshot(): Promise<void> {

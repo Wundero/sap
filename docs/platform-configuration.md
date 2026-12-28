@@ -151,6 +151,8 @@ region = "us-east-1"
   `SAP_ALLOW_INSECURE_LOCAL=1` and a loopback `SAP_BIND`.
 - Create the first sysadmin credential once with `SAP_BOOTSTRAP_CONFIRM=1
   DATABASE_URL=... sap bootstrap-sysadmin`. It prints the key once and stores only a hash.
+  See [platform-deployment.md](platform-deployment.md#first-time-credential-setup) for the
+  container bootstrap and app/worker key setup flow.
 - Use the sysadmin API to create tenants, apps, app API keys, allowed upload destinations,
   OIDC mappings, and worker credentials. App resources are isolated by tenant and app;
   resource routes require the caller's app ownership and scopes.

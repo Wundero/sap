@@ -8,7 +8,9 @@
 //!
 //! Every match is reported whether or not it was rewritten: annotate-only
 //! find/replace entries and keyterms keep `replaced = false`, while rewritten
-//! entries report `replaced = true` spanning the replacement text.
+//! entries report `replaced = true` spanning the replacement text. Matches whose
+//! span overlaps a removed filler are omitted so published offsets always match
+//! the final text.
 
 use sap_domain::{FindReplaceEntry, KeytermEntry, KeytermMatch, Transcript, Utterance};
 
@@ -128,10 +130,14 @@ fn process_utterance_with_filler(
 
     let mut combined = Vec::with_capacity(keyterm_matches.len() + find_replace_matches.len());
     for entry in keyterm_matches {
-        combined.push(remap_match(entry, &edits, &deletion_edits));
+        if let Some(entry) = remap_match(entry, &edits, &deletion_edits) {
+            combined.push(entry);
+        }
     }
     for entry in find_replace_matches {
-        combined.push(remap_find_replace_match(entry, &edits, &deletion_edits));
+        if let Some(entry) = remap_find_replace_match(entry, &edits, &deletion_edits) {
+            combined.push(entry);
+        }
     }
     utterance.keyterms = combined;
 }
@@ -140,32 +146,40 @@ fn remap_match(
     mut entry: KeytermMatch,
     edits: &[TextEdit],
     deletion_edits: &[TextEdit],
-) -> KeytermMatch {
-    let start = remap_through(to_usize(entry.start_index), edits, deletion_edits);
-    let end = remap_through(to_usize(entry.end_index), edits, deletion_edits);
-    entry.start_index = to_i32(start);
-    entry.end_index = to_i32(end);
-    entry
+) -> Option<KeytermMatch> {
+    let start = remap_offset(to_usize(entry.start_index), edits);
+    let end = remap_offset(to_usize(entry.end_index), edits);
+    if overlaps_deletion(start, end, deletion_edits) {
+        return None;
+    }
+    entry.start_index = to_i32(remap_offset(start, deletion_edits));
+    entry.end_index = to_i32(remap_offset(end, deletion_edits));
+    Some(entry)
 }
 
 fn remap_find_replace_match(
     mut entry: KeytermMatch,
     edits: &[TextEdit],
     deletion_edits: &[TextEdit],
-) -> KeytermMatch {
+) -> Option<KeytermMatch> {
     if entry.replaced {
         let start = remap_offset(to_usize(entry.start_index), edits);
         let end = start + entry.value.chars().count();
+        if overlaps_deletion(start, end, deletion_edits) {
+            return None;
+        }
         entry.start_index = to_i32(remap_offset(start, deletion_edits));
         entry.end_index = to_i32(remap_offset(end, deletion_edits));
-        entry
+        Some(entry)
     } else {
         remap_match(entry, edits, deletion_edits)
     }
 }
 
-fn remap_through(offset: usize, edits: &[TextEdit], deletion_edits: &[TextEdit]) -> usize {
-    remap_offset(remap_offset(offset, edits), deletion_edits)
+fn overlaps_deletion(start: usize, end: usize, deletion_edits: &[TextEdit]) -> bool {
+    deletion_edits
+        .iter()
+        .any(|deletion| deletion.start < end && deletion.end > start)
 }
 
 #[cfg(test)]
@@ -467,13 +481,22 @@ mod tests {
         let utterance = &transcript.utterances[0];
         assert_eq!(utterance.text, "ACME Corp report");
         let keyterms = &utterance.keyterms;
-        assert_eq!(keyterms.len(), 2);
-        assert!(keyterms.iter().any(|entry| entry.key == "um acme"));
+        assert_eq!(keyterms.len(), 1);
+        assert!(!keyterms.iter().any(|entry| entry.key == "um acme"));
         let replaced = keyterms
             .iter()
             .find(|entry| entry.replaced)
             .expect("replaced match");
         assert_eq!((replaced.start_index, replaced.end_index), (0, 9));
+        let start = usize::try_from(replaced.start_index).unwrap();
+        let end = usize::try_from(replaced.end_index).unwrap();
+        let slice: String = utterance
+            .text
+            .chars()
+            .skip(start)
+            .take(end - start)
+            .collect();
+        assert_eq!(slice, replaced.value);
     }
 
     #[test]

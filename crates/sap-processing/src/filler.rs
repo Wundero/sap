@@ -38,17 +38,16 @@ pub struct FillerDeletion {
 /// Per-language filler-word lists (lowercase; matched case-insensitively).
 ///
 /// Shipped lists are conservative — unambiguous interjections only, never
-/// words with a common non-filler sense. Placeholder content; real lists are
-/// out of scope.
+/// words with a common non-filler sense.
 #[must_use]
 pub fn filler_words(language: &str) -> &'static [&'static str] {
     match language {
-        "en" | "eng" => &["um", "uh", "erm", "er", "hmm", "mm", "uhh", "umm"],
+        "en" | "eng" => &["um", "uh", "erm", "hmm", "uhh", "umm"],
         "zh" | "cmn" => &["呃", "嗯"],
         "hi" => &["um", "अम्"],
         "ko" => &["음", "어"],
-        "es" | "spa" => &["eh", "mmm", "pues"],
-        "fr" | "fra" => &["euh", "hein"],
+        "es" | "spa" => &["eh", "mmm"],
+        "fr" | "fra" => &["euh"],
         _ => CROSS_LINGUAL_DEFAULT,
     }
 }
@@ -68,6 +67,7 @@ pub fn remove_fillers(text: &str, language: &str) -> (String, Vec<FillerDeletion
     let chars: Vec<char> = text.chars().collect();
     let n = chars.len();
     let mut out: Vec<char> = Vec::with_capacity(n);
+    let mut out_indices: Vec<usize> = Vec::with_capacity(n);
     let mut deletions: Vec<FillerDeletion> = Vec::new();
     // Original index up to which chars are already consumed by a deletion.
     // Stops leading-whitespace removal from re-claiming already-deleted chars.
@@ -78,6 +78,7 @@ pub fn remove_fillers(text: &str, language: &str) -> (String, Vec<FillerDeletion
         let c = chars[i];
         if !c.is_alphabetic() {
             out.push(c);
+            out_indices.push(i);
             i += 1;
             continue;
         }
@@ -91,6 +92,7 @@ pub fn remove_fillers(text: &str, language: &str) -> (String, Vec<FillerDeletion
         let is_filler = words.iter().any(|word| fold(word) == fold(&token));
         if !is_filler {
             out.extend_from_slice(&chars[start..end]);
+            out_indices.extend(start..end);
             i = end;
             continue;
         }
@@ -113,6 +115,7 @@ pub fn remove_fillers(text: &str, language: &str) -> (String, Vec<FillerDeletion
             while del_start > deleted_until && chars[del_start - 1].is_whitespace() {
                 del_start -= 1;
                 out.pop();
+                out_indices.pop();
             }
             deletions.push(FillerDeletion {
                 start: del_start,
@@ -121,6 +124,22 @@ pub fn remove_fillers(text: &str, language: &str) -> (String, Vec<FillerDeletion
             deleted_until = end;
             i = end;
         }
+    }
+
+    // Consecutive trailing fillers can strand the whitespace before the run.
+    while out.last().is_some_and(|c| c.is_whitespace()) {
+        let Some(orig_index) = out_indices.pop() else {
+            break;
+        };
+        let Some(deletion) = deletions
+            .iter_mut()
+            .find(|deletion| deletion.start == orig_index + 1)
+        else {
+            out_indices.push(orig_index);
+            break;
+        };
+        out.pop();
+        deletion.start -= 1;
     }
 
     (out.iter().collect(), deletions)
@@ -170,6 +189,40 @@ mod tests {
         let (text, deletions) = remove_fillers("I like it like that", "en");
         assert_eq!(text, "I like it like that");
         assert!(deletions.is_empty());
+    }
+
+    #[test]
+    fn preserves_meaningful_er_mm_pues_hein() {
+        // "ER" (emergency room), "mm" (millimetres), "pues", and "hein"
+        // have common non-filler senses and must survive verbatim.
+        for (input, language) in [
+            ("go to the ER now", "en"),
+            ("5 mm dose", "en"),
+            ("pues si", "es"),
+            ("hein?", "fr"),
+        ] {
+            let (text, deletions) = remove_fillers(input, language);
+            assert_eq!(text, input);
+            assert!(deletions.is_empty());
+        }
+    }
+
+    #[test]
+    fn trailing_filler_run_does_not_leave_trailing_space() {
+        let (text, deletions) = remove_fillers("hello um uh", "en");
+        assert_eq!(text, "hello");
+        let chars: Vec<char> = "hello um uh".chars().collect();
+        let kept: String = chars
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| {
+                !deletions
+                    .iter()
+                    .any(|deletion| *index >= deletion.start && *index < deletion.end)
+            })
+            .map(|(_, c)| *c)
+            .collect();
+        assert_eq!(kept, text);
     }
 
     #[test]

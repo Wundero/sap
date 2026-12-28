@@ -77,7 +77,8 @@ rewrites, updating text and word lists consistently. Lists are per-language
 meaningful words with common non-filler senses such as `like` and longer words
 containing a filler as a substring (`umbrella`) are preserved. Languages
 without a list are left unchanged. Keyterm and find/replace matches are remapped
-into final-text offsets after filler removal.
+into final-text offsets after filler removal; matches whose span covers a removed
+filler are dropped rather than published with stale values.
 
 ## Voting
 

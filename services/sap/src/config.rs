@@ -450,10 +450,11 @@ fn build_model_pipeline(
     let backends = BackendRegistry::with_sidecar();
     let pipeline = ValidatedPipeline::from_spec(&spec, &registry, &backends)
         .map_err(|error| error.to_string())?;
-    let cache_dir = match std::env::var_os("SAP_MODEL_CACHE_DIR") {
+    let cache_dir = match std::env::var_os("SAP_WEIGHT_CACHE_DIR") {
         Some(value) => PathBuf::from(value),
         None => models
             .cache_dir
+            .map(|directory| resolve_config_path(config_dir, directory))
             .unwrap_or_else(|| std::env::temp_dir().join("sap-models")),
     };
     Ok(Some(ModelPipelineConfig {
@@ -507,7 +508,15 @@ fn load_file() -> Result<(FileConfig, Option<PathBuf>), String> {
     let Some(path) = path else {
         return Ok((FileConfig::default(), None));
     };
-    load_toml(&path).map(|config| (config, Some(path)))
+    load_config_file(&path)
+}
+
+fn load_config_file(path: &Path) -> Result<(FileConfig, Option<PathBuf>), String> {
+    let directory = path
+        .parent()
+        .filter(|directory| !directory.as_os_str().is_empty())
+        .map(Path::to_path_buf);
+    load_toml(path).map(|config| (config, directory))
 }
 
 fn load_toml(path: &Path) -> Result<FileConfig, String> {
@@ -784,5 +793,49 @@ sha256 = "{}"
             };
             assert!(error.contains(expected), "unexpected error: {error}");
         }
+    }
+
+    #[test]
+    fn resolves_relative_model_paths_against_the_config_directory() {
+        let directory =
+            std::env::temp_dir().join(format!("sap-config-relative-{}", uuid::Uuid::now_v7()));
+        let models = directory.join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        std::fs::write(
+            models.join("asr.toml"),
+            model_manifest("Apache-2.0", "allowed"),
+        )
+        .unwrap();
+        let config_path = directory.join("config.toml");
+        std::fs::write(
+            &config_path,
+            r#"
+[models]
+manifest_dir = "models"
+cache_dir = "weights"
+
+[models.s3]
+endpoint = "http://localhost:9000"
+bucket = "sap-models"
+region = "us-east-1"
+access_key_id = "key"
+secret_access_key = "secret"
+
+[pipeline]
+asr = [{ model = "asr", url = "http://sidecar:9000" }]
+"#,
+        )
+        .unwrap();
+        let (file, config_dir) = load_config_file(&config_path).unwrap();
+        assert_eq!(config_dir.as_deref(), Some(directory.as_path()));
+        let pipeline =
+            build_model_pipeline(file.models, file.pipeline, config_dir.as_deref(), 30_000)
+                .unwrap()
+                .unwrap();
+        assert_eq!(pipeline.manifests, vec![models.join("asr.toml")]);
+        if std::env::var_os("SAP_WEIGHT_CACHE_DIR").is_none() {
+            assert_eq!(pipeline.cache_dir, directory.join("weights"));
+        }
+        let _ = std::fs::remove_dir_all(directory);
     }
 }

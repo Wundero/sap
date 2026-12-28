@@ -103,8 +103,9 @@ region = "us-east-1"
   `SAP_ASR_TERTIARY_WEIGHT`, and `SAP_ASR_SECONDARY_WEIGHT` configure multi-model ROVER.
 - `SAP_WAKE_BACKEND=text|acoustic` and `SAP_WAKE_MODEL_PATH` configure wake detection.
 - `SAP_ASR_WINDOW_MS` bounds worker model request windows; model weights tune ROVER.
-- `SAP_MODEL_CACHE_DIR` overrides `models.cache_dir` for verified model weight downloads;
-  `SAP_COMMERCIAL_USE` (`1`/`0`/`true`/`false`/`yes`/`no`) overrides `models.commercial_use`.
+- `SAP_WEIGHT_CACHE_DIR` overrides `models.cache_dir` for verified server model weight
+  downloads; `SAP_COMMERCIAL_USE` (`1`/`0`/`true`/`false`/`yes`/`no`) overrides
+  `models.commercial_use`.
 - `SAP_WORKER_QUEUES` selects queue partitions.
 - `SAP_LLM_URL`, `SAP_LLM_MODEL`, `SAP_LLM_API_KEY`, and `SAP_LLM_SYSTEM_PROMPT` configure
   conversation replies.

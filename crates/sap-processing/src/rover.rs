@@ -147,13 +147,20 @@ pub fn rover_vote(hypotheses: Vec<(Transcript, f32)>) -> Result<Transcript, Tran
         }
         slots = merged;
     }
+    let mut cursor_ms = 0_u64;
     let words_out: Vec<Word> = slots
         .iter()
         .map(|slot| {
             let winner = slot.winner();
+            // A primary model without token timestamps distributes times across the
+            // whole window while token-timed models use real offsets; keep the merged
+            // word sequence non-decreasing regardless of which model wins each slot.
+            let start_ms = winner.start_ms.max(cursor_ms);
+            let end_ms = winner.end_ms.max(start_ms);
+            cursor_ms = end_ms;
             Word {
-                start_ms: winner.start_ms,
-                end_ms: winner.end_ms,
+                start_ms,
+                end_ms,
                 text: winner.text.trim().to_owned(),
                 confidence: Some(winner.confidence),
             }
@@ -348,6 +355,39 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(merged.language.as_deref(), Some("fr"));
+    }
+
+    #[test]
+    fn mixed_timestamps_stay_monotonic() {
+        let mut first = hypothesis(&["good", "morning", "everyone"], 1.0);
+        for (word, (start, end, confidence)) in first.0.utterances[0].words.iter_mut().zip([
+            (0, 500, 0.99),
+            (1_000, 1_500, 0.4),
+            (1_712, 2_250, 0.99),
+        ]) {
+            word.start_ms = start;
+            word.end_ms = end;
+            word.confidence = Some(confidence);
+        }
+        let mut second = hypothesis(&["good", "morning", "everyone"], 1.0);
+        for (word, (start, end, confidence)) in second.0.utterances[0].words.iter_mut().zip([
+            (10_000, 10_240, 0.5),
+            (10_240, 10_480, 0.99),
+            (10_480, 10_800, 0.5),
+        ]) {
+            word.start_ms = start;
+            word.end_ms = end;
+            word.confidence = Some(confidence);
+        }
+        let merged = rover_vote(vec![first, second]).unwrap();
+        let words = &merged.utterances[0].words;
+        assert_eq!(words[1].start_ms, 10_240);
+        assert_eq!(words[2].start_ms, 10_480);
+        for pair in words.windows(2) {
+            assert!(pair[0].start_ms <= pair[1].start_ms);
+            assert!(pair[0].end_ms <= pair[1].start_ms);
+        }
+        assert!(words.iter().all(|word| word.start_ms <= word.end_ms));
     }
 
     #[test]

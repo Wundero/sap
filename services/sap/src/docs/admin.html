@@ -14,18 +14,25 @@
   <form class="key-form" id="key-form">
     <input id="key" type="password" placeholder="Admin API key (sapk_...)" autocomplete="off" />
     <button type="submit">Load docs</button>
+    <button type="button" id="key-clear">Clear key</button>
   </form>
   <div id="swagger-ui"></div>
   <script src="/docs/assets/swagger-ui-bundle.js"></script>
   <script>
     const keyInput = document.getElementById("key");
-    const stored = localStorage.getItem("sap-admin-key");
+    localStorage.removeItem("sap-admin-key");
+    const stored = sessionStorage.getItem("sap-admin-key");
     if (stored) keyInput.value = stored;
-    let loaded = false;
+    let ui = null;
+    function clearUi() {
+      if (ui && typeof ui.destroy === "function") ui.destroy();
+      ui = null;
+      document.getElementById("swagger-ui").innerHTML = "";
+    }
     function render() {
       if (!keyInput.value) return;
-      loaded = true;
-      SwaggerUIBundle({
+      clearUi();
+      ui = SwaggerUIBundle({
         url: "/openapi/admin.json",
         dom_id: "#swagger-ui",
         deepLinking: true,
@@ -37,8 +44,14 @@
     }
     document.getElementById("key-form").addEventListener("submit", (event) => {
       event.preventDefault();
-      localStorage.setItem("sap-admin-key", keyInput.value);
-      if (!loaded) render();
+      if (!keyInput.value) return;
+      sessionStorage.setItem("sap-admin-key", keyInput.value);
+      render();
+    });
+    document.getElementById("key-clear").addEventListener("click", () => {
+      sessionStorage.removeItem("sap-admin-key");
+      keyInput.value = "";
+      clearUi();
     });
     if (stored) render();
   </script>

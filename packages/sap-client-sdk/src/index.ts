@@ -48,6 +48,7 @@ export type {
   CorrectionKind,
   CorrectionSpan,
   Transcript,
+  TranscriptSpeaker,
   TranscriptUtterance,
   TranscriptWord,
 } from "./transcript";
@@ -78,10 +79,6 @@ export type {
   RecordingUploadState,
   RecordingUploaderOptions,
   RecordingsClientOptions,
-  Transcript,
-  TranscriptSpeaker,
-  TranscriptUtterance,
-  TranscriptWord,
 } from "./recordings";
 export {
   encodeUploadFrame,

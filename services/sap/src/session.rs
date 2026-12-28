@@ -706,8 +706,7 @@ impl LiveSession {
             .clone()
             .or_else(|| track.transcript.language.clone())
             .or_else(|| crate::lid::detect(&track.transcript_text()));
-        let turns_to_record: Vec<sap_domain::Utterance>;
-        if streaming {
+        let turns_to_record: Vec<sap_domain::Utterance> = if streaming {
             if track.session.is_none() {
                 match transcriber.open_stream(language.as_deref()).await {
                     Ok(session) => {
@@ -763,7 +762,7 @@ impl LiveSession {
             if track.transcript.language.is_none() {
                 track.transcript.language = language;
             }
-            turns_to_record = track
+            track
                 .transcript
                 .utterances
                 .iter()
@@ -772,7 +771,7 @@ impl LiveSession {
                     Some(*index) != track.utterance && !utterance.text.trim().is_empty()
                 })
                 .map(|(_, utterance)| utterance.clone())
-                .collect();
+                .collect()
         } else {
             let wav = pcm16k_to_wav(&new_pcm).map_err(|error| error.to_string())?;
             let mut policy = self.policy.clone();
@@ -832,8 +831,8 @@ impl LiveSession {
             if track.transcript.language.is_none() {
                 track.transcript.language = window.language;
             }
-            turns_to_record = new_utterances;
-        }
+            new_utterances
+        };
         track.transcript.status = TranscriptStatus::Provisional;
         track.processed_samples = end_samples;
         let transcript = track.transcript.clone();

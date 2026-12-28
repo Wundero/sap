@@ -916,6 +916,33 @@ export interface components {
             /** @enum {string} */
             state: "active" | "stopped";
         };
+        CorrectionEvent: {
+            /** Format: uuid */
+            session_id: string;
+            spans: components["schemas"]["CorrectionSpan"][];
+            window: {
+                end_ms: number;
+                start_ms: number;
+            };
+            /** Format: uuid */
+            window_id: string;
+        };
+        CorrectionSpan: {
+            from_ms: number;
+            /** Format: uuid */
+            from_word_id?: string | null;
+            from_word_index: number;
+            /** @enum {string} */
+            kind: "replace" | "insert" | "delete";
+            old_text?: string;
+            text: string;
+            to_ms: number;
+            /** Format: uuid */
+            to_word_id?: string | null;
+            to_word_index: number;
+            /** Format: uuid */
+            utterance_id: string;
+        };
         CreateConversation: {
             destination?: string;
             end_of_thought_silence_ms?: number;
@@ -959,6 +986,7 @@ export interface components {
             grant?: components["schemas"]["NewGrant"] | null;
             media_type?: string;
             policy?: components["schemas"]["TranscribePolicy"];
+            rolling_correction?: components["schemas"]["RollingCorrectionConfig"] | null;
             /** @enum {string} */
             source: "live" | "upload";
             title?: string | null;
@@ -969,9 +997,11 @@ export interface components {
             draft_mode?: "server" | "client";
             media_type?: string;
             policy?: components["schemas"]["TranscribePolicy"];
+            rolling_correction?: components["schemas"]["RollingCorrectionConfig"] | null;
         };
         CreateSpeaker: {
-            candidate_names?: string[] | null;
+            /** @default [] */
+            candidate_names: string[] | null;
             display_name?: string | null;
             external_id: string;
             grant?: components["schemas"]["NewGrant"] | null;
@@ -1132,6 +1162,7 @@ export interface components {
             url: string;
         };
         ModelAuditRecord: {
+            checksum: string;
             compliance: {
                 allow_foreign_residency: boolean;
                 /** @enum {string} */
@@ -1142,7 +1173,6 @@ export interface components {
             };
             /** Format: date-time */
             created_at: string;
-            checksum: string;
             /** Format: uuid */
             event_id: string;
             /** Format: uuid */
@@ -1198,6 +1228,10 @@ export interface components {
         ModelPurpose: "asr" | "diarization" | "embedding";
         /** @enum {string} */
         ModelStatus: "succeeded" | "failed" | "skipped";
+        NamedSpeakerSource: {
+            name: string;
+            user_ids?: string[];
+        };
         NewGrant: {
             /** @enum {string} */
             role?: "member" | "viewer";
@@ -1210,10 +1244,12 @@ export interface components {
         };
         Policy: {
             compliance?: components["schemas"]["CompliancePolicy"];
+        } & {
             [key: string]: unknown;
         };
         PolicyInput: {
             compliance?: components["schemas"]["CompliancePolicyInput"];
+        } & {
             [key: string]: unknown;
         };
         Recording: {
@@ -1320,6 +1356,14 @@ export interface components {
         RevokedGrant: {
             revoked: boolean;
         };
+        RollingCorrectionConfig: {
+            enabled: boolean;
+            /** @enum {string} */
+            mode?: "window_lifetime" | "turn_count";
+            turn_count?: number | null;
+            /** @default 30 */
+            window_lifetime_seconds: number | null;
+        };
         RotateWebhookSecretResult: {
             previous_secret_expires_in: number;
             secret: string;
@@ -1342,6 +1386,7 @@ export interface components {
             /** Format: uuid */
             final_job_id: string | null;
             provisional: components["schemas"]["Transcript"] | null;
+            provisional_transcripts?: components["schemas"]["SessionTranscriptEntry"][];
             /** Format: uuid */
             session_id: string;
             /** @enum {string} */
@@ -1369,10 +1414,11 @@ export interface components {
                 size_bytes: number;
             }[];
         };
-        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total; prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings. Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. */
+        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total; prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings. Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged. A qa_flag_threshold in 0..=1 overrides the consensus review threshold for this request. */
         TranscribePolicy: {
             channel_index?: number | null;
             channel_speakers?: components["schemas"]["ChannelSpeakers"][] | null;
+            compliance?: components["schemas"]["CompliancePolicyInput"] | components["schemas"]["CompliancePolicy"];
             /** @default false */
             draft_hints: boolean;
             /** @default false */
@@ -1385,6 +1431,7 @@ export interface components {
             /** @description Premade mode name: pharmaceutical or legal. */
             mode?: string | null;
             prompt?: string | null;
+            qa_flag_threshold?: number | null;
             /** @default true */
             replace_labels_in_transcript: boolean;
             speaker_ids?: string[];
@@ -1392,6 +1439,7 @@ export interface components {
                 [key: string]: string;
             } | null;
             speaker_match_threshold?: number | null;
+            speaker_source?: components["schemas"]["NamedSpeakerSource"] | null;
             stream_id?: number | null;
         } & {
             [key: string]: unknown;
@@ -1452,6 +1500,8 @@ export interface components {
             confidence: number | null;
             end_ms: number;
             estimated: boolean;
+            /** Format: uuid */
+            id?: string | null;
             start_ms: number;
             text: string;
         };

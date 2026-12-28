@@ -204,6 +204,104 @@
         ],
         "type": "object"
       },
+      "CorrectionEvent": {
+        "properties": {
+          "session_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "spans": {
+            "items": {
+              "$ref": "#/components/schemas/CorrectionSpan"
+            },
+            "type": "array"
+          },
+          "window": {
+            "properties": {
+              "end_ms": {
+                "type": "integer"
+              },
+              "start_ms": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "start_ms",
+              "end_ms"
+            ],
+            "type": "object"
+          },
+          "window_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "window_id",
+          "session_id",
+          "window",
+          "spans"
+        ],
+        "type": "object"
+      },
+      "CorrectionSpan": {
+        "properties": {
+          "from_ms": {
+            "type": "integer"
+          },
+          "from_word_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "from_word_index": {
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "replace",
+              "insert",
+              "delete"
+            ],
+            "type": "string"
+          },
+          "old_text": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "to_ms": {
+            "type": "integer"
+          },
+          "to_word_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to_word_index": {
+            "type": "integer"
+          },
+          "utterance_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "utterance_id",
+          "from_word_index",
+          "to_word_index",
+          "from_ms",
+          "to_ms",
+          "text",
+          "kind"
+        ],
+        "type": "object"
+      },
       "CreateConversation": {
         "additionalProperties": false,
         "properties": {
@@ -365,6 +463,16 @@
           "policy": {
             "$ref": "#/components/schemas/TranscribePolicy"
           },
+          "rolling_correction": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RollingCorrectionConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "source": {
             "enum": [
               "live",
@@ -402,6 +510,16 @@
           },
           "policy": {
             "$ref": "#/components/schemas/TranscribePolicy"
+          },
+          "rolling_correction": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RollingCorrectionConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object"
@@ -1890,6 +2008,42 @@
         ],
         "type": "object"
       },
+      "RollingCorrectionConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "mode": {
+            "enum": [
+              "window_lifetime",
+              "turn_count"
+            ],
+            "type": "string"
+          },
+          "turn_count": {
+            "maximum": 50,
+            "minimum": 5,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "window_lifetime_seconds": {
+            "default": 30,
+            "maximum": 900,
+            "minimum": 15,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "type": "object"
+      },
       "RotateWebhookSecretResult": {
         "properties": {
           "previous_secret_expires_in": {
@@ -1976,6 +2130,12 @@
                 "type": "null"
               }
             ]
+          },
+          "provisional_transcripts": {
+            "items": {
+              "$ref": "#/components/schemas/SessionTranscriptEntry"
+            },
+            "type": "array"
           },
           "session_id": {
             "format": "uuid",
@@ -2188,6 +2348,14 @@
             "maxLength": 512,
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "qa_flag_threshold": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": [
+              "number",
               "null"
             ]
           },
@@ -2491,6 +2659,13 @@
           },
           "estimated": {
             "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "start_ms": {
             "type": "integer"

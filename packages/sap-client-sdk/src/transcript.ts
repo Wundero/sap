@@ -1,11 +1,20 @@
 /** Transcript values and application of durable rolling correction spans. */
 
+import type { ModelProvenance } from "./recordings";
+
+export interface TranscriptSpeaker {
+  id: string;
+  external_id: string | null;
+  name: string | null;
+}
+
 export interface TranscriptWord {
-  id?: string;
+  id?: string | null;
   start_ms: number;
   end_ms: number;
   text: string;
   confidence?: number | null;
+  estimated?: boolean;
 }
 
 export interface TranscriptUtterance {
@@ -13,14 +22,21 @@ export interface TranscriptUtterance {
   start_ms: number;
   end_ms: number;
   text: string;
-  speaker?: Record<string, unknown> | null;
+  speaker?: TranscriptSpeaker | null;
   words?: TranscriptWord[];
+  agreement_score?: number | null;
+  flagged_for_review?: boolean;
+  contested_spans?: unknown[];
+  keyterms?: unknown[];
 }
 
 export interface Transcript {
   status: "provisional" | "final" | "superseded" | string;
   language?: string | null;
   utterances: TranscriptUtterance[];
+  model_provenance?: ModelProvenance[];
+  warnings?: string[];
+  skipped_speaker_ids?: string[];
 }
 
 export type CorrectionKind = "replace" | "insert" | "delete";

@@ -339,6 +339,57 @@ impl AsrEngine for MockAsrEngine {
     }
 }
 
+/// Request to fetch a bounded audio range from a storage HTTP URL.
+#[derive(Debug, Deserialize)]
+pub struct SourceRequest {
+    /// HTTP URL of the audio object.
+    pub url: String,
+    /// Optional inclusive starting byte.
+    pub start_byte: Option<u64>,
+    /// Optional inclusive ending byte.
+    pub end_byte: Option<u64>,
+    /// Language hint forwarded to recognition.
+    #[serde(default)]
+    pub language: Option<String>,
+}
+
+/// Storage-source transcription: the service fetches only the requested byte range.
+pub async fn transcribe_source(
+    state: State<AppState>,
+    Json(request): Json<SourceRequest>,
+) -> Result<Json<TranscribeResponse>, (StatusCode, String)> {
+    let mut get = reqwest::Client::new().get(&request.url);
+    if let (Some(start), Some(end)) = (request.start_byte, request.end_byte) {
+        get = get.header("Range", format!("bytes={start}-{end}"));
+    } else if let Some(start) = request.start_byte {
+        get = get.header("Range", format!("bytes={start}-"));
+    }
+    let response = get
+        .send()
+        .await
+        .map_err(|error| (StatusCode::BAD_GATEWAY, error.to_string()))?;
+    if !response.status().is_success() {
+        return Err((
+            StatusCode::BAD_GATEWAY,
+            format!("storage source returned {}", response.status()),
+        ));
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|error| (StatusCode::BAD_GATEWAY, error.to_string()))?;
+    let mut headers = HeaderMap::new();
+    if let Some(language) = request.language {
+        headers.insert(
+            "X-Language",
+            language
+                .parse()
+                .map_err(|_| (StatusCode::BAD_REQUEST, "invalid language".to_owned()))?,
+        );
+    }
+    transcribe(state, headers, bytes).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -559,55 +610,4 @@ mod tests {
             .expect("router response");
         assert_eq!(unconfigured.status(), StatusCode::OK);
     }
-}
-
-/// Request to fetch a bounded audio range from a storage HTTP URL.
-#[derive(Debug, Deserialize)]
-pub struct SourceRequest {
-    /// HTTP URL of the audio object.
-    pub url: String,
-    /// Optional inclusive starting byte.
-    pub start_byte: Option<u64>,
-    /// Optional inclusive ending byte.
-    pub end_byte: Option<u64>,
-    /// Language hint forwarded to recognition.
-    #[serde(default)]
-    pub language: Option<String>,
-}
-
-/// Storage-source transcription: the service fetches only the requested byte range.
-pub async fn transcribe_source(
-    state: State<AppState>,
-    Json(request): Json<SourceRequest>,
-) -> Result<Json<TranscribeResponse>, (StatusCode, String)> {
-    let mut get = reqwest::Client::new().get(&request.url);
-    if let (Some(start), Some(end)) = (request.start_byte, request.end_byte) {
-        get = get.header("Range", format!("bytes={start}-{end}"));
-    } else if let Some(start) = request.start_byte {
-        get = get.header("Range", format!("bytes={start}-"));
-    }
-    let response = get
-        .send()
-        .await
-        .map_err(|error| (StatusCode::BAD_GATEWAY, error.to_string()))?;
-    if !response.status().is_success() {
-        return Err((
-            StatusCode::BAD_GATEWAY,
-            format!("storage source returned {}", response.status()),
-        ));
-    }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|error| (StatusCode::BAD_GATEWAY, error.to_string()))?;
-    let mut headers = HeaderMap::new();
-    if let Some(language) = request.language {
-        headers.insert(
-            "X-Language",
-            language
-                .parse()
-                .map_err(|_| (StatusCode::BAD_REQUEST, "invalid language".to_owned()))?,
-        );
-    }
-    transcribe(state, headers, bytes).await
 }

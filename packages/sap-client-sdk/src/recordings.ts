@@ -95,35 +95,6 @@ export interface ModelProvenance {
   manifest_id: string | null;
 }
 
-export interface TranscriptSpeaker {
-  id: string;
-  external_id: string | null;
-  name: string | null;
-}
-
-export interface TranscriptWord {
-  start_ms: number;
-  end_ms: number;
-  text: string;
-  confidence: number | null;
-}
-
-export interface TranscriptUtterance {
-  id: string;
-  start_ms: number;
-  end_ms: number;
-  text: string;
-  speaker: TranscriptSpeaker | null;
-  words: TranscriptWord[];
-}
-
-export interface Transcript {
-  status: "provisional" | "final" | "superseded";
-  language: string | null;
-  utterances: TranscriptUtterance[];
-  model_provenance: ModelProvenance[];
-}
-
 export interface RecordingPart {
   stream_id: number;
   channel_index: number;

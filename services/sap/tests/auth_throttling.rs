@@ -53,6 +53,7 @@ async fn failed_auth_is_limited_per_source_across_rotating_credentials_and_ticke
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
+        pipeline: None,
         tts: None,
         agent: None,
         acoustic_wake: None,

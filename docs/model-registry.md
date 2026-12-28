@@ -1,0 +1,140 @@
+# Model registry and validated pipelines
+
+Server-side processing stages are selected from one TOML manifest per immutable model
+version and a declarative `[pipeline]` configuration. Pipelines are validated when config
+loads; nothing about a model selection is discovered mid-session.
+
+## Manifest format
+
+Each `.toml` file describes one model id and immutable version:
+
+```toml
+schema = 1
+id = "qwen3-asr"
+version = "1.0.0"
+name = "Qwen3-ASR 1.7B"
+architecture = "qwen3_asr"
+backend = "sidecar" # native | onnx | sidecar | vendor
+protocol = "qwen_chat" # sidecar only: qwen_chat | onnx_asr | onnx_diarization
+
+[capabilities]
+stages = ["asr"] # asr, diarization, segmentation, speaker_embedding, clustering
+languages = ["en", "fr", "es"]
+streaming = false
+word_timestamps = true
+language_detection = true
+source_url = false
+
+[license]
+spdx = "Apache-2.0"
+url = "https://example.test/licence"
+attribution = "Example attribution"
+commercial_use = "allowed" # allowed | not_allowed
+
+[weights]
+uri = "s3://sap-models/qwen3-asr/1.0.0/model.tar"
+sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+size_bytes = 123456789
+# filename = "model.tar" # optional; defaults to the final URI path segment
+```
+
+- Checksums are 64 hexadecimal SHA-256 characters. A manifest missing a checksum,
+  capability stage, licence, or safe weight path fails validation. `capabilities.source_url`
+  is descriptive metadata for discovery/audit; the server's pipeline stages currently
+  ignore it and decide direct-source support from the stage implementation.
+- Republishing an existing `id` + `version` with different content is rejected; publish a
+  new version instead. Model ids are unique within a registry snapshot.
+- `commercial_use = "not_allowed"` models can be catalogued, but a pipeline that selects
+  them is rejected while the deployment has commercial use enabled (the default). The
+  error names the model, version, and licence and says what to do.
+
+## Weights from S3
+
+Configure the bucket once:
+
+```toml
+[models]
+manifest_dir = "models"
+cache_dir = "/var/lib/sap/models"
+# commercial_use = true # default; set SAP_COMMERCIAL_USE or models.commercial_use=false for non-commercial deployments
+
+[models.s3]
+endpoint = "https://s3.us-east-1.amazonaws.com"
+bucket = "sap-models"
+region = "us-east-1"
+access_key_id = "..."
+secret_access_key = "..."
+# session_token = "..."
+```
+
+When a pipeline loads, every referenced weight object is fetched directly from S3,
+streamed to a temporary file, checked against the declared size and SHA-256, and only then
+renamed into the cache under `<id>/<version>/<sha256>/<filename>`. A mismatch deletes the
+temporary download and refuses to start the pipeline. Cached weights are reused across
+restarts. `SAP_WEIGHT_CACHE_DIR` overrides `models.cache_dir` (the separate client model
+proxy cache uses `SAP_MODEL_CACHE_DIR`); `SAP_COMMERCIAL_USE` accepts
+`1`/`0`/`true`/`false`/`yes`/`no`. Relative manifest paths and `models.cache_dir` resolve
+against the directory containing the `SAP_CONFIG` file.
+
+## Pipeline configuration
+
+Add a `[pipeline]` table to `SAP_CONFIG`:
+
+```toml
+[pipeline]
+asr = [
+  { model = "qwen3-asr", weight = 1.0, url = "http://vllm-qwen3-asr:8000" },
+  { model = "parakeet-tdt-v3", weight = 1.0, url = "http://onnx-parakeet:8084" },
+]
+
+# Either one combined diarization model:
+[pipeline.diarization]
+model = "pyannote-v3"
+url = "http://onnx-diarization:8082"
+
+# Or explicit diarization sub-stages (requires registered non-sidecar backends;
+# the built-in sidecar adapter only serves whole asr/diarization stages):
+# [pipeline.diarization]
+# segmentation = { model = "pyannote-seg" }
+# embedding = { model = "pyannote-embed" }
+# clustering = { model = "ahc" }
+```
+
+At load, SAP checks that:
+
+- at least one ASR model is listed, ids are known, weights are finite and positive, and no
+  ASR id is repeated;
+- every model declares the capability stage it is filling;
+- diarization sets either one combined model or all three sub-stages, never both;
+- the selected backend is registered in this build and can serve that stage (for sidecar
+  models this includes a valid HTTP(S) URL and a compatible wire protocol);
+- selected licences permit this deployment's commercial-use setting.
+
+The first ASR slot is also used alone for live previews; the remaining ASR models
+participate in worker chunk transcription and ROVER voting. The legacy `[worker]` ASR URL
+fields remain supported when `[pipeline]` is omitted.
+
+## Stage and backend contracts
+
+- `AsrStage` sits on the shared `Transcriber` contract plus a `StageIdentity` model
+  binding.
+- `DiarizationStage` sits on `Diarizer`; a diarization pipeline may also be composed from
+  `SegmentationStage`, `SpeakerEmbeddingStage`, and `ClusteringStage`.
+- `native`, `onnx`, `sidecar`, and `vendor` are `BackendKind` values created through the
+  common `BackendFactory` trait. The built-in server supplies the `sidecar` adapter and
+  the in-process Candle `native` adapter (`architecture = "whisper"`, `stages = ["asr"]`
+  with a tarred weight artifact or unpacked directory; see
+  [candle-inference.md](candle-inference.md)). Native stages run inference off the async
+  reactor under bounded concurrency (`SAP_CANDLE_CONCURRENCY`,
+  `SAP_CANDLE_QUEUE_TIMEOUT_MS`) and map model/panic failures to transcription errors;
+  an API-only process keeps live connections up if a model pipeline fails to load, while
+  worker and combined API+worker processes fail fast at startup. Other runtimes register
+  factories behind the same stage traits without changing pipeline or server code.
+
+## Manifest changes and sessions
+
+The active pipeline is an immutable snapshot of validated model bindings. The runtime
+watches manifest contents and rebuilds a new snapshot on change. Live sessions capture
+their snapshot when they start and workers resolve a snapshot per job, so a manifest edit
+only affects later sessions/jobs. Editing an existing version in place is refused and the
+last valid snapshot stays active.

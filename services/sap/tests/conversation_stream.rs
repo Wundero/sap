@@ -82,6 +82,7 @@ async fn conversation_ws_wakes_answers_and_streams_audio() {
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: Some(Arc::new(FakeLive)),
+        pipeline: None,
         tts: Some(Arc::new(TtsService::new(
             Some(tts.uri()),
             None,

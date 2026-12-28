@@ -28,6 +28,11 @@ pub const LIVE_LATENCY_TARGET_MS: u64 = 1_000;
 /// Hard latency ceiling regardless of network conditions, in milliseconds.
 pub const LIVE_LATENCY_CEILING_MS: u64 = 5_000;
 
+/// Timeout for opening a streaming model WebSocket connection.
+const LIVE_MODEL_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Timeout for sending to or waiting for an acknowledgement from a streaming model.
+const LIVE_MODEL_IO_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// One event emitted by a streaming ASR model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -75,6 +80,11 @@ pub trait StreamingSession: Send {
 
     /// Signals end of input and returns any final events.
     async fn finish(&mut self) -> Result<Vec<StreamEvent>, TranscribeError>;
+
+    /// Milliseconds from the start of the last `push_pcm` to its first non-empty text event.
+    fn last_first_text_ms(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// Which tier of the live model configuration was selected.
@@ -158,6 +168,9 @@ pub struct WebSocketStreamingSession {
     sink: SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, Message>,
     source: SplitStream<WebSocketStream<MaybeTlsStream<TcpStream>>>,
     finished: bool,
+    io_timeout: Duration,
+    push_started: Option<Instant>,
+    last_first_text_ms: Option<u64>,
 }
 
 impl WebSocketStreamingSession {
@@ -165,11 +178,28 @@ impl WebSocketStreamingSession {
     ///
     /// # Errors
     ///
-    /// Returns an error if the URL is invalid or the WebSocket handshake fails.
+    /// Returns an error if the URL is invalid or the WebSocket handshake fails or times out.
     pub async fn connect(
         url: &str,
         token: Option<&str>,
         language: Option<&str>,
+    ) -> Result<Self, TranscribeError> {
+        Self::connect_with_timeouts(
+            url,
+            token,
+            language,
+            LIVE_MODEL_CONNECT_TIMEOUT,
+            LIVE_MODEL_IO_TIMEOUT,
+        )
+        .await
+    }
+
+    async fn connect_with_timeouts(
+        url: &str,
+        token: Option<&str>,
+        language: Option<&str>,
+        connect_timeout: Duration,
+        io_timeout: Duration,
     ) -> Result<Self, TranscribeError> {
         let mut request = url.into_client_request().map_err(|error| {
             TranscribeError::new(format!("invalid streaming model URL: {error}"))
@@ -188,15 +218,38 @@ impl WebSocketStreamingSession {
             })?;
             request.headers_mut().insert("x-language", value);
         }
-        let (socket, _) = connect_async(request)
-            .await
-            .map_err(|error| TranscribeError::new(format!("connect streaming model: {error}")))?;
+        let socket = match tokio::time::timeout(connect_timeout, connect_async(request)).await {
+            Ok(Ok((socket, _))) => socket,
+            Ok(Err(error)) => {
+                return Err(TranscribeError::new(format!(
+                    "connect streaming model: {error}"
+                )));
+            }
+            Err(_) => {
+                return Err(TranscribeError::new(
+                    "timed out connecting to streaming model",
+                ));
+            }
+        };
         let (sink, source) = socket.split();
         Ok(Self {
             sink,
             source,
             finished: false,
+            io_timeout,
+            push_started: None,
+            last_first_text_ms: None,
         })
+    }
+
+    fn record_first_text(&mut self, text: &str) {
+        if text.is_empty() || self.last_first_text_ms.is_some() {
+            return;
+        }
+        if let Some(started) = self.push_started {
+            self.last_first_text_ms =
+                Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
+        }
     }
 
     async fn read_until_ack(&mut self) -> Result<Vec<StreamEvent>, TranscribeError> {
@@ -209,9 +262,11 @@ impl WebSocketStreamingSession {
                     })?;
                     match message {
                         ServerMessage::Partial { text } => {
+                            self.record_first_text(&text);
                             events.push(StreamEvent::Partial { text });
                         }
                         ServerMessage::Final { text, language } => {
+                            self.record_first_text(&text);
                             events.push(StreamEvent::Final { text, language });
                         }
                         ServerMessage::TurnEnd => events.push(StreamEvent::TurnEnd),
@@ -248,6 +303,27 @@ impl WebSocketStreamingSession {
             }
         }
     }
+
+    async fn send_message(&mut self, message: Message) -> Result<(), TranscribeError> {
+        let timeout = self.io_timeout;
+        match tokio::time::timeout(timeout, self.sink.send(message)).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(error)) => Err(TranscribeError::new(format!(
+                "streaming model send failed: {error}"
+            ))),
+            Err(_) => Err(TranscribeError::new("timed out sending to streaming model")),
+        }
+    }
+
+    async fn read_ack_with_timeout(&mut self) -> Result<Vec<StreamEvent>, TranscribeError> {
+        let timeout = self.io_timeout;
+        match tokio::time::timeout(timeout, self.read_until_ack()).await {
+            Ok(result) => result,
+            Err(_) => Err(TranscribeError::new(
+                "timed out waiting for streaming model acknowledgement",
+            )),
+        }
+    }
 }
 
 #[async_trait]
@@ -260,13 +336,10 @@ impl StreamingSession for WebSocketStreamingSession {
         for sample in pcm {
             bytes.extend_from_slice(&sample.to_le_bytes());
         }
-        self.sink
-            .send(Message::Binary(bytes.into()))
-            .await
-            .map_err(|error| {
-                TranscribeError::new(format!("streaming model send failed: {error}"))
-            })?;
-        self.read_until_ack().await
+        self.push_started = Some(Instant::now());
+        self.last_first_text_ms = None;
+        self.send_message(Message::Binary(bytes.into())).await?;
+        self.read_ack_with_timeout().await
     }
 
     async fn finish(&mut self) -> Result<Vec<StreamEvent>, TranscribeError> {
@@ -274,17 +347,19 @@ impl StreamingSession for WebSocketStreamingSession {
             return Ok(Vec::new());
         }
         self.finished = true;
-        self.sink
-            .send(Message::Text(
-                serde_json::json!({"type": "finish"}).to_string().into(),
-            ))
-            .await
-            .map_err(|error| {
-                TranscribeError::new(format!("streaming model finish send failed: {error}"))
-            })?;
-        let events = self.read_until_ack().await?;
+        self.push_started = Some(Instant::now());
+        self.last_first_text_ms = None;
+        self.send_message(Message::Text(
+            serde_json::json!({"type": "finish"}).to_string().into(),
+        ))
+        .await?;
+        let events = self.read_ack_with_timeout().await?;
         let _ = self.sink.close().await;
         Ok(events)
+    }
+
+    fn last_first_text_ms(&self) -> Option<u64> {
+        self.last_first_text_ms
     }
 }
 
@@ -434,7 +509,7 @@ pub async fn measure_streaming_latency(
     let mut latencies = Vec::new();
     let mut text_events = 0_usize;
     for chunk in pcm.chunks(chunk_samples) {
-        let started = Instant::now();
+        let started = tokio::time::Instant::now();
         let events = session.push_pcm(chunk).await?;
         let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         let has_text = events.iter().any(|event| match event {
@@ -451,10 +526,10 @@ pub async fn measure_streaming_latency(
             })
             .count();
         if has_text {
-            latencies.push(elapsed);
+            latencies.push(session.last_first_text_ms().unwrap_or(elapsed));
         }
         if realtime {
-            tokio::time::sleep(Duration::from_millis(chunk_ms)).await;
+            tokio::time::sleep_until(started + Duration::from_millis(chunk_ms)).await;
         }
     }
     let final_events = session.finish().await?;
@@ -714,5 +789,93 @@ mod tests {
         assert!(report.meets_target);
         assert!(report.meets_ceiling);
         assert!(report.max_ms <= report.p95_ms.max(5_000));
+    }
+
+    #[test]
+    fn percentile_handles_empty_single_and_boundary_samples() {
+        assert_eq!(percentile(&[], 50), 0);
+        assert_eq!(percentile(&[7], 95), 7);
+        assert_eq!(percentile(&[10, 20, 30, 40], 50), 20);
+        assert_eq!(percentile(&[10, 20, 30, 40], 95), 40);
+        assert_eq!(percentile(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10], 95), 10);
+    }
+
+    async fn stall_stream(upgrade: WebSocketUpgrade) -> impl axum::response::IntoResponse {
+        upgrade.on_upgrade(|mut socket: WebSocket| async move {
+            while let Some(Ok(_)) = socket.recv().await {}
+        })
+    }
+
+    #[tokio::test]
+    async fn websocket_session_times_out_waiting_for_ack() {
+        let app = Router::new().route("/stream", get(stall_stream));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let mut session = WebSocketStreamingSession::connect_with_timeouts(
+            &format!("ws://{address}/stream"),
+            None,
+            None,
+            Duration::from_secs(1),
+            Duration::from_millis(50),
+        )
+        .await
+        .unwrap();
+        let started = Instant::now();
+        let error = session.push_pcm(&[1, 2, 3]).await.unwrap_err();
+        assert!(error.0.contains("timed out"), "{error:?}");
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn websocket_connect_times_out_on_stalled_handshake() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            drop(stream);
+        });
+        let error = WebSocketStreamingSession::connect_with_timeouts(
+            &format!("ws://{address}/stream"),
+            None,
+            None,
+            Duration::from_millis(50),
+            Duration::from_millis(50),
+        )
+        .await
+        .err()
+        .expect("connect should time out");
+        assert!(error.0.contains("timed out"), "{error:?}");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn router_falls_back_when_fast_model_is_unreachable() {
+        let (fallback_url, state) = spawn_mock().await;
+        let app = Router::new().route(
+            "/stream",
+            get(|| async { axum::http::StatusCode::SERVICE_UNAVAILABLE }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fast_address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let router = LiveModelRouter::new(StreamingModelConfig {
+            fallback_url: Some(fallback_url),
+            fast_languages: BTreeMap::from([("en".into(), format!("ws://{fast_address}/stream"))]),
+        });
+        let mut session = router.open_live_stream(Some("en")).await.unwrap();
+        let events = session.push_pcm(&[1, 2, 3]).await.unwrap();
+        assert_eq!(
+            events,
+            vec![StreamEvent::Partial {
+                text: "word".into()
+            }]
+        );
+        assert_eq!(state.received.lock().await.len(), 1);
     }
 }

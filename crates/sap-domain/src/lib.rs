@@ -2,6 +2,7 @@
 
 mod correction;
 mod identity;
+mod keyterms;
 mod recording;
 mod session;
 mod transcript;
@@ -12,6 +13,10 @@ pub use correction::{
     MIN_WINDOW_LIFETIME_SECONDS, RollingCorrectionConfig,
 };
 pub use identity::{ApiKeyId, AppId, PrincipalId, ResourceKind, ResourceOwner, TenantId};
+pub use keyterms::{
+    KeytermEntry, KeytermMatch, MAX_KEYTERM_CHARS, MAX_KEYTERMS, MAX_KEYTERMS_TOTAL_CHARS,
+    MAX_PROMPT_CHARS, validate_keyterms, validate_prompt,
+};
 pub use recording::{
     RecordingId, RecordingPartStatus, RecordingSource, RecordingStatus, derive_recording_status,
 };

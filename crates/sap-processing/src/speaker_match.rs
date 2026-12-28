@@ -241,7 +241,9 @@ mod tests {
                 agreement_score: None,
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
+                keyterms: Vec::new(),
             }],
+            warnings: Vec::new(),
         };
         let candidates = vec![SpeakerCandidate {
             external_id: "customer-1".into(),
@@ -285,7 +287,9 @@ mod tests {
                 agreement_score: None,
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
+                keyterms: Vec::new(),
             }],
+            warnings: Vec::new(),
         };
         let candidates = vec![SpeakerCandidate {
             external_id: "customer-1".into(),

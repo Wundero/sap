@@ -2731,8 +2731,10 @@ mod tests {
                     agreement_score: None,
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
                 })
                 .collect(),
+            warnings: Vec::new(),
         }
     }
 
@@ -2770,7 +2772,9 @@ mod tests {
                 agreement_score: None,
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
+                keyterms: Vec::new(),
             }],
+            warnings: Vec::new(),
         };
         let failure = validate_structure(&words_past_end, "hello", 1_000).unwrap();
         assert_eq!(failure.stage, E2eStage::Timing);

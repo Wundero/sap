@@ -20,7 +20,10 @@ Filipino/Tagalog, Finnish, French, German, Greek, Hindi, Hungarian, Indonesian, 
 Japanese, Korean, Macedonian, Malay, Persian, Polish, Portuguese, Romanian, Russian,
 Spanish, Swedish, Thai, Turkish, Vietnamese), with optional region suffixes such as
 `pt-BR` or `zh-CN`. Omitting the language hint uses automatic detection. An unknown
-language hint returns HTTP 400 instead of being silently treated as auto-detect.
+language hint returns HTTP 400 instead of being silently treated as auto-detect. Other
+text items (the scene-setting prompt, `Use these key terms for guidance:` guidance, and
+draft hints) are joined into the model's free-form `context` (capped at 4096 characters)
+for contextual biasing. Prompt, keyterms, and hints are never logged.
 
 The response contains the recognized text at `choices[0].message.content`, generated
 token log-probabilities in `choices[0].logprobs`, and the detected or requested language
@@ -44,3 +47,9 @@ docker compose -f docker/platform-compose.yml --profile asr up -d --build \
 ```
 
 The service is published as `http://localhost:8085` by the compose file.
+
+Run the opt-in real-weight keyterm check (skipped by default) against downloaded weights:
+
+```bash
+SAP_QWEN3_ASR_MODEL_PATH=/models/qwen3-asr-1.7b uv run --extra model pytest tests/test_real_weights.py
+```

@@ -1,10 +1,13 @@
 //! Shared speech processing operations used by live and asynchronous callers.
 
 mod correction;
+pub mod keyterms;
 pub mod qa;
 mod rover;
+pub mod text;
 
 pub use correction::diff_fast_vs_accurate;
+pub use keyterms::{annotate_keyterms, detect_keyterm_matches, expand_keyterms};
 pub use rover::{
     PARAKEET_LANGUAGES, QWEN3_LANGUAGES, WHISPER_LANGUAGES, WeightedHypothesis, rover_vote,
     rover_vote_hypotheses, rover_vote_hypotheses_with_threshold,
@@ -61,7 +64,10 @@ use std::io::Cursor;
 
 use async_trait::async_trait;
 use sap_audio::{io::AudioData, vad::VadDetector};
-use sap_domain::{ContestedSpan, Speaker, Transcript, TranscriptStatus, Utterance, Word};
+use sap_domain::{
+    ContestedSpan, KeytermEntry, Speaker, Transcript, TranscriptStatus, Utterance, Word,
+    validate_keyterms, validate_prompt,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -86,6 +92,12 @@ pub struct TranscribePolicy {
     /// Whether untrusted client drafts may be supplied as final-pass hints.
     #[serde(default)]
     pub draft_hints: bool,
+    /// Correct spellings that bias recognition, optionally grouped by alternate spellings.
+    #[serde(default)]
+    pub keyterms: Option<Vec<KeytermEntry>>,
+    /// Short scene-setting description of the recording, passed to the primary model.
+    #[serde(default)]
+    pub prompt: Option<String>,
     /// Bounded untrusted hints assembled by the worker; never authoritative text.
     #[serde(default, skip_deserializing)]
     pub hints: Vec<String>,
@@ -95,6 +107,88 @@ pub struct TranscribePolicy {
     /// Effective compliance constraints for this request, resolved by the API.
     #[serde(default)]
     pub compliance: Option<ComplianceRequirements>,
+}
+
+impl TranscribePolicy {
+    /// Validates prompt and keyterm sizes without echoing patient data.
+    ///
+    /// # Errors
+    ///
+    /// Returns a generic validation message when a size limit is exceeded.
+    pub fn validate(&self) -> Result<(), String> {
+        validate_prompt(self.prompt.as_deref())?;
+        if let Some(keyterms) = &self.keyterms {
+            validate_keyterms(keyterms)?;
+        }
+        if let Some(threshold) = self.qa_flag_threshold
+            && (!threshold.is_finite() || !(0.0..=1.0).contains(&threshold))
+        {
+            return Err("qa_flag_threshold must be between 0 and 1".into());
+        }
+        Ok(())
+    }
+
+    /// Whether this policy requests keyterm biasing.
+    #[must_use]
+    pub fn has_keyterms(&self) -> bool {
+        self.keyterms
+            .as_ref()
+            .is_some_and(|terms| !terms.is_empty())
+    }
+
+    /// Whether this policy supplies a non-empty prompt.
+    #[must_use]
+    pub fn has_prompt(&self) -> bool {
+        self.prompt
+            .as_deref()
+            .is_some_and(|prompt| !prompt.trim().is_empty())
+    }
+}
+
+/// Validates a raw JSON processing policy from an API request.
+///
+/// Unknown policy fields remain allowed for queue, priority, and future options.
+/// Deserialization failures are deliberately generic so malformed keyterms or
+/// prompts are never echoed into errors or logs.
+///
+/// # Errors
+///
+/// Returns a generic validation message for an invalid policy or exceeded limit.
+pub fn validate_policy_json(policy: &serde_json::Value) -> Result<(), String> {
+    if policy.is_null() {
+        return Ok(());
+    }
+    if !policy.is_object() {
+        return Err("processing policy must be an object".into());
+    }
+    let mut processing = policy.clone();
+    if let Some(object) = processing.as_object_mut() {
+        object.remove("compliance");
+    }
+    let parsed: TranscribePolicy =
+        serde_json::from_value(processing).map_err(|_| "invalid processing policy".to_owned())?;
+    parsed.validate()
+}
+
+fn unsupported_biasing_warnings(model: &str, policy: &TranscribePolicy) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if policy.has_keyterms() {
+        warnings.push(format!(
+            "{model} does not support keyterm biasing; keyterms ignored"
+        ));
+    }
+    if policy.has_prompt() {
+        warnings.push(format!("{model} does not support prompts; prompt ignored"));
+    }
+    warnings
+}
+
+fn push_unique(target: &mut Vec<String>, values: impl IntoIterator<Item = String>) {
+    for value in values {
+        if !target.contains(&value) {
+            target.push(value);
+        }
+    }
 }
 
 /// Durable storage for intermediate processing stage results.
@@ -228,6 +322,7 @@ impl ChunkedTranscriber {
         let mut pending = Vec::<i16>::new();
         let mut utterances = Vec::new();
         let mut language = None;
+        let mut warnings = Vec::new();
         let mut offset_ms = 0_u64;
         let mut window_index = 0_i64;
         for chunk in audio.bytes.chunks(64 * 1024) {
@@ -246,6 +341,7 @@ impl ChunkedTranscriber {
                     &models,
                     &mut utterances,
                     &mut language,
+                    &mut warnings,
                 )
                 .await?;
                 window_index += 1;
@@ -270,6 +366,7 @@ impl ChunkedTranscriber {
                 &models,
                 &mut utterances,
                 &mut language,
+                &mut warnings,
             )
             .await?;
             window_index += 1;
@@ -279,6 +376,7 @@ impl ChunkedTranscriber {
             status: TranscriptStatus::Final,
             language,
             utterances,
+            warnings,
         })
     }
 }
@@ -339,6 +437,7 @@ async fn transcribe_window(
     models: &Value,
     utterances: &mut Vec<Utterance>,
     language: &mut Option<String>,
+    warnings: &mut Vec<String>,
 ) -> Result<(), TranscribeError> {
     if pcm.is_empty() || !window_has_speech(pcm) {
         return Ok(());
@@ -396,6 +495,7 @@ async fn transcribe_window(
     if language.is_none() {
         *language = part.language.take();
     }
+    push_unique(warnings, part.warnings);
     utterances.extend(part.utterances);
     Ok(())
 }
@@ -555,7 +655,13 @@ impl Transcriber for MultiModelTranscriber {
                 errors.join("; ")
             )));
         }
-        rover_vote_hypotheses_with_threshold(hypotheses, qa_flag_threshold)
+        let mut warnings = Vec::new();
+        for hypothesis in &hypotheses {
+            push_unique(&mut warnings, hypothesis.transcript.warnings.clone());
+        }
+        let mut transcript = rover_vote_hypotheses_with_threshold(hypotheses, qa_flag_threshold)?;
+        push_unique(&mut transcript.warnings, warnings);
+        Ok(transcript)
     }
 
     fn model_identity(&self) -> Value {
@@ -600,7 +706,13 @@ impl Transcriber for MultiModelTranscriber {
                 errors.join("; ")
             )));
         }
-        rover_vote_hypotheses_with_threshold(hypotheses, qa_flag_threshold)
+        let mut warnings = Vec::new();
+        for hypothesis in &hypotheses {
+            push_unique(&mut warnings, hypothesis.transcript.warnings.clone());
+        }
+        let mut transcript = rover_vote_hypotheses_with_threshold(hypotheses, qa_flag_threshold)?;
+        push_unique(&mut transcript.warnings, warnings);
+        Ok(transcript)
     }
 }
 
@@ -932,6 +1044,7 @@ fn assign_speakers(utterances: &mut Vec<Utterance>, turns: &[DiarizationTurn]) {
                 agreement_score,
                 flagged_for_review,
                 contested_spans: split_spans,
+                keyterms: Vec::new(),
             });
         }
     }
@@ -1693,6 +1806,16 @@ impl Transcriber for PrimaryHttpTranscriber {
                 "text": format!("The language is {language}.")
             }));
         }
+        if let Some(prompt) = policy.prompt.as_deref().filter(|value| !value.is_empty()) {
+            let capped: String = prompt.chars().take(sap_domain::MAX_PROMPT_CHARS).collect();
+            content.push(json!({"type": "text", "text": capped}));
+        }
+        if let Some(terms) = expand_keyterms(policy.keyterms.as_deref()) {
+            content.push(json!({
+                "type": "text",
+                "text": format!("Use these key terms for guidance: {}", terms.join(","))
+            }));
+        }
         if !policy.hints.is_empty() {
             content.push(json!({
                 "type": "text",
@@ -1787,7 +1910,9 @@ impl Transcriber for PrimaryHttpTranscriber {
                 agreement_score: None,
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
+                keyterms: Vec::new(),
             }],
+            warnings: Vec::new(),
         })
     }
 
@@ -1846,7 +1971,7 @@ impl TertiaryHttpTranscriber {
     #[must_use]
     pub fn new(base_url: impl Into<String>) -> Self {
         Self {
-            inner: SecondaryHttpTranscriber::new(base_url),
+            inner: SecondaryHttpTranscriber::new(base_url).with_label("tertiary ASR"),
         }
     }
 
@@ -1899,6 +2024,7 @@ pub struct SecondaryHttpTranscriber {
     client: reqwest::Client,
     base_url: String,
     token: Option<String>,
+    label: &'static str,
 }
 
 impl SecondaryHttpTranscriber {
@@ -1909,6 +2035,7 @@ impl SecondaryHttpTranscriber {
             client: reqwest::Client::new(),
             base_url: base_url.into().trim_end_matches('/').to_owned(),
             token: None,
+            label: "secondary ASR",
         }
     }
 
@@ -1916,6 +2043,11 @@ impl SecondaryHttpTranscriber {
     #[must_use]
     pub fn with_token(mut self, token: impl Into<String>) -> Self {
         self.token = Some(token.into());
+        self
+    }
+
+    fn with_label(mut self, label: &'static str) -> Self {
+        self.label = label;
         self
     }
 }
@@ -2003,7 +2135,9 @@ impl Transcriber for SecondaryHttpTranscriber {
                 agreement_score: None,
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
+                keyterms: Vec::new(),
             }],
+            warnings: unsupported_biasing_warnings(self.label, policy),
         })
     }
 
@@ -2055,7 +2189,9 @@ impl Transcriber for SecondaryHttpTranscriber {
                 agreement_score: None,
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
+                keyterms: Vec::new(),
             }],
+            warnings: unsupported_biasing_warnings(self.label, policy),
         })
     }
 
@@ -2340,6 +2476,7 @@ mod tests {
                     estimated: false,
                 },
             ],
+            keyterms: Vec::new(),
         }];
         assign_speakers(&mut utterances, &turns);
         assert_eq!(utterances.len(), 2);
@@ -2382,6 +2519,7 @@ mod tests {
             agreement_score: None,
             flagged_for_review: false,
             contested_spans: Vec::new(),
+            keyterms: Vec::new(),
         }];
         assign_speakers(&mut utterances, &turns);
         assert_eq!(utterances.len(), 1);
@@ -2431,6 +2569,7 @@ mod tests {
             agreement_score: None,
             flagged_for_review: false,
             contested_spans: Vec::new(),
+            keyterms: Vec::new(),
         }];
         assign_speakers(&mut utterances, &turns);
         assert_eq!(utterances.len(), 2);
@@ -2491,6 +2630,7 @@ mod tests {
                     margin: 0.3,
                 },
             ],
+            keyterms: Vec::new(),
         }];
         assign_speakers(&mut utterances, &turns);
         assert_eq!(utterances.len(), 2);
@@ -2554,6 +2694,7 @@ mod tests {
             agreement_score: None,
             flagged_for_review: false,
             contested_spans: Vec::new(),
+            keyterms: Vec::new(),
         }];
         assign_speakers(&mut utterances, &turns);
         assert_eq!(utterances[0].speaker.as_ref().unwrap().id, "b");
@@ -2723,6 +2864,171 @@ mod tests {
         let speech_start = (19.0 * 16_000.0) as usize;
         assert!(end > min_cut, "cut was {end}");
         assert!(end < speech_start, "cut was {end}");
+    }
+
+    #[test]
+    fn policy_validation_rejects_oversized_prompt_and_keyterms_without_echoing_values() {
+        let secret = "patient-secret";
+        let prompt = serde_json::json!({"prompt": secret.repeat(100)});
+        let error = validate_policy_json(&prompt).unwrap_err();
+        assert!(error.contains("prompt exceeds"));
+        assert!(!error.contains(secret));
+
+        let keyterms = serde_json::json!({"keyterms": [secret.repeat(20)]});
+        let error = validate_policy_json(&keyterms).unwrap_err();
+        assert!(error.contains("spelling exceeds"));
+        assert!(!error.contains(secret));
+
+        let malformed = serde_json::json!({"keyterms": secret});
+        let error = validate_policy_json(&malformed).unwrap_err();
+        assert_eq!(error, "invalid processing policy");
+        assert!(!error.contains(secret));
+
+        let valid = serde_json::json!({
+            "keyterms": ["CBT", {"keys": ["CBT", "see BT"]}],
+            "prompt": "A clinical intake conversation.",
+            "queue": "premium",
+            "priority": 2
+        });
+        assert!(validate_policy_json(&valid).is_ok());
+        assert!(
+            validate_policy_json(&serde_json::json!({
+                "compliance": {"level": "local"},
+                "keyterms": ["CBT"]
+            }))
+            .is_ok()
+        );
+        assert!(validate_policy_json(&serde_json::json!({"qa_flag_threshold": 0.5})).is_ok());
+        for invalid in [-0.1, 1.1, 2.0] {
+            let error = validate_policy_json(&serde_json::json!({"qa_flag_threshold": invalid}))
+                .unwrap_err();
+            assert_eq!(error, "qa_flag_threshold must be between 0 and 1");
+        }
+        assert!(validate_policy_json(&serde_json::Value::Null).is_ok());
+    }
+
+    #[tokio::test]
+    async fn primary_client_sends_prompt_and_keyterm_guidance() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{
+                    "message": {"content": "hello world"},
+                    "logprobs": []
+                }]
+            })))
+            .mount(&server)
+            .await;
+        let transcriber = PrimaryHttpTranscriber::new(server.uri());
+        let result = transcriber
+            .transcribe(
+                AudioInput {
+                    bytes: b"not wav",
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy {
+                    prompt: Some("A board meeting about drug safety.".into()),
+                    keyterms: Some(vec![
+                        KeytermEntry::Group {
+                            keys: vec!["CBT".into(), "see BT".into()],
+                        },
+                        KeytermEntry::Plain("alpha".into()),
+                    ]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.utterances[0].text, "hello world");
+        assert!(result.warnings.is_empty());
+
+        let requests = server.received_requests().await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        let content = body["messages"][0]["content"].as_array().unwrap();
+        let texts: Vec<&str> = content
+            .iter()
+            .filter_map(|item| item["text"].as_str())
+            .collect();
+        assert_eq!(texts[0], "Transcribe the audio.");
+        assert_eq!(texts[1], "A board meeting about drug safety.");
+        assert_eq!(
+            texts[2],
+            "Use these key terms for guidance: see BT,alpha,CBT"
+        );
+    }
+
+    #[tokio::test]
+    async fn primary_client_truncates_overlong_prompt_on_char_boundary() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{
+                    "message": {"content": "ok"},
+                    "logprobs": []
+                }]
+            })))
+            .mount(&server)
+            .await;
+        let long_prompt = "é".repeat(sap_domain::MAX_PROMPT_CHARS + 5);
+        PrimaryHttpTranscriber::new(server.uri())
+            .transcribe(
+                AudioInput {
+                    bytes: b"not wav",
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy {
+                    prompt: Some(long_prompt),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let requests = server.received_requests().await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        let prompt = body["messages"][0]["content"].as_array().unwrap()[2]["text"]
+            .as_str()
+            .unwrap();
+        assert_eq!(prompt.chars().count(), sap_domain::MAX_PROMPT_CHARS);
+        assert_eq!(prompt.len(), sap_domain::MAX_PROMPT_CHARS * 2);
+    }
+
+    #[tokio::test]
+    async fn secondary_client_reports_unsupported_biasing() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/asr"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "text": "hello",
+                "language": "en",
+                "tokens": []
+            })))
+            .mount(&server)
+            .await;
+        let transcript = SecondaryHttpTranscriber::new(server.uri())
+            .transcribe(
+                AudioInput {
+                    bytes: b"not wav",
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy {
+                    prompt: Some("scene".into()),
+                    keyterms: Some(vec![KeytermEntry::Plain("alpha".into())]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            transcript.warnings,
+            vec![
+                "secondary ASR does not support keyterm biasing; keyterms ignored".to_owned(),
+                "secondary ASR does not support prompts; prompt ignored".to_owned(),
+            ]
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert!(!String::from_utf8_lossy(&requests[0].body).contains("alpha"));
     }
 
     #[test]
@@ -2989,7 +3295,9 @@ mod tests {
                     agreement_score: None,
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
                 }],
+                warnings: Vec::new(),
             })
         }
     }
@@ -3188,7 +3496,9 @@ mod tests {
                     agreement_score: None,
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
                 }],
+                warnings: vec![format!("{} warning", self.label)],
             })
         }
 
@@ -3278,6 +3588,107 @@ mod tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 4);
         assert_eq!(transcript.utterances.len(), 3);
         assert_eq!(stages.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn chunked_transcriber_deduplicates_window_warnings() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let wav = chunked_audio();
+        let transcript = ChunkedTranscriber::new(
+            Box::new(CountingTranscriber {
+                calls,
+                fail_at: None,
+                label: "model-a",
+            }),
+            1000,
+        )
+        .transcribe(
+            AudioInput {
+                bytes: &wav,
+                media_type: "audio/wav",
+            },
+            &TranscribePolicy::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(transcript.utterances.len(), 3);
+        assert_eq!(transcript.warnings, vec!["model-a warning".to_owned()]);
+    }
+
+    struct WarningTranscriber {
+        warning: &'static str,
+    }
+
+    #[async_trait]
+    impl Transcriber for WarningTranscriber {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<Transcript, TranscribeError> {
+            Ok(Transcript {
+                status: TranscriptStatus::Final,
+                language: Some("en".into()),
+                utterances: vec![Utterance {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: 100,
+                    text: "hello".into(),
+                    speaker: None,
+                    words: vec![Word {
+                        id: uuid::Uuid::new_v4(),
+                        start_ms: 0,
+                        end_ms: 100,
+                        text: "hello".into(),
+                        confidence: Some(0.9),
+                        estimated: false,
+                    }],
+                    agreement_score: None,
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
+                }],
+                warnings: vec![self.warning.to_owned()],
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn rover_propagates_unique_model_warnings() {
+        let transcriber = MultiModelTranscriber::new(vec![
+            (
+                Box::new(WarningTranscriber {
+                    warning: "primary warning",
+                }),
+                1.0,
+            ),
+            (
+                Box::new(WarningTranscriber {
+                    warning: "secondary warning",
+                }),
+                1.0,
+            ),
+            (
+                Box::new(WarningTranscriber {
+                    warning: "primary warning",
+                }),
+                1.0,
+            ),
+        ]);
+        let transcript = transcriber
+            .transcribe(
+                AudioInput {
+                    bytes: b"audio",
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            transcript.warnings,
+            vec!["primary warning".to_owned(), "secondary warning".to_owned()]
+        );
     }
 
     #[tokio::test]
@@ -3433,7 +3844,9 @@ mod tests {
                     agreement_score: None,
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
                 }],
+                warnings: Vec::new(),
             })
         }
 

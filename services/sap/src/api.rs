@@ -508,7 +508,7 @@ pub(crate) struct CreateJob {
     #[schema(value_type = Uuid)]
     audio_id: AudioObjectId,
     #[serde(default)]
-    #[schema(value_type = crate::wire::PolicyInput)]
+    #[schema(value_type = crate::wire::TranscribePolicy)]
     policy: Value,
     #[serde(default)]
     #[schema(nullable = false)]
@@ -554,7 +554,7 @@ async fn create_job(
     } else {
         request.policy
     };
-    validate_policy(&policy)?;
+    sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
     let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
     crate::compliance::validate_backends(&state, &requirements).await?;
     let queue = request.queue.unwrap_or_else(|| "default".into());
@@ -622,23 +622,6 @@ fn map_job_error(error: sap_store::StoreError) -> ApiError {
         sap_store::StoreError::Validation(message) => ApiError::BadRequest(message),
         other => ApiError::from(other),
     }
-}
-
-/// Rejects invalid per-request transcription policy values before jobs are queued.
-pub(crate) fn validate_policy(policy: &Value) -> Result<(), ApiError> {
-    if let Some(value) = policy.get("qa_flag_threshold")
-        && !value.is_null()
-    {
-        let valid = value
-            .as_f64()
-            .is_some_and(|threshold| threshold.is_finite() && (0.0..=1.0).contains(&threshold));
-        if !valid {
-            return Err(ApiError::BadRequest(
-                "qa_flag_threshold must be between 0 and 1".into(),
-            ));
-        }
-    }
-    Ok(())
 }
 
 #[utoipa::path(
@@ -801,26 +784,6 @@ impl IntoResponse for ApiError {
                 };
                 (status, Json(json!({"error": message}))).into_response()
             }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn validates_per_request_qa_flag_threshold() {
-        assert!(validate_policy(&json!({})).is_ok());
-        assert!(validate_policy(&json!({"qa_flag_threshold": 0.0})).is_ok());
-        assert!(validate_policy(&json!({"qa_flag_threshold": 1.0})).is_ok());
-        assert!(validate_policy(&json!({"qa_flag_threshold": null})).is_ok());
-        for invalid in [
-            json!({"qa_flag_threshold": -0.1}),
-            json!({"qa_flag_threshold": 1.1}),
-            json!({"qa_flag_threshold": "0.5"}),
-        ] {
-            assert!(validate_policy(&invalid).is_err());
         }
     }
 }

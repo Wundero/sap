@@ -324,7 +324,7 @@
             "type": "string"
           },
           "policy": {
-            "$ref": "#/components/schemas/PolicyInput"
+            "$ref": "#/components/schemas/TranscribePolicy"
           },
           "rolling_correction": {
             "oneOf": [
@@ -363,7 +363,7 @@
             "type": "string"
           },
           "policy": {
-            "$ref": "#/components/schemas/PolicyInput"
+            "$ref": "#/components/schemas/TranscribePolicy"
           },
           "priority": {
             "format": "int32",
@@ -481,7 +481,7 @@
             "type": "string"
           },
           "policy": {
-            "$ref": "#/components/schemas/PolicyInput"
+            "$ref": "#/components/schemas/TranscribePolicy"
           },
           "rolling_correction": {
             "oneOf": [
@@ -531,7 +531,7 @@
             "type": "string"
           },
           "policy": {
-            "$ref": "#/components/schemas/PolicyInput"
+            "$ref": "#/components/schemas/TranscribePolicy"
           },
           "rolling_correction": {
             "oneOf": [
@@ -1112,6 +1112,63 @@
         ],
         "type": "object"
       },
+      "KeytermEntry": {
+        "oneOf": [
+          {
+            "maxLength": 128,
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "keys": {
+                "items": {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                "maxItems": 128,
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": [
+              "keys"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "KeytermMatch": {
+        "properties": {
+          "confidence": {
+            "type": "number"
+          },
+          "end_index": {
+            "type": "integer"
+          },
+          "key": {
+            "type": "string"
+          },
+          "replaced": {
+            "type": "boolean"
+          },
+          "start_index": {
+            "type": "integer"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "value",
+          "start_index",
+          "end_index",
+          "confidence",
+          "replaced"
+        ],
+        "type": "object"
+      },
       "LiveTicket": {
         "properties": {
           "expires_in_seconds": {
@@ -1283,11 +1340,87 @@
       "Policy": {
         "additionalProperties": true,
         "properties": {
+          "channel_index": {
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "compliance": {
             "$ref": "#/components/schemas/CompliancePolicy"
           },
+          "draft_hints": {
+            "default": false,
+            "type": "boolean"
+          },
+          "keyterms": {
+            "items": {
+              "$ref": "#/components/schemas/KeytermEntry"
+            },
+            "maxItems": 128,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max_speakers": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "min_speakers": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "prompt": {
+            "maxLength": 512,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "qa_flag_threshold": {
-            "type": "number"
+            "maximum": 1,
+            "minimum": 0,
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "speaker_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "speaker_match_threshold": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "stream_id": {
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "type": "object"
@@ -1295,11 +1428,87 @@
       "PolicyInput": {
         "additionalProperties": true,
         "properties": {
+          "channel_index": {
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "compliance": {
             "$ref": "#/components/schemas/CompliancePolicyInput"
           },
+          "draft_hints": {
+            "default": false,
+            "type": "boolean"
+          },
+          "keyterms": {
+            "items": {
+              "$ref": "#/components/schemas/KeytermEntry"
+            },
+            "maxItems": 128,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max_speakers": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "min_speakers": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "prompt": {
+            "maxLength": 512,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "qa_flag_threshold": {
-            "type": "number"
+            "maximum": 1,
+            "minimum": 0,
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "speaker_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "speaker_match_threshold": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "stream_id": {
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "type": "object"
@@ -1788,7 +1997,7 @@
         "additionalProperties": false,
         "properties": {
           "policy": {
-            "$ref": "#/components/schemas/PolicyInput"
+            "$ref": "#/components/schemas/TranscribePolicy"
           }
         },
         "type": "object"
@@ -2072,6 +2281,94 @@
         ],
         "type": "object"
       },
+      "TranscribePolicy": {
+        "additionalProperties": true,
+        "properties": {
+          "channel_index": {
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "compliance": {
+            "$ref": "#/components/schemas/CompliancePolicyInput"
+          },
+          "draft_hints": {
+            "default": false,
+            "type": "boolean"
+          },
+          "keyterms": {
+            "items": {
+              "$ref": "#/components/schemas/KeytermEntry"
+            },
+            "maxItems": 128,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max_speakers": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "min_speakers": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "prompt": {
+            "maxLength": 512,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "qa_flag_threshold": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "speaker_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "speaker_match_threshold": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "stream_id": {
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "Transcript": {
         "description": "A complete transcript for an audio object or session.",
         "properties": {
@@ -2100,6 +2397,13 @@
             "description": "Ordered spoken units.",
             "items": {
               "$ref": "#/components/schemas/TranscriptUtterance"
+            },
+            "type": "array"
+          },
+          "warnings": {
+            "description": "Non-fatal processing notes, such as models that ignored biasing options.",
+            "items": {
+              "type": "string"
             },
             "type": "array"
           }
@@ -2290,6 +2594,13 @@
             "description": "Stable identifier used to revise this unit without replacing the transcript.",
             "format": "uuid",
             "type": "string"
+          },
+          "keyterms": {
+            "description": "Keyterm matches detected in this unit's text.",
+            "items": {
+              "$ref": "#/components/schemas/KeytermMatch"
+            },
+            "type": "array"
           },
           "speaker": {
             "oneOf": [

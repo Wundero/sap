@@ -20,6 +20,9 @@ import type { components } from "./api-types";
 
 type Schemas = components["schemas"];
 
+export type KeytermEntry = Schemas["KeytermEntry"];
+export type KeytermMatch = Schemas["KeytermMatch"];
+export type TranscribePolicy = Schemas["TranscribePolicy"];
 export type RecordingSource = Schemas["Recording"]["source"];
 export type RecordingStatus = Schemas["Recording"]["status"];
 export type RecordingPartStatus = Schemas["RecordingPart"]["status"];
@@ -120,7 +123,7 @@ export class RecordingsClient {
     );
   }
 
-  public async retry(id: string, policy?: Record<string, unknown>): Promise<unknown> {
+  public async retry(id: string, policy?: TranscribePolicy): Promise<unknown> {
     return this.transport.json(`/v1/recordings/${encodeURIComponent(id)}/transcriptions`, {
       method: "POST",
       body: JSON.stringify(policy === undefined ? {} : { policy }),
@@ -457,7 +460,7 @@ export interface RecordingUploadOptions {
   title?: string;
   destination?: string;
   mediaType?: string;
-  policy?: Record<string, unknown>;
+  policy?: TranscribePolicy;
   draftMode?: "server" | "client";
   grant?: DelegatedGrantRequest;
   checksumSha256?: string;

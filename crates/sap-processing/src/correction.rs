@@ -314,8 +314,10 @@ mod tests {
                     agreement_score: None,
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
                 })
                 .collect(),
+            warnings: Vec::new(),
         }
     }
 
@@ -340,11 +342,13 @@ mod tests {
             agreement_score: None,
             flagged_for_review: false,
             contested_spans: Vec::new(),
+            keyterms: Vec::new(),
         };
         Transcript {
             status: TranscriptStatus::Final,
             language: Some("en".into()),
             utterances: vec![utterance],
+            warnings: Vec::new(),
         }
     }
 
@@ -436,7 +440,9 @@ mod tests {
                 agreement_score: None,
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
+                keyterms: Vec::new(),
             }],
+            warnings: Vec::new(),
         };
         let spans = diff_fast_vs_accurate(&fast, &accurate(&["hello", "world"]));
         assert_eq!(spans.len(), 1);

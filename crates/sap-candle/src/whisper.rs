@@ -146,6 +146,7 @@ impl WhisperOutput {
             status: TranscriptStatus::Final,
             language: self.language,
             utterances,
+            warnings: Vec::new(),
         }
     }
 }
@@ -185,6 +186,7 @@ fn utterance_from_segment(segment: &WhisperSegment) -> Utterance {
         agreement_score: None,
         flagged_for_review: false,
         contested_spans: Vec::new(),
+        keyterms: Vec::new(),
     }
 }
 

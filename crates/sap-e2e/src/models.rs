@@ -187,10 +187,11 @@ impl diarization::Diarizer for FakeDiarizer {
     async fn diarize(
         &self,
         samples: &[f32],
+        sample_rate: u32,
         _min_speakers: Option<u32>,
         _max_speakers: Option<u32>,
     ) -> Result<Vec<diarization::DiarizationTurn>, String> {
-        Ok(detect_speech_segments(samples, 16_000)
+        Ok(detect_speech_segments(samples, sample_rate)
             .into_iter()
             .map(|segment| diarization::DiarizationTurn {
                 start: segment.start_seconds,

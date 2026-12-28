@@ -14,6 +14,15 @@ url = "postgres://sap:sap@postgres:5432/sap"
 
 [embedding]
 url = "http://diarization:8082" # optional; provides /embed and /diarize
+# model = "3dspeaker-eres2net-base" # recorded with new speaker samples for re-embedding
+
+[diarization]
+backend = "http" # "http" (current service) or "speakrs"; see docs/diarization-backends.md
+# url = "http://onnx-diarization:8082"
+# model_dir = "/models/speakrs"
+# execution_mode = "cpu" # cpu, cuda, cuda-fast, coreml, coreml-fast, migraphx
+# max_chunk_seconds = 1800
+# overlap_seconds = 10
 
 [wake]
 backend = "text" # or "acoustic" (requires build feature acoustic-wake and model_path)
@@ -166,6 +175,12 @@ audio_snippet_column = "audio"
   `secret_access_key` and the destination fails configuration; `session_token` requires
   both static keys.
 - `SAP_EMBEDDING_URL` or `embedding.url` enables speaker snippet embedding computation.
+  `SAP_EMBEDDING_MODEL` or `embedding.model` records the model id on new samples and triggers
+  background re-embedding of older samples from their retained audio when it changes.
+- `SAP_DIARIZATION_BACKEND=http|speakrs` selects the diarization backend (also
+  `diarization.backend`). `SAP_SPEAKRS_MODEL_DIR`, `SAP_SPEAKRS_MODE`,
+  `SAP_DIARIZATION_MAX_CHUNK_SECONDS`, and `SAP_DIARIZATION_OVERLAP_SECONDS` configure the
+  in-process speakrs backend. See [diarization-backends.md](diarization-backends.md).
 - `SAP_TTS_PRIMARY_URL`, `SAP_TTS_FALLBACK_URL`, and `SAP_TTS_DEFAULT_VOICE` configure
   streaming TTS.
 - `SAP_ASR_PRIMARY_URL`, `SAP_ASR_TERTIARY_URL`, `SAP_ASR_PRIMARY_WEIGHT`,
@@ -229,7 +244,8 @@ audio_snippet_column = "audio"
   audio processing, keyed-hashed for patient-data fields, hash-chained and
   verifiable with `sap audit verify`; lookups use `sap audit query` or
   `GET /v1/audit-records`. `retention_seconds` defaults to six years
-  (`SAP_AUDIT_RETENTION_SECONDS`). Outbox sinks (`cloudtrail_lake` or `webhook`) are
+  (`SAP_AUDIT_RETENTION_SECONDS`) and also governs when retired model weights in the
+  verified cache may be pruned. Outbox sinks (`cloudtrail_lake` or `webhook`) are
   delivered from Postgres after being written in the audit transaction. See
   [model-audit.md](model-audit.md).
 - `SAP_LOG_FILTER` (or standard `RUST_LOG`) configures tracing filters, for example

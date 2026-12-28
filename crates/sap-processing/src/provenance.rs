@@ -37,6 +37,15 @@ impl ModelInfo {
         self
     }
 
+    /// Stable storage identifier for embeddings produced by this model.
+    #[must_use]
+    pub fn storage_id(&self) -> String {
+        match &self.manifest_id {
+            Some(manifest_id) => format!("{}@{}#{}", self.model, self.version, manifest_id),
+            None => format!("{}@{}", self.model, self.version),
+        }
+    }
+
     pub(crate) fn provenance(
         &self,
         purpose: ModelPurpose,

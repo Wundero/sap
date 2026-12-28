@@ -1,0 +1,22 @@
+{
+  "window_ms": 30000,
+  "settings": {
+    "note": "Same-audio comparison of the legacy sherpa-onnx diarization service and the speakrs backend. Start the legacy service on 8082 and the speakrs service on 8083 with DIARIZATION_BACKEND=speakrs."
+  },
+  "models": [
+    {
+      "name": "sherpa-onnx",
+      "kind": "onnx_diarization",
+      "version": "sherpa-onnx-2.0.4+pyannote-segmentation-3.0+3dspeaker",
+      "url": "http://127.0.0.1:8082",
+      "weight": 1.0
+    },
+    {
+      "name": "speakrs",
+      "kind": "onnx_diarization",
+      "version": "speakrs-0.8.1+pyannote-segmentation-3.0+wespeaker-voxceleb-resnet34",
+      "url": "http://127.0.0.1:8083",
+      "weight": 1.0
+    }
+  ]
+}

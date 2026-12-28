@@ -17,6 +17,7 @@ reqwest.workspace = true
 sap-audio = { path = "../sap-audio" }
 sap-audio-store = { path = "../sap-audio-store", features = ["s3"] }
 sap-domain = { path = "../sap-domain" }
+speakrs = { workspace = true, features = ["cpu"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

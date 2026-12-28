@@ -28,8 +28,9 @@ pub struct Config {
     pub asr_tertiary_weight: f32,
     pub asr_window_ms: u64,
     pub qa_flag_threshold: f64,
-    pub diarization_url: Option<String>,
+    pub diarization: Option<DiarizationBackendConfig>,
     pub embedding_url: Option<String>,
+    pub embedding_model: Option<String>,
     pub tts_primary_url: Option<String>,
     pub tts_fallback_url: Option<String>,
     pub tts_default_voice: String,
@@ -180,6 +181,31 @@ pub struct ModelPipelineConfig {
     pub window_ms: u64,
 }
 
+/// Diarization backend selected in configuration.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DiarizationBackendConfig {
+    /// Existing HTTP diarization service using the `/diarize` protocol.
+    Http {
+        /// Base URL of the service.
+        url: String,
+    },
+    /// In-process speakrs backend with chunking for long recordings.
+    Speakrs {
+        /// Directory containing the pinned speakrs model files.
+        model_dir: PathBuf,
+        /// `cpu`, `cuda`, `cuda-fast`, `coreml`, `coreml-fast`, or `migraphx`.
+        execution_mode: String,
+        /// Maximum audio per speakrs run in seconds.
+        max_chunk_seconds: u64,
+        /// Overlap context past each chunk boundary in seconds.
+        overlap_seconds: u64,
+        /// AHC merge threshold passed to speakrs.
+        ahc_threshold: f32,
+        /// Minimum cosine similarity for matching speakers across chunks.
+        cross_chunk_threshold: f32,
+    },
+}
+
 #[derive(Default, Deserialize)]
 struct FileConfig {
     #[serde(default)]
@@ -194,6 +220,8 @@ struct FileConfig {
     worker: WorkerConfig,
     #[serde(default)]
     embedding: EmbeddingConfig,
+    #[serde(default)]
+    diarization: DiarizationFileConfig,
     #[serde(default)]
     tts: TtsConfig,
     #[serde(default)]
@@ -280,6 +308,19 @@ enum DestinationConfig {
 #[derive(Default, Deserialize)]
 struct EmbeddingConfig {
     url: Option<String>,
+    model: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct DiarizationFileConfig {
+    backend: Option<String>,
+    url: Option<String>,
+    model_dir: Option<PathBuf>,
+    execution_mode: Option<String>,
+    max_chunk_seconds: Option<u64>,
+    overlap_seconds: Option<u64>,
+    ahc_threshold: Option<f32>,
+    cross_chunk_threshold: Option<f32>,
 }
 
 #[derive(Default, Deserialize)]
@@ -415,6 +456,7 @@ impl Config {
             return Err("roles must include api and/or worker".into());
         }
         let embedding_url = env_nonempty("SAP_EMBEDDING_URL").or(file.embedding.url);
+        let embedding_model = env_nonempty("SAP_EMBEDDING_MODEL").or(file.embedding.model);
         let tts_primary_url = env_nonempty("SAP_TTS_PRIMARY_URL").or(file.tts.primary_url);
         let tts_fallback_url = env_nonempty("SAP_TTS_FALLBACK_URL").or(file.tts.fallback_url);
         let tts_default_voice = std::env::var("SAP_TTS_DEFAULT_VOICE")
@@ -497,7 +539,52 @@ impl Config {
                 "SAP_QA_FLAG_THRESHOLD/worker.qa_flag_threshold must be between 0 and 1".into(),
             );
         }
-        let diarization_url = env_nonempty("SAP_DIARIZATION_URL").or(file.worker.diarization_url);
+        let diarization_backend = env_nonempty("SAP_DIARIZATION_BACKEND")
+            .or(file.diarization.backend)
+            .unwrap_or_else(|| "http".into());
+        let diarization = match diarization_backend.trim().to_ascii_lowercase().as_str() {
+            "http" | "onnx" | "sherpa" => env_nonempty("SAP_DIARIZATION_URL")
+                .or(file.diarization.url)
+                .or(file.worker.diarization_url)
+                .map(|url| DiarizationBackendConfig::Http { url }),
+            "speakrs" => {
+                let model_dir = env_nonempty("SAP_SPEAKRS_MODEL_DIR")
+                    .map(PathBuf::from)
+                    .or(file.diarization.model_dir)
+                    .ok_or(
+                        "SAP_SPEAKRS_MODEL_DIR or diarization.model_dir is required when diarization.backend = 'speakrs'",
+                    )?;
+                let execution_mode = env_nonempty("SAP_SPEAKRS_MODE")
+                    .or(file.diarization.execution_mode)
+                    .unwrap_or_else(|| "cpu".into());
+                let max_chunk_seconds = env_parse::<u64>("SAP_DIARIZATION_MAX_CHUNK_SECONDS")?
+                    .or(file.diarization.max_chunk_seconds)
+                    .unwrap_or(1_800);
+                let overlap_seconds = env_parse::<u64>("SAP_DIARIZATION_OVERLAP_SECONDS")?
+                    .or(file.diarization.overlap_seconds)
+                    .unwrap_or(10);
+                let ahc_threshold = env_parse::<f32>("SAP_DIARIZATION_AHC_THRESHOLD")?
+                    .or(file.diarization.ahc_threshold)
+                    .unwrap_or(0.6);
+                let cross_chunk_threshold =
+                    env_parse::<f32>("SAP_DIARIZATION_CROSS_CHUNK_THRESHOLD")?
+                        .or(file.diarization.cross_chunk_threshold)
+                        .unwrap_or(0.6);
+                Some(DiarizationBackendConfig::Speakrs {
+                    model_dir,
+                    execution_mode,
+                    max_chunk_seconds,
+                    overlap_seconds,
+                    ahc_threshold,
+                    cross_chunk_threshold,
+                })
+            }
+            other => {
+                return Err(format!(
+                    "unknown SAP_DIARIZATION_BACKEND/diarization.backend: {other}"
+                ));
+            }
+        };
         let compliance = build_compliance(file.compliance)?;
         let audit = build_audit(file.audit)?;
         let model_pipeline = build_model_pipeline(
@@ -551,8 +638,9 @@ impl Config {
             asr_tertiary_weight,
             asr_window_ms,
             qa_flag_threshold,
-            diarization_url,
+            diarization,
             embedding_url,
+            embedding_model,
             tts_primary_url,
             tts_fallback_url,
             tts_default_voice,
@@ -1068,6 +1156,38 @@ fn build_stores(audio: AudioConfig) -> Result<AudioStoreRegistry, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_diarization_backend_and_embedding_model() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [diarization]
+            backend = "speakrs"
+            model_dir = "/models/speakrs"
+            execution_mode = "cuda"
+            max_chunk_seconds = 1200
+            overlap_seconds = 5
+            ahc_threshold = 0.55
+            cross_chunk_threshold = 0.65
+
+            [embedding]
+            model = "speakrs-test-model"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(config.diarization.backend.as_deref(), Some("speakrs"));
+        assert_eq!(
+            config.diarization.model_dir.as_deref(),
+            Some(std::path::Path::new("/models/speakrs"))
+        );
+        assert_eq!(config.diarization.execution_mode.as_deref(), Some("cuda"));
+        assert_eq!(config.diarization.max_chunk_seconds, Some(1200));
+        assert_eq!(config.diarization.overlap_seconds, Some(5));
+        assert_eq!(
+            config.embedding.model.as_deref(),
+            Some("speakrs-test-model")
+        );
+    }
 
     #[test]
     fn cluster_is_disabled_without_configuration() {

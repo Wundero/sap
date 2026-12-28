@@ -1,6 +1,10 @@
 use std::sync::Arc;
 use std::sync::atomic::AtomicU32;
 
+use sap_processing::diarization::{
+    BackendDiarizer, BackendEmbedder, DiarizationBackend, HttpDiarizationBackend,
+    SpeakrsDiarizationBackend, SpeakrsOptions,
+};
 use sap_processing::{
     ChunkedTranscriber, Embedder, HttpDiarizer, HttpEmbedder, ModelCompliance,
     MultiModelTranscriber, PrimaryHttpTranscriber, ProcessingPipeline, SecondaryHttpTranscriber,
@@ -9,7 +13,7 @@ use sap_processing::{
 use sap_server::agent::AgentService;
 use sap_server::api;
 use sap_server::auth::AuthService;
-use sap_server::config::Config;
+use sap_server::config::{Config, DiarizationBackendConfig};
 use sap_server::retention;
 use sap_server::shutdown::{Shutdown, wait_for_drain};
 use sap_server::tts::TtsService;
@@ -37,6 +41,28 @@ fn init_tracing(filter: Option<&str>, format: Option<&str>) {
             .init();
     } else {
         tracing_subscriber::fmt().with_env_filter(filter).init();
+    }
+}
+
+fn build_embedder(
+    embedding_url: Option<String>,
+    embedding_model: Option<String>,
+    diarization_backend: Option<&Arc<dyn DiarizationBackend>>,
+    internal_token: Option<&str>,
+) -> Option<Arc<dyn Embedder>> {
+    if let Some(url) = embedding_url {
+        let mut client = HttpEmbedder::new(url);
+        if let Some(model) = embedding_model {
+            client = client.with_model_id(model);
+        }
+        if let Some(token) = internal_token {
+            client = client.with_token(token);
+        }
+        Some(Arc::new(client) as Arc<dyn Embedder>)
+    } else {
+        diarization_backend
+            .filter(|backend| backend.supports_embeddings())
+            .map(|backend| Arc::new(BackendEmbedder::new(Arc::clone(backend))) as Arc<dyn Embedder>)
     }
 }
 
@@ -106,6 +132,160 @@ async fn run_audit_command(args: &[String]) -> Result<(), Box<dyn std::error::Er
         }
         _ => Err("usage: sap audit verify | sap audit query [--session UUID] [--model ID] [--checksum SHA256] [--override true|false] [--override-reason TEXT] [--purpose STAGE] [--limit N]".into()),
     }
+}
+
+fn run_eval_command(args: &[String]) -> Result<String, Box<dyn std::error::Error>> {
+    use sap_asr_eval::gate::{GateThresholds, GoldenSet, evaluate_gate};
+    use sap_asr_eval::runner::RunRecord;
+    let parsed = sap_asr_eval::cli::parse(
+        args,
+        &[
+            "--golden",
+            "--candidate",
+            "--current",
+            "--thresholds",
+            "--data-dir",
+            "--candidate-system",
+            "--current-system",
+            "--split",
+        ],
+        &["--json"],
+    )
+    .map_err(|message| -> Box<dyn std::error::Error> { message.into() })?;
+    let golden = GoldenSet::load_with_data_dir(
+        parsed.required("--golden")?,
+        parsed.optional("--data-dir").map(std::path::Path::new),
+    )?;
+    let candidate: RunRecord =
+        serde_json::from_slice(&std::fs::read(parsed.required("--candidate")?)?)?;
+    let current: RunRecord =
+        serde_json::from_slice(&std::fs::read(parsed.required("--current")?)?)?;
+    let thresholds = GateThresholds::load(parsed.required("--thresholds")?)?;
+    let split = sap_asr_eval::cli::parse_split(parsed.optional("--split").unwrap_or("test"))
+        .map_err(|message| -> Box<dyn std::error::Error> { message.into() })?;
+    let report = evaluate_gate(
+        &golden,
+        &candidate,
+        &current,
+        &thresholds,
+        split,
+        parsed.optional("--candidate-system"),
+        parsed.optional("--current-system"),
+    )?;
+    let rendered = if parsed.has_flag("--json") {
+        let mut text = serde_json::to_string_pretty(&report)?;
+        text.push('\n');
+        text
+    } else {
+        report.render_text()
+    };
+    if report.passed {
+        Ok(rendered)
+    } else {
+        Err(rendered.into())
+    }
+}
+
+async fn run_models_command(args: &[String]) -> Result<String, Box<dyn std::error::Error>> {
+    let command = args
+        .first()
+        .map(String::as_str)
+        .ok_or("usage: sap models promote --manifest <path> --manifest-dir <dir> | rollback --model <id> --manifest-dir <dir> | list [--model <id>]")?;
+    let rest = &args[1..];
+    let parsed = sap_asr_eval::cli::parse(
+        rest,
+        &["--manifest", "--manifest-dir", "--model", "--database-url"],
+        &["--json"],
+    )
+    .map_err(|message| -> Box<dyn std::error::Error> { message.into() })?;
+    let database_url = parsed
+        .optional("--database-url")
+        .map(str::to_owned)
+        .or_else(|| std::env::var("DATABASE_URL").ok())
+        .ok_or("DATABASE_URL is required")?;
+    let store = Store::connect(&database_url).await?;
+    let output = match command {
+        "promote" => {
+            let manifest = parsed.required("--manifest")?;
+            let manifest_dir = parsed.required("--manifest-dir")?;
+            let outcome = sap_server::model_lifecycle::promote(
+                &store,
+                std::path::Path::new(manifest),
+                std::path::Path::new(manifest_dir),
+            )
+            .await?;
+            let retired = outcome
+                .promotion
+                .retired
+                .as_ref()
+                .map_or_else(|| "none".to_owned(), |version| version.version.clone());
+            format!(
+                "promoted {} {} (active); retired {}\nmanifest: {}\n",
+                outcome.promotion.active.model_id,
+                outcome.promotion.active.version,
+                retired,
+                outcome.manifest_path.display()
+            )
+        }
+        "rollback" => {
+            let model = parsed.required("--model")?;
+            let manifest_dir = parsed.required("--manifest-dir")?;
+            let outcome = sap_server::model_lifecycle::rollback(
+                &store,
+                model,
+                std::path::Path::new(manifest_dir),
+            )
+            .await?;
+            let retired = outcome
+                .promotion
+                .retired
+                .as_ref()
+                .map_or_else(|| "none".to_owned(), |version| version.version.clone());
+            format!(
+                "rolled back {} to {}; retired {}\nmanifest: {}\n",
+                outcome.promotion.active.model_id,
+                outcome.promotion.active.version,
+                retired,
+                outcome.manifest_path.display()
+            )
+        }
+        "list" => {
+            let versions = store
+                .list_model_versions(parsed.optional("--model"))
+                .await?;
+            if parsed.has_flag("--json") {
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "versions": versions.iter().map(|version| serde_json::json!({
+                        "model_id": version.model_id,
+                        "version": version.version,
+                        "checksum": version.checksum,
+                        "active": version.active,
+                        "activated_at": version.activated_at,
+                        "retired_at": version.retired_at,
+                    })).collect::<Vec<_>>()
+                }))?
+            } else {
+                versions
+                    .iter()
+                    .map(|version| {
+                        format!(
+                            "{} {} {} activated={}{}\n",
+                            version.model_id,
+                            version.version,
+                            if version.active { "active" } else { "retired" },
+                            version.activated_at,
+                            version
+                                .retired_at
+                                .as_ref()
+                                .map_or_else(String::new, |at| format!(" retired={at}"))
+                        )
+                    })
+                    .collect::<String>()
+            }
+        }
+        other => return Err(format!("unknown models command {other:?}").into()),
+    };
+    Ok(output)
 }
 
 async fn shutdown_signal() -> std::io::Result<()> {
@@ -181,6 +361,28 @@ fn migrate_on_start() -> Result<bool, String> {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("models") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        match run_models_command(&args).await {
+            Ok(output) => print!("{output}"),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
+    if std::env::args().nth(1).as_deref() == Some("eval") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        match run_eval_command(&args) {
+            Ok(output) => print!("{output}"),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("migrate") {
         init_tracing(None, None);
         let database_url = std::env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is required")?;
@@ -270,14 +472,68 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .await?;
     }
 
-    let embedder: Option<Arc<dyn Embedder>> = config.embedding_url.clone().map(|url| {
-        let client = HttpEmbedder::new(url);
-        let client = match &internal_token {
-            Some(token) => client.with_token(token),
-            None => client,
-        };
-        Arc::new(client) as Arc<dyn Embedder>
-    });
+    let diarization_backend: Option<Arc<dyn DiarizationBackend>> = match &config.diarization {
+        Some(DiarizationBackendConfig::Http { url }) => {
+            let client = HttpDiarizer::new(url.clone());
+            let client = match &internal_token {
+                Some(token) => client.with_token(token),
+                None => client,
+            };
+            Some(Arc::new(HttpDiarizationBackend::new(client)) as Arc<dyn DiarizationBackend>)
+        }
+        Some(DiarizationBackendConfig::Speakrs {
+            model_dir,
+            execution_mode,
+            max_chunk_seconds,
+            overlap_seconds,
+            ahc_threshold,
+            cross_chunk_threshold,
+        }) => {
+            let options = SpeakrsOptions {
+                execution_mode: execution_mode.parse()?,
+                max_chunk_ms: max_chunk_seconds.saturating_mul(1000),
+                overlap_ms: overlap_seconds.saturating_mul(1000),
+                ahc_threshold: *ahc_threshold,
+                cross_chunk_threshold: *cross_chunk_threshold,
+            };
+            let backend = SpeakrsDiarizationBackend::from_dir(model_dir.clone(), options)
+                .map_err(|error| error.to_string())?;
+            Some(Arc::new(backend) as Arc<dyn DiarizationBackend>)
+        }
+        None => None,
+    };
+    let embedder: Option<Arc<dyn Embedder>> = build_embedder(
+        config.embedding_url.clone(),
+        config.embedding_model.clone(),
+        diarization_backend.as_ref(),
+        internal_token.as_deref(),
+    );
+    if let Some(embedder) = embedder.clone() {
+        let reembed_store = store.clone();
+        let audio_stores = config.audio_stores.clone();
+        tokio::spawn(async move {
+            loop {
+                match sap_server::reembedding::reembed_stale_samples(
+                    &reembed_store,
+                    &audio_stores,
+                    embedder.as_ref(),
+                )
+                .await
+                {
+                    Ok(0) => {}
+                    Ok(count) => tracing::info!(
+                        samples = count,
+                        model = embedder.model_id(),
+                        "re-embedded stale speaker samples"
+                    ),
+                    Err(error) => {
+                        tracing::warn!(%error, "speaker sample re-embedding scan failed");
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(6 * 60 * 60)).await;
+            }
+        });
+    }
     let cluster_enabled = config.cluster.is_some();
     let model_runtime = if cluster_enabled {
         sap_server::model_pipeline::load_optional_managed_runtime(
@@ -354,6 +610,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let model_load = Arc::new(AtomicU32::new(0));
     if let Some(handle) = &cluster_handle {
         sap_server::cluster::spawn_load_reporter(handle.clone(), model_load.clone());
+    }
+    if let Some(runtime) = model_runtime.clone()
+        && config.audit.retention_seconds > 0
+    {
+        let retention_seconds = config.audit.retention_seconds;
+        tokio::spawn(async move {
+            sap_server::model_pipeline::run_weight_retention(runtime, retention_seconds).await;
+        });
     }
     let live_transcriber: Option<Arc<dyn Transcriber>> = if model_runtime.is_some() {
         None
@@ -530,16 +794,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let chunked: Box<dyn Transcriber> =
                 Box::new(ChunkedTranscriber::new(base, config.asr_window_ms));
-            match config.diarization_url.clone() {
-                Some(diarization_url) => Arc::new(ProcessingPipeline::new(
+            match &diarization_backend {
+                Some(backend) => Arc::new(ProcessingPipeline::new(
                     chunked,
-                    Some(Box::new({
-                        let client = HttpDiarizer::new(diarization_url);
-                        match &internal_token {
-                            Some(token) => client.with_token(token),
-                            None => client,
-                        }
-                    })),
+                    Some(Box::new(BackendDiarizer::new(backend.clone()))),
                 )),
                 None => Arc::from(chunked),
             }
@@ -667,6 +925,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn http_diarization_without_embedding_url_does_not_expose_an_embedder() {
+        let backend: Arc<dyn DiarizationBackend> = Arc::new(HttpDiarizationBackend::new(
+            HttpDiarizer::new("http://127.0.0.1:8082"),
+        ));
+        assert!(
+            build_embedder(None, None, Some(&backend), None).is_none(),
+            "HTTP diarization without embedding_url must leave embedder unset"
+        );
+        assert!(
+            build_embedder(
+                Some("http://127.0.0.1:8082".into()),
+                Some("3dspeaker".into()),
+                Some(&backend),
+                None,
+            )
+            .is_some()
+        );
+    }
 
     #[test]
     fn live_transcriber_prefers_streaming_models_and_keeps_legacy_fallback() {

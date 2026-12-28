@@ -164,14 +164,80 @@ impl ModelCache {
         let destination = self.cached_path(binding)?;
         let marker = marker_path(&destination, binding);
         if cache_hit(&destination, &marker, binding).await {
+            self.clear_retired(binding).await?;
             return Ok(destination);
         }
         let _guard = self.lock.lock().await;
         if cache_hit(&destination, &marker, binding).await {
+            self.clear_retired(binding).await?;
             return Ok(destination);
         }
         self.download(binding, &destination, &marker).await?;
+        self.clear_retired(binding).await?;
         Ok(destination)
+    }
+
+    /// Marks cached weights as retired at `retired_at_unix_secs`.
+    ///
+    /// Retired weights stay on disk until audit retention expires. Returns
+    /// whether a cached weight file existed to mark.
+    pub async fn mark_retired(
+        &self,
+        binding: &ModelBinding,
+        retired_at_unix_secs: u64,
+    ) -> Result<bool, ModelError> {
+        let destination = self.cached_path(binding)?;
+        if !tokio::fs::metadata(&destination)
+            .await
+            .is_ok_and(|meta| meta.is_file())
+        {
+            return Ok(false);
+        }
+        let marker = retired_marker(&destination)?;
+        tokio::fs::write(&marker, retired_at_unix_secs.to_string())
+            .await
+            .map_err(|error| ModelError::WeightSource(error.to_string()))?;
+        Ok(true)
+    }
+
+    /// Clears a retirement marker when a version becomes active again.
+    pub async fn clear_retired(&self, binding: &ModelBinding) -> Result<(), ModelError> {
+        let destination = self.cached_path(binding)?;
+        let marker = retired_marker(&destination)?;
+        match tokio::fs::remove_file(&marker).await {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(ModelError::WeightSource(error.to_string())),
+        }
+    }
+
+    /// Deletes retired weight directories older than `retention` that are not active.
+    ///
+    /// Active bindings are never touched. Returns the number of cached weight
+    /// directories removed.
+    pub async fn prune_retired(
+        &self,
+        retention: std::time::Duration,
+        active: &[ModelBinding],
+        now_unix_secs: u64,
+    ) -> Result<usize, ModelError> {
+        let active: std::collections::BTreeSet<(String, String, String)> = active
+            .iter()
+            .map(|binding| {
+                (
+                    binding.id.clone(),
+                    binding.version.clone(),
+                    binding.checksum.to_ascii_lowercase(),
+                )
+            })
+            .collect();
+        let root = self.root.clone();
+        let retention_secs = retention.as_secs();
+        tokio::task::spawn_blocking(move || {
+            prune_retired_sync(&root, &active, retention_secs, now_unix_secs)
+        })
+        .await
+        .map_err(|error| ModelError::WeightSource(error.to_string()))?
     }
 
     async fn download(
@@ -281,6 +347,65 @@ impl ModelCache {
             .map_err(|error| ModelError::WeightSource(error.to_string()))?;
         Ok(())
     }
+}
+
+fn retired_marker(destination: &Path) -> Result<PathBuf, ModelError> {
+    let directory = destination
+        .parent()
+        .ok_or_else(|| ModelError::WeightSource("cache path has no directory".into()))?;
+    Ok(directory.join(".retired_at"))
+}
+
+fn prune_retired_sync(
+    root: &Path,
+    active: &std::collections::BTreeSet<(String, String, String)>,
+    retention_secs: u64,
+    now_unix_secs: u64,
+) -> Result<usize, ModelError> {
+    if !root.exists() {
+        return Ok(0);
+    }
+    let mut removed = 0_usize;
+    let read_dir = |path: &Path| -> Result<Vec<std::fs::DirEntry>, ModelError> {
+        std::fs::read_dir(path)
+            .map_err(|error| ModelError::WeightSource(error.to_string()))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| ModelError::WeightSource(error.to_string()))
+    };
+    for model_dir in read_dir(root)? {
+        if !model_dir.path().is_dir() {
+            continue;
+        }
+        let id = model_dir.file_name().to_string_lossy().to_string();
+        for version_dir in read_dir(&model_dir.path())? {
+            if !version_dir.path().is_dir() {
+                continue;
+            }
+            let version = version_dir.file_name().to_string_lossy().to_string();
+            for checksum_dir in read_dir(&version_dir.path())? {
+                if !checksum_dir.path().is_dir() {
+                    continue;
+                }
+                let checksum = checksum_dir.file_name().to_string_lossy().to_string();
+                let marker = checksum_dir.path().join(".retired_at");
+                let Ok(text) = std::fs::read_to_string(&marker) else {
+                    continue;
+                };
+                if active.contains(&(id.clone(), version.clone(), checksum.clone())) {
+                    continue;
+                }
+                let Ok(retired_at) = text.trim().parse::<u64>() else {
+                    continue;
+                };
+                if now_unix_secs.saturating_sub(retired_at) >= retention_secs {
+                    std::fs::remove_dir_all(checksum_dir.path())
+                        .map_err(|error| ModelError::WeightSource(error.to_string()))?;
+                    removed += 1;
+                }
+            }
+        }
+    }
+    Ok(removed)
 }
 
 fn marker_path(destination: &Path, binding: &ModelBinding) -> PathBuf {
@@ -482,5 +607,65 @@ size_bytes = {}
             .unwrap();
         assert!(error.to_string().contains("configured model weight bucket"));
         assert!(error.to_string().contains("other"));
+    }
+
+    #[tokio::test]
+    async fn retired_weights_are_kept_until_retention_and_active_weights_are_protected() {
+        let data_a = b"weights version a";
+        let data_b = b"weights version b";
+        let source = Arc::new(StaticSource::new(data_a));
+        let root =
+            std::env::temp_dir().join(format!("sap-model-retire-test-{}", uuid::Uuid::now_v7()));
+        let cache = ModelCache::new(&root, source);
+        let first = binding(&checksum(data_a), data_a);
+        let path = cache.ensure_cached(&first).await.unwrap();
+        assert!(cache.mark_retired(&first, 1_000).await.unwrap());
+        assert!(path.exists());
+        assert_eq!(
+            cache
+                .prune_retired(std::time::Duration::from_secs(100), &[], 1_050)
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(path.exists());
+        assert_eq!(
+            cache
+                .prune_retired(
+                    std::time::Duration::from_secs(100),
+                    std::slice::from_ref(&first),
+                    2_000
+                )
+                .await
+                .unwrap(),
+            0,
+            "active weights must never be pruned"
+        );
+        assert_eq!(
+            cache
+                .prune_retired(std::time::Duration::from_secs(100), &[], 2_000)
+                .await
+                .unwrap(),
+            1
+        );
+        assert!(!path.exists());
+
+        // A retired version that becomes active again clears its marker.
+        let mut second = first.clone();
+        second.version = "2.0.0".into();
+        second.checksum = checksum(data_b);
+        let cache_b = ModelCache::new(&root, Arc::new(StaticSource::new(data_b)));
+        let second_path = cache_b.ensure_cached(&second).await.unwrap();
+        cache_b.mark_retired(&second, 500).await.unwrap();
+        cache_b.ensure_cached(&second).await.unwrap();
+        assert_eq!(
+            cache
+                .prune_retired(std::time::Duration::from_secs(10), &[], 10_000)
+                .await
+                .unwrap(),
+            0
+        );
+        assert!(second_path.exists());
+        let _ = std::fs::remove_dir_all(root);
     }
 }

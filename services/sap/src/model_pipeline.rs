@@ -334,6 +334,11 @@ impl ModelPipelineRuntime {
                 let weights = prepare_pipeline_weights(&pipeline, &self.cache).await?;
                 let built = self.build_locked(&pipeline, &weights).await?;
                 let loaded = pipeline_model_keys(&pipeline);
+                let previous = self.current.read().await.clone();
+                if let Some(previous) = previous {
+                    self.retire_removed_weights(&previous.bindings, &built.bindings)
+                        .await;
+                }
                 self.supports_source
                     .store(built.transcriber.supports_source(), Ordering::Relaxed);
                 *self.registry.write().await = registry;
@@ -350,6 +355,87 @@ impl ModelPipelineRuntime {
         // retried on every new session or job until the manifests change again.
         *self.stamp.write().await = stamp;
         result.map(|()| true)
+    }
+
+    async fn retire_removed_weights(&self, previous: &ValidatedPipeline, next: &ValidatedPipeline) {
+        let keys: BTreeSet<(String, String, String)> = next
+            .model_bindings()
+            .into_iter()
+            .map(|binding| {
+                (
+                    binding.id.clone(),
+                    binding.version.clone(),
+                    binding.checksum.to_ascii_lowercase(),
+                )
+            })
+            .collect();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        for binding in previous.model_bindings() {
+            let key = (
+                binding.id.clone(),
+                binding.version.clone(),
+                binding.checksum.to_ascii_lowercase(),
+            );
+            if keys.contains(&key) {
+                continue;
+            }
+            match self.cache.mark_retired(binding, now).await {
+                Ok(true) => tracing::info!(
+                    model_id = %binding.id,
+                    version = %binding.version,
+                    checksum = %binding.checksum,
+                    "retired model weights kept for audit retention"
+                ),
+                Ok(false) => {}
+                Err(error) => tracing::warn!(
+                    model_id = %binding.id,
+                    version = %binding.version,
+                    %error,
+                    "could not mark retired model weights"
+                ),
+            }
+        }
+    }
+
+    /// Prunes cached weights retired longer ago than `retention`.
+    pub async fn prune_retired_weights(
+        &self,
+        retention: std::time::Duration,
+    ) -> Result<usize, ModelError> {
+        let bindings: Vec<_> = self
+            .pipeline
+            .read()
+            .await
+            .model_bindings()
+            .into_iter()
+            .cloned()
+            .collect();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        self.cache.prune_retired(retention, &bindings, now).await
+    }
+}
+
+/// Periodically prunes retired model weights once audit retention expires.
+pub async fn run_weight_retention(runtime: Arc<ModelPipelineRuntime>, retention_seconds: u64) {
+    if retention_seconds == 0 {
+        return;
+    }
+    let retention = std::time::Duration::from_secs(retention_seconds);
+    loop {
+        match runtime.prune_retired_weights(retention).await {
+            Ok(deleted) if deleted > 0 => {
+                tracing::info!(deleted, "pruned retired model weights past audit retention");
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "model weight retention failed"),
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
     }
 }
 
@@ -500,6 +586,78 @@ impl Transcriber for DynamicTranscriber {
             .map_err(|error| TranscribeError::new(format!("compliance policy: {error}")))?;
         pipeline.transcriber.transcribe_source(url, policy).await
     }
+}
+
+/// Spawns selected shadow model transcriptions without touching primary output.
+///
+/// The task is detached, errors are only logged, and the primary transcript is
+/// already committed before this is called. Returns the number of selected
+/// shadow models.
+pub fn spawn_shadow_evaluation(
+    pipeline: Arc<BuiltPipeline>,
+    session_key: String,
+    audio: Vec<u8>,
+    media_type: String,
+    policy: TranscribePolicy,
+) -> usize {
+    let selected: Vec<(String, String, String, Arc<dyn Transcriber>)> = pipeline
+        .shadow_for_session(&session_key)
+        .into_iter()
+        .map(|slot| {
+            (
+                slot.model.id.clone(),
+                slot.model.version.clone(),
+                slot.model.checksum.clone(),
+                slot.transcriber.clone(),
+            )
+        })
+        .collect();
+    let count = selected.len();
+    if count == 0 {
+        return 0;
+    }
+    tokio::spawn(async move {
+        let futures = selected
+            .into_iter()
+            .map(|(id, version, checksum, transcriber)| {
+                let audio = &audio;
+                let media_type = &media_type;
+                let policy = &policy;
+                let session_key = &session_key;
+                async move {
+                    let started = std::time::Instant::now();
+                    match transcriber
+                        .transcribe(
+                            AudioInput {
+                                bytes: audio,
+                                media_type,
+                            },
+                            policy,
+                        )
+                        .await
+                    {
+                        Ok(transcript) => tracing::info!(
+                            model_id = %id,
+                            model_version = %version,
+                            model_checksum = %checksum,
+                            session = %session_key,
+                            utterances = transcript.utterances.len(),
+                            latency_ms = started.elapsed().as_millis(),
+                            "shadow evaluation completed"
+                        ),
+                        Err(error) => tracing::warn!(
+                            model_id = %id,
+                            model_version = %version,
+                            session = %session_key,
+                            %error,
+                            "shadow evaluation failed"
+                        ),
+                    }
+                }
+            });
+        futures_util::future::join_all(futures).await;
+    });
+    count
 }
 
 #[cfg(test)]

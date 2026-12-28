@@ -43,7 +43,7 @@ embedding and audio metadata in Postgres. The embedding service contract is
 configured backend (3D-Speaker or speakrs WeSpeaker). Without a configured embedding
 service sample creation returns `503`. Each sample records the embedding model id; when
 the configured model id changes, the server re-embeds stale samples from their retained
-audio (migration `0028_speaker_embedding_model.sql`). See
+audio (migration `0033_speaker_embedding_model.sql`). See
 [diarization-backends.md](diarization-backends.md).
 
 Delete one sample or the entire speaker:

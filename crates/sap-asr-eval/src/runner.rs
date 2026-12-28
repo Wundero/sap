@@ -1818,7 +1818,7 @@ mod tests {
         let result = &record.systems["only"]["one"];
         assert_eq!(result.detected_language(), Some("fr"));
         assert!(result.latency_ms.is_some());
-        assert_eq!(result.audio_ms, Some(2_000));
+        assert_eq!(result.audio_ms, Some(3_000));
         assert_eq!(record.peak_gpu_memory_mb, Some(512));
         assert_eq!(*languages.lock().unwrap(), vec![None]);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -1999,7 +1999,7 @@ mod tests {
         );
         assert!(result.is_usable());
         assert!(result.latency_ms.is_some());
-        assert_eq!(result.audio_ms, Some(2_000));
+        assert_eq!(result.audio_ms, Some(3_000));
     }
 
     #[tokio::test]

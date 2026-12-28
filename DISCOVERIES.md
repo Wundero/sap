@@ -1784,7 +1784,7 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 
 ## Speaker labels, candidate names, and channel settings (issue #52)
 
-- **Candidate names live on the speaker row**: migration `0028_speaker_candidate_names.sql`
+- **Candidate names live on the speaker row**: migration `0032_speaker_candidate_names.sql`
   adds `speakers.candidate_names text[] NOT NULL DEFAULT '{}'`. Speaker creation accepts an
   optional `candidate_names` list, `GET /v1/speakers/{id}` and `POST /v1/speakers` return
   it, and both SDKs expose it. Matching carries the list on `SpeakerCandidate` and returns

@@ -84,7 +84,7 @@ PORT=8083 onnx-diarization
 ### Embedding model changes
 
 `speaker_samples.embedding_model` records the model that produced each stored embedding
-(migration `0028_speaker_embedding_model.sql`; existing rows are `legacy`). `sap-server`
+(migration `0033_speaker_embedding_model.sql`; existing rows are `legacy`). `sap-server`
 runs `reembedding::reembed_stale_samples` at startup and every six hours: samples whose
 recorded model differs from the configured embedder's `model_id()` are re-embedded from
 their retained audio object and updated with the new model id. HTTP embedder deployments

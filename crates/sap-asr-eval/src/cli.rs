@@ -1419,8 +1419,20 @@ mod tests {
             sample_format: hound::SampleFormat::Int,
         };
         let mut writer = hound::WavWriter::create(path, spec).unwrap();
-        for _ in 0..32_000 {
-            writer.write_sample(0_i16).unwrap();
+        for sample in 0..48_000_usize {
+            if (16_000..32_000).contains(&sample) {
+                writer.write_sample(0_i16).unwrap();
+                continue;
+            }
+            let t = sample as f32 / 16_000.0;
+            let envelope = 0.5 + 0.5 * (2.0 * std::f32::consts::PI * 4.0 * t).sin();
+            let f0 = 120.0 + 30.0 * (2.0 * std::f32::consts::PI * 3.0 * t).sin();
+            let signal = 0.7 * (2.0 * std::f32::consts::PI * f0 * t).sin()
+                + 0.3 * (2.0 * std::f32::consts::PI * 2.0 * f0 * t).sin()
+                + 0.2 * (2.0 * std::f32::consts::PI * 3.0 * f0 * t).sin();
+            writer
+                .write_sample((signal * envelope * 0.6 * f32::from(i16::MAX)) as i16)
+                .unwrap();
         }
         writer.finalize().unwrap();
     }
@@ -1503,7 +1515,7 @@ mod tests {
         assert_eq!(result.transcript.as_deref(), Some("hello world"));
         assert_eq!(result.detected_language(), Some("fr"));
         assert!(result.latency_ms.is_some());
-        assert_eq!(result.audio_ms, Some(2_000));
+        assert_eq!(result.audio_ms, Some(3_000));
 
         execute(&args).await.unwrap();
         server.verify().await;

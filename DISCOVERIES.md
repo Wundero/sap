@@ -1538,6 +1538,7 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - **Release PRs need signed commits**: `main` requires verified commits, so the workflow cannot push a runner-created commit. `scripts/create-release-pr.mjs` commits through GitHub's API, producing a GitHub-signed commit, then opens or updates the pull request.
 - **Disallowed actions fail at startup**: this repository restricts Actions to selected actions. A workflow that references an action outside that allowlist (`knope-dev/action`) ends with `startup_failure` and no jobs, even when the action SHA is valid. `knope-dev/action@*` is now in the repository's allowed patterns, alongside the Rust, uv, and Bun setup actions.
 - **Release check job needs `--repo`**: the `require-change` job does not run `actions/checkout`, so `gh pr view`/`gh pr diff` fail with "not a git repository" unless given `--repo "$GITHUB_REPOSITORY"`. The job now passes the repository explicitly.
+- **Knope dry-run does not validate change-file entries**: unknown package keys are silently ignored and invalid bump levels still bump the version with a blank changelog section. `scripts/validate_changesets.py` now checks front matter keys against `knope.toml` packages and levels against `major`/`minor`/`patch` before `knope --dry-run check-changes` runs in CI.
 
 ## S3 IAM role credentials (issue #30)
 

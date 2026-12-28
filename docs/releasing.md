@@ -48,8 +48,9 @@ Reconnect when the event stream drops.
 
 Use `major` for a breaking change, `minor` for a feature, and `patch` for a fix.
 Only the packages named in the file are updated. CI requires every pull request to
-include a change file; documentation and CI-only changes must instead carry the
-`no-release` label.
+include a change file and rejects change files with unknown packages or bump levels
+other than `major`, `minor`, and `patch`; documentation and CI-only changes must
+instead carry the `no-release` label.
 
 Version rules before 1.0 follow Knope's interpretation of semantic versioning:
 breaking (`major`) changes bump the minor number, while features and fixes bump the
@@ -76,7 +77,10 @@ manually. If there are pending change files, it:
 Review the release pull request before merging. Pull requests are checked by the
 `Release changes` workflow, which requires and validates change files without
 modifying the repository. The release PR commit is created through GitHub's API so
-it is signed like a change made in the web UI.
+it is signed like a change made in the web UI. Each run force-updates the
+`automation/prepare-release` branch from the current `main`, so edits made directly
+on the release PR branch are overwritten on the next run; update the generator or
+change files instead.
 
 The workflow uses the `release` environment, which is restricted to `main`. It
 mints a short-lived token from a GitHub App installed only on this repository.

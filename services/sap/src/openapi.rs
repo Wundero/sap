@@ -23,6 +23,7 @@ use crate::auth::{Action, AuthCaller};
         crate::api::upload_audio,
         crate::api::create_job,
         crate::api::get_job,
+        crate::audit::list_audit_records,
         crate::session::create_session,
         crate::session::get_session,
         crate::session::attach_stream,
@@ -88,6 +89,8 @@ use crate::auth::{Action, AuthCaller};
         crate::wire::ChunkAck,
         crate::wire::Conversation,
         crate::wire::CreatedConversation,
+        crate::wire::CandidateNames,
+        crate::wire::ChannelSpeakers,
         crate::wire::CreatedGrant,
         crate::wire::CreatedJob,
         crate::wire::CreatedRecording,
@@ -96,6 +99,8 @@ use crate::auth::{Action, AuthCaller};
         crate::wire::CreatedTtsResource,
         crate::wire::CreatedTurn,
         crate::wire::CreatedWebhookEndpoint,
+        crate::wire::ModelAuditRecord,
+        crate::wire::ModelAuditRecordList,
         sap_domain::DraftAnnotation,
         sap_domain::CorrectionEvent,
         sap_domain::CorrectionSpan,
@@ -389,6 +394,12 @@ mod tests {
     fn public_operations_reference_typed_contracts() {
         let doc = public_document();
         let contracts = [
+            (
+                "/v1/audit-records",
+                "get",
+                None,
+                Some("ModelAuditRecordList"),
+            ),
             (
                 "/v1/sessions/{session_id}/transcript",
                 "get",
@@ -698,6 +709,55 @@ mod tests {
         assert_eq!(
             policy["properties"]["mode"]["type"],
             json!(["string", "null"])
+        );
+        assert_eq!(policy["properties"]["speaker_ids"]["maxItems"], 100);
+        assert_eq!(
+            policy["properties"]["speaker_ids"]["items"]["maxLength"],
+            512
+        );
+        assert_eq!(policy["properties"]["speaker_labels"]["maxProperties"], 128);
+        assert_eq!(
+            policy["properties"]["speaker_labels"]["additionalProperties"]["maxLength"],
+            128
+        );
+        assert_eq!(
+            policy["properties"]["replace_labels_in_transcript"]["default"],
+            true
+        );
+        assert_eq!(policy["properties"]["channel_speakers"]["maxItems"], 64);
+        assert_eq!(
+            policy["properties"]["channel_speakers"]["items"]["$ref"],
+            "#/components/schemas/ChannelSpeakers"
+        );
+        let channel_speakers = &schemas["ChannelSpeakers"];
+        assert_eq!(
+            channel_speakers["properties"]["speaker_labels"]["maxProperties"],
+            128
+        );
+        assert_eq!(
+            channel_speakers["properties"]["speaker_labels"]["additionalProperties"]["maxLength"],
+            128
+        );
+        let candidate_names = &schemas["CandidateNames"];
+        assert_eq!(candidate_names["maxItems"], 128);
+        assert_eq!(candidate_names["items"]["maxLength"], 128);
+        assert_eq!(
+            schemas["CreateSpeaker"]["properties"]["candidate_names"]["oneOf"][1]["$ref"],
+            "#/components/schemas/CandidateNames"
+        );
+        assert_required(
+            &schemas["CreatedSpeaker"],
+            &["id", "external_id", "candidate_names"],
+        );
+        assert_required(
+            &schemas["Speaker"],
+            &[
+                "id",
+                "external_id",
+                "display_name",
+                "candidate_names",
+                "samples",
+            ],
         );
         let find_replace = &schemas["FindReplaceEntry"];
         assert_required(find_replace, &["key", "value"]);

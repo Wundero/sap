@@ -1,8 +1,10 @@
 //! Unified speech platform server roles and API.
+#![recursion_limit = "256"]
 
 pub mod admin;
 pub mod agent;
 pub mod api;
+pub mod audit;
 pub mod auth;
 pub mod backends;
 pub mod cluster;

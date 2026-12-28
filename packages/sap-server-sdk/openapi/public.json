@@ -18,6 +18,75 @@
         ],
         "type": "object"
       },
+      "CandidateNames": {
+        "items": {
+          "maxLength": 128,
+          "type": "string"
+        },
+        "maxItems": 128,
+        "type": "array"
+      },
+      "ChannelSpeakers": {
+        "additionalProperties": true,
+        "description": "Per-channel speaker settings overriding top-level policy fields for that channel; absent fields fall back to request settings.",
+        "properties": {
+          "max_speakers": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "min_speakers": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "replace_labels_in_transcript": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "speaker_ids": {
+            "items": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "speaker_labels": {
+            "additionalProperties": {
+              "maxLength": 128,
+              "type": "string"
+            },
+            "maxProperties": 128,
+            "propertyNames": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "speaker_match_threshold": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "ChunkAck": {
         "properties": {
           "bytes_acked": {
@@ -549,6 +618,16 @@
       "CreateSpeaker": {
         "additionalProperties": false,
         "properties": {
+          "candidate_names": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CandidateNames"
+              }
+            ]
+          },
           "display_name": {
             "type": [
               "string",
@@ -867,6 +946,9 @@
       },
       "CreatedSpeaker": {
         "properties": {
+          "candidate_names": {
+            "$ref": "#/components/schemas/CandidateNames"
+          },
           "external_id": {
             "type": "string"
           },
@@ -880,7 +962,8 @@
         },
         "required": [
           "id",
-          "external_id"
+          "external_id",
+          "candidate_names"
         ],
         "type": "object"
       },
@@ -1222,6 +1305,136 @@
         ],
         "type": "object"
       },
+      "ModelAuditRecord": {
+        "properties": {
+          "checksum": {
+            "type": "string"
+          },
+          "compliance": {
+            "properties": {
+              "allow_foreign_residency": {
+                "type": "boolean"
+              },
+              "level": {
+                "enum": [
+                  "local",
+                  "private",
+                  "baa",
+                  "open"
+                ],
+                "type": "string"
+              },
+              "overridden": {
+                "type": "boolean"
+              },
+              "override_reason_hash": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "zero_retention": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "level",
+              "zero_retention",
+              "allow_foreign_residency",
+              "overridden",
+              "override_reason_hash"
+            ],
+            "type": "object"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "event_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "job_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model_id": {
+            "type": "string"
+          },
+          "model_version": {
+            "type": "string"
+          },
+          "parameters": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "prev_hash": {
+            "type": "string"
+          },
+          "purpose": {
+            "type": "string"
+          },
+          "record_hash": {
+            "type": "string"
+          },
+          "seq": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "session_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "subject_hash": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "seq",
+          "id",
+          "event_id",
+          "session_id",
+          "job_id",
+          "model_id",
+          "model_version",
+          "checksum",
+          "purpose",
+          "compliance",
+          "subject_hash",
+          "parameters",
+          "prev_hash",
+          "record_hash",
+          "created_at"
+        ],
+        "type": "object"
+      },
+      "ModelAuditRecordList": {
+        "properties": {
+          "records": {
+            "items": {
+              "$ref": "#/components/schemas/ModelAuditRecord"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "records"
+        ],
+        "type": "object"
+      },
       "ModelDescriptor": {
         "properties": {
           "attribution": {
@@ -1434,13 +1647,23 @@
       },
       "Policy": {
         "additionalProperties": true,
-        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged.",
+        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged.",
         "properties": {
           "channel_index": {
             "maximum": 65535,
             "minimum": 0,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "channel_speakers": {
+            "items": {
+              "$ref": "#/components/schemas/ChannelSpeakers"
+            },
+            "maxItems": 64,
+            "type": [
+              "array",
               "null"
             ]
           },
@@ -1509,11 +1732,32 @@
               "null"
             ]
           },
+          "replace_labels_in_transcript": {
+            "default": true,
+            "type": "boolean"
+          },
           "speaker_ids": {
             "items": {
+              "maxLength": 512,
               "type": "string"
             },
+            "maxItems": 100,
             "type": "array"
+          },
+          "speaker_labels": {
+            "additionalProperties": {
+              "maxLength": 128,
+              "type": "string"
+            },
+            "maxProperties": 128,
+            "propertyNames": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "speaker_match_threshold": {
             "maximum": 1,
@@ -1539,13 +1783,23 @@
       },
       "PolicyInput": {
         "additionalProperties": true,
-        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged.",
+        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged.",
         "properties": {
           "channel_index": {
             "maximum": 65535,
             "minimum": 0,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "channel_speakers": {
+            "items": {
+              "$ref": "#/components/schemas/ChannelSpeakers"
+            },
+            "maxItems": 64,
+            "type": [
+              "array",
               "null"
             ]
           },
@@ -1614,11 +1868,32 @@
               "null"
             ]
           },
+          "replace_labels_in_transcript": {
+            "default": true,
+            "type": "boolean"
+          },
           "speaker_ids": {
             "items": {
+              "maxLength": 512,
               "type": "string"
             },
+            "maxItems": 100,
             "type": "array"
+          },
+          "speaker_labels": {
+            "additionalProperties": {
+              "maxLength": 128,
+              "type": "string"
+            },
+            "maxProperties": 128,
+            "propertyNames": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "speaker_match_threshold": {
             "maximum": 1,
@@ -2359,6 +2634,9 @@
       },
       "Speaker": {
         "properties": {
+          "candidate_names": {
+            "$ref": "#/components/schemas/CandidateNames"
+          },
           "display_name": {
             "type": [
               "string",
@@ -2406,6 +2684,7 @@
           "id",
           "external_id",
           "display_name",
+          "candidate_names",
           "samples"
         ],
         "type": "object"
@@ -2429,13 +2708,23 @@
       },
       "TranscribePolicy": {
         "additionalProperties": true,
-        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged.",
+        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged.",
         "properties": {
           "channel_index": {
             "maximum": 65535,
             "minimum": 0,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "channel_speakers": {
+            "items": {
+              "$ref": "#/components/schemas/ChannelSpeakers"
+            },
+            "maxItems": 64,
+            "type": [
+              "array",
               "null"
             ]
           },
@@ -2504,11 +2793,32 @@
               "null"
             ]
           },
+          "replace_labels_in_transcript": {
+            "default": true,
+            "type": "boolean"
+          },
           "speaker_ids": {
             "items": {
+              "maxLength": 512,
               "type": "string"
             },
+            "maxItems": 100,
             "type": "array"
+          },
+          "speaker_labels": {
+            "additionalProperties": {
+              "maxLength": 128,
+              "type": "string"
+            },
+            "maxProperties": 128,
+            "propertyNames": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "speaker_match_threshold": {
             "maximum": 1,
@@ -3159,6 +3469,96 @@
         "summary": "Upload complete audio",
         "tags": [
           "audio"
+        ]
+      }
+    },
+    "/v1/audit-records": {
+      "get": {
+        "operationId": "listAuditRecords",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "session_id",
+            "required": false,
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "model",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "checksum",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "override",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "override_reason",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "purpose",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelAuditRecordList"
+                }
+              }
+            },
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "List model audit records",
+        "tags": [
+          "audit"
         ]
       }
     },

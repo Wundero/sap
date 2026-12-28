@@ -13,9 +13,9 @@ use sap_domain::{
     TranscriptStatus,
 };
 use sap_processing::{
-    AudioInput, StreamingAudioDecoder, TranscribePolicy, Transcriber, annotate_keyterms,
-    audio_duration_ms, decode_pcm16k, ensure_model_provenance, merge_model_provenance,
-    pcm16k_to_wav, postprocess_transcript,
+    AudioInput, ComplianceRequirements, StreamingAudioDecoder, TranscribePolicy, Transcriber,
+    ValidatedPipeline, annotate_keyterms, audio_duration_ms, decode_pcm16k,
+    ensure_model_provenance, merge_model_provenance, pcm16k_to_wav, postprocess_transcript,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -103,6 +103,9 @@ pub(crate) async fn create_session(
     crate::speaker_sources::validate_policy(&state, owner, &mut policy, &requirements).await?;
     crate::compliance::validate_backends(&state, &requirements).await?;
     let Some(key) = key else {
+        let mut audit_records =
+            crate::audit::plan_session_audit(&state, &requirements, &policy, None, None, None)
+                .await?;
         let reservation = crate::quotas::Reservation::create(
             &state,
             owner,
@@ -122,6 +125,14 @@ pub(crate) async fn create_session(
                 policy,
             )
             .await?;
+        for record in &mut audit_records {
+            record.session_id = Some(id);
+        }
+        if let Err(error) = crate::audit::append_session_audit(&state, owner, &audit_records).await
+        {
+            let _ = state.store.delete_recording(owner, recording_id).await;
+            return Err(error);
+        }
         if let Err(error) = state
             .store
             .set_session_quota_reservation(owner, id, reservation.id())
@@ -143,10 +154,17 @@ pub(crate) async fn create_session(
     let id = SessionId::new();
     let recording_id = sap_domain::RecordingId::new();
     let reservation_id = Uuid::now_v7();
+    let audit_records =
+        crate::audit::plan_session_audit(&state, &requirements, &policy, None, Some(id), None)
+            .await?;
+    let sinks = state.audit.sink_names();
     let result = state
         .store
         .idempotent(owner, "sessions.create", &key, &fingerprint, |tx| {
             let destination = destination.clone();
+            let policy = policy.clone();
+            let audit_records = audit_records.clone();
+            let sinks = sinks.clone();
             Box::pin(async move {
                 sap_store::reserve_quota_in_tx(
                     tx,
@@ -170,6 +188,7 @@ pub(crate) async fn create_session(
                     policy,
                 )
                 .await?;
+                sap_store::append_model_audit_tx(tx, owner, &audit_records, &sinks).await?;
                 sap_store::set_session_quota_reservation_tx(tx, owner, id, reservation_id).await?;
                 sap_store::create_recording_tx(
                     tx,
@@ -465,6 +484,8 @@ pub(crate) struct LiveSession {
     owner: ResourceOwner,
     record: sap_store::SessionRecord,
     policy: TranscribePolicy,
+    requirements: ComplianceRequirements,
+    current_bindings: Option<ValidatedPipeline>,
     transcriber: Option<Arc<dyn Transcriber>>,
     tracks: HashMap<TrackKey, LiveTrack>,
 }
@@ -491,16 +512,48 @@ impl LiveSession {
             .compliance
             .check_profiles(&requirements)
             .map_err(|error| error.to_string())?;
-        let transcriber = match &state.pipeline {
-            Some(runtime) => Some(
-                runtime
+        let subject_ref = state
+            .store
+            .session_user_ref(owner, record.id)
+            .await
+            .unwrap_or(None);
+        let (transcriber, current_bindings) = match &state.pipeline {
+            Some(runtime) => {
+                let built = runtime
                     .pipeline_for(&requirements)
                     .await
-                    .map_err(|error| format!("compliance policy: {error}"))?
-                    .asr
-                    .clone(),
-            ),
-            None => state.live_transcriber.clone(),
+                    .map_err(|error| format!("compliance policy: {error}"))?;
+                let records = crate::audit::pipeline_audit_records(
+                    &built.bindings,
+                    Some(runtime.window_ms()),
+                    state.compliance.embedder.is_some(),
+                    &requirements,
+                    &record.policy,
+                    &subject_ref,
+                    Some(record.id),
+                    None,
+                );
+                crate::audit::ensure_audit_current(state, owner, Some(record.id), None, &records)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                (Some(built.asr.clone()), Some(built.bindings.clone()))
+            }
+            None => {
+                let records = crate::audit::plan_session_audit(
+                    state,
+                    &requirements,
+                    &record.policy,
+                    subject_ref.clone(),
+                    Some(record.id),
+                    None,
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+                crate::audit::ensure_audit_current(state, owner, Some(record.id), None, &records)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                (state.live_transcriber.clone(), None)
+            }
         };
         let provisional = state
             .store
@@ -619,6 +672,8 @@ impl LiveSession {
             owner,
             record,
             policy,
+            requirements,
+            current_bindings,
             transcriber,
             tracks,
         })
@@ -680,6 +735,40 @@ impl LiveSession {
         stream_id: u16,
         channel_index: u16,
     ) -> Result<Option<LiveUpdate>, String> {
+        if let Some(runtime) = &state.pipeline {
+            let built = runtime
+                .pipeline_for(&self.requirements)
+                .await
+                .map_err(|error| format!("compliance policy: {error}"))?;
+            if self.current_bindings.as_ref() != Some(&built.bindings) {
+                let subject_ref = state
+                    .store
+                    .session_user_ref(self.owner, self.record.id)
+                    .await
+                    .unwrap_or(None);
+                let records = crate::audit::pipeline_audit_records(
+                    &built.bindings,
+                    Some(runtime.window_ms()),
+                    state.compliance.embedder.is_some(),
+                    &self.requirements,
+                    &self.record.policy,
+                    &subject_ref,
+                    Some(self.record.id),
+                    None,
+                );
+                crate::audit::ensure_audit_current(
+                    state,
+                    self.owner,
+                    Some(self.record.id),
+                    None,
+                    &records,
+                )
+                .await
+                .map_err(|error| error.to_string())?;
+                self.transcriber = Some(built.asr.clone());
+                self.current_bindings = Some(built.bindings.clone());
+            }
+        }
         let Some(transcriber) = self.transcriber.clone() else {
             return Ok(None);
         };

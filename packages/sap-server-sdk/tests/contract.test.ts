@@ -126,7 +126,7 @@ function expectedOperations() {
 describe("generated low-level operations", () => {
   test("every public OpenAPI method and path has a generated operation", () => {
     const expected = expectedOperations();
-    expect(expected.size).toBe(53);
+    expect(expected.size).toBe(54);
     expect(Object.keys(operations).sort()).toEqual([...expected.keys()].sort());
 
     const client = createGeneratedClient({
@@ -395,6 +395,58 @@ describe("generated Zod contracts", () => {
     ).toBe(false);
   });
 
+  test("speaker labels, channel settings, and candidate names validate", () => {
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        speaker_labels: { alice: "Clinician" },
+        replace_labels_in_transcript: false,
+        channel_speakers: [
+          { speaker_ids: ["alice"], speaker_match_threshold: 0.8 },
+          { speaker_labels: { bob: "Patient" }, replace_labels_in_transcript: true },
+        ],
+      }).success,
+    ).toBe(true);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        channel_speakers: [{ speaker_match_threshold: 2 }],
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.CreateSpeakerSchema.safeParse({
+        external_id: "alice",
+        display_name: "Alice",
+        candidate_names: ["Dr. Alice Smith", "Alice Smith"],
+      }).success,
+    ).toBe(true);
+    expect(
+      generatedZod.CreateSpeakerSchema.safeParse({
+        external_id: "alice",
+        candidate_names: ["x".repeat(129)],
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.CreateSpeakerSchema.safeParse({
+        external_id: "alice",
+        candidate_names: Array.from({ length: 129 }, (_, index) => `name-${index}`),
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        speaker_labels: { alice: "x".repeat(129) },
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        channel_speakers: Array.from({ length: 65 }, () => ({})),
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        channel_speakers: [{ speaker_labels: { alice: "x".repeat(129) } }],
+      }).success,
+    ).toBe(false);
+  });
+
   test("generated Zod source is up to date with openapi/public.json", () => {
     const sdkRoot = fileURLToPath(new URL("..", import.meta.url));
     const result = Bun.spawnSync(["bun", "scripts/generate-zod.mjs", "--check"], {
@@ -489,8 +541,8 @@ describe("SDK wrapper coverage", () => {
     const excluded = Object.keys(WRAPPER_EXCLUSIONS);
     const uncovered = allOperations.filter((operationId) => !wrapped.has(operationId)).sort();
 
-    expect(allOperations).toHaveLength(53);
-    expect(wrapped.size).toBe(46);
+    expect(allOperations).toHaveLength(54);
+    expect(wrapped.size).toBe(47);
     expect(excluded).toHaveLength(7);
     expect(new Set(excluded).size).toBe(excluded.length);
     expect(wrapped.size + excluded.length).toBe(allOperations.length);

@@ -204,11 +204,30 @@ fn schemas() -> Value {
                                 }
                             ]
                         },
+                        "SpeakerSourceSelection": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["name"],
+                            "properties": {
+                                "name": {"type": "string", "maxLength": 128},
+                                "user_ids": {
+                                    "type": "array",
+                                    "maxItems": 100,
+                                    "items": {"type": "string", "maxLength": 512}
+                                }
+                            }
+                        },
                         "PolicyInput": {
                             "type": "object",
                             "additionalProperties": true,
                             "properties": {
-                                "compliance": {"$ref": "#/components/schemas/CompliancePolicyInput"}
+                                "compliance": {"$ref": "#/components/schemas/CompliancePolicyInput"},
+                                "speaker_ids": {
+                                    "type": "array",
+                                    "maxItems": 100,
+                                    "items": {"type": "string", "maxLength": 512}
+                                },
+                                "speaker_source": {"$ref": "#/components/schemas/SpeakerSourceSelection"}
                             }
                         },
                         "CompliancePolicy": {
@@ -548,6 +567,10 @@ fn schemas() -> Value {
                                     "utterances": {
                                         "type": "array",
                                         "items": {"$ref": "#/components/schemas/TranscriptUtterance"}
+                                    },
+                                    "skipped_speaker_ids": {
+                                        "type": "array",
+                                        "items": {"type": "string"}
                                     }
                                 }
                             },
@@ -2083,6 +2106,15 @@ mod tests {
         assert_eq!(
             transcript["properties"]["utterances"]["items"]["$ref"],
             "#/components/schemas/TranscriptUtterance"
+        );
+        assert_eq!(
+            transcript["properties"]["skipped_speaker_ids"]["items"]["type"],
+            "string"
+        );
+        let policy = &schemas["PolicyInput"];
+        assert_eq!(
+            policy["properties"]["speaker_source"]["$ref"],
+            "#/components/schemas/SpeakerSourceSelection"
         );
         let utterance = &schemas["TranscriptUtterance"];
         assert_required(

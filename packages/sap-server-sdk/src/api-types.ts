@@ -1112,10 +1112,14 @@ export interface components {
         };
         Policy: {
             compliance?: components["schemas"]["CompliancePolicy"];
+        } & {
             [key: string]: unknown;
         };
         PolicyInput: {
             compliance?: components["schemas"]["CompliancePolicyInput"];
+            speaker_ids?: string[];
+            speaker_source?: components["schemas"]["SpeakerSourceSelection"];
+        } & {
             [key: string]: unknown;
         };
         Recording: {
@@ -1270,8 +1274,13 @@ export interface components {
                 size_bytes: number;
             }[];
         };
+        SpeakerSourceSelection: {
+            name: string;
+            user_ids?: string[];
+        };
         Transcript: {
             language: string | null;
+            skipped_speaker_ids?: string[];
             /** @enum {string} */
             status: "provisional" | "final" | "superseded";
             utterances: components["schemas"]["TranscriptUtterance"][];

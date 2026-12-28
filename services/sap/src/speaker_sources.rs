@@ -26,6 +26,8 @@ use crate::api::{ApiError, AppState};
 
 /// Default cache lifetime for fetched API snippets when `Cache-Control` is absent (2 hours).
 pub const DEFAULT_CACHE_TTL_SECONDS: u64 = 7200;
+/// Maximum accepted cache lifetime for configured and response TTLs (24 hours).
+pub const MAX_CACHE_TTL_SECONDS: u64 = 24 * 60 * 60;
 /// Maximum size of one fetched audio snippet.
 pub const MAX_SNIPPET_BYTES: usize = 10 * 1024 * 1024;
 /// Maximum length of a source name.
@@ -40,9 +42,12 @@ pub const API_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 pub const POSTGRES_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Timeout for an external Postgres query.
 pub const POSTGRES_QUERY_TIMEOUT: Duration = Duration::from_secs(15);
+/// Maximum total audio bytes read from one external Postgres source per request.
+pub const MAX_POSTGRES_SNIPPETS_BYTES: usize = 64 * 1024 * 1024;
 
 /// Source configuration loaded from the server TOML file.
 #[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct SpeakerSourcesConfig {
     /// Deployment-wide fallback cache lifetime in seconds when `Cache-Control` is absent.
     pub default_cache_ttl_seconds: Option<u64>,
@@ -53,7 +58,7 @@ pub(crate) struct SpeakerSourcesConfig {
 
 /// One named speaker source definition.
 #[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum SpeakerSourceConfig {
     /// HTTP JSON-free snippet API.
     #[serde(alias = "external_api")]
@@ -196,7 +201,9 @@ impl SpeakerSource for StoredSpeakerSource {
                 continue;
             }
             if entry.embeddings.is_empty() {
-                skipped_speaker_ids.push(external_id);
+                if restricted {
+                    skipped_speaker_ids.push(external_id);
+                }
                 continue;
             }
             candidates.push(SpeakerCandidate {
@@ -362,6 +369,9 @@ impl SnippetCache {
         if ttl.is_zero() || bytes.len() > 64 * 1024 * 1024 {
             return;
         }
+        let Some(expires_at) = now.checked_add(ttl) else {
+            return;
+        };
         let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
         Self::purge_expired(&mut state, now);
         if bytes.len() > state.max_bytes {
@@ -391,7 +401,7 @@ impl SnippetCache {
             CachedSnippet {
                 bytes,
                 media_type,
-                expires_at: now + ttl,
+                expires_at,
             },
         );
     }
@@ -601,7 +611,8 @@ impl ExternalApiSource {
             .map(CacheControl::parse);
         let cache_ttl = cache_control
             .as_ref()
-            .and_then(|control| control.ttl(self.cache_ttl()));
+            .and_then(|control| control.ttl(self.cache_ttl()))
+            .map(|ttl| ttl.min(MAX_CACHE_TTL_SECONDS));
         let mut response = response;
         let mut bytes = Vec::new();
         loop {
@@ -782,66 +793,103 @@ impl ExternalPostgresSource {
                 self.name
             ))
         })?;
-        let mut tx = connection.begin().await.map_err(|_| {
+        let mut tx = tokio::time::timeout(POSTGRES_QUERY_TIMEOUT, async {
+            let mut tx = connection.begin().await.map_err(|_| {
+                SpeakerSourceError::new(format!(
+                    "speaker source '{}': postgres transaction failed",
+                    self.name
+                ))
+            })?;
+            sqlx::query("SET TRANSACTION READ ONLY")
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| {
+                    SpeakerSourceError::new(format!(
+                        "speaker source '{}': postgres read-only transaction failed",
+                        self.name
+                    ))
+                })?;
+            sqlx::query("SET LOCAL statement_timeout = '15s'")
+                .execute(&mut *tx)
+                .await
+                .map_err(|_| {
+                    SpeakerSourceError::new(format!(
+                        "speaker source '{}': postgres timeout setup failed",
+                        self.name
+                    ))
+                })?;
+            Ok::<_, SpeakerSourceError>(tx)
+        })
+        .await
+        .map_err(|_| {
             SpeakerSourceError::new(format!(
-                "speaker source '{}': postgres transaction failed",
+                "speaker source '{}': postgres transaction setup timed out",
                 self.name
             ))
-        })?;
-        sqlx::query("SET TRANSACTION READ ONLY")
-            .execute(&mut *tx)
-            .await
-            .map_err(|_| {
-                SpeakerSourceError::new(format!(
-                    "speaker source '{}': postgres read-only transaction failed",
-                    self.name
-                ))
-            })?;
-        sqlx::query("SET LOCAL statement_timeout = '15s'")
-            .execute(&mut *tx)
-            .await
-            .map_err(|_| {
-                SpeakerSourceError::new(format!(
-                    "speaker source '{}': postgres timeout setup failed",
-                    self.name
-                ))
-            })?;
-        let rows = tokio::time::timeout(
-            POSTGRES_QUERY_TIMEOUT,
-            sqlx::query(sqlx::AssertSqlSafe(sql))
-                .bind(user_ids)
-                .fetch_all(&mut *tx),
-        )
+        })??;
+        let output = tokio::time::timeout(POSTGRES_QUERY_TIMEOUT, async {
+            let mut output = Vec::new();
+            let mut total_bytes = 0_usize;
+            {
+                let mut rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+                    .bind(user_ids)
+                    .fetch(&mut *tx);
+                while let Some(row) = futures_util::TryStreamExt::try_next(&mut rows)
+                    .await
+                    .map_err(|_| {
+                        SpeakerSourceError::new(format!(
+                            "speaker source '{}': postgres query failed",
+                            self.name
+                        ))
+                    })?
+                {
+                    let user_id: String = row.try_get(1).map_err(|_| {
+                        SpeakerSourceError::new(format!(
+                            "speaker source '{}': invalid user id column",
+                            self.name
+                        ))
+                    })?;
+                    let audio: Vec<u8> = row.try_get(0).map_err(|_| {
+                        SpeakerSourceError::new(format!(
+                            "speaker source '{}': audio column is not bytea",
+                            self.name
+                        ))
+                    })?;
+                    if audio.len() > MAX_SNIPPET_BYTES {
+                        tracing::warn!(
+                            source = %self.name,
+                            user_id = %user_id,
+                            "speaker snippet exceeds size limit; skipping"
+                        );
+                        continue;
+                    }
+                    if total_bytes.saturating_add(audio.len()) > MAX_POSTGRES_SNIPPETS_BYTES {
+                        tracing::warn!(
+                            source = %self.name,
+                            "speaker snippets exceed total size limit; stopping"
+                        );
+                        break;
+                    }
+                    total_bytes += audio.len();
+                    output.push((user_id, audio));
+                }
+            }
+            Ok::<_, SpeakerSourceError>(output)
+        })
         .await
         .map_err(|_| {
             SpeakerSourceError::new(format!(
                 "speaker source '{}': postgres query timed out",
                 self.name
             ))
-        })?
-        .map_err(|_| {
-            SpeakerSourceError::new(format!(
-                "speaker source '{}': postgres query failed",
-                self.name
-            ))
-        })?;
-        let _ = tx.rollback().await;
-        let mut output = Vec::with_capacity(rows.len());
-        for row in rows {
-            let user_id: String = row.try_get(1).map_err(|_| {
-                SpeakerSourceError::new(format!(
-                    "speaker source '{}': invalid user id column",
-                    self.name
-                ))
-            })?;
-            let audio: Vec<u8> = row.try_get(0).map_err(|_| {
-                SpeakerSourceError::new(format!(
-                    "speaker source '{}': audio column is not bytea",
-                    self.name
-                ))
-            })?;
-            output.push((user_id, audio));
+        })??;
+        if tokio::time::timeout(POSTGRES_QUERY_TIMEOUT, tx.rollback())
+            .await
+            .is_err()
+        {
+            tracing::warn!(source = %self.name, "postgres rollback timed out");
         }
+        drop(connection);
         Ok(output)
     }
 }
@@ -873,13 +921,11 @@ impl SpeakerSource for ExternalPostgresSource {
                 continue;
             };
             let mut embeddings = Vec::new();
-            let mut undecodable = false;
             for bytes in snippets {
                 if sap_processing::decode_pcm16k(&bytes, "audio/wav")
                     .await
                     .is_err()
                 {
-                    undecodable = true;
                     continue;
                 }
                 let embedding = embedder
@@ -896,10 +942,8 @@ impl SpeakerSource for ExternalPostgresSource {
                     })?;
                 embeddings.push(embedding);
             }
-            if undecodable {
-                skipped_speaker_ids.push(user_id.clone());
-            }
             if embeddings.is_empty() {
+                skipped_speaker_ids.push(user_id.clone());
                 continue;
             }
             candidates.push(SpeakerCandidate {
@@ -976,6 +1020,11 @@ pub(crate) fn build_registry(
     let default_ttl = config
         .default_cache_ttl_seconds
         .unwrap_or(DEFAULT_CACHE_TTL_SECONDS);
+    if default_ttl > MAX_CACHE_TTL_SECONDS {
+        return Err(format!(
+            "speaker_sources.default_cache_ttl_seconds must be at most {MAX_CACHE_TTL_SECONDS}"
+        ));
+    }
     let mut sources: HashMap<String, Arc<dyn SpeakerSource>> = HashMap::new();
     for (name, source) in config.sources {
         validate_source_name(&name)?;
@@ -986,15 +1035,22 @@ pub(crate) fn build_registry(
                 token,
                 cache_ttl_seconds,
                 compliance,
-            } => Arc::new(ExternalApiSource::new(
-                &name,
-                &base_url,
-                &allowed_hosts,
-                token,
-                default_ttl,
-                cache_ttl_seconds,
-                compliance,
-            )?),
+            } => {
+                if cache_ttl_seconds.is_some_and(|ttl| ttl > MAX_CACHE_TTL_SECONDS) {
+                    return Err(format!(
+                        "speaker source '{name}': cache_ttl_seconds must be at most {MAX_CACHE_TTL_SECONDS}"
+                    ));
+                }
+                Arc::new(ExternalApiSource::new(
+                    &name,
+                    &base_url,
+                    &allowed_hosts,
+                    token,
+                    default_ttl,
+                    cache_ttl_seconds,
+                    compliance,
+                )?)
+            }
             SpeakerSourceConfig::Postgres {
                 url,
                 table_name,
@@ -1481,6 +1537,107 @@ mod tests {
         assert!(url.query().is_none());
         assert!(url.fragment().is_none());
         assert!(!url.path().contains("/admin"));
+    }
+
+    #[test]
+    fn overflow_ttl_is_not_cached_and_does_not_panic() {
+        let cache = SnippetCache::new(1024, 4);
+        let now = Instant::now();
+        let entry_key = key("u1");
+        cache.insert_at(
+            entry_key.clone(),
+            b"audio".to_vec(),
+            "audio/wav".into(),
+            Duration::MAX,
+            now,
+        );
+        assert!(cache.get_at(&entry_key, now).is_none());
+    }
+
+    #[test]
+    fn source_config_rejects_unknown_fields_and_excessive_ttl() {
+        let typo: Result<SpeakerSourcesConfig, _> = toml::from_str(
+            r#"
+            [sources.directory]
+            type = "api"
+            base_url = "https://snippets.example.com"
+            allowed_host = ["snippets.example.com"]
+            "#,
+        );
+        assert!(typo.is_err());
+
+        let excessive: SpeakerSourcesConfig = toml::from_str(
+            r#"
+            default_cache_ttl_seconds = 999999999999
+            [sources.directory]
+            type = "api"
+            base_url = "https://snippets.example.com"
+            "#,
+        )
+        .unwrap();
+        let error = build_registry(excessive).err().unwrap();
+        assert!(error.contains("default_cache_ttl_seconds"), "{error}");
+
+        let excessive_source: SpeakerSourcesConfig = toml::from_str(
+            r#"
+            [sources.directory]
+            type = "api"
+            base_url = "https://snippets.example.com"
+            cache_ttl_seconds = 999999999999
+            "#,
+        )
+        .unwrap();
+        let error = build_registry(excessive_source).err().unwrap();
+        assert!(error.contains("cache_ttl_seconds"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn api_source_handles_huge_max_age_and_oversized_snippet() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/user-audio-snippets/huge"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("Content-Type", "audio/wav")
+                    .insert_header("Cache-Control", "max-age=18446744073709551615")
+                    .set_body_bytes(wav()),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/user-audio-snippets/oversized"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("Content-Type", "audio/wav")
+                    .set_body_bytes(vec![0_u8; MAX_SNIPPET_BYTES + 1]),
+            )
+            .mount(&server)
+            .await;
+        let source = ExternalApiSource::new(
+            "directory",
+            &server.uri(),
+            &[],
+            None,
+            7200,
+            None,
+            ComplianceDeclaration::default(),
+        )
+        .unwrap();
+        let resolution = source
+            .resolve(
+                owner(),
+                &["huge".to_owned(), "oversized".to_owned()],
+                &FixedEmbedder,
+                open_requirements(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resolution.candidates.len(), 1);
+        assert_eq!(resolution.candidates[0].external_id, "huge");
+        assert_eq!(resolution.skipped_speaker_ids, vec!["oversized"]);
     }
 
     #[test]

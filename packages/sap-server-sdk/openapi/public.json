@@ -1048,6 +1048,17 @@
         "properties": {
           "compliance": {
             "$ref": "#/components/schemas/CompliancePolicyInput"
+          },
+          "speaker_ids": {
+            "items": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "speaker_source": {
+            "$ref": "#/components/schemas/SpeakerSourceSelection"
           }
         },
         "type": "object"
@@ -1719,6 +1730,27 @@
         ],
         "type": "object"
       },
+      "SpeakerSourceSelection": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "user_ids": {
+            "items": {
+              "maxLength": 512,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "type": "array"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "Transcript": {
         "properties": {
           "language": {
@@ -1726,6 +1758,12 @@
               "string",
               "null"
             ]
+          },
+          "skipped_speaker_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "status": {
             "enum": [

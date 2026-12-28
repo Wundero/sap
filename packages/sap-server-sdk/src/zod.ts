@@ -47,8 +47,15 @@ export const NewGrantSchema = z.object({
   user_ref: z.string().min(1).max(512)
 }).strict();
 
+export const SpeakerSourceSelectionSchema = z.object({
+  name: z.string().max(128),
+  user_ids: z.array(z.string().max(512)).max(100).optional()
+}).strict();
+
 export const PolicyInputSchema = z.object({
-  compliance: CompliancePolicyInputSchema.optional()
+  compliance: CompliancePolicyInputSchema.optional(),
+  speaker_ids: z.array(z.string().max(512)).max(100).optional(),
+  speaker_source: SpeakerSourceSelectionSchema.optional()
 }).loose();
 
 export const CreateConversationSchema = z.object({
@@ -180,6 +187,7 @@ export const TranscriptUtteranceSchema = z.object({
 
 export const TranscriptSchema = z.object({
   language: z.string().nullable(),
+  skipped_speaker_ids: z.array(z.string()).optional(),
   status: z.enum(["provisional","final","superseded"]),
   utterances: z.array(TranscriptUtteranceSchema)
 }).loose();

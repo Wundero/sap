@@ -1333,6 +1333,7 @@ mod tests {
                         .collect(),
                 ),
             ]),
+            e2e_failed_items: BTreeSet::new(),
             diarization: BTreeMap::new(),
         }
     }

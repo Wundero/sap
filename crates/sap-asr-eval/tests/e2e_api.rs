@@ -26,6 +26,7 @@ use uuid::Uuid;
 enum Mode {
     Good,
     TimingBad,
+    WrongWords,
     Empty,
 }
 
@@ -105,6 +106,7 @@ fn transcript_value(state: &FakeState, media_type: &str) -> Value {
     let (text_a, text_b, start_a, end_a, start_b, end_b) = match mode {
         Mode::Good => ("hello", "world", 0, 1_000, 1_000, 2_000),
         Mode::TimingBad => ("hello", "world", 500, 700, 100, 200),
+        Mode::WrongWords => ("hello", "wrong", 0, 1_000, 1_000, 2_000),
         Mode::Empty => ("", "", 0, 0, 0, 0),
     };
     let mut utterances = Vec::new();
@@ -901,4 +903,113 @@ async fn e2e_cli_matches_filters_reports_and_exit_codes() {
     assert!(failed_run_path.exists());
     assert_eq!(state.recordings.lock().unwrap().len(), 0);
     assert_eq!(state.speakers.lock().unwrap().len(), 0);
+}
+
+fn upload_only_config(server: &str, database: &str) -> E2eConfig {
+    E2eConfig {
+        live_sessions: false,
+        webm_opus: false,
+        speaker_matching: false,
+        ..config(server, database)
+    }
+}
+
+#[tokio::test]
+async fn e2e_resume_skips_completed_upload_items() {
+    let state = FakeState::new();
+    let server = spawn_server(Arc::clone(&state)).await;
+    let database = spawn_postgres_probe().await;
+    let directory = tempfile::tempdir().unwrap();
+    let corpus = make_corpus(directory.path());
+    let outcome = run_e2e(
+        &corpus,
+        directory.path(),
+        &runner(&server),
+        &upload_only_config(&server, &database),
+        None,
+        |_| Ok(()),
+    )
+    .await
+    .unwrap();
+    let first_chunks = *state.upload_chunks.lock().unwrap();
+    assert!(first_chunks > 0);
+    let resumed = run_e2e(
+        &corpus,
+        directory.path(),
+        &runner(&server),
+        &upload_only_config(&server, &database),
+        Some(outcome.run),
+        |_| Ok(()),
+    )
+    .await
+    .unwrap();
+    assert!(resumed.report.recordings.is_empty());
+    assert_eq!(*state.upload_chunks.lock().unwrap(), first_chunks);
+}
+
+#[tokio::test]
+async fn e2e_resume_reruns_items_that_failed_quality_checks() {
+    let state = FakeState::new();
+    *state.mode.lock().unwrap() = Mode::WrongWords;
+    let server = spawn_server(Arc::clone(&state)).await;
+    let database = spawn_postgres_probe().await;
+    let directory = tempfile::tempdir().unwrap();
+    let corpus = make_corpus(directory.path());
+    let config = upload_only_config(&server, &database);
+    let failed = run_e2e(
+        &corpus,
+        directory.path(),
+        &runner(&server),
+        &config,
+        None,
+        |_| Ok(()),
+    )
+    .await
+    .unwrap();
+    let first_chunks = *state.upload_chunks.lock().unwrap();
+    assert!(
+        failed
+            .report
+            .failures()
+            .iter()
+            .any(|(_, failure)| failure.stage == sap_asr_eval::e2e::E2eStage::Words)
+    );
+    let saved = &failed.run.systems["consensus"]["one"];
+    assert!(saved.error.is_none());
+    assert!(saved.is_usable());
+    assert!(failed.run.e2e_failed_items.contains("one"));
+
+    let resumed = run_e2e(
+        &corpus,
+        directory.path(),
+        &runner(&server),
+        &config,
+        Some(failed.run),
+        |_| Ok(()),
+    )
+    .await
+    .unwrap();
+    assert!(*state.upload_chunks.lock().unwrap() > first_chunks);
+    assert!(
+        resumed
+            .report
+            .failures()
+            .iter()
+            .any(|(_, failure)| failure.stage == sap_asr_eval::e2e::E2eStage::Words)
+    );
+    assert!(resumed.run.e2e_failed_items.contains("one"));
+
+    *state.mode.lock().unwrap() = Mode::Good;
+    let passed = run_e2e(
+        &corpus,
+        directory.path(),
+        &runner(&server),
+        &config,
+        Some(resumed.run),
+        |_| Ok(()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(passed.report.failures(), Vec::new());
+    assert!(!passed.run.e2e_failed_items.contains("one"));
 }

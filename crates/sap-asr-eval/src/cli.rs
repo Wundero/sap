@@ -758,6 +758,7 @@ mod tests {
                     },
                 )]),
             )]),
+            e2e_failed_items: BTreeSet::new(),
             diarization: BTreeMap::new(),
         }
     }
@@ -853,6 +854,7 @@ mod tests {
                 ("two".into(), result("world")),
                 ("consensus".into(), result("hello")),
             ]),
+            e2e_failed_items: BTreeSet::new(),
             diarization: BTreeMap::new(),
         }
     }

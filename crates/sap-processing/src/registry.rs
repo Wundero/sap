@@ -687,7 +687,19 @@ pub(crate) fn parse_s3_uri(uri: &str) -> Result<(&str, &str), String> {
             "invalid weight URI '{uri}'; expected s3://bucket/key"
         ));
     };
-    if bucket.is_empty() || key.is_empty() || key.ends_with('/') || key.contains("//") {
+    let key_has_unsafe_component = key
+        .split('/')
+        .any(|segment| segment.is_empty() || segment == "." || segment == "..");
+    if bucket.is_empty()
+        || bucket == "."
+        || bucket == ".."
+        || key.is_empty()
+        || key.ends_with('/')
+        || key.starts_with('/')
+        || key.contains('\\')
+        || key.contains('\0')
+        || key_has_unsafe_component
+    {
         return Err(format!(
             "invalid weight URI '{uri}'; expected s3://bucket/key"
         ));
@@ -760,6 +772,19 @@ size_bytes = 12
             "https://example.test/model.tar",
         );
         assert!(ModelManifest::parse(&bad_uri).is_err());
+        for bad_key in [
+            "s3://sap-models/../escape/model.tar",
+            "s3://sap-models/whisper/./model.tar",
+            "s3://sap-models/whisper\\model.tar",
+            "s3://sap-models//whisper/model.tar",
+        ] {
+            let manifest = manifest_toml("whisper", "1.0.0", &"a".repeat(64))
+                .replace("s3://sap-models/whisper/1.0.0/model.tar", bad_key);
+            assert!(
+                ModelManifest::parse(&manifest).is_err(),
+                "expected invalid weight URI for {bad_key:?}"
+            );
+        }
     }
 
     #[test]

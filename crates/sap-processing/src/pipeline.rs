@@ -265,22 +265,34 @@ impl ValidatedPipeline {
                 base_url: slot.url.clone(),
             };
             let stage = factory.build_asr(slot.model.clone(), &options).await?;
-            let transcriber: Box<dyn Transcriber> = stage;
+            let stage: Box<dyn Transcriber> = stage;
+            let transcriber: Arc<dyn Transcriber> = Arc::from(stage);
             asr_models.push((transcriber, slot.weight));
         }
-        let base: Box<dyn Transcriber> = if asr_models.len() == 1 {
-            asr_models
-                .pop()
+        let preview = asr_models
+            .first()
+            .expect("validated pipeline has at least one ASR model")
+            .0
+            .clone();
+        let voting_models: Vec<(Box<dyn Transcriber>, f32)> = asr_models
+            .into_iter()
+            .map(|(transcriber, weight)| {
+                (
+                    Box::new(SharedTranscriber(transcriber)) as Box<dyn Transcriber>,
+                    weight,
+                )
+            })
+            .collect();
+        let base: Box<dyn Transcriber> = if voting_models.len() == 1 {
+            voting_models
+                .into_iter()
+                .next()
                 .expect("validated pipeline has at least one ASR model")
                 .0
         } else {
-            Box::new(MultiModelTranscriber::new(asr_models))
+            Box::new(MultiModelTranscriber::new(voting_models))
         };
-        let asr: Arc<dyn Transcriber> = Arc::from(base);
-        let chunked: Box<dyn Transcriber> = Box::new(ChunkedTranscriber::new(
-            Box::new(SharedTranscriber(asr.clone())),
-            window_ms,
-        ));
+        let chunked: Box<dyn Transcriber> = Box::new(ChunkedTranscriber::new(base, window_ms));
         let diarizer = if let Some(diarization) = &self.diarization {
             Some(build_diarizer(diarization, backends, internal_token).await?)
         } else {
@@ -292,7 +304,7 @@ impl ValidatedPipeline {
         };
         Ok(BuiltPipeline {
             bindings: self.clone(),
-            asr,
+            asr: preview,
             transcriber,
         })
     }
@@ -320,6 +332,19 @@ impl Transcriber for SharedTranscriber {
         policy: &TranscribePolicy,
     ) -> Result<sap_domain::Transcript, TranscribeError> {
         self.0.transcribe_source(url, policy).await
+    }
+
+    fn model_identity(&self) -> serde_json::Value {
+        self.0.model_identity()
+    }
+
+    async fn transcribe_tracked(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn crate::StageStore>,
+    ) -> Result<sap_domain::Transcript, TranscribeError> {
+        self.0.transcribe_tracked(audio, policy, stages).await
     }
 }
 
@@ -1015,6 +1040,113 @@ clustering = { model = "native-cluster" }
         assert_eq!(turns.len(), 1);
         assert_eq!(turns[0].speaker, "speaker-0");
         assert_eq!(builds.load(Ordering::SeqCst), 9);
+    }
+
+    struct PreviewAsr {
+        binding: ModelBinding,
+        calls: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    impl StageIdentity for PreviewAsr {
+        fn model_binding(&self) -> &ModelBinding {
+            &self.binding
+        }
+    }
+
+    #[async_trait]
+    impl Transcriber for PreviewAsr {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<sap_domain::Transcript, TranscribeError> {
+            self.calls.lock().unwrap().push(self.binding.id.clone());
+            Ok(sap_domain::Transcript {
+                status: sap_domain::TranscriptStatus::Final,
+                language: None,
+                utterances: Vec::new(),
+            })
+        }
+    }
+
+    struct PreviewFactory {
+        calls: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+
+    #[async_trait]
+    impl BackendFactory for PreviewFactory {
+        fn kind(&self) -> BackendKind {
+            BackendKind::Native
+        }
+
+        fn validate_stage(
+            &self,
+            _binding: &ModelBinding,
+            _stage: StageKind,
+            _url: Option<&str>,
+        ) -> Result<(), ModelError> {
+            Ok(())
+        }
+
+        async fn build_asr(
+            &self,
+            binding: ModelBinding,
+            _options: &BackendOptions,
+        ) -> Result<Box<dyn AsrStage>, ModelError> {
+            Ok(Box::new(PreviewAsr {
+                binding,
+                calls: self.calls.clone(),
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn live_preview_uses_only_the_first_asr_model() {
+        let registry = registry(&[
+            ("first", "native", None, &["asr"]),
+            ("second", "native", None, &["asr"]),
+        ]);
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut backends = BackendRegistry::new();
+        backends.register(Arc::new(PreviewFactory {
+            calls: calls.clone(),
+        }));
+        let source = r#"
+asr = [
+  { model = "first", weight = 1.0 },
+  { model = "second", weight = 1.0 },
+]
+"#;
+        let validated = ValidatedPipeline::from_toml(source, &registry, &backends).unwrap();
+        let built = validated.build(&backends, None, 30_000).await.unwrap();
+        built
+            .asr
+            .transcribe(
+                AudioInput {
+                    bytes: b"audio",
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(*calls.lock().unwrap(), vec!["first".to_owned()]);
+
+        calls.lock().unwrap().clear();
+        let wav = crate::pcm16k_to_wav(&[0; 160]).unwrap();
+        let _ = built
+            .transcriber
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await;
+        let mut called = calls.lock().unwrap().clone();
+        called.sort();
+        assert_eq!(called, vec!["first".to_owned(), "second".to_owned()]);
     }
 
     #[test]

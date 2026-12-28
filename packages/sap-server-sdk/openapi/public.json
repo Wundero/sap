@@ -2190,6 +2190,29 @@
         ]
       }
     },
+    "/ready": {
+      "get": {
+        "operationId": "ready",
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Check server readiness",
+        "tags": [
+          "system"
+        ]
+      }
+    },
     "/v1/audio": {
       "post": {
         "operationId": "uploadAudio",

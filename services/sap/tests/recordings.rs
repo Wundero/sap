@@ -29,6 +29,7 @@ async fn upload_recording_resumes_checks_checksums_and_deletes() {
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local.clone() as Arc<dyn AudioStore>)]);
     let app = api::router(api::AppState {
+        shutdown: Default::default(),
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
@@ -154,6 +155,7 @@ async fn concurrent_chunk_write_keeps_winner_blob_and_cleans_loser() {
         HashMap::from([("local".to_owned(), local.clone() as Arc<dyn AudioStore>)]);
     let auth = AuthService::for_local_tests(store.clone()).await.unwrap();
     let state = api::AppState {
+        shutdown: Default::default(),
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
@@ -256,6 +258,7 @@ async fn finalize_locks_session_against_racing_chunk() {
         HashMap::from([("local".to_owned(), local.clone() as Arc<dyn AudioStore>)]);
     let auth = AuthService::for_local_tests(store.clone()).await.unwrap();
     let state = api::AppState {
+        shutdown: Default::default(),
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
@@ -378,6 +381,7 @@ async fn recording_finalize_retry_revisions_and_internal_error_mapping() {
         HashMap::from([("local".to_owned(), local.clone() as Arc<dyn AudioStore>)]);
     let auth = AuthService::for_local_tests(store.clone()).await.unwrap();
     let app = api::router(api::AppState {
+        shutdown: Default::default(),
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
@@ -626,6 +630,7 @@ async fn audio_upload_publishes_linked_recording_and_job() {
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let auth = AuthService::for_local_tests(store.clone()).await.unwrap();
     let app = api::router(api::AppState {
+        shutdown: Default::default(),
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
@@ -719,6 +724,7 @@ async fn recording_stream_streams_new_durable_events_after_connect() {
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let auth = AuthService::for_local_tests(store.clone()).await.unwrap();
     let app = api::router(api::AppState {
+        shutdown: Default::default(),
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),

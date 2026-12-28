@@ -47,6 +47,7 @@ asr_url = "http://onnx-whisper:8081" # Whisper, weight 0.8
 asr_primary_url = "http://vllm-qwen3-asr:8000" # Qwen3-ASR, weight 1.0
 asr_tertiary_url = "http://onnx-parakeet:8084" # Parakeet, weight 1.0
 asr_window_ms = 30000
+rolling_correction_concurrency = 1
 asr_primary_weight = 1.0
 asr_secondary_weight = 0.8
 asr_tertiary_weight = 1.0
@@ -75,7 +76,10 @@ region = "us-east-1"
 - `roles` is `api`, `worker`, or both. A local process can run both; production can deploy
   the same binary twice.
 - `[models]` and `[pipeline]` replace the fixed three-slot ASR wiring with TOML model
-  manifests (immutable version, checksum, capabilities, licence, backend). `[models.s3]`
+  manifests (immutable version, checksum, capabilities, licence, backend). `backend =
+  "native"` runs supported models in-process through Candle (`architecture = "whisper"`);
+  `SAP_CANDLE_DEVICE`, `SAP_CANDLE_CONCURRENCY`, and `SAP_CANDLE_QUEUE_TIMEOUT_MS`
+  configure that tier; see [candle-inference.md](candle-inference.md). `[models.s3]`
   supplies the bucket for direct weight downloads into `models.cache_dir`; selected
   manifests are validated when config loads, including commercial-use restrictions and
   backend stage compatibility. See [model-registry.md](model-registry.md) for the manifest
@@ -111,6 +115,10 @@ region = "us-east-1"
 - `SAP_WEIGHT_CACHE_DIR` overrides `models.cache_dir` for verified server model weight
   downloads; `SAP_COMMERCIAL_USE` (`1`/`0`/`true`/`false`/`yes`/`no`) overrides
   `models.commercial_use`.
+- `SAP_ROLLING_CORRECTION_CONCURRENCY` (alias `SAP_ROLLING_CORRECTION_MAX_CONCURRENCY`,
+  or `worker.rolling_correction_concurrency`) caps concurrent rolling-correction
+  re-transcription workers, bounding continuous background GPU load; default 1. Rolling
+  correction uses `SAP_ASR_PRIMARY_URL` when configured, otherwise the live transcriber.
 - `SAP_WORKER_QUEUES` selects queue partitions.
 - `SAP_LLM_URL`, `SAP_LLM_MODEL`, `SAP_LLM_API_KEY`, and `SAP_LLM_SYSTEM_PROMPT` configure
   conversation replies.
@@ -142,10 +150,12 @@ region = "us-east-1"
   the default. The destination name and object key are stored with the audio metadata;
   workers resolve the same name from their own configuration.
 - `SAP_MODEL_MANIFEST` points to a JSON manifest of on-device models, each file declaring an
-  upstream URL and SHA-256. `SAP_MODEL_CACHE_DIR` (default system temp `sap-models`)
-  stores verified downloads. The API serves the manifest at `GET /v1/models` and files at
-  `GET /v1/models/{id}/files/{name}` with range and ETag support, so client pages do not
-  need to allow upstream model hosts in CSP.
+  immutable upstream URL, size, and SHA-256. Models can also declare `license` and
+  `attribution` metadata; a ready-to-use pinned manifest ships at
+  `config/on-device-models.json` (Cactus Whistle, Moonshine Tiny/Small Streaming, Parakeet v3).
+  `SAP_MODEL_CACHE_DIR` (default system temp `sap-models`) stores verified downloads. The API
+  serves the manifest at `GET /v1/models` and files at `GET /v1/models/{id}/files/{name}` with
+  range and ETag support, so client pages do not need to allow upstream model hosts in CSP.
 - Recording uploads and events live under `/v1/recordings`: create/list/get/delete,
   `/transcript`, `/transcript/revisions`, `/audio`, `/transcriptions`, `/events`,
   `/stream`, `/chunks`, and `/finalize`. Set `draft_hints: true` in a session/recording
@@ -160,6 +170,8 @@ region = "us-east-1"
   `SAP_ALLOW_INSECURE_LOCAL=1` and a loopback `SAP_BIND`.
 - Create the first sysadmin credential once with `SAP_BOOTSTRAP_CONFIRM=1
   DATABASE_URL=... sap bootstrap-sysadmin`. It prints the key once and stores only a hash.
+  See [platform-deployment.md](platform-deployment.md#first-time-credential-setup) for the
+  container bootstrap and app/worker key setup flow.
 - Use the sysadmin API to create tenants, apps, app API keys, allowed upload destinations,
   OIDC mappings, and worker credentials. App resources are isolated by tenant and app;
   resource routes require the caller's app ownership and scopes.

@@ -34,6 +34,8 @@ pub(crate) struct CreateRecording {
     #[serde(default)]
     policy: Value,
     #[serde(default)]
+    rolling_correction: Option<Value>,
+    #[serde(default)]
     draft_mode: Option<DraftMode>,
     #[serde(default)]
     expected_size_bytes: Option<i64>,
@@ -106,11 +108,11 @@ pub(crate) async fn create_recording(
         .media_type
         .clone()
         .unwrap_or_else(|| "audio/webm".to_owned());
-    let mut policy = if request.policy.is_null() {
-        json!({})
-    } else {
-        request.policy.clone()
-    };
+    let mut policy = crate::rolling::normalize_policy(
+        request.policy.clone(),
+        request.rolling_correction.clone(),
+    )
+    .map_err(ApiError::BadRequest)?;
     let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
     crate::compliance::validate_backends(&state, &requirements).await?;
     let draft_mode = request.draft_mode.unwrap_or(match request.source {

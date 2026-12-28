@@ -42,7 +42,7 @@ impl ModelPipelineRuntime {
         compliance: DeploymentCompliance,
     ) -> Result<Self, ModelError> {
         let cache = Arc::new(ModelCache::from_s3(&config.cache_dir, &config.s3)?);
-        let backends = Arc::new(BackendRegistry::with_sidecar());
+        let backends = Arc::new(crate::backends::registry());
         let registry = ModelRegistry::load_paths(&config.manifests, config.compliance)?;
         let pipeline = ValidatedPipeline::from_spec(&config.spec, &registry, &backends)?;
         let built = build_snapshot_with_pipeline(
@@ -180,9 +180,9 @@ async fn build_snapshot_with_pipeline(
     backends: &BackendRegistry,
     internal_token: Option<&str>,
 ) -> Result<BuiltPipeline, ModelError> {
-    prepare_pipeline_weights(pipeline, cache).await?;
+    let weights = prepare_pipeline_weights(pipeline, cache).await?;
     pipeline
-        .build(backends, internal_token, config.window_ms)
+        .build_with_weights(backends, internal_token, config.window_ms, &weights)
         .await
 }
 
@@ -199,6 +199,33 @@ fn manifest_stamp(paths: &[std::path::PathBuf]) -> Result<String, ModelError> {
         combined.push('\n');
     }
     Ok(sha256_hex(combined.as_bytes()))
+}
+
+/// Loads the configured pipeline, swallowing failures only in API-only processes.
+///
+/// Worker and combined API+worker processes fail fast so they cannot start with an
+/// unusable worker transcriber. Public error strings keep the `model pipeline:` prefix.
+pub async fn load_optional_runtime(
+    config: Option<ModelPipelineConfig>,
+    api: bool,
+    worker: bool,
+    internal_token: Option<String>,
+    compliance: DeploymentCompliance,
+) -> Result<Option<Arc<ModelPipelineRuntime>>, String> {
+    let Some(config) = config else {
+        return Ok(None);
+    };
+    match ModelPipelineRuntime::load(config, internal_token, compliance).await {
+        Ok(runtime) => Ok(Some(Arc::new(runtime))),
+        Err(error) if api && !worker => {
+            tracing::error!(
+                %error,
+                "model pipeline failed to load; API-only role will stay up without it"
+            );
+            Ok(None)
+        }
+        Err(error) => Err(format!("model pipeline: {error}")),
+    }
 }
 
 /// Worker adapter that resolves the current full pipeline snapshot per job.
@@ -751,6 +778,79 @@ sha256 = "{checksum}"
         let fresh = runtime.pipeline_for(&requirements).await.unwrap();
         assert_eq!(fresh.bindings.asr[0].model.version, "1.1.0");
         assert_eq!(fresh.bindings.asr[0].model.id, "private-asr");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn pipeline_load_errors_fail_fast_except_in_api_only_role() {
+        let directory =
+            std::env::temp_dir().join(format!("sap-runtime-role-test-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let manifest_path = directory.join("asr.toml");
+        std::fs::write(
+            &manifest_path,
+            manifest_toml("1.0.0", "s3://models/asr/v1.bin", &"a".repeat(64)),
+        )
+        .unwrap();
+        let spec: PipelineSpec =
+            toml::from_str("asr = [{ model = \"asr\", url = \"http://127.0.0.1:9\" }]").unwrap();
+        let registry = ModelRegistry::load_paths(
+            std::slice::from_ref(&manifest_path),
+            CompliancePolicy::default(),
+        )
+        .unwrap();
+        let pipeline =
+            ValidatedPipeline::from_spec(&spec, &registry, &BackendRegistry::with_sidecar())
+                .unwrap();
+        let config = ModelPipelineConfig {
+            manifests: vec![manifest_path.clone()],
+            cache_dir: directory.join("cache"),
+            compliance: CompliancePolicy::default(),
+            spec,
+            pipeline,
+            s3: S3WeightConfig {
+                endpoint: "http://localhost:9000".into(),
+                bucket: "models".into(),
+                region: "us-east-1".into(),
+                access_key_id: "key".into(),
+                secret_access_key: "secret".into(),
+                session_token: None,
+            },
+            window_ms: 30_000,
+        };
+        std::fs::remove_file(&manifest_path).unwrap();
+
+        assert!(
+            load_optional_runtime(
+                Some(config.clone()),
+                true,
+                false,
+                None,
+                DeploymentCompliance::default(),
+            )
+            .await
+            .unwrap()
+            .is_none()
+        );
+        for (api, worker) in [(false, true), (true, true)] {
+            let error = load_optional_runtime(
+                Some(config.clone()),
+                api,
+                worker,
+                None,
+                DeploymentCompliance::default(),
+            )
+            .await
+            .err()
+            .unwrap();
+            assert!(error.starts_with("model pipeline:"), "{error}");
+        }
+        assert!(
+            load_optional_runtime(None, true, true, None, DeploymentCompliance::default())
+                .await
+                .unwrap()
+                .is_none()
+        );
         let _ = std::fs::remove_dir_all(directory);
     }
 }

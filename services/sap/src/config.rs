@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
 use sap_processing::{
-    BackendRegistry, ComplianceLevel, CompliancePolicy, DeploymentCompliance, ModelRegistry,
-    PipelineSpec, S3WeightConfig, ValidatedPipeline,
+    ComplianceLevel, CompliancePolicy, DeploymentCompliance, ModelRegistry, PipelineSpec,
+    S3WeightConfig, ValidatedPipeline,
 };
 use serde::Deserialize;
 
@@ -40,6 +40,7 @@ pub struct Config {
     pub shutdown_timeout: std::time::Duration,
     pub worker_id: String,
     pub worker_concurrency: usize,
+    pub rolling_correction_concurrency: usize,
     pub worker_queues: Vec<String>,
     pub log_filter: Option<String>,
     pub log_format: String,
@@ -196,6 +197,7 @@ struct WorkerConfig {
     diarization_url: Option<String>,
     id: Option<String>,
     concurrency: Option<usize>,
+    rolling_correction_concurrency: Option<usize>,
     queues: Option<Vec<String>>,
 }
 
@@ -260,15 +262,9 @@ impl Config {
         if !api && !worker {
             return Err("roles must include api and/or worker".into());
         }
-        let embedding_url = std::env::var("SAP_EMBEDDING_URL")
-            .ok()
-            .or(file.embedding.url);
-        let tts_primary_url = std::env::var("SAP_TTS_PRIMARY_URL")
-            .ok()
-            .or(file.tts.primary_url);
-        let tts_fallback_url = std::env::var("SAP_TTS_FALLBACK_URL")
-            .ok()
-            .or(file.tts.fallback_url);
+        let embedding_url = env_nonempty("SAP_EMBEDDING_URL").or(file.embedding.url);
+        let tts_primary_url = env_nonempty("SAP_TTS_PRIMARY_URL").or(file.tts.primary_url);
+        let tts_fallback_url = env_nonempty("SAP_TTS_FALLBACK_URL").or(file.tts.fallback_url);
         let tts_default_voice = std::env::var("SAP_TTS_DEFAULT_VOICE")
             .ok()
             .or(file.tts.default_voice)
@@ -318,13 +314,17 @@ impl Config {
         if worker_concurrency == 0 {
             return Err("worker concurrency must be at least 1".into());
         }
-        let asr_url = std::env::var("SAP_ASR_URL").ok().or(file.worker.asr_url);
-        let asr_primary_url = std::env::var("SAP_ASR_PRIMARY_URL")
-            .ok()
-            .or(file.worker.asr_primary_url);
-        let asr_tertiary_url = std::env::var("SAP_ASR_TERTIARY_URL")
-            .ok()
-            .or(file.worker.asr_tertiary_url);
+        let rolling_correction_concurrency = env_parse("SAP_ROLLING_CORRECTION_CONCURRENCY")?
+            .or(env_parse("SAP_ROLLING_CORRECTION_MAX_CONCURRENCY")?)
+            .or(file.worker.rolling_correction_concurrency)
+            .unwrap_or(1);
+        if rolling_correction_concurrency == 0 {
+            return Err("rolling correction concurrency must be at least 1".into());
+        }
+        let asr_url = env_nonempty("SAP_ASR_URL").or(file.worker.asr_url);
+        let asr_primary_url = env_nonempty("SAP_ASR_PRIMARY_URL").or(file.worker.asr_primary_url);
+        let asr_tertiary_url =
+            env_nonempty("SAP_ASR_TERTIARY_URL").or(file.worker.asr_tertiary_url);
         let asr_primary_weight = env_parse("SAP_ASR_PRIMARY_WEIGHT")?
             .or(file.worker.asr_primary_weight)
             .unwrap_or(1.0);
@@ -337,9 +337,7 @@ impl Config {
         let asr_window_ms = env_parse("SAP_ASR_WINDOW_MS")?
             .or(file.worker.asr_window_ms)
             .unwrap_or(30_000);
-        let diarization_url = std::env::var("SAP_DIARIZATION_URL")
-            .ok()
-            .or(file.worker.diarization_url);
+        let diarization_url = env_nonempty("SAP_DIARIZATION_URL").or(file.worker.diarization_url);
         let compliance = build_compliance(file.compliance)?;
         let model_pipeline = build_model_pipeline(
             file.models,
@@ -391,6 +389,7 @@ impl Config {
                 .or(file.worker.id)
                 .unwrap_or_else(|| format!("worker-{}", std::process::id())),
             worker_concurrency,
+            rolling_correction_concurrency,
             worker_queues,
             log_filter,
             log_format,
@@ -429,6 +428,14 @@ fn build_compliance(config: ComplianceConfig) -> Result<DeploymentCompliance, St
         loosest_level,
         require_override_reason,
     })
+}
+
+fn env_nonempty(name: &str) -> Option<String> {
+    nonempty(std::env::var(name).ok())
+}
+
+fn nonempty(value: Option<String>) -> Option<String> {
+    value.filter(|value| !value.is_empty())
 }
 
 fn build_model_pipeline(
@@ -491,7 +498,7 @@ fn build_model_pipeline(
         .ok_or("models.s3 is required to fetch model weights when [pipeline] is configured")?;
     let registry =
         ModelRegistry::load_paths(&paths, compliance).map_err(|error| error.to_string())?;
-    let backends = BackendRegistry::with_sidecar();
+    let backends = crate::backends::registry();
     let pipeline = ValidatedPipeline::from_spec(&spec, &registry, &backends)
         .map_err(|error| error.to_string())?;
     let cache_dir = match std::env::var_os("SAP_WEIGHT_CACHE_DIR") {
@@ -643,6 +650,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn empty_model_urls_are_treated_as_unset() {
+        assert_eq!(nonempty(Some(String::new())), None);
+        assert_eq!(nonempty(None), None);
+        assert_eq!(
+            nonempty(Some("http://model:8080".into())).as_deref(),
+            Some("http://model:8080")
+        );
+    }
+
+    #[test]
     fn parses_named_destinations_and_default() {
         let config: FileConfig = toml::from_str(
             r#"
@@ -786,6 +803,33 @@ sha256 = "{}"
         .err()
         .unwrap();
         assert!(without_s3.contains("models.s3 is required"), "{without_s3}");
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn accepts_native_whisper_pipeline_without_sidecar_url() {
+        let directory =
+            std::env::temp_dir().join(format!("sap-config-native-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let manifest = model_manifest("Apache-2.0", "allowed").replace(
+            "backend = \"sidecar\"",
+            "backend = \"native\"\narchitecture = \"whisper\"",
+        );
+        assert!(manifest.contains("backend = \"native\""));
+        std::fs::write(directory.join("asr.toml"), manifest).unwrap();
+        let pipeline: PipelineSpec = toml::from_str("asr = [{ model = \"asr\" }]").unwrap();
+        let config = build_model_pipeline(
+            model_config(&directory, None, true),
+            Some(pipeline),
+            None,
+            30_000,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            config.pipeline.asr[0].model.backend,
+            sap_processing::BackendKind::Native
+        );
         let _ = std::fs::remove_dir_all(directory);
     }
 

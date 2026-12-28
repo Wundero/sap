@@ -1082,10 +1082,12 @@ export interface components {
             url: string;
         };
         ModelDescriptor: {
+            attribution: string | null;
             detects_language: boolean;
             files: components["schemas"]["ModelFileDescriptor"][];
             id: string;
             languages: string[];
+            license: string | null;
             memory_bytes: number | null;
             name: string;
             version: string;
@@ -1310,6 +1312,7 @@ export interface components {
         TranscriptWord: {
             confidence: number | null;
             end_ms: number;
+            estimated: boolean;
             start_ms: number;
             text: string;
         };

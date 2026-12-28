@@ -1399,6 +1399,7 @@ fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
         language: chunk.language.clone(),
         utterances,
         model_provenance: Vec::new(),
+        skipped_speaker_ids: Vec::new(),
         warnings: Vec::new(),
     }
 }
@@ -1605,6 +1606,7 @@ mod tests {
                     keyterms: Vec::new(),
                 }],
                 model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
             })
         }
@@ -1648,6 +1650,7 @@ mod tests {
                     keyterms: Vec::new(),
                 }],
                 model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
             })
         }

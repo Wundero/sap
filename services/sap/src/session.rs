@@ -100,6 +100,7 @@ pub(crate) async fn create_session(
         .map_err(ApiError::BadRequest)?;
     sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
     let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+    crate::speaker_sources::validate_policy(&state, owner, &mut policy, &requirements).await?;
     crate::compliance::validate_backends(&state, &requirements).await?;
     let Some(key) = key else {
         let reservation = crate::quotas::Reservation::create(
@@ -536,6 +537,7 @@ impl LiveSession {
                     language: None,
                     utterances: Vec::new(),
                     model_provenance: Vec::new(),
+                    skipped_speaker_ids: Vec::new(),
                     warnings: Vec::new(),
                 },
                 None,
@@ -647,6 +649,7 @@ impl LiveSession {
                         language: None,
                         utterances: Vec::new(),
                         model_provenance: Vec::new(),
+                        skipped_speaker_ids: Vec::new(),
                         warnings: Vec::new(),
                     },
                     session: None,

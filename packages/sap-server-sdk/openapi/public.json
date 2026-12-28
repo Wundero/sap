@@ -1519,6 +1519,9 @@
               "null"
             ]
           },
+          "speaker_source": {
+            "$ref": "#/components/schemas/SpeakerSourceSelection"
+          },
           "stream_id": {
             "maximum": 65535,
             "minimum": 0,
@@ -1616,6 +1619,9 @@
               "number",
               "null"
             ]
+          },
+          "speaker_source": {
+            "$ref": "#/components/schemas/SpeakerSourceSelection"
           },
           "stream_id": {
             "maximum": 65535,
@@ -2396,6 +2402,23 @@
         ],
         "type": "object"
       },
+      "SpeakerSourceSelection": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "user_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "TranscribePolicy": {
         "additionalProperties": true,
         "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry.",
@@ -2483,6 +2506,9 @@
               "null"
             ]
           },
+          "speaker_source": {
+            "$ref": "#/components/schemas/SpeakerSourceSelection"
+          },
           "stream_id": {
             "maximum": 65535,
             "minimum": 0,
@@ -2508,6 +2534,13 @@
             "description": "Models that produced, failed, or were skipped for this result.",
             "items": {
               "$ref": "#/components/schemas/ModelProvenance"
+            },
+            "type": "array"
+          },
+          "skipped_speaker_ids": {
+            "description": "Speaker or user identifiers whose reference snippets were missing or undecodable.",
+            "items": {
+              "type": "string"
             },
             "type": "array"
           },

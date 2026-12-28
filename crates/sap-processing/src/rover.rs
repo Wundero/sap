@@ -233,6 +233,7 @@ pub fn rover_vote_hypotheses(
             language: fallback_language,
             utterances: Vec::new(),
             model_provenance: provenance,
+            skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
         });
     }
@@ -377,6 +378,7 @@ pub fn rover_vote_hypotheses(
             keyterms: Vec::new(),
         }],
         model_provenance: provenance,
+        skipped_speaker_ids: Vec::new(),
         warnings: Vec::new(),
     })
 }
@@ -805,6 +807,7 @@ mod tests {
                     keyterms: Vec::new(),
                 }],
                 model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
             },
             weight,
@@ -820,6 +823,7 @@ mod tests {
                     language: language.map(str::to_owned),
                     utterances: Vec::new(),
                     model_provenance: Vec::new(),
+                    skipped_speaker_ids: Vec::new(),
                     warnings: Vec::new(),
                 },
                 1.0,
@@ -1007,6 +1011,7 @@ mod tests {
                     keyterms: Vec::new(),
                 }],
                 model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
             },
             weight,

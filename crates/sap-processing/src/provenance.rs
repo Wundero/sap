@@ -214,6 +214,7 @@ mod tests {
                 ModelStatus::Failed,
                 Some("old".into()),
             )],
+            skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
         };
         ensure_model_provenance(

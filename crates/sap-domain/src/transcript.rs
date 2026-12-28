@@ -145,6 +145,10 @@ pub struct Transcript {
     #[serde(default)]
     #[schema(required = true)]
     pub model_provenance: Vec<ModelProvenance>,
+    /// Speaker or user identifiers whose reference snippets were missing or undecodable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schema(required = false)]
+    pub skipped_speaker_ids: Vec<String>,
     /// Non-fatal processing notes, such as models that ignored biasing options.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schema(required = false)]
@@ -180,6 +184,7 @@ mod tests {
                 error: None,
                 manifest_id: Some("qwen3-asr-1.7b".into()),
             }],
+            skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
         };
         let value = serde_json::to_value(&transcript).unwrap();

@@ -314,6 +314,7 @@ mod tests {
                 language: None,
                 utterances: Vec::new(),
                 model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
             })
         }

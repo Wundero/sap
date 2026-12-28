@@ -37,6 +37,7 @@ impl Transcriber for FakeLive {
                 keyterms: Vec::new(),
             }],
             model_provenance: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
         })
     }
@@ -83,6 +84,7 @@ async fn conversation_ws_wakes_answers_and_streams_audio() {
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: Some(Arc::new(FakeLive)),
         pipeline: None,

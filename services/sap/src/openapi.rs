@@ -112,6 +112,7 @@ use crate::auth::{Action, AuthCaller};
         crate::wire::CompliancePolicyInput,
         crate::wire::Policy,
         crate::wire::PolicyInput,
+        crate::wire::SpeakerSourceSelection,
         crate::wire::TranscribePolicy,
         sap_domain::KeytermEntry,
         sap_domain::KeytermMatch,
@@ -167,6 +168,7 @@ pub(crate) struct PublicApi;
         crate::admin::create_app_key,
         crate::admin::revoke_key,
         crate::admin::allow_destination,
+        crate::admin::allow_speaker_source,
         crate::admin::bind_oidc,
         crate::admin::set_quota,
         crate::admin::create_worker_key
@@ -178,11 +180,13 @@ pub(crate) struct PublicApi;
         crate::wire::CreatedApp,
         crate::wire::CreateAppKey,
         crate::wire::AllowDestination,
+        crate::wire::AllowSpeakerSource,
         crate::wire::BindOidcIdentity,
         crate::wire::SetQuota,
         crate::wire::CreatedKey,
         crate::wire::RevokedKey,
         crate::wire::AllowedDestination,
+        crate::wire::AllowedSpeakerSource,
         crate::wire::BoundOidcIdentity,
         crate::wire::QuotaUpdated,
         crate::wire::OpenApiDocument
@@ -648,6 +652,15 @@ mod tests {
                 "error",
                 "manifest_id",
             ],
+        );
+        assert_eq!(
+            transcript["properties"]["skipped_speaker_ids"]["items"]["type"],
+            "string"
+        );
+        let policy = &schemas["PolicyInput"];
+        assert_eq!(
+            policy["properties"]["speaker_source"]["$ref"],
+            "#/components/schemas/SpeakerSourceSelection"
         );
         let utterance = &schemas["TranscriptUtterance"];
         assert_required(

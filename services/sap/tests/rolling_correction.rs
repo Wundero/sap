@@ -309,6 +309,7 @@ impl Transcriber for FixedCorrector {
                 keyterms: Vec::new(),
             }],
             model_provenance: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
         })
     }
@@ -491,6 +492,7 @@ async fn late_correction_never_replaces_final_transcript() {
             &[(word.as_str(), "hello")],
         )],
         model_provenance: Vec::new(),
+        skipped_speaker_ids: Vec::new(),
         warnings: Vec::new(),
     };
     let content = serde_json::to_value(&final_transcript).unwrap();
@@ -632,6 +634,7 @@ async fn session_api_validates_and_exposes_rolling_correction() {
         store: store.clone(),
         auth,
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,

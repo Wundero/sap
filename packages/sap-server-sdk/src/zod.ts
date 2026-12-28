@@ -94,6 +94,11 @@ export const KeytermEntrySchema = z.union([z.string().max(128), z.object({
   keys: z.array(z.string().max(128)).min(1).max(128)
 }).strict()]);
 
+export const SpeakerSourceSelectionSchema = z.object({
+  name: z.string(),
+  user_ids: z.array(z.string()).optional()
+}).loose();
+
 export const TranscribePolicySchema = z.object({
   channel_index: z.number().int().min(0).max(65535).nullable().optional(),
   compliance: CompliancePolicyInputSchema.optional(),
@@ -107,6 +112,7 @@ export const TranscribePolicySchema = z.object({
   prompt: z.string().max(512).nullable().optional(),
   speaker_ids: z.array(z.string()).optional(),
   speaker_match_threshold: z.number().min(0).max(1).nullable().optional(),
+  speaker_source: SpeakerSourceSelectionSchema.optional(),
   stream_id: z.number().int().min(0).max(65535).nullable().optional()
 }).loose();
 
@@ -227,6 +233,7 @@ export const PolicySchema = z.object({
   prompt: z.string().max(512).nullable().optional(),
   speaker_ids: z.array(z.string()).optional(),
   speaker_match_threshold: z.number().min(0).max(1).nullable().optional(),
+  speaker_source: SpeakerSourceSelectionSchema.optional(),
   stream_id: z.number().int().min(0).max(65535).nullable().optional()
 }).loose();
 
@@ -280,6 +287,7 @@ export const TranscriptUtteranceSchema = z.object({
 export const TranscriptSchema = z.object({
   language: z.string().nullable(),
   model_provenance: z.array(ModelProvenanceSchema),
+  skipped_speaker_ids: z.array(z.string()).optional(),
   status: z.enum(["provisional","final","superseded"]),
   utterances: z.array(TranscriptUtteranceSchema),
   warnings: z.array(z.string()).optional()
@@ -426,6 +434,7 @@ export const PolicyInputSchema = z.object({
   prompt: z.string().max(512).nullable().optional(),
   speaker_ids: z.array(z.string()).optional(),
   speaker_match_threshold: z.number().min(0).max(1).nullable().optional(),
+  speaker_source: SpeakerSourceSelectionSchema.optional(),
   stream_id: z.number().int().min(0).max(65535).nullable().optional()
 }).loose();
 

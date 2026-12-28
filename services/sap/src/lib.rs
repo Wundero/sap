@@ -25,6 +25,7 @@ pub mod rolling;
 pub mod session;
 pub mod shutdown;
 pub mod snippets;
+pub mod speaker_sources;
 pub mod tts;
 pub mod upload;
 pub mod wake;

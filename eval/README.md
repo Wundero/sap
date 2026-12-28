@@ -58,6 +58,59 @@ target/debug/sap-asr-eval report \
   --baseline /srv/sap-eval/runs/baseline.json
 ```
 
+### Single-model runs
+
+To evaluate one model alone, pass `--model <name>` with a models file (or set
+`"mode": "single"` in a one-model file). Single-model runs do not create a consensus
+system, and their saved run contains only the selected model:
+
+```bash
+target/debug/sap-asr-eval run \
+  --corpus eval/corpus/corpus-v1.json --data-dir /srv/sap-eval \
+  --models eval/models.example.json --model qwen3 \
+  --output /srv/sap-eval/runs/qwen3.json
+```
+
+`--language-mode auto` omits the reference language hint so model detection is exercised;
+the default `given` passes the single reference language for single-language items. Reports
+print language detection accuracy for auto-detected runs; given-language runs omit it
+because clients echo the requested hint. `--task diarization` runs a diarization model
+alone over the same corpus and filters, saving speaker turns under `diarization` in the
+run file.
+
+Each run records per-item latency and audio duration plus peak GPU memory sampled from
+`nvidia-smi` (the field is omitted when no probe is available). Reports show WER by domain
+and language together with real-time factor, mean/median/p95 latency, peak GPU memory, and
+language detection accuracy.
+
+A models file's `kind` names the wire protocol rather than one model family:
+`qwen_chat`, `onnx_asr`, `onnx_asr_source`, and `onnx_diarization` (the old
+`primary`/`secondary`/`tertiary`/`diarization` values remain accepted). Unknown protocol
+strings deserialize as custom kinds and can be served through the public `ModelProvider`
+extension point without editing the runner. Each model also accepts a `manifest` field as
+the selection hook for the model registry (#34); the built-in HTTP provider rejects it with
+a clear error until a manifest-backed provider is supplied.
+
+Runs write the output after every item. Rerunning the same command with an existing output
+file resumes and skips items already present in all systems; use `--overwrite` to start
+fresh. A resume is refused when the corpus version, selected item set/filters, settings,
+mode, language mode, stage, window, or models differ from the saved run.
+
+Compare two or more saved runs side by side (filters and split match `report`):
+
+```bash
+target/debug/sap-asr-eval compare \
+  --corpus eval/corpus/corpus-v1.json \
+  --run /srv/sap-eval/runs/qwen3.json \
+  --run /srv/sap-eval/runs/whisper.json \
+  --split test
+```
+
+`compare` selects each run's `consensus` system when present, otherwise its sole model;
+use `--system <name>` to select another system. `--json` emits the same table as structured
+data. The CLI option parser and corpus filter helpers are public so the end-to-end mode
+(#58) can reuse the same commands, filters, and report structures.
+
 Reports use the `test` split by default; use `--split dev` for corpora that define
 development items, or `--split all` for a combined view. The checked-in `pilot-v3` manifest
 has no dev split and is acceptance-only: do not tune settings on it. `--tolerance 0.005`
@@ -130,12 +183,14 @@ python3 eval/tools/check_local_acceptance.py \
   --report /srv/sap-eval/runs/local-report.json
 ```
 
-The check uses [acceptance.json](acceptance.json): Qwen3, Whisper, and Parakeet must all
-produce results, every natural pilot item must have a consensus result, the long English
-recording and English/French/Spanish misc and English meeting groups must stay under their
-WER thresholds, and consensus must not trail the best individual model by more than two
-percentage points. It also prints consensus transcripts beside their references. The ASR
-profile publishes its endpoints on `127.0.0.1` only.
+The check uses [acceptance.json](acceptance.json): in consensus mode Qwen3, Whisper, and
+Parakeet must all produce results, every natural pilot item must have a consensus result,
+the long English recording and English/French/Spanish misc and English meeting groups must
+stay under their WER thresholds, and consensus must not trail the best individual model by
+more than two percentage points. A single-model run has no consensus system, so the check
+accepts the sole model automatically (or models named with `--model`) and applies the WER
+thresholds directly to it. It also prints consensus or model transcripts beside their
+references. The ASR profile publishes its endpoints on `127.0.0.1` only.
 
 The composed mixed-language recording is excluded from that threshold and reported
 separately. In the current services a request is effectively assigned one language: Qwen3
@@ -267,7 +322,7 @@ Scoring does not depend on the language list; model support checks use the optio
 ```json
 {
   "name": "parakeet",
-  "kind": "tertiary",
+  "kind": "onnx_asr_source",
   "version": "parakeet-tdt-0.6b-v3",
   "url": "http://localhost:8082",
   "weight": 1.0,

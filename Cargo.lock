@@ -2812,6 +2812,7 @@ dependencies = [
  "unicode-normalization",
  "url",
  "uuid",
+ "wiremock",
 ]
 
 [[package]]

@@ -89,8 +89,9 @@ class FakeInnerModel:
 
 
 class FakeProcessor:
-    def __init__(self, tokenizer):
+    def __init__(self, tokenizer, detected_language="German"):
         self.tokenizer = tokenizer
+        self.detected_language = detected_language
         self.request = None
 
     def apply_transcription_request(self, **kwargs):
@@ -98,7 +99,10 @@ class FakeProcessor:
         return FakeInputs({"input_ids": FakeArray([[1, 2, 3]])})
 
     def parse_output(self, decoded):
-        return {"language": "German", "transcription": decoded.strip()}
+        return {
+            "language": self.detected_language,
+            "transcription": decoded.strip(),
+        }
 
 
 class FakeModel:
@@ -196,6 +200,16 @@ def test_extract_request_maps_non_french_language_hints():
         assert language == expected, hint
 
 
+def test_language_code_maps_names_and_codes():
+    assert serve.language_code("French") == "fr"
+    assert serve.language_code(" fr ") == "fr"
+    assert serve.language_code("Cantonese") == "yue"
+    assert serve.language_code("English") == "en"
+    assert serve.language_code("") is None
+    assert serve.language_code("Klingon") is None
+    assert serve.language_code(None) is None
+
+
 def test_transcribe_returns_text_and_logprobs(monkeypatch):
     fake_torch = types.ModuleType("torch")
 
@@ -216,9 +230,10 @@ def test_transcribe_returns_text_and_logprobs(monkeypatch):
     monkeypatch.setattr(serve, "model", fake_model)
     monkeypatch.setattr(serve, "processor", fake_processor)
 
-    text, logprobs = serve.transcribe("AAAA", "German")
+    text, language, logprobs = serve.transcribe("AAAA", "German")
 
     assert text == "hello"
+    assert language == "de"
     assert fake_processor.request["language"] == "German"
     assert fake_processor.request["audio"] == [0.0]
     assert fake_processor.request["prompt"] == ""
@@ -239,6 +254,46 @@ def test_transcribe_returns_text_and_logprobs(monkeypatch):
         rel_tol=1e-9,
     )
     assert logprobs[0]["top_logprobs"] == []
+
+
+def test_transcribe_returns_detected_language(monkeypatch):
+    fake_torch = types.ModuleType("torch")
+    fake_torch.log_softmax = lambda values, dim=-1: FakeArray(
+        [0.0 for _ in values.data]
+    )
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setattr(serve, "decode_audio", lambda _: ([0.0], 16000))
+    monkeypatch.setattr(serve, "model", FakeModel())
+    monkeypatch.setattr(
+        serve,
+        "processor",
+        FakeProcessor(FakeTokenizer(), detected_language="French"),
+    )
+
+    text, language, _ = serve.transcribe("AAAA", None)
+
+    assert text == "hello"
+    assert language == "fr"
+
+
+def test_transcribe_falls_back_to_requested_language(monkeypatch):
+    fake_torch = types.ModuleType("torch")
+    fake_torch.log_softmax = lambda values, dim=-1: FakeArray(
+        [0.0 for _ in values.data]
+    )
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setattr(serve, "decode_audio", lambda _: ([0.0], 16000))
+    monkeypatch.setattr(serve, "model", FakeModel())
+    monkeypatch.setattr(
+        serve,
+        "processor",
+        FakeProcessor(FakeTokenizer(), detected_language=None),
+    )
+
+    text, language, _ = serve.transcribe("AAAA", "German")
+
+    assert text == "hello"
+    assert language == "de"
 
 
 def test_load_model_uses_native_transformers_without_hub_kernels(monkeypatch):
@@ -299,7 +354,7 @@ def test_transcribe_resamples_audio_to_16k(monkeypatch):
     monkeypatch.setattr(serve, "model", FakeModel())
     monkeypatch.setattr(serve, "processor", fake_processor)
 
-    text, _ = serve.transcribe("AAAA", "German")
+    text, _, _ = serve.transcribe("AAAA", "German")
 
     assert text == "hello"
     assert seen == {"audio": [0.5], "orig_sr": 48000, "target_sr": 16000}
@@ -313,7 +368,11 @@ def test_chat_completions_returns_text_and_logprobs(monkeypatch):
     def fake_transcribe(audio, language):
         seen["audio"] = audio
         seen["language"] = language
-        return "bonjour", [{"token": " bon", "logprob": -0.2, "top_logprobs": []}]
+        return (
+            "bonjour",
+            "fr",
+            [{"token": " bon", "logprob": -0.2, "top_logprobs": []}],
+        )
 
     monkeypatch.setattr(serve, "transcribe", fake_transcribe)
     try:
@@ -338,6 +397,7 @@ def test_chat_completions_returns_text_and_logprobs(monkeypatch):
     assert response.status_code == 200
     assert seen == {"audio": "AAAA", "language": "French"}
     body = response.json()
+    assert body["language"] == "fr"
     assert body["choices"][0]["message"]["content"] == "bonjour"
     assert body["choices"][0]["logprobs"] == [
         {"token": " bon", "logprob": -0.2, "top_logprobs": []}

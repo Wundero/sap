@@ -20,21 +20,37 @@ MODEL_PATH = os.environ.get("MODEL_PATH", "/models/qwen3-asr-1.7b")
 MAX_NEW_TOKENS = 1024
 LANGUAGE_NAMES = {
     "ar": "Arabic",
+    "cs": "Czech",
+    "da": "Danish",
     "de": "German",
+    "el": "Greek",
     "en": "English",
     "es": "Spanish",
+    "fa": "Persian",
+    "fi": "Finnish",
+    "fil": "Filipino",
     "fr": "French",
     "hi": "Hindi",
+    "hu": "Hungarian",
+    "id": "Indonesian",
     "it": "Italian",
     "ja": "Japanese",
     "ko": "Korean",
+    "mk": "Macedonian",
+    "ms": "Malay",
     "nl": "Dutch",
     "pl": "Polish",
     "pt": "Portuguese",
+    "ro": "Romanian",
     "ru": "Russian",
+    "sv": "Swedish",
+    "th": "Thai",
     "tr": "Turkish",
+    "vi": "Vietnamese",
+    "yue": "Cantonese",
     "zh": "Chinese",
 }
+LANGUAGE_CODES = {name.lower(): code for code, name in LANGUAGE_NAMES.items()}
 
 INTERNAL_TOKEN = os.environ.get("SAP_INTERNAL_TOKEN") or None
 
@@ -114,6 +130,17 @@ def language_name(code):
     )
 
 
+def language_code(name):
+    if not isinstance(name, str):
+        return None
+    normalized = name.strip().lower()
+    if not normalized:
+        return None
+    if normalized in LANGUAGE_NAMES:
+        return normalized
+    return LANGUAGE_CODES.get(normalized)
+
+
 def extract_request(payload):
     audio_base64 = None
     language = None
@@ -164,7 +191,9 @@ def transcribe(audio_base64, language):
         skip_special_tokens=True,
         clean_up_tokenization_spaces=False,
     )[0]
-    text = processor.parse_output(decoded)["transcription"]
+    parsed = processor.parse_output(decoded)
+    text = parsed["transcription"]
+    detected_language = parsed.get("language") or language
 
     logprobs = []
     for step, logits in enumerate(generated.scores):
@@ -181,7 +210,7 @@ def transcribe(audio_base64, language):
                 "top_logprobs": [],
             }
         )
-    return text, logprobs
+    return text, language_code(detected_language), logprobs
 
 
 @app.post("/v1/chat/completions")
@@ -191,7 +220,9 @@ async def chat_completions(request: Request):
     try:
         payload = await request.json()
         audio_base64, language = extract_request(payload)
-        text, logprobs = await asyncio.to_thread(transcribe, audio_base64, language)
+        text, detected_language, logprobs = await asyncio.to_thread(
+            transcribe, audio_base64, language
+        )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except Exception as error:
@@ -203,6 +234,7 @@ async def chat_completions(request: Request):
         "object": "chat.completion",
         "created": int(time.time()),
         "model": payload.get("model", "qwen3-asr"),
+        "language": detected_language,
         "choices": [
             {
                 "index": 0,

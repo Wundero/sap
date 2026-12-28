@@ -106,7 +106,10 @@ region = "us-east-1"
 - `SAP_LIVE_FALLBACK_URL` (or `SAP_LIVE_MODEL_URL`) and `SAP_LIVE_FAST_LANGUAGES`
   (`en=ws://...,es=ws://...`) configure live streaming models independently of the worker
   ASR URLs. `[live]` / `[live.fast_languages]` provide the same file configuration.
-  Sessions with no matching language use the multilingual fallback.
+  Sessions with no matching language use the multilingual fallback. When no live streaming
+  model is configured, server-side live provisional transcription falls back to the legacy
+  request/response path using `SAP_ASR_URL`, `SAP_ASR_PRIMARY_URL`, or
+  `SAP_ASR_TERTIARY_URL` in that order.
 - `onnx-parakeet` exposes `/stream` only when `PARAKEET_STREAM_MODEL_PATH` points at a
   streaming FastConformer-TDT model directory; `PARAKEET_STREAM_MODEL_TYPE` overrides the
   sherpa-onnx model type (default `nemo_transducer`).

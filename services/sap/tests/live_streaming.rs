@@ -103,6 +103,7 @@ async fn setup() -> (
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let state = api::AppState {
+        shutdown: Default::default(),
         store: store.clone(),
         auth,
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
@@ -346,6 +347,62 @@ async fn reconnect_past_old_cap_keeps_absolute_offset() {
     assert_eq!(utterances[1]["text"], "session 1 samples 8000 push 1");
     assert_eq!(utterances[1]["start_ms"], 1_250_000);
     assert_eq!(utterances[1]["end_ms"], 1_250_500);
+    server.abort();
+    let _ = tokio::fs::remove_dir_all(root).await;
+}
+
+#[tokio::test]
+async fn track_publish_supersedes_legacy_null_track_row() {
+    let (store, _base, server, root, _lock) = setup().await;
+    let session = create_session(&store).await;
+    let legacy = Transcript {
+        status: TranscriptStatus::Provisional,
+        language: None,
+        utterances: vec![Utterance {
+            id: uuid::Uuid::new_v4(),
+            start_ms: 0,
+            end_ms: 500,
+            text: "legacy".into(),
+            speaker: None,
+            words: Vec::new(),
+        }],
+    };
+    store
+        .publish_provisional_transcript(sap_server::auth::LOCAL_OWNER, session, &legacy)
+        .await
+        .unwrap();
+    let current = Transcript {
+        status: TranscriptStatus::Provisional,
+        language: Some("en".into()),
+        utterances: vec![Utterance {
+            id: uuid::Uuid::new_v4(),
+            start_ms: 0,
+            end_ms: 1_000,
+            text: "current".into(),
+            speaker: None,
+            words: Vec::new(),
+        }],
+    };
+    store
+        .publish_provisional_transcript_track(
+            sap_server::auth::LOCAL_OWNER,
+            session,
+            0,
+            0,
+            16_000,
+            &current,
+        )
+        .await
+        .unwrap();
+    let tracks = store
+        .get_session_provisional_transcripts(sap_server::auth::LOCAL_OWNER, session)
+        .await
+        .unwrap();
+    assert_eq!(tracks.len(), 1);
+    assert_eq!(tracks[0].stream_id, Some(0));
+    assert_eq!(tracks[0].channel_index, Some(0));
+    assert_eq!(tracks[0].processed_samples, Some(16_000));
+    assert_eq!(tracks[0].transcript.utterances[0].text, "current");
     server.abort();
     let _ = tokio::fs::remove_dir_all(root).await;
 }

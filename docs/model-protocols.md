@@ -60,7 +60,9 @@ The server router (`LiveModelRouter`) sends each track to its configured per-lan
 fast model URL when the session policy or detected transcript language matches, and uses
 the configured multilingual fallback otherwise. A failed fast-model connection retries
 with the fallback. Live model URLs are configured separately from worker final-pass ASR
-models so a non-streaming Whisper model is never selected for live streaming by accident.
+models so a non-streaming Whisper model is never selected for live streaming by accident;
+when no live model is configured, live provisional transcription uses the legacy
+`SAP_ASR_*` request/response fallback instead.
 
 ## Live decoder path
 

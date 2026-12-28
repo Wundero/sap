@@ -59,6 +59,49 @@ async fn shutdown_signal() -> std::io::Result<()> {
     }
 }
 
+fn build_live_transcriber(
+    live_models: &sap_processing::StreamingModelConfig,
+    asr_url: Option<String>,
+    asr_primary_url: Option<String>,
+    asr_tertiary_url: Option<String>,
+    internal_token: Option<String>,
+) -> Option<Arc<dyn Transcriber>> {
+    if live_models.is_configured() {
+        let router =
+            sap_processing::LiveModelRouter::new(live_models.clone()).with_token(internal_token);
+        return Some(Arc::new(router) as Arc<dyn Transcriber>);
+    }
+    asr_url
+        .map(|url| {
+            let client = SecondaryHttpTranscriber::new(url);
+            let client = match &internal_token {
+                Some(token) => client.with_token(token),
+                None => client,
+            };
+            Arc::new(client) as Arc<dyn Transcriber>
+        })
+        .or_else(|| {
+            asr_primary_url.map(|url| {
+                let client = PrimaryHttpTranscriber::new(url);
+                let client = match &internal_token {
+                    Some(token) => client.with_token(token),
+                    None => client,
+                };
+                Arc::new(client) as Arc<dyn Transcriber>
+            })
+        })
+        .or_else(|| {
+            asr_tertiary_url.map(|url| {
+                let client = TertiaryHttpTranscriber::new(url);
+                let client = match &internal_token {
+                    Some(token) => client.with_token(token),
+                    None => client,
+                };
+                Arc::new(client) as Arc<dyn Transcriber>
+            })
+        })
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(1).as_deref() == Some("bootstrap-sysadmin") {
@@ -128,12 +171,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         Arc::new(client) as Arc<dyn Embedder>
     });
-    let live_transcriber: Option<Arc<dyn Transcriber>> =
-        config.live_models.is_configured().then(|| {
-            let router = sap_processing::LiveModelRouter::new(config.live_models.clone())
-                .with_token(internal_token.clone());
-            Arc::new(router) as Arc<dyn Transcriber>
-        });
+    let live_transcriber = build_live_transcriber(
+        &config.live_models,
+        config.asr_url.clone(),
+        config.asr_primary_url.clone(),
+        config.asr_tertiary_url.clone(),
+        internal_token.clone(),
+    );
     let tts = (config.tts_primary_url.is_some() || config.tts_fallback_url.is_some()).then(|| {
         Arc::new(
             TtsService::new(
@@ -346,4 +390,42 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_transcriber_prefers_streaming_models_and_keeps_legacy_fallback() {
+        let streaming = sap_processing::StreamingModelConfig {
+            fallback_url: Some("ws://live/stream".into()),
+            fast_languages: Default::default(),
+        };
+        let live =
+            build_live_transcriber(&streaming, Some("http://legacy".into()), None, None, None)
+                .expect("streaming transcriber");
+        assert!(live.supports_streaming());
+
+        let legacy = build_live_transcriber(
+            &sap_processing::StreamingModelConfig::default(),
+            None,
+            Some("http://primary".into()),
+            Some("http://tertiary".into()),
+            None,
+        )
+        .expect("legacy transcriber");
+        assert!(!legacy.supports_streaming());
+
+        assert!(
+            build_live_transcriber(
+                &sap_processing::StreamingModelConfig::default(),
+                None,
+                None,
+                None,
+                None,
+            )
+            .is_none()
+        );
+    }
 }

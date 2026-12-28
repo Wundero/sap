@@ -4,7 +4,12 @@ mod correction;
 mod rover;
 
 pub use correction::diff_fast_vs_accurate;
-pub use rover::rover_vote;
+pub use rover::{
+    PARAKEET_LANGUAGES, QWEN3_LANGUAGES, WHISPER_LANGUAGES, WeightedHypothesis, rover_vote,
+    rover_vote_hypotheses,
+};
+
+use rover::{language_supported, normalize_language};
 
 mod benchmark;
 mod pipeline;
@@ -133,6 +138,11 @@ pub trait Transcriber: Send + Sync {
         false
     }
 
+    /// Lowercase language codes this model supports, or `None` when unrestricted.
+    fn supported_languages(&self) -> Option<&'static [&'static str]> {
+        None
+    }
+
     /// Transcribes audio fetched directly from a storage URL.
     async fn transcribe_source(
         &self,
@@ -258,6 +268,10 @@ impl Transcriber for ChunkedTranscriber {
             "inner": self.inner.model_identity(),
             "window_ms": self.window_ms,
         })
+    }
+
+    fn supported_languages(&self) -> Option<&'static [&'static str]> {
+        self.inner.supported_languages()
     }
 
     fn supports_source(&self) -> bool {
@@ -394,6 +408,46 @@ impl MultiModelTranscriber {
     pub fn new(models: Vec<(Box<dyn Transcriber>, f32)>) -> Self {
         Self { models }
     }
+
+    fn eligible_models<'a>(
+        &'a self,
+        policy: &TranscribePolicy,
+        errors: &mut Vec<String>,
+    ) -> Vec<&'a (Box<dyn Transcriber>, f32)> {
+        let requested = policy.language.as_deref().and_then(normalize_language);
+        let mut active = Vec::with_capacity(self.models.len());
+        for entry in &self.models {
+            let (model, _) = entry;
+            if let Some(language) = requested.as_deref()
+                && let Some(supported) = model.supported_languages()
+                && !language_supported(supported, language)
+            {
+                errors.push(format!("model does not support language {language}"));
+                continue;
+            }
+            active.push(entry);
+        }
+        active
+    }
+
+    fn collect_hypotheses(
+        results: Vec<Result<Transcript, TranscribeError>>,
+        active: &[&(Box<dyn Transcriber>, f32)],
+        errors: &mut Vec<String>,
+    ) -> Vec<WeightedHypothesis> {
+        let mut hypotheses = Vec::new();
+        for (result, (model, weight)) in results.into_iter().zip(active) {
+            match result {
+                Ok(transcript) => hypotheses.push(WeightedHypothesis {
+                    transcript,
+                    weight: *weight,
+                    supported_languages: model.supported_languages(),
+                }),
+                Err(error) => errors.push(error.to_string()),
+            }
+        }
+        hypotheses
+    }
 }
 
 #[async_trait]
@@ -407,29 +461,26 @@ impl Transcriber for MultiModelTranscriber {
         if self.models.is_empty() {
             return Err(TranscribeError::new("no ASR models are configured"));
         }
-        let futures = self
-            .models
+        let mut errors = Vec::new();
+        let active = self.eligible_models(policy, &mut errors);
+        if active.is_empty() {
+            return Err(TranscribeError::new(format!(
+                "no ASR model supports the requested language: {}",
+                errors.join("; ")
+            )));
+        }
+        let futures = active
             .iter()
             .map(|(model, _)| model.transcribe(audio, policy));
         let results = futures_util::future::join_all(futures).await;
-        let mut hypotheses = Vec::new();
-        let mut errors = Vec::new();
-        for (result, (_, weight)) in results.into_iter().zip(&self.models) {
-            match result {
-                Ok(transcript) => hypotheses.push((transcript, *weight)),
-                Err(error) => errors.push(error.to_string()),
-            }
-        }
+        let hypotheses = Self::collect_hypotheses(results, &active, &mut errors);
         if hypotheses.is_empty() {
             return Err(TranscribeError::new(format!(
                 "all ASR models failed: {}",
                 errors.join("; ")
             )));
         }
-        if hypotheses.len() == 1 {
-            return Ok(hypotheses.remove(0).0);
-        }
-        rover_vote(hypotheses)
+        rover_vote_hypotheses(hypotheses)
     }
 
     fn model_identity(&self) -> Value {
@@ -451,29 +502,29 @@ impl Transcriber for MultiModelTranscriber {
         url: &str,
         policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
-        let futures = self
-            .models
+        if self.models.is_empty() {
+            return Err(TranscribeError::new("no ASR models are configured"));
+        }
+        let mut errors = Vec::new();
+        let active = self.eligible_models(policy, &mut errors);
+        if active.is_empty() {
+            return Err(TranscribeError::new(format!(
+                "no ASR model supports the requested language: {}",
+                errors.join("; ")
+            )));
+        }
+        let futures = active
             .iter()
             .map(|(model, _)| model.transcribe_source(url, policy));
         let results = futures_util::future::join_all(futures).await;
-        let mut hypotheses = Vec::new();
-        let mut errors = Vec::new();
-        for (result, (_, weight)) in results.into_iter().zip(&self.models) {
-            match result {
-                Ok(transcript) => hypotheses.push((transcript, *weight)),
-                Err(error) => errors.push(error.to_string()),
-            }
-        }
+        let hypotheses = Self::collect_hypotheses(results, &active, &mut errors);
         if hypotheses.is_empty() {
             return Err(TranscribeError::new(format!(
                 "all source ASR models failed: {}",
                 errors.join("; ")
             )));
         }
-        if hypotheses.len() == 1 {
-            return Ok(hypotheses.remove(0).0);
-        }
-        rover_vote(hypotheses)
+        rover_vote_hypotheses(hypotheses)
     }
 }
 
@@ -697,6 +748,10 @@ impl Transcriber for ProcessingPipeline {
             "asr": self.transcriber.model_identity(),
             "diarizer": self.diarizer.as_ref().map(|diarizer| diarizer.model_identity()),
         })
+    }
+
+    fn supported_languages(&self) -> Option<&'static [&'static str]> {
+        self.transcriber.supported_languages()
     }
 
     fn supports_source(&self) -> bool {
@@ -1600,6 +1655,10 @@ impl Transcriber for PrimaryHttpTranscriber {
         })
     }
 
+    fn supported_languages(&self) -> Option<&'static [&'static str]> {
+        Some(QWEN3_LANGUAGES)
+    }
+
     fn model_identity(&self) -> Value {
         json!({
             "kind": "primary_http",
@@ -1676,6 +1735,10 @@ impl Transcriber for TertiaryHttpTranscriber {
 
     fn supports_source(&self) -> bool {
         true
+    }
+
+    fn supported_languages(&self) -> Option<&'static [&'static str]> {
+        Some(PARAKEET_LANGUAGES)
     }
 
     async fn transcribe_source(
@@ -1807,6 +1870,10 @@ impl Transcriber for SecondaryHttpTranscriber {
 
     fn supports_source(&self) -> bool {
         true
+    }
+
+    fn supported_languages(&self) -> Option<&'static [&'static str]> {
+        Some(WHISPER_LANGUAGES)
     }
 
     async fn transcribe_source(
@@ -3065,5 +3132,151 @@ mod tests {
             "speaker_00"
         );
         assert_eq!(stages.len(), 4);
+    }
+    struct StubTranscriber {
+        words: Vec<&'static str>,
+        language: Option<&'static str>,
+        languages: Option<&'static [&'static str]>,
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl Transcriber for StubTranscriber {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<Transcript, TranscribeError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let words: Vec<Word> = self
+                .words
+                .iter()
+                .enumerate()
+                .map(|(index, text)| Word {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: index as u64 * 100,
+                    end_ms: (index + 1) as u64 * 100,
+                    text: (*text).to_owned(),
+                    confidence: Some(0.9),
+                    estimated: false,
+                })
+                .collect();
+            Ok(Transcript {
+                status: TranscriptStatus::Final,
+                language: self.language.map(str::to_owned),
+                utterances: vec![Utterance {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: words.len() as u64 * 100,
+                    text: self.words.join(" "),
+                    speaker: None,
+                    words,
+                }],
+            })
+        }
+
+        fn supported_languages(&self) -> Option<&'static [&'static str]> {
+            self.languages
+        }
+    }
+
+    fn stub(
+        words: Vec<&'static str>,
+        language: Option<&'static str>,
+        languages: Option<&'static [&'static str]>,
+    ) -> (
+        StubTranscriber,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        (
+            StubTranscriber {
+                words,
+                language,
+                languages,
+                calls: calls.clone(),
+            },
+            calls,
+        )
+    }
+
+    #[test]
+    fn clients_declare_supported_languages() {
+        assert_eq!(
+            PrimaryHttpTranscriber::new("http://example.test").supported_languages(),
+            Some(QWEN3_LANGUAGES)
+        );
+        assert_eq!(
+            SecondaryHttpTranscriber::new("http://example.test").supported_languages(),
+            Some(WHISPER_LANGUAGES)
+        );
+        assert_eq!(
+            TertiaryHttpTranscriber::new("http://example.test").supported_languages(),
+            Some(PARAKEET_LANGUAGES)
+        );
+    }
+
+    #[test]
+    fn wrappers_forward_supported_languages() {
+        let (inner, _) = stub(vec!["hello"], Some("en"), Some(QWEN3_LANGUAGES));
+        let chunked = ChunkedTranscriber::new(Box::new(inner), 1000);
+        assert_eq!(chunked.supported_languages(), Some(QWEN3_LANGUAGES));
+        let (inner, _) = stub(vec!["hello"], Some("en"), Some(QWEN3_LANGUAGES));
+        let pipeline = ProcessingPipeline::new(Box::new(inner), None);
+        assert_eq!(pipeline.supported_languages(), Some(QWEN3_LANGUAGES));
+    }
+
+    #[tokio::test]
+    async fn unsupported_model_is_not_called_for_requested_language() {
+        let (qwen, qwen_calls) = stub(vec!["你好"], Some("zh"), Some(QWEN3_LANGUAGES));
+        let (parakeet, parakeet_calls) =
+            stub(vec!["Watching"], Some("en"), Some(PARAKEET_LANGUAGES));
+        let transcriber =
+            MultiModelTranscriber::new(vec![(Box::new(qwen), 1.0), (Box::new(parakeet), 1.0)]);
+        let result = transcriber
+            .transcribe(
+                AudioInput {
+                    bytes: &[],
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy {
+                    language: Some("zh-CN".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.language.as_deref(), Some("zh"));
+        assert_eq!(result.utterances[0].text, "你好");
+        assert_eq!(qwen_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(parakeet_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn multi_model_does_not_mix_wrong_language_hypotheses() {
+        let (qwen, _) = stub(vec!["我今天感觉很焦虑"], Some("zh"), Some(QWEN3_LANGUAGES));
+        let (whisper, _) = stub(
+            vec!["我今天感觉很焦虑"],
+            Some("zh"),
+            Some(WHISPER_LANGUAGES),
+        );
+        let (parakeet, _) = stub(vec!["Watching", "tender"], None, Some(PARAKEET_LANGUAGES));
+        let transcriber = MultiModelTranscriber::new(vec![
+            (Box::new(qwen), 1.0),
+            (Box::new(whisper), 0.8),
+            (Box::new(parakeet), 1.0),
+        ]);
+        let result = transcriber
+            .transcribe(
+                AudioInput {
+                    bytes: &[],
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.language.as_deref(), Some("zh"));
+        assert_eq!(result.utterances[0].text, "我今天感觉很焦虑");
     }
 }

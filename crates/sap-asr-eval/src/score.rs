@@ -26,7 +26,7 @@ impl Counts {
     /// Error rate over reference tokens, or `None` when there are no reference tokens.
     #[must_use]
     pub fn wer(&self) -> Option<f64> {
-        (self.ref_words > 0).then(|| self.errors as f64 / self.ref_words as f64)
+        (self.ref_words > 0).then_some(self.errors as f64 / self.ref_words as f64)
     }
 }
 

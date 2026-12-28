@@ -1612,8 +1612,13 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
   once and passes the same `AudioInput` to ASR and diarization. When speaker matching is
   configured, the worker decodes first and passes that WAV through the pipeline and
   `match_speakers`. Canonical 16 kHz mono PCM16 WAV has a header-only fast path in
-  `decode_to_wav` and a direct sample path in `decode_pcm16k`, avoiding repeat codec
-  decoding/resampling; `ChunkedTranscriber` still streams WAV incrementally to bound memory.
+  `decode_to_wav` (returned borrowed via `Cow` so already-decoded worker/pipeline input is
+  not copied) and a direct sample path in `decode_pcm16k`, avoiding repeat codec
+  decoding/resampling; `ChunkedTranscriber` still streams WAV in bounded windows. Peak
+  worker memory is therefore roughly two decoded-WAV buffers per job (~700 MB for a 3-hour
+  16 kHz mono session): the shared canonical WAV plus the transient `/diarize` request body
+  or `match_speakers` PCM copy. Combined with the diarization service's ~1 GB heap per large
+  request, long sessions still need that headroom until streaming end-to-end is added.
 - **Speaker matching now uses the shared decoder**: `match_speakers` previously used
   `hound` directly and silently skipped any non-WAV input. It now calls `decode_pcm16k`
   (16 kHz fixed sample rate) and encodes clips with `pcm16k_to_wav`; the test fixture

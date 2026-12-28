@@ -134,6 +134,7 @@ impl CorrectionHandler {
             status: TranscriptStatus::Provisional,
             language: accurate.language.clone(),
             utterances: window.fast_utterances.clone(),
+            warnings: Vec::new(),
         };
         let spans = diff_fast_vs_accurate(&fast, &accurate);
         if spans.is_empty() {

@@ -1379,12 +1379,14 @@ fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
             text: chunk.text.clone(),
             speaker: None,
             words,
+            keyterms: Vec::new(),
         }]
     };
     Transcript {
         status: TranscriptStatus::Final,
         language: chunk.language.clone(),
         utterances,
+        warnings: Vec::new(),
     }
 }
 
@@ -1587,7 +1589,9 @@ mod tests {
                     text: self.text.clone(),
                     speaker: None,
                     words,
+                    keyterms: Vec::new(),
                 }],
+                warnings: Vec::new(),
             })
         }
     }
@@ -1627,7 +1631,9 @@ mod tests {
                         confidence: Some(1.0),
                         estimated: false,
                     }],
+                    keyterms: Vec::new(),
                 }],
+                warnings: Vec::new(),
             })
         }
     }
@@ -1752,8 +1758,15 @@ mod tests {
             sample_format: hound::SampleFormat::Int,
         };
         let mut writer = hound::WavWriter::create(path, spec).unwrap();
-        for _ in 0..32_000 {
-            writer.write_sample(0_i16).unwrap();
+        for index in 0..32_000 {
+            let t = (index % 16_000) as f32 / 16_000.0;
+            let envelope = 0.5 + 0.5 * (2.0 * std::f32::consts::PI * 4.0 * t).sin();
+            let f0 = 120.0 + 30.0 * (2.0 * std::f32::consts::PI * 3.0 * t).sin();
+            let tone = 0.7 * (2.0 * std::f32::consts::PI * f0 * t).sin()
+                + 0.3 * (2.0 * std::f32::consts::PI * 2.0 * f0 * t).sin()
+                + 0.2 * (2.0 * std::f32::consts::PI * 3.0 * f0 * t).sin();
+            let sample = (tone * envelope * 0.6).clamp(-1.0, 1.0) * f32::from(i16::MAX);
+            writer.write_sample(sample as i16).unwrap();
         }
         writer.finalize().unwrap();
     }
@@ -2655,6 +2668,14 @@ mod tests {
                     ..spec("parakeet", 1.0)
                 },
             ],
+            allowed_uses: BTreeMap::from([(
+                "one".into(),
+                RecordedUses {
+                    source_id: None,
+                    allowed_uses: vec![AllowedUse::Evaluation, AllowedUse::Tuning],
+                },
+            )]),
+            excluded_by_allowed_uses: Vec::new(),
             systems: BTreeMap::new(),
             e2e_failed_items: BTreeSet::new(),
             diarization: BTreeMap::new(),
@@ -2743,6 +2764,14 @@ mod tests {
                     },
                 )]),
             )]),
+            allowed_uses: BTreeMap::from([(
+                "one".into(),
+                RecordedUses {
+                    source_id: None,
+                    allowed_uses: vec![AllowedUse::Evaluation, AllowedUse::Tuning],
+                },
+            )]),
+            excluded_by_allowed_uses: Vec::new(),
             e2e_failed_items: BTreeSet::new(),
             diarization: BTreeMap::new(),
         };

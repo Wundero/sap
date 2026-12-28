@@ -93,22 +93,104 @@ impl utoipa::PartialSchema for CompliancePolicy {
 
 impl ToSchema for CompliancePolicy {}
 
+fn policy_schema(
+    compliance_schema: &str,
+) -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+    use utoipa::openapi::schema::{
+        AdditionalProperties, ArrayBuilder, ObjectBuilder, Schema, SchemaType, Type,
+    };
+    let nullable = |kind: Type| -> SchemaType { [kind, Type::Null].into_iter().collect() };
+    let keyterms = ArrayBuilder::new()
+        .schema_type(nullable(Type::Array))
+        .items(utoipa::openapi::Ref::from_schema_name("KeytermEntry"))
+        .max_items(Some(128))
+        .build();
+    let object = ObjectBuilder::new()
+        .schema_type(Type::Object)
+        .additional_properties(Some(AdditionalProperties::FreeForm(true)))
+        .property(
+            "language",
+            ObjectBuilder::new().schema_type(nullable(Type::String)),
+        )
+        .property(
+            "min_speakers",
+            ObjectBuilder::new()
+                .schema_type(nullable(Type::Integer))
+                .minimum(Some(0i32)),
+        )
+        .property(
+            "max_speakers",
+            ObjectBuilder::new()
+                .schema_type(nullable(Type::Integer))
+                .minimum(Some(0i32)),
+        )
+        .property(
+            "stream_id",
+            ObjectBuilder::new()
+                .schema_type(nullable(Type::Integer))
+                .minimum(Some(0i32))
+                .maximum(Some(65535i32)),
+        )
+        .property(
+            "channel_index",
+            ObjectBuilder::new()
+                .schema_type(nullable(Type::Integer))
+                .minimum(Some(0i32))
+                .maximum(Some(65535i32)),
+        )
+        .property(
+            "speaker_ids",
+            ArrayBuilder::new()
+                .items(ObjectBuilder::new().schema_type(Type::String))
+                .build(),
+        )
+        .property(
+            "speaker_match_threshold",
+            ObjectBuilder::new()
+                .schema_type(nullable(Type::Number))
+                .minimum(Some(0.0f64))
+                .maximum(Some(1.0f64)),
+        )
+        .property(
+            "draft_hints",
+            ObjectBuilder::new()
+                .schema_type(Type::Boolean)
+                .default(Some(Value::Bool(false))),
+        )
+        .property("keyterms", Schema::Array(keyterms))
+        .property(
+            "prompt",
+            ObjectBuilder::new()
+                .schema_type(nullable(Type::String))
+                .max_length(Some(512)),
+        )
+        .property(
+            "compliance",
+            utoipa::openapi::Ref::from_schema_name(compliance_schema),
+        )
+        .build();
+    utoipa::openapi::RefOr::T(Schema::Object(object))
+}
+
+#[derive(Serialize)]
+#[allow(dead_code)]
+pub(crate) struct TranscribePolicy;
+
+impl utoipa::PartialSchema for TranscribePolicy {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        policy_schema("CompliancePolicyInput")
+    }
+}
+
+impl ToSchema for TranscribePolicy {}
+
 #[derive(Serialize)]
 #[allow(dead_code)]
 pub(crate) struct PolicyInput;
 
 impl utoipa::PartialSchema for PolicyInput {
     fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
-        use utoipa::openapi::schema::{AdditionalProperties, ObjectBuilder, Schema, Type};
-        let object = ObjectBuilder::new()
-            .schema_type(Type::Object)
-            .additional_properties(Some(AdditionalProperties::FreeForm(true)))
-            .property(
-                "compliance",
-                utoipa::openapi::Ref::from_schema_name("CompliancePolicyInput"),
-            )
-            .build();
-        utoipa::openapi::RefOr::T(Schema::Object(object))
+        policy_schema("CompliancePolicyInput")
     }
 }
 
@@ -120,16 +202,7 @@ pub(crate) struct Policy;
 
 impl utoipa::PartialSchema for Policy {
     fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
-        use utoipa::openapi::schema::{AdditionalProperties, ObjectBuilder, Schema, Type};
-        let object = ObjectBuilder::new()
-            .schema_type(Type::Object)
-            .additional_properties(Some(AdditionalProperties::FreeForm(true)))
-            .property(
-                "compliance",
-                utoipa::openapi::Ref::from_schema_name("CompliancePolicy"),
-            )
-            .build();
-        utoipa::openapi::RefOr::T(Schema::Object(object))
+        policy_schema("CompliancePolicy")
     }
 }
 
@@ -744,7 +817,6 @@ impl utoipa::PartialSchema for OpenApiDocument {
 }
 
 impl ToSchema for OpenApiDocument {}
-
 
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]

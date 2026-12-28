@@ -187,9 +187,7 @@ pub fn rover_vote_hypotheses(
     hypotheses: Vec<WeightedHypothesis>,
 ) -> Result<Transcript, TranscribeError> {
     if hypotheses.is_empty() {
-        return Err(TranscribeError::new(
-            "no ASR hypothesis contained recognized words",
-        ));
+        return Err(TranscribeError::new("no ASR hypotheses were provided"));
     }
     let fallback_language = weighted_language(&hypotheses);
     let has_words = hypotheses
@@ -209,13 +207,14 @@ pub fn rover_vote_hypotheses(
     if inputs.is_empty() {
         if has_words {
             return Err(TranscribeError::new(
-                "no ASR hypothesis contained recognized words",
+                "no ASR hypothesis supported the detected language",
             ));
         }
         return Ok(Transcript {
             status: TranscriptStatus::Final,
             language: fallback_language,
             utterances: Vec::new(),
+            warnings: Vec::new(),
         });
     }
     let language = weighted_language(&inputs);
@@ -339,7 +338,9 @@ pub fn rover_vote_hypotheses(
             text,
             speaker: None,
             words: words_out,
+            keyterms: Vec::new(),
         }],
+        warnings: Vec::new(),
     })
 }
 
@@ -748,7 +749,9 @@ mod tests {
                         .join(" "),
                     speaker: None,
                     words,
+                    keyterms: Vec::new(),
                 }],
+                warnings: Vec::new(),
             },
             weight,
         )
@@ -762,14 +765,42 @@ mod tests {
                     status: TranscriptStatus::Final,
                     language: language.map(str::to_owned),
                     utterances: Vec::new(),
+                    warnings: Vec::new(),
                 },
                 1.0,
             )
         };
         let merged = rover_vote(vec![empty(Some("en")), empty(None)]).unwrap();
+        assert_eq!(merged.status, TranscriptStatus::Final);
         assert_eq!(merged.language.as_deref(), Some("en"));
         assert!(merged.utterances.is_empty());
-        assert!(rover_vote(Vec::new()).is_err());
+    }
+
+    #[test]
+    fn no_hypotheses_is_still_an_error() {
+        assert!(rover_vote(vec![]).is_err());
+    }
+
+    #[test]
+    fn empty_hypotheses_do_not_block_non_empty_ones() {
+        let merged = rover_vote(vec![hypothesis(&[], 1.0), hypothesis(&["hello"], 1.0)]).unwrap();
+        assert_eq!(merged.utterances[0].text, "hello");
+    }
+
+    #[test]
+    fn non_empty_hypotheses_filtered_by_language_still_error() {
+        let error = rover_vote_hypotheses(vec![weighted_hypothesis(
+            &["你好"],
+            1.0,
+            Some("zh"),
+            Some(&["en"]),
+        )])
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("supported the detected language")
+        );
     }
 
     #[test]
@@ -918,7 +949,9 @@ mod tests {
                         .join(" "),
                     speaker: None,
                     words,
+                    keyterms: Vec::new(),
                 }],
+                warnings: Vec::new(),
             },
             weight,
         )

@@ -146,6 +146,7 @@ impl WhisperOutput {
             status: TranscriptStatus::Final,
             language: self.language,
             utterances,
+            warnings: Vec::new(),
         }
     }
 }
@@ -182,6 +183,7 @@ fn utterance_from_segment(segment: &WhisperSegment) -> Utterance {
         text: tokens.join(" "),
         speaker: None,
         words,
+        keyterms: Vec::new(),
     }
 }
 

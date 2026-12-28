@@ -2727,8 +2727,10 @@ mod tests {
                     text: text.into(),
                     speaker: None,
                     words: Vec::new(),
+                    keyterms: Vec::new(),
                 })
                 .collect(),
+            warnings: Vec::new(),
         }
     }
 
@@ -2763,7 +2765,9 @@ mod tests {
                     confidence: None,
                     estimated: false,
                 }],
+                keyterms: Vec::new(),
             }],
+            warnings: Vec::new(),
         };
         let failure = validate_structure(&words_past_end, "hello", 1_000).unwrap();
         assert_eq!(failure.stage, E2eStage::Timing);

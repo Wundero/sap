@@ -980,7 +980,7 @@ export interface components {
             grant?: null | components["schemas"]["NewGrant"];
             language?: string;
             media_type?: string;
-            policy?: components["schemas"]["PolicyInput"];
+            policy?: components["schemas"]["TranscribePolicy"];
             rolling_correction?: null | components["schemas"]["RollingCorrectionConfig"];
             voice?: string;
             wake_backend?: string;
@@ -991,7 +991,7 @@ export interface components {
         CreateJob: {
             /** Format: uuid */
             audio_id: string;
-            policy?: components["schemas"]["PolicyInput"];
+            policy?: components["schemas"]["TranscribePolicy"];
             /** Format: int32 */
             priority?: number;
             queue?: string;
@@ -1024,7 +1024,7 @@ export interface components {
             expected_size_bytes?: number | null;
             grant?: null | components["schemas"]["NewGrant"];
             media_type?: string;
-            policy?: components["schemas"]["PolicyInput"];
+            policy?: components["schemas"]["TranscribePolicy"];
             rolling_correction?: null | components["schemas"]["RollingCorrectionConfig"];
             /**
              * @description Where a recording's audio came from.
@@ -1041,7 +1041,7 @@ export interface components {
              */
             draft_mode?: "server" | "client";
             media_type?: string;
-            policy?: components["schemas"]["PolicyInput"];
+            policy?: components["schemas"]["TranscribePolicy"];
             rolling_correction?: null | components["schemas"]["RollingCorrectionConfig"];
         };
         CreateSpeaker: {
@@ -1221,6 +1221,17 @@ export interface components {
         JobIds: {
             job_ids: string[];
         };
+        KeytermEntry: string | {
+            keys: string[];
+        };
+        KeytermMatch: {
+            confidence: number;
+            end_index: number;
+            key: string;
+            replaced: boolean;
+            start_index: number;
+            value: string;
+        };
         LiveTicket: {
             /** Format: int64 */
             expires_in_seconds: number;
@@ -1268,12 +1279,50 @@ export interface components {
             [key: string]: unknown;
         };
         Policy: {
+            channel_index?: number | null;
             compliance?: components["schemas"]["CompliancePolicy"];
+            /** @default false */
+            draft_hints?: boolean;
+            keyterms?: components["schemas"]["KeytermEntry"][] | null;
+            language?: string | null;
+            max_speakers?: number | null;
+            min_speakers?: number | null;
+            prompt?: string | null;
+            speaker_ids?: string[];
+            speaker_match_threshold?: number | null;
+            stream_id?: number | null;
         } & {
             [key: string]: unknown;
         };
         PolicyInput: {
+            channel_index?: number | null;
             compliance?: components["schemas"]["CompliancePolicyInput"];
+            /** @default false */
+            draft_hints?: boolean;
+            keyterms?: components["schemas"]["KeytermEntry"][] | null;
+            language?: string | null;
+            max_speakers?: number | null;
+            min_speakers?: number | null;
+            prompt?: string | null;
+            speaker_ids?: string[];
+            speaker_match_threshold?: number | null;
+            stream_id?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        TranscribePolicy: {
+            channel_index?: number | null;
+            compliance?: components["schemas"]["CompliancePolicyInput"];
+            /** @default false */
+            draft_hints?: boolean;
+            keyterms?: components["schemas"]["KeytermEntry"][] | null;
+            language?: string | null;
+            max_speakers?: number | null;
+            min_speakers?: number | null;
+            prompt?: string | null;
+            speaker_ids?: string[];
+            speaker_match_threshold?: number | null;
+            stream_id?: number | null;
         } & {
             [key: string]: unknown;
         };
@@ -1422,7 +1471,7 @@ export interface components {
             id: string;
         };
         RetryRecordingTranscription: {
-            policy?: components["schemas"]["PolicyInput"];
+            policy?: components["schemas"]["TranscribePolicy"];
         };
         RevokedGrant: {
             revoked: boolean;
@@ -1508,6 +1557,8 @@ export interface components {
             status: "provisional" | "final" | "superseded";
             /** @description Ordered spoken units. */
             utterances: components["schemas"]["TranscriptUtterance"][];
+            /** @description Non-fatal processing notes, such as models that ignored biasing options. */
+            warnings?: string[];
         };
         TranscriptReadyEventData: {
             job_id: string;
@@ -1550,6 +1601,8 @@ export interface components {
              * @description Stable identifier used to revise this unit without replacing the transcript.
              */
             id: string;
+            /** @description Keyterm matches detected in this unit's text. */
+            keyterms?: components["schemas"]["KeytermMatch"][];
             speaker: null | components["schemas"]["TranscriptSpeaker"];
             /**
              * Format: int64

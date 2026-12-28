@@ -76,6 +76,7 @@ fn utterance(id: Uuid, start_ms: u64, end_ms: u64, words: &[(&str, &str)]) -> Ut
                 estimated: false,
             })
             .collect(),
+        keyterms: Vec::new(),
     }
 }
 
@@ -305,7 +306,9 @@ impl Transcriber for FixedCorrector {
                 text: self.text.to_owned(),
                 speaker: None,
                 words,
+                keyterms: Vec::new(),
             }],
+            warnings: Vec::new(),
         })
     }
 }
@@ -486,6 +489,7 @@ async fn late_correction_never_replaces_final_transcript() {
             4_500,
             &[(word.as_str(), "hello")],
         )],
+        warnings: Vec::new(),
     };
     let content = serde_json::to_value(&final_transcript).unwrap();
     sqlx::query(
@@ -634,8 +638,8 @@ async fn session_api_validates_and_exposes_rolling_correction() {
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
-            audit: Default::default(),
-});
+        audit: Default::default(),
+    });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });

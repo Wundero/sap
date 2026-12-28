@@ -13,7 +13,7 @@ use sap_domain::{
 };
 use sap_processing::{
     AudioInput, ComplianceRequirements, StreamingAudioDecoder, TranscribePolicy, Transcriber,
-    ValidatedPipeline, audio_duration_ms, decode_pcm16k, pcm16k_to_wav,
+    ValidatedPipeline, annotate_keyterms, audio_duration_ms, decode_pcm16k, pcm16k_to_wav,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -33,7 +33,7 @@ pub(crate) struct CreateSession {
     #[serde(default = "default_media_type")]
     media_type: String,
     #[serde(default)]
-    #[schema(value_type = crate::wire::PolicyInput)]
+    #[schema(value_type = crate::wire::TranscribePolicy)]
     policy: Value,
     #[serde(default)]
     #[schema(value_type = Option<crate::wire::RollingCorrectionConfig>)]
@@ -96,6 +96,7 @@ pub(crate) async fn create_session(
     }
     let mut policy = crate::rolling::normalize_policy(request.policy, request.rolling_correction)
         .map_err(ApiError::BadRequest)?;
+    sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
     let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
     crate::compliance::validate_backends(&state, &requirements).await?;
     let Some(key) = key else {
@@ -446,6 +447,7 @@ impl LiveTrack {
             text,
             speaker: None,
             words: Vec::new(),
+            keyterms: Vec::new(),
         });
         self.utterance = Some(self.transcript.utterances.len() - 1);
     }
@@ -583,6 +585,7 @@ impl LiveSession {
                     status: TranscriptStatus::Provisional,
                     language: None,
                     utterances: Vec::new(),
+                    warnings: Vec::new(),
                 },
                 None,
             ));
@@ -694,6 +697,7 @@ impl LiveSession {
                         status: TranscriptStatus::Provisional,
                         language: None,
                         utterances: Vec::new(),
+                        warnings: Vec::new(),
                     },
                     session: None,
                     utterance: None,
@@ -832,6 +836,7 @@ impl LiveSession {
                 }
             };
             new_utterances = track.apply_events(events, end_ms);
+            annotate_keyterms(&mut track.transcript, self.policy.keyterms.as_deref());
             if track.transcript.language.is_none() {
                 track.transcript.language = language;
             }
@@ -841,7 +846,7 @@ impl LiveSession {
             if policy.language.is_none() {
                 policy.language = language;
             }
-            let window = match transcriber
+            let mut window = match transcriber
                 .transcribe(
                     AudioInput {
                         bytes: &wav,
@@ -857,6 +862,12 @@ impl LiveSession {
                     return Err(error.to_string());
                 }
             };
+            annotate_keyterms(&mut window, policy.keyterms.as_deref());
+            for warning in window.warnings {
+                if !track.transcript.warnings.contains(&warning) {
+                    track.transcript.warnings.push(warning);
+                }
+            }
             for mut utterance in window.utterances {
                 utterance.start_ms += base_ms;
                 utterance.end_ms += base_ms;

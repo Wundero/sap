@@ -118,8 +118,8 @@ async fn setup() -> (
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
-            audit: Default::default(),
-};
+        audit: Default::default(),
+    };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(async move {
@@ -335,7 +335,9 @@ async fn reconnect_past_old_cap_keeps_absolute_offset() {
                     text: "earlier".into(),
                     speaker: None,
                     words: Vec::new(),
+                    keyterms: Vec::new(),
                 }],
+                warnings: Vec::new(),
             },
         )
         .await
@@ -369,7 +371,9 @@ async fn track_publish_supersedes_legacy_null_track_row() {
             text: "legacy".into(),
             speaker: None,
             words: Vec::new(),
+            keyterms: Vec::new(),
         }],
+        warnings: Vec::new(),
     };
     store
         .publish_provisional_transcript(sap_server::auth::LOCAL_OWNER, session, &legacy)
@@ -385,7 +389,9 @@ async fn track_publish_supersedes_legacy_null_track_row() {
             text: "current".into(),
             speaker: None,
             words: Vec::new(),
+            keyterms: Vec::new(),
         }],
+        warnings: Vec::new(),
     };
     store
         .publish_provisional_transcript_track(

@@ -7,11 +7,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use sap_domain::{Transcript, TranscriptStatus, Utterance};
+use sap_domain::{Transcript, TranscriptStatus, Utterance, Word};
 use sap_processing::{
     AudioInput, ChunkedTranscriber, DiarizationTurn, Diarizer, HttpDiarizer, MultiModelTranscriber,
-    PrimaryHttpTranscriber, SecondaryHttpTranscriber, TertiaryHttpTranscriber, TranscribeError,
-    TranscribePolicy, Transcriber, audio_duration_ms, rover_vote,
+    PARAKEET_LANGUAGES, PrimaryHttpTranscriber, QWEN3_LANGUAGES, SecondaryHttpTranscriber,
+    TertiaryHttpTranscriber, TranscribeError, TranscribePolicy, Transcriber, WHISPER_LANGUAGES,
+    WeightedHypothesis, audio_duration_ms, rover_vote_hypotheses,
 };
 use serde::{Deserialize, Serialize};
 
@@ -1261,7 +1262,7 @@ pub fn rescore_with_config_strict(
         .collect();
     let mut consensus_results = BTreeMap::new();
     for item_id in item_ids {
-        let mut chunks_by_index: BTreeMap<usize, Vec<(Transcript, f32)>> = BTreeMap::new();
+        let mut chunks_by_index: BTreeMap<usize, Vec<WeightedHypothesis>> = BTreeMap::new();
         for spec in &rescored.models {
             let Some(result) = rescored
                 .systems
@@ -1283,7 +1284,11 @@ pub fn rescore_with_config_strict(
                 chunks_by_index
                     .entry(chunk.index)
                     .or_default()
-                    .push((transcript_from_chunk(chunk), spec.weight));
+                    .push(WeightedHypothesis {
+                        transcript: transcript_from_chunk(chunk),
+                        weight: spec.weight,
+                        supported_languages: model_languages(&spec.kind),
+                    });
             }
         }
 
@@ -1301,15 +1306,11 @@ pub fn rescore_with_config_strict(
             let mut language = None;
             let mut failure = None;
             for hypotheses in chunks_by_index.into_values() {
-                let mut voted = if hypotheses.len() == 1 {
-                    hypotheses.into_iter().next().expect("single hypothesis").0
-                } else {
-                    match rover_vote(hypotheses) {
-                        Ok(transcript) => transcript,
-                        Err(error) => {
-                            failure = Some(error.to_string());
-                            break;
-                        }
+                let mut voted = match rover_vote_hypotheses(hypotheses) {
+                    Ok(transcript) => transcript,
+                    Err(error) => {
+                        failure = Some(error.to_string());
+                        break;
                     }
                 };
                 if language.is_none() {
@@ -1353,10 +1354,34 @@ pub fn rescore_with_config_strict(
     Ok((rescored, excluded))
 }
 
+fn model_languages(kind: &ModelKind) -> Option<&'static [&'static str]> {
+    Some(match kind {
+        ModelKind::Primary => QWEN3_LANGUAGES,
+        ModelKind::Secondary => WHISPER_LANGUAGES,
+        ModelKind::Tertiary => PARAKEET_LANGUAGES,
+        ModelKind::Diarization | ModelKind::Custom(_) => return None,
+    })
+}
+
 fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
-    let start_ms = chunk.words.first().map_or(0, |word| word.start_ms);
-    let end_ms = chunk.words.last().map_or(0, |word| word.end_ms);
-    let utterances = if chunk.words.is_empty() && chunk.text.trim().is_empty() {
+    let mut words = chunk.words.clone();
+    if words.is_empty() && !chunk.text.trim().is_empty() {
+        words = chunk
+            .text
+            .split_whitespace()
+            .map(|word| Word {
+                id: uuid::Uuid::new_v4(),
+                start_ms: 0,
+                end_ms: 0,
+                text: word.to_owned(),
+                confidence: None,
+                estimated: true,
+            })
+            .collect();
+    }
+    let start_ms = words.first().map_or(0, |word| word.start_ms);
+    let end_ms = words.last().map_or(0, |word| word.end_ms);
+    let utterances = if words.is_empty() {
         Vec::new()
     } else {
         vec![Utterance {
@@ -1365,7 +1390,7 @@ fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
             end_ms,
             text: chunk.text.clone(),
             speaker: None,
-            words: chunk.words.clone(),
+            words,
         }]
     };
     Transcript {
@@ -2603,6 +2628,151 @@ mod tests {
         assert_eq!(
             record.systems["consensus"]["one"].transcript.as_deref(),
             Some("hello ni hao hello ni hao")
+        );
+    }
+
+    #[test]
+    fn rescore_filters_models_unsupported_for_consensus_language() {
+        use crate::capture::{CapturedTranscript, SystemResult};
+        let word = |text: &str| Word {
+            id: uuid::Uuid::new_v4(),
+            start_ms: 0,
+            end_ms: 100,
+            text: text.into(),
+            confidence: Some(0.9),
+            estimated: false,
+        };
+        let mut run = RunRecord {
+            corpus_version: "v1".into(),
+            item_ids: Vec::new(),
+            window_ms: 1_000,
+            settings: serde_json::Value::Null,
+            stage: ModelStage::Asr,
+            mode: EvaluationMode::Consensus,
+            language_mode: LanguageMode::Given,
+            hardware: None,
+            peak_gpu_memory_mb: None,
+            models: vec![
+                ModelSpec {
+                    kind: ModelKind::Primary,
+                    ..spec("qwen", 1.0)
+                },
+                ModelSpec {
+                    kind: ModelKind::Tertiary,
+                    ..spec("parakeet", 1.0)
+                },
+            ],
+            allowed_uses: BTreeMap::from([(
+                "one".into(),
+                RecordedUses {
+                    source_id: None,
+                    allowed_uses: vec![AllowedUse::Tuning],
+                },
+            )]),
+            excluded_by_allowed_uses: Vec::new(),
+            systems: BTreeMap::new(),
+            e2e_failed_items: BTreeSet::new(),
+            diarization: BTreeMap::new(),
+        };
+        for (name, language, text) in [("qwen", "zh", "你好"), ("parakeet", "en", "hello")] {
+            run.systems.insert(
+                name.into(),
+                BTreeMap::from([(
+                    "one".into(),
+                    SystemResult {
+                        transcript: Some(text.into()),
+                        error: None,
+                        chunks: vec![CapturedTranscript {
+                            index: 0,
+                            language: Some(language.into()),
+                            text: text.into(),
+                            words: vec![word(text)],
+                        }],
+                        latency_ms: None,
+                        audio_ms: None,
+                    },
+                )]),
+            );
+        }
+        let config = RunnerConfig {
+            window_ms: 1_000,
+            settings: serde_json::Value::Null,
+            stage: ModelStage::Asr,
+            mode: EvaluationMode::Consensus,
+            language_mode: LanguageMode::Given,
+            models: vec![
+                ModelConfig {
+                    kind: ModelKind::Primary,
+                    ..model_config("qwen", 1.0)
+                },
+                ModelConfig {
+                    kind: ModelKind::Tertiary,
+                    ..model_config("parakeet", 1.0)
+                },
+            ],
+        };
+        let rescored = rescore_with_config(&run, &config).unwrap();
+        assert_eq!(
+            rescored.systems["consensus"]["one"].transcript.as_deref(),
+            Some("你好")
+        );
+    }
+
+    #[test]
+    fn rescore_accepts_saved_chunks_without_words() {
+        use crate::capture::{CapturedTranscript, SystemResult};
+        let run = RunRecord {
+            corpus_version: "v1".into(),
+            item_ids: Vec::new(),
+            window_ms: 1_000,
+            settings: serde_json::Value::Null,
+            stage: ModelStage::Asr,
+            mode: EvaluationMode::Consensus,
+            language_mode: LanguageMode::Given,
+            hardware: None,
+            peak_gpu_memory_mb: None,
+            models: vec![spec("legacy", 1.0)],
+            allowed_uses: BTreeMap::from([(
+                "one".into(),
+                RecordedUses {
+                    source_id: None,
+                    allowed_uses: vec![AllowedUse::Tuning],
+                },
+            )]),
+            excluded_by_allowed_uses: Vec::new(),
+            systems: BTreeMap::from([(
+                "legacy".into(),
+                BTreeMap::from([(
+                    "one".into(),
+                    SystemResult {
+                        transcript: Some("hello".into()),
+                        error: None,
+                        chunks: vec![CapturedTranscript {
+                            index: 0,
+                            language: Some("en".into()),
+                            text: "hello".into(),
+                            words: Vec::new(),
+                        }],
+                        latency_ms: None,
+                        audio_ms: None,
+                    },
+                )]),
+            )]),
+            e2e_failed_items: BTreeSet::new(),
+            diarization: BTreeMap::new(),
+        };
+        let config = RunnerConfig {
+            window_ms: 1_000,
+            settings: serde_json::Value::Null,
+            stage: ModelStage::Asr,
+            mode: EvaluationMode::Consensus,
+            language_mode: LanguageMode::Given,
+            models: vec![model_config("legacy", 1.0)],
+        };
+        let rescored = rescore_with_config(&run, &config).unwrap();
+        assert_eq!(
+            rescored.systems["consensus"]["one"].transcript.as_deref(),
+            Some("hello")
         );
     }
 

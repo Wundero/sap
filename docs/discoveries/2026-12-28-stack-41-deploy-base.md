@@ -1,0 +1,10 @@
+# Discoveries — `stack/41-deploy-base`
+
+## sap-server image and Compose stack
+
+- **Image build dependencies**: the `sap-server` binary uses rustls through `reqwest`/`jsonwebtoken`, which pulls in `aws-lc-sys`; the cargo-chef builder installs `build-essential`, `cmake`, and `pkg-config` so its CMake build succeeds without the sherpa-onnx toolchain.
+- **Runtime glibc must match the builder**: `cargo-chef:latest-rust-1.99.1` is now Debian 13 (trixie, glibc 2.41), so a `debian:bookworm-slim` runtime (glibc 2.36) fails at startup with `GLIBC_2.38`/`GLIBC_2.39` not found. The `sap-server` runtime stage uses `debian:trixie-slim` instead. Existing ONNX Dockerfiles still use the bookworm runtime and should get the same fix when rebuilt.
+- **Worker-only health**: a `SAP_ROLES=worker` container never binds the API or serves `/health`, so the image healthcheck only probes `/health` when `SAP_ROLES` includes `api`; otherwise it exits healthy. CI checks the API health endpoint with `SAP_ROLES=api`.
+- **Compose role default**: the Compose `sap-server` service defaults to `SAP_ROLES=api` so a fresh stack starts before a worker credential exists. Workers require an active `SAP_WORKER_KEY` from `POST /v1/admin/worker-keys`; enable `api,worker` or `worker` by overriding `SAP_ROLES` and `SAP_WORKER_KEY`.
+- **In-network ports differ from published ports**: Compose publishes model services on `127.0.0.1:8081/8084/8082/8085/8086/8087`, but `sap-server` reaches them by service name on their container ports (`onnx-*:8080`, `vllm-*:8000`, `torch-chatterbox:8000`). The server itself keeps `SAP_AUDIO_DIR=/var/lib/sap/audio` backed by a named volume.
+- **Profile layout**: `asr` includes both CPU ONNX models and GPU Qwen3-ASR, `diarization` holds onnx-diarization, `tts` holds the two GPU TTS services, and the GPU services also carry the `gpu` profile. Weights remain host-mounted from `docker/models`; `scripts/fetch-models.sh` still requires manual Hugging Face downloads for the TTS and Chatterbox weights.

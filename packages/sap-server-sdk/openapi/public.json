@@ -52,6 +52,75 @@
         ],
         "type": "object"
       },
+      "CompliancePolicy": {
+        "properties": {
+          "allow_foreign_residency": {
+            "type": "boolean"
+          },
+          "level": {
+            "enum": [
+              "local",
+              "private",
+              "baa",
+              "open"
+            ],
+            "type": "string"
+          },
+          "overridden": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "zero_retention": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "level",
+          "zero_retention",
+          "allow_foreign_residency",
+          "overridden"
+        ],
+        "type": "object"
+      },
+      "CompliancePolicyInput": {
+        "oneOf": [
+          {
+            "enum": [
+              "local",
+              "private",
+              "baa",
+              "open"
+            ],
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "allow_foreign_residency": {
+                "type": "boolean"
+              },
+              "level": {
+                "enum": [
+                  "local",
+                  "private",
+                  "baa",
+                  "open"
+                ],
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "zero_retention": {
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          }
+        ]
+      },
       "Conversation": {
         "properties": {
           "config": {
@@ -108,8 +177,7 @@
             "type": "string"
           },
           "policy": {
-            "additionalProperties": true,
-            "type": "object"
+            "$ref": "#/components/schemas/PolicyInput"
           },
           "voice": {
             "type": "string"
@@ -137,8 +205,7 @@
             "type": "string"
           },
           "policy": {
-            "additionalProperties": true,
-            "type": "object"
+            "$ref": "#/components/schemas/PolicyInput"
           },
           "priority": {
             "type": "integer"
@@ -243,8 +310,7 @@
             "type": "string"
           },
           "policy": {
-            "additionalProperties": true,
-            "type": "object"
+            "$ref": "#/components/schemas/PolicyInput"
           },
           "source": {
             "enum": [
@@ -282,8 +348,7 @@
             "type": "string"
           },
           "policy": {
-            "additionalProperties": true,
-            "type": "object"
+            "$ref": "#/components/schemas/PolicyInput"
           }
         },
         "type": "object"
@@ -503,8 +568,7 @@
             "type": "array"
           },
           "policy": {
-            "additionalProperties": true,
-            "type": "object"
+            "$ref": "#/components/schemas/Policy"
           },
           "provisional": {
             "anyOf": [
@@ -1037,6 +1101,24 @@
         "additionalProperties": true,
         "type": "object"
       },
+      "Policy": {
+        "additionalProperties": true,
+        "properties": {
+          "compliance": {
+            "$ref": "#/components/schemas/CompliancePolicy"
+          }
+        },
+        "type": "object"
+      },
+      "PolicyInput": {
+        "additionalProperties": true,
+        "properties": {
+          "compliance": {
+            "$ref": "#/components/schemas/CompliancePolicyInput"
+          }
+        },
+        "type": "object"
+      },
       "Recording": {
         "properties": {
           "checksum_sha256": {
@@ -1097,8 +1179,7 @@
             "type": "array"
           },
           "policy": {
-            "additionalProperties": true,
-            "type": "object"
+            "$ref": "#/components/schemas/Policy"
           },
           "provisional": {
             "anyOf": [
@@ -1487,8 +1568,7 @@
         "additionalProperties": false,
         "properties": {
           "policy": {
-            "additionalProperties": true,
-            "type": "object"
+            "$ref": "#/components/schemas/PolicyInput"
           }
         },
         "type": "object"
@@ -1538,6 +1618,9 @@
             "format": "uuid",
             "type": "string"
           },
+          "policy": {
+            "$ref": "#/components/schemas/Policy"
+          },
           "status": {
             "enum": [
               "open",
@@ -1551,7 +1634,8 @@
           "destination",
           "draft_mode",
           "status",
-          "final_job_id"
+          "final_job_id",
+          "policy"
         ],
         "type": "object"
       },

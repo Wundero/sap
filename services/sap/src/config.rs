@@ -47,6 +47,34 @@ pub struct Config {
     pub log_format: String,
     pub model_pipeline: Option<ModelPipelineConfig>,
     pub compliance: DeploymentCompliance,
+    pub cluster: Option<ClusterConfig>,
+}
+
+/// Cluster membership and placement settings for this node.
+#[derive(Debug, Clone)]
+pub struct ClusterConfig {
+    /// Gossip topic shared by the cluster.
+    pub topic: String,
+    /// Static seed peers (`node_id` or `node_id@addr`).
+    pub seeds: Vec<String>,
+    /// DNS TXT record names used for platform discovery.
+    pub discovery_dns: Vec<String>,
+    /// Explicitly admitted peer node ids.
+    pub allowed_peers: Vec<String>,
+    /// Shared join secret for nodes not in `allowed_peers`.
+    pub secret: Option<String>,
+    /// Optional stable iroh endpoint secret key.
+    pub key: Option<String>,
+    /// Whether iroh relay servers are disabled.
+    pub relay_disabled: bool,
+    /// Optional local iroh bind address.
+    pub bind: Option<SocketAddr>,
+    /// Peer heartbeat interval in milliseconds.
+    pub heartbeat_ms: u64,
+    /// Platform discovery refresh interval in milliseconds.
+    pub discovery_interval_ms: u64,
+    /// Peer liveness timeout in milliseconds.
+    pub peer_timeout_ms: u64,
 }
 
 /// Validated model registry and pipeline configuration for this node.
@@ -97,6 +125,24 @@ struct FileConfig {
     #[serde(default)]
     compliance: ComplianceConfig,
     pipeline: Option<PipelineSpec>,
+    #[serde(default)]
+    cluster: ClusterFileConfig,
+}
+
+#[derive(Default, Deserialize)]
+struct ClusterFileConfig {
+    enabled: Option<bool>,
+    topic: Option<String>,
+    seeds: Option<Vec<String>>,
+    discovery_dns: Option<Vec<String>>,
+    allowed_peers: Option<Vec<String>>,
+    secret: Option<String>,
+    key: Option<String>,
+    relay: Option<String>,
+    bind: Option<String>,
+    heartbeat_ms: Option<u64>,
+    discovery_interval_ms: Option<u64>,
+    peer_timeout_ms: Option<u64>,
 }
 
 #[derive(Default, Deserialize)]
@@ -355,6 +401,7 @@ impl Config {
             config_dir.as_deref(),
             asr_window_ms,
         )?;
+        let cluster = build_cluster_config(file.cluster)?;
         if worker
             && model_pipeline.is_none()
             && asr_url.is_none()
@@ -420,8 +467,149 @@ impl Config {
             log_format,
             model_pipeline,
             compliance,
+            cluster,
         })
     }
+}
+
+fn build_cluster_config(file: ClusterFileConfig) -> Result<Option<ClusterConfig>, String> {
+    let has_file_settings = file.topic.is_some()
+        || file.seeds.as_ref().is_some_and(|seeds| !seeds.is_empty())
+        || file
+            .discovery_dns
+            .as_ref()
+            .is_some_and(|names| !names.is_empty())
+        || file
+            .allowed_peers
+            .as_ref()
+            .is_some_and(|peers| !peers.is_empty())
+        || file.secret.is_some()
+        || file.key.is_some()
+        || file.relay.is_some()
+        || file.bind.is_some()
+        || file.heartbeat_ms.is_some()
+        || file.discovery_interval_ms.is_some()
+        || file.peer_timeout_ms.is_some();
+    let enabled = parse_env_bool("SAP_CLUSTER_ENABLED")?
+        .or(file.enabled)
+        .unwrap_or(has_file_settings);
+    if !enabled {
+        return Ok(None);
+    }
+    let topic = std::env::var("SAP_CLUSTER_TOPIC")
+        .ok()
+        .or(file.topic)
+        .unwrap_or_else(|| "sap".into());
+    let topic = topic.trim().to_owned();
+    if topic.is_empty() || topic.len() > 128 {
+        return Err("cluster topic must be 1..=128 characters".into());
+    }
+    let seeds = std::env::var("SAP_CLUSTER_SEEDS")
+        .ok()
+        .map(|value| split_csv(&value))
+        .or(file.seeds)
+        .unwrap_or_default();
+    let discovery_dns = std::env::var("SAP_CLUSTER_DISCOVERY_DNS")
+        .ok()
+        .map(|value| split_csv(&value))
+        .or(file.discovery_dns)
+        .unwrap_or_default();
+    let allowed_peers = std::env::var("SAP_CLUSTER_ALLOWED_PEERS")
+        .ok()
+        .map(|value| split_csv(&value))
+        .or(file.allowed_peers)
+        .unwrap_or_default();
+    let secret = std::env::var("SAP_CLUSTER_SECRET")
+        .ok()
+        .or(file.secret)
+        .filter(|value| !value.is_empty());
+    if allowed_peers.is_empty() && secret.is_none() {
+        return Err(
+            "cluster requires cluster.allowed_peers / SAP_CLUSTER_ALLOWED_PEERS or cluster.secret / SAP_CLUSTER_SECRET so unknown peers are rejected"
+                .into(),
+        );
+    }
+    for peer in &allowed_peers {
+        let node = sap_cluster::NodeId::new(peer.trim())
+            .map_err(|error| format!("invalid cluster.allowed_peers entry '{peer}': {error}"))?;
+        node.to_endpoint_id()
+            .map_err(|error| format!("invalid cluster.allowed_peers entry '{peer}': {error}"))?;
+    }
+    for seed in &seeds {
+        sap_cluster::PeerSeed::parse_static(seed)
+            .map_err(|error| format!("invalid cluster seed: {error}"))?;
+    }
+    if discovery_dns.iter().any(|name| name.trim().is_empty()) {
+        return Err("cluster.discovery_dns entries must not be empty".into());
+    }
+    let key = std::env::var("SAP_CLUSTER_KEY")
+        .ok()
+        .or(file.key)
+        .filter(|value| !value.is_empty());
+    if let Some(key) = &key {
+        sap_cluster::node_identity(Some(key))
+            .map_err(|error| format!("invalid cluster key: {error}"))?;
+    }
+    let relay = std::env::var("SAP_CLUSTER_RELAY")
+        .ok()
+        .or(file.relay)
+        .unwrap_or_else(|| "default".into());
+    let relay_disabled = match relay.trim().to_ascii_lowercase().as_str() {
+        "default" => false,
+        "disabled" | "off" => true,
+        other => {
+            return Err(format!(
+                "cluster.relay/SAP_CLUSTER_RELAY must be 'default' or 'disabled', got '{other}'"
+            ));
+        }
+    };
+    let bind_value = std::env::var("SAP_CLUSTER_BIND").ok().or(file.bind);
+    let bind = bind_value
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::parse::<SocketAddr>)
+        .transpose()
+        .map_err(|error| format!("invalid cluster.bind/SAP_CLUSTER_BIND: {error}"))?;
+    let heartbeat_ms = env_parse("SAP_CLUSTER_HEARTBEAT_MS")?
+        .or(file.heartbeat_ms)
+        .unwrap_or(2_000);
+    let discovery_interval_ms = env_parse("SAP_CLUSTER_DISCOVERY_INTERVAL_MS")?
+        .or(file.discovery_interval_ms)
+        .unwrap_or(30_000);
+    let peer_timeout_ms = env_parse("SAP_CLUSTER_PEER_TIMEOUT_MS")?
+        .or(file.peer_timeout_ms)
+        .unwrap_or(10_000);
+    if heartbeat_ms == 0 || discovery_interval_ms == 0 || peer_timeout_ms == 0 {
+        return Err(
+            "cluster heartbeat, discovery interval, and peer timeout must be positive".into(),
+        );
+    }
+    if peer_timeout_ms < heartbeat_ms {
+        return Err("cluster.peer_timeout_ms must be at least cluster.heartbeat_ms".into());
+    }
+    Ok(Some(ClusterConfig {
+        topic,
+        seeds,
+        discovery_dns,
+        allowed_peers,
+        secret,
+        key,
+        relay_disabled,
+        bind,
+        heartbeat_ms,
+        discovery_interval_ms,
+        peer_timeout_ms,
+    }))
+}
+
+fn split_csv(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 fn normalize_fast_languages(
@@ -710,6 +898,95 @@ fn build_stores(audio: AudioConfig) -> Result<AudioStoreRegistry, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cluster_is_disabled_without_configuration() {
+        assert!(
+            build_cluster_config(ClusterFileConfig::default())
+                .unwrap()
+                .is_none()
+        );
+        let explicitly_disabled = ClusterFileConfig {
+            enabled: Some(false),
+            secret: Some("unused".into()),
+            ..ClusterFileConfig::default()
+        };
+        assert!(build_cluster_config(explicitly_disabled).unwrap().is_none());
+    }
+
+    #[test]
+    fn parses_and_validates_cluster_configuration() {
+        let cluster = build_cluster_config(ClusterFileConfig {
+            enabled: Some(true),
+            topic: Some("speech".into()),
+            seeds: Some(vec![]),
+            discovery_dns: Some(vec!["_sap._tcp.example.test".into()]),
+            allowed_peers: Some(vec![]),
+            secret: Some("cluster-secret".into()),
+            relay: Some("disabled".into()),
+            heartbeat_ms: Some(500),
+            peer_timeout_ms: Some(2_000),
+            ..ClusterFileConfig::default()
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(cluster.topic, "speech");
+        assert!(cluster.relay_disabled);
+        assert_eq!(cluster.heartbeat_ms, 500);
+        assert_eq!(cluster.discovery_dns, vec!["_sap._tcp.example.test"]);
+
+        let missing_admission = build_cluster_config(ClusterFileConfig {
+            enabled: Some(true),
+            ..ClusterFileConfig::default()
+        })
+        .unwrap_err();
+        assert!(missing_admission.contains("unknown peers are rejected"));
+
+        let bad_seed = build_cluster_config(ClusterFileConfig {
+            enabled: Some(true),
+            secret: Some("secret".into()),
+            seeds: Some(vec!["not a peer".into()]),
+            ..ClusterFileConfig::default()
+        })
+        .unwrap_err();
+        assert!(bad_seed.contains("invalid cluster seed"));
+
+        let bad_timeout = build_cluster_config(ClusterFileConfig {
+            enabled: Some(true),
+            secret: Some("secret".into()),
+            heartbeat_ms: Some(2_000),
+            peer_timeout_ms: Some(1_000),
+            ..ClusterFileConfig::default()
+        })
+        .unwrap_err();
+        assert!(bad_timeout.contains("peer_timeout_ms"));
+
+        let bad_allowlist = build_cluster_config(ClusterFileConfig {
+            allowed_peers: Some(vec!["not-a-real-key".into()]),
+            ..ClusterFileConfig::default()
+        })
+        .unwrap_err();
+        assert!(bad_allowlist.contains("allowed_peers"), "{bad_allowlist}");
+
+        let relay_only = build_cluster_config(ClusterFileConfig {
+            relay: Some("disabled".into()),
+            ..ClusterFileConfig::default()
+        });
+        // Relay-only still enables clustering and then fails admission validation.
+        assert!(
+            relay_only
+                .unwrap_err()
+                .contains("unknown peers are rejected")
+        );
+        let timing_only = build_cluster_config(ClusterFileConfig {
+            heartbeat_ms: Some(500),
+            secret: Some("secret".into()),
+            ..ClusterFileConfig::default()
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(timing_only.heartbeat_ms, 500);
+    }
 
     #[test]
     fn parses_live_models_separately_from_worker_asr() {

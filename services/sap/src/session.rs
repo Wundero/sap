@@ -286,6 +286,15 @@ pub(crate) async fn send(socket: &mut WebSocket, value: Value) -> Result<(), axu
     socket.send(Message::Text(value.to_string().into())).await
 }
 
+pub(crate) async fn send_reconnect(socket: &mut WebSocket) {
+    if send(socket, crate::shutdown::reconnect_message())
+        .await
+        .is_ok()
+    {
+        let _ = socket.send(Message::Close(None)).await;
+    }
+}
+
 pub(crate) struct LiveSession {
     owner: ResourceOwner,
     record: sap_store::SessionRecord,
@@ -328,9 +337,10 @@ impl LiveSession {
                     .pipeline_for(&requirements)
                     .await
                     .map_err(|error| format!("compliance policy: {error}"))?;
-                let records = crate::audit::records_for_bindings(
+                let records = crate::audit::pipeline_audit_records(
                     &built.bindings,
                     Some(runtime.window_ms()),
+                    state.compliance.embedder.is_some(),
                     &requirements,
                     &record.policy,
                     &subject_ref,
@@ -476,9 +486,10 @@ impl LiveSession {
                     .session_user_ref(self.owner, self.record.id)
                     .await
                     .unwrap_or(None);
-                let records = crate::audit::records_for_bindings(
+                let records = crate::audit::pipeline_audit_records(
                     &built.bindings,
                     Some(runtime.window_ms()),
+                    state.compliance.embedder.is_some(),
                     &self.requirements,
                     &self.record.policy,
                     &subject_ref,

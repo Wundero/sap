@@ -700,6 +700,21 @@ export const operations = {
     successStatus: 200,
     websocket: false,
   },
+  ready: {
+    operationId: "ready",
+    method: "GET",
+    path: "/ready",
+    summary: "Check server readiness",
+    tag: "system",
+    pathParams: [],
+    queryParams: [],
+    headerParams: [],
+    hasRequestBody: false,
+    requestContentType: null,
+    responseContentType: null,
+    successStatus: 200,
+    websocket: false,
+  },
   redeliverWebhook: {
     operationId: "redeliverWebhook",
     method: "POST",
@@ -948,6 +963,7 @@ export interface GeneratedClient {
   listWebhookDeliveries(...args: OperationArgs<"listWebhookDeliveries">): Promise<OperationResponse<"listWebhookDeliveries">>;
   listWebhookEndpoints(...args: OperationArgs<"listWebhookEndpoints">): Promise<OperationResponse<"listWebhookEndpoints">>;
   openapiPublic(...args: OperationArgs<"openapiPublic">): Promise<OperationResponse<"openapiPublic">>;
+  ready(...args: OperationArgs<"ready">): Promise<OperationResponse<"ready">>;
   redeliverWebhook(...args: OperationArgs<"redeliverWebhook">): Promise<OperationResponse<"redeliverWebhook">>;
   retranscribeRecording(...args: OperationArgs<"retranscribeRecording">): Promise<OperationResponse<"retranscribeRecording">>;
   revokeGrant(...args: OperationArgs<"revokeGrant">): Promise<OperationResponse<"revokeGrant">>;
@@ -1085,6 +1101,7 @@ export function createGeneratedClient(options: GeneratedClientOptions): Generate
     listWebhookDeliveries: (...args) => executeOperation(options, "listWebhookDeliveries", ...args),
     listWebhookEndpoints: (...args) => executeOperation(options, "listWebhookEndpoints", ...args),
     openapiPublic: (...args) => executeOperation(options, "openapiPublic", ...args),
+    ready: (...args) => executeOperation(options, "ready", ...args),
     redeliverWebhook: (...args) => executeOperation(options, "redeliverWebhook", ...args),
     retranscribeRecording: (...args) => executeOperation(options, "retranscribeRecording", ...args),
     revokeGrant: (...args) => executeOperation(options, "revokeGrant", ...args),

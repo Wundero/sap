@@ -35,6 +35,7 @@ pub struct AppState {
     pub models: Option<Arc<crate::models::ModelStore>>,
     pub compliance: crate::compliance::RuntimeCompliance,
     pub audit: crate::config::AuditConfig,
+    pub shutdown: crate::shutdown::Shutdown,
 }
 
 macro_rules! register_routes {
@@ -173,6 +174,7 @@ pub fn router_with_inventory(state: AppState) -> (Router, Vec<(&'static str, &'s
         Router::<AppState>::new(),
         inventory,
         "/health" => [get: health],
+        "/ready" => [get: ready],
         "/openapi/public.json" => [get: crate::openapi::public_openapi],
     );
     let router = Router::new()
@@ -334,6 +336,14 @@ fn ticket_target(path: &str) -> Option<(sap_domain::ResourceKind, Uuid, &'static
 
 async fn health() -> &'static str {
     "ok"
+}
+
+async fn ready(State(state): State<AppState>) -> (StatusCode, &'static str) {
+    if state.shutdown.is_draining() {
+        (StatusCode::SERVICE_UNAVAILABLE, "draining")
+    } else {
+        (StatusCode::OK, "ready")
+    }
 }
 
 #[derive(Deserialize)]
@@ -513,30 +523,36 @@ async fn create_job(
     let queue = request.queue.unwrap_or_else(|| "default".into());
     let priority = request.priority.unwrap_or(0);
     let Some(key) = key else {
-        let reservation =
-            crate::quotas::Reservation::create(&state, owner, None, "concurrent_jobs", 1, 86_400)
-                .await?;
-        let id = state
+        let reservation_id = Uuid::now_v7();
+        let sinks = state.audit.sink_names();
+        let mut tx = state
             .store
-            .create_job_in(owner, request.audio_id, policy, &queue, priority)
+            .pool()
+            .begin()
             .await
-            .map_err(map_job_error)?;
+            .map_err(sap_store::StoreError::from)?;
+        sap_store::reserve_quota_in_tx(
+            &mut tx,
+            reservation_id,
+            owner,
+            None,
+            &[sap_store::QuotaRequest {
+                dimension: "concurrent_jobs".into(),
+                amount: 1,
+            }],
+            86_400,
+        )
+        .await?;
+        let id =
+            sap_store::create_job_in_tx(&mut tx, owner, request.audio_id, policy, &queue, priority)
+                .await
+                .map_err(map_job_error)?;
         for record in &mut audit_records {
             record.job_id = Some(id);
         }
-        if let Err(error) = crate::audit::append_session_audit(&state, owner, &audit_records).await
-        {
-            let _ = sqlx::query("DELETE FROM jobs WHERE id = $1")
-                .bind(id.0)
-                .execute(state.store.pool())
-                .await;
-            return Err(error);
-        }
-        state
-            .store
-            .set_job_quota_reservation(owner, id, reservation.id())
-            .await?;
-        let _ = reservation.disarm();
+        sap_store::append_model_audit_tx(&mut tx, owner, &audit_records, &sinks).await?;
+        sap_store::set_job_quota_reservation_tx(&mut tx, owner, id, reservation_id).await?;
+        tx.commit().await.map_err(sap_store::StoreError::from)?;
         return Ok(Json(json!({"id": id, "queue": queue, "priority": priority})).into_response());
     };
 

@@ -318,7 +318,15 @@ struct SanitizedRecord {
     parameters_text: String,
 }
 
-async fn audit_key_pool(pool: &PgPool) -> Result<Vec<u8>, StoreError> {
+fn missing_audit_key_error() -> StoreError {
+    StoreError::Configuration(
+        "SAP_AUDIT_HASH_KEY is not set and no audit hash key exists in audit_hash_keys; \
+         export the deployment's SAP_AUDIT_HASH_KEY to verify or query existing audit records"
+            .into(),
+    )
+}
+
+async fn audit_key_read_pool(pool: &PgPool) -> Result<Vec<u8>, StoreError> {
     if let Some(key) = env_audit_key()? {
         return Ok(key);
     }
@@ -326,22 +334,18 @@ async fn audit_key_pool(pool: &PgPool) -> Result<Vec<u8>, StoreError> {
         sqlx::query_scalar("SELECT key FROM audit_hash_keys WHERE id = 1")
             .fetch_optional(pool)
             .await?;
-    if let Some(key) = existing {
+    existing.ok_or_else(missing_audit_key_error)
+}
+
+async fn audit_key_read_tx(tx: &mut Transaction<'_, Postgres>) -> Result<Vec<u8>, StoreError> {
+    if let Some(key) = env_audit_key()? {
         return Ok(key);
     }
-    let generated = [
-        Uuid::new_v4().as_bytes().to_vec(),
-        Uuid::new_v4().as_bytes().to_vec(),
-    ]
-    .concat();
-    sqlx::query("INSERT INTO audit_hash_keys (id, key) VALUES (1, $1) ON CONFLICT (id) DO NOTHING")
-        .bind(&generated)
-        .execute(pool)
-        .await?;
-    let key: Vec<u8> = sqlx::query_scalar("SELECT key FROM audit_hash_keys WHERE id = 1")
-        .fetch_one(pool)
-        .await?;
-    Ok(key)
+    let existing: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT key FROM audit_hash_keys WHERE id = 1")
+            .fetch_optional(&mut **tx)
+            .await?;
+    existing.ok_or_else(missing_audit_key_error)
 }
 
 async fn audit_key_tx(tx: &mut Transaction<'_, Postgres>) -> Result<Vec<u8>, StoreError> {
@@ -679,7 +683,7 @@ impl Store {
     ) -> Result<Vec<ModelAuditRecord>, StoreError> {
         let override_reason_hash = match query.override_reason.as_deref() {
             Some(reason) => {
-                let key = audit_key_pool(&self.pool).await?;
+                let key = audit_key_read_pool(&self.pool).await?;
                 Some(keyed_hash(&key, reason))
             }
             None => None,
@@ -719,11 +723,15 @@ impl Store {
 
     /// Verifies the hash chain across all retained audit records.
     pub async fn verify_model_audit_chain(&self) -> Result<AuditVerification, StoreError> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            .execute(&mut *tx)
+            .await?;
         let chain = sqlx::query(
             "SELECT next_seq, head_hash, anchor_seq, anchor_hash \
              FROM audit_chain WHERE id = 1",
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
         let rows = sqlx::query(
             "SELECT seq, id, event_id, tenant_id, app_id, session_id, job_id, \
@@ -735,7 +743,7 @@ impl Store {
                         'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at \
              FROM model_audit_records ORDER BY seq",
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?;
         struct AuditRow {
             seq: i64,
@@ -831,7 +839,7 @@ impl Store {
                 broken: None,
             });
         }
-        let key = audit_key_pool(&self.pool).await?;
+        let key = audit_key_read_tx(&mut tx).await?;
         let (anchor_seq, anchor_hash) = chain_values
             .as_ref()
             .map_or((1, None), |(_, _, seq, hash)| (*seq, hash.clone()));
@@ -1331,6 +1339,47 @@ mod tests {
                 .await
                 .is_err()
         );
+        reset(&store).await;
+    }
+
+    #[tokio::test]
+    async fn read_paths_reject_missing_key_without_creating_one() {
+        if std::env::var_os("SAP_AUDIT_HASH_KEY").is_some() {
+            return;
+        }
+        let (_guard, store) = test_store().await;
+        let owner = owner();
+        let session = SessionId::new();
+        store
+            .append_model_audit(owner, &[record(session, "qwen3-asr", 'a', true)], &[])
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM audit_hash_keys")
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let verification = store.verify_model_audit_chain().await.unwrap_err();
+        assert!(
+            matches!(verification, StoreError::Configuration(_)),
+            "{verification:?}"
+        );
+        let query = store
+            .search_model_audit(
+                Some(owner),
+                &AuditQuery {
+                    override_reason: Some("support case patient-name".into()),
+                    limit: 10,
+                    ..AuditQuery::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(query, StoreError::Configuration(_)), "{query:?}");
+        let keys: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_hash_keys")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        assert_eq!(keys, 0, "read paths must not generate an audit key");
         reset(&store).await;
     }
 

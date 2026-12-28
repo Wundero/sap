@@ -37,6 +37,7 @@ pub struct Config {
     pub wake_backend: String,
     pub wake_model_path: Option<String>,
     pub retention_seconds: u64,
+    pub shutdown_timeout: std::time::Duration,
     pub worker_id: String,
     pub worker_concurrency: usize,
     pub worker_queues: Vec<String>,
@@ -94,9 +95,8 @@ pub enum AuditSinkConfig {
         region: String,
         /// CloudTrail Lake channel ARN.
         channel_arn: String,
-        /// Optional external id for the channel integration.
-        #[serde(default)]
-        external_id: Option<String>,
+        /// Required external id for the channel integration.
+        external_id: String,
         /// AWS access key id; falls back to `AWS_ACCESS_KEY_ID`.
         #[serde(default)]
         access_key_id: Option<String>,
@@ -192,6 +192,7 @@ struct ModelsConfig {
 struct ServerConfig {
     bind: Option<String>,
     roles: Option<Vec<String>>,
+    shutdown_timeout_seconds: Option<u64>,
 }
 
 #[derive(Default, Deserialize)]
@@ -216,8 +217,8 @@ enum DestinationConfig {
         endpoint: String,
         bucket: String,
         region: String,
-        access_key_id: String,
-        secret_access_key: String,
+        access_key_id: Option<String>,
+        secret_access_key: Option<String>,
         session_token: Option<String>,
     },
 }
@@ -388,6 +389,12 @@ impl Config {
         let retention_seconds = env_parse("SAP_RETENTION_SECONDS")?
             .or(file.retention.seconds)
             .unwrap_or(0);
+        let shutdown_timeout_seconds = env_parse("SAP_SHUTDOWN_TIMEOUT_SECONDS")?
+            .or(file.server.shutdown_timeout_seconds)
+            .unwrap_or(25);
+        if shutdown_timeout_seconds == 0 {
+            return Err("shutdown timeout must be at least 1 second".into());
+        }
         let log_filter = std::env::var("SAP_LOG_FILTER").ok().or(file.logging.filter);
         let log_format = std::env::var("SAP_LOG_FORMAT")
             .ok()
@@ -470,6 +477,7 @@ impl Config {
             wake_backend,
             wake_model_path,
             retention_seconds,
+            shutdown_timeout: std::time::Duration::from_secs(shutdown_timeout_seconds),
             worker_id: std::env::var("SAP_WORKER_ID")
                 .ok()
                 .or(file.worker.id)
@@ -498,10 +506,46 @@ fn build_audit(config: AuditFileConfig) -> Result<AuditConfig, String> {
         if !names.insert(name.to_owned()) {
             return Err(format!("duplicate audit sink name '{name}'"));
         }
-        if let AuditSinkConfig::Webhook { url, .. } = sink
-            && !url.starts_with("https://")
-        {
-            return Err(format!("audit webhook sink '{name}' must use https://"));
+        match sink {
+            AuditSinkConfig::Webhook { url, .. } => {
+                if !url.starts_with("https://") {
+                    return Err(format!("audit webhook sink '{name}' must use https://"));
+                }
+            }
+            AuditSinkConfig::CloudtrailLake {
+                endpoint,
+                region,
+                channel_arn,
+                external_id,
+                ..
+            } => {
+                let endpoint = url::Url::parse(endpoint).map_err(|error| {
+                    format!("audit cloudtrail_lake sink '{name}' has invalid endpoint: {error}")
+                })?;
+                if endpoint.scheme() != "https" {
+                    return Err(format!(
+                        "audit cloudtrail_lake sink '{name}' endpoint must use https://"
+                    ));
+                }
+                if region.trim().is_empty() {
+                    return Err(format!(
+                        "audit cloudtrail_lake sink '{name}' requires a non-empty region"
+                    ));
+                }
+                if !channel_arn.starts_with("arn:")
+                    || !channel_arn.contains(":cloudtrail:")
+                    || !channel_arn.contains(":channel/")
+                {
+                    return Err(format!(
+                        "audit cloudtrail_lake sink '{name}' channel_arn must be a CloudTrail channel ARN"
+                    ));
+                }
+                if external_id.trim().is_empty() {
+                    return Err(format!(
+                        "audit cloudtrail_lake sink '{name}' requires a non-empty external_id"
+                    ));
+                }
+            }
         }
     }
     Ok(AuditConfig {
@@ -604,10 +648,11 @@ fn build_model_pipeline(
     let backends = BackendRegistry::with_sidecar();
     let pipeline = ValidatedPipeline::from_spec(&spec, &registry, &backends)
         .map_err(|error| error.to_string())?;
-    let cache_dir = match std::env::var_os("SAP_MODEL_CACHE_DIR") {
+    let cache_dir = match std::env::var_os("SAP_WEIGHT_CACHE_DIR") {
         Some(value) => PathBuf::from(value),
         None => models
             .cache_dir
+            .map(|directory| resolve_config_path(config_dir, directory))
             .unwrap_or_else(|| std::env::temp_dir().join("sap-models")),
     };
     Ok(Some(ModelPipelineConfig {
@@ -661,7 +706,15 @@ fn load_file() -> Result<(FileConfig, Option<PathBuf>), String> {
     let Some(path) = path else {
         return Ok((FileConfig::default(), None));
     };
-    load_toml(&path).map(|config| (config, Some(path)))
+    load_config_file(&path)
+}
+
+fn load_config_file(path: &Path) -> Result<(FileConfig, Option<PathBuf>), String> {
+    let directory = path
+        .parent()
+        .filter(|directory| !directory.as_os_str().is_empty())
+        .map(Path::to_path_buf);
+    load_toml(path).map(|config| (config, directory))
 }
 
 fn load_toml(path: &Path) -> Result<FileConfig, String> {
@@ -690,14 +743,37 @@ fn build_stores(audio: AudioConfig) -> Result<AudioStoreRegistry, String> {
                 secret_access_key,
                 session_token,
             } => {
-                let mut credentials =
-                    sap_audio_store::S3Credentials::new(access_key_id, secret_access_key);
-                if let Some(token) = session_token {
-                    credentials = credentials.with_session_token(token);
-                }
+                let credentials = match (access_key_id, secret_access_key) {
+                    (Some(access_key_id), Some(secret_access_key)) => {
+                        let mut credentials =
+                            sap_audio_store::S3Credentials::new(access_key_id, secret_access_key);
+                        if let Some(token) = session_token {
+                            credentials = credentials.with_session_token(token);
+                        }
+                        Some(credentials)
+                    }
+                    (None, None) => {
+                        if session_token.is_some() {
+                            return Err(format!(
+                                "destination '{name}': session_token requires access_key_id and secret_access_key"
+                            ));
+                        }
+                        None
+                    }
+                    _ => {
+                        return Err(format!(
+                            "destination '{name}': access_key_id and secret_access_key must be provided together"
+                        ));
+                    }
+                };
                 Arc::new(
-                    sap_audio_store::S3AudioStore::new(endpoint, bucket, region, credentials)
-                        .map_err(|error| format!("destination '{name}': {error}"))?,
+                    sap_audio_store::S3AudioStore::new_with_optional_credentials(
+                        endpoint,
+                        bucket,
+                        region,
+                        credentials,
+                    )
+                    .map_err(|error| format!("destination '{name}': {error}"))?,
                 )
             }
         };
@@ -911,6 +987,51 @@ sha256 = "{}"
     }
 
     #[test]
+    fn cloudtrail_lake_sink_requires_valid_endpoint_channel_and_external_id() {
+        let sink = |endpoint: &str, channel_arn: &str, external_id: &str| {
+            AuditSinkConfig::CloudtrailLake {
+                name: "cloudtrail".into(),
+                endpoint: endpoint.into(),
+                region: "us-east-1".into(),
+                channel_arn: channel_arn.into(),
+                external_id: external_id.into(),
+                access_key_id: None,
+                secret_access_key: None,
+                session_token: None,
+            }
+        };
+        let valid = "arn:aws:cloudtrail:us-east-1:123456789012:channel/abc";
+        for (endpoint, channel, external_id, needle) in [
+            ("http://example.test", valid, "external", "https://"),
+            (
+                "https://example.test",
+                "not-an-arn",
+                "external",
+                "channel_arn",
+            ),
+            (
+                "https://cloudtrail-data.us-east-1.amazonaws.com",
+                valid,
+                " ",
+                "external_id",
+            ),
+        ] {
+            let error = build_audit(AuditFileConfig {
+                retention_seconds: None,
+                sinks: vec![sink(endpoint, channel, external_id)],
+            })
+            .unwrap_err();
+            assert!(error.contains(needle), "{error}");
+        }
+        let ok = build_audit(AuditFileConfig {
+            retention_seconds: None,
+            sinks: vec![sink("https://example.test", valid, "external")],
+        })
+        .unwrap();
+        assert_eq!(ok.sink_names(), vec!["cloudtrail"]);
+    }
+
+    #[test]
     fn enforces_commercial_use_when_loading_model_configuration() {
         let directory =
             std::env::temp_dir().join(format!("sap-config-licence-{}", uuid::Uuid::now_v7()));
@@ -939,6 +1060,101 @@ sha256 = "{}"
         )
         .unwrap();
         assert!(allowed.is_some());
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn s3_static_keys_are_optional() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [audio.destinations.archive]
+            type = "s3"
+            endpoint = "https://s3.us-east-1.amazonaws.com"
+            bucket = "speech"
+            region = "us-east-1"
+            "#,
+        )
+        .unwrap();
+        let registry = build_stores(config.audio).unwrap();
+        assert!(registry.contains("archive"));
+    }
+
+    #[test]
+    fn s3_rejects_incomplete_static_credentials() {
+        for (fields, expected) in [
+            (
+                "access_key_id = \"id\"",
+                "access_key_id and secret_access_key must be provided together",
+            ),
+            (
+                "secret_access_key = \"secret\"",
+                "access_key_id and secret_access_key must be provided together",
+            ),
+            (
+                "session_token = \"token\"",
+                "session_token requires access_key_id and secret_access_key",
+            ),
+        ] {
+            let config: FileConfig = toml::from_str(&format!(
+                r#"
+                [audio.destinations.archive]
+                type = "s3"
+                endpoint = "https://s3.us-east-1.amazonaws.com"
+                bucket = "speech"
+                region = "us-east-1"
+                {fields}
+                "#
+            ))
+            .unwrap();
+            let error = match build_stores(config.audio) {
+                Ok(_) => panic!("expected configuration error for {fields}"),
+                Err(error) => error,
+            };
+            assert!(error.contains(expected), "unexpected error: {error}");
+        }
+    }
+
+    #[test]
+    fn resolves_relative_model_paths_against_the_config_directory() {
+        let directory =
+            std::env::temp_dir().join(format!("sap-config-relative-{}", uuid::Uuid::now_v7()));
+        let models = directory.join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        std::fs::write(
+            models.join("asr.toml"),
+            model_manifest("Apache-2.0", "allowed"),
+        )
+        .unwrap();
+        let config_path = directory.join("config.toml");
+        std::fs::write(
+            &config_path,
+            r#"
+[models]
+manifest_dir = "models"
+cache_dir = "weights"
+
+[models.s3]
+endpoint = "http://localhost:9000"
+bucket = "sap-models"
+region = "us-east-1"
+access_key_id = "key"
+secret_access_key = "secret"
+
+[pipeline]
+asr = [{ model = "asr", url = "http://sidecar:9000" }]
+"#,
+        )
+        .unwrap();
+        let (file, config_dir) = load_config_file(&config_path).unwrap();
+        assert_eq!(config_dir.as_deref(), Some(directory.as_path()));
+        let pipeline =
+            build_model_pipeline(file.models, file.pipeline, config_dir.as_deref(), 30_000)
+                .unwrap()
+                .unwrap();
+        assert_eq!(pipeline.manifests, vec![models.join("asr.toml")]);
+        if std::env::var_os("SAP_WEIGHT_CACHE_DIR").is_none() {
+            assert_eq!(pipeline.cache_dir, directory.join("weights"));
+        }
         let _ = std::fs::remove_dir_all(directory);
     }
 }

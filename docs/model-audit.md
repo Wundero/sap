@@ -25,7 +25,16 @@ window; background workers do the same when a job resolves a different snapshot.
 All values that may contain patient data (caller/user references, hints, speaker ids,
 override reasons, and sensitive keys in parameters) are stored only as HMAC-SHA256
 keyed hashes. The key is read from `SAP_AUDIT_HASH_KEY` (64 hex characters), or
-generated once and stored per database in `audit_hash_keys`.
+generated once and stored per database in `audit_hash_keys`. When a deployment uses
+`SAP_AUDIT_HASH_KEY`, verification and lookup commands must export the same key.
+Without a configured key and with no stored key row, read paths fail with a
+configuration error instead of generating a new key.
+
+The legacy HTTP embedding backend is audited with purpose `embeddings` even when a
+validated `[pipeline]` supplies the other stages, because it still processes speaker
+matching and snippet audio. Production tamper evidence requires keeping the HMAC key
+outside the database (`SAP_AUDIT_HASH_KEY`) and restricting database roles so the
+application cannot drop triggers or alter the chain anchor.
 
 ## Hash chain and verification
 
@@ -34,7 +43,7 @@ hash covers every stored field and the previous record hash. Database triggers r
 updates and ordinary deletes, so records are append-only. Verify the chain with:
 
 ```bash
-DATABASE_URL=postgres://... sap audit verify
+SAP_AUDIT_HASH_KEY=<64-hex-key> DATABASE_URL=postgres://... sap audit verify
 ```
 
 The command exits non-zero and prints the first broken link sequence, record id,
@@ -90,6 +99,8 @@ url = "https://audit.example.test/events"
 # bearer_token = "..."
 ```
 
-The CloudTrail Lake sink calls the `cloudtrail-data` `PutAuditEvents` API with AWS
-SigV4 signing and wraps each record in an `auditEvents` entry. The webhook sink
+The CloudTrail Lake sink requires a non-empty `external_id`, an `https://` endpoint,
+a region, and a CloudTrail channel ARN; configuration load rejects invalid sinks before
+any outbox rows are enqueued. It calls the `cloudtrail-data` `PutAuditEvents` API with
+AWS SigV4 signing and wraps each record in an `auditEvents` entry. The webhook sink
 POSTs the record JSON with an optional bearer token.

@@ -612,6 +612,7 @@ impl E2eSession {
                 stage: runner.stage,
                 mode: runner.mode,
                 language_mode: runner.language_mode,
+                hardware: None,
                 peak_gpu_memory_mb: None,
                 models: specs,
                 allowed_uses: recorded_uses,

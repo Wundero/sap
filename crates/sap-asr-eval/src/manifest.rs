@@ -875,8 +875,33 @@ impl Item {
             validate_segment_timing(&self.id, segment)?;
         }
         validate_tags(&self.id, &self.tags)?;
+        if matches!(self.domain.as_str(), "therapy" | "clinical" | "medical")
+            && !therapy_source_permitted(&self.tags)
+        {
+            return Err(invalid(format!(
+                "item {:?} therapy-style audio must be synthetic, acted, or explicitly permitted",
+                self.id
+            )));
+        }
         Ok(())
     }
+}
+
+fn therapy_source_permitted(tags: &Tags) -> bool {
+    const ALLOWED: &[&str] = &[
+        "synthetic",
+        "acted",
+        "acted_mock",
+        "permitted",
+        "explicit_permission",
+    ];
+    ["recording_source", "audio_origin", "consent"]
+        .iter()
+        .any(|key| {
+            tags.extra
+                .get(*key)
+                .is_some_and(|values| values.iter().any(|value| ALLOWED.contains(&value.as_str())))
+        })
 }
 
 impl ItemFilter {
@@ -1641,5 +1666,16 @@ mod tests {
         let mut mismatch = corpus;
         mismatch.items[0].reference.file.as_mut().unwrap().sha256 = "0".repeat(64);
         assert!(mismatch.resolve_references(directory.path()).is_err());
+    }
+
+    #[test]
+    fn therapy_style_items_require_acted_synthetic_or_permitted_provenance() {
+        let mut item = sourced_item();
+        item.domain = "therapy".into();
+        assert!(sourced_corpus(vec![item.clone()]).validate().is_err());
+        item.tags
+            .extra
+            .insert("recording_source".into(), vec!["acted_mock".into()]);
+        sourced_corpus(vec![item]).validate().unwrap();
     }
 }

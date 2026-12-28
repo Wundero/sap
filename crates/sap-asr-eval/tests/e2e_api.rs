@@ -863,11 +863,15 @@ async fn e2e_cli_matches_filters_reports_and_exit_codes() {
         "10".into(),
         "--timeout-seconds".into(),
         "5".into(),
+        "--hardware".into(),
+        "NVIDIA RTX 4090 24GB, driver 550".into(),
     ];
     let output = sap_asr_eval::cli::execute(&args).await.unwrap();
     assert!(output.contains("End-to-end evaluation passed"), "{output}");
     assert!(run_path.exists());
     assert!(report_path.exists());
+    let run_json: Value = serde_json::from_slice(&std::fs::read(&run_path).unwrap()).unwrap();
+    assert_eq!(run_json["hardware"], "NVIDIA RTX 4090 24GB, driver 550");
     let report_json: Value = serde_json::from_slice(&std::fs::read(&report_path).unwrap()).unwrap();
     assert!(
         report_json["recordings"]

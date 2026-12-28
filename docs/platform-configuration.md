@@ -57,6 +57,13 @@ relay = "default" # or "disabled" for private networks
 # discovery_interval_ms = 30000
 # peer_timeout_ms = 10000
 
+[live]
+# Live streaming models are configured separately from worker final-pass models.
+fallback_url = "ws://onnx-parakeet:8084/stream" # multilingual streaming fallback
+[live.fast_languages]
+en = "ws://asr-live-fast-en:8080/stream"
+# es = "ws://asr-live-fast-es:8080/stream"
+
 [worker]
 asr_url = "http://onnx-whisper:8081" # Whisper, weight 0.8
 asr_primary_url = "http://vllm-qwen3-asr:8000" # Qwen3-ASR, weight 1.0
@@ -143,6 +150,16 @@ region = "us-east-1"
   Parakeet-TDT: 25 European languages, Whisper large-v3: 99 languages).
 - `SAP_WAKE_BACKEND=text|acoustic` and `SAP_WAKE_MODEL_PATH` configure wake detection.
 - `SAP_ASR_WINDOW_MS` bounds worker model request windows; model weights tune ROVER.
+- `SAP_LIVE_FALLBACK_URL` (or `SAP_LIVE_MODEL_URL`) and `SAP_LIVE_FAST_LANGUAGES`
+  (`en=ws://...,es=ws://...`) configure live streaming models independently of the worker
+  ASR URLs. `[live]` / `[live.fast_languages]` provide the same file configuration.
+  Sessions with no matching language use the multilingual fallback. When no live streaming
+  model is configured, server-side live provisional transcription falls back to the legacy
+  request/response path using `SAP_ASR_URL`, `SAP_ASR_PRIMARY_URL`, or
+  `SAP_ASR_TERTIARY_URL` in that order.
+- `onnx-parakeet` exposes `/stream` only when `PARAKEET_STREAM_MODEL_PATH` points at a
+  streaming FastConformer-TDT model directory; `PARAKEET_STREAM_MODEL_TYPE` overrides the
+  sherpa-onnx model type (default `nemo_transducer`).
 - `SAP_WEIGHT_CACHE_DIR` overrides `models.cache_dir` for verified server model weight
   downloads; `SAP_COMMERCIAL_USE` (`1`/`0`/`true`/`false`/`yes`/`no`) overrides
   `models.commercial_use`.

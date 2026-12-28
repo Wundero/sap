@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
-use sap_domain::{ApiKeyId, AppId, ResourceOwner, TenantId};
+use sap_domain::{ApiKeyId, AppId, ConversationId, ResourceOwner, SessionId, TenantId};
 use sap_server::api;
 use sap_server::auth::{AuthMode, AuthService, all_scopes, generate_api_key, hash_credential};
 use sap_store::Store;
@@ -54,6 +54,7 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let app_router = api::router(api::AppState {
+        shutdown: Default::default(),
         store: store.clone(),
         auth: AuthService::new(store.clone(), AuthMode::Required),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
@@ -153,6 +154,61 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
         .unwrap();
     assert_eq!(recording["policy"]["prompt"], policy["prompt"]);
     assert_eq!(recording["policy"]["keyterms"], policy["keyterms"]);
+    let recording_id = recording["id"].as_str().unwrap().to_owned();
+    let recording_session_id = SessionId(
+        recording["session_id"]
+            .as_str()
+            .unwrap()
+            .parse::<uuid::Uuid>()
+            .unwrap(),
+    );
+
+    // Conversations accept the fields through their underlying session policy.
+    let conversation: Value = client
+        .post(format!("{base}/v1/conversations"))
+        .bearer_auth(&secret)
+        .json(&json!({"policy": policy}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let conversation_id = ConversationId(
+        conversation["id"]
+            .as_str()
+            .unwrap()
+            .parse::<uuid::Uuid>()
+            .unwrap(),
+    );
+    let conversation_session_id = SessionId(
+        conversation["session_id"]
+            .as_str()
+            .unwrap()
+            .parse::<uuid::Uuid>()
+            .unwrap(),
+    );
+    let conversation_record = store
+        .get_conversation(owner, conversation_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(conversation_record.session_id, conversation_session_id);
+    let conversation_session = store
+        .get_session(owner, conversation_session_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(conversation_session.policy["prompt"], policy["prompt"]);
+    assert_eq!(conversation_session.policy["keyterms"], policy["keyterms"]);
+
+    // Closing the upload recording's input session allows retry validation to run.
+    store
+        .close_session(owner, recording_session_id)
+        .await
+        .unwrap();
 
     // Oversized and malformed fields are rejected with generic errors that do
     // not echo patient data, on every accepting endpoint.
@@ -184,6 +240,22 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
                     "expected_size_bytes": wav.len(),
                     "policy": invalid
                 }))
+                .send()
+                .await
+                .unwrap(),
+            client
+                .post(format!("{base}/v1/conversations"))
+                .bearer_auth(&secret)
+                .json(&json!({"policy": invalid}))
+                .send()
+                .await
+                .unwrap(),
+            client
+                .post(format!(
+                    "{base}/v1/recordings/{recording_id}/transcriptions"
+                ))
+                .bearer_auth(&secret)
+                .json(&json!({"policy": invalid}))
                 .send()
                 .await
                 .unwrap(),

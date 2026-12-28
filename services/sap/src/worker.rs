@@ -1051,7 +1051,9 @@ mod tests {
                     text: format!("window-{call}"),
                     speaker: None,
                     words: Vec::new(),
+                    keyterms: Vec::new(),
                 }],
+                warnings: Vec::new(),
             })
         }
 

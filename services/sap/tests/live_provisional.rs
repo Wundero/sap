@@ -33,7 +33,7 @@ impl Transcriber for FakeLiveTranscriber {
                 words: Vec::new(),
                 keyterms: Vec::new(),
             }],
-            warnings: Vec::new(),
+            warnings: vec!["live model does not support keyterm biasing; keyterms ignored".into()],
         })
     }
 }
@@ -109,6 +109,10 @@ async fn server_mode_publishes_provisional_transcript_over_websocket() {
         transcript.as_ref().unwrap()["utterances"][0]["keyterms"][0]["start_index"],
         0
     );
+    assert_eq!(
+        transcript.as_ref().unwrap()["warnings"],
+        json!(["live model does not support keyterm biasing; keyterms ignored"])
+    );
 
     let stored = store
         .get_session_provisional_transcript(sap_server::auth::LOCAL_OWNER, session)
@@ -118,6 +122,10 @@ async fn server_mode_publishes_provisional_transcript_over_websocket() {
     assert_eq!(stored.status, TranscriptStatus::Provisional);
     assert_eq!(stored.utterances[0].keyterms.len(), 1);
     assert_eq!(stored.utterances[0].keyterms[0].key, "live");
+    assert_eq!(
+        stored.warnings,
+        vec!["live model does not support keyterm biasing; keyterms ignored".to_owned()]
+    );
     server.abort();
     let _ = tokio::fs::remove_dir_all(root).await;
 }

@@ -3053,7 +3053,7 @@ mod tests {
                     words: Vec::new(),
                     keyterms: Vec::new(),
                 }],
-                warnings: Vec::new(),
+                warnings: vec![format!("{} warning", self.label)],
             })
         }
 
@@ -3136,6 +3136,102 @@ mod tests {
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 4);
         assert_eq!(transcript.utterances.len(), 3);
         assert_eq!(stages.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn chunked_transcriber_deduplicates_window_warnings() {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let wav = chunked_audio();
+        let transcript = ChunkedTranscriber::new(
+            Box::new(CountingTranscriber {
+                calls,
+                fail_at: None,
+                label: "model-a",
+            }),
+            1000,
+        )
+        .transcribe(
+            AudioInput {
+                bytes: &wav,
+                media_type: "audio/wav",
+            },
+            &TranscribePolicy::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(transcript.utterances.len(), 3);
+        assert_eq!(transcript.warnings, vec!["model-a warning".to_owned()]);
+    }
+
+    struct WarningTranscriber {
+        warning: &'static str,
+    }
+
+    #[async_trait]
+    impl Transcriber for WarningTranscriber {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<Transcript, TranscribeError> {
+            Ok(Transcript {
+                status: TranscriptStatus::Final,
+                language: Some("en".into()),
+                utterances: vec![Utterance {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: 100,
+                    text: "hello".into(),
+                    speaker: None,
+                    words: vec![Word {
+                        start_ms: 0,
+                        end_ms: 100,
+                        text: "hello".into(),
+                        confidence: Some(0.9),
+                    }],
+                    keyterms: Vec::new(),
+                }],
+                warnings: vec![self.warning.to_owned()],
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn rover_propagates_unique_model_warnings() {
+        let transcriber = MultiModelTranscriber::new(vec![
+            (
+                Box::new(WarningTranscriber {
+                    warning: "primary warning",
+                }),
+                1.0,
+            ),
+            (
+                Box::new(WarningTranscriber {
+                    warning: "secondary warning",
+                }),
+                1.0,
+            ),
+            (
+                Box::new(WarningTranscriber {
+                    warning: "primary warning",
+                }),
+                1.0,
+            ),
+        ]);
+        let transcript = transcriber
+            .transcribe(
+                AudioInput {
+                    bytes: b"audio",
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            transcript.warnings,
+            vec!["primary warning".to_owned(), "secondary warning".to_owned()]
+        );
     }
 
     #[tokio::test]

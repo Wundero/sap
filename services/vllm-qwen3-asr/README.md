@@ -1,8 +1,8 @@
 # vllm-qwen3-asr — Qwen3-ASR service
 
-Qwen3-ASR (1.7B) served with the official `qwen-asr` runtime using its transformers backend.
-The service directory name is retained for compatibility with existing deployment config.
-It requires an NVIDIA GPU with CUDA.
+Qwen3-ASR (1.7B) served through the native `transformers` implementation using the
+official `Qwen/Qwen3-ASR-1.7B-hf` checkpoint. The service directory name is retained for
+compatibility with existing deployment config. It requires an NVIDIA GPU with CUDA.
 
 ## Endpoints
 
@@ -21,9 +21,10 @@ detection. Other text items (the scene-setting prompt, `Use these key terms for 
 guidance, and draft hints) are joined into the model's free-form `context` (capped at 4096
 characters) for contextual biasing. Prompt, keyterms, and hints are never logged.
 
-The response contains the recognized text at `choices[0].message.content` and generated
-token log-probabilities in `choices[0].logprobs`. The Rust client groups those tokens into
-words and uses the average token confidence for each word.
+The response contains the recognized text at `choices[0].message.content`, generated
+token log-probabilities in `choices[0].logprobs`, and the detected or requested language
+code at top-level `language` (`null` when unknown). The Rust client groups those tokens
+into words and uses the average token confidence for each word.
 
 ## Environment Variables
 
@@ -42,3 +43,9 @@ docker compose -f docker/platform-compose.yml --profile asr up -d --build \
 ```
 
 The service is published as `http://localhost:8085` by the compose file.
+
+Run the opt-in real-weight keyterm check (skipped by default) against downloaded weights:
+
+```bash
+SAP_QWEN3_ASR_MODEL_PATH=/models/qwen3-asr-1.7b uv run --extra model pytest tests/test_real_weights.py
+```

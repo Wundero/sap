@@ -125,6 +125,32 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_and_overlapping_spellings_emit_non_overlapping_matches() {
+        let keyterms = vec![
+            KeytermEntry::Plain("CBT".into()),
+            KeytermEntry::Plain("cbt".into()),
+            KeytermEntry::Group {
+                keys: vec!["CBT".into(), "CBT therapy".into(), "see BT".into()],
+            },
+        ];
+        let matches = detect_keyterm_matches("CBT therapy and see BT", Some(&keyterms));
+        assert_eq!(matches.len(), 2);
+        assert_eq!(matches[0].key, "CBT therapy");
+        assert_eq!((matches[0].start_index, matches[0].end_index), (0, 11));
+        assert_eq!(matches[1].key, "CBT therapy");
+        assert_eq!((matches[1].start_index, matches[1].end_index), (16, 22));
+    }
+
+    #[test]
+    fn unicode_case_folding_preserves_character_offsets() {
+        let keyterms = vec![KeytermEntry::Plain("İstanbul".into())];
+        let matches = detect_keyterm_matches("visit İSTANBUL now", Some(&keyterms));
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].key, "İstanbul");
+        assert_eq!((matches[0].start_index, matches[0].end_index), (6, 14));
+    }
+
+    #[test]
     fn none_or_empty_keyterms_produce_no_matches() {
         assert!(detect_keyterm_matches("acme", None).is_empty());
         assert!(detect_keyterm_matches("acme", Some(&[])).is_empty());

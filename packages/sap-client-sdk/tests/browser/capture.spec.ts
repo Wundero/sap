@@ -24,12 +24,17 @@ test.describe("MediaRecorder capture → OPFS (Chromium)", () => {
       const streamHasAudioTrack = stream.getAudioTracks().length > 0;
 
       let chunkCount = 0;
+      const pending: Promise<void>[] = [];
       const capture = new window.sdk.AudioCapture(
         stream,
-        async (blob) => {
+        (blob) => {
           const seq = chunkCount;
           chunkCount += 1;
-          await store.appendChunk(window.sdk.encodeFrame(seq, await blob.arrayBuffer(), window.sdk.FRAME_AUDIO));
+          pending.push(
+            blob.arrayBuffer().then((buffer) =>
+              store.appendChunk(window.sdk.encodeFrame(seq, buffer, window.sdk.FRAME_AUDIO)),
+            ),
+          );
         },
         { timesliceMs: 100 },
       );
@@ -44,6 +49,7 @@ test.describe("MediaRecorder capture → OPFS (Chromium)", () => {
 
       // Append the final flush blob(s) returned by stop().
       const finalBlobs = await capture.stop();
+      await Promise.all(pending);
       for (const blob of finalBlobs) {
         const seq = chunkCount;
         chunkCount += 1;

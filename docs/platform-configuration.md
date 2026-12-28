@@ -71,7 +71,10 @@ region = "us-east-1"
 - `roles` is `api`, `worker`, or both. A local process can run both; production can deploy
   the same binary twice.
 - `[models]` and `[pipeline]` replace the fixed three-slot ASR wiring with TOML model
-  manifests (immutable version, checksum, capabilities, licence, backend). `[models.s3]`
+  manifests (immutable version, checksum, capabilities, licence, backend). `backend =
+  "native"` runs supported models in-process through Candle (`architecture = "whisper"`);
+  `SAP_CANDLE_DEVICE`, `SAP_CANDLE_CONCURRENCY`, and `SAP_CANDLE_QUEUE_TIMEOUT_MS`
+  configure that tier; see [candle-inference.md](candle-inference.md). `[models.s3]`
   supplies the bucket for direct weight downloads into `models.cache_dir`; selected
   manifests are validated when config loads, including commercial-use restrictions and
   backend stage compatibility. See [model-registry.md](model-registry.md) for the manifest

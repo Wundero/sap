@@ -121,9 +121,15 @@ fields remain supported when `[pipeline]` is omitted.
 - `DiarizationStage` sits on `Diarizer`; a diarization pipeline may also be composed from
   `SegmentationStage`, `SpeakerEmbeddingStage`, and `ClusteringStage`.
 - `native`, `onnx`, `sidecar`, and `vendor` are `BackendKind` values created through the
-  common `BackendFactory` trait. The built-in server supplies the `sidecar` adapter; other
-  runtimes register factories behind the same stage traits without changing pipeline or
-  server code.
+  common `BackendFactory` trait. The built-in server supplies the `sidecar` adapter and
+  the in-process Candle `native` adapter (`architecture = "whisper"`, `stages = ["asr"]`
+  with a tarred weight artifact or unpacked directory; see
+  [candle-inference.md](candle-inference.md)). Native stages run inference off the async
+  reactor under bounded concurrency (`SAP_CANDLE_CONCURRENCY`,
+  `SAP_CANDLE_QUEUE_TIMEOUT_MS`) and map model/panic failures to transcription errors;
+  an API-only process keeps live connections up if a model pipeline fails to load, while
+  worker and combined API+worker processes fail fast at startup. Other runtimes register
+  factories behind the same stage traits without changing pipeline or server code.
 
 ## Manifest changes and sessions
 

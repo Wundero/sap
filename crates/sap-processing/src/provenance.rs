@@ -69,6 +69,8 @@ pub fn merge_model_provenance(
                 && current.purpose == entry.purpose
                 && current.manifest_id == entry.manifest_id
         }) {
+            let existing_skipped = existing.status == ModelStatus::Skipped;
+            let incoming_skipped = entry.status == ModelStatus::Skipped;
             let status =
                 if existing.status == ModelStatus::Failed || entry.status == ModelStatus::Failed {
                     ModelStatus::Failed
@@ -82,6 +84,10 @@ pub fn merge_model_provenance(
             existing.status = status;
             existing.error = if status == ModelStatus::Succeeded {
                 None
+            } else if existing_skipped && !incoming_skipped {
+                entry.error
+            } else if incoming_skipped {
+                existing.error.take()
             } else {
                 merge_errors(existing.error.take(), entry.error)
             };
@@ -123,6 +129,7 @@ pub fn ensure_model_provenance(
                 entry.purpose == purpose
                     && entry.model == info.model
                     && entry.version == info.version
+                    && entry.manifest_id == info.manifest_id
             })
         })
         .map(|info| info.provenance(purpose, ModelStatus::Succeeded, None))
@@ -173,5 +180,54 @@ mod tests {
         merge_model_provenance(&mut skipped, [entry(ModelStatus::Succeeded, None)]);
         assert_eq!(skipped[0].status, ModelStatus::Succeeded);
         assert_eq!(skipped[0].error, None);
+    }
+
+    #[test]
+    fn merge_prefers_failure_error_over_skip_reason() {
+        let mut merged = vec![entry(ModelStatus::Skipped, Some("empty window"))];
+        merge_model_provenance(&mut merged, [entry(ModelStatus::Failed, Some("timeout"))]);
+        assert_eq!(merged[0].status, ModelStatus::Failed);
+        assert_eq!(merged[0].error.as_deref(), Some("timeout"));
+
+        let mut merged = vec![entry(ModelStatus::Skipped, Some("empty window"))];
+        merge_model_provenance(&mut merged, [entry(ModelStatus::Failed, None)]);
+        assert_eq!(merged[0].status, ModelStatus::Failed);
+        assert_eq!(merged[0].error, None);
+
+        let mut merged = vec![entry(ModelStatus::Failed, Some("timeout"))];
+        merge_model_provenance(
+            &mut merged,
+            [entry(ModelStatus::Skipped, Some("empty window"))],
+        );
+        assert_eq!(merged[0].status, ModelStatus::Failed);
+        assert_eq!(merged[0].error.as_deref(), Some("timeout"));
+    }
+
+    #[test]
+    fn ensure_distinguishes_manifest_ids() {
+        let mut transcript = Transcript {
+            status: sap_domain::TranscriptStatus::Final,
+            language: None,
+            utterances: Vec::new(),
+            model_provenance: vec![ModelInfo::new("m", "1").with_manifest_id("a").provenance(
+                ModelPurpose::Asr,
+                ModelStatus::Failed,
+                Some("old".into()),
+            )],
+        };
+        ensure_model_provenance(
+            &mut transcript,
+            &[ModelInfo::new("m", "1").with_manifest_id("b")],
+            ModelPurpose::Asr,
+        );
+        assert_eq!(transcript.model_provenance.len(), 2);
+        assert_eq!(
+            transcript.model_provenance[1].manifest_id.as_deref(),
+            Some("b")
+        );
+        assert_eq!(
+            transcript.model_provenance[1].status,
+            ModelStatus::Succeeded
+        );
     }
 }

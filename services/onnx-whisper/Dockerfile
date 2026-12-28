@@ -19,7 +19,7 @@ RUN cargo chef cook --release --recipe-path recipe.json --package onnx-whisper
 COPY . .
 RUN cargo build --release --package onnx-whisper
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:trixie-slim AS runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libgomp1 libstdc++6 libssl3 ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*

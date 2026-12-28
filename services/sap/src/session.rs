@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -21,16 +22,21 @@ use uuid::Uuid;
 use crate::api::{ApiError, AppState};
 use crate::auth::{Action, AuthCaller};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct CreateSession {
+    #[schema(nullable = false)]
     destination: Option<String>,
     #[serde(default = "default_draft_mode")]
+    #[schema(inline)]
     draft_mode: DraftMode,
     #[serde(default = "default_media_type")]
     media_type: String,
     #[serde(default)]
+    #[schema(value_type = crate::wire::TranscribePolicy)]
     policy: Value,
     #[serde(default)]
+    #[schema(value_type = Option<crate::wire::RollingCorrectionConfig>)]
     rolling_correction: Option<Value>,
 }
 
@@ -42,6 +48,16 @@ fn default_media_type() -> String {
     "audio/webm".into()
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/sessions",
+    operation_id = "createSession",
+    tag = "sessions",
+    summary = "Create a live session",
+    params(crate::wire::IdempotencyKeyHeader),
+    request_body = CreateSession,
+    responses((status = 200, description = "Successful response", body = crate::wire::CreatedSession))
+)]
 pub(crate) async fn create_session(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -184,6 +200,15 @@ pub(crate) async fn create_session(
     Ok(response)
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/sessions/{session_id}",
+    operation_id = "getSession",
+    tag = "sessions",
+    summary = "Get a session",
+    params(("session_id" = Uuid, Path)),
+    responses((status = 200, description = "Successful response", body = crate::wire::Session))
+)]
 pub(crate) async fn get_session(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -207,6 +232,15 @@ pub(crate) async fn get_session(
     })))
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/sessions/{session_id}/transcript",
+    operation_id = "getSessionTranscript",
+    tag = "sessions",
+    summary = "Get a session transcript",
+    params(("session_id" = Uuid, Path)),
+    responses((status = 200, description = "Successful response", body = crate::wire::SessionTranscript))
+)]
 pub(crate) async fn get_transcript(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -225,6 +259,10 @@ pub(crate) async fn get_transcript(
         .store
         .get_session_provisional_transcript(owner, id)
         .await?;
+    let provisional_tracks = state
+        .store
+        .get_session_provisional_transcripts(owner, id)
+        .await?;
     let transcript = transcripts.first().map(|entry| entry.transcript.clone());
     Ok(Json(json!({
         "session_id": id,
@@ -237,9 +275,24 @@ pub(crate) async fn get_transcript(
             "transcript": entry.transcript,
         })).collect::<Vec<_>>(),
         "provisional": provisional,
+        "provisional_transcripts": provisional_tracks.into_iter().map(|entry| json!({
+            "stream_id": entry.stream_id,
+            "channel_index": entry.channel_index,
+            "transcript": entry.transcript,
+        })).collect::<Vec<_>>(),
     })))
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/sessions/{session_id}/stream",
+    operation_id = "attachSessionStream",
+    tag = "sessions",
+    summary = "Attach the session WebSocket",
+    params(("session_id" = Uuid, Path), crate::recording_stream::StreamQuery),
+    responses((status = 101, description = "WebSocket upgrade")),
+    extensions(("x-websocket" = json!(true)))
+)]
 pub(crate) async fn attach_stream(
     state: State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -277,21 +330,119 @@ pub(crate) async fn send_reconnect(socket: &mut WebSocket) {
     }
 }
 
-pub(crate) struct LiveSession {
-    owner: ResourceOwner,
-    record: sap_store::SessionRecord,
+type TrackKey = (u16, u16);
+
+/// One live transcript update produced for a stream/channel.
+pub(crate) struct LiveUpdate {
+    pub(crate) stream_id: u16,
+    pub(crate) channel_index: u16,
+    pub(crate) transcript: Transcript,
+    pub(crate) new_pcm: Vec<i16>,
+}
+
+struct LiveTrack {
     spool_path: std::path::PathBuf,
     spool: Option<tokio::fs::File>,
     decoder: Option<StreamingAudioDecoder>,
     pending_pcm: Vec<i16>,
-    processed_ms: u64,
+    processed_samples: u64,
     transcript: Transcript,
+    session: Option<Box<dyn sap_processing::StreamingSession>>,
+    utterance: Option<usize>,
+    next_utterance_start_ms: u64,
+}
+
+impl LiveTrack {
+    fn apply_events(
+        &mut self,
+        events: Vec<sap_processing::StreamEvent>,
+        end_ms: u64,
+    ) -> Vec<sap_domain::Utterance> {
+        let mut completed = Vec::new();
+        for event in events {
+            match event {
+                sap_processing::StreamEvent::Partial { text } => {
+                    self.set_utterance_text(text, end_ms);
+                }
+                sap_processing::StreamEvent::Final { text, language } => {
+                    self.set_utterance_text(text, end_ms);
+                    if self.transcript.language.is_none() {
+                        self.transcript.language = language;
+                    }
+                }
+                sap_processing::StreamEvent::TurnEnd => {
+                    if let Some(index) = self.utterance.take()
+                        && let Some(utterance) = self.transcript.utterances.get_mut(index)
+                    {
+                        utterance.end_ms = utterance.end_ms.max(end_ms);
+                        completed.push(utterance.clone());
+                    }
+                    self.next_utterance_start_ms = end_ms;
+                }
+            }
+        }
+        completed
+    }
+
+    fn set_utterance_text(&mut self, text: String, end_ms: u64) {
+        if let Some(index) = self.utterance
+            && let Some(utterance) = self.transcript.utterances.get_mut(index)
+        {
+            utterance.text = text;
+            utterance.end_ms = utterance.end_ms.max(end_ms);
+            return;
+        }
+        let start_ms = self.next_utterance_start_ms.min(end_ms);
+        self.transcript.utterances.push(sap_domain::Utterance {
+            id: uuid::Uuid::new_v4(),
+            start_ms,
+            end_ms: end_ms.max(start_ms),
+            text,
+            speaker: None,
+            words: Vec::new(),
+            keyterms: Vec::new(),
+        });
+        self.utterance = Some(self.transcript.utterances.len() - 1);
+    }
+
+    fn transcript_text(&self) -> String {
+        self.transcript
+            .utterances
+            .iter()
+            .map(|utterance| utterance.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    async fn push_encoded(&mut self, bytes: &[u8]) {
+        if let Some(spool) = &mut self.spool
+            && tokio::io::AsyncWriteExt::write_all(spool, bytes)
+                .await
+                .is_err()
+        {
+            self.spool = None;
+        }
+        if let Some(decoder) = &mut self.decoder
+            && decoder.push(bytes).await.is_err()
+        {
+            self.decoder = None;
+        }
+    }
+}
+
+pub(crate) struct LiveSession {
+    owner: ResourceOwner,
+    record: sap_store::SessionRecord,
+    policy: TranscribePolicy,
     transcriber: Option<Arc<dyn Transcriber>>,
+    tracks: HashMap<TrackKey, LiveTrack>,
 }
 
 impl Drop for LiveSession {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.spool_path);
+        for track in self.tracks.values() {
+            let _ = std::fs::remove_file(&track.spool_path);
+        }
     }
 }
 
@@ -301,6 +452,8 @@ impl LiveSession {
         owner: ResourceOwner,
         record: sap_store::SessionRecord,
     ) -> Result<Self, String> {
+        let policy: TranscribePolicy =
+            serde_json::from_value(record.policy.clone()).unwrap_or_default();
         let requirements = state.compliance.requirements_for_policy(&record.policy);
         state
             .compliance
@@ -317,177 +470,315 @@ impl LiveSession {
             ),
             None => state.live_transcriber.clone(),
         };
-        let spool_path = std::env::temp_dir().join(format!(
-            "sap-live-{}-{}.audio",
-            record.id,
-            uuid::Uuid::new_v4()
-        ));
-        let mut spool = tokio::fs::File::create(&spool_path)
-            .await
-            .map_err(|error| error.to_string())?;
-        let mut decoder = StreamingAudioDecoder::new().ok();
-        let mut transcript = state
+        let provisional = state
             .store
-            .get_session_provisional_transcript(owner, record.id)
+            .get_session_provisional_transcripts(owner, record.id)
             .await
-            .ok()
-            .flatten()
-            .unwrap_or(Transcript {
-                status: TranscriptStatus::Provisional,
-                language: None,
-                utterances: Vec::new(),
-                warnings: Vec::new(),
-            });
-        let processed_ms = transcript
-            .utterances
-            .last()
-            .map_or(0, |utterance| utterance.end_ms);
+            .unwrap_or_default();
+        let mut progress: HashMap<TrackKey, (Transcript, Option<u64>)> = HashMap::new();
+        for entry in provisional {
+            let key = match (entry.stream_id, entry.channel_index) {
+                (Some(stream_id), Some(channel_index)) => (stream_id, channel_index),
+                _ => (0, 0),
+            };
+            progress.insert(key, (entry.transcript, entry.processed_samples));
+        }
         let chunks = state
             .store
             .list_session_chunks(owner, record.id)
             .await
             .unwrap_or_default();
-        if let Some(audio_store) = state.audio_stores.get(&record.destination) {
-            for chunk in chunks {
-                let Ok(mut reader) = audio_store.get(&chunk.object_key).await else {
-                    continue;
-                };
-                let mut buffer = vec![0_u8; 64 * 1024];
-                loop {
-                    let read = match tokio::io::AsyncReadExt::read(&mut reader, &mut buffer).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(read) => read,
+        let mut grouped: HashMap<TrackKey, Vec<sap_store::SessionChunk>> = HashMap::new();
+        for chunk in chunks {
+            grouped
+                .entry((chunk.stream_id, chunk.channel_index))
+                .or_default()
+                .push(chunk);
+        }
+        let mut keys: std::collections::BTreeSet<TrackKey> = grouped.keys().copied().collect();
+        keys.extend(progress.keys().copied());
+        let mut tracks = HashMap::new();
+        for key in keys {
+            let (mut transcript, stored_processed) = progress.remove(&key).unwrap_or((
+                Transcript {
+                    status: TranscriptStatus::Provisional,
+                    language: None,
+                    utterances: Vec::new(),
+                    warnings: Vec::new(),
+                },
+                None,
+            ));
+            transcript.status = TranscriptStatus::Provisional;
+            let legacy_processed = transcript
+                .utterances
+                .last()
+                .map_or(0, |utterance| utterance.end_ms.saturating_mul(16));
+            let processed_samples = stored_processed.unwrap_or(legacy_processed);
+            let spool_path = std::env::temp_dir().join(format!(
+                "sap-live-{}-{}-{}-{}.audio",
+                record.id,
+                key.0,
+                key.1,
+                uuid::Uuid::new_v4()
+            ));
+            let mut spool = tokio::fs::File::create(&spool_path)
+                .await
+                .map_err(|error| error.to_string())?;
+            let mut decoder = StreamingAudioDecoder::new().ok();
+            let mut decoder_failed = false;
+            if let Some(audio_store) = state.audio_stores.get(&record.destination) {
+                for chunk in grouped.remove(&key).unwrap_or_default() {
+                    let Ok(mut reader) = audio_store.get(&chunk.object_key).await else {
+                        continue;
                     };
-                    let bytes = &buffer[..read];
-                    tokio::io::AsyncWriteExt::write_all(&mut spool, bytes)
-                        .await
-                        .map_err(|error| error.to_string())?;
-                    let mut failed = false;
-                    if let Some(decoder) = &mut decoder
-                        && decoder.push(bytes).await.is_err()
-                    {
-                        failed = true;
-                    }
-                    if failed {
-                        decoder = None;
+                    let mut buffer = vec![0_u8; 64 * 1024];
+                    loop {
+                        let read =
+                            match tokio::io::AsyncReadExt::read(&mut reader, &mut buffer).await {
+                                Ok(0) | Err(_) => break,
+                                Ok(read) => read,
+                            };
+                        let bytes = &buffer[..read];
+                        tokio::io::AsyncWriteExt::write_all(&mut spool, bytes)
+                            .await
+                            .map_err(|error| error.to_string())?;
+                        if let Some(decoder) = &mut decoder
+                            && decoder.push(bytes).await.is_err()
+                        {
+                            decoder_failed = true;
+                        }
                     }
                 }
             }
-        }
-        let mut pending_pcm = Vec::new();
-        let mut decoder_failed = false;
-        if let Some(decoder) = &mut decoder {
-            if let Ok(drained) = decoder.drain(Duration::from_millis(300)).await {
-                let skip = usize::try_from(processed_ms.min(1_000_000) * 16).unwrap_or(0);
-                if skip < drained.len() {
-                    pending_pcm.extend_from_slice(&drained[skip..]);
-                }
-            } else {
-                decoder_failed = true;
+            if decoder_failed {
+                decoder = None;
             }
+            let mut pending_pcm = Vec::new();
+            let mut drain_failed = false;
+            if let Some(decoder) = &mut decoder {
+                if let Ok(drained) = decoder.drain(Duration::from_millis(300)).await {
+                    pending_pcm.extend_from_slice(remaining_samples(&drained, processed_samples));
+                } else {
+                    drain_failed = true;
+                }
+            }
+            if drain_failed {
+                decoder = None;
+            }
+            let base_ms = samples_to_ms(processed_samples);
+            tracks.insert(
+                key,
+                LiveTrack {
+                    spool_path,
+                    spool: Some(spool),
+                    decoder,
+                    pending_pcm,
+                    processed_samples,
+                    transcript,
+                    session: None,
+                    utterance: None,
+                    next_utterance_start_ms: base_ms,
+                },
+            );
         }
-        if decoder_failed {
-            decoder = None;
-        }
-        transcript.status = TranscriptStatus::Provisional;
         Ok(Self {
             owner,
             record,
-            spool_path,
-            spool: Some(spool),
-            decoder,
-            pending_pcm,
-            processed_ms,
-            transcript,
+            policy,
             transcriber,
+            tracks,
         })
     }
 
-    pub(crate) async fn push(&mut self, bytes: &[u8]) {
-        if let Some(spool) = &mut self.spool
-            && tokio::io::AsyncWriteExt::write_all(spool, bytes)
+    async fn ensure_track(&mut self, key: TrackKey) -> Result<&mut LiveTrack, String> {
+        if !self.tracks.contains_key(&key) {
+            let spool_path = std::env::temp_dir().join(format!(
+                "sap-live-{}-{}-{}-{}.audio",
+                self.record.id,
+                key.0,
+                key.1,
+                uuid::Uuid::new_v4()
+            ));
+            let spool = tokio::fs::File::create(&spool_path)
                 .await
-                .is_err()
-        {
-            self.spool = None;
+                .map_err(|error| error.to_string())?;
+            self.tracks.insert(
+                key,
+                LiveTrack {
+                    spool_path,
+                    spool: Some(spool),
+                    decoder: StreamingAudioDecoder::new().ok(),
+                    pending_pcm: Vec::new(),
+                    processed_samples: 0,
+                    transcript: Transcript {
+                        status: TranscriptStatus::Provisional,
+                        language: None,
+                        utterances: Vec::new(),
+                        warnings: Vec::new(),
+                    },
+                    session: None,
+                    utterance: None,
+                    next_utterance_start_ms: 0,
+                },
+            );
         }
-        if let Some(decoder) = &mut self.decoder
-            && decoder.push(bytes).await.is_err()
-        {
-            self.decoder = None;
-        }
+        self.tracks
+            .get_mut(&key)
+            .ok_or_else(|| "live track disappeared".to_owned())
     }
 
-    pub(crate) async fn publish(
+    pub(crate) async fn push_chunk(
+        &mut self,
+        stream_id: u16,
+        channel_index: u16,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        let track = self.ensure_track((stream_id, channel_index)).await?;
+        track.push_encoded(bytes).await;
+        Ok(())
+    }
+
+    pub(crate) async fn publish_track(
         &mut self,
         state: &AppState,
-    ) -> Result<Option<(Transcript, Vec<i16>)>, String> {
+        stream_id: u16,
+        channel_index: u16,
+    ) -> Result<Option<LiveUpdate>, String> {
         let Some(transcriber) = self.transcriber.clone() else {
             return Ok(None);
         };
-        if let Some(decoder) = &mut self.decoder {
+        let Some(track) = self.tracks.get_mut(&(stream_id, channel_index)) else {
+            return Ok(None);
+        };
+        let streaming = transcriber.supports_streaming();
+        if let Some(decoder) = &mut track.decoder {
             match decoder.drain(Duration::from_millis(300)).await {
-                Ok(samples) => self.pending_pcm.extend(samples),
-                Err(_) => self.decoder = None,
+                Ok(samples) => track.pending_pcm.extend(samples),
+                Err(_) => track.decoder = None,
             }
         }
-        if self.pending_pcm.is_empty() {
-            if let Some(spool) = &mut self.spool {
+        if track.pending_pcm.is_empty() {
+            if let Some(spool) = &mut track.spool {
                 let _ = tokio::io::AsyncWriteExt::flush(spool).await;
             }
-            let bytes = tokio::fs::read(&self.spool_path)
+            let bytes = tokio::fs::read(&track.spool_path)
                 .await
                 .map_err(|error| error.to_string())?;
             let pcm = decode_pcm16k(&bytes, &self.record.media_type)
                 .await
                 .map_err(|error| error.to_string())?;
-            let skip = usize::try_from(self.processed_ms * 16).unwrap_or(usize::MAX);
-            if skip < pcm.len() {
-                self.pending_pcm.extend_from_slice(&pcm[skip..]);
-            }
+            track
+                .pending_pcm
+                .extend_from_slice(remaining_samples(&pcm, track.processed_samples));
         }
-        if self.pending_pcm.len() < 8_000 {
+        let minimum_samples = if streaming { 1 } else { 8_000 };
+        if track.pending_pcm.len() < minimum_samples {
             return Ok(None);
         }
-        let new_pcm = std::mem::take(&mut self.pending_pcm);
-        let wav = pcm16k_to_wav(&new_pcm).map_err(|error| error.to_string())?;
-        let policy: TranscribePolicy =
-            serde_json::from_value(self.record.policy.clone()).unwrap_or_default();
-        let mut window = transcriber
-            .transcribe(
-                AudioInput {
-                    bytes: &wav,
-                    media_type: "audio/wav",
-                },
-                &policy,
-            )
-            .await
-            .map_err(|error| error.to_string())?;
-        annotate_keyterms(&mut window, policy.keyterms.as_deref());
-        for warning in window.warnings {
-            if !self.transcript.warnings.contains(&warning) {
-                self.transcript.warnings.push(warning);
+        let new_pcm = std::mem::take(&mut track.pending_pcm);
+        let base_ms = samples_to_ms(track.processed_samples);
+        let end_samples = track
+            .processed_samples
+            .checked_add(u64::try_from(new_pcm.len()).unwrap_or(u64::MAX))
+            .ok_or_else(|| "processed sample count overflow".to_owned())?;
+        let end_ms = samples_to_ms(end_samples);
+        let language = self
+            .policy
+            .language
+            .clone()
+            .or_else(|| track.transcript.language.clone())
+            .or_else(|| crate::lid::detect(&track.transcript_text()));
+        let mut new_utterances = Vec::new();
+        if streaming {
+            if track.session.is_none() {
+                match transcriber.open_stream(language.as_deref()).await {
+                    Ok(session) => {
+                        track.session = Some(session);
+                        track.utterance = None;
+                        track.next_utterance_start_ms = base_ms;
+                    }
+                    Err(error) => {
+                        track.pending_pcm = new_pcm;
+                        return Err(error.to_string());
+                    }
+                }
+            }
+            let events = match track
+                .session
+                .as_mut()
+                .expect("streaming session")
+                .push_pcm(&new_pcm)
+                .await
+            {
+                Ok(events) => events,
+                Err(error) => {
+                    track.session = None;
+                    track.utterance = None;
+                    track.pending_pcm = new_pcm;
+                    return Err(error.to_string());
+                }
+            };
+            new_utterances = track.apply_events(events, end_ms);
+            annotate_keyterms(&mut track.transcript, self.policy.keyterms.as_deref());
+            if track.transcript.language.is_none() {
+                track.transcript.language = language;
+            }
+        } else {
+            let wav = pcm16k_to_wav(&new_pcm).map_err(|error| error.to_string())?;
+            let mut policy = self.policy.clone();
+            if policy.language.is_none() {
+                policy.language = language;
+            }
+            let mut window = match transcriber
+                .transcribe(
+                    AudioInput {
+                        bytes: &wav,
+                        media_type: "audio/wav",
+                    },
+                    &policy,
+                )
+                .await
+            {
+                Ok(window) => window,
+                Err(error) => {
+                    track.pending_pcm = new_pcm;
+                    return Err(error.to_string());
+                }
+            };
+            annotate_keyterms(&mut window, policy.keyterms.as_deref());
+            for warning in window.warnings {
+                if !track.transcript.warnings.contains(&warning) {
+                    track.transcript.warnings.push(warning);
+                }
+            }
+            for mut utterance in window.utterances {
+                utterance.start_ms += base_ms;
+                utterance.end_ms += base_ms;
+                for word in &mut utterance.words {
+                    word.start_ms += base_ms;
+                    word.end_ms += base_ms;
+                }
+                new_utterances.push(utterance.clone());
+                track.transcript.utterances.push(utterance);
+            }
+            if track.transcript.language.is_none() {
+                track.transcript.language = window.language;
             }
         }
-        let mut new_utterances = Vec::with_capacity(window.utterances.len());
-        for mut utterance in window.utterances {
-            utterance.start_ms += self.processed_ms;
-            utterance.end_ms += self.processed_ms;
-            for word in &mut utterance.words {
-                word.start_ms += self.processed_ms;
-                word.end_ms += self.processed_ms;
-            }
-            new_utterances.push(utterance.clone());
-            self.transcript.utterances.push(utterance);
-        }
-        if self.transcript.language.is_none() {
-            self.transcript.language = window.language;
-        }
-        self.transcript.status = TranscriptStatus::Provisional;
-        self.processed_ms += u64::try_from(new_pcm.len() * 1000 / 16_000).unwrap_or(0);
+        track.transcript.status = TranscriptStatus::Provisional;
+        track.processed_samples = end_samples;
+        let transcript = track.transcript.clone();
+        let processed_samples = track.processed_samples;
         state
             .store
-            .publish_provisional_transcript(self.owner, self.record.id, &self.transcript)
+            .publish_provisional_transcript_track(
+                self.owner,
+                self.record.id,
+                stream_id,
+                channel_index,
+                processed_samples,
+                &transcript,
+            )
             .await
             .map_err(|error| error.to_string())?;
         if sap_domain::RollingCorrectionConfig::from_policy(&self.record.policy).enabled
@@ -498,7 +789,25 @@ impl LiveSession {
         {
             tracing::warn!(%error, "rolling correction trigger failed");
         }
-        Ok(Some((self.transcript.clone(), new_pcm)))
+        Ok(Some(LiveUpdate {
+            stream_id,
+            channel_index,
+            transcript,
+            new_pcm,
+        }))
+    }
+}
+
+fn samples_to_ms(samples: u64) -> u64 {
+    samples.saturating_mul(1000) / 16_000
+}
+
+fn remaining_samples(samples: &[i16], processed_samples: u64) -> &[i16] {
+    let skip = usize::try_from(processed_samples).unwrap_or(usize::MAX);
+    if skip < samples.len() {
+        &samples[skip..]
+    } else {
+        &[]
     }
 }
 
@@ -546,4 +855,22 @@ pub(crate) async fn validate_draft(
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remaining_samples_handles_more_than_1000000_ms_without_cap() {
+        // 1,000,000 ms is 16,000,000 samples; processed positions past it
+        // must still skip the exact prefix rather than wrapping at the old cap.
+        let samples = vec![0_i16; 16_000_010];
+        let remaining = remaining_samples(&samples, 16_000_005);
+        assert_eq!(remaining.len(), 5);
+        assert!(remaining_samples(&samples, 16_000_010).is_empty());
+        assert_eq!(samples_to_ms(16_000_005), 1_000_000);
+        assert_eq!(samples_to_ms(16_000_010), 1_000_000);
+        assert_eq!(samples_to_ms(32_000_000), 2_000_000);
+    }
 }

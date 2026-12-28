@@ -53,6 +53,42 @@ impl KeytermEntry {
     }
 }
 
+impl utoipa::PartialSchema for KeytermEntry {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        use utoipa::openapi::schema::{
+            AdditionalProperties, ArrayBuilder, ObjectBuilder, OneOfBuilder, Schema, Type,
+        };
+        let plain = ObjectBuilder::new()
+            .schema_type(Type::String)
+            .max_length(Some(MAX_KEYTERM_CHARS))
+            .build();
+        let keys = ArrayBuilder::new()
+            .items(
+                ObjectBuilder::new()
+                    .schema_type(Type::String)
+                    .max_length(Some(MAX_KEYTERM_CHARS))
+                    .build(),
+            )
+            .min_items(Some(1))
+            .max_items(Some(MAX_KEYTERMS))
+            .build();
+        let group = ObjectBuilder::new()
+            .schema_type(Type::Object)
+            .additional_properties(Some(AdditionalProperties::FreeForm(false)))
+            .property("keys", Schema::Array(keys))
+            .required("keys")
+            .build();
+        utoipa::openapi::RefOr::T(Schema::OneOf(
+            OneOfBuilder::new()
+                .item(Schema::Object(plain))
+                .item(Schema::Object(group))
+                .build(),
+        ))
+    }
+}
+
+impl utoipa::ToSchema for KeytermEntry {}
+
 /// A detected keyterm match in one transcript utterance.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KeytermMatch {
@@ -70,6 +106,33 @@ pub struct KeytermMatch {
     #[serde(default)]
     pub replaced: bool,
 }
+
+impl utoipa::PartialSchema for KeytermMatch {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        use utoipa::openapi::schema::{ObjectBuilder, Schema, Type};
+        let object = ObjectBuilder::new()
+            .schema_type(Type::Object)
+            .property("key", ObjectBuilder::new().schema_type(Type::String))
+            .property("value", ObjectBuilder::new().schema_type(Type::String))
+            .property(
+                "start_index",
+                ObjectBuilder::new().schema_type(Type::Integer),
+            )
+            .property("end_index", ObjectBuilder::new().schema_type(Type::Integer))
+            .property("confidence", ObjectBuilder::new().schema_type(Type::Number))
+            .property("replaced", ObjectBuilder::new().schema_type(Type::Boolean))
+            .required("key")
+            .required("value")
+            .required("start_index")
+            .required("end_index")
+            .required("confidence")
+            .required("replaced")
+            .build();
+        utoipa::openapi::RefOr::T(Schema::Object(object))
+    }
+}
+
+impl utoipa::ToSchema for KeytermMatch {}
 
 /// Validates keyterm count and spelling length limits.
 ///

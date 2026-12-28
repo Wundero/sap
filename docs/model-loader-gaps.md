@@ -1,84 +1,98 @@
-# On-device model loader gaps
+# On-device model loaders
 
-Status: **SDK integration complete; real runtime/model adapters need a follow-up pass.**
+Status: **built-in loaders pinned and implemented; real-inference coverage is Chromium-only and performance on older phones is still unmeasured.**
 
-The SDK now has capture-to-draft wiring, committed-range gating, automatic server fallback, a high-level live recording controller, and server-proxied model asset resolution. The remaining work is validating and completing the three built-in model runtime adapters against the actual browser packages and model artifacts.
+The SDK has capture-to-draft wiring, committed-range gating, automatic server fallback, a high-level live recording controller, server-proxied model assets, and three built-in runtime adapters pinned to published browser packages. The shipped manifest is `config/on-device-models.json`.
 
-## What already works
+## Pinned packages and runtime APIs
 
-- `LocalModelRegistry` selects Cactus Whistle by default, Moonshine Tiny/Small for known English/Spanish, and Parakeet v3 for high-quality capable profiles.
-- Custom providers (`fromSegmentFunction`, `fromStreamFunction`, `fromPcmStream`) and explicit providers work without any model package.
-- `PcmAudioCapture` captures microphone audio into timed 16 kHz mono PCM frames.
-- `LiveRecordingController` lazily drives local transcription, submits drafts after server audio acknowledgement, and falls back to server live transcription on provider error or lag.
-- `createProxyAssetResolver` constructs same-origin proxy URLs for model files and can fetch asset bytes.
-- Server model proxy verifies SHA-256 downloads, caches files, and serves range requests.
+- **Cactus Whistle** (`loadCactusWhistle`, `cactus-needle@0.3.0`)
+  - Uses `createWhistle({ model, modelSha256, cache, abortSignal })` from `cactus-needle/browser`; model bytes are downloaded and verified by the SDK before being handed to the worker.
+  - Calls `Whistle.transcribe(samples, { language })` in non-overlapping 25-second windows (the engine accepts at most 30 seconds per call).
+  - Maps only supported languages (`en de fr es it nl pl`) and omits `language` for others so Whistle detects it.
+  - `close()` releases the worker and model memory via `Whistle.close()`.
+  - `cactus-needle` is an independent Apache-2.0 wrapper around Cactus Compute's pinned `needle3` WASM and `whistle` weights; the browser bundle and wasm must be served by the application or its bundler.
 
-## Remaining loader work
+- **Moonshine** (`loadMoonshineModel`, `@moonshine-ai/moonshine-wasm@0.1.6`)
+  - Uses `Transcriber.load({ files, modelArch: ModelArch.TinyStreaming | ModelArch.SmallStreaming })` (numeric enum values `2` and `4`) with the canonical streaming file map: `adapter.ort`, `cross_kv.ort`, `decoder_kv.ort`, `encoder.ort`, `frontend.ort`, `streaming_config.json`, `tokenizer.bin`.
+  - Uses `Transcriber.createStream({ updateInterval: 0.5 })`, `Stream.addAudio`, and `Stream.transcribe`; line updates reuse the Moonshine line id as the draft id and replace text by revision.
+  - `close()` closes the stream and transcriber, releasing WASM linear memory.
+  - Version `0.1.6` publishes streaming assets only for English (`tiny-streaming-en`, `small-streaming-en`), so Spanish now falls through to Cactus Whistle. Confirmed via the package's own `sttDependencies` C ABI helper.
+  - The default WASM build uses SIMD + multithreading and needs `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp` for `SharedArrayBuffer`. A single-threaded build requires rebuilding the package with `-DMOONSHINE_WASM_SINGLE_THREAD=ON`.
 
-### 1. Pin real package entry points and APIs
+- **Parakeet** (`loadParakeetModel`, `parakeet.js@1.4.4`)
+  - Uses `fromUrls({ encoderUrl, decoderUrl, tokenizerUrl, preprocessorBackend: "js", backend })`.
+  - Pins the `efederici/parakeet-tdt-0.6b-v3-onnx-int4@9828da0021d81df726b3d5ddb2d6d04354942749` hybrid artifacts: `encoder-model.int4.onnx`, `decoder_joint-model.int8.onnx`, and `vocab.txt`.
+  - Detects WebGPU with `navigator.gpu.requestAdapter()`; if the WebGPU session fails to compile, it retries `fromUrls` with `backend: "wasm"`.
+  - Downloads model bytes through the asset resolver, serves them to ONNX Runtime Web as object URLs, and transcribes 25-second windows with `transcribeLongAudio` and absolute `timeOffset`/timestamps.
+  - `parakeet.js` exposes no public `close()`; `close()` revokes the blob URLs, clears mel/incremental caches, and releases the encoder/joiner/decoder ONNX sessions when present.
 
-The built-in loaders in `packages/sap-client-sdk/src/local.ts` are deliberately thin dynamic-import shims. Each needs verification against the selected package version:
+## Pinned model manifests
 
-- **Cactus Whistle** (`loadCactusWhistle`)
-  - Determine the supported browser distribution (`@cactus-compute/cactus`, `cactus-needle/browser`, or the official C/WASM target).
-  - Replace the conventional `transcribe`/`Whistle.transcribe` lookup with the actual load/init/transcribe/close API.
-  - Confirm how model bytes/URLs are supplied and whether the engine must run in a worker.
-  - Confirm streaming/window semantics and how partial updates are surfaced.
+`config/on-device-models.json` is a ready-to-use `SAP_MODEL_MANIFEST` containing Cactus Whistle, Moonshine Tiny/Small Streaming, and Parakeet v3. Every file uses an immutable pinned URL, declared byte size, and SHA-256 digest; every model declares `license`, `attribution`, and a pinned `version`.
 
-- **Moonshine** (`loadMoonshineModel`)
-  - Pin a compatible `@moonshine-ai/moonshine-wasm` version and verify the current `Transcriber.loadFromUrls`/model-arch API.
-  - Confirm the exact file list for each language/model and how streaming models consume PCM frames versus whole utterances.
-  - Document COOP/COEP requirements for the multithreaded WASM build and verify the single-thread fallback.
-  - Verify model disposal releases memory and does not leak across repeated recordings.
+Manifest schema:
 
-- **Parakeet** (`loadParakeetModel`)
-  - Pin `parakeet.js` and the exact int4/int8 ONNX file names/precisions.
-  - Implement real windowing for audio longer than the encoder's position-embedding limit and merge/replace text updates against absolute timestamps.
-  - Verify WebGPU capability detection and the fallback when an adapter cannot compile the encoder.
-  - Confirm memory release after `close`/dispose.
+```json
+{
+  "models": [{
+    "id": "cactus-whistle",
+    "name": "Cactus Whistle",
+    "version": "Cactus-Compute/whistle@b358ddadd89b7a713b5aa131f23032d3cca1b251",
+    "languages": ["en", "fr", "es", "de", "it", "nl", "pl"],
+    "detects_language": true,
+    "memory_bytes": null,
+    "license": "Apache-2.0",
+    "attribution": "Cactus Whistle by Cactus Compute; browser runtime cactus-needle 0.3.0 (Apache-2.0).",
+    "files": [{
+      "name": "whistle.cact",
+      "url": "https://huggingface.co/Cactus-Compute/whistle/resolve/b358ddadd89b7a713b5aa131f23032d3cca1b251/whistle.cact",
+      "sha256": "b6e02f048568ac5d01a2042556c658061e699acbc0aa2a1439f52f3d461dffeb",
+      "media_type": "application/octet-stream",
+      "size_bytes": 16919407
+    }]
+  }]
+}
+```
 
-### 2. Ship pinned model manifests
+Start the server with `SAP_MODEL_MANIFEST=config/on-device-models.json SAP_MODEL_CACHE_DIR=/var/cache/sap-models`. The manifest is data-only, so updating a model revision does not require an SDK change; update the matching `PINNED_MODEL_FILES` entries in `packages/sap-client-sdk/src/local.ts` when the client should verify new hashes/byte counts. The server downloads each upstream file once, verifies SHA-256 and size, caches it, and serves range requests with ETags.
 
-The server proxy requires a manifest with upstream URLs, file sizes, and SHA-256 digests. A follow-up should provide:
+## Download, cache, and load UX
 
-- Manifests for Cactus Whistle, Moonshine Tiny/Small, and Parakeet v3, including every runtime/model/tokenizer/preprocessor file.
-- A documented schema and example `SAP_MODEL_MANIFEST` file.
-- Pinned revisions or immutable URLs, not moving `latest` links.
-- Licence/attribution metadata matching the runtime's distribution requirements.
-- A way to update manifests without changing SDK code.
+- `createProxyAssetResolver` streams response bodies and reports per-file progress; `downloadModelAssets` aggregates progress across all files as `ModelDownloadProgress` (`fraction`, `bytesLoaded`, `bytesTotal`, `filesLoaded`, `filesTotal`).
+- `AbortSignal` passed via `LocalProviderOptions.signal` or loader options cancels in-flight downloads and checks aborts between chunks/files.
+- Verified model files are stored in Cache Storage (`sap-models-v1` by default, override with `cacheName` or disable with `cache: false`). Cached entries are re-verified against expected SHA-256/size before reuse; corrupt entries are evicted and refetched.
+- Client-side checksum/size verification runs before bytes are passed to any built-in runtime in addition to the server proxy's verification.
+- Cache Storage failures, quota rejection, and unavailable Cache Storage are non-fatal: loading continues over the network. Explicit cache eviction/usage UI is not implemented; browsers manage quota.
 
-Do not add unverified hashes or model files just to make the default path appear configured.
+## Language and model selection
 
-### 3. Language and model asset selection
+- Unknown languages stay on Cactus Whistle, which detects language across its seven languages.
+- English fast selects Moonshine Tiny Streaming; high profile on non-WebGPU devices selects Moonshine Small Streaming.
+- High profile with WebGPU selects Parakeet v3 for its 25 European languages. Arabic was removed from the registry because NVIDIA Parakeet v3 does not support it.
+- Moonshine Tiny/Small only declare English because its published streaming assets are English-only; Spanish stays on Whistle until multilingual streaming assets are published.
+- Detected language is carried on `LocalTranscriptUpdate.language` when a runtime reports it; surfacing it into recording/session UI is still caller work.
 
-- Map language codes to exact model asset sets (especially Moonshine Tiny vs Small and Parakeet's multilingual set).
-- Surface detected language from the local provider into recording/session state and UI.
-- Confirm unknown-language recordings stay on Whistle as designed.
-- Define behaviour when a language is added to the registry but its assets are absent from the proxy.
+## Real-inference tests and verification
 
-### 4. Download, cache, and load UX
+Unit tests cover loader API wiring and model file lists with injected runtimes, windowing and replacing draft updates, progress/cancel/checksum/cache behavior, memory/close calls, and registry selection.
 
-- Add model download progress/cancel/resume handling in the SDK.
-- Define client-side caching (Cache Storage/OPFS) and eviction limits for model files.
-- Detect quota, offline, CORS/CSP, and partial-download failures with actionable error categories.
-- Decide whether the SDK verifies model hashes client-side in addition to the server proxy check.
+`packages/sap-client-sdk/tests/browser/on-device.spec.ts` adds Chromium browser tests for:
 
-### 5. Performance and capability checks
+- real Cactus Whistle inference through the model proxy with pinned checksum verification, `onDownloadProgress` reaching 100%, cached download, and plausible transcript text for a short WAV fixture;
+- a real built-in loader failure falling back to server live transcription.
 
-- Measure real-time factor, memory, and load time on desktop/mobile Chromium, Firefox, and WebKit.
-- Define device capability tiers (WebGPU, WASM threads, memory, CPU) and use them to choose Whistle vs Moonshine vs Parakeet.
-- Confirm the current lag-based fallback thresholds are appropriate for real model load times and avoid falling back during a normal first model download.
-- Decide whether model workers are required to keep capture/UI responsive.
+The real-inference test is gated on a downloaded pinned model to keep CI light:
 
-### 6. Real-inference tests
+```bash
+curl -fSL -o /tmp/whistle.cact \
+  https://huggingface.co/Cactus-Compute/whistle/resolve/b358ddadd89b7a713b5aa131f23032d3cca1b251/whistle.cact
+cd packages/sap-client-sdk
+SAP_WHISTLE_MODEL_PATH=/tmp/whistle.cact bun run test:browser
+```
 
-Add browser tests that load a small real model fixture (or a pinned test asset) and verify:
+## Remaining unverified work
 
-- manifest → proxy → verified download → runtime load;
-- transcription produces plausible text and timestamps for a short known PCM clip;
-- streaming/window updates replace rather than append;
-- language detection updates session state;
-- memory and resources are released on close;
-- server fallback still works after a real loader failure.
-
-Until these are complete, the custom-provider path and automatic server fallback are the dependable paths; built-in loaders should be treated as integration points rather than proven runtime implementations.
+- **Older phones and browser matrix**: load time, real-time factor, and peak memory have not been measured on mobile Chromium, Firefox, WebKit, or Galaxy S10-class hardware. The current browser real-inference test only runs Chromium.
+- **Moonshine and Parakeet real inference**: unit tests exercise their published APIs with fake runtimes, but tests do not download their ~50–410 MB model files. End-to-end inference against real weights and capture remains unverified.
+- **Per-browser capture/runtime tuning**: lag-based fallback thresholds may need adjustment once real mobile load/inference timings are available.

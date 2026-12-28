@@ -29,6 +29,10 @@ docker compose -f docker/platform-compose.yml up -d --build
 curl http://localhost:8080/health
 ```
 
+This core stack has no worker or model services, so the requests below only upload audio
+and queue a job; it stays queued until a worker and model profiles are started as shown
+in [platform-deployment.md](docs/platform-deployment.md).
+
 Follow [platform-deployment.md](docs/platform-deployment.md#first-time-credential-setup)
 to bootstrap the first sysadmin and app credentials, then run requests with the app key:
 
@@ -80,6 +84,7 @@ audio with `ffmpeg`; the container image includes it, and host runs need it on `
 | [Auth and quotas](docs/auth-and-quotas.md) | Credential, tenancy, quota, rates, breakers |
 | [Queues and retention](docs/queues-and-retention.md) | Partitions, priorities, NOTIFY, retention |
 | [SDK gaps](docs/sdk-gaps.md) | Future client capabilities |
+| [Releasing](docs/releasing.md) | Package versions, change files, release PRs |
 
 ## Repository layout
 

@@ -215,10 +215,6 @@ impl ChunkedTranscriber {
             utterances,
         })
     }
-
-    fn supported_languages(&self) -> Option<&'static [&'static str]> {
-        self.inner.supported_languages()
-    }
 }
 
 #[async_trait]
@@ -247,6 +243,10 @@ impl Transcriber for ChunkedTranscriber {
             "inner": self.inner.model_identity(),
             "window_ms": self.window_ms,
         })
+    }
+
+    fn supported_languages(&self) -> Option<&'static [&'static str]> {
+        self.inner.supported_languages()
     }
 }
 
@@ -2952,6 +2952,16 @@ mod tests {
             TertiaryHttpTranscriber::new("http://example.test").supported_languages(),
             Some(PARAKEET_LANGUAGES)
         );
+    }
+
+    #[test]
+    fn wrappers_forward_supported_languages() {
+        let (inner, _) = stub(vec!["hello"], Some("en"), Some(QWEN3_LANGUAGES));
+        let chunked = ChunkedTranscriber::new(Box::new(inner), 1000);
+        assert_eq!(chunked.supported_languages(), Some(QWEN3_LANGUAGES));
+        let (inner, _) = stub(vec!["hello"], Some("en"), Some(QWEN3_LANGUAGES));
+        let pipeline = ProcessingPipeline::new(Box::new(inner), None);
+        assert_eq!(pipeline.supported_languages(), Some(QWEN3_LANGUAGES));
     }
 
     #[tokio::test]

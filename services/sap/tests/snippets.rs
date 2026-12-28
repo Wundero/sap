@@ -42,6 +42,7 @@ async fn speaker_sample_api_stores_computes_and_deletes_sample() {
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: Some(Arc::new(FakeEmbedder)),
         live_transcriber: None,
         pipeline: None,

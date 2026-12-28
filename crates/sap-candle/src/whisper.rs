@@ -146,6 +146,7 @@ impl WhisperOutput {
             status: TranscriptStatus::Final,
             language: self.language,
             utterances,
+            skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
         }
     }

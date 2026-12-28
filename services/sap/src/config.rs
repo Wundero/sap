@@ -16,6 +16,7 @@ pub struct Config {
     pub auth_mode: crate::auth::AuthMode,
     pub oidc: Option<crate::auth::OidcConfig>,
     pub audio_stores: AudioStoreRegistry,
+    pub speaker_sources: crate::speaker_sources::SpeakerSourceRegistry,
     pub api: bool,
     pub worker: bool,
     pub asr_url: Option<String>,
@@ -104,6 +105,8 @@ struct FileConfig {
     database: DatabaseConfig,
     #[serde(default)]
     audio: AudioConfig,
+    #[serde(default)]
+    speaker_sources: crate::speaker_sources::SpeakerSourcesConfig,
     #[serde(default)]
     worker: WorkerConfig,
     #[serde(default)]
@@ -413,6 +416,7 @@ impl Config {
                     .into(),
             );
         }
+        let speaker_sources = crate::speaker_sources::build_registry(file.speaker_sources)?;
         let live_fallback_url = std::env::var("SAP_LIVE_FALLBACK_URL")
             .ok()
             .or_else(|| std::env::var("SAP_LIVE_MODEL_URL").ok())
@@ -433,6 +437,7 @@ impl Config {
             auth_mode,
             oidc,
             audio_stores: build_stores(file.audio)?,
+            speaker_sources,
             api,
             worker,
             asr_url,
@@ -1101,6 +1106,50 @@ sha256 = "{}"
                 session_token: None,
             }),
         }
+    }
+
+    #[test]
+    fn parses_named_speaker_sources() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [speaker_sources]
+            default_cache_ttl_seconds = 3600
+
+            [speaker_sources.sources.directory]
+            type = "api"
+            base_url = "https://snippets.example.com"
+            allowed_hosts = ["snippets.example.com"]
+            token = "api-secret"
+
+            [speaker_sources.sources.hr]
+            type = "postgres"
+            url = "postgres://readonly:secret@db.example.com/hr"
+            table_name = "speaker_snippets"
+            user_id_column = "user_id"
+            audio_snippet_column = "audio"
+            "#,
+        )
+        .unwrap();
+        let registry = crate::speaker_sources::build_registry(config.speaker_sources).unwrap();
+        assert!(registry.contains("directory"));
+        assert!(registry.contains("hr"));
+
+        let invalid: FileConfig = toml::from_str(
+            r#"
+            [speaker_sources.sources.bad]
+            type = "postgres"
+            url = "postgres://db/hr"
+            table_name = "bad;drop"
+            user_id_column = "user_id"
+            audio_snippet_column = "audio"
+            "#,
+        )
+        .unwrap();
+        let error = crate::speaker_sources::build_registry(invalid.speaker_sources)
+            .err()
+            .unwrap();
+        assert!(error.contains("table_name"), "{error}");
+        assert!(!error.contains("postgres://db/hr"), "{error}");
     }
 
     #[test]

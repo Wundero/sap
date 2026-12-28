@@ -123,6 +123,7 @@ async fn shutdown_during_live_session_notifies_reconnect_and_preserves_acked_aud
         store: store.clone(),
         auth,
         audio_stores,
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,

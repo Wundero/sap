@@ -1386,6 +1386,7 @@ fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
         status: TranscriptStatus::Final,
         language: chunk.language.clone(),
         utterances,
+        skipped_speaker_ids: Vec::new(),
         warnings: Vec::new(),
     }
 }
@@ -1591,6 +1592,7 @@ mod tests {
                     words,
                     keyterms: Vec::new(),
                 }],
+                skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
             })
         }
@@ -1633,6 +1635,7 @@ mod tests {
                     }],
                     keyterms: Vec::new(),
                 }],
+                skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
             })
         }
@@ -2650,14 +2653,6 @@ mod tests {
             language_mode: LanguageMode::Given,
             hardware: None,
             peak_gpu_memory_mb: None,
-            allowed_uses: BTreeMap::from([(
-                "one".into(),
-                RecordedUses {
-                    source_id: None,
-                    allowed_uses: vec![AllowedUse::Tuning],
-                },
-            )]),
-            excluded_by_allowed_uses: Vec::new(),
             models: vec![
                 ModelSpec {
                     kind: ModelKind::Primary,
@@ -2737,14 +2732,6 @@ mod tests {
             language_mode: LanguageMode::Given,
             hardware: None,
             peak_gpu_memory_mb: None,
-            allowed_uses: BTreeMap::from([(
-                "one".into(),
-                RecordedUses {
-                    source_id: None,
-                    allowed_uses: vec![AllowedUse::Tuning],
-                },
-            )]),
-            excluded_by_allowed_uses: Vec::new(),
             models: vec![spec("legacy", 1.0)],
             systems: BTreeMap::from([(
                 "legacy".into(),

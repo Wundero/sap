@@ -1083,10 +1083,12 @@ export interface components {
             url: string;
         };
         ModelDescriptor: {
+            attribution: string | null;
             detects_language: boolean;
             files: components["schemas"]["ModelFileDescriptor"][];
             id: string;
             languages: string[];
+            license: string | null;
             memory_bytes: number | null;
             name: string;
             version: string;

@@ -1001,6 +1001,12 @@
       },
       "ModelDescriptor": {
         "properties": {
+          "attribution": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "detects_language": {
             "type": "boolean"
           },
@@ -1018,6 +1024,12 @@
               "type": "string"
             },
             "type": "array"
+          },
+          "license": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "memory_bytes": {
             "type": [
@@ -1039,6 +1051,8 @@
           "languages",
           "detects_language",
           "memory_bytes",
+          "license",
+          "attribution",
           "files"
         ],
         "type": "object"

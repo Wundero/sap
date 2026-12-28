@@ -482,6 +482,8 @@ export interface ModelDescriptor {
   languages: string[];
   detects_language: boolean;
   memory_bytes: number | null;
+  license: string | null;
+  attribution: string | null;
   files: ModelFileDescriptor[];
 }
 

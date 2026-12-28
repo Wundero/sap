@@ -2,19 +2,28 @@ import { expect, test } from "bun:test";
 import {
   LocalModelRegistry,
   LocalTranscriptionSession,
+  PINNED_MODEL_FILES,
   builtInModels,
+  createProxyAssetResolver,
   detectWebGpuCapability,
   fromPcmStream,
   fromSegmentFunction,
+  loadCactusWhistle,
+  loadMoonshineModel,
+  loadParakeetModel,
+  type LocalModelAssetResolver,
+  type LocalPcmFrame,
   type LocalTranscriptUpdate,
   type LocalTranscriberInstance,
+  type ModelDownloadProgress,
 } from "../src/local";
 
 test("registry selects default models and stays on Whistle for unknown language", () => {
   const registry = new LocalModelRegistry();
   expect(registry.select({ language: "fr", profile: "fast" }).model.id).toBe("cactus-whistle");
   expect(registry.select({ language: "en", profile: "fast" }).model.id).toBe("moonshine-tiny");
-  expect(registry.select({ language: "es", profile: "fast" }).model.id).toBe("moonshine-tiny");
+  // Moonshine 0.1.6 only publishes English streaming assets, so Spanish stays on Whistle.
+  expect(registry.select({ language: "es", profile: "fast" }).model.id).toBe("cactus-whistle");
   expect(registry.select({ profile: "fast" })).toMatchObject({
     model: { id: "cactus-whistle" },
     unknownLanguage: true,
@@ -276,4 +285,423 @@ test("model load and runtime failures fall back once to the fast model", async (
   });
   await expect(failingSession.load()).rejects.toThrow("cannot load high");
   expect(loaded).toEqual(["moonshine-small", "moonshine-tiny"]);
+});
+
+
+function pcmFrame(
+  startMs: number,
+  endMs: number,
+  options: { streamId?: number; channelIndex?: number; value?: number } = {},
+): LocalPcmFrame {
+  const samples = new Float32Array(Math.round(((endMs - startMs) * 16_000) / 1000));
+  samples.fill(options.value ?? 0.1);
+  return {
+    samples,
+    sampleRate: 16_000,
+    startMs,
+    endMs,
+    streamId: options.streamId ?? 0,
+    channelIndex: options.channelIndex ?? 0,
+  };
+}
+
+function memoryAssets(
+  bytesByFile: Record<string, Uint8Array>,
+): LocalModelAssetResolver {
+  return {
+    url: async (path) => `memory://models/${path}`,
+    bytes: async (path) => {
+      const bytes = bytesByFile[path];
+      if (bytes === undefined) throw new Error(`missing fixture ${path}`);
+      return Uint8Array.from(bytes).buffer;
+    },
+  };
+}
+
+function dummyModelBytes(files: readonly { name: string }[]): Record<string, Uint8Array> {
+  return Object.fromEntries(files.map((file, index) => [file.name, Uint8Array.of(index + 1)]));
+}
+
+test("pinned SDK asset metadata matches the shipped server manifest", async () => {
+  const manifestText = await Bun.file(
+    new URL("../../../config/on-device-models.json", import.meta.url),
+  ).text();
+  const manifest = JSON.parse(manifestText) as {
+    models: Array<{
+      id: string;
+      license: string | null;
+      files: Array<{ name: string; sha256: string; size_bytes: number }>;
+    }>;
+  };
+  for (const model of builtInModels()) {
+    const shipped = manifest.models.find((entry) => entry.id === model.id);
+    expect(shipped).toBeDefined();
+    expect(shipped!.license).toBe(model.license);
+    expect(
+      shipped!.files.map((file) => ({
+        name: file.name,
+        sha256: file.sha256,
+        sizeBytes: file.size_bytes,
+      })),
+    ).toEqual(PINNED_MODEL_FILES[model.id]);
+  }
+});
+
+test("built-in models pin real assets, sizes, languages, and licenses", () => {
+  const models = builtInModels();
+  for (const model of models) {
+    const files = PINNED_MODEL_FILES[model.id];
+    expect(files).toBeDefined();
+    expect(files!.length).toBeGreaterThan(0);
+    for (const file of files!) {
+      expect(file.sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(file.sizeBytes).toBeGreaterThan(0);
+    }
+    expect(files!.reduce((sum, file) => sum + file.sizeBytes, 0)).toBe(model.sizeBytes);
+    expect(model.license.length).toBeGreaterThan(0);
+  }
+  expect(models.find((model) => model.id === "moonshine-tiny")?.languages).toEqual(["en"]);
+  expect(models.find((model) => model.id === "moonshine-small")?.languages).toEqual(["en"]);
+  // Parakeet v3 ships NVIDIA's 25 European languages, not Arabic.
+  expect(models.find((model) => model.id === "parakeet-v3")?.languages).toContain("ru");
+  expect(models.find((model) => model.id === "parakeet-v3")?.languages).not.toContain("ar");
+});
+
+test("Cactus Whistle loader windows long audio and releases its session on close", async () => {
+  let closed = 0;
+  const calls: Array<{ samples: number; language?: string }> = [];
+  const runtime = {
+    async createWhistle(options: { model: Uint8Array; modelSha256: string }) {
+      expect(options.modelSha256).toBe(PINNED_MODEL_FILES["cactus-whistle"]![0]!.sha256);
+      expect(options.model.byteLength).toBe(1);
+      return {
+        async transcribe(samples: Float32Array, options?: { language?: string }) {
+          calls.push({ samples: samples.length, language: options?.language });
+          return { text: `samples:${samples.length}`, language: "en" };
+        },
+        async close() {
+          closed += 1;
+        },
+      };
+    },
+  };
+  const progress: ModelDownloadProgress[] = [];
+  const assets = memoryAssets(
+    dummyModelBytes(PINNED_MODEL_FILES["cactus-whistle"]!),
+  );
+  const instance = await loadCactusWhistle(assets, {
+    runtime,
+    validateChecksums: false,
+    windowMs: 2_000,
+    minUpdateMs: 500,
+    onDownloadProgress: (entry) => progress.push(entry),
+    signal: new AbortController().signal,
+  });
+  const updates: LocalTranscriptUpdate[] = [];
+  for await (const update of instance.transcribe({
+    language: "fr",
+    frames: (async function* () {
+      for (let start = 0; start < 5_000; start += 100) {
+        yield pcmFrame(start, start + 100);
+      }
+    })(),
+  })) {
+    updates.push(update);
+  }
+  expect(progress.at(-1)).toMatchObject({
+    modelId: "cactus-whistle",
+    file: "whistle.cact",
+    filesLoaded: 1,
+    filesTotal: 1,
+  });
+  expect(progress.some((entry) => entry.fraction !== undefined)).toBe(true);
+  expect(calls.every((call) => call.language === "fr")).toBe(true);
+  // Three windows: 0-2000, 2000-4000, and the final 4000-5000 remainder.
+  const finals = updates.filter((update) => update.final === true);
+  expect(finals.map((update) => [update.startMs, update.endMs])).toEqual([
+    [0, 2000],
+    [2000, 4000],
+    [4000, 5000],
+  ]);
+  expect(new Set(finals.map((update) => update.draftId)).size).toBe(3);
+  // Provisional updates reuse the window draft id and increase revision instead of appending.
+  const firstWindow = updates.filter((update) => update.draftId === finals[0]!.draftId);
+  expect(firstWindow.length).toBeGreaterThan(1);
+  expect(firstWindow.map((update) => update.revision)).toEqual(
+    firstWindow.map((_, index) => index + 1),
+  );
+  expect(firstWindow.every((update) => update.startMs === 0 && update.endMs! <= 2000)).toBe(true);
+  expect(finals[0]!.text).toBe("samples:32000");
+  expect(finals[2]!.text).toBe("samples:16000");
+  await instance.close?.();
+  await instance.close?.();
+  expect(closed).toBe(1);
+  expect(() => instance.transcribe({ frames: (async function* () {})() })).toThrow(
+    "Cactus Whistle session is closed",
+  );
+});
+
+test("Moonshine loader uses the real streaming API and emits replacing line updates", async () => {
+  let closedTranscriber = 0;
+  let closedStream = 0;
+  let loadedOptions: Record<string, unknown> | undefined;
+  const addedAudio: number[] = [];
+  const snapshots = [
+    {
+      lines: [
+        { id: "100", text: "hello", startTime: 0, duration: 0.5, isComplete: false },
+      ],
+    },
+    {
+      lines: [
+        { id: "100", text: "hello world", startTime: 0, duration: 1, isComplete: true },
+      ],
+    },
+  ];
+  let pass = 0;
+  const runtime = {
+    ModelArch: { TinyStreaming: 2, SmallStreaming: 4 },
+    TranscribeFlags: { ForceUpdate: 1 },
+    Transcriber: {
+      async load(options: Record<string, unknown>) {
+        loadedOptions = options;
+        return {
+          createStream(streamOptions: { updateInterval?: number }) {
+            expect(streamOptions.updateInterval).toBe(0.5);
+            return {
+              start() {},
+              addAudio(audio: Float32Array) {
+                addedAudio.push(audio.length);
+              },
+              transcribe() {
+                const transcript = snapshots[Math.min(pass, snapshots.length - 1)]!;
+                pass += 1;
+                return transcript;
+              },
+              close() {
+                closedStream += 1;
+              },
+            };
+          },
+          close() {
+            closedTranscriber += 1;
+          },
+        };
+      },
+    },
+  };
+  const assets = memoryAssets(dummyModelBytes(PINNED_MODEL_FILES["moonshine-tiny"]!));
+  const instance = await loadMoonshineModel("tiny", assets, {
+    runtime,
+    validateChecksums: false,
+  });
+  expect(loadedOptions).toMatchObject({ modelArch: 2 });
+  expect(Object.keys(loadedOptions!.files as Record<string, Uint8Array>).sort()).toEqual(
+    PINNED_MODEL_FILES["moonshine-tiny"]!.map((file) => file.name).sort(),
+  );
+  const updates: LocalTranscriptUpdate[] = [];
+  for await (const update of instance.transcribe({
+    frames: (async function* () {
+      yield pcmFrame(0, 500);
+    })(),
+  })) {
+    updates.push(update);
+  }
+  expect(addedAudio).toEqual([8_000]);
+  expect(updates).toHaveLength(1);
+  for await (const update of instance.transcribe({
+    frames: (async function* () {
+      yield pcmFrame(500, 1_000);
+    })(),
+  })) {
+    updates.push(update);
+  }
+  expect(updates.map((update) => update.text)).toEqual(["hello", "hello world"]);
+  expect(updates[1]).toMatchObject({
+    draftId: updates[0]!.draftId,
+    revision: 2,
+    startMs: 0,
+    endMs: 1000,
+    final: true,
+  });
+  await instance.close?.();
+  await instance.close?.();
+  expect(closedStream).toBe(1);
+  expect(closedTranscriber).toBe(1);
+});
+
+test("Parakeet loader falls back from WebGPU to WASM, windows audio, and releases memory", async () => {
+  const backends: string[] = [];
+  const releases: string[] = [];
+  const calls: Array<{ samples: number; timeOffset?: number }> = [];
+  const runtime = {
+    async fromUrls(options: {
+      backend?: string;
+      encoderUrl?: string;
+      decoderUrl?: string;
+      tokenizerUrl?: string;
+      preprocessorBackend?: string;
+    }) {
+      backends.push(options.backend ?? "");
+      expect(options.preprocessorBackend).toBe("js");
+      expect(options.encoderUrl).toMatch(/^blob:/);
+      expect(options.decoderUrl).toMatch(/^blob:/);
+      expect(options.tokenizerUrl).toMatch(/^blob:/);
+      if (options.backend === "webgpu") {
+        throw new Error("WebGPU encoder failed to compile");
+      }
+      return {
+        encoderSession: { release: async () => void releases.push("encoder") },
+        joinerSession: { release: () => void releases.push("joiner") },
+        clearIncrementalCache() {},
+        resetMelCache() {},
+        async transcribeLongAudio(
+          samples: Float32Array,
+          _sampleRate: number,
+          options?: { timeOffset?: number },
+        ) {
+          calls.push({ samples: samples.length, timeOffset: options?.timeOffset });
+          return { text: `parakeet:${samples.length}` };
+        },
+      };
+    },
+  };
+  const assets = memoryAssets(dummyModelBytes(PINNED_MODEL_FILES["parakeet-v3"]!));
+  const instance = await loadParakeetModel(assets, {
+    runtime,
+    validateChecksums: false,
+    hasWebGpu: true,
+    windowMs: 1_500,
+    minUpdateMs: 500,
+  });
+  expect(backends).toEqual(["webgpu", "wasm"]);
+  const updates: LocalTranscriptUpdate[] = [];
+  for await (const update of instance.transcribe({
+    frames: (async function* () {
+      for (let start = 0; start < 3_000; start += 100) {
+        yield pcmFrame(start, start + 100);
+      }
+    })(),
+  })) {
+    updates.push(update);
+  }
+  const finals = updates.filter((update) => update.final === true);
+  expect(finals.map((update) => [update.startMs, update.endMs])).toEqual([
+    [0, 1500],
+    [1500, 3000],
+  ]);
+  expect(calls.map((call) => call.timeOffset)).toContain(0);
+  expect(calls.map((call) => call.timeOffset)).toContain(1.5);
+  await instance.close?.();
+  expect(releases.sort()).toEqual(["encoder", "joiner"]);
+});
+
+test("proxy resolver streams progress, cancels, verifies checksums, and caches", async () => {
+  const bytes = new TextEncoder().encode("model-bytes");
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  const sha256 = [...new Uint8Array(digest)]
+    .map((value) => value.toString(16).padStart(2, "0"))
+    .join("");
+  let requests = 0;
+  let hangAbort: (() => void) | undefined;
+  const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    requests += 1;
+    if (init?.signal?.aborted === true) {
+      throw new DOMException("aborted", "AbortError");
+    }
+    if (requests === 1) {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(bytes.slice(0, 5));
+          controller.enqueue(bytes.slice(5));
+          controller.close();
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "content-length": String(bytes.length) },
+      });
+    }
+    if (requests === 2) {
+      return new Response(bytes, {
+        status: 200,
+        headers: { "content-length": String(bytes.length) },
+      });
+    }
+    return new Promise<Response>((_resolve, reject) => {
+      hangAbort = () => reject(new DOMException("aborted", "AbortError"));
+      init?.signal?.addEventListener("abort", () => {
+        hangAbort?.();
+      });
+    });
+  }) as unknown as typeof fetch;
+  const resolver = createProxyAssetResolver("https://sap.test/", "test-model", {
+    fetch: fetchImpl,
+    cache: false,
+  });
+  const progress: Array<number> = [];
+  const downloaded = await resolver.bytes!("model.bin", {
+    expectedSha256: sha256,
+    expectedSize: bytes.length,
+    onProgress: (loaded, total) => {
+      expect(total).toBe(bytes.length);
+      progress.push(loaded);
+    },
+  });
+  expect(new Uint8Array(downloaded)).toEqual(bytes);
+  expect(progress.at(-1)).toBe(bytes.length);
+  expect(requests).toBe(1);
+  await expect(
+    resolver.bytes!("model.bin", { expectedSha256: "0".repeat(64), cache: false }),
+  ).rejects.toThrow("model asset checksum mismatch");
+
+  const controller = new AbortController();
+  const pending = resolver.bytes!("model.bin", {
+    signal: controller.signal,
+    cache: false,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  controller.abort();
+  await expect(pending).rejects.toThrow();
+
+  // With Cache Storage injected, a second verified read is served without fetching again.
+  const store = new Map<string, Response>();
+  const fakeCaches = {
+    async open() {
+      return {
+        async match(url: string) {
+          const response = store.get(url);
+          return response?.clone();
+        },
+        async put(url: string, response: Response) {
+          store.set(url, response);
+        },
+        async delete(url: string) {
+          return store.delete(url);
+        },
+      };
+    },
+  };
+  const originalCaches = Object.getOwnPropertyDescriptor(globalThis, "caches");
+  Object.defineProperty(globalThis, "caches", { configurable: true, value: fakeCaches });
+  try {
+    let cacheFetches = 0;
+    const cachedResolver = createProxyAssetResolver("https://sap.test/", "cached-model", {
+      fetch: (async () => {
+        cacheFetches += 1;
+        return new Response(bytes, {
+          status: 200,
+          headers: { "content-length": String(bytes.length) },
+        });
+      }) as unknown as typeof fetch,
+      cacheName: "test-cache",
+    });
+    await cachedResolver.bytes!("model.bin", { expectedSha256: sha256 });
+    const second = await cachedResolver.bytes!("model.bin", { expectedSha256: sha256 });
+    expect(new Uint8Array(second)).toEqual(bytes);
+    expect(cacheFetches).toBe(1);
+  } finally {
+    if (originalCaches === undefined) Reflect.deleteProperty(globalThis, "caches");
+    else Object.defineProperty(globalThis, "caches", originalCaches);
+  }
 });

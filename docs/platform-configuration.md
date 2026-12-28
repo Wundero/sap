@@ -125,10 +125,12 @@ secret_access_key = "..."
   the default. The destination name and object key are stored with the audio metadata;
   workers resolve the same name from their own configuration.
 - `SAP_MODEL_MANIFEST` points to a JSON manifest of on-device models, each file declaring an
-  upstream URL and SHA-256. `SAP_MODEL_CACHE_DIR` (default system temp `sap-models`)
-  stores verified downloads. The API serves the manifest at `GET /v1/models` and files at
-  `GET /v1/models/{id}/files/{name}` with range and ETag support, so client pages do not
-  need to allow upstream model hosts in CSP.
+  immutable upstream URL, size, and SHA-256. Models can also declare `license` and
+  `attribution` metadata; a ready-to-use pinned manifest ships at
+  `config/on-device-models.json` (Cactus Whistle, Moonshine Tiny/Small Streaming, Parakeet v3).
+  `SAP_MODEL_CACHE_DIR` (default system temp `sap-models`) stores verified downloads. The API
+  serves the manifest at `GET /v1/models` and files at `GET /v1/models/{id}/files/{name}` with
+  range and ETag support, so client pages do not need to allow upstream model hosts in CSP.
 - Recording uploads and events live under `/v1/recordings`: create/list/get/delete,
   `/transcript`, `/transcript/revisions`, `/audio`, `/transcriptions`, `/events`,
   `/stream`, `/chunks`, and `/finalize`. Set `draft_hints: true` in a session/recording

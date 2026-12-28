@@ -1841,3 +1841,39 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - **Exact reconnect**: reconnect loads each track's provisional transcript and `processed_samples`, replays its stored chunks into a fresh decoder/spool, and skips exactly that sample prefix; the old 1,000,000 ms cap was removed from both replay and fallback full-decode paths. New audio opens a fresh model stream after the persisted boundary, so prior text is retained and unprocessed audio is replayed once. Audio buffered after the last published chunk is intentionally replayed.
 - **Why the first split WAV chunk decodes fewer samples**: Symphonia's streaming WAV/container reader buffers part of a packet/container until more bytes arrive (a 1 s WAV split at 0.5 s yields 6,912 samples before the next chunk). `processed_samples` follows actual decoded output, so reconnect replays from the exact decoded boundary rather than assuming fixed chunk durations.
 - **Latency benchmark**: `sap-asr-eval live-bench` runs WAV audio through the streaming client with fixed chunks (optionally real-time paced), reports p50/p95/max send-to-first-text latency, and enforces p95 <= 1,000 ms and max <= 5,000 ms. `sap-processing` unit tests cover protocol state, routing, and benchmark math with mocks; actual model/GPU latency numbers require a deployed streaming model and are unverified here.
+
+## On-device model loaders (issue #31)
+
+- **Cactus browser distribution**: the browser runtime is the independent Apache-2.0
+  `cactus-needle@0.3.0` package (`cactus-needle/browser`), not `@cactus-compute/cactus`
+  (which is Python-only). Its browser API is `createWhistle({model, modelSha256, cache,
+  abortSignal})`, `Whistle.transcribe(...)`/`stream(...)`, and `Whistle.close()`. Because
+  the package is loaded with a dynamic import, browser harnesses and apps must provide the
+  packaged worker/wasm assets and an import map or bundler resolution for
+  `cactus-needle/browser`.
+- **Moonshine 0.1.6 is English-only for streaming**: `sttDependencies` in
+  `@moonshine-ai/moonshine-wasm@0.1.6` returns streaming manifests only for
+  `tiny_streaming`/`small_streaming` English (`tiny-streaming-en`,
+  `small-streaming-en`); `es` is unknown for those architectures. The model enum is numeric
+  (`TinyStreaming=2`, `SmallStreaming=4`), streaming uses
+  `Transcriber.load({files, modelArch})` + `createStream()`/`addAudio`/`transcribe`, and the
+  default WASM build needs COOP/COEP for `SharedArrayBuffer` unless rebuilt single-threaded.
+- **Parakeet artifact names and memory**: `parakeet.js@1.4.4` loads URLs (not raw bytes), so
+  the SDK downloads verified bytes into blob URLs. The pinned Parakeet v3 int4/int8 hybrid
+  repo is `efederici/parakeet-tdt-0.6b-v3-onnx-int4@9828da00...` (`encoder-model.int4.onnx`,
+  `decoder_joint-model.int8.onnx`, `vocab.txt`); the older `encoder-model.int4.onnx` name
+  does not exist in `ysdede/parakeet-tdt-0.6b-v3-onnx`. `ParakeetModel` has no public
+  `close()`, so cleanup releases `encoderSession`/`joinerSession`/`decoderSession` when
+  present, clears caches, and revokes blob URLs. WebGPU session compile failures are retried
+  with `backend: "wasm"`.
+- **Moonshine manifest hashes**: the CDN `quantized_26_07_30` `.ort` files are not
+  byte-identical to `moonshine-ai/moonshine-streaming`'s Hugging Face files (different sizes
+  and missing `tokenizer.bin`), so the pinned manifest uses SHA-256 digests of the exact
+  pinned CDN files. Manifest/schema fields `license` and `attribution` are optional in the
+  server model descriptor and default to `null` for older manifests.
+- **Tooling**: `openapi-typescript@7.13.0` crashes on the TypeScript 7 runtime API
+  (`ts.factory` is gone) when regenerating `api-types.ts`; `openapi/public.json`,
+  `zod.ts`, and `generated.ts` were regenerated normally, and the two new fields were added
+  to `api-types.ts` manually. `bun install` does not install optional peer dependencies;
+  `cactus-needle` is a dev dependency for the browser test, while Moonshine/Parakeet remain
+  optional peers for consumers.

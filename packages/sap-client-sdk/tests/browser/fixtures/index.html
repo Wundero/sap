@@ -7,6 +7,13 @@
   <body>
     <h1>SAP Client SDK test harness</h1>
     <p>Loads the SDK bundle and exposes helpers on <code>window.sdk</code> / <code>window.__harness</code>.</p>
+    <script type="importmap">
+      {
+        "imports": {
+          "cactus-needle/browser": "/node_modules/cactus-needle/dist/browser/index.js"
+        }
+      }
+    </script>
     <script type="module" src="/harness.js"></script>
   </body>
 </html>

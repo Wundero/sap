@@ -9,6 +9,7 @@
  */
 
 import { createHash, randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -17,6 +18,12 @@ const PORT = 4000;
 const UPLOAD_HEADER_SIZE = 48;
 const here = dirname(fileURLToPath(import.meta.url));
 const packageRoot = resolve(here, "..", "..");
+const repositoryRoot = resolve(packageRoot, "..", "..");
+
+function whistleModelPath(): string | null {
+  const configured = process.env.SAP_WHISTLE_MODEL_PATH;
+  return configured !== undefined && configured.length > 0 ? configured : null;
+}
 
 function runBun(args: string[], cwd = packageRoot): void {
   const result = spawnSync(process.execPath, args, { cwd, stdio: "inherit" });
@@ -519,6 +526,19 @@ async function handleApi(request: Request, path: string, url: URL, legacyChunkIn
       ],
     });
   }
+  if (path === "/v1/models/cactus-whistle/files/whistle.cact" && request.method === "GET") {
+    const modelPath = whistleModelPath();
+    if (modelPath === null || !existsSync(modelPath)) {
+      return new Response("real Whistle model unavailable", { status: 404 });
+    }
+    return new Response(Bun.file(modelPath), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "Content-Length": String(Bun.file(modelPath).size),
+      },
+    });
+  }
   if (path.startsWith("/v1/models/") && request.method === "GET") {
     const [, , , , ,] = path.split("/");
     return new Response(new Uint8Array([1, 2, 3, 4]), {
@@ -678,7 +698,33 @@ async function handleApi(request: Request, path: string, url: URL, legacyChunkIn
   return null;
 }
 
+function staticContentType(path: string): string {
+  if (path.endsWith(".js")) return "text/javascript; charset=utf-8";
+  if (path.endsWith(".wasm")) return "application/wasm";
+  if (path.endsWith(".json")) return "application/json; charset=utf-8";
+  if (path.endsWith(".wav")) return "audio/wav";
+  return "application/octet-stream";
+}
+
+function serveNodeModule(urlPath: string): Response | null {
+  const relative = urlPath.slice("/node_modules/".length);
+  if (relative.length === 0 || relative.includes("..")) return null;
+  for (const root of [packageRoot, repositoryRoot]) {
+    const candidate = resolve(root, "node_modules", relative);
+    if (existsSync(candidate)) {
+      return new Response(Bun.file(candidate), {
+        headers: { "Content-Type": staticContentType(candidate) },
+      });
+    }
+  }
+  return null;
+}
+
 function serveStatic(urlPath: string): Response {
+  if (urlPath.startsWith("/node_modules/")) {
+    const moduleResponse = serveNodeModule(urlPath);
+    if (moduleResponse !== null) return moduleResponse;
+  }
   const staticFiles: Record<string, { path: string; type: string }> = {
     "/": { path: "tests/browser/fixtures/index.html", type: "text/html; charset=utf-8" },
     "/index.html": { path: "tests/browser/fixtures/index.html", type: "text/html; charset=utf-8" },
@@ -689,6 +735,7 @@ function serveStatic(urlPath: string): Response {
     "/dist/react-harness.js": { path: "dist/react-harness.js", type: "text/javascript; charset=utf-8" },
     "/dist/sw.js": { path: "dist/sw.js", type: "text/javascript; charset=utf-8" },
     "/sw.js": { path: "dist/sw.js", type: "text/javascript; charset=utf-8" },
+    "/speech.wav": { path: "tests/browser/fixtures/speech.wav", type: "audio/wav" },
   };
   const entry = staticFiles[urlPath];
   if (entry === undefined) return new Response("not found", { status: 404 });
@@ -703,6 +750,12 @@ const server = Bun.serve({
     const url = new URL(request.url);
     const path = url.pathname;
     if (path === "/__health") return new Response("ok");
+    if (path === "/__model-available") {
+      const modelPath = whistleModelPath();
+      return Response.json({
+        cactusWhistle: modelPath !== null && existsSync(modelPath),
+      });
+    }
 
     if (path.startsWith("/v1/recordings/") && path.endsWith("/events/stream")) {
       const id = path.slice("/v1/recordings/".length, -"/events/stream".length);

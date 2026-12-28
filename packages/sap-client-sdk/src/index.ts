@@ -95,6 +95,7 @@ export type { DecodedUploadFrame, UploadFrameInput } from "./upload-frame";
 export {
   LocalModelRegistry,
   LocalTranscriptionSession,
+  PINNED_MODEL_FILES,
   builtInModels,
   fromPcmStream,
   fromSegmentFunction,
@@ -106,6 +107,7 @@ export {
   loadParakeetModel,
 } from "./local";
 export type {
+  BuiltInLoaderOptions,
   LocalModelAssetResolver,
   LocalModelDescriptor,
   ProxyAssetResolverConfig,
@@ -116,6 +118,9 @@ export type {
   LocalTranscriptUpdate,
   LocalTranscriberInstance,
   LocalTranscriptionInput,
+  ModelAssetRequestOptions,
+  ModelDownloadProgress,
+  PinnedModelFile,
   SegmentTranscriberFn,
   StreamTranscriberFn,
 } from "./local";

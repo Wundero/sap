@@ -94,6 +94,9 @@ pub struct TranscribePolicy {
     /// Optional restriction to these caller-owned speaker identities.
     #[serde(default)]
     pub speaker_ids: Vec<String>,
+    /// Configured named external speaker source and the caller's user ids.
+    #[serde(default)]
+    pub speaker_source: Option<NamedSpeakerSource>,
     /// Minimum cosine similarity for matching a speaker snippet, in `0.0..=1.0`.
     pub speaker_match_threshold: Option<f32>,
     /// Whether untrusted client drafts may be supplied as final-pass hints.
@@ -117,6 +120,24 @@ pub struct TranscribePolicy {
     /// Effective compliance constraints for this request, resolved by the API.
     #[serde(default)]
     pub compliance: Option<ComplianceRequirements>,
+}
+
+/// Maximum number of speaker or user identifiers accepted in one request.
+pub const MAX_SPEAKER_IDS: usize = 100;
+/// Request selection of a configured named speaker source.
+///
+/// Only the configured source name and caller-owned user identifiers are accepted;
+/// URLs, connection strings and table/column names belong to administrator
+/// configuration, never to job policies.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NamedSpeakerSource {
+    /// Name of a configured speaker source allowed for the calling app.
+    #[serde(alias = "source")]
+    pub name: String,
+    /// Caller-owned user identifiers to fetch snippets for.
+    #[serde(default)]
+    pub user_ids: Vec<String>,
 }
 
 impl TranscribePolicy {
@@ -160,7 +181,6 @@ impl TranscribePolicy {
             .as_ref()
             .is_some_and(|terms| !terms.is_empty())
     }
-
     /// Whether this policy supplies a non-empty prompt.
     #[must_use]
     pub fn has_prompt(&self) -> bool {
@@ -169,7 +189,6 @@ impl TranscribePolicy {
             .is_some_and(|prompt| !prompt.trim().is_empty())
     }
 }
-
 /// Validates a raw JSON processing policy from an API request.
 ///
 /// Unknown policy fields remain allowed for queue, priority, and future options.
@@ -194,7 +213,6 @@ pub fn validate_policy_json(policy: &serde_json::Value) -> Result<(), String> {
         serde_json::from_value(processing).map_err(|_| "invalid processing policy".to_owned())?;
     parsed.validate()
 }
-
 fn unsupported_biasing_warnings(model: &str, policy: &TranscribePolicy) -> Vec<String> {
     let mut warnings = Vec::new();
     if policy.has_keyterms() {
@@ -207,7 +225,6 @@ fn unsupported_biasing_warnings(model: &str, policy: &TranscribePolicy) -> Vec<S
     }
     warnings
 }
-
 fn push_unique(target: &mut Vec<String>, values: impl IntoIterator<Item = String>) {
     for value in values {
         if !target.contains(&value) {
@@ -426,6 +443,7 @@ impl ChunkedTranscriber {
             status: TranscriptStatus::Final,
             language,
             utterances,
+            skipped_speaker_ids: Vec::new(),
             warnings,
         })
     }
@@ -1939,6 +1957,7 @@ impl Transcriber for PrimaryHttpTranscriber {
                 words,
                 keyterms: Vec::new(),
             }],
+            skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
         })
     }
@@ -2161,6 +2180,7 @@ impl Transcriber for SecondaryHttpTranscriber {
                 words,
                 keyterms: Vec::new(),
             }],
+            skipped_speaker_ids: Vec::new(),
             warnings: unsupported_biasing_warnings(self.label, policy),
         })
     }
@@ -2212,6 +2232,7 @@ impl Transcriber for SecondaryHttpTranscriber {
                 words,
                 keyterms: Vec::new(),
             }],
+            skipped_speaker_ids: Vec::new(),
             warnings: unsupported_biasing_warnings(self.label, policy),
         })
     }
@@ -3271,6 +3292,7 @@ mod tests {
                     }],
                     keyterms: Vec::new(),
                 }],
+                skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
             })
         }
@@ -3469,6 +3491,7 @@ mod tests {
                     words: Vec::new(),
                     keyterms: Vec::new(),
                 }],
+                skipped_speaker_ids: Vec::new(),
                 warnings: vec![format!("{} warning", self.label)],
             })
         }
@@ -3616,6 +3639,7 @@ mod tests {
                     }],
                     keyterms: Vec::new(),
                 }],
+                skipped_speaker_ids: Vec::new(),
                 warnings: vec![self.warning.to_owned()],
             })
         }
@@ -3811,6 +3835,7 @@ mod tests {
                     words,
                     keyterms: Vec::new(),
                 }],
+                skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
             })
         }

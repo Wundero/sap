@@ -33,6 +33,7 @@ impl Transcriber for FakeLiveTranscriber {
                 words: Vec::new(),
                 keyterms: Vec::new(),
             }],
+            skipped_speaker_ids: Vec::new(),
             warnings: vec!["live model does not support keyterm biasing; keyterms ignored".into()],
         })
     }
@@ -62,6 +63,7 @@ impl Transcriber for CapturingLiveTranscriber {
                 words: Vec::new(),
                 keyterms: Vec::new(),
             }],
+            skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
         })
     }
@@ -100,6 +102,7 @@ async fn server_mode_publishes_provisional_transcript_over_websocket() {
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: Some(Arc::new(FakeLiveTranscriber)),
         pipeline: None,
@@ -199,6 +202,7 @@ async fn live_window_resolves_mode_and_applies_find_replace() {
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: Some(Arc::new(CapturingLiveTranscriber { seen: seen.clone() })),
         pipeline: None,

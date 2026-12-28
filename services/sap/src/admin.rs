@@ -10,9 +10,9 @@ use uuid::Uuid;
 use crate::api::{ApiError, AppState};
 use crate::auth::{Action, AuthCaller, generate_api_key, hash_credential, valid_scope};
 use crate::wire::{
-    AllowDestination, AllowedDestination, BindOidcIdentity, BoundOidcIdentity, CreateApp,
-    CreateAppKey, CreateTenant, CreatedApp, CreatedKey, CreatedTenant, QuotaUpdated, RevokedKey,
-    SetQuota,
+    AllowDestination, AllowSpeakerSource, AllowedDestination, AllowedSpeakerSource,
+    BindOidcIdentity, BoundOidcIdentity, CreateApp, CreateAppKey, CreateTenant, CreatedApp,
+    CreatedKey, CreatedTenant, QuotaUpdated, RevokedKey, SetQuota,
 };
 
 /// Creates a sysadmin principal and returns its one-time key.
@@ -229,6 +229,47 @@ pub(crate) async fn allow_destination(
         )
         .await?;
     Ok(Json(AllowedDestination { allowed: true }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/v1/admin/apps/{app_id}/speaker-sources",
+    operation_id = "allowSpeakerSource",
+    tag = "admin",
+    summary = "Allow a named speaker source",
+    params(("app_id" = Uuid, Path)),
+    request_body = AllowSpeakerSource,
+    responses((status = 200, description = "Successful response", body = AllowedSpeakerSource))
+)]
+pub(crate) async fn allow_speaker_source(
+    State(state): State<AppState>,
+    AuthCaller(caller): AuthCaller,
+    Path(app_id): Path<Uuid>,
+    Json(request): Json<AllowSpeakerSource>,
+) -> Result<Json<AllowedSpeakerSource>, ApiError> {
+    caller.require(Action::Admin)?;
+    let app_id = AppId(app_id);
+    if state.store.app_principal(app_id).await?.is_none() {
+        return Err(ApiError::NotFound("app not found".into()));
+    }
+    if request.name.is_empty() || request.name.len() > 128 {
+        return Err(ApiError::BadRequest("invalid speaker source name".into()));
+    }
+    state
+        .store
+        .allow_speaker_source(app_id, &request.name)
+        .await?;
+    state
+        .store
+        .audit(
+            caller.principal_id,
+            "speaker_source.allow",
+            "app",
+            &app_id.to_string(),
+            json!({"name": request.name}),
+        )
+        .await?;
+    Ok(Json(AllowedSpeakerSource { allowed: true }))
 }
 
 #[utoipa::path(

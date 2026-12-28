@@ -107,6 +107,7 @@ async fn setup() -> (
         store: store.clone(),
         auth,
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: Some(Arc::new(FakeStreaming {
             state: Arc::new(FakeState::default()),
@@ -336,6 +337,7 @@ async fn reconnect_past_old_cap_keeps_absolute_offset() {
                     words: Vec::new(),
                     keyterms: Vec::new(),
                 }],
+                skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
             },
         )
@@ -372,6 +374,7 @@ async fn track_publish_supersedes_legacy_null_track_row() {
             words: Vec::new(),
             keyterms: Vec::new(),
         }],
+        skipped_speaker_ids: Vec::new(),
         warnings: Vec::new(),
     };
     store
@@ -390,6 +393,7 @@ async fn track_publish_supersedes_legacy_null_track_row() {
             words: Vec::new(),
             keyterms: Vec::new(),
         }],
+        skipped_speaker_ids: Vec::new(),
         warnings: Vec::new(),
     };
     store

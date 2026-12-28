@@ -11,6 +11,7 @@ use sap_server::api;
 use sap_server::auth::AuthService;
 use sap_server::config::Config;
 use sap_server::retention;
+use sap_server::shutdown::{Shutdown, wait_for_drain};
 use sap_server::tts::TtsService;
 use sap_server::{webhooks as webhook, worker};
 use sap_store::Store;
@@ -39,6 +40,26 @@ fn init_tracing(filter: Option<&str>, format: Option<&str>) {
     }
 }
 
+async fn shutdown_signal() -> std::io::Result<()> {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c().await?;
+        Ok::<(), std::io::Error>(())
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?
+            .recv()
+            .await;
+        Ok::<(), std::io::Error>(())
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<std::io::Result<()>>();
+    tokio::select! {
+        result = ctrl_c => result,
+        result = terminate => result,
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(1).as_deref() == Some("bootstrap-sysadmin") {
@@ -54,6 +75,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let config = Config::load()?;
     init_tracing(config.log_filter.as_deref(), Some(&config.log_format));
+    let shutdown = Shutdown::new();
     let internal_token = std::env::var("SAP_INTERNAL_TOKEN")
         .ok()
         .filter(|token| !token.is_empty());
@@ -107,32 +129,46 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         Arc::new(client) as Arc<dyn Embedder>
     });
-    let model_runtime = match config.model_pipeline.clone() {
-        Some(model_config) => match sap_server::model_pipeline::ModelPipelineRuntime::load(
-            model_config,
+    let cluster_enabled = config.cluster.is_some();
+    let model_runtime = if cluster_enabled {
+        sap_server::model_pipeline::load_optional_managed_runtime(
+            config.model_pipeline.clone(),
+            config.api,
+            config.worker,
             internal_token.clone(),
         )
-        .await
-        {
-            Ok(runtime) => Some(Arc::new(runtime)),
-            Err(error) if config.api => {
-                tracing::error!(
-                    %error,
-                    "model pipeline failed to load; API role will stay up without it"
-                );
-                None
-            }
-            Err(error) => return Err(format!("model pipeline: {error}").into()),
-        },
-        None => None,
+        .await?
+    } else {
+        sap_server::model_pipeline::load_optional_runtime(
+            config.model_pipeline.clone(),
+            config.api,
+            config.worker,
+            internal_token.clone(),
+        )
+        .await?
     };
     let cluster_handle = match config.cluster.as_ref() {
         Some(cluster_config) => {
-            let pipeline = match &model_runtime {
-                Some(runtime) => Some(runtime.current().await.bindings.clone()),
-                None => None,
+            let pipeline = config
+                .model_pipeline
+                .as_ref()
+                .map(|config| config.pipeline.clone());
+            let loaded_models = match &model_runtime {
+                Some(runtime) => runtime.loaded_models().await,
+                None => Default::default(),
             };
-            match sap_server::cluster::start(cluster_config, pipeline.as_ref()).await {
+            let model_host = model_runtime.as_ref().map(|runtime| {
+                Arc::new(sap_server::cluster::RuntimeModelHost::new(runtime.clone()))
+                    as Arc<dyn sap_cluster::ModelHost>
+            });
+            match sap_server::cluster::start_with_host(
+                cluster_config,
+                pipeline.as_ref(),
+                model_host,
+                loaded_models,
+            )
+            .await
+            {
                 Ok(handle) => {
                     tracing::info!(
                         node_id = %handle.node_id(),
@@ -151,6 +187,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         None => None,
     };
+    if cluster_enabled
+        && cluster_handle.is_none()
+        && let Some(runtime) = &model_runtime
+    {
+        match runtime.load_all_models().await {
+            Ok(()) => tracing::info!("cluster unavailable; loaded model pipeline locally"),
+            Err(error) if config.api && !config.worker => tracing::error!(
+                %error,
+                "model pipeline failed to load; API-only role will stay up without it"
+            ),
+            Err(error) => return Err(format!("model pipeline: {error}").into()),
+        }
+    }
     let model_load = Arc::new(AtomicU32::new(0));
     if let Some(handle) = &cluster_handle {
         sap_server::cluster::spawn_load_reporter(handle.clone(), model_load.clone());
@@ -243,6 +292,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             sap_server::tts::listen_cancellations(database_url, sender).await;
         });
     }
+    let mut drain_tasks = tokio::task::JoinSet::new();
     if config.api {
         let models = sap_server::models::ModelStore::from_env().map(Arc::new);
         let state = api::AppState {
@@ -252,14 +302,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             embedder: embedder.clone(),
             live_transcriber: live_transcriber.clone(),
             pipeline: model_runtime.clone(),
+            cluster: cluster_handle.clone(),
             tts: tts.clone(),
             agent: agent.clone(),
             acoustic_wake: acoustic_wake.clone(),
             models,
+            shutdown: shutdown.clone(),
         };
         let bind = config.bind;
         let app = api::router(state);
-        tokio::spawn(async move {
+        let mut api_drain = shutdown.subscribe();
+        drain_tasks.spawn(async move {
             let listener = tokio::net::TcpListener::bind(bind)
                 .await
                 .expect("bind API listener");
@@ -268,6 +321,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 listener,
                 app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
             )
+            .with_graceful_shutdown(async move {
+                wait_for_drain(&mut api_drain).await;
+            })
             .await
             .expect("API server failed");
         });
@@ -335,8 +391,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             sap_server::cluster::LoadTrackingTranscriber::new(transcriber, model_load.clone()),
         );
         let webhook_store = store.clone();
-        tokio::spawn(async move {
-            webhook::run_worker(webhook_store).await;
+        let webhook_shutdown = shutdown.clone();
+        drain_tasks.spawn(async move {
+            webhook::run_worker(webhook_store, webhook_shutdown).await;
         });
         for index in 0..config.worker_concurrency {
             let store = store.clone();
@@ -345,9 +402,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let embedder = embedder.clone();
             let worker_id = format!("{}-{index}", config.worker_id);
             let queues = config.worker_queues.clone();
+            let worker_shutdown = shutdown.clone();
             let assembly_store = store.clone();
             let assembly_destinations = audio_stores.clone();
-            tokio::spawn(async move {
+            drain_tasks.spawn(async move {
                 worker::run(
                     store,
                     audio_stores,
@@ -355,16 +413,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     embedder,
                     queues,
                     worker_id,
+                    worker_shutdown,
                 )
                 .await;
             });
             let assembly_queues = config.worker_queues.clone();
-            tokio::spawn(async move {
+            let assembly_shutdown = shutdown.clone();
+            drain_tasks.spawn(async move {
                 worker::run_session_assembly(
                     assembly_store,
                     assembly_destinations,
                     assembly_queues,
                     format!("assembly-{index}"),
+                    assembly_shutdown,
                 )
                 .await;
             });
@@ -380,11 +441,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    tokio::signal::ctrl_c().await?;
-    if let Some(handle) = cluster_handle
-        && let Err(error) = handle.shutdown().await
-    {
-        tracing::warn!(%error, "cluster shutdown failed");
+    shutdown_signal().await?;
+    let grace = config.shutdown_timeout;
+    let deadline = shutdown.begin(grace);
+    tracing::info!(?grace, "shutdown signal received; draining");
+    if let Some(handle) = cluster_handle.clone() {
+        drain_tasks.spawn(async move {
+            if let Err(error) = handle.shutdown().await {
+                tracing::warn!(%error, "cluster shutdown failed");
+            }
+        });
+    }
+    let hard_deadline = deadline + std::time::Duration::from_secs(5);
+    while !drain_tasks.is_empty() {
+        tokio::select! {
+            result = drain_tasks.join_next() => {
+                if let Some(Err(error)) = result
+                    && !error.is_cancelled()
+                {
+                    tracing::error!(%error, "shutdown task failed");
+                }
+            }
+            () = tokio::time::sleep_until(hard_deadline) => {
+                tracing::warn!(
+                    remaining = drain_tasks.len(),
+                    "shutdown deadline reached; aborting remaining tasks"
+                );
+                drain_tasks.abort_all();
+                break;
+            }
+        }
     }
     Ok(())
 }

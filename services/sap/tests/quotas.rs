@@ -120,6 +120,8 @@ async fn quotas_reserve_atomically_and_request_rate_limit_is_durable() {
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let app_server = api::router(api::AppState {
+        cluster: None,
+        shutdown: Default::default(),
         store: store.clone(),
         auth: AuthService::new(store.clone(), AuthMode::Required),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),

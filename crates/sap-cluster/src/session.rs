@@ -79,18 +79,11 @@ impl SessionRouter {
             return Err(ClusterError::NoHealthyNode(session_id.to_owned()));
         }
 
-        if let Some(previous) = self.routes.get(session_id) {
+        if let Some(previous) = self.routes.get(session_id).cloned() {
             let previous_primary = previous.primary().cloned();
-            if let Some(primary) = previous_primary.as_ref()
-                && candidates.contains(primary)
-            {
-                return Ok(SessionRoute {
-                    session_id: session_id.to_owned(),
-                    placement: previous.clone(),
-                    recovered: false,
-                    previous: None,
-                });
-            }
+            let primary_healthy = previous_primary
+                .as_ref()
+                .is_some_and(|primary| candidates.contains(primary));
             let mut ordered: Vec<NodeId> = previous
                 .nodes
                 .iter()
@@ -102,14 +95,17 @@ impl SessionRouter {
                     ordered.push(candidate.clone());
                 }
             }
-            ordered.retain(|node| candidates.contains(node));
             let placement = Placement::new(ordered);
             self.routes.insert(session_id.to_owned(), placement.clone());
             return Ok(SessionRoute {
                 session_id: session_id.to_owned(),
                 placement,
-                recovered: true,
-                previous: previous_primary,
+                recovered: !primary_healthy,
+                previous: if primary_healthy {
+                    None
+                } else {
+                    previous_primary
+                },
             });
         }
 
@@ -137,10 +133,11 @@ fn can_host(node: &NodeId, plan: Option<&PlacementPlan>, required_models: &[Mode
     let Some(plan) = plan else {
         return required_models.is_empty();
     };
-    required_models.iter().all(|model| {
-        plan.placement(model)
-            .is_some_and(|placement| placement.nodes.contains(node))
-    })
+    // Nodes load only the models assigned to them as primary; other entries in
+    // Placement::nodes are hardware-eligible fallbacks, not loaded replicas.
+    required_models
+        .iter()
+        .all(|model| plan.primary(model) == Some(node))
 }
 
 fn primary_score(plan: Option<&PlacementPlan>, models: &[ModelKey], node: &NodeId) -> usize {
@@ -309,5 +306,88 @@ mod tests {
             .route(&state, Some(&plan), 200, "session-model", &[missing])
             .unwrap_err();
         assert!(matches!(error, ClusterError::NoHealthyNode(_)));
+    }
+
+    #[test]
+    fn session_never_routes_to_non_primary_model_fallbacks() {
+        let (mut state, second) = two_node_state();
+        let model = ModelKey::new("asr", "1");
+        let mut plan = PlacementPlan::default();
+        plan.placements
+            .insert(model.clone(), Placement::new(vec![node_id(2), node_id(1)]));
+        let mut router = SessionRouter::new();
+        let route = router
+            .route(
+                &state,
+                Some(&plan),
+                100,
+                "fallback-session",
+                std::slice::from_ref(&model),
+            )
+            .unwrap();
+        assert_eq!(route.primary(), Some(&node_id(2)));
+
+        let mut draining = ad(node_id(2));
+        draining.draining = true;
+        let drain =
+            ClusterEnvelope::seal(&second, 1, 2, ClusterMessage::Advertisement(draining), None)
+                .unwrap();
+        state.receive(drain, 200).unwrap();
+        let error = router
+            .route(
+                &state,
+                Some(&plan),
+                200,
+                "fallback-session",
+                std::slice::from_ref(&model),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(error, ClusterError::NoHealthyNode(_)),
+            "fallback node without the model must not receive the session"
+        );
+
+        // Splitting required models across nodes also leaves no single host.
+        let (state, _) = two_node_state();
+        let other = ModelKey::new("tts", "1");
+        let mut split = PlacementPlan::default();
+        split
+            .placements
+            .insert(model.clone(), Placement::new(vec![node_id(2), node_id(1)]));
+        split
+            .placements
+            .insert(other.clone(), Placement::new(vec![node_id(1), node_id(2)]));
+        let mut router = SessionRouter::new();
+        let error = router
+            .route(&state, Some(&split), 100, "split-session", &[model, other])
+            .unwrap_err();
+        assert!(matches!(error, ClusterError::NoHealthyNode(_)));
+    }
+
+    #[test]
+    fn healthy_primary_refreshes_stale_fallback_candidates() {
+        let (mut state, second) = two_node_state();
+        let mut router = SessionRouter::new();
+        let first = router
+            .route(&state, None, 100, "refresh-session", &[])
+            .unwrap();
+        assert_eq!(first.placement.nodes.len(), 2);
+        let primary = first.primary().unwrap().clone();
+
+        if primary == node_id(1) {
+            let mut draining = ad(node_id(2));
+            draining.draining = true;
+            let drain =
+                ClusterEnvelope::seal(&second, 1, 2, ClusterMessage::Advertisement(draining), None)
+                    .unwrap();
+            state.receive(drain, 200).unwrap();
+        } else {
+            state.update_local(|local| local.draining = true);
+        }
+        let refreshed = router
+            .route(&state, None, 200, "refresh-session", &[])
+            .unwrap();
+        assert_eq!(refreshed.placement.nodes, vec![primary]);
+        assert!(!refreshed.recovered);
     }
 }

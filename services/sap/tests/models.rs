@@ -53,6 +53,8 @@ async fn model_proxy_downloads_verifies_caches_and_serves_ranges() {
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let app = api::router(api::AppState {
+        cluster: None,
+        shutdown: Default::default(),
         store,
         auth,
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),

@@ -51,8 +51,9 @@ is removed. A failed blob deletion can leave an unreferenced object for lifecycl
 ## Matching during transcription
 
 When a worker has an embedding service configured and diarization produced speaker
-clusters, it groups each cluster's utterance intervals from the WAV audio, extracts a
-cluster embedding, and compares it to the centroid of each speaker's sample embeddings.
+clusters, it groups each cluster's utterance intervals from the WAV audio (bounded to the
+first 30 seconds of that speaker's speech), extracts a cluster embedding, and compares it
+to the centroid of each speaker's sample embeddings.
 A match at or above cosine similarity `0.7` fills the speaker's `external_id` and display
 name. A job policy may override this with `speaker_match_threshold` (0.0–1.0) and restrict
 matching with `speaker_ids`.

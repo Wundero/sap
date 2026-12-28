@@ -50,6 +50,8 @@ async fn recording_grants_re_mint_revoke_and_mint_single_use_tickets() {
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let app = api::router(api::AppState {
+        cluster: None,
+        shutdown: Default::default(),
         store: store.clone(),
         auth: AuthService::new(store.clone(), AuthMode::Required),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),

@@ -1,13 +1,13 @@
 //! Candle Whisper inference for the in-process ASR tier.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use candle_core::{Device, IndexOp, Tensor};
 use candle_nn::VarBuilder;
 use candle_transformers::models::whisper::{
-    Config as WhisperConfig, DTYPE, LOGPROB_THRESHOLD, N_FRAMES, NO_SPEECH_THRESHOLD, SAMPLE_RATE,
-    audio, model::Whisper,
+    Config as WhisperConfig, DTYPE, HOP_LENGTH, LOGPROB_THRESHOLD, N_FRAMES, NO_SPEECH_THRESHOLD,
+    SAMPLE_RATE, audio, model::Whisper,
 };
 use sap_domain::{Transcript, TranscriptStatus, Utterance, Word};
 use tokenizers::Tokenizer;
@@ -259,23 +259,22 @@ impl WhisperRuntime {
             .map_err(|error| format!("cannot build mel tensor: {error}"))?;
         let (language_code, language_token) = self.resolve_language(&mel, language)?;
         let mut segments = Vec::new();
-        let mut seek = 0_usize;
         let total_frames = mel
             .dims3()
             .map_err(|error| format!("invalid mel shape: {error}"))?
             .2;
-        while seek < total_frames {
-            let start_ms = (seek * 1000 / SAMPLE_RATE) as u64;
-            if start_ms >= duration_ms {
-                break;
-            }
-            let segment_size = (total_frames - seek).min(N_FRAMES);
+        for (seek, segment_size, start_ms, end_ms) in mel_windows(total_frames, duration_ms) {
             let mel_segment = mel
                 .narrow(2, seek, segment_size)
                 .map_err(|error| format!("cannot slice mel segment: {error}"))?;
-            let end_ms = (start_ms + (segment_size * 1000 / SAMPLE_RATE) as u64).min(duration_ms);
+            let mel_segment = if segment_size < N_FRAMES {
+                mel_segment
+                    .pad_with_zeros(2, 0, N_FRAMES - segment_size)
+                    .map_err(|error| format!("cannot pad mel segment: {error}"))?
+            } else {
+                mel_segment
+            };
             let decoded = self.decode_segment(&mel_segment, language_token)?;
-            seek += segment_size;
             if decoded.no_speech_prob > NO_SPEECH_THRESHOLD
                 && decoded.avg_logprob < LOGPROB_THRESHOLD
             {
@@ -338,7 +337,7 @@ impl WhisperRuntime {
                 mel.dims3()
                     .map_err(|error| error.to_string())?
                     .2
-                    .min(self.model.config.max_source_positions),
+                    .min(N_FRAMES),
             )
             .map_err(|error| error.to_string())?;
         let audio_features = self
@@ -492,6 +491,28 @@ impl WhisperRuntime {
     }
 }
 
+const FRAMES_PER_SECOND: usize = SAMPLE_RATE / HOP_LENGTH;
+
+fn frames_to_ms(frames: usize) -> u64 {
+    frames as u64 * 1000 / FRAMES_PER_SECOND as u64
+}
+
+fn mel_windows(total_frames: usize, duration_ms: u64) -> Vec<(usize, usize, u64, u64)> {
+    let mut windows = Vec::new();
+    let mut seek = 0_usize;
+    while seek < total_frames {
+        let start_ms = frames_to_ms(seek);
+        if start_ms >= duration_ms {
+            break;
+        }
+        let segment_size = (total_frames - seek).min(N_FRAMES);
+        let end_ms = (start_ms + frames_to_ms(segment_size)).min(duration_ms);
+        windows.push((seek, segment_size, start_ms, end_ms));
+        seek += segment_size;
+    }
+    windows
+}
+
 fn token_id(tokenizer: &Tokenizer, token: &str) -> Result<u32, String> {
     tokenizer
         .token_to_id(token)
@@ -580,13 +601,16 @@ fn device_ordinal(value: &str) -> Option<usize> {
 
 /// Thread-safe owner of the mutable Candle Whisper state.
 pub(crate) struct WhisperEngine {
+    asset_dir: PathBuf,
     runtime: Mutex<WhisperRuntime>,
 }
 
 impl WhisperEngine {
     pub(crate) fn load(asset_dir: &Path) -> Result<Self, String> {
+        let runtime = WhisperRuntime::load(asset_dir)?;
         Ok(Self {
-            runtime: Mutex::new(WhisperRuntime::load(asset_dir)?),
+            asset_dir: asset_dir.to_path_buf(),
+            runtime: Mutex::new(runtime),
         })
     }
 
@@ -595,10 +619,17 @@ impl WhisperEngine {
         samples: &[f32],
         language: Option<&str>,
     ) -> Result<WhisperOutput, String> {
-        let mut runtime = self
-            .runtime
-            .lock()
-            .map_err(|_| "whisper model state was poisoned by a previous failure".to_owned())?;
+        let mut runtime = match self.runtime.lock() {
+            Ok(runtime) => runtime,
+            Err(poisoned) => {
+                let mut runtime = poisoned.into_inner();
+                *runtime = WhisperRuntime::load(&self.asset_dir).map_err(|error| {
+                    format!("whisper model state was poisoned and reload failed: {error}")
+                })?;
+                self.runtime.clear_poison();
+                runtime
+            }
+        };
         runtime.transcribe_pcm(samples, language)
     }
 }
@@ -645,6 +676,30 @@ mod tests {
         assert_eq!(utterance.words[0].start_ms, 1_000);
         assert_eq!(utterance.words[1].end_ms, 2_000);
         assert!((utterance.words[0].confidence.unwrap() - (-0.25_f32).exp()).abs() < 1e-5);
+    }
+
+    #[test]
+    fn converts_mel_frames_to_milliseconds() {
+        assert_eq!(frames_to_ms(0), 0);
+        assert_eq!(frames_to_ms(100), 1_000);
+        assert_eq!(frames_to_ms(3_000), 30_000);
+    }
+
+    #[test]
+    fn splits_mel_into_30_second_windows_and_clips_to_audio_duration() {
+        assert_eq!(mel_windows(3_000, 30_000), vec![(0, 3_000, 0, 30_000)]);
+        assert_eq!(
+            mel_windows(4_500, 40_000),
+            vec![(0, 3_000, 0, 30_000), (3_000, 1_500, 30_000, 40_000),]
+        );
+        assert_eq!(
+            mel_windows(4_500, 30_006),
+            vec![(0, 3_000, 0, 30_000), (3_000, 1_500, 30_000, 30_006),]
+        );
+        assert_eq!(
+            mel_windows(6_000, 45_000),
+            vec![(0, 3_000, 0, 30_000), (3_000, 3_000, 30_000, 45_000),]
+        );
     }
 
     #[test]

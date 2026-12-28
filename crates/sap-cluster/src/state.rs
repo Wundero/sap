@@ -35,21 +35,21 @@ pub struct Hardware {
 }
 
 impl Hardware {
-    /// Detects basic CPU/memory hardware and optional GPU memory from the environment.
+    /// Detects CPU, host memory, and optional accelerator memory.
     ///
-    /// GPU detection reads `SAP_CLUSTER_GPU_MEMORY_MB` as a comma-separated list of
-    /// MiB values (for example `24576,24576`). Other environments report host CPU and
-    /// `/proc/meminfo` memory only.
+    /// `SAP_CLUSTER_GPU_MEMORY_MB` (a comma-separated list of MiB values such as
+    /// `24576,24576`) overrides detection. Otherwise NVIDIA GPUs are queried via
+    /// `nvidia-smi` when present and DRM VRAM sysfs entries are read as a fallback.
     #[must_use]
     pub fn detect() -> Self {
         let cpu_cores = std::thread::available_parallelism()
             .map(|value| u32::try_from(value.get()).unwrap_or(u32::MAX))
             .unwrap_or(1);
         let memory_mb = detect_memory_mb();
-        let gpus = std::env::var("SAP_CLUSTER_GPU_MEMORY_MB")
-            .ok()
-            .map(|value| parse_gpus(&value))
-            .unwrap_or_default();
+        let gpus = match std::env::var("SAP_CLUSTER_GPU_MEMORY_MB") {
+            Ok(value) => parse_gpus(&value),
+            Err(_) => detect_gpus(),
+        };
         Self {
             cpu_cores,
             memory_mb,
@@ -94,6 +94,66 @@ fn parse_gpus(value: &str) -> Vec<GpuDevice> {
             })
         })
         .collect()
+}
+
+fn detect_gpus() -> Vec<GpuDevice> {
+    if let Ok(output) = std::process::Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=name,memory.total",
+            "--format=csv,noheader,nounits",
+        ])
+        .output()
+        && output.status.success()
+    {
+        let gpus: Vec<GpuDevice> = String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| {
+                let (name, memory) = line.rsplit_once(',')?;
+                let memory_mb = memory
+                    .trim()
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|value| *value > 0)?;
+                Some(GpuDevice {
+                    name: name.trim().to_owned(),
+                    memory_mb,
+                })
+            })
+            .collect();
+        if !gpus.is_empty() {
+            return gpus;
+        }
+    }
+    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+        return Vec::new();
+    };
+    let mut gpus = Vec::new();
+    let mut cards: Vec<_> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("card") && !name.contains('-')
+        })
+        .collect();
+    cards.sort_by_key(|entry| entry.file_name());
+    for entry in cards {
+        let path = entry.path().join("device/mem_info_vram_total");
+        let Ok(bytes) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        let Ok(bytes) = bytes.trim().parse::<u64>() else {
+            continue;
+        };
+        let memory_mb = bytes / (1024 * 1024);
+        if memory_mb > 0 {
+            gpus.push(GpuDevice {
+                name: entry.file_name().to_string_lossy().into_owned(),
+                memory_mb,
+            });
+        }
+    }
+    gpus
 }
 
 /// Resource requirements for placing one model version.
@@ -415,6 +475,7 @@ pub struct ClusterState {
     local_advertisement: NodeAdvertisement,
     local_generation: u64,
     peers: BTreeMap<NodeId, PeerRecord>,
+    seen_incarnations: BTreeMap<NodeId, BTreeMap<u64, u64>>,
 }
 
 impl ClusterState {
@@ -435,6 +496,7 @@ impl ClusterState {
             local_advertisement,
             local_generation: 1,
             peers: BTreeMap::new(),
+            seen_incarnations: BTreeMap::new(),
         })
     }
 
@@ -512,12 +574,24 @@ impl ClusterState {
             }
             ClusterMessage::Leave { .. } => {}
         }
-        if let Some(record) = self.peers.get(&sender)
-            && record.incarnation == envelope.incarnation
-            && envelope.generation <= record.generation
+        let seen_incarnations = self.seen_incarnations.entry(sender.clone()).or_default();
+        if let Some(record) = self.peers.get(&sender) {
+            if record.incarnation == envelope.incarnation {
+                if envelope.generation <= record.generation {
+                    return Ok(ReceiveOutcome::Ignored);
+                }
+            } else if seen_incarnations.contains_key(&envelope.incarnation) {
+                return Ok(ReceiveOutcome::Ignored);
+            }
+        } else if let Some(generation) = seen_incarnations.get(&envelope.incarnation)
+            && envelope.generation <= *generation
         {
             return Ok(ReceiveOutcome::Ignored);
         }
+        seen_incarnations
+            .entry(envelope.incarnation)
+            .and_modify(|generation| *generation = (*generation).max(envelope.generation))
+            .or_insert(envelope.generation);
         let was_alive = self
             .peers
             .get(&sender)
@@ -811,6 +885,62 @@ mod tests {
     }
 
     #[test]
+    fn rejects_replayed_messages_from_older_incarnations() {
+        let mut state = state_for(1);
+        let first = ClusterEnvelope::seal(
+            &key(2),
+            10,
+            1,
+            ClusterMessage::Advertisement(advertisement(node_id(2), 1024)),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            state.receive(first, 100).unwrap(),
+            ReceiveOutcome::Joined(node_id(2))
+        );
+        let restart = ClusterEnvelope::seal(
+            &key(2),
+            11,
+            1,
+            ClusterMessage::Advertisement(advertisement(node_id(2), 2048)),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            state.receive(restart, 200).unwrap(),
+            ReceiveOutcome::Updated(node_id(2))
+        );
+        let replay_ad = ClusterEnvelope::seal(
+            &key(2),
+            10,
+            99,
+            ClusterMessage::Advertisement(advertisement(node_id(2), 1024)),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            state.receive(replay_ad, 300).unwrap(),
+            ReceiveOutcome::Ignored
+        );
+        let replay_leave = ClusterEnvelope::seal(
+            &key(2),
+            10,
+            100,
+            ClusterMessage::Leave { reason: None },
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            state.receive(replay_leave, 400).unwrap(),
+            ReceiveOutcome::Ignored
+        );
+        let advertisement = state.advertisement(&node_id(2), 400).unwrap();
+        assert_eq!(advertisement.hardware.memory_mb, 2048);
+        assert!(state.is_healthy(&node_id(2), 400));
+    }
+
+    #[test]
     fn memory_and_gpu_requirements_are_checked_against_hardware() {
         let hardware = Hardware {
             cpu_cores: 8,
@@ -840,6 +970,19 @@ mod tests {
                 gpu_memory_mb: 0,
             }
             .fits(&hardware)
+        );
+        assert_eq!(
+            parse_gpus("24576, 0, 8192"),
+            vec![
+                GpuDevice {
+                    name: "gpu-0".into(),
+                    memory_mb: 24_576,
+                },
+                GpuDevice {
+                    name: "gpu-2".into(),
+                    memory_mb: 8_192,
+                },
+            ]
         );
     }
 }

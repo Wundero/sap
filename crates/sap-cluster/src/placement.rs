@@ -110,25 +110,43 @@ pub fn compute_placement(
     requests: &BTreeMap<ModelKey, ModelRequirements>,
 ) -> PlacementPlan {
     let nodes = state.healthy_nodes(now_ms);
-    let mut assigned: BTreeMap<NodeId, usize> = nodes
+    #[derive(Default)]
+    struct Usage {
+        models: usize,
+        memory_mb: u64,
+        gpu_memory_mb: u64,
+    }
+    let mut usage: BTreeMap<NodeId, Usage> = nodes
         .iter()
-        .map(|advertisement| (advertisement.id.clone(), 0))
+        .map(|advertisement| (advertisement.id.clone(), Usage::default()))
         .collect();
     let mut placements = BTreeMap::new();
     for (model, requirements) in requests {
         let mut eligible: Vec<&crate::state::NodeAdvertisement> = nodes
             .iter()
             .copied()
-            .filter(|advertisement| requirements.fits(&advertisement.hardware))
+            .filter(|advertisement| {
+                if !requirements.fits(&advertisement.hardware) {
+                    return false;
+                }
+                let used = usage.get(&advertisement.id);
+                let used_memory = used.map_or(0, |usage| usage.memory_mb);
+                let used_gpu = used.map_or(0, |usage| usage.gpu_memory_mb);
+                used_memory.saturating_add(requirements.memory_mb)
+                    <= advertisement.hardware.memory_mb
+                    && (requirements.gpu_memory_mb == 0
+                        || used_gpu.saturating_add(requirements.gpu_memory_mb)
+                            <= advertisement.hardware.max_gpu_memory_mb())
+            })
             .collect();
         eligible.sort_by(|left, right| {
             let left_key = (
-                assigned.get(&left.id).copied().unwrap_or_default(),
+                usage.get(&left.id).map_or(0, |usage| usage.models),
                 left.load.total(),
                 &left.id,
             );
             let right_key = (
-                assigned.get(&right.id).copied().unwrap_or_default(),
+                usage.get(&right.id).map_or(0, |usage| usage.models),
                 right.load.total(),
                 &right.id,
             );
@@ -139,8 +157,12 @@ pub fn compute_placement(
             continue;
         };
         let primary_id = primary.id.clone();
-        if let Some(count) = assigned.get_mut(&primary_id) {
-            *count += 1;
+        if let Some(usage) = usage.get_mut(&primary_id) {
+            usage.models += 1;
+            usage.memory_mb = usage.memory_mb.saturating_add(requirements.memory_mb);
+            usage.gpu_memory_mb = usage
+                .gpu_memory_mb
+                .saturating_add(requirements.gpu_memory_mb);
         }
         let mut fallbacks = eligible[1..].to_vec();
         fallbacks.sort_by(|left, right| {
@@ -343,6 +365,19 @@ mod tests {
             plan.desired_for(view.local_node()),
             requests().keys().cloned().collect()
         );
+    }
+
+    #[test]
+    fn placement_accounts_for_aggregate_model_memory() {
+        let view = state(node("small", 2_048, 0));
+        let plan = compute_placement(&view, 100, &requests());
+        let placed = plan
+            .placements
+            .values()
+            .filter(|placement| placement.primary().is_some())
+            .count();
+        assert_eq!(placed, 2);
+        assert_eq!(plan.unplaced_models().len(), 1);
     }
 
     #[test]

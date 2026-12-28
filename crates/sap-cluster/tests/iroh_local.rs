@@ -12,6 +12,19 @@ struct RecordingHost {
     loaded: Arc<Mutex<BTreeSet<ModelKey>>>,
 }
 
+struct PendingHost;
+
+#[async_trait]
+impl ModelHost for PendingHost {
+    async fn load(&self, _model: &ModelKey) -> Result<(), ClusterError> {
+        std::future::pending().await
+    }
+
+    async fn unload(&self, _model: &ModelKey) -> Result<(), ClusterError> {
+        Ok(())
+    }
+}
+
 #[async_trait]
 impl ModelHost for RecordingHost {
     async fn load(&self, model: &ModelKey) -> Result<(), ClusterError> {
@@ -168,4 +181,78 @@ async fn iroh_nodes_join_rebalance_reject_unknown_peers_and_recover_on_leave() {
 
     node_three.shutdown().await.unwrap();
     node_one.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slow_model_load_does_not_block_heartbeats_timeout_or_shutdown() {
+    let desired = BTreeMap::from([(
+        ModelKey::new("asr", "1"),
+        ModelRequirements {
+            memory_mb: 256,
+            gpu_memory_mb: 0,
+        },
+    )]);
+    let mut slow = options(
+        "cluster-secret",
+        Vec::new(),
+        desired.clone(),
+        Arc::new(PendingHost),
+    );
+    slow.heartbeat_interval = Duration::from_millis(40);
+    slow.peer_timeout = Duration::from_millis(250);
+    slow.model_operation_timeout = Duration::from_millis(150);
+    let slow_node = start_cluster(slow).await.unwrap();
+    let seed = slow_node.direct_seed().expect("bound local address");
+
+    let mut observer = options(
+        "cluster-secret",
+        vec![seed],
+        desired,
+        Arc::new(RecordingHost {
+            loaded: Arc::new(Mutex::new(BTreeSet::new())),
+        }),
+    );
+    observer.hardware.memory_mb = 64;
+    observer.heartbeat_interval = Duration::from_millis(40);
+    observer.peer_timeout = Duration::from_millis(250);
+    let observer_node = start_cluster(observer).await.unwrap();
+
+    assert!(
+        wait_for(Duration::from_secs(5), || {
+            slow_node
+                .state()
+                .healthy_nodes(sap_cluster::unix_ms())
+                .len()
+                == 2
+                && observer_node
+                    .state()
+                    .healthy_nodes(sap_cluster::unix_ms())
+                    .len()
+                    == 2
+        })
+        .await,
+        "nodes did not join while the slow model load was pending"
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        observer_node
+            .state()
+            .healthy_nodes(sap_cluster::unix_ms())
+            .len(),
+        2,
+        "a blocked model load must not stop heartbeats or let peers expire"
+    );
+    assert!(
+        slow_node
+            .state()
+            .local_advertisement()
+            .loaded_models
+            .is_empty(),
+        "a timed-out load must not be advertised as loaded"
+    );
+    tokio::time::timeout(Duration::from_secs(1), slow_node.shutdown())
+        .await
+        .expect("shutdown must cancel an in-flight model load")
+        .unwrap();
+    observer_node.shutdown().await.unwrap();
 }

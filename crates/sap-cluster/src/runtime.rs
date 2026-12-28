@@ -15,7 +15,7 @@ use iroh::protocol::Router;
 use iroh::{Endpoint, EndpointAddr, SecretKey};
 use iroh_gossip::{ALPN, Event, Gossip, GossipReceiver, GossipSender, TopicId};
 use sha2::{Digest, Sha256};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{debug, warn};
 
 use crate::error::ClusterError;
@@ -117,6 +117,8 @@ pub struct ClusterOptions {
     pub bind_addr: Option<SocketAddr>,
     /// Optional local model load/unload host for automatic placement convergence.
     pub model_host: Option<Arc<dyn ModelHost>>,
+    /// Timeout for one model load or unload operation before retrying later.
+    pub model_operation_timeout: Duration,
 }
 
 impl ClusterOptions {
@@ -143,6 +145,7 @@ impl ClusterOptions {
             relay_mode: ClusterRelayMode::Default,
             bind_addr: None,
             model_host: None,
+            model_operation_timeout: Duration::from_secs(300),
         }
     }
 }
@@ -309,7 +312,6 @@ pub async fn start_cluster(options: ClusterOptions) -> Result<ClusterHandle, Clu
             duration_ms(options.peer_timeout),
         )?)),
         placement: Arc::new(RwLock::new(PlacementPlan::default())),
-        host: options.model_host.clone(),
     };
 
     let mut bootstrap = BTreeSet::new();
@@ -373,7 +375,6 @@ struct ClusterHub {
     memory_lookup: MemoryLookup,
     state: Arc<RwLock<ClusterState>>,
     placement: Arc<RwLock<PlacementPlan>>,
-    host: Option<Arc<dyn ModelHost>>,
 }
 
 fn parse_static_seeds(values: &[String]) -> Result<Vec<PeerSeed>, ClusterError> {
@@ -416,10 +417,22 @@ async fn run_cluster(
         tokio::time::interval(options.discovery_interval.max(Duration::from_millis(50)));
     discovery.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut joined_peers: BTreeSet<iroh::EndpointId> = BTreeSet::new();
+    let (desired_tx, desired_rx) = watch::channel(BTreeSet::new());
+    let (done_tx, mut done_rx) = mpsc::channel(4);
+    let reconciler = options.model_host.clone().map(|host| {
+        tokio::spawn(run_reconciler(
+            hub.state.clone(),
+            host,
+            desired_rx,
+            done_tx,
+            options.model_operation_timeout,
+        ))
+    });
 
-    if let Err(error) = refresh_placement(&hub).await {
-        warn!(%error, "initial placement computation failed");
+    if refresh_placement(&hub) {
+        debug!("initial cluster placement computed");
     }
+    submit_desired(&hub, &desired_tx);
     if let Err(error) = broadcast_local(&hub, &transport.sender).await {
         warn!(%error, "initial cluster advertisement failed");
     }
@@ -432,13 +445,8 @@ async fn run_cluster(
                         match ClusterEnvelope::from_bytes(&message.content) {
                             Ok(envelope) => match apply_envelope(&hub, envelope) {
                                 Ok(outcome) => {
-                                    let changed = match refresh_placement(&hub).await {
-                                        Ok(changed) => changed,
-                                        Err(error) => {
-                                            warn!(%error, "placement recomputation failed");
-                                            false
-                                        }
-                                    };
+                                    let changed = refresh_placement(&hub);
+                                    submit_desired(&hub, &desired_tx);
                                     if (changed
                                         || matches!(
                                             outcome,
@@ -484,9 +492,8 @@ async fn run_cluster(
                 if !expired.is_empty() {
                     debug!(peers = ?expired, "cluster peers expired");
                 }
-                if let Err(error) = refresh_placement(&hub).await {
-                    warn!(%error, "placement recomputation after heartbeat failed");
-                }
+                refresh_placement(&hub);
+                submit_desired(&hub, &desired_tx);
                 if let Err(error) = broadcast_local(&hub, &transport.sender).await {
                     warn!(%error, "cluster heartbeat advertisement failed");
                 }
@@ -509,6 +516,13 @@ async fn run_cluster(
                         }
                     }
                     Err(error) => warn!(%error, "cluster peer discovery failed"),
+                }
+            }
+            Some(()) = done_rx.recv() => {
+                refresh_placement(&hub);
+                submit_desired(&hub, &desired_tx);
+                if let Err(error) = broadcast_local(&hub, &transport.sender).await {
+                    warn!(%error, "cluster model advertisement failed");
                 }
             }
             command = commands.recv() => {
@@ -534,14 +548,16 @@ async fn run_cluster(
                                 }
                             });
                         }
-                        if let Err(error) = refresh_placement(&hub).await {
-                            warn!(%error, "placement recomputation failed");
-                        }
+                        refresh_placement(&hub);
+                        submit_desired(&hub, &desired_tx);
                         if let Err(error) = broadcast_local(&hub, &transport.sender).await {
                             warn!(%error, "cluster advertisement failed");
                         }
                     }
                     Some(RuntimeCommand::Shutdown(reply)) => {
+                        if let Some(task) = &reconciler {
+                            task.abort();
+                        }
                         let generation = {
                             let state = read_lock(&hub.state);
                             state.local_generation().saturating_add(1)
@@ -570,7 +586,110 @@ async fn run_cluster(
             }
         }
     }
+    if let Some(task) = reconciler {
+        task.abort();
+    }
     let _ = transport.router.shutdown().await;
+}
+
+fn submit_desired(hub: &ClusterHub, desired_tx: &watch::Sender<BTreeSet<ModelKey>>) {
+    let desired = read_lock(&hub.placement).desired_for(&hub.node_id);
+    if *desired_tx.borrow() != desired {
+        let _ = desired_tx.send(desired);
+    }
+}
+
+async fn run_reconciler(
+    state: Arc<RwLock<ClusterState>>,
+    host: Arc<dyn ModelHost>,
+    mut desired_rx: watch::Receiver<BTreeSet<ModelKey>>,
+    done_tx: mpsc::Sender<()>,
+    operation_timeout: Duration,
+) {
+    let mut desired = desired_rx.borrow_and_update().clone();
+    loop {
+        let mut failed = false;
+        loop {
+            let loaded = read_lock(&state)
+                .local_advertisement()
+                .loaded_models
+                .clone();
+            if loaded == desired {
+                break;
+            }
+            let unload = loaded.difference(&desired).next().cloned();
+            let (model, is_load) = if let Some(model) = unload {
+                (model, false)
+            } else {
+                let Some(model) = desired.difference(&loaded).next().cloned() else {
+                    break;
+                };
+                (model, true)
+            };
+            let operation = async {
+                if is_load {
+                    host.load(&model).await
+                } else {
+                    host.unload(&model).await
+                }
+            };
+            match tokio::time::timeout(operation_timeout, operation).await {
+                Ok(Ok(())) => {
+                    {
+                        let mut state = write_lock(&state);
+                        state.update_local(|advertisement| {
+                            if is_load {
+                                advertisement.loaded_models.insert(model.clone());
+                            } else {
+                                advertisement.loaded_models.remove(&model);
+                            }
+                        });
+                    }
+                    let _ = done_tx.try_send(());
+                }
+                Ok(Err(error)) => {
+                    warn!(
+                        %error,
+                        model = %model,
+                        action = if is_load { "load" } else { "unload" },
+                        "cluster model operation failed"
+                    );
+                    failed = true;
+                    break;
+                }
+                Err(_) => {
+                    warn!(
+                        model = %model,
+                        action = if is_load { "load" } else { "unload" },
+                        timeout_ms = duration_ms(operation_timeout),
+                        "cluster model operation timed out"
+                    );
+                    failed = true;
+                    break;
+                }
+            }
+            if desired_rx.has_changed().unwrap_or(false) {
+                desired = desired_rx.borrow_and_update().clone();
+            }
+        }
+        if failed {
+            tokio::select! {
+                changed = desired_rx.changed() => {
+                    if changed.is_err() {
+                        break;
+                    }
+                    desired = desired_rx.borrow_and_update().clone();
+                }
+                () = tokio::time::sleep(Duration::from_secs(5)) => {
+                    desired = desired_rx.borrow_and_update().clone();
+                }
+            }
+        } else if desired_rx.changed().await.is_err() {
+            break;
+        } else {
+            desired = desired_rx.borrow_and_update().clone();
+        }
+    }
 }
 
 fn apply_envelope(
@@ -600,55 +719,23 @@ async fn broadcast_local(hub: &ClusterHub, sender: &GossipSender) -> Result<(), 
         .map_err(|error| ClusterError::Runtime(error.to_string()))
 }
 
-async fn refresh_placement(hub: &ClusterHub) -> Result<bool, ClusterError> {
+fn refresh_placement(hub: &ClusterHub) -> bool {
     let now = unix_ms();
     let (view, requests) = {
         let state = read_lock(&hub.state);
         (state.clone(), state.desired_models(now))
     };
     let plan = compute_placement(&view, now, &requests);
-    let changed_placement = {
+    let changed = {
         let mut placement = write_lock(&hub.placement);
         let changed = *placement != plan;
         *placement = plan.clone();
         changed
     };
-    if changed_placement {
+    if changed {
         debug!(?plan, "cluster model placement updated");
     }
-    let Some(host) = &hub.host else {
-        return Ok(false);
-    };
-    let actions = rebalance_for_local(&view, &plan);
-    let mut changed = false;
-    for model in &actions.unload {
-        match host.unload(model).await {
-            Ok(()) => {
-                let mut state = write_lock(&hub.state);
-                state.update_local(|advertisement| {
-                    advertisement.loaded_models.remove(model);
-                });
-                changed = true;
-            }
-            Err(error) => warn!(%error, model = %model, "cluster model unload failed"),
-        }
-    }
-    for model in &actions.load {
-        match host.load(model).await {
-            Ok(()) => {
-                let mut state = write_lock(&hub.state);
-                state.update_local(|advertisement| {
-                    advertisement.loaded_models.insert(model.clone());
-                });
-                changed = true;
-            }
-            Err(error) => warn!(%error, model = %model, "cluster model load failed"),
-        }
-    }
-    if changed {
-        debug!("local model placement converged");
-    }
-    Ok(changed)
+    changed
 }
 
 /// Computes local load/unload actions for a snapshot without applying them.

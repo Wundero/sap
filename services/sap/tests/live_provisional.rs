@@ -64,6 +64,8 @@ async fn server_mode_publishes_provisional_transcript_over_websocket() {
         .await
         .unwrap();
     let app = api::router(api::AppState {
+        cluster: None,
+        shutdown: Default::default(),
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),

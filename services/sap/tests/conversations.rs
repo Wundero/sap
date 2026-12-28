@@ -42,6 +42,8 @@ async fn conversation_turn_gets_answer_and_streams_spoken_reply() {
         .await;
 
     let app = api::router(api::AppState {
+        cluster: None,
+        shutdown: Default::default(),
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),

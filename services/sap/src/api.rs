@@ -29,10 +29,12 @@ pub struct AppState {
     pub embedder: Option<Arc<dyn Embedder>>,
     pub live_transcriber: Option<Arc<dyn Transcriber>>,
     pub pipeline: Option<Arc<crate::model_pipeline::ModelPipelineRuntime>>,
+    pub cluster: Option<sap_cluster::ClusterHandle>,
     pub tts: Option<Arc<crate::tts::TtsService>>,
     pub agent: Option<Arc<crate::agent::AgentService>>,
     pub acoustic_wake: Option<Arc<dyn sap_wake::AcousticWakeBackend>>,
     pub models: Option<Arc<crate::models::ModelStore>>,
+    pub shutdown: crate::shutdown::Shutdown,
 }
 
 macro_rules! register_routes {
@@ -170,6 +172,7 @@ pub fn router_with_inventory(state: AppState) -> (Router, Vec<(&'static str, &'s
         Router::<AppState>::new(),
         inventory,
         "/health" => [get: health],
+        "/ready" => [get: ready],
         "/openapi/public.json" => [get: crate::openapi::public_openapi],
     );
     let router = Router::new()
@@ -331,6 +334,14 @@ fn ticket_target(path: &str) -> Option<(sap_domain::ResourceKind, Uuid, &'static
 
 async fn health() -> &'static str {
     "ok"
+}
+
+async fn ready(State(state): State<AppState>) -> (StatusCode, &'static str) {
+    if state.shutdown.is_draining() {
+        (StatusCode::SERVICE_UNAVAILABLE, "draining")
+    } else {
+        (StatusCode::OK, "ready")
+    }
 }
 
 #[derive(Deserialize)]

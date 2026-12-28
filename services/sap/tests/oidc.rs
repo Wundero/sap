@@ -87,6 +87,8 @@ async fn oidc_tokens_validate_jwks_and_map_to_existing_principals() {
         cache_ttl: Duration::from_secs(300),
     });
     let app = api::router(api::AppState {
+        cluster: None,
+        shutdown: Default::default(),
         store: store.clone(),
         auth,
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),

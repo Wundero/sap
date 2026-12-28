@@ -50,30 +50,39 @@ instead of waiting for the previous incarnation to expire.
 
 Each node advertises:
 
-- hardware: logical CPU cores, host memory MiB, and optional accelerator memory from
-  `SAP_CLUSTER_GPU_MEMORY_MB` (comma-separated MiB values);
-- currently loaded model versions;
+- hardware: logical CPU cores, host memory MiB, and detected accelerators (NVIDIA via
+  `nvidia-smi`, DRM VRAM sysfs fallback, or `SAP_CLUSTER_GPU_MEMORY_MB` as a comma-separated
+  MiB override);
+- currently loaded model versions — in cluster mode the server starts with no models
+  built and updates this set only after a `ModelHost` load/unload succeeds;
 - active/queued request load (the server wraps transcribers to report active requests);
 - desired models and their requirements derived from the validated model registry and
-  pipeline.
+  pipeline. Manifests may set explicit `memory_mb` and `gpu_memory_mb` requirements; when
+  `memory_mb` is omitted, the server estimates runtime RAM as `2 × weight size + 128 MiB`
+  (minimum 128 MiB) rather than treating the download size as total memory. An explicitly
+  GPU-targeted `SAP_CANDLE_DEVICE` also makes native models advertise a GPU requirement.
 
 Every node computes the same placement locally from the advertised view: no central
 scheduler and no placement service. The algorithm filters healthy, non-draining nodes by
-model hardware requirements, then assigns each model to the eligible node with the fewest
-already-assigned models, then lowest advertised load, then lowest node id. Fallback nodes
-are ordered deterministically by rendezvous hash. Because every node recomputes from
-gossiped state without depending on its previous local loaded set, concurrent decisions
-converge rather than racing.
+each model's hardware requirements and remaining aggregate host/GPU memory capacity, then
+assigns each model to the eligible node with the fewest already-assigned models, then
+lowest advertised load, then lowest node id. Fallback nodes are ordered deterministically
+by rendezvous hash. Because every node recomputes from gossiped state without depending on
+its previous local loaded set, concurrent decisions converge rather than racing.
 
 When a node joins, leaves, expires, drains, or changes load, nodes recompute the plan.
 `ModelHost` receives load/unload actions for models assigned to/unassigned from the local
-node. The `sap-cluster` runtime handles these actions automatically; models with no
-capable node remain unplaced rather than being assigned to an incapable node.
+node. Reconciliation runs in a separate single-flight task with per-operation timeouts and
+cancellation, so slow weight downloads or model loads never block gossip heartbeats or
+shutdown. Models with no capable node remain unplaced rather than being assigned to an
+incapable node.
 
-The server advertises hardware, configured pipeline models, and request load, and computes
-the placement plan. Wiring a single server pipeline across multiple nodes (remote model
-execution/proxy) is the next integration step; the cluster crate already exposes the
-`ModelHost` hook and reconciliation loop used by the automatic placement tests.
+The server wires `RuntimeModelHost` to its model pipeline runtime: loaded models are fetched
+and built on demand, unloading drops the pipeline snapshot until its models are assigned
+again, and session attachment routes through `ClusterHandle::route_session` so a node only
+serves a session whose required models it is primary for. Cross-node remote model execution
+is still not proxied; sessions route to a node that hosts all required models and can fail
+over to another healthy eligible host when the first drains or disappears.
 
 ## Session affinity and recovery
 
@@ -122,10 +131,14 @@ Implemented tests cover:
   expiry, leave, and incarnation rejoin;
 - hardware filtering, deterministic placement, load balancing, join rebalance/unload, and
   leave reassignment;
-- session stickiness, failover on leave/drain, no-healthy-node error, and recovery;
+- session stickiness, failover on leave/drain, no-healthy-node error, recovery, and
+  multi-model routing that refuses hardware fallback nodes which do not host the model;
 - a local multi-threaded iroh networking test with two nodes on `127.0.0.1` plus a
   wrong-secret third node: join, automatic model load/unload balancing via `ModelHost`,
-  rejection of the unknown peer, and takeover after graceful shutdown.
+  rejection of the unknown peer, takeover after graceful shutdown, and continued
+  heartbeats/timeout/shutdown while a model load is pending;
+- DNS TXT entry parsing skips malformed entries without discarding valid peers,
+  incarnation replay rejection, dynamic runtime model load/unload, and config validation.
 
 Not verified here (requires real multi-node deployment): NAT relay fallback across
 networks, DNS TXT platform discovery against a real DNS server, clock/heartbeat behavior

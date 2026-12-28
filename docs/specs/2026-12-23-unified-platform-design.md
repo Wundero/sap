@@ -59,11 +59,12 @@ process; sidecars remain available for GPU-heavy or separately scaled runtimes, 
 pipeline may mix both tiers (for example in-process ASR with a sidecar diarizer).
 
 In-process inference must not be able to take down live API connections. Model loading
-failures in the API role are non-fatal, inference runs off the async reactor under
-bounded concurrency, and model errors or task panics become per-request failures
-(sessions remain connected, workers retry the job) while a failed manifest reload keeps
-the last valid snapshot. Hard process faults (for example a GPU driver crash or an abort
-build's panic) still require separating the model into a worker process or sidecar.
+failures are non-fatal in API-only processes (combined API+worker and worker-only
+processes fail fast at startup), inference runs off the async reactor under bounded
+concurrency, and model errors or task panics become per-request failures (sessions
+remain connected, workers retry the job) while a failed manifest reload keeps the last
+valid snapshot. Hard process faults (for example a GPU driver crash or an abort build's
+panic) still require separating the model into a worker process or sidecar.
 
 A WebSocket is attached to one API process for its lifetime. Durable session state is in
 Postgres, so a reconnect may attach to another process. Connection-local buffering and

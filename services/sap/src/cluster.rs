@@ -8,14 +8,15 @@ use std::time::Duration;
 use async_trait::async_trait;
 use sap_cluster::{
     AdmissionPolicy, ClusterError, ClusterHandle, ClusterOptions, ClusterRelayMode, Hardware,
-    LocalUpdate, ModelKey, ModelRequirements, NodeId, NodeLoad, PeerDiscovery, PeerSeed,
+    LocalUpdate, ModelHost, ModelKey, ModelRequirements, NodeId, NodeLoad, PeerDiscovery, PeerSeed,
     StaticDiscovery, start_cluster,
 };
 use sap_processing::{
-    AudioInput, TranscribeError, TranscribePolicy, Transcriber, ValidatedPipeline,
+    AudioInput, BackendKind, TranscribeError, TranscribePolicy, Transcriber, ValidatedPipeline,
 };
 
 use crate::config::ClusterConfig;
+use crate::model_pipeline::ModelPipelineRuntime;
 
 /// DNS TXT platform discovery.
 ///
@@ -48,9 +49,13 @@ impl PeerDiscovery for DnsTxtDiscovery {
             })?;
         let mut peers = Vec::new();
         for name in &self.names {
-            let records = resolver.txt_lookup(name.trim()).await.map_err(|error| {
-                ClusterError::Runtime(format!("DNS lookup {name} failed: {error}"))
-            })?;
+            let records = match resolver.txt_lookup(name.trim()).await {
+                Ok(records) => records,
+                Err(error) => {
+                    tracing::warn!(%error, name = %name, "cluster DNS TXT lookup failed; continuing");
+                    continue;
+                }
+            };
             for record in records.answers() {
                 let hickory_resolver::proto::rr::RData::TXT(txt) = &record.data else {
                     continue;
@@ -61,29 +66,51 @@ impl PeerDiscovery for DnsTxtDiscovery {
                     .flat_map(|part| part.iter().copied())
                     .collect();
                 let text = String::from_utf8_lossy(&value);
-                for entry in text
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|entry| !entry.is_empty())
-                {
-                    peers.push(PeerSeed::parse(entry, false)?);
-                }
+                peers.extend(parse_txt_peers(&text));
             }
         }
         Ok(peers)
     }
 }
 
-/// Starts the cluster runtime for this node from server configuration and pipeline bindings.
+fn parse_txt_peers(text: &str) -> Vec<PeerSeed> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .filter_map(|entry| match PeerSeed::parse(entry, false) {
+            Ok(peer) => Some(peer),
+            Err(error) => {
+                tracing::warn!(%error, entry = %entry, "ignoring malformed cluster DNS TXT peer entry");
+                None
+            }
+        })
+        .collect()
+}
+
+/// Starts the cluster runtime without a local model host or preloaded models.
 pub async fn start(
     config: &ClusterConfig,
     pipeline: Option<&ValidatedPipeline>,
 ) -> Result<ClusterHandle, ClusterError> {
+    start_with_host(config, pipeline, None, BTreeSet::new()).await
+}
+
+/// Starts the cluster runtime for this node with a local model loader and actual loaded set.
+pub async fn start_with_host(
+    config: &ClusterConfig,
+    pipeline: Option<&ValidatedPipeline>,
+    model_host: Option<Arc<dyn ModelHost>>,
+    loaded_models: BTreeSet<ModelKey>,
+) -> Result<ClusterHandle, ClusterError> {
     let allowed_peers = config
         .allowed_peers
         .iter()
-        .map(|peer| NodeId::new(peer.trim()))
-        .collect::<Result<Vec<_>, _>>()?;
+        .map(|peer| {
+            let node = NodeId::new(peer.trim())?;
+            node.to_endpoint_id()?;
+            Ok(node)
+        })
+        .collect::<Result<Vec<_>, ClusterError>>()?;
     let admission = AdmissionPolicy::new(allowed_peers, config.secret.clone())?;
     let discovery: Arc<dyn PeerDiscovery> = if config.discovery_dns.is_empty() {
         Arc::new(StaticDiscovery::default())
@@ -91,13 +118,13 @@ pub async fn start(
         Arc::new(DnsTxtDiscovery::new(config.discovery_dns.clone()))
     };
     let desired_models = pipeline.map(model_requirements).unwrap_or_default();
-    let loaded_models = desired_models.keys().cloned().collect();
     let mut options = ClusterOptions::new(config.topic.clone(), admission, discovery);
     options.node_key = config.key.clone();
     options.seeds = config.seeds.clone();
     options.hardware = Hardware::detect();
     options.loaded_models = loaded_models;
     options.desired_models = desired_models;
+    options.model_host = model_host;
     options.heartbeat_interval = Duration::from_millis(config.heartbeat_ms);
     options.discovery_interval = Duration::from_millis(config.discovery_interval_ms);
     options.peer_timeout = Duration::from_millis(config.peer_timeout_ms);
@@ -110,20 +137,63 @@ pub async fn start(
     start_cluster(options).await
 }
 
+/// Model host that loads and unloads per-model weight sets in the server runtime.
+pub struct RuntimeModelHost {
+    runtime: Arc<ModelPipelineRuntime>,
+}
+
+impl RuntimeModelHost {
+    /// Creates a model host backed by the server model runtime.
+    #[must_use]
+    pub fn new(runtime: Arc<ModelPipelineRuntime>) -> Self {
+        Self { runtime }
+    }
+}
+
+#[async_trait]
+impl ModelHost for RuntimeModelHost {
+    async fn load(&self, model: &ModelKey) -> Result<(), ClusterError> {
+        self.runtime
+            .load_model(model)
+            .await
+            .map_err(|error| ClusterError::Runtime(format!("load model {model}: {error}")))
+    }
+
+    async fn unload(&self, model: &ModelKey) -> Result<(), ClusterError> {
+        self.runtime
+            .unload_model(model)
+            .await
+            .map_err(|error| ClusterError::Runtime(format!("unload model {model}: {error}")))
+    }
+}
+
 fn model_requirements(pipeline: &ValidatedPipeline) -> BTreeMap<ModelKey, ModelRequirements> {
     let mut requirements = BTreeMap::new();
     for binding in pipeline.model_bindings() {
         let key = ModelKey::new(binding.id.clone(), binding.version.clone());
-        let memory_mb = binding
+        let weights_mb = binding
             .weights
             .size_bytes
-            .map(|bytes| bytes.div_ceil(1024 * 1024).max(64))
+            .map(|bytes| bytes.div_ceil(1024 * 1024).max(1))
             .unwrap_or(64);
+        let memory_mb = binding
+            .memory_mb
+            .unwrap_or_else(|| weights_mb.saturating_mul(2).saturating_add(128));
+        let inferred_gpu = if binding.backend == BackendKind::Native
+            && std::env::var("SAP_CANDLE_DEVICE").is_ok_and(|device| {
+                let device = device.trim().to_ascii_lowercase();
+                device.starts_with("cuda") || device.starts_with("metal")
+            }) {
+            weights_mb
+        } else {
+            0
+        };
+        let gpu_memory_mb = binding.gpu_memory_mb.unwrap_or(inferred_gpu);
         requirements.insert(
             key,
             ModelRequirements {
                 memory_mb,
-                gpu_memory_mb: 0,
+                gpu_memory_mb,
             },
         );
     }
@@ -312,10 +382,71 @@ size_bytes = 1048576
         assert_eq!(
             models.get(&ModelKey::new("whisper", "1.0.0")),
             Some(&ModelRequirements {
-                memory_mb: 64,
+                memory_mb: 130,
                 gpu_memory_mb: 0,
             })
         );
         assert_eq!(pipeline_models(&pipeline).len(), 1);
+    }
+
+    #[test]
+    fn model_requirements_use_explicit_runtime_and_gpu_limits() {
+        let manifest = sap_processing::ModelManifest::parse(
+            r#"
+schema = 1
+id = "whisper"
+version = "1.0.0"
+backend = "native"
+architecture = "whisper"
+memory_mb = 4096
+gpu_memory_mb = 8192
+
+[capabilities]
+stages = ["asr"]
+
+[license]
+spdx = "MIT"
+commercial_use = "allowed"
+
+[weights]
+uri = "s3://models/whisper.tar"
+sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+size_bytes = 1048576
+"#,
+        )
+        .unwrap();
+        let registry = sap_processing::ModelRegistry::from_manifests(
+            vec![manifest],
+            sap_processing::CompliancePolicy::default(),
+        )
+        .unwrap();
+        let spec: sap_processing::PipelineSpec =
+            toml::from_str("asr = [{ model = \"whisper\" }]").unwrap();
+        let pipeline = sap_processing::ValidatedPipeline::from_spec(
+            &spec,
+            &registry,
+            &crate::backends::registry(),
+        )
+        .unwrap();
+        assert_eq!(
+            model_requirements(&pipeline).get(&ModelKey::new("whisper", "1.0.0")),
+            Some(&ModelRequirements {
+                memory_mb: 4096,
+                gpu_memory_mb: 8192,
+            })
+        );
+    }
+
+    #[test]
+    fn dns_txt_entries_skip_malformed_seeds_and_keep_valid_ones() {
+        let id = sap_cluster::node_identity(None)
+            .unwrap()
+            .1
+            .as_str()
+            .to_owned();
+        let text = format!("{id}@127.0.0.1:4000, not a peer, {id}@10.0.0.2:4000");
+        let peers = parse_txt_peers(&text);
+        assert_eq!(peers.len(), 2);
+        assert!(peers.iter().all(|peer| peer.node_id.as_str() == id));
     }
 }

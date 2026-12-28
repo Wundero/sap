@@ -1531,6 +1531,28 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - **Why the removed dependencies were invisible**: `tokio-test` is only a utility crate for mock time/IO; `#[tokio::test]` comes from `tokio`'s `macros` feature. `pgvector` was never referenced in the unified platform: migration `0004_speakers.sql` stores `embedding double precision[]` and matching is computed in Rust (`speaker_match.rs`), with `docs/speaker-snippets.md` listing pgvector as future work. `rand`/`getrandom` were not direct dependencies anywhere: randomness comes from `Uuid::new_v4()` (OS CSPRNG through `uuid`'s `v4` feature) for IDs, API keys/grants/tickets, webhook challenges, and AES-GCM nonces; evaluation bootstrap uses its own deterministic seeded RNG. `figment` belonged to old pre-unification config; `services/sap/src/config.rs` now layers `SAP_CONFIG` TOML with environment overrides using `toml` + `serde`. `utoipa` was also unused because `services/sap/src/openapi.rs` builds both OpenAPI documents and their shared schemas manually, covered by contract tests.
 - **UUIDv7 for entity identifiers**: `uuid` now enables the `v7` feature. Domain IDs, database entity IDs, quota reservations, webhook deliveries/events, and server resource IDs use `Uuid::now_v7()` so primary-key indexes receive time-ordered values. Security-sensitive random material stays UUIDv4: API key/grant/ticket generation (`generate_api_key`), webhook signing secrets/challenges, idempotency/AES-GCM nonces, temp-spool suffixes, and object-key uniqueness suffixes.
 
+## S3 IAM role credentials (issue #30)
+
+- **Ambient credential chain lives in `object_store`**: `AmazonS3Builder` selects static
+  keys first, then EKS web identity (`AWS_WEB_IDENTITY_TOKEN_FILE` + `AWS_ROLE_ARN`), ECS
+  task role (`AWS_CONTAINER_CREDENTIALS_RELATIVE_URI`), EKS Pod Identity
+  (`AWS_CONTAINER_CREDENTIALS_FULL_URI` + `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`), and
+  finally EC2 IMDS (IMDSv2 with optional `AWS_METADATA_ENDPOINT` /
+  `AWS_EC2_METADATA_SERVICE_ENDPOINT` override). Credential providers are fetched lazily
+  per S3 request with a token cache that refreshes within five minutes of expiry, so
+  long multipart uploads refresh credentials between parts without extra code.
+- **Environment mapping is explicit rather than `AmazonS3Builder::from_env()`**: reading
+  only credential-related `AWS_*` variables guarantees the destination's configured
+  endpoint/bucket/region and path-style settings always win over ambient endpoint
+  variables such as `AWS_ENDPOINT_URL_S3`, and keeps explicit TOML keys isolated from
+  unrelated environment state.
+- **Temporary credentials in signed URLs**: presigning resolves the current credential
+  provider and includes `X-Amz-Security-Token` alongside `X-Amz-Signature`, so role-based
+  temp credentials work for `signed_get_url`.
+- **Limit**: `object_store` 0.14's container provider only supports bearer tokens from
+  `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`, not the plain `AWS_CONTAINER_AUTHORIZATION_TOKEN`
+  environment variable; ECS task roles (relative URI) and EKS Pod Identity (token file) work.
+
 ## Auto-detected ASR language (issue #24)
 
 - **Qwen3-ASR already detects language**: the bundled `qwen-asr` runtime's

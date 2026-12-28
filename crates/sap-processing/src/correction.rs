@@ -308,10 +308,13 @@ mod tests {
                             end_ms: utterance_index as u64 * 1000 + word_index as u64 * 100 + 100,
                             text: (*word).to_owned(),
                             confidence: None,
+                            estimated: false,
                         })
                         .collect(),
+                    keyterms: Vec::new(),
                 })
                 .collect(),
+            warnings: Vec::new(),
         }
     }
 
@@ -330,13 +333,16 @@ mod tests {
                     end_ms: 100,
                     text: (*word).to_owned(),
                     confidence: None,
+                    estimated: false,
                 })
                 .collect(),
+            keyterms: Vec::new(),
         };
         Transcript {
             status: TranscriptStatus::Final,
             language: Some("en".into()),
             utterances: vec![utterance],
+            warnings: Vec::new(),
         }
     }
 
@@ -425,7 +431,9 @@ mod tests {
                 text: "helo world".into(),
                 speaker: None,
                 words: Vec::new(),
+                keyterms: Vec::new(),
             }],
+            warnings: Vec::new(),
         };
         let spans = diff_fast_vs_accurate(&fast, &accurate(&["hello", "world"]));
         assert_eq!(spans.len(), 1);

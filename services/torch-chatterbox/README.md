@@ -89,6 +89,14 @@ single-language finetunes above. Exposed as `SUPPORTED_LANGUAGES` in
 | `FINETUNE_PATH` | `/models/chatterbox-finetunes` | Root of the single-language finetunes |
 | `PORT` | `8000` | HTTP server port |
 
+## Model weights
+
+The multilingual checkpoint files come from the public `ResembleAI/chatterbox` repository
+(`ve.pt`, `t3_mtl23ls_v2.safetensors`, `s3gen.pt`, `grapheme_mtl_merged_expanded_v1.json`,
+`conds.pt`, and `Cangjie5_TC.json`). Stage them under `MODEL_PATH`; the service runs with
+`HF_HUB_OFFLINE=1` and never downloads weights at request time. Language finetunes such
+as `ResembleAI/Chatterbox-Multilingual-zh-cmn` can be staged under `FINETUNE_PATH/<key>`.
+
 ## GPU Requirements
 
 - NVIDIA GPU with CUDA 12.4+

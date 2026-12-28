@@ -183,8 +183,9 @@ echo "  This step requires an internet-connected machine with huggingface-cli in
 
 CHATTERBOX_DIR="$MODELS_DIR/chatterbox-multilingual-v3"
 echo ""
-echo "NOTE: Chatterbox-Multilingual-V3 (torch-chatterbox) must be downloaded from Hugging Face."
-echo "  huggingface-cli download ResembleAI/chatterbox-multilingual-v3 --local-dir $CHATTERBOX_DIR"
+echo "NOTE: Chatterbox-Multilingual-V3 (torch-chatterbox) weights live in ResembleAI/chatterbox."
+echo "  huggingface-cli download ResembleAI/chatterbox --local-dir $CHATTERBOX_DIR \\"
+echo "    --include 've.pt' 't3_mtl23ls_v2.safetensors' 's3gen.pt' 'grapheme_mtl_merged_expanded_v1.json' 'conds.pt' 'Cangjie5_TC.json'"
 echo "  Fine-tuned presets are staged under $MODELS_DIR/chatterbox-finetunes (populated at build time)."
 echo "  NEVER download at runtime — models must be baked into Docker images."
 

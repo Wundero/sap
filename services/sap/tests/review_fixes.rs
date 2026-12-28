@@ -52,8 +52,10 @@ impl Transcriber for FakeLive {
                 agreement_score: None,
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
+                keyterms: Vec::new(),
             }],
             model_provenance: Vec::new(),
+            warnings: Vec::new(),
         })
     }
 }

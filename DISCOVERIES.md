@@ -1663,3 +1663,106 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - **Reconnect survival**: corrections are ordinary ordered recording events, so WebSocket replay, `after` cursors, and `GET /v1/recordings/{id}/events` deliver missed corrections; SDK controllers reapply correction events after replaying or refreshing the provisional transcript and deduplicate correction IDs in `RecordingObserver`.
 - **GPU cap**: the worker role spawns `SAP_ROLLING_CORRECTION_CONCURRENCY` correction loops (default 1). Each loop processes one claimed window with a 30-second model timeout and failures are skipped instead of retried, matching best-effort correction semantics.
 - **Test database migrations**: existing local `sap`/`sap_test` databases carried a different migration history (`VersionMismatch`/old rows), so verification used a fresh `sap_issue47_test` database.
+
+## Diarization audio body limit (issue #20)
+
+- **Explicit 512 MiB body limit**: `onnx-diarization` now builds its router through
+  `handler::router`, applying `DefaultBodyLimit::max(512 MiB)` to `/diarize` and `/embed`.
+  Axum's 2 MB default only allowed ~65 s of 16 kHz mono PCM16 audio (~32 KB/s); a 3-hour
+  WAV is ~346 MB. The full body is still buffered in memory and decoded to `f32` samples
+  (~691 MB), so the service needs roughly 1 GB of heap headroom per large request in
+  addition to model memory. Streaming/storage-source ingestion remains future work.
+- **Speaker matching clips are capped at 30 seconds**: `match_speakers` previously
+  concatenated every utterance for a speaker, so a long recording could exceed the old
+  `/embed` body limit and blow up embedding memory. `collect_ranges` now stops at
+  `MAX_EMBED_CLIP_SECONDS` (30 s) of audio per speaker cluster.
+
+## Diarization non-WAV audio support (issue #21)
+
+- **Root cause of WebM failures**: `ProcessingPipeline` and `HttpDiarizer` forwarded the
+  original encoded bytes unchanged, while `onnx-diarization`'s `/diarize` and `/embed`
+  handlers used `hound` WAV decoding only. The service now uses `sap-processing`'s shared
+  `decode_pcm16k` decoder (Symphonia/Opus + Rubato, ffmpeg fallback), which also resamples
+  48 kHz WAV to 16 kHz mono PCM before the 16 kHz sherpa-onnx diarizer and embedder, fixing
+  previously compressed turn times.
+- **One source decode per job**: `ProcessingPipeline` decodes to canonical 16 kHz mono WAV
+  once and passes the same `AudioInput` to ASR and diarization. When speaker matching is
+  configured, the worker decodes first and passes that WAV through the pipeline and
+  `match_speakers`. Canonical 16 kHz mono PCM16 WAV has a header-only fast path in
+  `decode_to_wav` and a direct sample path in `decode_pcm16k`, avoiding repeat codec
+  decoding/resampling; `ChunkedTranscriber` still streams WAV incrementally to bound memory.
+- **Speaker matching now uses the shared decoder**: `match_speakers` previously used
+  `hound` directly and silently skipped any non-WAV input. It now calls `decode_pcm16k`
+  (16 kHz fixed sample rate) and encodes clips with `pcm16k_to_wav`; the test fixture
+  `crates/sap-processing/tests/fixtures/tone.webm` is a generated 0.5 s Opus/WebM tone,
+  keeping tests independent of a runtime ffmpeg binary.
+- **Session format**: Sessions default to `audio/webm`, so the worker path that decodes once
+  before the pipeline/embedder also covers assembled session final audio; the separate
+  `source_url` shortcut remains disabled whenever an embedder or diarizer needs local
+  audio.
+
+## Keyterm biasing and per-request prompts (issue #44)
+
+- **Policy JSON carries biasing fields**: `TranscribePolicy` now has `keyterms`
+  (`string | { keys: string[] }` entries) and `prompt`. Jobs, sessions, recordings,
+  conversations, and recording retries persist them inside their existing JSONB policy;
+  APIs validate shape and limits at create time and the worker validates again. Limits are
+  128 keyterms, 128 characters per spelling, 2048 total keyterm characters, and a 512
+  character prompt. Validation errors never echo raw keyterm or prompt text because they
+  are patient data.
+- **Only primary ASR biases**: Qwen3-ASR receives the prompt as its own sibling text item
+  and expanded keyterms as `Use these key terms for guidance: ...`; the Python service
+  joins non-language/non-instruction text items into Qwen's free-form system `context`
+  (capped at 4096 characters) instead of its previous hardcoded empty context. Whisper and
+  Parakeet do not support biasing: they ignore the fields and append model-labelled notes
+  to `Transcript.warnings`, which are propagated through chunking, ROVER, the pipeline,
+  live provisional transcripts, and stored final transcripts. Warnings and logs never
+  contain prompt/keyterm values.
+- **Matches are per-utterance metadata**: keyterm detection runs as a post-processing pass
+  (worker after reconciliation and live session per window, never inside a model decode).
+  `Utterance.keyterms` carries `{ key, value, start_index, end_index, confidence, replaced }`
+  with character offsets into the utterance text (end exclusive); a group's canonical key
+  is its longest spelling and cleanups recompute rather than append. The shared
+  `sap_processing::text::process` span engine is ported from the pre-redesign stack so
+  find/replace, filler, and name-replacement issues can reuse the same offsets.
+- **SDK generation environment**: `openapi-typescript` 7.13 crashes at startup with the
+  repository's TypeScript 7.1.2 (`ts.factory` undefined). `api-types.ts` was regenerated
+  using TypeScript 5.9.3 for that step; `generate-zod.mjs` and `generate-generated.mjs`
+  work unchanged. Re-check this when upgrading SDK tooling.
+
+## Find/replace and premade modes (issue #45)
+
+- **Mode resolution happens before ASR and post-processing**: `TranscribePolicy::resolved()`
+  merges the selected `pharmaceutical`/`legal` bundle into the effective policy in both
+  the worker and live session window paths, so mode prompting/keyterms reach primary ASR
+  while merged find/replace rules reach final text post-processing. The merge keeps mode
+  keyterms first with exact-equality deduplication, lets request find/replace entries
+  override same-key mode entries in place, and lets a request prompt fully replace the mode
+  prompt. Unknown modes are rejected by policy validation.
+- **Shared rewrite helper preserves word consistency**: `sap_processing::rewrite` applies
+  char-based `TextEdit` spans to utterance text and words together. Single-word rewrites
+  keep word timestamps; multi-word replacements merge covered words with the first word's
+  start and last word's end; filler-style deletions remove covered words without retiming
+  neighbors. The same `remap_offset` helper maps keyterm/find-replace matches into final
+  post-rewrite coordinates, so published `keyterms[]` offsets always index final text.
+- **Standalone vs combined offsets**: `find_replace::apply_find_replace` retains the
+  pre-redesign contract of reporting pre-rewrite offsets while still updating text/words;
+  `postprocess::postprocess_with` is the published pipeline and remaps every match into
+  final text coordinates, reporting annotate-only and rewritten matches together.
+
+## Optional filler-word filtering (issue #46)
+
+- **Runs last in shared post-processing**: `TranscribePolicy.filter_filler_words` defaults
+  to `false` and flows through existing policy JSON into async jobs, live session windows,
+  and retries. `sap_processing::postprocess` removes fillers from the post-rewrite utterance
+  text, applies the same char-based deletion edits to the word list, and then remaps keyterm
+  and find/replace matches through both rewrite and deletion edits so published offsets index
+  the final text. A keyterm phrase containing a removed filler therefore still reports a
+  valid final-text span. Deletions that leave a whitespace-only span now attach that
+  whitespace to the preceding word's suffix, keeping concatenated word texts equal to the
+  final utterance text.
+- **Per-language conservative lists**: Ported `filler_words`/`remove_fillers` cover English,
+  Mandarin, Hindi, Korean, Spanish, and French with standalone alphabetic-token removal that
+  keeps punctuation and one adjacent whitespace run. Unlisted languages and absent language
+  are no-ops. Words with common non-filler senses such as "like" are intentionally absent so
+  meaningful uses are preserved.

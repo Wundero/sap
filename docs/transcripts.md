@@ -11,6 +11,13 @@ or both, and may reference the audio object it describes.
 - `GET /v1/jobs/{job_id}` returns the latest final transcript content when one exists.
 - Work-item results now reference the transcript row rather than duplicating transcript
   content.
+- Utterances may carry `keyterms` matches (from keyterm detection and find/replace)
+  with canonical key/value, character offsets into the final utterance text, detection
+  confidence, and `replaced`; find/replace rewrites keep utterance text and word
+  timestamps consistent, and transcripts may carry `warnings` when a configured model
+  does not support requested biasing. When `filter_filler_words` is enabled, standalone
+  disfluencies are removed after find/replace processing and keyterm/find-replace offsets
+  are remapped into the final text.
 
 Provisional live transcript writing replaces the current provisional row and is emitted as a recording event; it is not retained as final revision history. When a session's final job completes, provisional rows are marked superseded and the final becomes the current transcript. Re-running transcription marks older final rows superseded and records a new final revision.
 

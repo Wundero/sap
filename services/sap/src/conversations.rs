@@ -90,6 +90,7 @@ pub(crate) async fn create_conversation(
         request.rolling_correction.clone(),
     )
     .map_err(ApiError::BadRequest)?;
+    sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
     let config = json!({
         "voice": &request.voice,
         "language": &request.language,

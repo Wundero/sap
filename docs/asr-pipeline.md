@@ -28,6 +28,59 @@ large-v3 reports 5.27 FLEURS, 8.62 MLS, and 10.77 CommonVoice in the Qwen compar
 so it receives the lower 0.8 weight. The weights are starting points and should be tuned
 on a development corpus.
 
+## Keyterms and prompts
+
+A processing policy (on jobs, sessions, recordings, and retry requests) may include:
+
+```json
+{
+  "prompt": "A clinical intake conversation.",
+  "keyterms": ["CBT", { "keys": ["CBT", "see BT"] }],
+  "find_replace": [
+    { "key": "CBT", "value": "Cognitive Behavioral Therapy", "replace": true, "keys": ["see BT"] },
+    { "key": "cf.", "value": "compare", "replace": false }
+  ],
+  "mode": "legal",
+  "filter_filler_words": true
+}
+```
+
+`prompt` is a short scene-setting description (at most 512 characters). `keyterms`
+are correct spellings, optionally grouped as alternate spellings of one term: at most
+128 entries, 128 characters per spelling, and 2048 characters total. Qwen3-ASR
+receives the prompt and expanded keyterm guidance as chat context; it is the only
+configured model with contextual biasing. Whisper and Parakeet ignore both fields and
+report that in the transcript's `warnings` array (for example `secondary ASR does not
+support prompts; prompt ignored`). Every detected keyterm spelling is returned per
+utterance in `keyterms[]` with canonical `key`, `value`, character `start_index` /
+`end_index`, `confidence`, and `replaced: false`. Prompt, keyterms, and generated
+guidance are patient data and are never logged.
+
+`find_replace` rules run on the final reconciled transcript text after model
+votes are merged. Matching is literal, case-insensitive, and longest-first, and each
+rule supports alternate spellings through `keys`. A `replace: true` rule rewrites
+the text and its word list consistently (merged multi-word replacements span the
+first word's start time through the last word's end time); `replace: false` leaves
+text and words untouched. Every match is reported in the utterance `keyterms[]`
+with final-text character offsets, `value`, and `replaced`, whether or not it was
+rewritten.
+
+`mode` selects a static premade bundle (`pharmaceutical` or `legal`) of prompt,
+keyterms, and find/replace rules. When a request also supplies its own fields, the
+request prompt fully replaces the mode prompt, keyterms are merged with exact-match
+deduplication (mode entries first), and request find/replace entries override a
+mode entry with the same `key` in place while other mode entries pass through.
+Unknown modes are rejected at request validation.
+
+`filter_filler_words` defaults to `false`. When enabled, a final pass removes
+standalone filler words such as `um`, `uh`, `erm`, and `hmm` after find/replace
+rewrites, updating text and word lists consistently. Lists are per-language
+(English, Mandarin, Hindi, Korean, Spanish, and French) and conservative:
+meaningful words with common non-filler senses such as `like` and longer words
+containing a filler as a substring (`umbrella`) are preserved. Languages
+without a list are left unchanged. Keyterm and find/replace matches are remapped
+into final-text offsets after filler removal.
+
 ## Voting
 
 The transcriber runs configured models concurrently. Consensus language is chosen by
@@ -83,6 +136,10 @@ default against the evaluation corpus.
 
 The shared processing pipeline then runs optional diarization and snippet matching on the
 merged transcript.
+
+The shared processing pipeline decodes encoded input once to 16 kHz mono WAV and shares it
+with ASR and optional diarization; workers decode once more only when speaker matching is
+configured, then reuse that WAV for ASR, diarization, and speaker embedding clips.
 
 ## Evaluation
 

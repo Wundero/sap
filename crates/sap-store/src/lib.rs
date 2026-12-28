@@ -3698,6 +3698,7 @@ mod tests {
                     language: Some("en".into()),
                     utterances: Vec::new(),
                     model_provenance: Vec::new(),
+                    warnings: Vec::new(),
                 },
             )
             .await
@@ -3752,6 +3753,7 @@ mod tests {
                     language: Some("new".into()),
                     utterances: Vec::new(),
                     model_provenance: Vec::new(),
+                    warnings: Vec::new(),
                 },
             )
             .await
@@ -3892,6 +3894,7 @@ mod tests {
                     language: Some("en".into()),
                     utterances: Vec::new(),
                     model_provenance: Vec::new(),
+                    warnings: Vec::new(),
                 },
             )
             .await

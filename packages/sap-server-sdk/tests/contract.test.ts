@@ -314,6 +314,45 @@ describe("generated Zod contracts", () => {
     ).toBe(true);
   });
 
+  test("transcribe policy validates prompt and keyterms limits", () => {
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        prompt: "A board meeting about drug safety.",
+        keyterms: ["CBT", { keys: ["CBT", "see BT"] }],
+        find_replace: [
+          { key: "CBT", value: "Cognitive Behavioral Therapy", replace: true, keys: ["see BT"] },
+          { key: "cf.", value: "compare" },
+        ],
+        mode: "legal",
+        filter_filler_words: true,
+      }).success,
+    ).toBe(true);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({ filter_filler_words: "yes" }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({ prompt: "x".repeat(513) }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        keyterms: Array.from({ length: 129 }, (_, index) => `term${index}`),
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({ keyterms: [{ keys: [] }] }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        find_replace: [{ key: "CBT", value: "Cognitive Behavioral Therapy" }],
+      }).success,
+    ).toBe(true);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        find_replace: [{ key: "CBT" }],
+      }).success,
+    ).toBe(false);
+  });
+
   test("generated Zod source is up to date with openapi/public.json", () => {
     const sdkRoot = fileURLToPath(new URL("..", import.meta.url));
     const result = Bun.spawnSync(["bun", "scripts/generate-zod.mjs", "--check"], {

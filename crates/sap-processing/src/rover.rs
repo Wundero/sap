@@ -200,6 +200,7 @@ pub fn rover_vote_hypotheses_with_threshold(
             language: None,
             utterances: Vec::new(),
             model_provenance: provenance,
+            warnings: Vec::new(),
         });
     }
     let mut inputs = Vec::new();
@@ -385,8 +386,10 @@ pub fn rover_vote_hypotheses_with_threshold(
             agreement_score,
             flagged_for_review,
             contested_spans,
+            keyterms: Vec::new(),
         }],
         model_provenance: provenance,
+        warnings: Vec::new(),
     })
 }
 
@@ -822,8 +825,10 @@ mod tests {
                     agreement_score: None,
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
                 }],
                 model_provenance: Vec::new(),
+                warnings: Vec::new(),
             },
             weight,
         )
@@ -952,8 +957,10 @@ mod tests {
                     agreement_score: None,
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
                 }],
                 model_provenance: Vec::new(),
+                warnings: Vec::new(),
             },
             weight,
         )

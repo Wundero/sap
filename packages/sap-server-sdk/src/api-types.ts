@@ -860,9 +860,7 @@ export interface components {
             grant?: components["schemas"]["NewGrant"] | null;
             language?: string;
             media_type?: string;
-            policy?: {
-                [key: string]: unknown;
-            };
+            policy?: components["schemas"]["TranscribePolicy"];
             voice?: string;
             wake_backend?: string;
             wake_phrase_tolerance?: number;
@@ -871,9 +869,7 @@ export interface components {
         CreateJob: {
             /** Format: uuid */
             audio_id: string;
-            policy?: {
-                [key: string]: unknown;
-            };
+            policy?: components["schemas"]["TranscribePolicy"];
             priority?: number;
             queue?: string;
         };
@@ -900,9 +896,7 @@ export interface components {
             expected_size_bytes?: number | null;
             grant?: components["schemas"]["NewGrant"] | null;
             media_type?: string;
-            policy?: {
-                [key: string]: unknown;
-            };
+            policy?: components["schemas"]["TranscribePolicy"];
             /** @enum {string} */
             source: "live" | "upload";
             title?: string | null;
@@ -912,9 +906,7 @@ export interface components {
             /** @enum {string} */
             draft_mode?: "server" | "client";
             media_type?: string;
-            policy?: {
-                [key: string]: unknown;
-            };
+            policy?: components["schemas"]["TranscribePolicy"];
         };
         CreateSpeaker: {
             display_name?: string | null;
@@ -972,9 +964,7 @@ export interface components {
             id: string;
             media_type: string;
             parts: components["schemas"]["RecordingPart"][];
-            policy: {
-                [key: string]: unknown;
-            };
+            policy: components["schemas"]["TranscribePolicy"];
             provisional: components["schemas"]["Transcript"] | null;
             /** Format: uuid */
             session_id: string;
@@ -1034,6 +1024,13 @@ export interface components {
         FinalizeRecording: {
             checksum_sha256?: string;
         };
+        FindReplaceEntry: {
+            key: string;
+            keys?: string[] | null;
+            /** @default false */
+            replace: boolean;
+            value: string;
+        };
         Job: {
             /** Format: uuid */
             audio_id: string;
@@ -1053,6 +1050,17 @@ export interface components {
         };
         JobIds: {
             job_ids: string[];
+        };
+        KeytermEntry: string | {
+            keys: string[];
+        };
+        KeytermMatch: {
+            confidence: number;
+            end_index: number;
+            key: string;
+            replaced: boolean;
+            start_index: number;
+            value: string;
         };
         LiveTicket: {
             expires_in_seconds: number;
@@ -1117,9 +1125,7 @@ export interface components {
             id: string;
             media_type: string;
             parts: components["schemas"]["RecordingPart"][];
-            policy: {
-                [key: string]: unknown;
-            };
+            policy: components["schemas"]["TranscribePolicy"];
             provisional: components["schemas"]["Transcript"] | null;
             /** Format: uuid */
             session_id: string;
@@ -1201,9 +1207,7 @@ export interface components {
             id: string;
         };
         RetryRecordingTranscription: {
-            policy?: {
-                [key: string]: unknown;
-            };
+            policy?: components["schemas"]["TranscribePolicy"];
         };
         RevokedGrant: {
             revoked: boolean;
@@ -1255,12 +1259,34 @@ export interface components {
                 size_bytes: number;
             }[];
         };
+        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total; prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings. Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. */
+        TranscribePolicy: {
+            channel_index?: number | null;
+            /** @default false */
+            draft_hints: boolean;
+            /** @default false */
+            filter_filler_words: boolean;
+            find_replace?: components["schemas"]["FindReplaceEntry"][] | null;
+            keyterms?: components["schemas"]["KeytermEntry"][] | null;
+            language?: string | null;
+            max_speakers?: number | null;
+            min_speakers?: number | null;
+            /** @description Premade mode name: pharmaceutical or legal. */
+            mode?: string | null;
+            prompt?: string | null;
+            speaker_ids?: string[];
+            speaker_match_threshold?: number | null;
+            stream_id?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
         Transcript: {
             language: string | null;
             model_provenance: components["schemas"]["ModelProvenance"][];
             /** @enum {string} */
             status: "provisional" | "final" | "superseded";
             utterances: components["schemas"]["TranscriptUtterance"][];
+            warnings?: string[];
         };
         TranscriptContestedSpan: {
             end_ms: number;
@@ -1299,6 +1325,7 @@ export interface components {
             flagged_for_review: boolean;
             /** Format: uuid */
             id: string;
+            keyterms?: components["schemas"]["KeytermMatch"][];
             speaker: components["schemas"]["TranscriptSpeaker"] | null;
             start_ms: number;
             text: string;

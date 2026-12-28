@@ -195,7 +195,7 @@ fn schemas() -> Value {
                             "required": ["audio_id"],
                             "properties": {
                                 "audio_id": {"type": "string", "format": "uuid"},
-                                "policy": {"type": "object", "additionalProperties": true, "description": "Transcription policy; supports qa_flag_threshold (0..=1) to override the review threshold for this request."},
+                                "policy": {"$ref": "#/components/schemas/TranscribePolicy"},
                                 "queue": {"type": "string"},
                                 "priority": {"type": "integer"}
                             }
@@ -254,7 +254,7 @@ fn schemas() -> Value {
                                 "destination": {"type": "string"},
                                 "draft_mode": {"type": "string", "enum": ["server", "client"]},
                                 "media_type": {"type": "string"},
-                                "policy": {"type": "object", "additionalProperties": true, "description": "Transcription policy; supports qa_flag_threshold (0..=1) to override the review threshold for this request."},
+                                "policy": {"$ref": "#/components/schemas/TranscribePolicy"},
                                 "rolling_correction": {
                                     "anyOf": [
                                         {"$ref": "#/components/schemas/RollingCorrectionConfig"},
@@ -347,7 +347,7 @@ fn schemas() -> Value {
                             "properties": {
                                 "destination": {"type": "string"},
                                 "media_type": {"type": "string"},
-                                "policy": {"type": "object", "additionalProperties": true, "description": "Transcription policy; supports qa_flag_threshold (0..=1) to override the review threshold for this request."},
+                                "policy": {"$ref": "#/components/schemas/TranscribePolicy"},
                                 "voice": {"type": "string"},
                                 "language": {"type": "string"},
                                 "wake_phrases": {"type": "array", "items": {"type": "string"}},
@@ -542,7 +542,86 @@ fn schemas() -> Value {
                                     "contested_spans": {
                                         "type": "array",
                                         "items": {"$ref": "#/components/schemas/TranscriptContestedSpan"}
+                                    },
+                                    "keyterms": {
+                                        "type": "array",
+                                        "items": {"$ref": "#/components/schemas/KeytermMatch"}
                                     }
+                                }
+                            },
+                            "KeytermEntry": {
+                                "oneOf": [
+                                    {"type": "string", "maxLength": 128},
+                                    {
+                                        "type": "object",
+                                        "additionalProperties": false,
+                                        "required": ["keys"],
+                                        "properties": {
+                                            "keys": {
+                                                "type": "array",
+                                                "minItems": 1,
+                                                "maxItems": 128,
+                                                "items": {"type": "string", "maxLength": 128}
+                                            }
+                                        }
+                                    }
+                                ]
+                            },
+                            "FindReplaceEntry": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": ["key", "value"],
+                                "properties": {
+                                    "key": {"type": "string"},
+                                    "value": {"type": "string"},
+                                    "replace": {"type": "boolean", "default": false},
+                                    "keys": {
+                                        "type": ["array", "null"],
+                                        "items": {"type": "string"}
+                                    }
+                                }
+                            },
+                            "KeytermMatch": {
+                                "type": "object",
+                                "required": ["key", "value", "start_index", "end_index", "confidence", "replaced"],
+                                "properties": {
+                                    "key": {"type": "string"},
+                                    "value": {"type": "string"},
+                                    "start_index": {"type": "integer"},
+                                    "end_index": {"type": "integer"},
+                                    "confidence": {"type": "number"},
+                                    "replaced": {"type": "boolean"}
+                                }
+                            },
+                            "TranscribePolicy": {
+                                "type": "object",
+                                "additionalProperties": true,
+                                "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total; prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings. Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged. A qa_flag_threshold in 0..=1 overrides the consensus review threshold for this request.",
+                                "properties": {
+                                    "language": {"type": ["string", "null"]},
+                                    "min_speakers": {"type": ["integer", "null"], "minimum": 0},
+                                    "max_speakers": {"type": ["integer", "null"], "minimum": 0},
+                                    "stream_id": {"type": ["integer", "null"], "minimum": 0, "maximum": 65535},
+                                    "channel_index": {"type": ["integer", "null"], "minimum": 0, "maximum": 65535},
+                                    "speaker_ids": {"type": "array", "items": {"type": "string"}},
+                                    "speaker_match_threshold": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+                                    "draft_hints": {"type": "boolean", "default": false},
+                                    "keyterms": {
+                                        "type": ["array", "null"],
+                                        "maxItems": 128,
+                                        "items": {"$ref": "#/components/schemas/KeytermEntry"}
+                                    },
+                                    "prompt": {"type": ["string", "null"], "maxLength": 512},
+                                    "filter_filler_words": {"type": "boolean", "default": false},
+                                    "find_replace": {
+                                        "type": ["array", "null"],
+                                        "items": {"$ref": "#/components/schemas/FindReplaceEntry"}
+                                    },
+                                    "mode": {
+                                        "type": ["string", "null"],
+                                        "description": "Premade mode name: pharmaceutical or legal."
+                                    },
+                                    "qa_flag_threshold": {"type": ["number", "null"], "minimum": 0, "maximum": 1}
                                 }
                             },
                             "ModelPurpose": {
@@ -578,6 +657,10 @@ fn schemas() -> Value {
                                     "model_provenance": {
                                         "type": "array",
                                         "items": {"$ref": "#/components/schemas/ModelProvenance"}
+                                    },
+                                    "warnings": {
+                                        "type": "array",
+                                        "items": {"type": "string"}
                                     }
                                 }
                             },
@@ -676,7 +759,7 @@ fn schemas() -> Value {
                                     "title": {"type": ["string", "null"]},
                                     "destination": {"type": "string"},
                                     "media_type": {"type": "string"},
-                                    "policy": {"type": "object", "additionalProperties": true, "description": "Transcription policy; supports qa_flag_threshold (0..=1) to override the review threshold for this request."},
+                                    "policy": {"$ref": "#/components/schemas/TranscribePolicy"},
                                     "rolling_correction": {
                                         "anyOf": [
                                             {"$ref": "#/components/schemas/RollingCorrectionConfig"},
@@ -771,7 +854,7 @@ fn schemas() -> Value {
                                     "session_id": {"type": "string", "format": "uuid"},
                                     "destination": {"type": "string"},
                                     "media_type": {"type": "string"},
-                                    "policy": {"type": "object", "additionalProperties": true, "description": "Transcription policy; supports qa_flag_threshold (0..=1) to override the review threshold for this request."},
+                                    "policy": {"$ref": "#/components/schemas/TranscribePolicy"},
                                     "draft_mode": {"type": "string", "enum": ["server", "client"]},
                                     "expected_size_bytes": {"type": ["integer", "null"]},
                                     "checksum_sha256": {"type": ["string", "null"]},
@@ -836,7 +919,7 @@ fn schemas() -> Value {
                                     "session_id": {"type": "string", "format": "uuid"},
                                     "destination": {"type": "string"},
                                     "media_type": {"type": "string"},
-                                    "policy": {"type": "object", "additionalProperties": true, "description": "Transcription policy; supports qa_flag_threshold (0..=1) to override the review threshold for this request."},
+                                    "policy": {"$ref": "#/components/schemas/TranscribePolicy"},
                                     "draft_mode": {"type": "string", "enum": ["server", "client"]},
                                     "expected_size_bytes": {"type": ["integer", "null"]},
                                     "checksum_sha256": {"type": ["string", "null"]},
@@ -976,7 +1059,7 @@ fn schemas() -> Value {
                                 "type": "object",
                                 "additionalProperties": false,
                                 "properties": {
-                                    "policy": {"type": "object", "additionalProperties": true, "description": "Transcription policy; supports qa_flag_threshold (0..=1) to override the review threshold for this request."}
+                                    "policy": {"$ref": "#/components/schemas/TranscribePolicy"},
                                 }
                             },
                             "FinalizeRecording": {
@@ -2196,6 +2279,50 @@ mod tests {
         assert_eq!(
             utterance["properties"]["contested_spans"]["items"]["$ref"],
             "#/components/schemas/TranscriptContestedSpan"
+        );
+        assert_eq!(
+            utterance["properties"]["keyterms"]["items"]["$ref"],
+            "#/components/schemas/KeytermMatch"
+        );
+
+        let policy = &schemas["TranscribePolicy"];
+        assert_eq!(
+            policy["properties"]["keyterms"]["items"]["$ref"],
+            "#/components/schemas/KeytermEntry"
+        );
+        assert_eq!(policy["properties"]["prompt"]["maxLength"], 512);
+        assert_eq!(
+            policy["properties"]["filter_filler_words"]["type"],
+            "boolean"
+        );
+        assert_eq!(
+            policy["properties"]["filter_filler_words"]["default"],
+            false
+        );
+        assert_eq!(
+            policy["properties"]["find_replace"]["items"]["$ref"],
+            "#/components/schemas/FindReplaceEntry"
+        );
+        assert_eq!(
+            policy["properties"]["mode"]["type"],
+            serde_json::json!(["string", "null"])
+        );
+        assert_eq!(policy["properties"]["qa_flag_threshold"]["minimum"], 0);
+        assert_eq!(policy["properties"]["qa_flag_threshold"]["maximum"], 1);
+        let find_replace = &schemas["FindReplaceEntry"];
+        assert_required(find_replace, &["key", "value"]);
+        assert_eq!(find_replace["properties"]["replace"]["default"], false);
+        assert_eq!(
+            schemas["CreateJob"]["properties"]["policy"]["$ref"],
+            "#/components/schemas/TranscribePolicy"
+        );
+        assert_eq!(
+            schemas["CreateSession"]["properties"]["policy"]["$ref"],
+            "#/components/schemas/TranscribePolicy"
+        );
+        assert_eq!(
+            schemas["CreateRecording"]["properties"]["policy"]["$ref"],
+            "#/components/schemas/TranscribePolicy"
         );
 
         let recording_transcript = &schemas["RecordingTranscript"];

@@ -12,7 +12,7 @@ use sap_domain::{
 };
 use sap_processing::{
     AudioInput, StreamingAudioDecoder, TranscribePolicy, audio_duration_ms, decode_pcm16k,
-    ensure_model_provenance, merge_model_provenance, pcm16k_to_wav,
+    ensure_model_provenance, merge_model_provenance, pcm16k_to_wav, postprocess_transcript,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -80,6 +80,7 @@ pub(crate) async fn create_session(
     }
     let policy = crate::rolling::normalize_policy(request.policy, request.rolling_correction)
         .map_err(ApiError::BadRequest)?;
+    sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
     let Some(key) = key else {
         let reservation = crate::quotas::Reservation::create(
             &state,
@@ -307,6 +308,7 @@ impl LiveSession {
                 language: None,
                 utterances: Vec::new(),
                 model_provenance: Vec::new(),
+                warnings: Vec::new(),
             });
         let processed_ms = transcript
             .utterances
@@ -422,6 +424,7 @@ impl LiveSession {
         let wav = pcm16k_to_wav(&new_pcm).map_err(|error| error.to_string())?;
         let policy: TranscribePolicy =
             serde_json::from_value(self.record.policy.clone()).unwrap_or_default();
+        let policy = policy.resolved();
         let mut window = transcriber
             .transcribe(
                 AudioInput {
@@ -435,8 +438,14 @@ impl LiveSession {
         ensure_model_provenance(&mut window, &transcriber.models(), ModelPurpose::Asr);
         merge_model_provenance(
             &mut self.transcript.model_provenance,
-            window.model_provenance,
+            std::mem::take(&mut window.model_provenance),
         );
+        postprocess_transcript(&mut window, &policy);
+        for warning in window.warnings {
+            if !self.transcript.warnings.contains(&warning) {
+                self.transcript.warnings.push(warning);
+            }
+        }
         let mut new_utterances = Vec::with_capacity(window.utterances.len());
         for mut utterance in window.utterances {
             utterance.start_ms += self.processed_ms;

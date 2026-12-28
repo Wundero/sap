@@ -1,11 +1,12 @@
 //! Resolve diarization clusters against enrolled speaker snippet embeddings.
 
 use std::collections::HashMap;
-use std::io::Cursor;
 
 use sap_domain::{ModelPurpose, ModelStatus, Transcript, Utterance};
 
-use crate::{AudioInput, Embedder, TranscribeError, merge_model_provenance};
+use crate::{
+    AudioInput, Embedder, TranscribeError, decode_pcm16k, merge_model_provenance, pcm16k_to_wav,
+};
 
 /// One enrolled speaker and its sample embeddings.
 #[derive(Debug, Clone)]
@@ -21,9 +22,12 @@ pub struct SpeakerCandidate {
 /// Default minimum cosine similarity for accepting a speaker match.
 pub const DEFAULT_MATCH_THRESHOLD: f32 = 0.7;
 
+/// Maximum audio sent to `/embed` per speaker cluster.
+pub const MAX_EMBED_CLIP_SECONDS: u32 = 30;
+
 /// Labels matching diarization speakers in `transcript` from snippet candidates.
 ///
-/// Non-WAV input and transcripts without diarization speakers are left unchanged.
+/// Transcripts without diarization speakers are left unchanged.
 #[tracing::instrument(skip_all, level = "debug", fields(bytes = audio.bytes.len(), candidates = candidates.len(), threshold))]
 pub async fn match_speakers(
     audio: AudioInput<'_>,
@@ -49,25 +53,28 @@ pub async fn match_speakers(
         );
         return Ok(());
     }
-    let Ok((samples, sample_rate)) = decode_mono_wav(audio.bytes) else {
-        merge_model_provenance(
-            &mut transcript.model_provenance,
-            [model.provenance(
-                ModelPurpose::Embedding,
-                ModelStatus::Skipped,
-                Some("audio is not wav".into()),
-            )],
-        );
-        return Ok(());
+    let samples = match decode_pcm16k(audio.bytes, audio.media_type).await {
+        Ok(samples) => samples,
+        Err(error) => {
+            merge_model_provenance(
+                &mut transcript.model_provenance,
+                [model.provenance(
+                    ModelPurpose::Embedding,
+                    ModelStatus::Skipped,
+                    Some(format!("audio decode failed: {error}")),
+                )],
+            );
+            return Ok(());
+        }
     };
     let intervals = speaker_intervals(&transcript.utterances);
     let mut cluster_embeddings = HashMap::new();
     for (speaker_id, ranges) in intervals {
-        let clip = collect_ranges(&samples, sample_rate, &ranges);
+        let clip = collect_ranges(&samples, &ranges);
         if clip.is_empty() {
             continue;
         }
-        let bytes = encode_wav(&clip, sample_rate)?;
+        let bytes = pcm16k_to_wav(&clip)?;
         let embedding = embedder
             .embed(AudioInput {
                 bytes: &bytes,
@@ -143,68 +150,26 @@ fn speaker_intervals(utterances: &[Utterance]) -> HashMap<String, Vec<(u64, u64)
     ranges
 }
 
-fn collect_ranges(samples: &[f32], sample_rate: u32, ranges: &[(u64, u64)]) -> Vec<f32> {
-    let rate = u64::from(sample_rate);
+fn collect_ranges(samples: &[i16], ranges: &[(u64, u64)]) -> Vec<i16> {
+    const SAMPLE_RATE: u64 = 16_000;
+    let max_samples =
+        usize::try_from(SAMPLE_RATE * u64::from(MAX_EMBED_CLIP_SECONDS)).unwrap_or(usize::MAX);
     let mut output = Vec::new();
     for &(start_ms, end_ms) in ranges {
-        let start = (start_ms * rate / 1000) as usize;
-        let end = ((end_ms * rate / 1000) as usize).min(samples.len());
+        if output.len() >= max_samples {
+            break;
+        }
+        let start =
+            usize::try_from(start_ms.saturating_mul(SAMPLE_RATE) / 1000).unwrap_or(usize::MAX);
+        let end = usize::try_from(end_ms.saturating_mul(SAMPLE_RATE) / 1000)
+            .unwrap_or(samples.len())
+            .min(samples.len());
         if start < end {
-            output.extend_from_slice(&samples[start..end]);
+            let take = (end - start).min(max_samples - output.len());
+            output.extend_from_slice(&samples[start..start + take]);
         }
     }
     output
-}
-
-fn encode_wav(samples: &[f32], sample_rate: u32) -> Result<Vec<u8>, TranscribeError> {
-    let spec = hound::WavSpec {
-        channels: 1,
-        sample_rate,
-        bits_per_sample: 16,
-        sample_format: hound::SampleFormat::Int,
-    };
-    let mut bytes = Vec::new();
-    let mut writer = hound::WavWriter::new(Cursor::new(&mut bytes), spec)
-        .map_err(|error| TranscribeError(format!("cannot encode speaker clip: {error}")))?;
-    for sample in samples {
-        let value = (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16;
-        writer
-            .write_sample(value)
-            .map_err(|error| TranscribeError(format!("cannot encode speaker clip: {error}")))?;
-    }
-    writer
-        .finalize()
-        .map_err(|error| TranscribeError(format!("cannot encode speaker clip: {error}")))?;
-    Ok(bytes)
-}
-
-fn decode_mono_wav(bytes: &[u8]) -> Result<(Vec<f32>, u32), ()> {
-    let mut reader = hound::WavReader::new(Cursor::new(bytes)).map_err(|_| ())?;
-    let spec = reader.spec();
-    let channels = usize::from(spec.channels);
-    if channels == 0 {
-        return Err(());
-    }
-    let samples: Vec<f32> = match spec.sample_format {
-        hound::SampleFormat::Int => reader
-            .samples::<i16>()
-            .map(|sample| sample.map(|value| f32::from(value) / f32::from(i16::MAX)))
-            .collect::<Result<_, _>>()
-            .map_err(|_| ())?,
-        hound::SampleFormat::Float => reader
-            .samples::<f32>()
-            .collect::<Result<_, _>>()
-            .map_err(|_| ())?,
-    };
-    let mono = if channels > 1 {
-        samples
-            .chunks(channels)
-            .map(|chunk| chunk.iter().sum::<f32>() / channels as f32)
-            .collect()
-    } else {
-        samples
-    };
-    Ok((mono, spec.sample_rate))
 }
 
 fn best_candidate<'a>(
@@ -251,6 +216,8 @@ fn centroid(embeddings: &[Vec<f32>]) -> Vec<f32> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Cursor;
+
     use super::*;
 
     struct ConstantEmbedder(Vec<f32>);
@@ -291,6 +258,14 @@ mod tests {
         assert!(best_candidate(&[0.0, 0.0], &candidates, 0.7).is_none());
     }
 
+    #[test]
+    fn collect_ranges_bounds_clip_to_max_embed_seconds() {
+        let samples = vec![0_i16; 40 * 16_000];
+        let ranges = vec![(0, 20_000), (20_000, 40_000)];
+        let clip = collect_ranges(&samples, &ranges);
+        assert_eq!(clip.len(), 30 * 16_000);
+    }
+
     #[tokio::test]
     async fn matching_sets_external_identity_and_display_name() {
         let wav = wav_bytes();
@@ -311,8 +286,10 @@ mod tests {
                 agreement_score: None,
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
+                keyterms: Vec::new(),
             }],
             model_provenance: Vec::new(),
+            warnings: Vec::new(),
         };
         let candidates = vec![SpeakerCandidate {
             external_id: "customer-1".into(),
@@ -354,6 +331,7 @@ mod tests {
             language: None,
             utterances: Vec::new(),
             model_provenance: Vec::new(),
+            warnings: Vec::new(),
         };
         match_speakers(
             AudioInput {
@@ -375,6 +353,53 @@ mod tests {
                 .as_deref()
                 .is_some_and(|error| error.contains("no enrolled speaker candidates"))
         );
+    }
+
+    #[tokio::test]
+    async fn matching_webm_audio_sets_external_identity_and_display_name() {
+        let webm = include_bytes!("../tests/fixtures/tone.webm");
+        let mut transcript = Transcript {
+            status: sap_domain::TranscriptStatus::Final,
+            language: None,
+            utterances: vec![Utterance {
+                id: uuid::Uuid::new_v4(),
+                start_ms: 0,
+                end_ms: 400,
+                text: "hello".into(),
+                speaker: Some(sap_domain::Speaker {
+                    id: "speaker_00".into(),
+                    external_id: None,
+                    name: None,
+                }),
+                words: Vec::new(),
+                agreement_score: None,
+                flagged_for_review: false,
+                contested_spans: Vec::new(),
+                keyterms: Vec::new(),
+            }],
+            model_provenance: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let candidates = vec![SpeakerCandidate {
+            external_id: "customer-1".into(),
+            display_name: Some("Alex".into()),
+            embeddings: vec![vec![1.0, 0.0]],
+        }];
+        match_speakers(
+            AudioInput {
+                bytes: webm,
+                media_type: "audio/webm",
+            },
+            &mut transcript,
+            &candidates,
+            &ConstantEmbedder(vec![1.0, 0.0]),
+            DEFAULT_MATCH_THRESHOLD,
+        )
+        .await
+        .unwrap();
+        let speaker = transcript.utterances[0].speaker.as_ref().unwrap();
+        assert_eq!(speaker.external_id.as_deref(), Some("customer-1"));
+        assert_eq!(speaker.name.as_deref(), Some("Alex"));
     }
 
     fn wav_bytes() -> Vec<u8> {

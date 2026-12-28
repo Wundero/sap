@@ -108,9 +108,7 @@
             "type": "string"
           },
           "policy": {
-            "additionalProperties": true,
-            "description": "Transcription policy; supports qa_flag_threshold (0..=1) to override the review threshold for this request.",
-            "type": "object"
+            "$ref": "#/components/schemas/TranscribePolicy"
           },
           "voice": {
             "type": "string"
@@ -138,9 +136,7 @@
             "type": "string"
           },
           "policy": {
-            "additionalProperties": true,
-            "description": "Transcription policy; supports qa_flag_threshold (0..=1) to override the review threshold for this request.",
-            "type": "object"
+            "$ref": "#/components/schemas/TranscribePolicy"
           },
           "priority": {
             "type": "integer"
@@ -245,9 +241,7 @@
             "type": "string"
           },
           "policy": {
-            "additionalProperties": true,
-            "description": "Transcription policy; supports qa_flag_threshold (0..=1) to override the review threshold for this request.",
-            "type": "object"
+            "$ref": "#/components/schemas/TranscribePolicy"
           },
           "source": {
             "enum": [
@@ -285,9 +279,7 @@
             "type": "string"
           },
           "policy": {
-            "additionalProperties": true,
-            "description": "Transcription policy; supports qa_flag_threshold (0..=1) to override the review threshold for this request.",
-            "type": "object"
+            "$ref": "#/components/schemas/TranscribePolicy"
           }
         },
         "type": "object"
@@ -507,9 +499,7 @@
             "type": "array"
           },
           "policy": {
-            "additionalProperties": true,
-            "description": "Transcription policy; supports qa_flag_threshold (0..=1) to override the review threshold for this request.",
-            "type": "object"
+            "$ref": "#/components/schemas/TranscribePolicy"
           },
           "provisional": {
             "anyOf": [
@@ -749,6 +739,35 @@
         },
         "type": "object"
       },
+      "FindReplaceEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "replace": {
+            "default": false,
+            "type": "boolean"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "value"
+        ],
+        "type": "object"
+      },
       "Job": {
         "properties": {
           "audio_id": {
@@ -831,6 +850,63 @@
         },
         "required": [
           "job_ids"
+        ],
+        "type": "object"
+      },
+      "KeytermEntry": {
+        "oneOf": [
+          {
+            "maxLength": 128,
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "keys": {
+                "items": {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                "maxItems": 128,
+                "minItems": 1,
+                "type": "array"
+              }
+            },
+            "required": [
+              "keys"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "KeytermMatch": {
+        "properties": {
+          "confidence": {
+            "type": "number"
+          },
+          "end_index": {
+            "type": "integer"
+          },
+          "key": {
+            "type": "string"
+          },
+          "replaced": {
+            "type": "boolean"
+          },
+          "start_index": {
+            "type": "integer"
+          },
+          "value": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "value",
+          "start_index",
+          "end_index",
+          "confidence",
+          "replaced"
         ],
         "type": "object"
       },
@@ -1088,9 +1164,7 @@
             "type": "array"
           },
           "policy": {
-            "additionalProperties": true,
-            "description": "Transcription policy; supports qa_flag_threshold (0..=1) to override the review threshold for this request.",
-            "type": "object"
+            "$ref": "#/components/schemas/TranscribePolicy"
           },
           "provisional": {
             "anyOf": [
@@ -1479,9 +1553,7 @@
         "additionalProperties": false,
         "properties": {
           "policy": {
-            "additionalProperties": true,
-            "description": "Transcription policy; supports qa_flag_threshold (0..=1) to override the review threshold for this request.",
-            "type": "object"
+            "$ref": "#/components/schemas/TranscribePolicy"
           }
         },
         "type": "object"
@@ -1695,6 +1767,104 @@
         ],
         "type": "object"
       },
+      "TranscribePolicy": {
+        "additionalProperties": true,
+        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total; prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings. Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged.",
+        "properties": {
+          "channel_index": {
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "draft_hints": {
+            "default": false,
+            "type": "boolean"
+          },
+          "filter_filler_words": {
+            "default": false,
+            "type": "boolean"
+          },
+          "find_replace": {
+            "items": {
+              "$ref": "#/components/schemas/FindReplaceEntry"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "keyterms": {
+            "items": {
+              "$ref": "#/components/schemas/KeytermEntry"
+            },
+            "maxItems": 128,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max_speakers": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "min_speakers": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "mode": {
+            "description": "Premade mode name: pharmaceutical or legal.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "prompt": {
+            "maxLength": 512,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "speaker_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "speaker_match_threshold": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "stream_id": {
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "Transcript": {
         "properties": {
           "language": {
@@ -1720,6 +1890,12 @@
           "utterances": {
             "items": {
               "$ref": "#/components/schemas/TranscriptUtterance"
+            },
+            "type": "array"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
             },
             "type": "array"
           }
@@ -1879,6 +2055,12 @@
           "id": {
             "format": "uuid",
             "type": "string"
+          },
+          "keyterms": {
+            "items": {
+              "$ref": "#/components/schemas/KeytermMatch"
+            },
+            "type": "array"
           },
           "speaker": {
             "anyOf": [

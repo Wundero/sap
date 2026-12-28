@@ -436,6 +436,7 @@ fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
             agreement_score: None,
             flagged_for_review: false,
             contested_spans: Vec::new(),
+            keyterms: Vec::new(),
         }]
     };
     Transcript {
@@ -443,6 +444,7 @@ fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
         language: chunk.language.clone(),
         utterances,
         model_provenance: Vec::new(),
+        warnings: Vec::new(),
     }
 }
 
@@ -584,8 +586,10 @@ mod tests {
                     agreement_score: None,
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
                 }],
                 model_provenance: Vec::new(),
+                warnings: Vec::new(),
             })
         }
     }

@@ -1,12 +1,27 @@
 //! Shared speech processing operations used by live and asynchronous callers.
 
 mod correction;
+pub mod filler;
+pub mod find_replace;
+pub mod keyterms;
+pub mod modes;
+pub mod postprocess;
 mod provenance;
 pub mod qa;
+pub mod rewrite;
 mod rover;
+pub mod text;
 
 pub use correction::diff_fast_vs_accurate;
+pub use filler::{CROSS_LINGUAL_DEFAULT, FillerDeletion, filler_words, remove_fillers};
+pub use find_replace::{apply_find_replace, process_text};
+pub use keyterms::{annotate_keyterms, detect_keyterm_matches, expand_keyterms};
+pub use modes::{MergedRequest, ModeBundle, merge, resolve_policy};
+pub use postprocess::{
+    postprocess_transcript, postprocess_with, postprocess_with_filler, process_utterance,
+};
 pub use provenance::{ModelInfo, ensure_model_provenance, merge_model_provenance};
+pub use rewrite::{TextEdit, apply_text_edits, apply_utterance_edits, remap_offset};
 pub use rover::{
     PARAKEET_LANGUAGES, QWEN3_LANGUAGES, WHISPER_LANGUAGES, WeightedHypothesis, rover_vote,
     rover_vote_hypotheses, rover_vote_hypotheses_with_threshold,
@@ -18,7 +33,8 @@ use rover::{language_supported, normalize_language};
 mod speaker_match;
 
 pub use speaker_match::{
-    DEFAULT_MATCH_THRESHOLD, SpeakerCandidate, cosine_similarity, match_speakers,
+    DEFAULT_MATCH_THRESHOLD, MAX_EMBED_CLIP_SECONDS, SpeakerCandidate, cosine_similarity,
+    match_speakers,
 };
 
 use std::io::Cursor;
@@ -26,7 +42,8 @@ use std::io::Cursor;
 use async_trait::async_trait;
 use sap_audio::{io::AudioData, vad::VadDetector};
 use sap_domain::{
-    ModelPurpose, ModelStatus, Speaker, Transcript, TranscriptStatus, Utterance, Word,
+    FindReplaceEntry, KeytermEntry, ModelPurpose, ModelStatus, Speaker, Transcript,
+    TranscriptStatus, Utterance, Word, validate_keyterms, validate_prompt,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -52,12 +69,107 @@ pub struct TranscribePolicy {
     /// Whether untrusted client drafts may be supplied as final-pass hints.
     #[serde(default)]
     pub draft_hints: bool,
+    /// Correct spellings that bias recognition, optionally grouped by alternate spellings.
+    #[serde(default)]
+    pub keyterms: Option<Vec<KeytermEntry>>,
+    /// Short scene-setting description of the recording, passed to the primary model.
+    #[serde(default)]
+    pub prompt: Option<String>,
+    /// Find/replace post-processing rules applied to final transcript text.
+    #[serde(default)]
+    pub find_replace: Option<Vec<FindReplaceEntry>>,
+    /// Premade mode name selecting a static prompt/keyterm/find-replace bundle.
+    #[serde(default)]
+    pub mode: Option<String>,
+    /// Whether final transcript text removes filler words such as "um" and "uh".
+    #[serde(default)]
+    pub filter_filler_words: bool,
     /// Bounded untrusted hints assembled by the worker; never authoritative text.
     #[serde(skip)]
     pub hints: Vec<String>,
     /// Agreement threshold below which consensus utterances are flagged for review.
     #[serde(default)]
     pub qa_flag_threshold: Option<f64>,
+}
+
+impl TranscribePolicy {
+    /// Validates prompt and keyterm sizes without echoing patient data.
+    ///
+    /// # Errors
+    ///
+    /// Returns a generic validation message when a size limit is exceeded.
+    pub fn validate(&self) -> Result<(), String> {
+        validate_prompt(self.prompt.as_deref())?;
+        if let Some(keyterms) = &self.keyterms {
+            validate_keyterms(keyterms)?;
+        }
+        modes::validate_mode(self.mode.as_deref())?;
+        Ok(())
+    }
+
+    /// Returns an effective policy with the mode bundle merged into the request fields.
+    #[must_use]
+    pub fn resolved(&self) -> Self {
+        modes::resolve_policy(self)
+    }
+
+    /// Whether this policy requests keyterm biasing.
+    #[must_use]
+    pub fn has_keyterms(&self) -> bool {
+        self.keyterms
+            .as_ref()
+            .is_some_and(|terms| !terms.is_empty())
+    }
+
+    /// Whether this policy supplies a non-empty prompt.
+    #[must_use]
+    pub fn has_prompt(&self) -> bool {
+        self.prompt
+            .as_deref()
+            .is_some_and(|prompt| !prompt.trim().is_empty())
+    }
+}
+
+/// Validates a raw JSON processing policy from an API request.
+///
+/// Unknown policy fields remain allowed for queue, priority, and future options.
+/// Deserialization failures are deliberately generic so malformed keyterms or
+/// prompts are never echoed into errors or logs.
+///
+/// # Errors
+///
+/// Returns a generic validation message for an invalid policy or exceeded limit.
+pub fn validate_policy_json(policy: &serde_json::Value) -> Result<(), String> {
+    if policy.is_null() {
+        return Ok(());
+    }
+    if !policy.is_object() {
+        return Err("processing policy must be an object".into());
+    }
+    let parsed: TranscribePolicy = serde_json::from_value(policy.clone())
+        .map_err(|_| "invalid processing policy".to_owned())?;
+    parsed.validate()
+}
+
+fn unsupported_biasing_warnings(model: &str, policy: &TranscribePolicy) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if policy.has_keyterms() {
+        warnings.push(format!(
+            "{model} does not support keyterm biasing; keyterms ignored"
+        ));
+    }
+    if policy.has_prompt() {
+        warnings.push(format!("{model} does not support prompts; prompt ignored"));
+    }
+    warnings
+}
+
+fn push_unique(target: &mut Vec<String>, values: impl IntoIterator<Item = String>) {
+    for value in values {
+        if !target.contains(&value) {
+            target.push(value);
+        }
+    }
 }
 
 /// Audio input for a processing operation.
@@ -142,6 +254,7 @@ impl Transcriber for ChunkedTranscriber {
         let mut utterances = Vec::new();
         let mut language = None;
         let mut provenance = Vec::new();
+        let mut warnings = Vec::new();
         let mut offset_ms = 0_u64;
         for chunk in audio.bytes.chunks(64 * 1024) {
             decoder.push(chunk).await?;
@@ -157,6 +270,7 @@ impl Transcriber for ChunkedTranscriber {
                     &mut utterances,
                     &mut language,
                     &mut provenance,
+                    &mut warnings,
                 )
                 .await?;
                 offset_ms += u64::try_from(window.len() * 1000 / 16_000).unwrap_or(0);
@@ -178,6 +292,7 @@ impl Transcriber for ChunkedTranscriber {
                 &mut utterances,
                 &mut language,
                 &mut provenance,
+                &mut warnings,
             )
             .await?;
             offset_ms += u64::try_from(window.len() * 1000 / 16_000).unwrap_or(0);
@@ -187,6 +302,7 @@ impl Transcriber for ChunkedTranscriber {
             language,
             utterances,
             model_provenance: provenance,
+            warnings,
         };
         if transcript.model_provenance.is_empty() {
             let skipped = self.inner.models().into_iter().map(|model| {
@@ -221,6 +337,7 @@ async fn transcribe_window(
     utterances: &mut Vec<Utterance>,
     language: &mut Option<String>,
     provenance: &mut Vec<sap_domain::ModelProvenance>,
+    warnings: &mut Vec<String>,
 ) -> Result<(), TranscribeError> {
     if pcm.is_empty() || !window_has_speech(pcm) {
         return Ok(());
@@ -240,6 +357,7 @@ async fn transcribe_window(
     if language.is_none() {
         *language = part.language.take();
     }
+    push_unique(warnings, part.warnings);
     for mut utterance in part.utterances {
         utterance.start_ms += offset_ms;
         utterance.end_ms += offset_ms;
@@ -449,12 +567,14 @@ fn combine_model_results(
     failure_prefix: &str,
 ) -> Result<Transcript, TranscribeError> {
     let mut hypotheses = Vec::new();
+    let mut warnings = Vec::new();
     let mut errors = Vec::new();
     let mut failures = Vec::new();
     for (index, (result, (model, weight))) in results.into_iter().zip(models).enumerate() {
         match result {
             Ok(mut transcript) => {
                 ensure_model_provenance(&mut transcript, &identities[index], ModelPurpose::Asr);
+                push_unique(&mut warnings, transcript.warnings.clone());
                 hypotheses.push(WeightedHypothesis {
                     transcript,
                     weight: *weight,
@@ -485,6 +605,7 @@ fn combine_model_results(
     } else {
         rover_vote_hypotheses_with_threshold(hypotheses, qa_flag_threshold)?
     };
+    push_unique(&mut transcript.warnings, warnings);
     merge_model_provenance(&mut transcript.model_provenance, failures);
     Ok(transcript)
 }
@@ -597,10 +718,11 @@ impl Diarizer for HttpDiarizer {
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
     ) -> Result<Vec<DiarizationTurn>, TranscribeError> {
+        let wav = decode_to_wav(audio.bytes, audio.media_type).await?;
         let mut request = apply_bearer(
             self.client
                 .post(format!("{}/diarize", self.base_url))
-                .body(audio.bytes.to_vec()),
+                .body(wav),
             self.token.as_deref(),
         );
         if let Some(min) = policy.min_speakers {
@@ -662,7 +784,12 @@ impl Transcriber for ProcessingPipeline {
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
-        let mut transcript = self.transcriber.transcribe(audio, policy).await?;
+        let wav = decode_to_wav(audio.bytes, audio.media_type).await?;
+        let decoded = AudioInput {
+            bytes: &wav,
+            media_type: "audio/wav",
+        };
+        let mut transcript = self.transcriber.transcribe(decoded, policy).await?;
         ensure_model_provenance(
             &mut transcript,
             &self.transcriber.models(),
@@ -670,15 +797,7 @@ impl Transcriber for ProcessingPipeline {
         );
         if let Some(diarizer) = &self.diarizer {
             let model = diarizer.model();
-            let turns = diarizer
-                .diarize(
-                    AudioInput {
-                        bytes: audio.bytes,
-                        media_type: audio.media_type,
-                    },
-                    policy,
-                )
-                .await?;
+            let turns = diarizer.diarize(decoded, policy).await?;
             merge_model_provenance(
                 &mut transcript.model_provenance,
                 [model.provenance(ModelPurpose::Diarization, ModelStatus::Succeeded, None)],
@@ -778,6 +897,7 @@ fn assign_speakers(utterances: &mut Vec<Utterance>, turns: &[DiarizationTurn]) {
                     .filter(|span| span.start_ms <= end_ms && span.end_ms >= start_ms)
                     .cloned()
                     .collect(),
+                keyterms: Vec::new(),
             });
         }
     }
@@ -896,9 +1016,12 @@ impl Embedder for HttpEmbedder {
     }
 }
 
-/// Decodes encoded audio to mono 16 kHz WAV bytes using `ffmpeg`.
+/// Decodes encoded audio to mono 16 kHz signed 16-bit WAV bytes.
 #[tracing::instrument(skip_all, level = "debug", fields(bytes = bytes.len(), media_type))]
 pub async fn decode_to_wav(bytes: &[u8], media_type: &str) -> Result<Vec<u8>, TranscribeError> {
+    if is_canonical_wav_pcm16k(bytes) {
+        return Ok(bytes.to_vec());
+    }
     pcm16k_to_wav(&decode_pcm16k(bytes, media_type).await?)
 }
 
@@ -974,9 +1097,35 @@ async fn run_ffmpeg(bytes: &[u8], format: &str) -> Result<Vec<u8>, TranscribeErr
     Ok(output)
 }
 
+fn is_canonical_wav_spec(spec: &hound::WavSpec) -> bool {
+    spec.channels == 1
+        && spec.sample_rate == 16_000
+        && spec.bits_per_sample == 16
+        && spec.sample_format == hound::SampleFormat::Int
+}
+
+fn is_canonical_wav_pcm16k(bytes: &[u8]) -> bool {
+    hound::WavReader::new(Cursor::new(bytes))
+        .is_ok_and(|reader| is_canonical_wav_spec(&reader.spec()))
+}
+
+fn decode_canonical_wav_pcm16k(bytes: &[u8]) -> Option<Vec<i16>> {
+    let mut reader = hound::WavReader::new(Cursor::new(bytes)).ok()?;
+    if !is_canonical_wav_spec(&reader.spec()) {
+        return None;
+    }
+    reader.samples::<i16>().collect::<Result<Vec<_>, _>>().ok()
+}
+
 /// Decodes encoded audio to mono 16 kHz signed 16-bit PCM samples.
 #[tracing::instrument(skip_all, level = "debug", fields(bytes = bytes.len(), media_type = _media_type))]
 pub async fn decode_pcm16k(bytes: &[u8], _media_type: &str) -> Result<Vec<i16>, TranscribeError> {
+    let owned = bytes.to_vec();
+    if let Ok(Some(samples)) =
+        tokio::task::spawn_blocking(move || decode_canonical_wav_pcm16k(&owned)).await
+    {
+        return Ok(samples);
+    }
     let owned = bytes.to_vec();
     if let Ok(Ok(samples)) =
         tokio::task::spawn_blocking(move || symphonia_decode_pcm16k(&owned)).await
@@ -1478,6 +1627,16 @@ impl Transcriber for PrimaryHttpTranscriber {
                 "text": format!("The language is {language}.")
             }));
         }
+        if let Some(prompt) = policy.prompt.as_deref().filter(|value| !value.is_empty()) {
+            let capped: String = prompt.chars().take(sap_domain::MAX_PROMPT_CHARS).collect();
+            content.push(json!({"type": "text", "text": capped}));
+        }
+        if let Some(terms) = expand_keyterms(policy.keyterms.as_deref()) {
+            content.push(json!({
+                "type": "text",
+                "text": format!("Use these key terms for guidance: {}", terms.join(","))
+            }));
+        }
         if !policy.hints.is_empty() {
             content.push(json!({
                 "type": "text",
@@ -1572,12 +1731,14 @@ impl Transcriber for PrimaryHttpTranscriber {
                 agreement_score: None,
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
+                keyterms: Vec::new(),
             }],
             model_provenance: vec![self.model.provenance(
                 ModelPurpose::Asr,
                 ModelStatus::Succeeded,
                 None,
             )],
+            warnings: Vec::new(),
         })
     }
 
@@ -1631,8 +1792,9 @@ impl TertiaryHttpTranscriber {
     /// Creates a client targeting `/asr`.
     #[must_use]
     pub fn new(base_url: impl Into<String>) -> Self {
-        let inner =
-            SecondaryHttpTranscriber::new(base_url).with_model("parakeet-tdt", "0.6b-v3-int8");
+        let inner = SecondaryHttpTranscriber::new(base_url)
+            .with_model("parakeet-tdt", "0.6b-v3-int8")
+            .with_label("tertiary ASR");
         Self { inner }
     }
 
@@ -1696,6 +1858,7 @@ pub struct SecondaryHttpTranscriber {
     base_url: String,
     token: Option<String>,
     model: ModelInfo,
+    label: &'static str,
 }
 
 impl SecondaryHttpTranscriber {
@@ -1707,6 +1870,7 @@ impl SecondaryHttpTranscriber {
             base_url: base_url.into().trim_end_matches('/').to_owned(),
             token: None,
             model: ModelInfo::new("whisper-large-v3", "large-v3"),
+            label: "secondary ASR",
         }
     }
 
@@ -1728,6 +1892,11 @@ impl SecondaryHttpTranscriber {
     #[must_use]
     pub fn with_manifest_id(mut self, manifest_id: impl Into<String>) -> Self {
         self.model = self.model.with_manifest_id(manifest_id);
+        self
+    }
+
+    fn with_label(mut self, label: &'static str) -> Self {
+        self.label = label;
         self
     }
 }
@@ -1815,12 +1984,14 @@ impl Transcriber for SecondaryHttpTranscriber {
                 agreement_score: None,
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
+                keyterms: Vec::new(),
             }],
             model_provenance: vec![self.model.provenance(
                 ModelPurpose::Asr,
                 ModelStatus::Succeeded,
                 None,
             )],
+            warnings: unsupported_biasing_warnings(self.label, policy),
         })
     }
 
@@ -1876,12 +2047,14 @@ impl Transcriber for SecondaryHttpTranscriber {
                 agreement_score: None,
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
+                keyterms: Vec::new(),
             }],
             model_provenance: vec![self.model.provenance(
                 ModelPurpose::Asr,
                 ModelStatus::Succeeded,
                 None,
             )],
+            warnings: unsupported_biasing_warnings(self.label, policy),
         })
     }
 }
@@ -2144,8 +2317,10 @@ mod tests {
                     agreement_score: None,
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
                 }],
                 model_provenance: Vec::new(),
+                warnings: Vec::new(),
             })
         }
 
@@ -2235,10 +2410,11 @@ mod tests {
             }),
             Some(Box::new(FixedDiarizer)),
         );
+        let wav = pcm16k_to_wav(&[0_i16; 160]).unwrap();
         let transcript = pipeline
             .transcribe(
                 AudioInput {
-                    bytes: b"audio",
+                    bytes: &wav,
                     media_type: "audio/wav",
                 },
                 &TranscribePolicy::default(),
@@ -2317,10 +2493,11 @@ mod tests {
             })))
             .mount(&server)
             .await;
+        let wav = pcm16k_to_wav(&[0; 160]).unwrap();
         let turns = HttpDiarizer::new(server.uri())
             .diarize(
                 AudioInput {
-                    bytes: b"audio",
+                    bytes: &wav,
                     media_type: "audio/wav",
                 },
                 &TranscribePolicy {
@@ -2357,6 +2534,7 @@ mod tests {
                     estimated: false,
                 },
             ],
+            keyterms: Vec::new(),
         }];
         assign_speakers(&mut utterances, &turns);
         assert_eq!(utterances.len(), 2);
@@ -2389,6 +2567,7 @@ mod tests {
             agreement_score: None,
             flagged_for_review: false,
             contested_spans: Vec::new(),
+            keyterms: Vec::new(),
         }];
         assign_speakers(&mut utterances, &turns);
         assert_eq!(utterances[0].speaker.as_ref().unwrap().id, "b");
@@ -2558,6 +2737,174 @@ mod tests {
         let speech_start = (19.0 * 16_000.0) as usize;
         assert!(end > min_cut, "cut was {end}");
         assert!(end < speech_start, "cut was {end}");
+    }
+
+    #[test]
+    fn policy_validation_rejects_oversized_prompt_and_keyterms_without_echoing_values() {
+        let secret = "patient-secret";
+        let prompt = serde_json::json!({"prompt": secret.repeat(100)});
+        let error = validate_policy_json(&prompt).unwrap_err();
+        assert!(error.contains("prompt exceeds"));
+        assert!(!error.contains(secret));
+
+        let keyterms = serde_json::json!({"keyterms": [secret.repeat(20)]});
+        let error = validate_policy_json(&keyterms).unwrap_err();
+        assert!(error.contains("spelling exceeds"));
+        assert!(!error.contains(secret));
+
+        let malformed = serde_json::json!({"keyterms": secret});
+        let error = validate_policy_json(&malformed).unwrap_err();
+        assert_eq!(error, "invalid processing policy");
+        assert!(!error.contains(secret));
+
+        let malformed_find_replace = serde_json::json!({"find_replace": secret});
+        let error = validate_policy_json(&malformed_find_replace).unwrap_err();
+        assert_eq!(error, "invalid processing policy");
+        assert!(!error.contains(secret));
+
+        let unknown_mode =
+            validate_policy_json(&serde_json::json!({"mode": "unknown"})).unwrap_err();
+        assert!(unknown_mode.contains("unknown mode"));
+        assert!(unknown_mode.contains("pharmaceutical, legal"));
+
+        let valid = serde_json::json!({
+            "keyterms": ["CBT", {"keys": ["CBT", "see BT"]}],
+            "prompt": "A clinical intake conversation.",
+            "mode": "pharmaceutical",
+            "filter_filler_words": true,
+            "find_replace": [
+                {"key": "CBT", "value": "cognitive behavioural therapy", "replace": true},
+                {"key": "see BT", "value": "CBT", "replace": false, "keys": ["see bee tee"]}
+            ],
+            "queue": "premium",
+            "priority": 2
+        });
+        assert!(validate_policy_json(&valid).is_ok());
+        assert!(validate_policy_json(&serde_json::Value::Null).is_ok());
+    }
+
+    #[tokio::test]
+    async fn primary_client_sends_prompt_and_keyterm_guidance() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{
+                    "message": {"content": "hello world"},
+                    "logprobs": []
+                }]
+            })))
+            .mount(&server)
+            .await;
+        let transcriber = PrimaryHttpTranscriber::new(server.uri());
+        let result = transcriber
+            .transcribe(
+                AudioInput {
+                    bytes: b"not wav",
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy {
+                    prompt: Some("A board meeting about drug safety.".into()),
+                    keyterms: Some(vec![
+                        KeytermEntry::Group {
+                            keys: vec!["CBT".into(), "see BT".into()],
+                        },
+                        KeytermEntry::Plain("alpha".into()),
+                    ]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.utterances[0].text, "hello world");
+        assert!(result.warnings.is_empty());
+
+        let requests = server.received_requests().await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        let content = body["messages"][0]["content"].as_array().unwrap();
+        let texts: Vec<&str> = content
+            .iter()
+            .filter_map(|item| item["text"].as_str())
+            .collect();
+        assert_eq!(texts[0], "Transcribe the audio.");
+        assert_eq!(texts[1], "A board meeting about drug safety.");
+        assert_eq!(
+            texts[2],
+            "Use these key terms for guidance: see BT,alpha,CBT"
+        );
+    }
+
+    #[tokio::test]
+    async fn primary_client_truncates_overlong_prompt_on_char_boundary() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{
+                    "message": {"content": "ok"},
+                    "logprobs": []
+                }]
+            })))
+            .mount(&server)
+            .await;
+        let long_prompt = "é".repeat(sap_domain::MAX_PROMPT_CHARS + 5);
+        PrimaryHttpTranscriber::new(server.uri())
+            .transcribe(
+                AudioInput {
+                    bytes: b"not wav",
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy {
+                    prompt: Some(long_prompt),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let requests = server.received_requests().await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        let prompt = body["messages"][0]["content"].as_array().unwrap()[2]["text"]
+            .as_str()
+            .unwrap();
+        assert_eq!(prompt.chars().count(), sap_domain::MAX_PROMPT_CHARS);
+        assert_eq!(prompt.len(), sap_domain::MAX_PROMPT_CHARS * 2);
+    }
+
+    #[tokio::test]
+    async fn secondary_client_reports_unsupported_biasing() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/asr"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "text": "hello",
+                "language": "en",
+                "tokens": []
+            })))
+            .mount(&server)
+            .await;
+        let transcript = SecondaryHttpTranscriber::new(server.uri())
+            .transcribe(
+                AudioInput {
+                    bytes: b"not wav",
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy {
+                    prompt: Some("scene".into()),
+                    keyterms: Some(vec![KeytermEntry::Plain("alpha".into())]),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            transcript.warnings,
+            vec![
+                "secondary ASR does not support keyterm biasing; keyterms ignored".to_owned(),
+                "secondary ASR does not support prompts; prompt ignored".to_owned(),
+            ]
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert!(!String::from_utf8_lossy(&requests[0].body).contains("alpha"));
     }
 
     #[test]
@@ -2831,8 +3178,10 @@ mod tests {
                     agreement_score: None,
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
                 }],
                 model_provenance: Vec::new(),
+                warnings: Vec::new(),
             })
         }
 
@@ -3101,5 +3450,155 @@ mod tests {
             .unwrap();
         assert_eq!(result.utterances[0].agreement_score, None);
         assert!(!result.utterances[0].flagged_for_review);
+    }
+
+    const WEBM_FIXTURE: &[u8] = include_bytes!("../tests/fixtures/tone.webm");
+
+    type CapturedAudio = std::sync::Arc<std::sync::Mutex<Option<(Vec<u8>, String)>>>;
+
+    struct CapturingTranscriber(CapturedAudio);
+
+    #[async_trait]
+    impl Transcriber for CapturingTranscriber {
+        async fn transcribe(
+            &self,
+            audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<Transcript, TranscribeError> {
+            *self.0.lock().unwrap() = Some((audio.bytes.to_vec(), audio.media_type.to_owned()));
+            Ok(Transcript {
+                status: TranscriptStatus::Final,
+                language: Some("en".into()),
+                utterances: vec![Utterance {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: 500,
+                    text: "hello".into(),
+                    speaker: None,
+                    words: vec![Word {
+                        id: uuid::Uuid::new_v4(),
+                        start_ms: 0,
+                        end_ms: 500,
+                        text: "hello".into(),
+                        confidence: None,
+                        estimated: false,
+                    }],
+                    agreement_score: None,
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
+                }],
+                model_provenance: Vec::new(),
+                warnings: Vec::new(),
+            })
+        }
+    }
+
+    struct CapturingDiarizer(CapturedAudio);
+
+    #[async_trait]
+    impl Diarizer for CapturingDiarizer {
+        async fn diarize(
+            &self,
+            audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<Vec<DiarizationTurn>, TranscribeError> {
+            *self.0.lock().unwrap() = Some((audio.bytes.to_vec(), audio.media_type.to_owned()));
+            Ok(vec![DiarizationTurn {
+                start_ms: 0,
+                end_ms: 500,
+                speaker: "speaker_00".into(),
+            }])
+        }
+    }
+
+    #[tokio::test]
+    async fn pipeline_shares_decoded_wav_with_transcriber_and_diarizer() {
+        let transcriber_seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let diarizer_seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let pipeline = ProcessingPipeline::new(
+            Box::new(CapturingTranscriber(transcriber_seen.clone())),
+            Some(Box::new(CapturingDiarizer(diarizer_seen.clone()))),
+        );
+        let transcript = pipeline
+            .transcribe(
+                AudioInput {
+                    bytes: WEBM_FIXTURE,
+                    media_type: "audio/webm",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            transcript.utterances[0].speaker.as_ref().unwrap().id,
+            "speaker_00"
+        );
+        let transcriber_audio = transcriber_seen.lock().unwrap().clone().unwrap();
+        let diarizer_audio = diarizer_seen.lock().unwrap().clone().unwrap();
+        assert_eq!(transcriber_audio, diarizer_audio);
+        assert_eq!(transcriber_audio.1, "audio/wav");
+        assert!(transcriber_audio.0.starts_with(b"RIFF"));
+        let reader = hound::WavReader::new(Cursor::new(&transcriber_audio.0)).unwrap();
+        assert_eq!(reader.spec().sample_rate, 16_000);
+        assert_eq!(reader.spec().channels, 1);
+    }
+
+    #[tokio::test]
+    async fn http_diarizer_converts_webm_to_16k_wav() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/diarize"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(serde_json::json!({"turns": []})),
+            )
+            .mount(&server)
+            .await;
+        HttpDiarizer::new(server.uri())
+            .diarize(
+                AudioInput {
+                    bytes: WEBM_FIXTURE,
+                    media_type: "audio/webm",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 1);
+        let body = &requests[0].body;
+        assert!(body.starts_with(b"RIFF"));
+        let reader = hound::WavReader::new(Cursor::new(body)).unwrap();
+        assert_eq!(reader.spec().sample_rate, 16_000);
+        assert_eq!(reader.spec().channels, 1);
+    }
+
+    fn wav_at_rate(sample_rate: u32, samples: &[i16]) -> Vec<u8> {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut bytes = Vec::new();
+        let mut writer = hound::WavWriter::new(Cursor::new(&mut bytes), spec).unwrap();
+        for sample in samples {
+            writer.write_sample(*sample).unwrap();
+        }
+        writer.finalize().unwrap();
+        bytes
+    }
+
+    #[tokio::test]
+    async fn decodes_48khz_wav_to_16k_with_correct_duration() {
+        let wav = wav_at_rate(48_000, &vec![0_i16; 48_000]);
+        let decoded = decode_pcm16k(&wav, "audio/wav").await.unwrap();
+        assert!(
+            (decoded.len() as i64 - 16_000).abs() <= 100,
+            "decoded {} samples",
+            decoded.len()
+        );
+        let duration = audio_duration_ms(&wav, "audio/wav").await.unwrap();
+        assert!((duration as i64 - 1000).abs() <= 10, "duration {duration}");
     }
 }

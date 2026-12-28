@@ -16,6 +16,46 @@ import {
   type Transcript,
 } from "./transcript";
 
+export type KeytermEntry = string | { keys: string[] };
+
+export interface FindReplaceEntry {
+  key: string;
+  value: string;
+  replace?: boolean;
+  keys?: string[] | null;
+}
+
+export interface KeytermMatch {
+  key: string;
+  value: string;
+  start_index: number;
+  end_index: number;
+  confidence: number;
+  replaced: boolean;
+}
+
+export interface TranscribePolicy {
+  language?: string | null;
+  min_speakers?: number | null;
+  max_speakers?: number | null;
+  stream_id?: number | null;
+  channel_index?: number | null;
+  speaker_ids?: string[];
+  speaker_match_threshold?: number | null;
+  draft_hints?: boolean;
+  /** Up to 128 entries, 128 characters per spelling, 2048 characters total. */
+  keyterms?: KeytermEntry[] | null;
+  /** Short scene-setting description, up to 512 characters. */
+  prompt?: string | null;
+  /** Find/replace rules applied to final transcript text. */
+  find_replace?: FindReplaceEntry[] | null;
+  /** Premade mode name: "pharmaceutical" or "legal". */
+  mode?: string | null;
+  /** Remove standalone filler words from final transcript text. Defaults to false. */
+  filter_filler_words?: boolean;
+  [key: string]: unknown;
+}
+
 export type RecordingSource = "live" | "upload";
 export type RecordingStatus =
   | "recording"
@@ -105,7 +145,7 @@ export interface RecordingSnapshot {
   session_id: string;
   destination: string;
   media_type: string;
-  policy: Record<string, unknown>;
+  policy: TranscribePolicy;
   draft_mode: "server" | "client";
   expected_size_bytes: number | null;
   checksum_sha256: string | null;
@@ -132,7 +172,7 @@ export interface CreateRecordingRequest {
   title?: string;
   destination?: string;
   media_type?: string;
-  policy?: Record<string, unknown>;
+  policy?: TranscribePolicy;
   draft_mode?: "server" | "client";
   expected_size_bytes?: number;
   checksum_sha256?: string;
@@ -245,7 +285,7 @@ export class RecordingsClient {
     );
   }
 
-  public async retry(id: string, policy?: Record<string, unknown>): Promise<unknown> {
+  public async retry(id: string, policy?: TranscribePolicy): Promise<unknown> {
     return this.transport.json(`/v1/recordings/${encodeURIComponent(id)}/transcriptions`, {
       method: "POST",
       body: JSON.stringify(policy === undefined ? {} : { policy }),
@@ -582,7 +622,7 @@ export interface RecordingUploadOptions {
   title?: string;
   destination?: string;
   mediaType?: string;
-  policy?: Record<string, unknown>;
+  policy?: TranscribePolicy;
   draftMode?: "server" | "client";
   grant?: DelegatedGrantRequest;
   checksumSha256?: string;

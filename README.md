@@ -22,26 +22,33 @@ See [docs/specs/2026-12-23-unified-platform-design.md](docs/specs/2026-12-23-uni
 
 ## Quick start
 
-```bash
-docker compose -f docker/platform-compose.yml up -d
+Build and start Postgres, SeaweedFS, and the `sap-server` API container:
 
-DATABASE_URL=postgres://sap:sap@localhost:5432/sap \
-SAP_ROLES=api,worker \
-SAP_ASR_URL=http://localhost:8081 \
-cargo run -p sap-server
+```bash
+docker compose -f docker/platform-compose.yml up -d --build
+curl http://localhost:8080/health
 ```
 
-Upload audio, create a job, and read the result:
+This core stack has no worker or model services, so the requests below only upload audio
+and queue a job; it stays queued until a worker and model profiles are started as shown
+in [platform-deployment.md](docs/platform-deployment.md).
+
+Follow [platform-deployment.md](docs/platform-deployment.md#first-time-credential-setup)
+to bootstrap the first sysadmin and app credentials, then run requests with the app key:
 
 ```bash
-curl -X POST http://localhost:8080/v1/audio -H 'Content-Type: audio/wav' --data-binary @sample.wav
-curl -X POST http://localhost:8080/v1/jobs -H 'Content-Type: application/json' \
+curl -X POST http://localhost:8080/v1/audio \
+  -H "Authorization: Bearer $APP_KEY" -H 'Content-Type: audio/wav' \
+  --data-binary @sample.wav
+curl -X POST http://localhost:8080/v1/jobs \
+  -H "Authorization: Bearer $APP_KEY" -H 'Content-Type: application/json' \
   -d '{"audio_id":"<id>","policy":{"language":"en"}}'
-curl http://localhost:8080/v1/jobs/<job_id>
+curl -H "Authorization: Bearer $APP_KEY" http://localhost:8080/v1/jobs/<job_id>
 ```
 
-Server-mode live sessions and conversations decode audio with `ffmpeg`, which must be on
-the path of the process handling real-time audio.
+The same page covers the full Compose stack with optional GPU profiles, worker setup, and
+a local run on the RTX 4090 machine. Server-mode live sessions and conversations decode
+audio with `ffmpeg`; the container image includes it, and host runs need it on `PATH`.
 
 ## Features
 
@@ -64,6 +71,7 @@ the path of the process handling real-time audio.
 | [Unified design](docs/specs/2026-12-23-unified-platform-design.md) | Target design and decisions |
 | [Repository audit](docs/specs/2026-12-23-repo-audit.md) | Old architecture audit |
 | [Configuration](docs/platform-configuration.md) | TOML and environment reference |
+| [Deployment](docs/platform-deployment.md) | Container image, Compose profiles, RTX 4090 run, credentials |
 | [Testing](docs/platform-testing.md) | Postgres and SeaweedFS test containers |
 | [Long-session E2E](docs/long-session-e2e.md) | Local hour/2-3h recording path and fake-model test |
 | [Sessions](docs/sessions.md) | Streaming input, drafts, provisional/final transcripts |
@@ -85,7 +93,7 @@ crates/      sap-domain, sap-store, sap-worker, sap-audio-store, sap-processing,
 services/    sap (API+worker binary), onnx-whisper, onnx-parakeet, onnx-diarization,
              plus separately built model services (vllm-qwen3-asr, vllm-qwen3-tts, torch-chatterbox)
 packages/    sap-client-sdk (reliable browser capture)
-docker/      platform-compose.yml with Postgres and SeaweedFS
+docker/      platform-compose.yml with the server, Postgres, SeaweedFS, and model services
 docs/        unified platform documentation
 ```
 

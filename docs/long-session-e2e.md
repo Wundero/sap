@@ -82,10 +82,12 @@ API path differs from production by using the in-process test API/worker harness
    ```
 
 2. Start Postgres and the ONNX services (Whisper, Parakeet, and diarization with its
-   embedding model). The `asr` compose profile publishes them on loopback only:
+   embedding model). The `asr` and `diarization` compose profiles publish them on
+   loopback only:
 
    ```bash
-   docker compose -f docker/platform-compose.yml --profile asr up -d --build \
+   docker compose -f docker/platform-compose.yml \
+     --profile asr --profile diarization up -d --build \
      postgres onnx-whisper onnx-parakeet onnx-diarization
    ```
 

@@ -627,6 +627,7 @@ async fn session_api_validates_and_exposes_rolling_correction() {
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: None,
+        pipeline: None,
         tts: None,
         agent: None,
         acoustic_wake: None,

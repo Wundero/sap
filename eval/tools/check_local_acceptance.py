@@ -10,8 +10,21 @@ def load(path):
     return json.loads(Path(path).read_text())
 
 
-def check(criteria, corpus, run, report, required_models=None):
-    """Return (failures, lines) for one local run against acceptance criteria."""
+def reference_segments(item, data_dir):
+    reference = item["reference"]
+    if "segments" in reference:
+        return reference["segments"]
+    file = reference.get("file")
+    if not file or not data_dir:
+        return None
+    path = Path(data_dir) / file["path"]
+    if not path.is_file():
+        return None
+    return load(path)["segments"]
+
+
+def check(criteria, corpus, run, report, required_models=None, data_dir=None):
+    """Return (failures, lines, transcripts) for a local run against criteria."""
     failures = []
     lines = []
     if report.get("corpus_version") != criteria["corpus_version"]:
@@ -44,7 +57,8 @@ def check(criteria, corpus, run, report, required_models=None):
                 f"required model {name} has {system['missing_items']} missing item(s)"
             )
         model_groups = {
-            f"{group['domain']}/{group['language']}" for group in system.get("groups", [])
+            f"{group['domain']}/{group['language']}"
+            for group in system.get("groups", [])
         }
         unsupported_groups = {
             f"{group['domain']}/{group['language']}"
@@ -77,15 +91,16 @@ def check(criteria, corpus, run, report, required_models=None):
                 for item in corpus["items"]:
                     if item["reference"]["kind"] != "human_verified":
                         continue
-                    languages = {
-                        segment["language"]
-                        for segment in item["reference"]["segments"]
-                    }
-                    if all(
-                        f"{item['domain']}/{language}" in unsupported_groups
-                        for language in languages
-                    ):
-                        continue
+                    segments = reference_segments(item, data_dir)
+                    if segments:
+                        languages = {
+                            segment["language"] for segment in segments
+                        }
+                        if all(
+                            f"{item['domain']}/{language}" in unsupported_groups
+                            for language in languages
+                        ):
+                            continue
                     result = run["systems"].get(name, {}).get(item["id"])
                     if not result or result.get("error") or result.get("transcript") is None:
                         failures.append(f"{name} failed on {item['id']}")
@@ -151,12 +166,14 @@ def check(criteria, corpus, run, report, required_models=None):
             )
 
     transcripts = transcript_lines(
-        criteria, corpus, run, threshold_groups, transcript_system
+        criteria, corpus, run, threshold_groups, transcript_system, data_dir
     )
     return failures, lines, transcripts
 
 
-def transcript_lines(criteria, corpus, run, threshold_groups, transcript_system):
+def transcript_lines(
+    criteria, corpus, run, threshold_groups, transcript_system, data_dir=None
+):
     if transcript_system is None:
         return []
     lines = []
@@ -164,13 +181,18 @@ def transcript_lines(criteria, corpus, run, threshold_groups, transcript_system)
     for item in corpus["items"]:
         if item["origin"] != "natural":
             continue
-        key = (item["domain"], item["reference"]["segments"][0]["language"])
+        segments = reference_segments(item, data_dir)
+        if not segments:
+            lines.append(
+                f"cannot display reference for {item['id']}: "
+                "externalized reference file unavailable (pass --data-dir)"
+            )
+            continue
+        key = (item["domain"], segments[0]["language"])
         if key in seen or f"{key[0]}/{key[1]}" not in threshold_groups:
             continue
         seen.add(key)
-        reference = " ".join(
-            segment["text"] for segment in item["reference"]["segments"]
-        )
+        reference = " ".join(segment["text"] for segment in segments)
         transcript = (
             run.get("systems", {})
             .get(transcript_system, {})
@@ -189,6 +211,9 @@ def main():
     parser.add_argument("--run", required=True)
     parser.add_argument("--report", required=True)
     parser.add_argument(
+        "--data-dir", help="data directory for externalized reference files"
+    )
+    parser.add_argument(
         "--criteria", default="eval/acceptance.json", help="acceptance JSON file"
     )
     parser.add_argument(
@@ -203,7 +228,7 @@ def main():
     run = load(args.run)
     report = load(args.report)
     failures, lines, transcripts = check(
-        criteria, corpus, run, report, args.model
+        criteria, corpus, run, report, args.model, args.data_dir
     )
     for line in lines:
         print(line)

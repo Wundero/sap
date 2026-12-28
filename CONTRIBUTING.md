@@ -51,8 +51,10 @@ See [docs/platform-testing.md](docs/platform-testing.md) for database and S3 tes
 2. Use [Conventional Commits](https://www.conventionalcommits.org/) for commit messages.
 3. Sign your commits with a verified GPG or SSH key; `main` requires signed commits.
 4. Keep changes focused and update tests and documentation when behavior changes.
-5. Ensure all CI checks pass and resolve review conversations before merging.
-6. Link related issues in the PR description using `Fixes #123` or `Closes #123`.
+5. Add a change file under `.changeset/` for user-visible package changes; see
+   [docs/releasing.md](docs/releasing.md).
+6. Ensure all CI checks pass and resolve review conversations before merging.
+7. Link related issues in the PR description using `Fixes #123` or `Closes #123`.
 
 ## License
 

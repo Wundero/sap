@@ -13,17 +13,22 @@
   normalized to a base code (`zh-CN`/`zh` and a few aliases like `fil`/`tl` match), weighted
   language voting picks the consensus language, and only hypotheses in that language merge.
   A hypothesis with no detected language may merge only when its model declares support for
-  the consensus language. `rover_vote` remains as an unrestricted-capability wrapper around
-  `rover_vote_hypotheses`. Evaluation rescoring maps saved `ModelKind` values to the same
-  capability lists so re-voting matches production.
+  the consensus language (unrestricted models always qualify, so `rover_vote` keeps the
+  votes of unlabeled hypotheses). `rover_vote` remains as an unrestricted-capability wrapper
+  around `rover_vote_hypotheses`. Evaluation rescoring maps saved `ModelKind` values to the
+  same capability lists so re-voting matches production, and derives fallback words from
+  saved chunk text when old captures have no word list.
 - **Parakeet/Whisper services no longer default a missing `X-Language` to `en`**; missing
   or `auto` headers stay unknown, so Parakeet does not falsely report English for source
   requests without a language hint.
-- **No-space text aligns per character**: words containing Han, kana, Thai, Lao, Khmer,
-  Myanmar, or Tibetan characters are split into character alignment tokens with distributed
-  timing, voted per character, then regrouped into words that concatenate without spaces.
-  Space-delimited scripts keep word-level alignment. This fixes Mandarin whole-sentence
-  slots and mixed-script output such as `Watching 我今天感觉很焦虑`.
+- **No-space text aligns per character with whitespace preserved**: words containing Han,
+  kana, Thai, Lao, Khmer, Myanmar, or Tibetan characters are split into character alignment
+  tokens with distributed timing and carry whether each token was glued to the previous one
+  without whitespace. Voters weight the glue boundary, then regrouping keeps mixed-script
+  words intact (`我用iPhone手机`, `你好hello世界`), concatenates Han/kana text, and preserves
+  explicit phrase spaces in Thai/Lao (`ฉัน รัก เธอ`). Space-delimited scripts keep word-level
+  alignment. This fixes Mandarin whole-sentence slots and mixed-script output such as
+  `Watching 我今天感觉很焦虑`.
 - **Single-model-word policy confirmed**: consensus stays inclusion-biased within the
   consensus language. A word or character proposed by only one eligible model is kept;
   tests cover word-level and character-level single-model insertions, while cross-language

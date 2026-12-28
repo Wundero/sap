@@ -1,0 +1,1220 @@
+//! API wire types documented by utoipa.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use utoipa::ToSchema;
+use uuid::Uuid;
+
+use sap_domain::{
+    ConversationState, DraftAnnotation, DraftMode, JobStatus, RecordingPartStatus, RecordingSource,
+    RecordingStatus, SessionStatus, Transcript,
+};
+
+pub(crate) fn free_form_object() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+    use utoipa::openapi::schema::AdditionalProperties;
+    utoipa::openapi::ObjectBuilder::new()
+        .additional_properties(Some(AdditionalProperties::FreeForm(true)))
+        .into()
+}
+
+fn compliance_level_schema() -> utoipa::openapi::schema::Object {
+    use utoipa::openapi::schema::{ObjectBuilder, Type};
+    ObjectBuilder::new()
+        .schema_type(Type::String)
+        .enum_values(Some(["local", "private", "baa", "open"]))
+        .build()
+}
+
+#[derive(Serialize)]
+#[allow(dead_code)]
+pub(crate) struct CompliancePolicyInput;
+
+impl utoipa::PartialSchema for CompliancePolicyInput {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        use utoipa::openapi::schema::{
+            AdditionalProperties, ObjectBuilder, OneOfBuilder, Schema, Type,
+        };
+        let request = ObjectBuilder::new()
+            .schema_type(Type::Object)
+            .additional_properties(Some(AdditionalProperties::FreeForm(false)))
+            .property("level", compliance_level_schema())
+            .property(
+                "zero_retention",
+                ObjectBuilder::new().schema_type(Type::Boolean),
+            )
+            .property(
+                "allow_foreign_residency",
+                ObjectBuilder::new().schema_type(Type::Boolean),
+            )
+            .property("reason", ObjectBuilder::new().schema_type(Type::String))
+            .build();
+        utoipa::openapi::RefOr::T(Schema::OneOf(
+            OneOfBuilder::new()
+                .item(Schema::Object(compliance_level_schema()))
+                .item(Schema::Object(request))
+                .build(),
+        ))
+    }
+}
+
+impl ToSchema for CompliancePolicyInput {}
+
+#[derive(Serialize)]
+#[allow(dead_code)]
+pub(crate) struct CompliancePolicy;
+
+impl utoipa::PartialSchema for CompliancePolicy {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        use utoipa::openapi::schema::{ObjectBuilder, Schema, Type};
+        let object = ObjectBuilder::new()
+            .schema_type(Type::Object)
+            .property("level", compliance_level_schema())
+            .property(
+                "zero_retention",
+                ObjectBuilder::new().schema_type(Type::Boolean),
+            )
+            .property(
+                "allow_foreign_residency",
+                ObjectBuilder::new().schema_type(Type::Boolean),
+            )
+            .property(
+                "overridden",
+                ObjectBuilder::new().schema_type(Type::Boolean),
+            )
+            .property("reason", ObjectBuilder::new().schema_type(Type::String))
+            .required("level")
+            .required("zero_retention")
+            .required("allow_foreign_residency")
+            .required("overridden")
+            .build();
+        utoipa::openapi::RefOr::T(Schema::Object(object))
+    }
+}
+
+impl ToSchema for CompliancePolicy {}
+
+fn speaker_labels_schema() -> utoipa::openapi::schema::Object {
+    use utoipa::openapi::schema::{AdditionalProperties, ObjectBuilder, SchemaType, Type};
+    let nullable = |kind: Type| -> SchemaType { [kind, Type::Null].into_iter().collect() };
+    ObjectBuilder::new()
+        .schema_type(nullable(Type::Object))
+        .max_properties(Some(128))
+        .property_names(Some(
+            ObjectBuilder::new()
+                .schema_type(Type::String)
+                .max_length(Some(512))
+                .build(),
+        ))
+        .additional_properties(Some(AdditionalProperties::from(
+            ObjectBuilder::new()
+                .schema_type(Type::String)
+                .max_length(Some(128)),
+        )))
+        .build()
+}
+
+fn channel_speakers_schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+    use utoipa::openapi::schema::{
+        AdditionalProperties, ArrayBuilder, ObjectBuilder, Schema, SchemaType, Type,
+    };
+    let nullable = |kind: Type| -> SchemaType { [kind, Type::Null].into_iter().collect() };
+    let speaker_ids = ArrayBuilder::new()
+        .schema_type(nullable(Type::Array))
+        .items(
+            ObjectBuilder::new()
+                .schema_type(Type::String)
+                .max_length(Some(512)),
+        )
+        .max_items(Some(100))
+        .build();
+    let object = ObjectBuilder::new()
+        .schema_type(Type::Object)
+        .description(Some("Per-channel speaker settings overriding top-level policy fields for that channel; absent fields fall back to request settings."))
+        .additional_properties(Some(AdditionalProperties::FreeForm(true)))
+        .property(
+            "min_speakers",
+            ObjectBuilder::new()
+                .schema_type(nullable(Type::Integer))
+                .minimum(Some(0i32)),
+        )
+        .property(
+            "max_speakers",
+            ObjectBuilder::new()
+                .schema_type(nullable(Type::Integer))
+                .minimum(Some(0i32)),
+        )
+        .property("speaker_ids", Schema::Array(speaker_ids))
+        .property(
+            "speaker_match_threshold",
+            ObjectBuilder::new()
+                .schema_type(nullable(Type::Number))
+                .minimum(Some(0.0f64))
+                .maximum(Some(1.0f64)),
+        )
+        .property("speaker_labels", Schema::Object(speaker_labels_schema()))
+        .property(
+            "replace_labels_in_transcript",
+            ObjectBuilder::new().schema_type(nullable(Type::Boolean)),
+        )
+        .build();
+    utoipa::openapi::RefOr::T(Schema::Object(object))
+}
+
+#[derive(Serialize)]
+#[allow(dead_code)]
+pub(crate) struct ChannelSpeakers;
+
+impl utoipa::PartialSchema for ChannelSpeakers {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        channel_speakers_schema()
+    }
+}
+
+impl ToSchema for ChannelSpeakers {}
+
+#[derive(Serialize)]
+#[allow(dead_code)]
+pub(crate) struct CandidateNames;
+
+impl utoipa::PartialSchema for CandidateNames {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        use utoipa::openapi::schema::{ArrayBuilder, ObjectBuilder, Schema, Type};
+        let array = ArrayBuilder::new()
+            .schema_type(Type::Array)
+            .items(
+                ObjectBuilder::new()
+                    .schema_type(Type::String)
+                    .max_length(Some(128)),
+            )
+            .max_items(Some(128))
+            .build();
+        utoipa::openapi::RefOr::T(Schema::Array(array))
+    }
+}
+
+impl ToSchema for CandidateNames {}
+
+fn policy_schema(
+    compliance_schema: &str,
+) -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+    use utoipa::openapi::schema::{
+        AdditionalProperties, ArrayBuilder, ObjectBuilder, Schema, SchemaType, Type,
+    };
+    let nullable = |kind: Type| -> SchemaType { [kind, Type::Null].into_iter().collect() };
+    let keyterms = ArrayBuilder::new()
+        .schema_type(nullable(Type::Array))
+        .items(utoipa::openapi::Ref::from_schema_name("KeytermEntry"))
+        .max_items(Some(128))
+        .build();
+    let find_replace = ArrayBuilder::new()
+        .schema_type(nullable(Type::Array))
+        .items(utoipa::openapi::Ref::from_schema_name("FindReplaceEntry"))
+        .max_items(Some(128))
+        .build();
+    let speaker_ids = ArrayBuilder::new()
+        .items(
+            ObjectBuilder::new()
+                .schema_type(Type::String)
+                .max_length(Some(512)),
+        )
+        .max_items(Some(100))
+        .build();
+    let channel_speakers = ArrayBuilder::new()
+        .schema_type(nullable(Type::Array))
+        .items(utoipa::openapi::Ref::from_schema_name("ChannelSpeakers"))
+        .max_items(Some(64))
+        .build();
+    let object = ObjectBuilder::new()
+        .schema_type(Type::Object)
+        .description(Some("Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value."))
+        .additional_properties(Some(AdditionalProperties::FreeForm(true)))
+        .property(
+            "language",
+            ObjectBuilder::new().schema_type(nullable(Type::String)),
+        )
+        .property(
+            "min_speakers",
+            ObjectBuilder::new()
+                .schema_type(nullable(Type::Integer))
+                .minimum(Some(0i32)),
+        )
+        .property(
+            "max_speakers",
+            ObjectBuilder::new()
+                .schema_type(nullable(Type::Integer))
+                .minimum(Some(0i32)),
+        )
+        .property(
+            "stream_id",
+            ObjectBuilder::new()
+                .schema_type(nullable(Type::Integer))
+                .minimum(Some(0i32))
+                .maximum(Some(65535i32)),
+        )
+        .property(
+            "channel_index",
+            ObjectBuilder::new()
+                .schema_type(nullable(Type::Integer))
+                .minimum(Some(0i32))
+                .maximum(Some(65535i32)),
+        )
+        .property("speaker_ids", Schema::Array(speaker_ids))
+        .property(
+            "speaker_source",
+            utoipa::openapi::Ref::from_schema_name("SpeakerSourceSelection"),
+        )
+        .property(
+            "speaker_match_threshold",
+            ObjectBuilder::new()
+                .schema_type(nullable(Type::Number))
+                .minimum(Some(0.0f64))
+                .maximum(Some(1.0f64)),
+        )
+        .property("speaker_labels", Schema::Object(speaker_labels_schema()))
+        .property(
+            "replace_labels_in_transcript",
+            ObjectBuilder::new()
+                .schema_type(Type::Boolean)
+                .default(Some(Value::Bool(true))),
+        )
+        .property("channel_speakers", Schema::Array(channel_speakers))
+        .property(
+            "draft_hints",
+            ObjectBuilder::new()
+                .schema_type(Type::Boolean)
+                .default(Some(Value::Bool(false))),
+        )
+        .property("keyterms", Schema::Array(keyterms))
+        .property(
+            "prompt",
+            ObjectBuilder::new()
+                .schema_type(nullable(Type::String))
+                .max_length(Some(512)),
+        )
+        .property("find_replace", Schema::Array(find_replace))
+        .property(
+            "mode",
+            ObjectBuilder::new()
+                .schema_type(nullable(Type::String))
+                .description(Some("Premade mode name: pharmaceutical or legal.")),
+        )
+        .property(
+            "compliance",
+            utoipa::openapi::Ref::from_schema_name(compliance_schema),
+        )
+        .build();
+    utoipa::openapi::RefOr::T(Schema::Object(object))
+}
+
+#[derive(Serialize)]
+#[allow(dead_code)]
+pub(crate) struct TranscribePolicy;
+
+impl utoipa::PartialSchema for TranscribePolicy {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        policy_schema("CompliancePolicyInput")
+    }
+}
+
+impl ToSchema for TranscribePolicy {}
+
+#[derive(Serialize)]
+#[allow(dead_code)]
+pub(crate) struct PolicyInput;
+
+impl utoipa::PartialSchema for PolicyInput {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        policy_schema("CompliancePolicyInput")
+    }
+}
+
+impl ToSchema for PolicyInput {}
+
+#[derive(Serialize)]
+#[allow(dead_code)]
+pub(crate) struct Policy;
+
+impl utoipa::PartialSchema for Policy {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        policy_schema("CompliancePolicy")
+    }
+}
+
+impl ToSchema for Policy {}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AddedSpeakerSample {
+    pub id: Uuid,
+    pub audio_id: Uuid,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ChunkAckType {
+    ChunkAck,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct ChunkAck {
+    #[serde(rename = "type")]
+    #[schema(inline)]
+    pub kind: ChunkAckType,
+    pub stream_id: u16,
+    pub channel_index: u16,
+    pub sequence_index: u64,
+    pub watermark: u64,
+    pub bytes_acked: u64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct Conversation {
+    #[schema(schema_with = crate::wire::free_form_object)]
+    pub config: Value,
+    pub id: Uuid,
+    pub session_id: Uuid,
+    #[schema(inline)]
+    pub state: ConversationState,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct CreatedGrant {
+    pub id: Uuid,
+    pub token: String,
+    pub user_ref: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct CreatedConversation {
+    pub id: Uuid,
+    pub session_id: Uuid,
+    pub stream_url: String,
+    pub session_stream_url: String,
+    pub stop_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub grant: Option<CreatedGrant>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct CreatedJob {
+    pub id: Uuid,
+    pub queue: String,
+    pub priority: i16,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct CreatedSession {
+    pub id: Uuid,
+    pub recording_id: Uuid,
+    pub stream_url: String,
+    pub session_stream_url: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct CreatedSpeaker {
+    pub id: Uuid,
+    pub external_id: String,
+    #[schema(value_type = CandidateNames)]
+    pub candidate_names: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub grant: Option<CreatedGrant>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct CreatedTtsResource {
+    pub id: Uuid,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub grant: Option<CreatedGrant>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct CreatedTurn {
+    pub turn_id: Uuid,
+    pub reply: String,
+    pub audio_url: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WebhookEventType {
+    #[serde(rename = "job.created")]
+    JobCreated,
+    #[serde(rename = "job.started")]
+    JobStarted,
+    #[serde(rename = "job.succeeded")]
+    JobSucceeded,
+    #[serde(rename = "job.failed")]
+    JobFailed,
+    #[serde(rename = "session.closed")]
+    SessionClosed,
+    #[serde(rename = "transcript.ready")]
+    TranscriptReady,
+}
+
+impl WebhookEventType {
+    #[must_use]
+    pub(crate) const fn as_str(&self) -> &'static str {
+        match self {
+            Self::JobCreated => "job.created",
+            Self::JobStarted => "job.started",
+            Self::JobSucceeded => "job.succeeded",
+            Self::JobFailed => "job.failed",
+            Self::SessionClosed => "session.closed",
+            Self::TranscriptReady => "transcript.ready",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreateWebhookEndpoint {
+    #[schema(format = "uri")]
+    pub url: String,
+    #[schema(min_items = 1)]
+    pub event_types: Vec<WebhookEventType>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WebhookEndpointStatus {
+    Pending,
+    Active,
+    Disabled,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct CreatedWebhookEndpoint {
+    pub id: Uuid,
+    #[schema(format = "uri")]
+    pub url: String,
+    pub event_types: Vec<WebhookEventType>,
+    #[schema(inline)]
+    pub status: WebhookEndpointStatus,
+    pub secret: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct Job {
+    pub id: Uuid,
+    pub audio_id: Uuid,
+    #[schema(inline)]
+    pub status: JobStatus,
+    #[schema(value_type = Value)]
+    pub result: Value,
+    #[schema(required = true)]
+    pub error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct JobCreatedEventData {
+    #[schema(min_length = 1)]
+    pub job_id: String,
+    #[schema(required = true, min_length = 1)]
+    pub audio_id: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct JobEventData {
+    #[schema(min_length = 1)]
+    pub job_id: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SessionClosedEventData {
+    #[schema(min_length = 1)]
+    pub session_id: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TranscriptReadyEventData {
+    #[schema(min_length = 1)]
+    pub transcript_id: String,
+    #[schema(min_length = 1)]
+    pub job_id: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WebhookEndpointVerificationData {
+    #[schema(min_length = 1)]
+    pub challenge: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WebhookEventEnvelope {
+    #[schema(min_length = 1)]
+    pub id: String,
+    #[schema(min_length = 1)]
+    pub r#type: String,
+    #[serde(rename = "createdAt")]
+    #[schema(min_length = 1)]
+    pub created_at: String,
+    #[schema(value_type = Value)]
+    pub data: Value,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct JobIds {
+    pub job_ids: Vec<Uuid>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct LiveTicket {
+    pub ticket: String,
+    pub url: String,
+    pub expires_in_seconds: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct ModelFileDescriptor {
+    pub name: String,
+    pub url: String,
+    pub sha256: String,
+    pub media_type: String,
+    #[schema(required = true)]
+    pub size_bytes: Option<i64>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct ModelDescriptor {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub languages: Vec<String>,
+    pub detects_language: bool,
+    #[schema(required = true)]
+    pub memory_bytes: Option<i64>,
+    #[schema(required = true)]
+    pub license: Option<String>,
+    #[schema(required = true)]
+    pub attribution: Option<String>,
+    pub files: Vec<ModelFileDescriptor>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+#[allow(dead_code)]
+pub(crate) enum RollingCorrectionMode {
+    WindowLifetime,
+    TurnCount,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RollingCorrectionConfig {
+    pub enabled: bool,
+    #[schema(nullable = false)]
+    pub mode: Option<RollingCorrectionMode>,
+    #[schema(minimum = 15, maximum = 900, default = 30)]
+    pub window_lifetime_seconds: Option<i64>,
+    #[schema(minimum = 5, maximum = 50)]
+    pub turn_count: Option<i64>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct ModelManifest {
+    pub models: Vec<ModelDescriptor>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct RecordingSummaryPart {
+    pub stream_id: u16,
+    pub channel_index: u16,
+    #[schema(inline)]
+    pub status: RecordingPartStatus,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct RecordingSummary {
+    pub id: Uuid,
+    #[schema(inline)]
+    pub source: RecordingSource,
+    #[schema(required = true)]
+    pub title: Option<String>,
+    #[schema(inline)]
+    pub status: RecordingStatus,
+    #[schema(format = "date-time")]
+    pub created_at: String,
+    #[schema(inline)]
+    pub parts: Vec<RecordingSummaryPart>,
+    pub event_cursor: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct RecordingPage {
+    pub items: Vec<RecordingSummary>,
+    #[schema(required = true)]
+    pub next_cursor: Option<Uuid>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct RecordingPart {
+    pub stream_id: u16,
+    pub channel_index: u16,
+    #[schema(inline)]
+    pub status: RecordingPartStatus,
+    #[schema(required = true)]
+    pub audio_id: Option<Uuid>,
+    #[schema(required = true)]
+    pub job_id: Option<Uuid>,
+    #[schema(required = true)]
+    pub job_status: Option<String>,
+    pub acked_chunks: i64,
+    pub next_sequence: i64,
+    pub bytes_acked: i64,
+    pub revision: i64,
+    #[schema(required = true)]
+    pub transcript: Option<Transcript>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct Recording {
+    pub id: Uuid,
+    #[schema(inline)]
+    pub source: RecordingSource,
+    #[schema(required = true)]
+    pub title: Option<String>,
+    #[schema(format = "date-time")]
+    pub created_at: String,
+    #[schema(inline)]
+    pub status: RecordingStatus,
+    pub session_id: Uuid,
+    pub destination: String,
+    pub media_type: String,
+    #[schema(value_type = crate::wire::Policy)]
+    pub policy: Value,
+    #[schema(inline)]
+    pub draft_mode: DraftMode,
+    #[schema(required = true)]
+    pub expected_size_bytes: Option<i64>,
+    #[schema(required = true)]
+    pub checksum_sha256: Option<String>,
+    pub uploaded_bytes: i64,
+    pub parts: Vec<RecordingPart>,
+    #[schema(required = true)]
+    pub provisional: Option<Transcript>,
+    pub drafts: Vec<DraftAnnotation>,
+    pub event_cursor: i64,
+    pub stream_url: String,
+    pub events_url: String,
+    pub chunk_url: String,
+    pub finalize_url: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct CreatedRecording {
+    pub id: Uuid,
+    #[schema(inline)]
+    pub source: RecordingSource,
+    #[schema(required = true)]
+    pub title: Option<String>,
+    #[schema(format = "date-time")]
+    pub created_at: String,
+    #[schema(inline)]
+    pub status: RecordingStatus,
+    pub session_id: Uuid,
+    pub destination: String,
+    pub media_type: String,
+    #[schema(value_type = crate::wire::Policy)]
+    pub policy: Value,
+    #[schema(inline)]
+    pub draft_mode: DraftMode,
+    #[schema(required = true)]
+    pub expected_size_bytes: Option<i64>,
+    #[schema(required = true)]
+    pub checksum_sha256: Option<String>,
+    pub uploaded_bytes: i64,
+    pub parts: Vec<RecordingPart>,
+    #[schema(required = true)]
+    pub provisional: Option<Transcript>,
+    pub drafts: Vec<DraftAnnotation>,
+    pub event_cursor: i64,
+    pub stream_url: String,
+    pub events_url: String,
+    pub chunk_url: String,
+    pub finalize_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub grant: Option<CreatedGrant>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct RecordingEvent {
+    pub id: i64,
+    pub r#type: String,
+    #[schema(schema_with = crate::wire::free_form_object)]
+    pub data: Value,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct RecordingEvents {
+    pub event_cursor: i64,
+    pub events: Vec<RecordingEvent>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct RecordingTranscriptPart {
+    pub stream_id: u16,
+    pub channel_index: u16,
+    #[schema(inline)]
+    pub status: RecordingPartStatus,
+    pub revision: i64,
+    #[schema(required = true)]
+    pub transcript: Option<Transcript>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct RecordingTranscript {
+    pub recording_id: Uuid,
+    #[schema(inline)]
+    pub status: RecordingStatus,
+    pub parts: Vec<RecordingTranscriptPart>,
+    #[schema(required = true)]
+    pub provisional: Option<Transcript>,
+    pub drafts: Vec<DraftAnnotation>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct RedeliveredWebhook {
+    pub id: Uuid,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct RevokedGrant {
+    pub revoked: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct RotateWebhookSecretResult {
+    pub secret: String,
+    pub previous_secret_expires_in: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct Session {
+    pub id: Uuid,
+    pub destination: String,
+    pub draft_mode: String,
+    #[schema(inline)]
+    pub status: SessionStatus,
+    #[schema(required = true)]
+    pub final_job_id: Option<Uuid>,
+    #[schema(value_type = crate::wire::Policy, required = true)]
+    pub policy: Value,
+    #[schema(value_type = Option<crate::wire::RollingCorrectionConfig>, required = true)]
+    pub rolling_correction: Option<Value>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct SessionTranscriptEntry {
+    #[schema(required = true)]
+    pub stream_id: Option<u16>,
+    #[schema(required = true)]
+    pub channel_index: Option<u16>,
+    pub transcript: Transcript,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct SessionTranscript {
+    pub session_id: Uuid,
+    #[schema(inline)]
+    pub status: SessionStatus,
+    #[schema(required = true)]
+    pub final_job_id: Option<Uuid>,
+    #[schema(required = true)]
+    pub transcript: Option<Transcript>,
+    pub transcripts: Vec<SessionTranscriptEntry>,
+    #[schema(required = true)]
+    pub provisional: Option<Transcript>,
+    #[schema(required = false)]
+    pub provisional_transcripts: Vec<SessionTranscriptEntry>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TranscriptRevisionStatus {
+    Final,
+    Superseded,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct TranscriptRevision {
+    pub stream_id: u16,
+    pub channel_index: u16,
+    pub revision: i64,
+    #[schema(inline)]
+    pub status: TranscriptRevisionStatus,
+    pub transcript: Transcript,
+    #[schema(format = "date-time")]
+    pub created_at: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct TranscriptRevisions {
+    pub revisions: Vec<TranscriptRevision>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct SpeakerSample {
+    pub id: Uuid,
+    pub audio_id: Uuid,
+    pub media_type: String,
+    pub size_bytes: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+#[schema(as = Speaker)]
+pub(crate) struct SpeakerRecord {
+    pub id: Uuid,
+    pub external_id: String,
+    #[schema(required = true)]
+    pub display_name: Option<String>,
+    #[schema(value_type = CandidateNames)]
+    pub candidate_names: Vec<String>,
+    #[schema(inline)]
+    pub samples: Vec<SpeakerSample>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct UploadedAudio {
+    pub id: Uuid,
+    pub size_bytes: i64,
+    pub recording_id: Uuid,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct DnsChallenge {
+    pub name: String,
+    pub value: String,
+    pub required: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct VerifiedWebhookEndpoint {
+    #[schema(inline)]
+    pub dns_challenge: DnsChallenge,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum WebhookDeliveryStatus {
+    Pending,
+    Succeeded,
+    Failed,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct WebhookDelivery {
+    pub id: Uuid,
+    pub event_id: Uuid,
+    pub event_type: WebhookEventType,
+    pub endpoint_id: Uuid,
+    #[schema(inline)]
+    pub status: WebhookDeliveryStatus,
+    pub attempts: i64,
+    #[schema(required = false)]
+    pub last_status: Option<i64>,
+    #[schema(required = false)]
+    pub last_error: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct WebhookEndpoint {
+    pub id: Uuid,
+    #[schema(format = "uri")]
+    pub url: String,
+    pub event_types: Vec<WebhookEventType>,
+    #[schema(inline)]
+    pub status: WebhookEndpointStatus,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(transparent)]
+pub(crate) struct WebhookEndpointList(pub Vec<WebhookEndpoint>);
+
+#[derive(Serialize, ToSchema)]
+#[serde(transparent)]
+pub(crate) struct WebhookDeliveryList(pub Vec<WebhookDelivery>);
+
+pub(crate) struct OpenApiDocument;
+
+impl utoipa::PartialSchema for OpenApiDocument {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        use utoipa::openapi::schema::AdditionalProperties;
+        utoipa::openapi::ObjectBuilder::new()
+            .additional_properties(Some(AdditionalProperties::FreeForm(true)))
+            .into()
+    }
+}
+
+impl ToSchema for OpenApiDocument {}
+
+// Admin API types.
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreateTenant {
+    pub name: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct CreatedTenant {
+    pub id: Uuid,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreateApp {
+    pub tenant_id: Uuid,
+    pub name: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct CreatedApp {
+    pub id: Uuid,
+    pub principal_id: Uuid,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum AdminKeyRole {
+    Member,
+    Viewer,
+}
+
+impl AdminKeyRole {
+    #[must_use]
+    pub(crate) const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Member => "member",
+            Self::Viewer => "viewer",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CreateAppKey {
+    pub role: AdminKeyRole,
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    #[serde(default)]
+    pub expires_at: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AllowDestination {
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AllowSpeakerSource {
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub(crate) struct SpeakerSourceSelection {
+    pub name: String,
+    #[serde(default)]
+    pub user_ids: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct BindOidcIdentity {
+    pub app_id: Uuid,
+    pub issuer: String,
+    pub subject: String,
+    #[schema(inline)]
+    pub role: AdminKeyRole,
+    #[serde(default)]
+    pub scopes: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SetQuota {
+    pub tenant_id: Uuid,
+    #[serde(default)]
+    pub app_id: Option<Uuid>,
+    #[serde(default)]
+    pub user_ref: Option<String>,
+    pub dimension: String,
+    pub limit_value: i64,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct CreatedKey {
+    pub id: Uuid,
+    pub key: String,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct RevokedKey {
+    pub revoked: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AllowedDestination {
+    pub allowed: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct AllowedSpeakerSource {
+    pub allowed: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct BoundOidcIdentity {
+    pub principal_id: Uuid,
+}
+
+#[derive(Serialize, ToSchema)]
+pub(crate) struct QuotaUpdated {
+    pub updated: bool,
+}
+
+pub(crate) struct BinaryBody;
+
+impl utoipa::PartialSchema for BinaryBody {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        utoipa::openapi::schema::ObjectBuilder::new()
+            .schema_type(utoipa::openapi::schema::Type::String)
+            .format(Some(utoipa::openapi::schema::SchemaFormat::KnownFormat(
+                utoipa::openapi::schema::KnownFormat::Binary,
+            )))
+            .into()
+    }
+}
+
+impl ToSchema for BinaryBody {}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum GrantRole {
+    Member,
+    Viewer,
+}
+
+impl GrantRole {
+    #[must_use]
+    pub(crate) const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Member => "member",
+            Self::Viewer => "viewer",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum RecordingTicketOperation {
+    Stream,
+    Events,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ConversationTicketOperation {
+    Stream,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "resource_kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum CreateLiveTicket {
+    Recording {
+        resource_id: Uuid,
+        operation: RecordingTicketOperation,
+    },
+    Conversation {
+        resource_id: Uuid,
+        operation: ConversationTicketOperation,
+    },
+}
+
+impl utoipa::PartialSchema for CreateLiveTicket {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        use utoipa::openapi::schema::{
+            AdditionalProperties, ObjectBuilder, OneOfBuilder, Schema, Type,
+        };
+        let recording = ObjectBuilder::new()
+            .schema_type(Type::Object)
+            .additional_properties(Some(AdditionalProperties::FreeForm(false)))
+            .property(
+                "resource_kind",
+                ObjectBuilder::new()
+                    .schema_type(Type::String)
+                    .enum_values(Some(["recording"])),
+            )
+            .property(
+                "resource_id",
+                ObjectBuilder::new().schema_type(Type::String).format(Some(
+                    utoipa::openapi::schema::SchemaFormat::KnownFormat(
+                        utoipa::openapi::schema::KnownFormat::Uuid,
+                    ),
+                )),
+            )
+            .property(
+                "operation",
+                ObjectBuilder::new()
+                    .schema_type(Type::String)
+                    .enum_values(Some(["stream", "events"])),
+            )
+            .required("resource_kind")
+            .required("resource_id")
+            .required("operation")
+            .build();
+        let conversation = ObjectBuilder::new()
+            .schema_type(Type::Object)
+            .additional_properties(Some(AdditionalProperties::FreeForm(false)))
+            .property(
+                "resource_kind",
+                ObjectBuilder::new()
+                    .schema_type(Type::String)
+                    .enum_values(Some(["conversation"])),
+            )
+            .property(
+                "resource_id",
+                ObjectBuilder::new().schema_type(Type::String).format(Some(
+                    utoipa::openapi::schema::SchemaFormat::KnownFormat(
+                        utoipa::openapi::schema::KnownFormat::Uuid,
+                    ),
+                )),
+            )
+            .property(
+                "operation",
+                ObjectBuilder::new()
+                    .schema_type(Type::String)
+                    .enum_values(Some(["stream"])),
+            )
+            .required("resource_kind")
+            .required("resource_id")
+            .required("operation")
+            .build();
+        utoipa::openapi::RefOr::T(Schema::OneOf(
+            OneOfBuilder::new()
+                .item(Schema::Object(recording))
+                .item(Schema::Object(conversation))
+                .build(),
+        ))
+    }
+}
+
+impl ToSchema for CreateLiveTicket {}
+
+#[derive(utoipa::IntoParams)]
+#[into_params(parameter_in = Header)]
+pub(crate) struct IdempotencyKeyHeader {
+    #[allow(dead_code)]
+    #[param(rename = "Idempotency-Key", max_length = 255, nullable = false)]
+    pub idempotency_key: Option<String>,
+}

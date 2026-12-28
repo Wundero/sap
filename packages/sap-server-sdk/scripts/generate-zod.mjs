@@ -3,8 +3,16 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const snapshotPath = resolve(root, "openapi/public.json");
-const outputPath = resolve(root, "src/zod.ts");
+const args = process.argv.slice(2);
+const check = args.includes("--check");
+const flagValue = (name) => {
+  const index = args.indexOf(name);
+  return index === -1 ? undefined : args[index + 1];
+};
+const inputArg = flagValue("--input");
+const outputArg = flagValue("--output");
+const snapshotPath = inputArg ? resolve(process.cwd(), inputArg) : resolve(root, "openapi/public.json");
+const outputPath = outputArg ? resolve(process.cwd(), outputArg) : resolve(root, "src/zod.ts");
 
 const document = JSON.parse(await readFile(snapshotPath, "utf8"));
 const schemas = document.components?.schemas ?? {};
@@ -205,7 +213,7 @@ import { z } from "zod";
 ${declarations.join("\n\n")}
 `;
 
-if (process.argv.includes("--check")) {
+if (check) {
   let current = "";
   try {
     current = await readFile(outputPath, "utf8");

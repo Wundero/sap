@@ -1,0 +1,37 @@
+{{- $root := . }}
+{{- range $name, $value := .Values.modelServices }}
+{{- if $value.enabled }}
+{{- $svc := mergeOverwrite (deepCopy $root.Values.modelServiceDefaults) (deepCopy $value) }}
+{{- with $svc.autoscaling }}
+{{- if .enabled }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ include "sap.modelServiceName" (dict "root" $root "name" $name) }}
+  labels:
+    {{- include "sap.commonLabels" $root | nindent 4 }}
+    app.kubernetes.io/component: model
+    sap/model: {{ $name }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ include "sap.modelServiceName" (dict "root" $root "name" $name) }}
+  minReplicas: {{ .minReplicas | default 1 }}
+  maxReplicas: {{ .maxReplicas | default 4 }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .targetCPUUtilizationPercentage | default 70 }}
+  {{- with .behavior }}
+  behavior:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

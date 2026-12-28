@@ -1,9 +1,13 @@
 //! Corpus validation, word-error scoring, and ASR pipeline evaluation.
 
 pub mod capture;
+pub mod checks;
 pub mod cli;
+pub mod e2e;
 pub mod fetch;
+pub mod live;
 pub mod manifest;
+pub mod metrics;
 pub mod normalize;
 pub mod report;
 pub mod runner;

@@ -1,5 +1,6 @@
 //! Upload and durable event WebSocket handling for recordings and sessions.
 
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -19,14 +20,25 @@ use crate::recordings::{finalize_recording, snapshot};
 use crate::session::{LiveSession, send, validate_draft};
 use crate::upload::{parse_chunk, store_chunk};
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Deserialize, Default, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub(crate) struct StreamQuery {
     #[serde(default)]
-    after: Option<i64>,
+    pub after: Option<i64>,
     #[serde(default)]
-    ticket: Option<String>,
+    pub ticket: Option<String>,
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/recordings/{recording_id}/stream",
+    operation_id = "streamRecordingInput",
+    tag = "recordings",
+    summary = "Stream recording input over WebSocket",
+    params(("recording_id" = Uuid, Path), StreamQuery),
+    responses((status = 101, description = "WebSocket upgrade")),
+    extensions(("x-websocket" = json!(true)))
+)]
 pub(crate) async fn attach_recording_stream(
     State(state): State<AppState>,
     caller: Option<AuthCaller>,
@@ -60,6 +72,13 @@ pub(crate) async fn attach_recording_stream(
         ResourceKind::Recording,
         id,
     )?;
+    let session = state
+        .store
+        .get_session(owner, record.session_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("session not found".into()))?;
+    let requirements = state.compliance.requirements_for_policy(&session.policy);
+    crate::compliance::validate_backends(&state, &requirements).await?;
     let expires_at = caller
         .grant()
         .map(|grant| tokio::time::Instant::now() + grant.expires_in);
@@ -101,7 +120,8 @@ pub(crate) async fn attach_session_stream(
         return Err(ApiError::Internal("recording disappeared".into()));
     };
     let after = query.after.unwrap_or(0);
-    let _ = session;
+    let requirements = state.compliance.requirements_for_policy(&session.policy);
+    crate::compliance::validate_backends(&state, &requirements).await?;
     let reservation =
         crate::quotas::Reservation::create(&state, owner, None, "ws_connections", 1, 86_400)
             .await?;
@@ -113,6 +133,16 @@ pub(crate) async fn attach_session_stream(
         .into_response())
 }
 
+#[utoipa::path(
+    get,
+    path = "/v1/recordings/{recording_id}/events/stream",
+    operation_id = "streamRecordingEvents",
+    tag = "recordings",
+    summary = "Stream recording events over WebSocket",
+    params(("recording_id" = Uuid, Path), StreamQuery),
+    responses((status = 101, description = "WebSocket upgrade")),
+    extensions(("x-websocket" = json!(true)))
+)]
 pub(crate) async fn attach_events_stream(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -156,11 +186,26 @@ async fn serve_stream(
     };
     let mut live =
         if record.source == RecordingSource::Live && session.draft_mode == DraftMode::Server {
-            LiveSession::new(&state, owner, session.clone()).await.ok()
+            match LiveSession::new(&state, owner, session.clone()).await {
+                Ok(live) => Some(live),
+                Err(error) => {
+                    let _ = send(
+                        &mut socket,
+                        json!({
+                            "type": "error",
+                            "code": "compliance_denied",
+                            "message": error,
+                            "fatal": true
+                        }),
+                    )
+                    .await;
+                    return;
+                }
+            }
         } else {
             None
         };
-    let mut last_live: Option<Instant> = None;
+    let mut last_live: HashMap<(u16, u16), Instant> = HashMap::new();
     let mut cursor = after;
     if let Ok(events) = state
         .store
@@ -289,18 +334,37 @@ async fn serve_stream(
                 match store_chunk(&state, owner, user_ref.as_deref(), session.id, &parsed).await {
                     Ok(ack) => {
                         let _ = send(&mut socket, ack).await;
-                        if let Some(live) = &mut live {
-                            live.push(parsed.payload).await;
+                        let track_key = (parsed.stream_id, parsed.channel_index);
+                        if let Some(live) = &mut live
+                            && let Err(error) = live
+                                .push_chunk(parsed.stream_id, parsed.channel_index, parsed.payload)
+                                .await
+                        {
+                            tracing::debug!(%error, "live audio buffering deferred");
                         }
-                        let due = last_live
-                            .is_none_or(|instant| instant.elapsed() >= Duration::from_millis(500));
+                        let streaming = state
+                            .live_transcriber
+                            .as_ref()
+                            .is_some_and(|transcriber| transcriber.supports_streaming());
+                        let due = streaming
+                            || last_live.get(&track_key).is_none_or(|instant| {
+                                instant.elapsed() >= Duration::from_millis(500)
+                            });
                         if due && let Some(live) = &mut live {
-                            match live.publish(&state).await {
-                                Ok(Some((transcript, _))) => {
-                                    last_live = Some(Instant::now());
+                            match live
+                                .publish_track(&state, parsed.stream_id, parsed.channel_index)
+                                .await
+                            {
+                                Ok(Some(update)) => {
+                                    last_live.insert(track_key, Instant::now());
                                     let _ = send(
                                         &mut socket,
-                                        json!({"type": "transcript", "transcript": transcript}),
+                                        json!({
+                                            "type": "transcript",
+                                            "stream_id": update.stream_id,
+                                            "channel_index": update.channel_index,
+                                            "transcript": update.transcript,
+                                        }),
                                     )
                                     .await;
                                 }
@@ -384,18 +448,32 @@ async fn serve_stream(
                 }
                 Ok(ClientMessage::ServerTranscription) => {
                     if live.is_none() && session.draft_mode == DraftMode::Client {
-                        live = LiveSession::new(&state, owner, session.clone()).await.ok();
-                        if live.is_some() {
-                            let _ = state
-                                .store
-                                .append_session_recording_event(
-                                    owner,
-                                    session.id,
-                                    "transcription_source",
-                                    &json!({"source": "server"}),
+                        live = match LiveSession::new(&state, owner, session.clone()).await {
+                            Ok(live) => {
+                                let _ = state
+                                    .store
+                                    .append_session_recording_event(
+                                        owner,
+                                        session.id,
+                                        "transcription_source",
+                                        &json!({"source": "server"}),
+                                    )
+                                    .await;
+                                Some(live)
+                            }
+                            Err(error) => {
+                                let _ = send(
+                                    &mut socket,
+                                    json!({
+                                        "type": "error",
+                                        "code": "compliance_denied",
+                                        "message": error
+                                    }),
                                 )
                                 .await;
-                        }
+                                None
+                            }
+                        };
                     }
                     let _ = send(
                         &mut socket,

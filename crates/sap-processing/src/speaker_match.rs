@@ -261,6 +261,7 @@ mod tests {
                 words: Vec::new(),
                 keyterms: Vec::new(),
             }],
+            skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
         };
         let candidates = vec![SpeakerCandidate {
@@ -306,6 +307,7 @@ mod tests {
                 words: Vec::new(),
                 keyterms: Vec::new(),
             }],
+            skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
         };
         let candidates = vec![SpeakerCandidate {
@@ -361,6 +363,7 @@ mod tests {
                 words: Vec::new(),
                 keyterms: Vec::new(),
             }],
+            skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
         };
         let candidates = vec![SpeakerCandidate {

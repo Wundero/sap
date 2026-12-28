@@ -1,13 +1,15 @@
 ## Speaker labels, candidate names, and channel settings (issue #52)
 
-- **Candidate names live on the speaker row**: migration `0029_speaker_candidate_names.sql`
-  adds `speakers.candidate_names text[] NOT NULL DEFAULT '{}'`. Speaker creation accepts an
+- **Candidate names live on the speaker row**: migration `0034_speaker_candidate_names.sql`
+  (renumbered after main added 0029-0032) adds
+  `speakers.candidate_names text[] NOT NULL DEFAULT '{}'`. Speaker creation accepts an
   optional `candidate_names` list, `GET /v1/speakers/{id}` and `POST /v1/speakers` return
   it, and both SDKs expose it. Matching carries the list on `SpeakerCandidate` and returns
   matched `ResolvedSpeaker` records from `match_speakers`. Candidate names and policy
   speaker settings are bounded (`sap_domain::speakers`): up to 128 names of 128 chars
-  (2048 total, no empty or case-folded duplicates), 64 channel entries, 128 speaker ids or
-  labels per map, and 128 chars per id/label.
+  (2048 total, no empty or case-folded duplicates), 64 channel entries, 128 label entries
+  per map, 100 speaker ids per list, 512 bytes per id or label key, and 128 chars per
+  label value.
 - **Labels override display names at match time**: `TranscribePolicy.speaker_labels` is
   keyed by the matched speaker's `external_id`; when present it replaces the candidate's
   `display_name` in `Speaker.name` and supplies the resolved label for replacement.

@@ -148,6 +148,7 @@ mod tests {
             status: TranscriptStatus::Final,
             language: Some("en".into()),
             utterances: vec![utterance(text)],
+            skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
         }
     }
@@ -244,22 +245,28 @@ mod tests {
         let mut transcript = transcript("thanks Dr. Smith");
         transcript.utterances[0].words = vec![
             Word {
+                id: uuid::Uuid::new_v4(),
                 start_ms: 0,
                 end_ms: 200,
                 text: "thanks".into(),
                 confidence: Some(0.9),
+                estimated: false,
             },
             Word {
+                id: uuid::Uuid::new_v4(),
                 start_ms: 200,
                 end_ms: 400,
                 text: " Dr.".into(),
                 confidence: Some(0.8),
+                estimated: false,
             },
             Word {
+                id: uuid::Uuid::new_v4(),
                 start_ms: 400,
                 end_ms: 700,
                 text: " Smith".into(),
                 confidence: Some(0.85),
+                estimated: false,
             },
         ];
         let resolved = [speaker("alice", "Clinician", &["Dr. Smith"])];

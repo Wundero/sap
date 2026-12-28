@@ -18,7 +18,7 @@ def _speech_payload(**overrides):
     payload = {
         "model": "qwen3-tts",
         "input": "Hello, world!",
-        "voice": "qwen3-tts-xiaoqi",
+        "voice": "vivian",
         "response_format": "wav",
     }
     payload.update(overrides)
@@ -155,3 +155,111 @@ def test_internal_token_required_when_configured(monkeypatch):
         content=b"{}",
         headers={"Authorization": "Bearer secret"},
     ).status_code == 422
+
+
+def test_language_normalization():
+    """Gateway ISO codes map to Qwen3-TTS language names; unknown -> Auto."""
+    assert serve._normalize_language(None) == "Auto"
+    assert serve._normalize_language("en") == "English"
+    assert serve._normalize_language("pt-br") == "Portuguese"
+    assert serve._normalize_language("zh-CN") == "Chinese"
+    assert serve._normalize_language("English") == "English"
+    assert serve._normalize_language("ar") == "Auto"
+
+
+def test_default_voice_maps_to_preset(monkeypatch):
+    monkeypatch.delenv("DEFAULT_VOICE", raising=False)
+    assert serve._normalize_voice("default") == "vivian"
+    assert serve._normalize_voice("ryan") == "ryan"
+    monkeypatch.setenv("DEFAULT_VOICE", "serena")
+    assert serve._normalize_voice("default") == "serena"
+
+
+def test_build_tts_prompt_customvoice(monkeypatch):
+    """Prompt carries CustomVoice params and exact placeholder token length."""
+    monkeypatch.setattr(serve, "_estimate_prompt_len", lambda model_path, params: 123)
+    prompt = serve._build_tts_prompt("/models/qwen3-tts", "Hello", "default", "en")
+    assert len(prompt["prompt_token_ids"]) == 123
+    info = prompt["additional_information"]
+    assert info["task_type"] == ["CustomVoice"]
+    assert info["text"] == ["Hello"]
+    assert info["language"] == ["English"]
+    assert info["speaker"] == ["vivian"]
+    assert info["instruct"] == [""]
+
+
+def test_generate_with_engine_streams_pcm(monkeypatch):
+    """_generate_with_engine consumes AsyncOmni outputs and yields PCM bytes."""
+    import asyncio
+    import types
+    import numpy as np
+
+    async def fake_generate(prompt):
+        audio = np.array([0.0, 0.5, -0.5, 1.0], dtype=np.float32)
+        yield types.SimpleNamespace(
+            multimodal_output={"audio": [audio], "sr": [24000]},
+            outputs=[],
+            finished=True,
+        )
+
+    engine = types.SimpleNamespace(generate=fake_generate)
+    monkeypatch.setattr(serve, "_build_tts_prompt", lambda *args: {"prompt_token_ids": [0]})
+
+    async def collect():
+        return [chunk async for chunk in serve._generate_with_engine(engine, "Hi", "vivian", "en")]
+
+    chunks = asyncio.run(collect())
+    pcm = b"".join(chunks)
+    assert len(pcm) == 8  # 4 int16 samples
+    assert all(len(chunk) <= 2400 for chunk in chunks)
+
+
+def test_synthesize_streams_wav_header_then_pcm(monkeypatch):
+    """synthesize yields RIFF header before engine chunks."""
+    import asyncio
+    import types
+    import numpy as np
+
+    async def fake_generate(prompt):
+        yield types.SimpleNamespace(
+            multimodal_output={"audio": np.array([0.25], dtype=np.float32), "sr": 24000},
+            outputs=[],
+            finished=True,
+        )
+
+    monkeypatch.setattr(serve, "_ensure_loaded", lambda: None)
+    monkeypatch.setattr(serve, "_build_tts_prompt", lambda *args: {"prompt_token_ids": [0]})
+    monkeypatch.setattr(serve, "engine", types.SimpleNamespace(generate=fake_generate))
+
+    async def collect():
+        return [chunk async for chunk in serve.synthesize("Hi", "vivian", "en", "wav")]
+
+    chunks = asyncio.run(collect())
+    assert chunks[0].startswith(b"RIFF")
+    assert len(chunks[0]) == 44
+    assert b"".join(chunks[1:]) == (8191).to_bytes(2, "little", signed=True)
+
+
+def test_extract_audio_output_accepts_mapping_payload():
+    """vLLM-Omni 0.34 returns MultimodalPayload (Mapping), not a plain dict."""
+    from collections.abc import Mapping
+    import types
+
+    class FakePayload(Mapping):
+        def __init__(self, data):
+            self._data = data
+
+        def __getitem__(self, key):
+            return self._data[key]
+
+        def __iter__(self):
+            return iter(self._data)
+
+        def __len__(self):
+            return len(self._data)
+
+    payload = FakePayload({"audio": [1.0], "sr": 24000})
+    output = types.SimpleNamespace(multimodal_output=payload, outputs=[])
+    mm, key = serve._extract_audio_output(output)
+    assert mm is payload
+    assert key == "audio"

@@ -5,13 +5,16 @@ use axum::{
     Router, middleware,
     routing::{get, post},
 };
-use sherpa_onnx::{OfflineRecognizerConfig, OfflineTransducerModelConfig};
+use onnx_parakeet::handler::{
+    AppState, SherpaAsrEngine, health, require_bearer, transcribe, transcribe_source,
+};
+use sherpa_onnx::{
+    OfflineRecognizerConfig, OfflineTransducerModelConfig, OnlineRecognizerConfig,
+    OnlineTransducerModelConfig,
+};
 use std::{env, sync::Arc};
 
-mod handler;
-
-use handler::{AppState, SherpaAsrEngine, health, require_bearer, transcribe, transcribe_source};
-
+mod stream;
 fn init_tracing() {
     let filter = std::env::var("SAP_LOG_FILTER")
         .or_else(|_| std::env::var("RUST_LOG"))
@@ -59,6 +62,7 @@ async fn main() -> anyhow::Result<()> {
         engine: Arc::new(engine),
     };
 
+    let streaming_engine = build_streaming_engine()?;
     let internal_token = env::var("SAP_INTERNAL_TOKEN")
         .ok()
         .filter(|value| !value.is_empty());
@@ -66,11 +70,15 @@ async fn main() -> anyhow::Result<()> {
         .route("/asr", post(transcribe))
         .route("/asr/source", post(transcribe_source))
         .route_layer(middleware::from_fn_with_state(
-            internal_token,
+            internal_token.clone(),
             require_bearer,
         ))
         .with_state(state);
-    let app = Router::new().route("/health", get(health)).merge(protected);
+    let streaming = stream::router(streaming_engine, internal_token);
+    let app = Router::new()
+        .route("/health", get(health))
+        .merge(protected)
+        .merge(streaming);
 
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}"))
         .await
@@ -80,4 +88,48 @@ async fn main() -> anyhow::Result<()> {
     axum::serve(listener, app).await.context("server error")?;
 
     Ok(())
+}
+
+fn build_streaming_engine() -> anyhow::Result<Option<Arc<dyn stream::StreamEngine>>> {
+    let Some(model_path) = env::var("PARAKEET_STREAM_MODEL_PATH")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+    else {
+        tracing::info!("PARAKEET_STREAM_MODEL_PATH is unset; /stream live endpoint is disabled");
+        return Ok(None);
+    };
+    let model_type =
+        env::var("PARAKEET_STREAM_MODEL_TYPE").unwrap_or_else(|_| "nemo_transducer".to_owned());
+    let mut config = OnlineRecognizerConfig::default();
+    config.model_config.transducer = OnlineTransducerModelConfig {
+        encoder: Some(resolve_file(
+            &model_path,
+            &["encoder.int8.onnx", "encoder.onnx"],
+        )),
+        decoder: Some(resolve_file(
+            &model_path,
+            &["decoder.int8.onnx", "decoder.onnx"],
+        )),
+        joiner: Some(resolve_file(
+            &model_path,
+            &["joiner.int8.onnx", "joiner.onnx"],
+        )),
+    };
+    config.model_config.tokens = Some(resolve_file(&model_path, &["tokens.txt"]));
+    config.model_config.model_type = Some(model_type);
+    config.decoding_method = Some("greedy_search".into());
+    config.enable_endpoint = true;
+    let engine = stream::SherpaOnlineEngine::create(&config)
+        .map_err(|err| anyhow::anyhow!("failed to load streaming ASR engine: {err}"))?;
+    tracing::info!(%model_path, "streaming ASR endpoint enabled");
+    Ok(Some(Arc::new(engine)))
+}
+
+fn resolve_file(model_path: &str, candidates: &[&str]) -> String {
+    let mut paths = candidates.iter().map(|name| format!("{model_path}/{name}"));
+    let first = paths.next().unwrap_or_default();
+    std::iter::once(first.clone())
+        .chain(paths)
+        .find(|path| std::path::Path::new(path).is_file())
+        .unwrap_or(first)
 }

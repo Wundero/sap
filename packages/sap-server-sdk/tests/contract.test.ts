@@ -38,7 +38,9 @@ type _GetConversationPath = Assert<
 type _GetConversationRequestPath = Assert<
   Equal<OperationRequest<"getConversation">["path"], { conversation_id: string }>
 >;
-type _NoQuery = Assert<Equal<QueryParamsFor<"listRecordings">, never>>;
+type _RecordingQuery = Assert<
+  Equal<QueryParamsFor<"listRecordings">, { limit?: number; cursor?: string }>
+>;
 type _UploadAudioBody = Assert<Equal<RequestBodyFor<"uploadAudio">, BodyInit>>;
 type _UploadAudioArgsRequired = Assert<
   Equal<OperationArgs<"uploadAudio">, [request: OperationRequest<"uploadAudio">]>

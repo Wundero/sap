@@ -9,9 +9,9 @@ pub const MAX_CANDIDATE_NAME_CHARS: usize = 128;
 /// Maximum total characters across one speaker's candidate names.
 pub const MAX_CANDIDATE_NAMES_TOTAL_CHARS: usize = 2048;
 /// Maximum entries in a speaker id restriction list.
-pub const MAX_SPEAKER_IDS: usize = 128;
-/// Maximum characters in one speaker external identifier.
-pub const MAX_SPEAKER_ID_CHARS: usize = 128;
+pub const MAX_SPEAKER_IDS: usize = 100;
+/// Maximum bytes in one speaker external identifier.
+pub const MAX_SPEAKER_ID_BYTES: usize = 512;
 /// Maximum entries in a speaker label override map.
 pub const MAX_SPEAKER_LABELS: usize = 128;
 /// Maximum characters in one speaker output label.
@@ -76,9 +76,9 @@ pub fn validate_speaker_ids(ids: &[String]) -> Result<(), String> {
         if id.trim().is_empty() {
             return Err(format!("speaker_ids[{index}] must not be empty"));
         }
-        if id.chars().count() > MAX_SPEAKER_ID_CHARS {
+        if id.len() > MAX_SPEAKER_ID_BYTES {
             return Err(format!(
-                "speaker_ids[{index}] exceeds {MAX_SPEAKER_ID_CHARS} characters"
+                "speaker_ids[{index}] exceeds {MAX_SPEAKER_ID_BYTES} bytes"
             ));
         }
     }
@@ -102,9 +102,9 @@ pub fn validate_speaker_labels(labels: &HashMap<String, String>) -> Result<(), S
         if key.trim().is_empty() {
             return Err("speaker_labels keys must not be empty".into());
         }
-        if key.chars().count() > MAX_SPEAKER_ID_CHARS {
+        if key.len() > MAX_SPEAKER_ID_BYTES {
             return Err(format!(
-                "speaker_labels keys must not exceed {MAX_SPEAKER_ID_CHARS} characters"
+                "speaker_labels keys must not exceed {MAX_SPEAKER_ID_BYTES} bytes"
             ));
         }
         if value.chars().count() > MAX_SPEAKER_LABEL_CHARS {
@@ -156,14 +156,14 @@ mod tests {
         assert!(validate_speaker_ids(&["alice".into()]).is_ok());
         assert!(validate_speaker_ids(&[" ".into()]).is_err());
         assert!(validate_speaker_ids(&vec!["alice".to_string(); MAX_SPEAKER_IDS + 1]).is_err());
-        assert!(validate_speaker_ids(&["x".repeat(MAX_SPEAKER_ID_CHARS + 1)]).is_err());
+        assert!(validate_speaker_ids(&["x".repeat(MAX_SPEAKER_ID_BYTES + 1)]).is_err());
 
         let labels = HashMap::from([("alice".to_string(), "Clinician".to_string())]);
         assert!(validate_speaker_labels(&labels).is_ok());
         assert!(validate_speaker_labels(&HashMap::from([(String::new(), "x".into())])).is_err());
         assert!(
             validate_speaker_labels(&HashMap::from([(
-                "x".repeat(MAX_SPEAKER_ID_CHARS + 1),
+                "x".repeat(MAX_SPEAKER_ID_BYTES + 1),
                 "y".into()
             )]))
             .is_err()

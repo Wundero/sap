@@ -18,8 +18,11 @@ logger = logging.getLogger("qwen3-asr")
 
 MODEL_PATH = os.environ.get("MODEL_PATH", "/models/qwen3-asr-1.7b")
 MAX_NEW_TOKENS = 1024
-LANGUAGE_NAMES = {
+# Every language Qwen3-ASR accepts, keyed by ISO code or common alias. The service
+# rejects unknown language hints instead of silently falling back to auto-detection.
+LANGUAGE_CODES = {
     "ar": "Arabic",
+    "cmn": "Chinese",
     "cs": "Czech",
     "da": "Danish",
     "de": "German",
@@ -27,8 +30,8 @@ LANGUAGE_NAMES = {
     "en": "English",
     "es": "Spanish",
     "fa": "Persian",
-    "fi": "Finnish",
     "fil": "Filipino",
+    "fi": "Finnish",
     "fr": "French",
     "hi": "Hindi",
     "hu": "Hungarian",
@@ -45,12 +48,27 @@ LANGUAGE_NAMES = {
     "ru": "Russian",
     "sv": "Swedish",
     "th": "Thai",
+    "tl": "Filipino",
     "tr": "Turkish",
     "vi": "Vietnamese",
     "yue": "Cantonese",
     "zh": "Chinese",
 }
-LANGUAGE_CODES = {name.lower(): code for code, name in LANGUAGE_NAMES.items()}
+LANGUAGE_NAMES = {
+    name.lower(): name for name in set(LANGUAGE_CODES.values())
+}
+LANGUAGE_NAMES.update({
+    "mandarin": "Chinese",
+    "cantonese": "Cantonese",
+    "farsi": "Persian",
+    "tagalog": "Filipino",
+})
+_LANGUAGE_ALIASES = {"cmn": "zh", "tl": "fil"}
+_LANGUAGE_CODE_BY_NAME = {
+    name.lower(): code
+    for code, name in LANGUAGE_CODES.items()
+    if code not in _LANGUAGE_ALIASES
+}
 
 INTERNAL_TOKEN = os.environ.get("SAP_INTERNAL_TOKEN") or None
 # Bound free-form context sent to the model; keyterms and prompts are patient data.
@@ -126,21 +144,35 @@ def decode_audio(audio_base64):
 
 
 def language_name(code):
-    normalized = code.strip().lower()
-    return LANGUAGE_NAMES.get(normalized) or LANGUAGE_NAMES.get(
-        normalized.split("-")[0]
-    )
+    normalized = code.strip().lower().replace("_", "-")
+    if normalized in LANGUAGE_NAMES:
+        return LANGUAGE_NAMES[normalized]
+    if normalized in LANGUAGE_CODES:
+        return LANGUAGE_CODES[normalized]
+    base = normalized.split("-")[0]
+    return LANGUAGE_NAMES.get(base) or LANGUAGE_CODES.get(base)
 
 
 def language_code(name):
     if not isinstance(name, str):
         return None
-    normalized = name.strip().lower()
+    normalized = name.strip().lower().replace("_", "-")
     if not normalized:
         return None
-    if normalized in LANGUAGE_NAMES:
-        return normalized
-    return LANGUAGE_CODES.get(normalized)
+    if normalized in LANGUAGE_CODES:
+        return _LANGUAGE_ALIASES.get(normalized, normalized)
+    if normalized in _LANGUAGE_CODE_BY_NAME:
+        return _LANGUAGE_CODE_BY_NAME[normalized]
+    canonical = LANGUAGE_NAMES.get(normalized)
+    if canonical is not None:
+        return _LANGUAGE_CODE_BY_NAME.get(canonical.lower())
+    base = normalized.split("-")[0]
+    if base in LANGUAGE_CODES:
+        return _LANGUAGE_ALIASES.get(base, base)
+    canonical = LANGUAGE_NAMES.get(base)
+    if canonical is None:
+        return None
+    return _LANGUAGE_CODE_BY_NAME.get(canonical.lower())
 
 
 def extract_request(payload):
@@ -157,8 +189,12 @@ def extract_request(payload):
                 if text.startswith(prefix):
                     code = text[len(prefix) :].strip().rstrip(".")
                     language = language_name(code)
+                    if language is None:
+                        raise ValueError(f"unsupported language: {code}")
                 elif text.strip() == "Transcribe the audio.":
                     continue
+                elif audio_base64 is None:
+                    language = None
                 else:
                     # Prompt, keyterm guidance, and untrusted draft hints form
                     # free-form context; patient data is never logged.

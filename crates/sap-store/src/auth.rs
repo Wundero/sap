@@ -345,6 +345,34 @@ impl Store {
         Ok(row.is_some())
     }
 
+    /// Allows an app to use a configured named speaker source.
+    pub async fn allow_speaker_source(&self, app_id: AppId, name: &str) -> Result<(), StoreError> {
+        sqlx::query(
+            "INSERT INTO app_speaker_sources (app_id, source_name) VALUES ($1, $2) \
+             ON CONFLICT DO NOTHING",
+        )
+        .bind(app_id.0)
+        .bind(name)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Checks whether an app may use a configured named speaker source.
+    pub async fn speaker_source_allowed(
+        &self,
+        app_id: AppId,
+        name: &str,
+    ) -> Result<bool, StoreError> {
+        let row =
+            sqlx::query("SELECT 1 FROM app_speaker_sources WHERE app_id = $1 AND source_name = $2")
+                .bind(app_id.0)
+                .bind(name)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.is_some())
+    }
+
     /// Records an administrative change.
     pub async fn audit(
         &self,

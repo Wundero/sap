@@ -373,6 +373,29 @@ test("test_reconnect_backoff_resets_on_success", async () => {
   path.disconnect();
 });
 
+test("primary connection attempt settles when the websocket never opens or closes", async () => {
+  stubWebSocket();
+  wsBehavior = () => {};
+  const errors: string[] = [];
+  let connected = false;
+  const path = new PrimaryPath(
+    "ws://primary.test",
+    "s1",
+    "token-1",
+    () => {
+      connected = true;
+    },
+    (error) => errors.push(error.message),
+    { connectTimeoutMs: 10 },
+  );
+  const started = Date.now();
+  await path.connect();
+  expect(Date.now() - started).toBeLessThan(500);
+  expect(connected).toBe(false);
+  expect(errors.some((message) => message.includes("timed out"))).toBe(true);
+  path.disconnect();
+});
+
 test("test_auth_expiry_triggers_refresh", async () => {
   stubWebSocket();
   let refreshed = false;

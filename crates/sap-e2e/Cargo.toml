@@ -1,0 +1,22 @@
+[package]
+name = "sap-e2e"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+edition = "2024"
+
+[dependencies]
+async-trait.workspace = true
+axum.workspace = true
+onnx-diarization = { path = "../../services/onnx-diarization" }
+onnx-parakeet = { path = "../../services/onnx-parakeet" }
+onnx-whisper = { path = "../../services/onnx-whisper" }
+reqwest.workspace = true
+sap-audio-store = { path = "../sap-audio-store" }
+sap-domain = { path = "../sap-domain" }
+sap-processing = { path = "../sap-processing" }
+sap-server = { path = "../../services/sap" }
+sap-store = { path = "../sap-store" }
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+uuid.workspace = true

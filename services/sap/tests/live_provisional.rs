@@ -33,6 +33,7 @@ impl Transcriber for FakeLiveTranscriber {
                 words: Vec::new(),
                 keyterms: Vec::new(),
             }],
+            skipped_speaker_ids: Vec::new(),
             warnings: vec!["live model does not support keyterm biasing; keyterms ignored".into()],
         })
     }
@@ -62,6 +63,7 @@ impl Transcriber for CapturingLiveTranscriber {
                 words: Vec::new(),
                 keyterms: Vec::new(),
             }],
+            skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
         })
     }
@@ -95,16 +97,20 @@ async fn server_mode_publishes_provisional_transcript_over_websocket() {
         .await
         .unwrap();
     let app = api::router(api::AppState {
+        cluster: None,
         shutdown: Default::default(),
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: Some(Arc::new(FakeLiveTranscriber)),
+        pipeline: None,
         tts: None,
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -191,16 +197,20 @@ async fn live_window_resolves_mode_and_applies_find_replace() {
         .unwrap();
     let seen = Arc::new(std::sync::Mutex::new(None));
     let app = api::router(api::AppState {
+        cluster: None,
         shutdown: Default::default(),
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: Some(Arc::new(CapturingLiveTranscriber { seen: seen.clone() })),
+        pipeline: None,
         tts: None,
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

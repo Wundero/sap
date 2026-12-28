@@ -1,0 +1,42 @@
+{{- $root := . }}
+{{- if .Values.networkPolicy.enabled }}
+{{- range $name, $value := .Values.modelServices }}
+{{- if $value.enabled }}
+{{- $svc := mergeOverwrite (deepCopy $root.Values.modelServiceDefaults) (deepCopy $value) }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "sap.modelServiceName" (dict "root" $root "name" $name) }}
+  labels:
+    {{- include "sap.commonLabels" $root | nindent 4 }}
+    app.kubernetes.io/component: model
+    sap/model: {{ $name }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "sap.selectorLabels" $root | nindent 6 }}
+      app.kubernetes.io/component: model
+      sap/model: {{ $name }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "sap.selectorLabels" $root | nindent 14 }}
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values:
+                  - api
+                  - worker
+      ports:
+        - protocol: TCP
+          port: {{ $svc.port }}
+    {{- with $root.Values.networkPolicy.modelExtraIngress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

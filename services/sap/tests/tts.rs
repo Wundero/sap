@@ -22,6 +22,7 @@ async fn app(primary: Option<String>, fallback: Option<String>) -> (Store, axum:
         .unwrap();
     let stores = std::collections::HashMap::new();
     let app = api::router(api::AppState {
+        cluster: None,
         shutdown: Default::default(),
         store: store.clone(),
         auth: auth.clone(),
@@ -34,8 +35,10 @@ async fn app(primary: Option<String>, fallback: Option<String>) -> (Store, axum:
             )
             .unwrap()
         }),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
+        pipeline: None,
         tts: Some(Arc::new(TtsService::new(
             primary,
             fallback,
@@ -44,6 +47,7 @@ async fn app(primary: Option<String>, fallback: Option<String>) -> (Store, axum:
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
     });
     (store, app)
 }

@@ -209,7 +209,14 @@ def test_extract_request_maps_non_french_language_hints():
         ("es", "Spanish"),
         ("de", "German"),
         ("pt-BR", "Portuguese"),
-        ("zz", None),
+        ("zh-CN", "Chinese"),
+        ("cmn", "Chinese"),
+        ("yue", "Cantonese"),
+        ("fil", "Filipino"),
+        ("tl-PH", "Filipino"),
+        ("fa", "Persian"),
+        ("mk", "Macedonian"),
+        ("Indonesian", "Indonesian"),
     ]:
         _, language, _ = serve.extract_request(
             {
@@ -235,6 +242,79 @@ def test_language_code_maps_names_and_codes():
     assert serve.language_code("") is None
     assert serve.language_code("Klingon") is None
     assert serve.language_code(None) is None
+
+
+def test_every_qwen_language_is_mapped():
+    expected = {
+        "Arabic",
+        "Cantonese",
+        "Chinese",
+        "Czech",
+        "Danish",
+        "Dutch",
+        "English",
+        "Filipino",
+        "Finnish",
+        "French",
+        "German",
+        "Greek",
+        "Hindi",
+        "Hungarian",
+        "Indonesian",
+        "Italian",
+        "Japanese",
+        "Korean",
+        "Macedonian",
+        "Malay",
+        "Persian",
+        "Polish",
+        "Portuguese",
+        "Romanian",
+        "Russian",
+        "Spanish",
+        "Swedish",
+        "Thai",
+        "Turkish",
+        "Vietnamese",
+    }
+    assert set(serve.LANGUAGE_CODES.values()) == expected
+    assert len(serve.LANGUAGE_CODES) == 32
+    for code, name in serve.LANGUAGE_CODES.items():
+        assert serve.language_name(code) == name
+        assert serve.language_name(code.upper()) == name
+    for name in expected:
+        assert serve.language_name(name) == name
+        assert serve.language_name(name.lower()) == name
+
+
+def test_extract_request_rejects_unsupported_language_hint():
+    with pytest.raises(ValueError, match="unsupported language"):
+        serve.extract_request(
+            {
+                "messages": [
+                    {
+                        "role": "user",
+                        "content": [
+                            {"type": "audio", "audio": "AAAA"},
+                            {"type": "text", "text": "The language is zz."},
+                        ],
+                    }
+                ]
+            }
+        )
+
+
+def test_extract_request_allows_auto_detection_without_hint():
+    audio, language, context = serve.extract_request(
+        {
+            "messages": [
+                {"role": "user", "content": [{"type": "audio", "audio": "AAAA"}]}
+            ]
+        }
+    )
+    assert audio == "AAAA"
+    assert language is None
+    assert context == ""
 
 
 def test_transcribe_returns_text_and_logprobs(monkeypatch):

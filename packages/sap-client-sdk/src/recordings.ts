@@ -8,155 +8,41 @@ import { SdkRequestError, type SdkTransport } from "./transport";
 import { LiveRecordingController, type LiveRecordingOptions } from "./live";
 import type { DeliveryPath, FallbackState } from "./types";
 import { hex, sha256 } from "./upload-frame";
+import {
+  applyCorrection,
+  isCorrectionEvent,
+  isTranscript,
+  type CorrectionEvent,
+  type Transcript,
+} from "./transcript";
 
-export type KeytermEntry = string | { keys: string[] };
+import type { components } from "./api-types";
 
-export interface FindReplaceEntry {
-  key: string;
-  value: string;
-  replace?: boolean;
-  keys?: string[] | null;
-}
+type Schemas = components["schemas"];
 
-export interface KeytermMatch {
-  key: string;
-  value: string;
-  start_index: number;
-  end_index: number;
-  confidence: number;
-  replaced: boolean;
-}
-
-export interface TranscribePolicy {
-  language?: string | null;
-  min_speakers?: number | null;
-  max_speakers?: number | null;
-  stream_id?: number | null;
-  channel_index?: number | null;
-  speaker_ids?: string[];
-  speaker_match_threshold?: number | null;
-  draft_hints?: boolean;
-  /** Up to 128 entries, 128 characters per spelling, 2048 characters total. */
-  keyterms?: KeytermEntry[] | null;
-  /** Short scene-setting description, up to 512 characters. */
-  prompt?: string | null;
-  /**
-   * Find/replace rules applied to final transcript text: up to 128 rules, 128
-   * characters per key or alternate spelling, 512 per value, 2048 total.
-   */
-  find_replace?: FindReplaceEntry[] | null;
-  /** Premade mode name: "pharmaceutical" or "legal". */
-  mode?: string | null;
-  /** Remove standalone filler words from final transcript text. Defaults to false. */
-  filter_filler_words?: boolean;
-  [key: string]: unknown;
-}
-
-export type RecordingSource = "live" | "upload";
-export type RecordingStatus =
-  | "recording"
-  | "uploading"
-  | "processing"
-  | "ready"
-  | "partial"
-  | "failed";
-export type RecordingPartStatus =
-  | "awaiting_upload"
-  | "uploading"
-  | "processing"
-  | "ready"
-  | "failed";
-
-export interface RecordingPart {
-  stream_id: number;
-  channel_index: number;
-  status: RecordingPartStatus;
-  audio_id: string | null;
-  job_id: string | null;
-  job_status: string | null;
-  acked_chunks: number;
-  next_sequence: number;
-  bytes_acked: number;
-  revision: number;
-  transcript: unknown | null;
-}
-
-export interface ClientDraft {
+export type KeytermEntry = Schemas["KeytermEntry"];
+export type KeytermMatch = Schemas["KeytermMatch"];
+export type FindReplaceEntry = Schemas["FindReplaceEntry"];
+export type TranscribePolicy = Schemas["TranscribePolicy"];
+export type RecordingSource = Schemas["Recording"]["source"];
+export type RecordingStatus = Schemas["Recording"]["status"];
+export type RecordingPartStatus = Schemas["RecordingPart"]["status"];
+export type RecordingPart = Schemas["RecordingPart"];
+export type ClientDraft = Omit<Schemas["DraftAnnotation"], "draft_id" | "revision"> & {
   draft_id?: string | null;
   revision?: number | null;
-  stream_id: number;
-  channel_index: number;
-  start_ms: number;
-  end_ms: number;
-  text: string;
-}
-
-export interface RecordingSnapshot {
-  id: string;
-  source: RecordingSource;
-  title: string | null;
-  created_at: string;
-  status: RecordingStatus;
-  session_id: string;
-  destination: string;
-  media_type: string;
-  policy: TranscribePolicy;
-  draft_mode: "server" | "client";
-  expected_size_bytes: number | null;
-  checksum_sha256: string | null;
-  uploaded_bytes: number;
-  parts: RecordingPart[];
-  provisional: unknown | null;
-  drafts: ClientDraft[];
-  event_cursor: number;
-  stream_url: string;
-  events_url: string;
-  chunk_url: string;
-  finalize_url: string;
-}
-
-export interface DelegatedGrantRequest {
-  user_ref: string;
-  role?: string;
-  scopes?: string[];
-  ttl_seconds?: number;
-}
-
-export interface CreateRecordingRequest {
-  source: RecordingSource;
-  title?: string;
-  destination?: string;
-  media_type?: string;
-  policy?: TranscribePolicy;
-  draft_mode?: "server" | "client";
-  expected_size_bytes?: number;
-  checksum_sha256?: string;
-  grant?: DelegatedGrantRequest;
-}
-
-export interface RecordingSummary {
-  id: string;
-  source: RecordingSource;
-  title: string | null;
-  status: RecordingStatus;
-  created_at: string;
-  parts: Array<Pick<RecordingPart, "stream_id" | "channel_index" | "status">>;
-  event_cursor: number;
-}
-
-export interface RecordingList {
-  items: RecordingSummary[];
-  next_cursor: string | null;
-}
-
-export interface RecordingEvent {
-  id: number;
-  type: string;
-  data: Record<string, unknown>;
-}
+};
+export type RecordingSnapshot = Schemas["Recording"];
+export type DelegatedGrantRequest = Schemas["NewGrant"];
+export type CreateRecordingRequest = Schemas["CreateRecording"];
+export type RecordingSummary = Schemas["RecordingSummary"];
+export type RecordingList = Schemas["RecordingPage"];
+export type RecordingEvent = Schemas["RecordingEvent"];
 
 export interface RecordingObserverState {
   snapshot: RecordingSnapshot | null;
+  /** Latest provisional transcript with durable corrections applied. */
+  transcript: Transcript | null;
   cursor: number;
   connected: boolean;
   error: string | null;
@@ -342,10 +228,12 @@ export interface RecordingObserverSubscription {
 export class RecordingObserver {
   private state: RecordingObserverState = {
     snapshot: null,
+    transcript: null,
     cursor: 0,
     connected: false,
     error: null,
   };
+  private corrections = new Map<string, CorrectionEvent>();
   private readonly listeners = new Set<RecordingObserverSubscription>();
   private socket: WebSocket | null = null;
   private closed = false;
@@ -387,8 +275,16 @@ export class RecordingObserver {
         this.refreshRequested = false;
         try {
           const snapshot = await this.client.get(this.id);
+          let transcript = this.state.transcript;
+          if (isTranscript(snapshot.provisional)) {
+            transcript = snapshot.provisional;
+            for (const correction of this.corrections.values()) {
+              transcript = applyCorrection(transcript, correction);
+            }
+          }
           this.update({
             snapshot,
+            transcript,
             cursor: Math.max(this.state.cursor, snapshot.event_cursor),
             error: null,
           });
@@ -508,6 +404,13 @@ export class RecordingObserver {
       const id = typeof parsed.id === "number" ? parsed.id : undefined;
       if (id !== undefined) this.update({ cursor: Math.max(this.state.cursor, id) });
       const eventType = parsed.event_type;
+      const data = parsed.data;
+      if (eventType === "transcript" && typeof data === "object" && data !== null) {
+        const transcript = (data as Record<string, unknown>).transcript;
+        if (isTranscript(transcript)) this.setTranscript(transcript);
+      } else if (eventType === "correction" && isCorrectionEvent(data)) {
+        this.applyCorrection(data);
+      }
       if (
         eventType === "transcript" ||
         eventType === "status" ||
@@ -517,6 +420,23 @@ export class RecordingObserver {
         void this.refresh();
       }
     }
+  }
+
+  private setTranscript(transcript: Transcript): void {
+    let next = transcript;
+    for (const correction of this.corrections.values()) {
+      next = applyCorrection(next, correction);
+    }
+    this.update({ transcript: next });
+  }
+
+  private applyCorrection(correction: CorrectionEvent): void {
+    const key = correction.window_id ?? JSON.stringify(correction);
+    if (this.corrections.has(key)) return;
+    this.corrections.set(key, correction);
+    const current = this.state.transcript;
+    if (current === null) return;
+    this.update({ transcript: applyCorrection(current, correction) });
   }
 
   private update(patch: Partial<RecordingObserverState>): void {

@@ -205,6 +205,7 @@ mod tests {
                 words: Vec::new(),
                 keyterms: Vec::new(),
             }],
+            skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
         }
     }
@@ -367,22 +368,28 @@ mod tests {
         let mut transcript = transcript("the acme report");
         transcript.utterances[0].words = vec![
             Word {
+                id: uuid::Uuid::new_v4(),
                 start_ms: 0,
                 end_ms: 100,
                 text: "the".into(),
                 confidence: Some(0.9),
+                estimated: false,
             },
             Word {
+                id: uuid::Uuid::new_v4(),
                 start_ms: 100,
                 end_ms: 400,
                 text: " acme".into(),
                 confidence: Some(0.8),
+                estimated: false,
             },
             Word {
+                id: uuid::Uuid::new_v4(),
                 start_ms: 400,
                 end_ms: 900,
                 text: " report".into(),
                 confidence: Some(0.9),
+                estimated: false,
             },
         ];
         postprocess_with(
@@ -504,28 +511,36 @@ mod tests {
         let mut transcript = transcript("um hello uh world");
         transcript.utterances[0].words = vec![
             Word {
+                id: uuid::Uuid::new_v4(),
                 start_ms: 0,
                 end_ms: 200,
                 text: "um".into(),
                 confidence: Some(0.9),
+                estimated: false,
             },
             Word {
+                id: uuid::Uuid::new_v4(),
                 start_ms: 200,
                 end_ms: 500,
                 text: " hello".into(),
                 confidence: Some(0.8),
+                estimated: false,
             },
             Word {
+                id: uuid::Uuid::new_v4(),
                 start_ms: 500,
                 end_ms: 700,
                 text: " uh".into(),
                 confidence: Some(0.7),
+                estimated: false,
             },
             Word {
+                id: uuid::Uuid::new_v4(),
                 start_ms: 700,
                 end_ms: 1000,
                 text: " world".into(),
                 confidence: Some(0.95),
+                estimated: false,
             },
         ];
         let policy = TranscribePolicy {

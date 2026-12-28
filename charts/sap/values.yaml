@@ -1,0 +1,528 @@
+# Default values for the SAP Helm chart.
+# Override with -f values.yaml or --set key=value.
+
+nameOverride: ""
+fullnameOverride: ""
+
+imagePullSecrets: []
+
+logging:
+  filter: "info"
+  format: "text"
+
+shutdown:
+  # Passed to SAP_SHUTDOWN_TIMEOUT_SECONDS. API/worker pods get an extra buffer in
+  # terminationGracePeriodSeconds so graceful drain (deadline + 5s) can finish.
+  timeoutSeconds: 25
+  terminationGracePeriodSeconds: 45
+
+serviceAccount:
+  create: true
+  name: ""
+  # EKS IRSA example:
+  # eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/sap-platform
+  # Set annotations on this shared account for API and worker S3 access. EKS Pod
+  # Identity needs no annotation, only a Pod Identity association for this name.
+  annotations: {}
+  labels: {}
+  automountServiceAccountToken: true
+
+secrets:
+  create: true
+  name: ""
+  # IGNORED when set: use an existing Secret instead of creating one. It must
+  # contain the keys listed under keys (only non-empty optional keys are needed).
+  existingSecret: ""
+  keys:
+    databaseUrl: database-url
+    workerKey: worker-key
+    internalToken: internal-token
+    webhookEncryptionKey: webhook-encryption-key
+  # Used only when create=true. Empty optional values are omitted from the Secret,
+  # so their env vars stay unset rather than being set to an empty string.
+  data:
+    # Override me (or use secrets.existingSecret).
+    databaseUrl: "postgres://sap:sap@postgres:5432/sap"
+    workerKey: ""
+    internalToken: ""
+    # 64 hex characters, when webhooks/confidential idempotency are used.
+    webhookEncryptionKey: ""
+
+# Optional TOML config mounted at /etc/sap/sap.toml (SAP_CONFIG). Use for S3
+# destinations and other file-only options; environment variables still win.
+sapConfig:
+  existingConfigMap: ""
+  create: false
+  name: ""
+  mountPath: /etc/sap
+  toml: ""
+
+migrations:
+  # Runs `sap migrate` as a pre-install/pre-upgrade Helm hook before rollouts.
+  # The server binary also applies embedded migrations on startup under a
+  # Postgres advisory lock unless migrations.runOnStart=false.
+  enabled: true
+  image: {}
+  backoffLimit: 6
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 86400
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  # Keep true for kubectl/GitOps rendering where Helm hooks may not block pods;
+  # multiple replicas safely serialize embedded migrations with sqlx's advisory lock.
+  runOnStart: true
+
+audio:
+  dir: /var/lib/sap/audio
+  # Local audio destinations need shared storage across API and worker pods.
+  # Prefer an S3 destination in sapConfig for multi-replica Kubernetes installs,
+  # or enable this with a ReadWriteMany PVC (for example EFS on EKS).
+  persistence:
+    enabled: false
+    existingClaim: ""
+    size: 20Gi
+    accessModes:
+      - ReadWriteMany
+    storageClass: ""
+    volumeName: ""
+
+networkPolicy:
+  # Restricts ingress to model service pods to API/worker pods in this release.
+  # Requires a CNI that enforces NetworkPolicy (for example EKS VPC CNI with
+  # network policy enabled or Cilium). Extra rules can allow probes/monitoring.
+  enabled: true
+  modelExtraIngress: []
+
+api:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: sap/sap-server
+    tag: latest
+    pullPolicy: IfNotPresent
+  port: 8080
+  service:
+    type: ClusterIP
+    port: 80
+    annotations: {}
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  env: {}
+  extraEnv: []
+  envFrom: []
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  priorityClassName: ""
+  terminationGracePeriodSeconds: null
+  lifecycle: {}
+  volumes: []
+  volumeMounts: []
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  livenessProbe:
+    httpGet:
+      path: /health
+      port: http
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+  readinessProbe:
+    httpGet:
+      path: /ready
+      port: http
+    initialDelaySeconds: 5
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 3
+  startupProbe:
+    httpGet:
+      path: /health
+      port: http
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 30
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+    behavior: {}
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    hosts:
+      - host: sap.example.com
+        paths:
+          - path: /
+            pathType: Prefix
+    tls: []
+
+worker:
+  enabled: true
+  replicaCount: 1
+  image:
+    repository: sap/sap-server
+    tag: latest
+    pullPolicy: IfNotPresent
+  # Optional worker queues override; SAP_WORKER_CONCURRENCY is always set.
+  concurrency: 1
+  workerId: ""
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+  env: {}
+  extraEnv: []
+  envFrom: []
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  priorityClassName: ""
+  terminationGracePeriodSeconds: null
+  lifecycle: {}
+  volumes: []
+  volumeMounts: []
+  securityContext:
+    allowPrivilegeEscalation: false
+    capabilities:
+      drop:
+        - ALL
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  autoscaling:
+    enabled: false
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+    behavior: {}
+
+# Defaults merged into every enabled model service (volumes, pod labels, etc.).
+modelServiceDefaults:
+  podAnnotations: {}
+  podLabels: {}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  priorityClassName: ""
+  volumes: []
+  volumeMounts: []
+  extraEnv: []
+  envFrom: []
+  securityContext: {}
+  podSecurityContext: {}
+  terminationGracePeriodSeconds: 60
+
+modelServices:
+  onnx-whisper:
+    enabled: true
+    image:
+      repository: sap/onnx-whisper
+      tag: latest
+      pullPolicy: IfNotPresent
+    replicaCount: 1
+    port: 8080
+    env: {}
+    resources:
+      requests:
+        cpu: "1"
+        memory: 2Gi
+      limits:
+        cpu: "4"
+        memory: 8Gi
+    gpu:
+      enabled: false
+      count: 1
+    runtimeClassName: ""
+    livenessProbe:
+      httpGet:
+        path: /health
+        port: http
+      initialDelaySeconds: 15
+      periodSeconds: 15
+      timeoutSeconds: 5
+      failureThreshold: 3
+    readinessProbe:
+      httpGet:
+        path: /health
+        port: http
+      initialDelaySeconds: 10
+      periodSeconds: 10
+      timeoutSeconds: 5
+      failureThreshold: 3
+    startupProbe:
+      httpGet:
+        path: /health
+        port: http
+      periodSeconds: 5
+      timeoutSeconds: 5
+      failureThreshold: 60
+
+  onnx-parakeet:
+    enabled: true
+    image:
+      repository: sap/onnx-parakeet
+      tag: latest
+      pullPolicy: IfNotPresent
+    replicaCount: 1
+    port: 8080
+    env: {}
+    resources:
+      requests:
+        cpu: "1"
+        memory: 2Gi
+      limits:
+        cpu: "4"
+        memory: 8Gi
+    gpu:
+      enabled: false
+      count: 1
+    runtimeClassName: ""
+    livenessProbe:
+      httpGet:
+        path: /health
+        port: http
+      initialDelaySeconds: 15
+      periodSeconds: 15
+      timeoutSeconds: 5
+      failureThreshold: 3
+    readinessProbe:
+      httpGet:
+        path: /health
+        port: http
+      initialDelaySeconds: 10
+      periodSeconds: 10
+      timeoutSeconds: 5
+      failureThreshold: 3
+    startupProbe:
+      httpGet:
+        path: /health
+        port: http
+      periodSeconds: 5
+      timeoutSeconds: 5
+      failureThreshold: 60
+
+  onnx-diarization:
+    enabled: true
+    image:
+      repository: sap/onnx-diarization
+      tag: latest
+      pullPolicy: IfNotPresent
+    replicaCount: 1
+    port: 8080
+    env: {}
+    resources:
+      requests:
+        cpu: "1"
+        memory: 2Gi
+      limits:
+        cpu: "4"
+        memory: 8Gi
+    gpu:
+      enabled: false
+      count: 1
+    runtimeClassName: ""
+    livenessProbe:
+      httpGet:
+        path: /health
+        port: http
+      initialDelaySeconds: 15
+      periodSeconds: 15
+      timeoutSeconds: 5
+      failureThreshold: 3
+    readinessProbe:
+      httpGet:
+        path: /health
+        port: http
+      initialDelaySeconds: 10
+      periodSeconds: 10
+      timeoutSeconds: 5
+      failureThreshold: 3
+    startupProbe:
+      httpGet:
+        path: /health
+        port: http
+      periodSeconds: 5
+      timeoutSeconds: 5
+      failureThreshold: 60
+
+  vllm-qwen3-asr:
+    enabled: true
+    image:
+      repository: sap/vllm-qwen3-asr
+      tag: latest
+      pullPolicy: IfNotPresent
+    replicaCount: 1
+    port: 8000
+    env: {}
+    resources:
+      requests:
+        cpu: "2"
+        memory: 8Gi
+      limits:
+        cpu: "8"
+        memory: 24Gi
+    gpu:
+      enabled: true
+      count: 1
+    runtimeClassName: ""
+    tolerations:
+      - key: nvidia.com/gpu
+        operator: Exists
+        effect: NoSchedule
+    livenessProbe:
+      httpGet:
+        path: /health
+        port: http
+      initialDelaySeconds: 60
+      periodSeconds: 20
+      timeoutSeconds: 10
+      failureThreshold: 6
+    readinessProbe:
+      httpGet:
+        path: /health
+        port: http
+      initialDelaySeconds: 30
+      periodSeconds: 10
+      timeoutSeconds: 10
+      failureThreshold: 6
+    startupProbe:
+      httpGet:
+        path: /health
+        port: http
+      periodSeconds: 5
+      timeoutSeconds: 5
+      failureThreshold: 60
+
+  vllm-qwen3-tts:
+    enabled: true
+    image:
+      repository: sap/vllm-qwen3-tts
+      tag: latest
+      pullPolicy: IfNotPresent
+    replicaCount: 1
+    port: 8000
+    env: {}
+    resources:
+      requests:
+        cpu: "2"
+        memory: 8Gi
+      limits:
+        cpu: "8"
+        memory: 24Gi
+    gpu:
+      enabled: true
+      count: 1
+    runtimeClassName: ""
+    tolerations:
+      - key: nvidia.com/gpu
+        operator: Exists
+        effect: NoSchedule
+    livenessProbe:
+      httpGet:
+        path: /health
+        port: http
+      initialDelaySeconds: 30
+      periodSeconds: 20
+      timeoutSeconds: 10
+      failureThreshold: 6
+    readinessProbe:
+      httpGet:
+        path: /health
+        port: http
+      initialDelaySeconds: 15
+      periodSeconds: 10
+      timeoutSeconds: 10
+      failureThreshold: 6
+    startupProbe:
+      httpGet:
+        path: /health
+        port: http
+      periodSeconds: 5
+      timeoutSeconds: 5
+      failureThreshold: 60
+
+  torch-chatterbox:
+    enabled: true
+    image:
+      repository: sap/torch-chatterbox
+      tag: latest
+      pullPolicy: IfNotPresent
+    replicaCount: 1
+    port: 8000
+    env: {}
+    resources:
+      requests:
+        cpu: "2"
+        memory: 8Gi
+      limits:
+        cpu: "8"
+        memory: 24Gi
+    gpu:
+      enabled: true
+      count: 1
+    runtimeClassName: ""
+    tolerations:
+      - key: nvidia.com/gpu
+        operator: Exists
+        effect: NoSchedule
+    livenessProbe:
+      httpGet:
+        path: /health
+        port: http
+      initialDelaySeconds: 30
+      periodSeconds: 20
+      timeoutSeconds: 10
+      failureThreshold: 6
+    readinessProbe:
+      httpGet:
+        path: /health
+        port: http
+      initialDelaySeconds: 15
+      periodSeconds: 10
+      timeoutSeconds: 10
+      failureThreshold: 6
+    startupProbe:
+      httpGet:
+        path: /health
+        port: http
+      periodSeconds: 5
+      timeoutSeconds: 5
+      failureThreshold: 60

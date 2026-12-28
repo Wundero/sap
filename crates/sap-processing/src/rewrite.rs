@@ -155,9 +155,11 @@ pub fn apply_utterance_edits(utterance: &mut Utterance, edits: &[TextEdit]) {
                     .take_while(|c| c.is_whitespace())
                     .count();
                 next_words.push(WorkWord {
+                    id: words[first].id,
                     start_ms: merged_start_ms,
                     end_ms: merged_end_ms,
                     confidence: merged_confidence,
+                    estimated: words[first].estimated,
                     prefix_len: leading,
                     suffix_len: trailing,
                     core_start: new_full_start + leading,
@@ -242,10 +244,12 @@ pub fn apply_utterance_edits(utterance: &mut Utterance, edits: &[TextEdit]) {
             continue;
         }
         rebuilt.push(Word {
+            id: word.id,
             start_ms: word.start_ms,
             end_ms: word.end_ms,
             text,
             confidence: word.confidence,
+            estimated: word.estimated,
         });
     }
     utterance.words = rebuilt;
@@ -254,9 +258,11 @@ pub fn apply_utterance_edits(utterance: &mut Utterance, edits: &[TextEdit]) {
 
 #[derive(Clone)]
 struct WorkWord {
+    id: uuid::Uuid,
     start_ms: u64,
     end_ms: u64,
     confidence: Option<f32>,
+    estimated: bool,
     prefix_len: usize,
     suffix_len: usize,
     core_start: usize,
@@ -291,9 +297,11 @@ fn align_words(text: &[char], words: &[Word]) -> Option<Vec<WorkWord>> {
         }
         cursor = full_end;
         result.push(WorkWord {
+            id: word.id,
             start_ms: word.start_ms,
             end_ms: word.end_ms,
             confidence: word.confidence,
+            estimated: word.estimated,
             prefix_len: leading,
             suffix_len: trailing,
             core_start,
@@ -375,10 +383,12 @@ mod tests {
             words: words
                 .iter()
                 .map(|(text, start, end)| Word {
+                    id: Uuid::new_v4(),
                     start_ms: *start,
                     end_ms: *end,
                     text: (*text).into(),
                     confidence: Some(0.8),
+                    estimated: false,
                 })
                 .collect(),
             keyterms: Vec::new(),

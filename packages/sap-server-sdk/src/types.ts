@@ -109,6 +109,7 @@ export interface TranscriptWord {
   end_ms: number;
   text: string;
   confidence: number | null;
+  estimated: boolean;
 }
 
 export interface TranscriptUtterance {

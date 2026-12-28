@@ -142,6 +142,7 @@ export const TranscriptSpeakerSchema = z.object({
 export const TranscriptWordSchema = z.object({
   confidence: z.number().nullable(),
   end_ms: z.number().int(),
+  estimated: z.boolean(),
   start_ms: z.number().int(),
   text: z.string()
 }).loose();

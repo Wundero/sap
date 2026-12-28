@@ -1825,6 +1825,9 @@
           "end_ms": {
             "type": "integer"
           },
+          "estimated": {
+            "type": "boolean"
+          },
           "start_ms": {
             "type": "integer"
           },
@@ -1836,7 +1839,8 @@
           "start_ms",
           "end_ms",
           "text",
-          "confidence"
+          "confidence",
+          "estimated"
         ],
         "type": "object"
       },

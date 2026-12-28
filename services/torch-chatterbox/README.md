@@ -22,9 +22,13 @@ Returns model loading status. Independent of the model — always 200.
 
 ### POST /v1/audio/speech
 
-Text in, streamed audio out. Audio is streamed as produced — never buffered
-whole. Response body: 44-byte RIFF/WAVE header followed by 16-bit PCM chunks
-(`Content-Type: audio/wav`; `audio/ogg` for `response_format="ogg"`).
+Text in, streamed audio out. Weights are loaded offline from `MODEL_PATH` /
+`FINETUNE_PATH` through `ChatterboxMultilingualTTS.from_local` (never downloaded
+at runtime). Chatterbox's `generate()` returns a complete waveform tensor;
+the service converts it to 16-bit mono PCM and streams it in ~50 ms chunks
+(not token-incremental synthesis). Response body: 44-byte RIFF/WAVE header
+followed by 16-bit PCM chunks (`Content-Type: audio/wav`; `audio/ogg` for
+`response_format="ogg"`).
 
 **Request format:**
 
@@ -54,8 +58,10 @@ Errors: 400 empty input / bad `response_format`, 422 unknown field
 ## Finetune preference
 
 Chatterbox-Multilingual V3 ships a general multilingual checkpoint plus
-dedicated single-language finetunes. `checkpoint_for(language)` prefers the
-matching finetune over the general checkpoint (PRD §4.2):
+dedicated single-language finetunes. `checkpoint_for(language)` maps a language
+to its preferred finetune; the service selects that finetune when its directory
+is staged under `FINETUNE_PATH`, otherwise it falls back to the general
+checkpoint (PRD §4.2):
 
 | Incoming language | Normalized | Checkpoint |
 |---|---|---|
@@ -82,6 +88,16 @@ single-language finetunes above. Exposed as `SUPPORTED_LANGUAGES` in
 | `MODEL_PATH` | `/models/chatterbox-multilingual-v3` | General multilingual checkpoint weights |
 | `FINETUNE_PATH` | `/models/chatterbox-finetunes` | Root of the single-language finetunes |
 | `PORT` | `8000` | HTTP server port |
+
+## Model weights
+
+The multilingual checkpoint files come from the public `ResembleAI/chatterbox` repository
+(`ve.pt`, `t3_mtl23ls_v2.safetensors`, `s3gen.pt`, `grapheme_mtl_merged_expanded_v1.json`,
+`conds.pt`, and `Cangjie5_TC.json`). Stage them under `MODEL_PATH`; the service runs with
+`HF_HUB_OFFLINE=1` and never downloads weights at request time. `Cangjie5_TC.json` is read
+directly from the flat checkpoint directory (or `MODEL_PATH` for finetunes) instead of the
+Hugging Face cache, so Chinese tokenization works offline. Language finetunes such as
+`ResembleAI/Chatterbox-Multilingual-zh-cmn` can be staged under `FINETUNE_PATH/<key>`.
 
 ## GPU Requirements
 

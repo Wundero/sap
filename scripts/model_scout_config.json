@@ -1,0 +1,158 @@
+{
+  "schema": 1,
+  "repo": "Wundero/sap",
+  "base_branch": "main",
+  "snapshot_path": "scripts/model_scout_snapshot.json",
+  "candidate_manifest_dir": "models/candidates",
+  "weights_bucket": "sap-models",
+  "huggingface": {
+    "authors": ["Qwen", "nvidia", "pyannote", "kyutai"],
+    "models": [
+      "Qwen/Qwen3-ASR-1.7B",
+      "Qwen/Qwen3-ASR-0.6B",
+      "nvidia/parakeet-tdt-0.6b-v3",
+      "openai/whisper-large-v3-turbo",
+      "pyannote/speaker-diarization-3.1"
+    ],
+    "queries": [
+      {
+        "search": "asr",
+        "pipeline_tag": "automatic-speech-recognition",
+        "limit": 10
+      }
+    ],
+    "pipeline_tags": [
+      "automatic-speech-recognition",
+      "text-to-speech",
+      "voice-activity-detection",
+      "audio-classification",
+      "speaker-diarization"
+    ],
+    "limit": 25
+  },
+  "github_releases": [
+    "k2-fsa/sherpa-onnx",
+    "ggml-org/whisper.cpp",
+    "m-bain/whisperX"
+  ],
+  "leaderboards": [],
+  "supported_architectures": {
+    "qwen3_asr": {
+      "aliases": [
+        "qwen3_asr",
+        "qwen3asr",
+        "Qwen3ASRForConditionalGeneration",
+        "qwen3-asr"
+      ],
+      "backend": "sidecar",
+      "protocol": "qwen_chat",
+      "stages": ["asr"],
+      "source_url": false,
+      "compliance": {
+        "level": "private",
+        "zero_retention": true,
+        "foreign_residency": false
+      }
+    },
+    "whisper": {
+      "aliases": [
+        "whisper",
+        "whisperforconditionalgeneration",
+        "whisper_large_v3_turbo"
+      ],
+      "backend": "sidecar",
+      "protocol": "onnx_asr",
+      "stages": ["asr"],
+      "source_url": false,
+      "compliance": {
+        "level": "private",
+        "zero_retention": true,
+        "foreign_residency": false
+      }
+    },
+    "parakeet_tdt": {
+      "aliases": [
+        "parakeet_tdt",
+        "parakeet",
+        "parakeet-tdt",
+        "nemo_transducer",
+        "encodedecctcmodelbpe"
+      ],
+      "backend": "sidecar",
+      "protocol": "onnx_asr",
+      "stages": ["asr"],
+      "source_url": false,
+      "compliance": {
+        "level": "private",
+        "zero_retention": true,
+        "foreign_residency": false
+      }
+    },
+    "pyannote": {
+      "aliases": [
+        "pyannote",
+        "pyannote_audio",
+        "pyannote_audio_pipeline",
+        "pyannote_audio_pipeline_diarization"
+      ],
+      "backend": "sidecar",
+      "protocol": "onnx_diarization",
+      "stages": ["diarization"],
+      "source_url": false,
+      "compliance": {
+        "level": "private",
+        "zero_retention": true,
+        "foreign_residency": false
+      }
+    }
+  },
+  "licenses": {
+    "apache-2.0": {
+      "spdx": "Apache-2.0",
+      "commercial_use": "allowed",
+      "url": "https://www.apache.org/licenses/LICENSE-2.0"
+    },
+    "mit": {
+      "spdx": "MIT",
+      "commercial_use": "allowed",
+      "url": "https://opensource.org/licenses/MIT"
+    },
+    "bsd-3-clause": {
+      "spdx": "BSD-3-Clause",
+      "commercial_use": "allowed"
+    },
+    "bsd-2-clause": {
+      "spdx": "BSD-2-Clause",
+      "commercial_use": "allowed"
+    },
+    "cc-by-4.0": {
+      "spdx": "CC-BY-4.0",
+      "commercial_use": "allowed"
+    },
+    "cc-by-sa-4.0": {
+      "spdx": "CC-BY-SA-4.0",
+      "commercial_use": "allowed"
+    },
+    "cc-by-nc-4.0": {
+      "spdx": "CC-BY-NC-4.0",
+      "commercial_use": "not_allowed"
+    },
+    "cc-by-nc-sa-4.0": {
+      "spdx": "CC-BY-NC-SA-4.0",
+      "commercial_use": "not_allowed"
+    },
+    "openrail": {
+      "spdx": "OpenRAIL",
+      "commercial_use": "not_allowed"
+    },
+    "llama3.1": {
+      "spdx": "Llama-3.1",
+      "commercial_use": "allowed"
+    }
+  },
+  "ai": {
+    "base_url": "https://api.openai.com/v1",
+    "model": "gpt-4o-mini",
+    "max_card_chars": 12000
+  }
+}

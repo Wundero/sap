@@ -2064,6 +2064,7 @@ dependencies = [
  "serde_json",
  "sherpa-onnx",
  "tokio",
+ "tokio-tungstenite 0.30.0",
  "tower",
  "tracing",
  "tracing-subscriber",

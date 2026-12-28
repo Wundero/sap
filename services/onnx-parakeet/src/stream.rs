@@ -280,3 +280,132 @@ async fn send_events(
 async fn send_json(socket: &mut WebSocket, value: Value) -> Result<(), axum::Error> {
     socket.send(Message::Text(value.to_string().into())).await
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use axum::http::HeaderValue;
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::connect_async;
+    use tokio_tungstenite::tungstenite::Message as ClientMessage;
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+    use super::*;
+
+    struct FakeEngine;
+
+    struct FakeSession {
+        calls: usize,
+    }
+
+    impl StreamEngine for FakeEngine {
+        fn create_stream(&self) -> Result<Box<dyn StreamSession>, String> {
+            Ok(Box::new(FakeSession { calls: 0 }))
+        }
+    }
+
+    impl StreamSession for FakeSession {
+        fn accept_pcm(
+            &mut self,
+            samples: &[f32],
+            sample_rate: i32,
+        ) -> Result<Vec<StreamEvent>, String> {
+            self.calls += 1;
+            Ok(vec![StreamEvent::Partial {
+                text: format!("pcm {}:{}:{sample_rate}", self.calls, samples.len()),
+            }])
+        }
+
+        fn finish(&mut self) -> Result<Vec<StreamEvent>, String> {
+            Ok(vec![
+                StreamEvent::Final {
+                    text: "final".into(),
+                    language: None,
+                },
+                StreamEvent::TurnEnd,
+            ])
+        }
+    }
+
+    async fn spawn_stream(token: Option<&str>) -> (String, tokio::task::JoinHandle<()>) {
+        let app = router(Some(Arc::new(FakeEngine)), token.map(str::to_owned));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("ws://{address}/stream"), server)
+    }
+
+    async fn next_json(
+        socket: &mut tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+    ) -> Value {
+        let message = tokio::time::timeout(Duration::from_secs(2), socket.next())
+            .await
+            .expect("message timeout")
+            .expect("socket closed")
+            .expect("socket error");
+        match message {
+            ClientMessage::Text(text) => serde_json::from_str(&text).unwrap(),
+            other => panic!("unexpected message: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn stream_requires_bearer_token_when_configured() {
+        let (url, server) = spawn_stream(Some("secret")).await;
+        let request = url.into_client_request().unwrap();
+        let error = connect_async(request)
+            .await
+            .expect_err("handshake rejected");
+        match error {
+            tokio_tungstenite::tungstenite::Error::Http(response) => {
+                assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+            }
+            other => panic!("unexpected handshake error: {other:?}"),
+        }
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn stream_emits_events_before_ack_and_flushes_on_finish() {
+        let (url, server) = spawn_stream(Some("secret")).await;
+        let mut request = url.into_client_request().unwrap();
+        request
+            .headers_mut()
+            .insert("authorization", HeaderValue::from_static("Bearer secret"));
+        request
+            .headers_mut()
+            .insert("x-language", HeaderValue::from_static("en"));
+        let (mut socket, _) = connect_async(request).await.unwrap();
+
+        socket
+            .send(ClientMessage::Binary(vec![0_u8, 0, 0, 60].into()))
+            .await
+            .unwrap();
+        let partial = next_json(&mut socket).await;
+        assert_eq!(partial, json!({"type": "partial", "text": "pcm 1:2:16000"}));
+        let ack = next_json(&mut socket).await;
+        assert_eq!(ack, json!({"type": "ack"}));
+
+        socket
+            .send(ClientMessage::Text(r#"{"type":"finish"}"#.into()))
+            .await
+            .unwrap();
+        assert_eq!(
+            next_json(&mut socket).await,
+            json!({"type": "final", "text": "final", "language": "en"})
+        );
+        assert_eq!(next_json(&mut socket).await, json!({"type": "turn_end"}));
+        assert_eq!(next_json(&mut socket).await, json!({"type": "ack"}));
+        let closed = tokio::time::timeout(Duration::from_secs(2), socket.next())
+            .await
+            .expect("close timeout");
+        assert!(matches!(closed, None | Some(Ok(ClientMessage::Close(_)))));
+        server.abort();
+    }
+}

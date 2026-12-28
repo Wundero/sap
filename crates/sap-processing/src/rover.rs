@@ -487,6 +487,7 @@ mod tests {
         let words: Vec<Word> = words
             .iter()
             .map(|(text, start_ms, end_ms, estimated, confidence)| Word {
+                id: uuid::Uuid::new_v4(),
                 start_ms: *start_ms,
                 end_ms: *end_ms,
                 text: (*text).to_owned(),

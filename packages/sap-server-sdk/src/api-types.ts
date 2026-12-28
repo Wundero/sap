@@ -834,6 +834,19 @@ export interface components {
             /** Format: uuid */
             id: string;
         };
+        /** @description Per-channel speaker settings overriding top-level policy fields for that channel; absent fields fall back to request settings. */
+        ChannelSpeakers: {
+            max_speakers?: number | null;
+            min_speakers?: number | null;
+            replace_labels_in_transcript?: boolean | null;
+            speaker_ids?: string[] | null;
+            speaker_labels?: {
+                [key: string]: string;
+            } | null;
+            speaker_match_threshold?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
         ChunkAck: {
             bytes_acked: number;
             channel_index: number;
@@ -909,6 +922,7 @@ export interface components {
             policy?: components["schemas"]["TranscribePolicy"];
         };
         CreateSpeaker: {
+            candidate_names?: string[] | null;
             display_name?: string | null;
             external_id: string;
             grant?: components["schemas"]["NewGrant"] | null;
@@ -985,6 +999,7 @@ export interface components {
             stream_url: string;
         };
         CreatedSpeaker: {
+            candidate_names: string[];
             external_id: string;
             grant?: components["schemas"]["CreatedGrant"];
             /** Format: uuid */
@@ -1246,6 +1261,7 @@ export interface components {
             transcript: components["schemas"]["Transcript"];
         };
         Speaker: {
+            candidate_names: string[];
             display_name: string | null;
             external_id: string;
             /** Format: uuid */
@@ -1259,9 +1275,10 @@ export interface components {
                 size_bytes: number;
             }[];
         };
-        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total; prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings. Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. */
+        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total; prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings. Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. */
         TranscribePolicy: {
             channel_index?: number | null;
+            channel_speakers?: components["schemas"]["ChannelSpeakers"][] | null;
             /** @default false */
             draft_hints: boolean;
             /** @default false */
@@ -1274,7 +1291,12 @@ export interface components {
             /** @description Premade mode name: pharmaceutical or legal. */
             mode?: string | null;
             prompt?: string | null;
+            /** @default true */
+            replace_labels_in_transcript: boolean;
             speaker_ids?: string[];
+            speaker_labels?: {
+                [key: string]: string;
+            } | null;
             speaker_match_threshold?: number | null;
             stream_id?: number | null;
         } & {

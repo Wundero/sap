@@ -54,7 +54,11 @@ async fn speaker_sample_api_stores_computes_and_deletes_sample() {
 
     let speaker: Value = client
         .post(format!("http://{address}/v1/speakers"))
-        .json(&serde_json::json!({"external_id": uuid::Uuid::new_v4().to_string(), "display_name": "Test"}))
+        .json(&serde_json::json!({
+            "external_id": uuid::Uuid::new_v4().to_string(),
+            "display_name": "Test",
+            "candidate_names": ["Dr. Test", "Test"]
+        }))
         .send()
         .await
         .unwrap()
@@ -64,6 +68,10 @@ async fn speaker_sample_api_stores_computes_and_deletes_sample() {
         .await
         .unwrap();
     let speaker_id = speaker["id"].as_str().unwrap();
+    assert_eq!(
+        speaker["candidate_names"],
+        serde_json::json!(["Dr. Test", "Test"])
+    );
 
     let sample: Value = client
         .post(format!("http://{address}/v1/speakers/{speaker_id}/samples"))
@@ -87,6 +95,10 @@ async fn speaker_sample_api_stores_computes_and_deletes_sample() {
         .json()
         .await
         .unwrap();
+    assert_eq!(
+        detail["candidate_names"],
+        serde_json::json!(["Dr. Test", "Test"])
+    );
     assert_eq!(detail["samples"].as_array().unwrap().len(), 1);
     let key = format!(
         "speakers/{speaker_id}/samples/{}",

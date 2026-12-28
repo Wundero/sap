@@ -302,6 +302,11 @@ fn schemas() -> Value {
                             "properties": {
                                 "external_id": {"type": "string", "minLength": 1},
                                 "display_name": {"type": ["string", "null"]},
+                                "candidate_names": {
+                                    "type": ["array", "null"],
+                                    "items": {"type": "string"},
+                                    "default": []
+                                },
                                 "grant": {
                                     "anyOf": [
                                         {"$ref": "#/components/schemas/NewGrant"},
@@ -312,20 +317,28 @@ fn schemas() -> Value {
                         },
                         "CreatedSpeaker": {
                             "type": "object",
-                            "required": ["id", "external_id"],
+                            "required": ["id", "external_id", "candidate_names"],
                             "properties": {
                                 "id": {"type": "string", "format": "uuid"},
                                 "external_id": {"type": "string"},
+                                "candidate_names": {
+                                    "type": "array",
+                                    "items": {"type": "string"}
+                                },
                                 "grant": {"$ref": "#/components/schemas/CreatedGrant"}
                             }
                         },
                         "Speaker": {
                             "type": "object",
-                            "required": ["id", "external_id", "display_name", "samples"],
+                            "required": ["id", "external_id", "display_name", "candidate_names", "samples"],
                             "properties": {
                                 "id": {"type": "string", "format": "uuid"},
                                 "external_id": {"type": "string"},
                                 "display_name": {"type": ["string", "null"]},
+                                "candidate_names": {
+                                    "type": "array",
+                                    "items": {"type": "string"}
+                                },
                                 "samples": {
                                     "type": "array",
                                     "items": {
@@ -593,10 +606,29 @@ fn schemas() -> Value {
                                     "replaced": {"type": "boolean"}
                                 }
                             },
+                            "ChannelSpeakers": {
+                                "type": "object",
+                                "additionalProperties": true,
+                                "description": "Per-channel speaker settings overriding top-level policy fields for that channel; absent fields fall back to request settings.",
+                                "properties": {
+                                    "min_speakers": {"type": ["integer", "null"], "minimum": 0},
+                                    "max_speakers": {"type": ["integer", "null"], "minimum": 0},
+                                    "speaker_ids": {
+                                        "type": ["array", "null"],
+                                        "items": {"type": "string"}
+                                    },
+                                    "speaker_match_threshold": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+                                    "speaker_labels": {
+                                        "type": ["object", "null"],
+                                        "additionalProperties": {"type": "string"}
+                                    },
+                                    "replace_labels_in_transcript": {"type": ["boolean", "null"]}
+                                }
+                            },
                             "TranscribePolicy": {
                                 "type": "object",
                                 "additionalProperties": true,
-                                "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total; prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings. Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged. A qa_flag_threshold in 0..=1 overrides the consensus review threshold for this request.",
+                                "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total; prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings. Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged. A qa_flag_threshold in 0..=1 overrides the consensus review threshold for this request.",
                                 "properties": {
                                     "language": {"type": ["string", "null"]},
                                     "min_speakers": {"type": ["integer", "null"], "minimum": 0},
@@ -605,6 +637,15 @@ fn schemas() -> Value {
                                     "channel_index": {"type": ["integer", "null"], "minimum": 0, "maximum": 65535},
                                     "speaker_ids": {"type": "array", "items": {"type": "string"}},
                                     "speaker_match_threshold": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+                                    "speaker_labels": {
+                                        "type": ["object", "null"],
+                                        "additionalProperties": {"type": "string"}
+                                    },
+                                    "replace_labels_in_transcript": {"type": "boolean", "default": true},
+                                    "channel_speakers": {
+                                        "type": ["array", "null"],
+                                        "items": {"$ref": "#/components/schemas/ChannelSpeakers"}
+                                    },
                                     "draft_hints": {"type": "boolean", "default": false},
                                     "keyterms": {
                                         "type": ["array", "null"],
@@ -2289,6 +2330,21 @@ mod tests {
         assert_eq!(
             policy["properties"]["keyterms"]["items"]["$ref"],
             "#/components/schemas/KeytermEntry"
+        );
+        assert_eq!(
+            policy["properties"]["channel_speakers"]["items"]["$ref"],
+            "#/components/schemas/ChannelSpeakers"
+        );
+        assert_eq!(
+            policy["properties"]["replace_labels_in_transcript"]["default"],
+            true
+        );
+        assert_eq!(
+            schemas["ChannelSpeakers"]["properties"]["speaker_labels"]["additionalProperties"]["type"],
+            "string"
+        );
+        assert!(
+            schemas["CreateSpeaker"]["properties"]["candidate_names"]["items"]["type"] == "string"
         );
         assert_eq!(policy["properties"]["prompt"]["maxLength"], 512);
         assert_eq!(

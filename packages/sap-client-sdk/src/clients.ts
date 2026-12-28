@@ -7,18 +7,24 @@ export interface Speaker {
   id: string;
   external_id: string;
   display_name?: string | null;
+  candidate_names?: string[];
   samples?: unknown[];
 }
 
 export class SpeakersClient {
   public constructor(private readonly transport: SdkTransport) {}
 
-  public create(externalId: string, displayName?: string): Promise<Speaker> {
+  public create(
+    externalId: string,
+    displayName?: string,
+    candidateNames?: string[],
+  ): Promise<Speaker> {
     return this.transport.json<Speaker>("/v1/speakers", {
       method: "POST",
       body: JSON.stringify({
         external_id: externalId,
         ...(displayName === undefined ? {} : { display_name: displayName }),
+        ...(candidateNames === undefined ? {} : { candidate_names: candidateNames }),
       }),
     });
   }

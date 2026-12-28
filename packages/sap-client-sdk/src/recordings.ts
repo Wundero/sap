@@ -34,6 +34,15 @@ export interface KeytermMatch {
   replaced: boolean;
 }
 
+export interface ChannelSpeakers {
+  min_speakers?: number | null;
+  max_speakers?: number | null;
+  speaker_ids?: string[] | null;
+  speaker_match_threshold?: number | null;
+  speaker_labels?: Record<string, string> | null;
+  replace_labels_in_transcript?: boolean | null;
+}
+
 export interface TranscribePolicy {
   language?: string | null;
   min_speakers?: number | null;
@@ -42,6 +51,9 @@ export interface TranscribePolicy {
   channel_index?: number | null;
   speaker_ids?: string[];
   speaker_match_threshold?: number | null;
+  speaker_labels?: Record<string, string> | null;
+  replace_labels_in_transcript?: boolean;
+  channel_speakers?: ChannelSpeakers[] | null;
   draft_hints?: boolean;
   /** Up to 128 entries, 128 characters per spelling, 2048 characters total. */
   keyterms?: KeytermEntry[] | null;

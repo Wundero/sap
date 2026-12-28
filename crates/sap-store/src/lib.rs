@@ -91,6 +91,8 @@ pub struct SpeakerRecord {
     pub external_id: String,
     /// Optional display name.
     pub display_name: Option<String>,
+    /// Candidate names used for in-transcript name replacement.
+    pub candidate_names: Vec<String>,
 }
 
 /// A stored speaker sample and its retained audio object.
@@ -2285,10 +2287,19 @@ impl Store {
         owner: ResourceOwner,
         external_id: &str,
         display_name: Option<&str>,
+        candidate_names: &[String],
     ) -> Result<SpeakerId, StoreError> {
         let id = SpeakerId::new();
         let mut tx = self.pool.begin().await?;
-        create_speaker_tx(&mut tx, owner, id, external_id, display_name).await?;
+        create_speaker_tx(
+            &mut tx,
+            owner,
+            id,
+            external_id,
+            display_name,
+            candidate_names,
+        )
+        .await?;
         tx.commit().await?;
         Ok(id)
     }
@@ -2300,7 +2311,7 @@ impl Store {
         id: SpeakerId,
     ) -> Result<Option<SpeakerRecord>, StoreError> {
         let row = sqlx::query(
-            "SELECT id, external_id, display_name FROM speakers \
+            "SELECT id, external_id, display_name, candidate_names FROM speakers \
              WHERE id = $1 AND tenant_id = $2 AND app_id = $3",
         )
         .bind(id.0)
@@ -2315,6 +2326,7 @@ impl Store {
             id: SpeakerId(row.try_get("id")?),
             external_id: row.try_get("external_id")?,
             display_name: row.try_get("display_name")?,
+            candidate_names: row.try_get("candidate_names")?,
         }))
     }
 
@@ -2427,7 +2439,7 @@ impl Store {
         owner: ResourceOwner,
     ) -> Result<Vec<SpeakerWithEmbeddings>, StoreError> {
         let rows = sqlx::query(
-            "SELECT id, external_id, display_name FROM speakers \
+            "SELECT id, external_id, display_name, candidate_names FROM speakers \
              WHERE tenant_id = $1 AND app_id = $2 ORDER BY created_at",
         )
         .bind(owner.tenant_id.0)
@@ -2440,6 +2452,7 @@ impl Store {
                 id: SpeakerId(row.try_get("id")?),
                 external_id: row.try_get("external_id")?,
                 display_name: row.try_get("display_name")?,
+                candidate_names: row.try_get("candidate_names")?,
             };
             let embeddings = self
                 .list_speaker_samples(owner, speaker.id)
@@ -2963,6 +2976,7 @@ pub async fn create_speaker_tx(
     id: SpeakerId,
     external_id: &str,
     display_name: Option<&str>,
+    candidate_names: &[String],
 ) -> Result<(), StoreError> {
     if external_id.trim().is_empty() {
         return Err(StoreError::Validation(
@@ -2970,12 +2984,14 @@ pub async fn create_speaker_tx(
         ));
     }
     sqlx::query(
-        "INSERT INTO speakers (id, external_id, display_name, tenant_id, app_id) \
-         VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO speakers \
+         (id, external_id, display_name, candidate_names, tenant_id, app_id) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
     )
     .bind(id.0)
     .bind(external_id)
     .bind(display_name)
+    .bind(candidate_names.to_vec())
     .bind(owner.tenant_id.0)
     .bind(owner.app_id.0)
     .execute(&mut **tx)

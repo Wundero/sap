@@ -424,7 +424,7 @@ impl LiveSession {
         let wav = pcm16k_to_wav(&new_pcm).map_err(|error| error.to_string())?;
         let policy: TranscribePolicy =
             serde_json::from_value(self.record.policy.clone()).unwrap_or_default();
-        let policy = policy.resolved();
+        let policy = policy.resolved().for_channel();
         let mut window = transcriber
             .transcribe(
                 AudioInput {

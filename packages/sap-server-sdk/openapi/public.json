@@ -18,6 +18,59 @@
         ],
         "type": "object"
       },
+      "ChannelSpeakers": {
+        "additionalProperties": true,
+        "description": "Per-channel speaker settings overriding top-level policy fields for that channel; absent fields fall back to request settings.",
+        "properties": {
+          "max_speakers": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "min_speakers": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "replace_labels_in_transcript": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "speaker_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "speaker_labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "speaker_match_threshold": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": [
+              "number",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
       "ChunkAck": {
         "properties": {
           "bytes_acked": {
@@ -287,6 +340,16 @@
       "CreateSpeaker": {
         "additionalProperties": false,
         "properties": {
+          "candidate_names": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "display_name": {
             "type": [
               "string",
@@ -598,6 +661,12 @@
       },
       "CreatedSpeaker": {
         "properties": {
+          "candidate_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "external_id": {
             "type": "string"
           },
@@ -611,7 +680,8 @@
         },
         "required": [
           "id",
-          "external_id"
+          "external_id",
+          "candidate_names"
         ],
         "type": "object"
       },
@@ -1717,6 +1787,12 @@
       },
       "Speaker": {
         "properties": {
+          "candidate_names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "display_name": {
             "type": [
               "string",
@@ -1763,19 +1839,29 @@
           "id",
           "external_id",
           "display_name",
+          "candidate_names",
           "samples"
         ],
         "type": "object"
       },
       "TranscribePolicy": {
         "additionalProperties": true,
-        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total; prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings. Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged.",
+"description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total; prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings. Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged. A qa_flag_threshold in 0..=1 overrides the consensus review threshold for this request.",
         "properties": {
           "channel_index": {
             "maximum": 65535,
             "minimum": 0,
             "type": [
               "integer",
+              "null"
+            ]
+          },
+          "channel_speakers": {
+            "items": {
+              "$ref": "#/components/schemas/ChannelSpeakers"
+            },
+            "type": [
+              "array",
               "null"
             ]
           },
@@ -1840,11 +1926,24 @@
               "null"
             ]
           },
+          "replace_labels_in_transcript": {
+            "default": true,
+            "type": "boolean"
+          },
           "speaker_ids": {
             "items": {
               "type": "string"
             },
             "type": "array"
+          },
+          "speaker_labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": [
+              "object",
+              "null"
+            ]
           },
           "speaker_match_threshold": {
             "maximum": 1,

@@ -14,8 +14,8 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use sap_asr_eval::e2e::{E2eConfig, E2eMargins, RecordingOutcome, run_e2e};
 use sap_asr_eval::manifest::{
-    Access, AudioSource, AudioVariant, Corpus, Item, License, Origin, Reference, ReferenceKind,
-    Segment, Split, Tags,
+    Access, AllowedUse, AudioSource, AudioVariant, Corpus, ExcludedItems, Item, License, Origin,
+    Reference, ReferenceKind, Segment, Source, Split, Tags,
 };
 use sap_asr_eval::runner::{EvaluationMode, LanguageMode, ModelConfig, ModelKind, RunnerConfig};
 use serde_json::{Value, json};
@@ -863,11 +863,15 @@ async fn e2e_cli_matches_filters_reports_and_exit_codes() {
         "10".into(),
         "--timeout-seconds".into(),
         "5".into(),
+        "--hardware".into(),
+        "NVIDIA RTX 4090 24GB, driver 550".into(),
     ];
     let output = sap_asr_eval::cli::execute(&args).await.unwrap();
     assert!(output.contains("End-to-end evaluation passed"), "{output}");
     assert!(run_path.exists());
     assert!(report_path.exists());
+    let run_json: Value = serde_json::from_slice(&std::fs::read(&run_path).unwrap()).unwrap();
+    assert_eq!(run_json["hardware"], "NVIDIA RTX 4090 24GB, driver 550");
     let report_json: Value = serde_json::from_slice(&std::fs::read(&report_path).unwrap()).unwrap();
     assert!(
         report_json["recordings"]
@@ -903,6 +907,141 @@ async fn e2e_cli_matches_filters_reports_and_exit_codes() {
     assert!(failed_run_path.exists());
     assert_eq!(state.recordings.lock().unwrap().len(), 0);
     assert_eq!(state.speakers.lock().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn e2e_filters_evaluation_uses_and_supports_strict() {
+    let directory = tempfile::tempdir().unwrap();
+    let corpus_path = directory.path().join("corpus.json");
+    let models_path = directory.path().join("models.json");
+    let run_path = directory.path().join("run.json");
+    let mut corpus = make_corpus(directory.path());
+    corpus.schema = 2;
+    corpus.sources = BTreeMap::from([(
+        "tuning_only".into(),
+        Source {
+            allowed_uses: vec![AllowedUse::Tuning],
+        },
+    )]);
+    corpus.items[0].source_id = Some("tuning_only".into());
+    std::fs::write(&corpus_path, serde_json::to_vec(&corpus).unwrap()).unwrap();
+    std::fs::write(
+        &models_path,
+        serde_json::to_vec(&json!({
+            "models": [{
+                "name": "test",
+                "kind": "onnx_asr",
+                "version": "1",
+                "url": "http://127.0.0.1:1",
+                "weight": 1.0
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let args = vec![
+        "e2e".to_owned(),
+        "--corpus".into(),
+        corpus_path.display().to_string(),
+        "--data-dir".into(),
+        directory.path().display().to_string(),
+        "--models".into(),
+        models_path.display().to_string(),
+        "--server-url".into(),
+        "http://127.0.0.1:1".into(),
+        "--database-url".into(),
+        "postgres://sap:sap@127.0.0.1:1/sap".into(),
+        "--output".into(),
+        run_path.display().to_string(),
+    ];
+    let error = sap_asr_eval::cli::execute(&args).await.unwrap_err();
+    assert!(
+        error.contains("no items remain allowed for evaluation"),
+        "{error}"
+    );
+    assert!(error.contains("tuning_only"), "{error}");
+
+    let mut strict_args = args;
+    strict_args.push("--strict".into());
+    let error = sap_asr_eval::cli::execute(&strict_args).await.unwrap_err();
+    assert!(error.contains("strict"), "{error}");
+    assert!(error.contains("tuning_only"), "{error}");
+}
+
+#[tokio::test]
+async fn e2e_mixed_corpus_skips_disallowed_items_and_records_uses() {
+    let state = FakeState::new();
+    let server = spawn_server(Arc::clone(&state)).await;
+    let database = spawn_postgres_probe().await;
+    let directory = tempfile::tempdir().unwrap();
+    let mut corpus = make_corpus(directory.path());
+    corpus.schema = 2;
+    corpus.sources = BTreeMap::from([
+        (
+            "open".into(),
+            Source {
+                allowed_uses: vec![AllowedUse::Evaluation, AllowedUse::Tuning],
+            },
+        ),
+        (
+            "tuning_only".into(),
+            Source {
+                allowed_uses: vec![AllowedUse::Tuning],
+            },
+        ),
+    ]);
+    corpus.items[0].source_id = Some("open".into());
+    let audio = wav_bytes();
+    std::fs::write(directory.path().join("audio/two.wav"), &audio).unwrap();
+    let mut second = corpus.items[0].clone();
+    second.id = "two".into();
+    second.session = "s2".into();
+    second.source_id = Some("tuning_only".into());
+    second.audio.path = "audio/two.wav".into();
+    second.audio.sha256 = sha256_hex(&audio);
+    second.audio.variants.clear();
+    corpus.items.push(second);
+
+    let outcome = run_e2e(
+        &corpus,
+        directory.path(),
+        &runner(&server),
+        &upload_only_config(&server, &database),
+        None,
+        |_| Ok(()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.report.recordings.len(), 1);
+    assert_eq!(outcome.report.recordings[0].item_id, "one");
+    let expected_excluded = ExcludedItems {
+        purpose: AllowedUse::Evaluation,
+        items: 1,
+        sources: BTreeMap::from([("tuning_only".into(), 1)]),
+    };
+    assert_eq!(
+        outcome.report.excluded_by_allowed_uses,
+        vec![expected_excluded.clone()]
+    );
+    assert!(outcome.report.render_text().contains("Filtered data:"));
+    assert!(outcome.report.render_text().contains("tuning_only=1"));
+    assert_eq!(
+        outcome.run.systems["consensus"].keys().collect::<Vec<_>>(),
+        vec!["one"]
+    );
+    assert_eq!(outcome.run.allowed_uses.len(), 1);
+    assert_eq!(
+        outcome.run.allowed_uses["one"].source_id.as_deref(),
+        Some("open")
+    );
+    assert_eq!(
+        outcome.run.allowed_uses["one"].allowed_uses,
+        vec![AllowedUse::Evaluation, AllowedUse::Tuning]
+    );
+    assert_eq!(
+        outcome.run.excluded_by_allowed_uses,
+        vec![expected_excluded]
+    );
 }
 
 fn upload_only_config(server: &str, database: &str) -> E2eConfig {

@@ -45,9 +45,12 @@ needs a new source or review.
 | en | `clean` | 20 | 31 | — | FLEURS, AMI headset, PriMock57, composed mixed |
 | fr | `clean` | 20 | 22 | — | FLEURS, SUMM-RE, composed |
 | es | `clean` | 20 | 21 | — | FLEURS, composed |
-| en | `noisy` | 1 | 0 | 1 | No noisy-room source verified yet |
-| fr | `noisy` | 1 | 0 | 1 | No noisy-room source verified yet |
-| es | `noisy` | 1 | 0 | 1 | No noisy-room source verified yet |
+| en | `noisy` | 1 | 1 | — | Derived FLEURS (synthetic noise overlay) |
+| fr | `noisy` | 1 | 1 | — | Derived FLEURS (synthetic noise overlay) |
+| es | `noisy` | 1 | 1 | — | Derived FLEURS (synthetic noise overlay) |
+| en | `speakerphone` | 1 | 1 | — | Derived FLEURS (simulated speakerphone) |
+| fr | `speakerphone` | 1 | 1 | — | Derived FLEURS (simulated speakerphone) |
+| es | `speakerphone` | 1 | 1 | — | Derived FLEURS (simulated speakerphone) |
 | en | `distant` | 2 | 2 | — | AMI Array1-01 distant microphone |
 | fr | `distant` | 1 | 0 | 1 | — |
 | es | `distant` | 1 | 0 | 1 | — |
@@ -112,9 +115,12 @@ under the external data directory and are never committed to this repository.
   subset because the full dev/test parquet row groups exceed the dataset viewer's scan limit.
   It is about five minutes long, so it counts as `fr / short` and `fr / medium` remains a gap
   until a 10–30 minute French conversation is configured. The full `dev`/`test` splits need a
-  Parquet-based or Ortolang acquisition path.
-- **Noisy rooms and distant microphones:** AMI Array1-01 covers distant microphones in English.
-  No verified noisy-room source is configured.
+- **Noisy rooms, speakerphones and distant microphones:** AMI Array1-01 covers distant
+  microphones in English. No natural noisy-room or speakerphone source is verified, so
+  English/French/Spanish `noisy` and `speakerphone` targets use deterministic derived
+  transforms of FLEURS recordings (`origin: composed`, tags record
+  `derivation: synthetic_noise` / `speakerphone_simulated`). They stay in the source
+  item's session and split and keep its human-verified reference text.
 - **Accents and regions:** FLEURS uses `en_us`, `fr_fr`, and `es_419`; Spanish regional
   variants from Spain and French regional accents are not separately targeted. AMI speakers
   are mostly non-native English speakers.
@@ -123,8 +129,10 @@ under the external data directory and are never committed to this repository.
 - **Long recordings:** the over-one-hour and over-two-hour recordings are composed by
   repeating a full AMI meeting (2x and 4x, checked against minimum durations). They are
   `origin: composed`, not natural continuous recordings.
-- **Clinical audio:** PriMock57 consists of mock consultations performed by Babylon employees
-  acting as patients, so it contains no real patient audio.
+- **Clinical/therapy-style audio:** PriMock57 consists of mock consultations performed by
+  Babylon employees acting as patients, so it contains no real patient audio. Each item
+  records `recording_source: acted_mock`; acquisition rejects therapy/clinical/medical
+  items unless they declare a synthetic, acted, or explicitly permitted source.
 
 ## Licence review
 

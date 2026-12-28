@@ -22,7 +22,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use crate::capture::{DiarizationResult, RecordedTurn, SystemResult};
 use crate::checks::CheckOutcome;
-use crate::manifest::{Corpus, Item, ReferenceKind, Segment};
+use crate::manifest::{AllowedUse, Corpus, ExcludedItems, Item, ReferenceKind, Segment};
 use crate::normalize::same_language;
 use crate::runner::{
     EvaluationMode, LanguageMode, ModelConfig, ModelSpec, ModelStage, RunRecord, RunnerConfig,
@@ -190,6 +190,8 @@ pub struct E2eConfig {
     pub speaker_matching: bool,
     /// Optional speaker matching threshold policy override.
     pub speaker_match_threshold: Option<f32>,
+    /// Fail instead of leaving out items not allowed for evaluation.
+    pub strict_allowed_uses: bool,
 }
 
 impl E2eConfig {
@@ -229,6 +231,7 @@ impl Default for E2eConfig {
             webm_opus: true,
             speaker_matching: true,
             speaker_match_threshold: None,
+            strict_allowed_uses: false,
         }
     }
 }
@@ -280,6 +283,9 @@ pub struct E2eReport {
     /// Cleanup failures recorded after all scenarios.
     #[serde(default)]
     pub cleanup_failures: Vec<E2eFailure>,
+    /// Items left out by allowed-use checks applied to this run.
+    #[serde(default)]
+    pub excluded_by_allowed_uses: Vec<ExcludedItems>,
 }
 
 impl E2eReport {
@@ -326,6 +332,9 @@ impl E2eReport {
             self.failed_recordings().len() + usize::from(!self.cleanup_failures.is_empty()),
             self.skipped.len()
         ));
+        for excluded in &self.excluded_by_allowed_uses {
+            output.push_str(&format!("Filtered data: {}\n", excluded.message()));
+        }
         for skipped in &self.skipped {
             output.push_str(&format!("SKIPPED {skipped}\n"));
         }
@@ -473,12 +482,20 @@ where
     runner.validate().map_err(|error| error.to_string())?;
     config.validate()?;
     let data_dir = data_dir.as_ref();
+    let (corpus, excluded) = corpus
+        .filter_allowed(AllowedUse::Evaluation, config.strict_allowed_uses)
+        .map_err(|error| error.to_string())?;
     check_readiness(config, &runner.models).await?;
     let corpus = corpus
         .resolve_references(data_dir)
         .map_err(|error| error.to_string())?;
-    let item_ids: Vec<String> = corpus.items.iter().map(|item| item.id.clone()).collect();
-    let mut session = E2eSession::new(config, runner, corpus.version.clone(), &item_ids, existing)?;
+    let mut session = E2eSession::new(
+        config,
+        runner,
+        &corpus,
+        excluded.into_iter().collect(),
+        existing,
+    )?;
     let run_result = session
         .execute(&corpus, data_dir, runner, &mut on_progress)
         .await;
@@ -554,15 +571,32 @@ impl E2eSession {
     fn new(
         config: &E2eConfig,
         runner: &RunnerConfig,
-        corpus_version: String,
-        item_ids: &[String],
+        corpus: &Corpus,
+        excluded: Vec<ExcludedItems>,
         existing: Option<RunRecord>,
     ) -> Result<Self, String> {
+        let corpus_version = corpus.version.clone();
+        let item_ids: Vec<String> = corpus.items.iter().map(|item| item.id.clone()).collect();
         let specs: Vec<ModelSpec> = runner.models.iter().map(ModelSpec::from).collect();
         let system = system_name(runner);
+        let recorded_uses = corpus.recorded_uses();
         let record = match existing {
             Some(mut record) => {
-                validate_resume(&record, &corpus_version, item_ids, runner, &specs)?;
+                validate_resume(&record, &corpus_version, &item_ids, runner, &specs)?;
+                let item_id_set: BTreeSet<&str> =
+                    corpus.items.iter().map(|item| item.id.as_str()).collect();
+                for items in record.systems.values_mut() {
+                    items.retain(|item_id, _| item_id_set.contains(item_id.as_str()));
+                }
+                for items in record.diarization.values_mut() {
+                    items.retain(|item_id, _| item_id_set.contains(item_id.as_str()));
+                }
+                record
+                    .allowed_uses
+                    .retain(|item_id, _| item_id_set.contains(item_id.as_str()));
+                record.allowed_uses.extend(recorded_uses);
+                record.excluded_by_allowed_uses.clear();
+                record.excluded_by_allowed_uses.extend(excluded.clone());
                 if runner.stage == ModelStage::Asr {
                     record.systems.entry(system.clone()).or_default();
                 } else {
@@ -572,14 +606,17 @@ impl E2eSession {
             }
             None => RunRecord {
                 corpus_version: corpus_version.clone(),
-                item_ids: item_ids.to_vec(),
+                item_ids: item_ids.clone(),
                 window_ms: runner.window_ms,
                 settings: runner.settings.clone(),
                 stage: runner.stage,
                 mode: runner.mode,
                 language_mode: runner.language_mode,
+                hardware: None,
                 peak_gpu_memory_mb: None,
                 models: specs,
+                allowed_uses: recorded_uses,
+                excluded_by_allowed_uses: excluded.clone(),
                 systems: if runner.stage == ModelStage::Asr {
                     BTreeMap::from([(system.clone(), BTreeMap::new())])
                 } else {
@@ -603,11 +640,12 @@ impl E2eSession {
             system: system.clone(),
             record,
             report: E2eReport {
-                corpus_version: corpus_version.clone(),
+                corpus_version,
                 system,
                 recordings: Vec::new(),
                 skipped: Vec::new(),
                 cleanup_failures: Vec::new(),
+                excluded_by_allowed_uses: excluded,
             },
             created_recordings: Vec::new(),
             created_speakers: Vec::new(),
@@ -2718,10 +2756,12 @@ mod tests {
                 text: "hello".into(),
                 speaker: None,
                 words: vec![sap_domain::Word {
+                    id: uuid::Uuid::new_v4(),
                     start_ms: 400,
                     end_ms: 1_200,
                     text: "hello".into(),
                     confidence: None,
+                    estimated: false,
                 }],
             }],
         };

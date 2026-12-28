@@ -41,8 +41,15 @@ python3 eval/tools/acquire_pilot.py \
 
 Targets, licence reviews, and known gaps are in [COVERAGE.md](COVERAGE.md). In
 particular, no Spanish-only open conversation corpus is used, Bangor Miami is held out
-pending consent/privacy review, and noisy-room/French and Spanish long-form targets are
-reported gaps.
+pending consent/privacy review, and French and Spanish long-form targets are reported
+gaps. The spec adds dedicated test-only FLEURS recordings for the composed
+code-switching item and deterministic synthetic `noisy`/`speakerphone` derived items
+(tagged `derivation` and kept in the source item's session and split). Therapy-style
+items require an `acted`, `synthetic`, or explicitly permitted source; PriMock57 is a
+mock consultation corpus with `recording_source: acted_mock` and contains no real
+patient audio. Acquisition rejects composed or derived items that cross dev and test
+splits, and keeps a single-source composed/derived item in the source session so
+uncertainty estimates stay independent.
 
 Point [models.example.json](models.example.json) at the running model services, then run and
 report:
@@ -131,6 +138,10 @@ target/debug/sap-asr-eval run \
 
 The filter selects items from the same manifest as the full run, so quick checks and full
 corpus runs stay aligned. Reports resolve fetched reference files with `--data-dir`.
+Every command that uses corpus items also applies the manifest's allowed uses: disallowed
+items are left out and summarized by source, `--strict` fails when any are left out, and an
+empty selection fails. Reports made from filtered data say so and compare the same items on
+both sides.
 
 A run uses the production HTTP transcribers, `MultiModelTranscriber`, and
 `ChunkedTranscriber`. Recording wrappers save each model's output during the same run that
@@ -153,6 +164,15 @@ target/debug/sap-asr-eval report \
   --corpus eval/corpus/pilot-v3.json --run /srv/sap-eval/runs/current.json \
   --models eval/models.example.json
 ```
+
+Saved runs record each item's allowed uses. `rescore` and `report --models` include only
+items whose recorded uses allow `tuning`; older run files with no recorded uses are refused
+for tuning. By default disallowed items are left out and the command prints how many and
+from which sources; pass `--strict` to fail instead. If no item remains, the command fails.
+There is no flag to override the check: change the manifest to change permission. `run`,
+`e2e`, `report`, and `compare` likewise include only items allowed for `evaluation`.
+Reports made from filtered data include `excluded_by_allowed_uses` in JSON and a
+`Filtered data:` line in text, and comparisons use the same filtered items on both sides.
 
 Run files contain item-level hypotheses. Do not share them for restricted corpora. The text
 and JSON reports contain only aggregate counts and scores.
@@ -192,7 +212,8 @@ target/debug/sap-asr-eval e2e \
 ```
 
 Every selected item is uploaded as a file in bounded chunks with streaming checksum
-verification, so long recordings do not need to fit in one request. Live sessions are
+verification, so long recordings do not need to fit in one request. `e2e` applies the same
+evaluation allowed-use filter and `--strict` behavior as `run`. Live sessions are
 also covered over the session WebSocket for the selected quick subset (or the first
 selected item when no quick subset applies). A WebM/Opus variant is tested from the
 manifest when present, otherwise the first short item is transcoded to WebM/Opus with
@@ -219,6 +240,53 @@ created recording, speaker, and temporary file when done.
 Expect these runs to fail on long audio or WebM/Opus until #20 and #21 are fixed. The
 full corpus includes the composed long recordings; the #29 long-session scenario runs
 through this mode when its WebM/Opus recording is present in the corpus.
+
+## Accuracy metrics, hardware, and baselines
+
+Reports record the models and versions from the run and any `--hardware` description
+passed to `run` or `e2e`. Text reports print both; `--json` includes `models`,
+`hardware`, `rover`, and `diarization`. Record model versions and the RTX 4090 hardware
+description when producing a baseline:
+
+```bash
+target/debug/sap-asr-eval run \
+  --corpus eval/corpus/corpus-v1.json --data-dir /srv/sap-eval \
+  --models eval/models.docker.json --output /srv/sap-eval/runs/baseline.json \
+  --hardware "NVIDIA RTX 4090 24GB, driver <version>, CUDA <version>"
+```
+
+`report --split test` and `report --split dev` report accuracy for each split. Metrics
+that need optional metadata are omitted (`skipped` by `checks`) when the corpus lacks
+it:
+
+- **Diarization error rate (DER):** runs saved with `run --task diarization`
+  report frame-based DER (10 ms frames) with optimal speaker mapping, plus miss, false
+  alarm, and confusion time in milliseconds. Turn-onset/offset accuracy is reported when
+  timed reference and hypothesis turns overlap. Multi-language items are partitioned by
+  language time spans so each language group counts only its own portion of the audio.
+- **Speaker-attributed WER:** computed for items whose reference segments all carry
+  speakers and turn times. Hypothesis words are attributed with diarization turns when
+  the run has a diarization result (speaker mapping by maximum temporal overlap), or by
+  reference-turn timing otherwise. WER is summed per reference speaker. Multi-language
+  items normalize each hypothesis word with the language of the reference turn at its
+  middle and report per-language speaker-attributed WER instead of omitting it.
+- **Timestamp accuracy:** word start/end and boundary MAE/p95 over aligned reference
+  word timings, and turn onset/offset MAE/p95 over matched reference turn boundaries.
+  Timings that are entirely zero are treated as unavailable rather than exact. For
+  multi-language items each timing error is assigned to one language group so aggregate
+  reports do not count it multiple times.
+- **ROVER comparison:** consensus reports include per-group comparisons against every
+  single model and an aggregate `rover` summary (`beats_best_single` and
+  `tuning_eligible`). Only dev reports whose items allow tuning carry a
+  `keep_rover_default` or `reconsider_rover_default` recommendation; test-split and
+  other reports use `diagnostic_only` and must not be treated as a tuning decision.
+
+Aggregate baseline artifacts are built with `eval/tools/aggregate_baseline.py`, which
+requires model versions and non-synthetic hardware provenance for measured baselines.
+See [baselines/README.md](baselines/README.md). The checked-in
+`eval/baselines/synthetic-fixture.json` is a clearly labelled hand-written fixture that
+exercises every metric; it is not a real model measurement. The measured RTX 4090
+baseline remains pending until real model services and the acquired corpus are available.
 
 ## Local Docker acceptance
 
@@ -354,8 +422,12 @@ manifests, but new corpora and sources must use schema 2.
   `tuning` (weights, thresholds, and other settings), `training` (including fine-tuning and
   validation during training), and `speaker_identification`. Every schema 2 item names a
   `source_id`; an item may set its own `allowed_uses` to narrow the source list, never to
-  widen it. Unlisted uses are refused by `Corpus::item_allows`; tool enforcement follows in
-  #59. Existing FLEURS and AMI items are CC BY 4.0 and allow all four uses.
+  widen it. All tools enforce this through the shared check in `Corpus::item_allows` /
+  `RunRecord::item_allows`: `run`, `e2e`, `report`, and `compare` require `evaluation`;
+  `rescore` and `report --models` require `tuning`. Missing recorded uses are refused for
+  tuning and training. There is no override flag; editing the manifest changes permission.
+  Data must also be in the `dev` split before it may choose tuning settings. Existing
+  FLEURS and AMI items are CC BY 4.0 and allow all four uses.
 - Optional `speaker_count`, segment `speaker`/`start_ms`/`end_ms`, and segment `words` with
   start and end times hold speaker turns and timing for checks that need them. They may be
   omitted; `ItemFilter` and `checks::item_checks` show which information is available.
@@ -375,6 +447,11 @@ manifests, but new corpora and sources must use schema 2.
 The public manifest only documents accepted license terms. Verify the terms before adding
 an item; the validator cannot decide whether a license is suitable. A source without an
 `allowed_uses` list fails validation.
+
+Future tools that change a model or setting must call the same allowed-use check. This
+includes choosing ROVER weights or the review threshold, the evaluation gate and shadow
+mode, exporting fine-tuning data (including validation data), and enrolled-speaker tests.
+Do not add an override flag to bypass a permission; edit the corpus manifest instead.
 
 ## Languages
 
@@ -465,6 +542,13 @@ conversation from the example subset (CC BY-SA 4.0, share-alike reference text
 externalized), a composed English/French/Spanish turn recording, and composed English
 recordings over one hour and over two hours. Targets and gaps for each language and
 category are listed in [COVERAGE.md](COVERAGE.md).
+
+The spec also adds dedicated test-only FLEURS clips for the composed code-switching
+item, deterministic derived `noisy`/`speakerphone` items for English, French, and
+Spanish, and `recording_source: acted_mock` tags on PriMock57. Derived items keep the
+source session and split, and acquisition rejects composed/derived items that cross
+dev and test splits or therapy-style items without an acted, synthetic, or permitted
+source.
 
 AISHELL-4 attribution is "AISHELL-4 Mandarin meeting corpus (Beijing Shell Shell
 Technology Co., Ltd. / AISHELL), CC BY-SA 4.0". Acquisition streams only the 4.9 GiB

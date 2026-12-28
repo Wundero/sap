@@ -308,6 +308,7 @@ mod tests {
                             end_ms: utterance_index as u64 * 1000 + word_index as u64 * 100 + 100,
                             text: (*word).to_owned(),
                             confidence: None,
+                            estimated: false,
                         })
                         .collect(),
                 })
@@ -330,6 +331,7 @@ mod tests {
                     end_ms: 100,
                     text: (*word).to_owned(),
                     confidence: None,
+                    estimated: false,
                 })
                 .collect(),
         };

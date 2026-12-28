@@ -12,8 +12,12 @@ Create a speaker with the caller's stable identifier:
 POST /v1/speakers
 Content-Type: application/json
 
-{"external_id": "customer-123", "display_name": "Alex"}
+{"external_id": "customer-123", "display_name": "Alex", "candidate_names": ["Dr. Alex", "Alex"]}
 ```
+
+`candidate_names` is an optional ordered list of names a speaker may be called in
+conversation. They are returned on `GET /v1/speakers/{speaker_id}` and used for
+in-transcript name replacement during matching.
 
 Inspect the speaker and its samples:
 
@@ -58,10 +62,28 @@ When a worker has an embedding service configured and diarization produced speak
 clusters, it groups each cluster's utterance intervals from audio decoded once to 16 kHz
 mono PCM (bounded to the first 30 seconds of that speaker's speech), extracts a cluster
 embedding, and compares it to the centroid of each speaker's sample embeddings.
-A match at or above cosine similarity `0.7` fills the speaker's `external_id` and display
-name. A job policy may override this with `speaker_match_threshold` (0.0–1.0) and restrict
+A match at or above cosine similarity `0.7` fills the speaker's `external_id` and `name`.
+A job policy may override this with `speaker_match_threshold` (0.0–1.0) and restrict
 matching with `speaker_ids`. Speaker matching uses the same `SpeakerSource` abstraction
-for stored speakers, external APIs and external Postgres tables.
+for stored speakers, external APIs and external Postgres tables. A policy `speaker_labels`
+map keyed by the speaker's `external_id` overrides the resolved display name (for example
+to `Clinician`).
+
+When `replace_labels_in_transcript` is true (the default), spoken candidate names of
+matched speakers are rewritten to their resolved label using the same literal
+case-insensitive text engine as find/replace, with utterance words and timestamps kept
+consistent. A candidate name shared by matched speakers with different resolved labels is
+left unchanged. Set `replace_labels_in_transcript: false` to keep spoken names untouched.
+`channel_speakers` may supply per-channel speaker settings (`min_speakers`, `max_speakers`,
+`speaker_ids`, `speaker_match_threshold`, `speaker_labels`, `replace_labels_in_transcript`);
+absent fields fall back to the request's top-level policy. Channel overrides apply to
+asynchronous worker jobs (including closed sessions); provisional live windows use only
+the top-level session policy.
+
+Candidate names, speaker ids, speaker labels, and channel settings are bounded: up to 128
+candidate names of 128 characters each (2048 characters total, no empty or case-folded
+duplicate names), 64 channel entries, 128 label entries per map, 100 speaker ids per list,
+512 bytes per speaker id or label key, and 128 characters per label value.
 
 ## External speaker sources
 
@@ -129,6 +151,7 @@ created. Old per-request fields such as `api_base_url`, `postgres_url`, `table_n
 
 ## Current limits
 
+- There is no speaker update endpoint; candidate names are set when a speaker is created.
 - Matching runs in the asynchronous worker; provisional live transcripts do not match
   snippets yet.
 - Embeddings are stored as a float array in Postgres; moving to pgvector and approximate

@@ -18,6 +18,15 @@ export interface KeytermMatch {
   replaced: boolean;
 }
 
+export interface ChannelSpeakers {
+  min_speakers?: number | null;
+  max_speakers?: number | null;
+  speaker_ids?: string[] | null;
+  speaker_match_threshold?: number | null;
+  speaker_labels?: Record<string, string> | null;
+  replace_labels_in_transcript?: boolean | null;
+}
+
 export interface TranscribePolicy {
   language?: string | null;
   min_speakers?: number | null;
@@ -26,6 +35,9 @@ export interface TranscribePolicy {
   channel_index?: number | null;
   speaker_ids?: string[];
   speaker_match_threshold?: number | null;
+  speaker_labels?: Record<string, string> | null;
+  replace_labels_in_transcript?: boolean;
+  channel_speakers?: ChannelSpeakers[] | null;
   draft_hints?: boolean;
   /** Up to 128 entries, 128 characters per spelling, 2048 characters total. */
   keyterms?: KeytermEntry[] | null;
@@ -121,12 +133,14 @@ export interface Session {
 export interface CreateSpeakerInput {
   external_id: string;
   display_name?: string | null;
+  candidate_names?: string[] | null;
   grant?: CreateRecordingGrantInput | null;
 }
 
 export interface CreatedSpeaker {
   id: string;
   external_id: string;
+  candidate_names: string[];
   grant?: CreatedRecordingGrant;
 }
 
@@ -146,6 +160,7 @@ export interface Speaker {
   id: string;
   external_id: string;
   display_name: string | null;
+  candidate_names: string[];
   samples: SpeakerSample[];
 }
 
@@ -498,6 +513,46 @@ export interface ModelDescriptor {
 
 export interface ModelManifest {
   models: ModelDescriptor[];
+}
+
+export interface ModelAuditCompliance {
+  level: ComplianceLevel;
+  zero_retention: boolean;
+  allow_foreign_residency: boolean;
+  overridden: boolean;
+  override_reason_hash: string | null;
+}
+
+export interface ModelAuditRecord {
+  seq: number;
+  id: string;
+  event_id: string;
+  session_id: string | null;
+  job_id: string | null;
+  model_id: string;
+  model_version: string;
+  checksum: string;
+  purpose: string;
+  compliance: ModelAuditCompliance;
+  subject_hash: string | null;
+  parameters: Record<string, unknown>;
+  prev_hash: string;
+  record_hash: string;
+  created_at: string;
+}
+
+export interface ModelAuditRecordList {
+  records: ModelAuditRecord[];
+}
+
+export interface AuditRecordQuery {
+  sessionId?: string;
+  model?: string;
+  checksum?: string;
+  override?: boolean;
+  overrideReason?: string;
+  purpose?: string;
+  limit?: number;
 }
 
 export interface RotateWebhookSecretResult {

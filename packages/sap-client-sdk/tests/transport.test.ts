@@ -33,6 +33,25 @@ test("binary client uploads replace default content type instead of duplicating 
   ]);
 });
 
+test("speaker creation sends candidate names", async () => {
+  const bodies: string[] = [];
+  const fakeFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    bodies.push(String(init?.body));
+    return new Response(JSON.stringify({ id: "s1", external_id: "alice" }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+  const transport = new SdkTransport({ baseUrl: "https://sap.test", fetch: fakeFetch });
+  const speakers = new SpeakersClient(transport);
+  await speakers.create("alice", "Alice", ["Dr. Alice Smith", "Alice Smith"]);
+  expect(JSON.parse(bodies[0] ?? "{}")).toEqual({
+    external_id: "alice",
+    display_name: "Alice",
+    candidate_names: ["Dr. Alice Smith", "Alice Smith"],
+  });
+});
+
 test("transport retries with the token returned by refresh", async () => {
   const auths: Array<string | null> = [];
   const fakeFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {

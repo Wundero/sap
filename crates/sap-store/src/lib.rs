@@ -1,5 +1,6 @@
 //! Postgres persistence and transactional work claiming.
 
+mod audit;
 mod auth;
 mod corrections;
 mod grants;
@@ -8,6 +9,10 @@ mod quotas;
 mod recordings;
 mod webhooks;
 
+pub use audit::{
+    AuditChainBreak, AuditOutboxEntry, AuditQuery, AuditVerification, ModelAuditRecord,
+    NewModelAuditRecord, append_model_audit_tx,
+};
 pub use auth::{ApiKeyPrincipal, OidcPrincipal};
 pub use corrections::CorrectionWindowRecord;
 pub use grants::{
@@ -91,6 +96,8 @@ pub struct SpeakerRecord {
     pub external_id: String,
     /// Optional display name.
     pub display_name: Option<String>,
+    /// Candidate names used for in-transcript name replacement.
+    pub candidate_names: Vec<String>,
 }
 
 /// A stored speaker sample and its retained audio object.
@@ -650,6 +657,24 @@ impl Store {
         }
         tx.commit().await?;
         Ok(())
+    }
+
+    /// Returns the caller/user reference associated with a session, when present.
+    pub async fn session_user_ref(
+        &self,
+        owner: ResourceOwner,
+        session_id: SessionId,
+    ) -> Result<Option<String>, StoreError> {
+        let value: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT user_ref FROM sessions \
+             WHERE id = $1 AND tenant_id = $2 AND app_id = $3",
+        )
+        .bind(session_id.0)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(value.flatten())
     }
 
     /// Returns the billing user reference associated with a job.
@@ -2584,10 +2609,19 @@ impl Store {
         owner: ResourceOwner,
         external_id: &str,
         display_name: Option<&str>,
+        candidate_names: &[String],
     ) -> Result<SpeakerId, StoreError> {
         let id = SpeakerId::new();
         let mut tx = self.pool.begin().await?;
-        create_speaker_tx(&mut tx, owner, id, external_id, display_name).await?;
+        create_speaker_tx(
+            &mut tx,
+            owner,
+            id,
+            external_id,
+            display_name,
+            candidate_names,
+        )
+        .await?;
         tx.commit().await?;
         Ok(id)
     }
@@ -2599,7 +2633,7 @@ impl Store {
         id: SpeakerId,
     ) -> Result<Option<SpeakerRecord>, StoreError> {
         let row = sqlx::query(
-            "SELECT id, external_id, display_name FROM speakers \
+            "SELECT id, external_id, display_name, candidate_names FROM speakers \
              WHERE id = $1 AND tenant_id = $2 AND app_id = $3",
         )
         .bind(id.0)
@@ -2614,6 +2648,7 @@ impl Store {
             id: SpeakerId(row.try_get("id")?),
             external_id: row.try_get("external_id")?,
             display_name: row.try_get("display_name")?,
+            candidate_names: row.try_get("candidate_names")?,
         }))
     }
 
@@ -2783,7 +2818,7 @@ impl Store {
         embedding_model: &str,
     ) -> Result<Vec<SpeakerWithEmbeddings>, StoreError> {
         let rows = sqlx::query(
-            "SELECT id, external_id, display_name FROM speakers \
+            "SELECT id, external_id, display_name, candidate_names FROM speakers \
              WHERE tenant_id = $1 AND app_id = $2 ORDER BY created_at",
         )
         .bind(owner.tenant_id.0)
@@ -2796,6 +2831,7 @@ impl Store {
                 id: SpeakerId(row.try_get("id")?),
                 external_id: row.try_get("external_id")?,
                 display_name: row.try_get("display_name")?,
+                candidate_names: row.try_get("candidate_names")?,
             };
             let embeddings = self
                 .list_speaker_samples(owner, speaker.id)
@@ -3320,19 +3356,23 @@ pub async fn create_speaker_tx(
     id: SpeakerId,
     external_id: &str,
     display_name: Option<&str>,
+    candidate_names: &[String],
 ) -> Result<(), StoreError> {
     if external_id.trim().is_empty() {
         return Err(StoreError::Validation(
             "external_id must not be empty".into(),
         ));
     }
+    sap_domain::validate_candidate_names(candidate_names).map_err(StoreError::Validation)?;
     sqlx::query(
-        "INSERT INTO speakers (id, external_id, display_name, tenant_id, app_id) \
-         VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO speakers \
+         (id, external_id, display_name, candidate_names, tenant_id, app_id) \
+         VALUES ($1, $2, $3, $4, $5, $6)",
     )
     .bind(id.0)
     .bind(external_id)
     .bind(display_name)
+    .bind(candidate_names.to_vec())
     .bind(owner.tenant_id.0)
     .bind(owner.app_id.0)
     .execute(&mut **tx)
@@ -3725,7 +3765,7 @@ mod tests {
         let (_guard, store, _lock) = store().await;
         let owner = owner();
         let speaker = store
-            .create_speaker(owner, &format!("s-{}", Uuid::new_v4()), None)
+            .create_speaker(owner, &format!("s-{}", Uuid::new_v4()), None, &[])
             .await
             .unwrap();
         let audio = AudioObject {

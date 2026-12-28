@@ -9,6 +9,17 @@ export const AddedSpeakerSampleSchema = z.object({
   id: z.uuid()
 }).loose();
 
+export const CandidateNamesSchema = z.array(z.string().max(128)).max(128);
+
+export const ChannelSpeakersSchema = z.object({
+  max_speakers: z.number().int().min(0).nullable().optional(),
+  min_speakers: z.number().int().min(0).nullable().optional(),
+  replace_labels_in_transcript: z.boolean().nullable().optional(),
+  speaker_ids: z.array(z.string().max(512)).max(100).nullable().optional(),
+  speaker_labels: z.record(z.string().max(512), z.string().max(128)).nullable().optional(),
+  speaker_match_threshold: z.number().min(0).max(1).nullable().optional()
+}).loose();
+
 export const ChunkAckSchema = z.object({
   bytes_acked: z.number().int().min(0),
   channel_index: z.number().int().min(0),
@@ -101,6 +112,7 @@ export const SpeakerSourceSelectionSchema = z.object({
 
 export const TranscribePolicySchema = z.object({
   channel_index: z.number().int().min(0).max(65535).nullable().optional(),
+  channel_speakers: z.array(ChannelSpeakersSchema).max(64).nullable().optional(),
   compliance: CompliancePolicyInputSchema.optional(),
   draft_hints: z.boolean().optional(),
   find_replace: z.array(FindReplaceEntrySchema).max(128).nullable().optional(),
@@ -110,7 +122,9 @@ export const TranscribePolicySchema = z.object({
   min_speakers: z.number().int().min(0).nullable().optional(),
   mode: z.string().nullable().optional(),
   prompt: z.string().max(512).nullable().optional(),
-  speaker_ids: z.array(z.string()).optional(),
+  replace_labels_in_transcript: z.boolean().optional(),
+  speaker_ids: z.array(z.string().max(512)).max(100).optional(),
+  speaker_labels: z.record(z.string().max(512), z.string().max(128)).nullable().optional(),
   speaker_match_threshold: z.number().min(0).max(1).nullable().optional(),
   speaker_source: SpeakerSourceSelectionSchema.optional(),
   stream_id: z.number().int().min(0).max(65535).nullable().optional()
@@ -169,6 +183,7 @@ export const CreateSessionSchema = z.object({
 }).strict();
 
 export const CreateSpeakerSchema = z.object({
+  candidate_names: CandidateNamesSchema.nullable().optional(),
   display_name: z.string().nullable().optional(),
   external_id: z.string().min(1),
   grant: NewGrantSchema.nullable().optional()
@@ -222,6 +237,7 @@ export const DraftAnnotationSchema = z.object({
 
 export const PolicySchema = z.object({
   channel_index: z.number().int().min(0).max(65535).nullable().optional(),
+  channel_speakers: z.array(ChannelSpeakersSchema).max(64).nullable().optional(),
   compliance: CompliancePolicySchema.optional(),
   draft_hints: z.boolean().optional(),
   find_replace: z.array(FindReplaceEntrySchema).max(128).nullable().optional(),
@@ -231,7 +247,9 @@ export const PolicySchema = z.object({
   min_speakers: z.number().int().min(0).nullable().optional(),
   mode: z.string().nullable().optional(),
   prompt: z.string().max(512).nullable().optional(),
-  speaker_ids: z.array(z.string()).optional(),
+  replace_labels_in_transcript: z.boolean().optional(),
+  speaker_ids: z.array(z.string().max(512)).max(100).optional(),
+  speaker_labels: z.record(z.string().max(512), z.string().max(128)).nullable().optional(),
   speaker_match_threshold: z.number().min(0).max(1).nullable().optional(),
   speaker_source: SpeakerSourceSelectionSchema.optional(),
   stream_id: z.number().int().min(0).max(65535).nullable().optional()
@@ -340,6 +358,7 @@ export const CreatedSessionSchema = z.object({
 }).loose();
 
 export const CreatedSpeakerSchema = z.object({
+  candidate_names: CandidateNamesSchema,
   external_id: z.string(),
   grant: CreatedGrantSchema.optional(),
   id: z.uuid()
@@ -423,6 +442,7 @@ export const OpenApiDocumentSchema = z.record(z.string(), z.unknown());
 
 export const PolicyInputSchema = z.object({
   channel_index: z.number().int().min(0).max(65535).nullable().optional(),
+  channel_speakers: z.array(ChannelSpeakersSchema).max(64).nullable().optional(),
   compliance: CompliancePolicyInputSchema.optional(),
   draft_hints: z.boolean().optional(),
   find_replace: z.array(FindReplaceEntrySchema).max(128).nullable().optional(),
@@ -432,7 +452,9 @@ export const PolicyInputSchema = z.object({
   min_speakers: z.number().int().min(0).nullable().optional(),
   mode: z.string().nullable().optional(),
   prompt: z.string().max(512).nullable().optional(),
-  speaker_ids: z.array(z.string()).optional(),
+  replace_labels_in_transcript: z.boolean().optional(),
+  speaker_ids: z.array(z.string().max(512)).max(100).optional(),
+  speaker_labels: z.record(z.string().max(512), z.string().max(128)).nullable().optional(),
   speaker_match_threshold: z.number().min(0).max(1).nullable().optional(),
   speaker_source: SpeakerSourceSelectionSchema.optional(),
   stream_id: z.number().int().min(0).max(65535).nullable().optional()
@@ -556,6 +578,7 @@ export const SessionTranscriptSchema = z.object({
 }).loose();
 
 export const SpeakerSchema = z.object({
+  candidate_names: CandidateNamesSchema,
   display_name: z.string().nullable(),
   external_id: z.string(),
   id: z.uuid(),

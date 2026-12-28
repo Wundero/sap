@@ -209,6 +209,7 @@ impl SpeakerSource for StoredSpeakerSource {
             candidates.push(SpeakerCandidate {
                 external_id,
                 display_name: entry.speaker.display_name,
+                candidate_names: entry.speaker.candidate_names,
                 embeddings: entry.embeddings,
             });
         }
@@ -712,6 +713,7 @@ impl SpeakerSource for ExternalApiSource {
             candidates.push(SpeakerCandidate {
                 external_id: user_id.clone(),
                 display_name: Some(user_id.clone()),
+                candidate_names: Vec::new(),
                 embeddings: vec![embedding],
             });
         }
@@ -949,6 +951,7 @@ impl SpeakerSource for ExternalPostgresSource {
             candidates.push(SpeakerCandidate {
                 external_id: user_id.clone(),
                 display_name: Some(user_id.clone()),
+                candidate_names: Vec::new(),
                 embeddings,
             });
         }

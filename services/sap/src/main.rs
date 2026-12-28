@@ -17,8 +17,8 @@ use sap_server::config::{Config, DiarizationBackendConfig};
 use sap_server::retention;
 use sap_server::shutdown::{Shutdown, wait_for_drain};
 use sap_server::tts::TtsService;
-use sap_server::{webhooks as webhook, worker};
-use sap_store::Store;
+use sap_server::{audit, webhooks as webhook, worker};
+use sap_store::{AuditQuery, Store};
 
 fn init_tracing(filter: Option<&str>, format: Option<&str>) {
     let filter = filter
@@ -63,6 +63,74 @@ fn build_embedder(
         diarization_backend
             .filter(|backend| backend.supports_embeddings())
             .map(|backend| Arc::new(BackendEmbedder::new(Arc::clone(backend))) as Arc<dyn Embedder>)
+    }
+}
+
+async fn run_audit_command(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let database_url = std::env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is required")?;
+    let store = Store::connect(&database_url).await?;
+    match args.first().map(String::as_str) {
+        Some("verify") => {
+            let verification = store.verify_model_audit_chain().await?;
+            if let Some(broken) = verification.broken {
+                eprintln!(
+                    "audit chain broken at seq {} (record {}): {} (expected {}, actual {})",
+                    broken.seq,
+                    broken
+                        .record_id
+                        .map_or_else(|| "unknown".to_owned(), |id| id.to_string()),
+                    broken.reason,
+                    broken.expected.as_deref().unwrap_or("none"),
+                    broken.actual.as_deref().unwrap_or("none"),
+                );
+                return Err("audit chain verification failed".into());
+            }
+            println!(
+                "verified {} model audit records (head {})",
+                verification.records,
+                verification.head_hash.as_deref().unwrap_or("none")
+            );
+            Ok(())
+        }
+        Some("query") => {
+            let mut query = AuditQuery {
+                limit: 100,
+                ..AuditQuery::default()
+            };
+            let mut index = 1;
+            while index < args.len() {
+                let flag = args[index].as_str();
+                let value = args
+                    .get(index + 1)
+                    .ok_or_else(|| format!("missing value for {flag}"))?;
+                match flag {
+                    "--session" => {
+                        query.session_id = Some(sap_domain::SessionId(value.parse()?));
+                    }
+                    "--model" => query.model_id = Some(value.clone()),
+                    "--checksum" => query.model_checksum = Some(value.clone()),
+                    "--override" => {
+                        query.compliance_overridden = Some(match value.as_str() {
+                            "true" | "1" => true,
+                            "false" | "0" => false,
+                            _ => return Err(format!("invalid --override value: {value}").into()),
+                        });
+                    }
+                    "--override-reason" => query.override_reason = Some(value.clone()),
+                    "--purpose" => query.purpose = Some(value.clone()),
+                    "--limit" => query.limit = value.parse()?,
+                    other => return Err(format!("unknown audit query option: {other}").into()),
+                }
+                index += 2;
+            }
+            let records = store.search_model_audit(None, &query).await?;
+            let output = serde_json::json!({
+                "records": records.iter().map(sap_store::ModelAuditRecord::to_json).collect::<Vec<_>>()
+            });
+            println!("{}", serde_json::to_string_pretty(&output)?);
+            Ok(())
+        }
+        _ => Err("usage: sap audit verify | sap audit query [--session UUID] [--model ID] [--checksum SHA256] [--override true|false] [--override-reason TEXT] [--purpose STAGE] [--limit N]".into()),
     }
 }
 
@@ -156,6 +224,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{secret}");
         return Ok(());
     }
+    if std::env::args().nth(1).as_deref() == Some("audit") {
+        init_tracing(Some("warn"), None);
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        run_audit_command(&args).await?;
+        return Ok(());
+    }
     let config = Config::load()?;
     init_tracing(config.log_filter.as_deref(), Some(&config.log_format));
     let shutdown = Shutdown::new();
@@ -167,6 +241,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         Store::connect_without_migrations(&config.database_url).await?
     };
+    if !config.audit.sinks.is_empty() {
+        let outbox_store = store.clone();
+        let sinks = config.audit.sinks.clone();
+        tokio::spawn(async move {
+            audit::run_audit_outbox_worker(outbox_store, sinks).await;
+        });
+    }
+    if config.audit.retention_seconds > 0 {
+        let retention_store = store.clone();
+        let retention_seconds = config.audit.retention_seconds;
+        tokio::spawn(async move {
+            audit::run_audit_retention(retention_store, retention_seconds).await;
+        });
+    }
     let quota_store = store.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
@@ -452,6 +540,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             acoustic_wake: acoustic_wake.clone(),
             models,
             compliance: runtime_compliance,
+            audit: config.audit.clone(),
             shutdown: shutdown.clone(),
         };
         let bind = config.bind;
@@ -543,6 +632,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         let embedder_compliance = embedder.is_some().then(ModelCompliance::unknown_remote);
         let default_requirements = config.compliance.default_requirements();
+        let audit_sinks = config.audit.sink_names();
+        let model_runtime_for_worker = model_runtime.clone();
         for index in 0..config.worker_concurrency {
             let store = store.clone();
             let audio_stores = config.audio_stores.clone();
@@ -554,6 +645,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let worker_shutdown = shutdown.clone();
             let assembly_store = store.clone();
             let assembly_destinations = audio_stores.clone();
+            let worker_runtime = model_runtime_for_worker.clone();
+            let worker_sinks = audit_sinks.clone();
             drain_tasks.spawn(async move {
                 worker::run(
                     store,
@@ -566,6 +659,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     worker_compliance_profile,
                     embedder_compliance,
                     default_requirements,
+                    worker_runtime,
+                    worker_sinks,
                     worker_shutdown,
                 )
                 .await;

@@ -34,7 +34,7 @@ RUN cargo chef cook --release --recipe-path recipe.json
 COPY . .
 RUN cargo build --release -p onnx-diarization
 
-FROM debian:bookworm-slim AS runtime
+FROM debian:trixie-slim AS runtime
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
@@ -47,6 +47,7 @@ WORKDIR /app
 
 # Copy the native libraries next to the binary so the rpath added by the build script resolves.
 COPY --from=builder /app/sherpa-onnx-lib /app/sherpa-onnx-lib
+ENV LD_LIBRARY_PATH=/app/sherpa-onnx-lib/lib
 COPY --from=builder /app/target/release/onnx-diarization /usr/local/bin/onnx-diarization
 
 ENV SEGMENTATION_MODEL_PATH=/models/pyannote-segmentation

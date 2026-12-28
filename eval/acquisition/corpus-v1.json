@@ -1658,7 +1658,7 @@
       "license_review": {
         "checked": "2026-12-26",
         "evidence": "https://groups.inf.ed.ac.uk/ami/corpus/license.shtml",
-        "notes": "AMI corpus page states the corpus and annotations are released under CC BY 4.0; manual word annotations are human transcriptions."
+        "notes": "AMI corpus page states the corpus and annotations are released under CC BY 4.0; manual word annotations are human transcriptions. Audio is fetched from a pinned Hugging Face mirror of the Mix-Headset files with the Edinburgh mirror as fallback."
       },
       "allowed_uses": [
         "evaluation",
@@ -1677,7 +1677,10 @@
       "reference_external": true,
       "annotations_url": "https://groups.inf.ed.ac.uk/ami/AMICorpusAnnotations/ami_public_manual_1.6.2.zip",
       "annotations_sha256": "b56e5babb2496b8795deeeda7e71178d7fbc9963f94276cf2a3f4b56ebbc9f9d",
-      "audio_url_template": "https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorpus/{meeting}/audio/{meeting}.Mix-Headset.wav",
+      "audio_url_template": "https://huggingface.co/datasets/ggfox00000/dia-AMICorpus-all/resolve/a249db53de253a3a0a864c93a51d613159dfec7c/amicorpus/{meeting}/audio/{meeting}.Mix-Headset.wav",
+      "audio_url_fallbacks": [
+        "https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorpus/{meeting}/audio/{meeting}.Mix-Headset.wav"
+      ],
       "items": [
         {
           "id": "ami-full-en-dev-01",
@@ -1723,7 +1726,7 @@
       "license_review": {
         "checked": "2026-12-26",
         "evidence": "https://groups.inf.ed.ac.uk/ami/corpus/license.shtml",
-        "notes": "AMI corpus page states the corpus and annotations are released under CC BY 4.0; same manual annotations as headset meetings."
+        "notes": "AMI corpus page states the corpus and annotations are released under CC BY 4.0; same manual annotations as headset meetings. Array1-01 audio is streamed from OpenSLR AMI archive mirrors and only the requested meetings are extracted."
       },
       "allowed_uses": [
         "evaluation",
@@ -1743,6 +1746,12 @@
       "annotations_url": "https://groups.inf.ed.ac.uk/ami/AMICorpusAnnotations/ami_public_manual_1.6.2.zip",
       "annotations_sha256": "b56e5babb2496b8795deeeda7e71178d7fbc9963f94276cf2a3f4b56ebbc9f9d",
       "audio_url_template": "https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorpus/{meeting}/audio/{meeting}.Array1-01.wav",
+      "audio_archive_urls": [
+        "https://openslr.trmal.net/resources/16/Array1-01.tar.gz",
+        "https://openslr.elda.org/resources/16/Array1-01.tar.gz",
+        "https://openslr.org/resources/16/Array1-01.tar.gz"
+      ],
+      "audio_archive_member_template": "{meeting}/audio/{meeting}.Array1-01.wav",
       "items": [
         {
           "id": "ami-array-en-dev-01",

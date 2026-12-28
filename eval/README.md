@@ -29,8 +29,12 @@ The same command acquires the expanded 39-language corpus (FLEURS read speech pl
 English/French/Spanish conversations and Mandarin AISHELL-4 meetings), verifies every
 downloaded file against the manifest checksums, writes `eval/corpus/coverage-v1.json`,
 and is idempotent: rerunning it reuses and verifies files already present instead of
-downloading them again. `--verify-only` checks an existing data directory without
-downloading:
+downloading them again. Transient HTTP 408/425/429/5xx and connection errors are
+retried with backoff, and completed items are checkpointed under the data directory so
+an interrupted acquisition resumes from the last completed item. AMI Mix-Headset audio
+uses a pinned Hugging Face mirror with the Edinburgh mirror as fallback, and Array1-01
+audio is streamed from OpenSLR archive mirrors. `--verify-only` checks an existing data
+directory without downloading:
 
 ```bash
 python3 eval/tools/acquire_pilot.py \

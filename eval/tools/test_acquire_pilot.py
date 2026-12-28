@@ -386,6 +386,7 @@ class LicenseAndSpecTest(unittest.TestCase):
         self.assertIn("ami-full", sources)
         self.assertIn("summre", sources)
         self.assertIn("primock57", sources)
+        self.assertNotIn("length", sources["summre"].get("tags", {}))
         fleurs = sources["fleurs"]
         counts = {}
         splits = {}
@@ -428,6 +429,105 @@ class LicenseAndSpecTest(unittest.TestCase):
         known_ids.update(item["id"] for item in spec.get("composed", []))
         for item_id in spec["subsets"]["quick"]:
             self.assertIn(item_id, known_ids)
+
+    def test_corpus_and_pilot_item_ids_do_not_collide(self):
+        acquisition = Path(__file__).resolve().parents[1] / "acquisition"
+
+        def spec_item_ids(spec):
+            ids = set()
+            for source in spec["sources"]:
+                if source["adapter"] == "fleurs":
+                    for config in source["items"]:
+                        prefix = config.get(
+                            "id_prefix", f"fleurs-{config['language']}"
+                        )
+                        ids.update(
+                            f"{prefix}-{index:02d}"
+                            for index in range(1, config["count"] + 1)
+                        )
+                else:
+                    ids.update(item["id"] for item in source.get("items", []))
+            ids.update(item["id"] for item in spec.get("composed", []))
+            return ids
+
+        pilot = json.loads((acquisition / "pilot-v3.json").read_text())
+        corpus = json.loads((acquisition / "corpus-v1.json").read_text())
+        overlap = spec_item_ids(pilot) & spec_item_ids(corpus)
+        self.assertEqual(overlap, set())
+
+
+class SummeAdapterTest(unittest.TestCase):
+    def test_short_example_audio_is_labeled_short_not_overridden(self):
+        revision = "47cb4ec3437ef5497b6092b8c6d1e0b5b1d86dc0"
+        source = source_spec(
+            id="summre",
+            adapter="summe",
+            allowed_uses=["evaluation"],
+            tags={"noise": "clean"},
+            dataset="linagora/SUMM-RE",
+            revision=revision,
+            config="example",
+            split="train",
+            rows={"offset": 0, "length": 10},
+            items=[
+                {
+                    "id": "summre-fr-test-01",
+                    "meeting_id": "004c_PAPH",
+                    "corpus_split": "test",
+                    "domain": "meetings",
+                    "reference_external": True,
+                }
+            ],
+        )
+
+        def fake_fetch(url):
+            if url.startswith("https://huggingface.co/api/datasets/"):
+                return json.dumps({"sha": revision}).encode()
+            if "/rows?" in url:
+                rows = []
+                for speaker in ("A", "B"):
+                    rows.append(
+                        {
+                            "row": {
+                                "meeting_id": "004c_PAPH",
+                                "speaker_id": speaker,
+                                "audio": [
+                                    {
+                                        "src": (
+                                            "https://datasets-server.huggingface.co/"
+                                            f"cached-assets/x/--/{revision}/--/"
+                                            f"{speaker}.wav"
+                                        )
+                                    }
+                                ],
+                                "segments": [
+                                    {
+                                        "transcript": f"bonjour {speaker}",
+                                        "start": 0.0,
+                                        "end": 1.0,
+                                    }
+                                ],
+                            }
+                        }
+                    )
+                return json.dumps({"rows": rows}).encode()
+            if "/cached-assets/" in url:
+                return synthetic_wav()
+            raise AssertionError(f"unexpected fetch {url}")
+
+        with tempfile.TemporaryDirectory() as directory:
+            with mock.patch.object(
+                acquire_pilot, "fetch_bytes", side_effect=fake_fetch
+            ), mock.patch.object(
+                acquire_pilot,
+                "mix_audio_tracks",
+                return_value=(1, 100, b"\x00" * (100 * 2 * 302), synthetic_wav()),
+            ):
+                items = acquire_pilot.acquire_summe(source, directory)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["tags"]["length"], "short")
+        self.assertEqual(items[0]["speaker_count"], 2)
+        self.assertEqual(items[0]["reference"]["kind"], "human_verified")
 
 
 class CoverageTest(unittest.TestCase):

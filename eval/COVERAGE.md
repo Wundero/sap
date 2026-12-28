@@ -28,10 +28,10 @@ needs a new source or review.
 | fr | `conversation_3plus` | 1 | 1 | — | SUMM-RE example conversation |
 | es | `conversation_3plus` | 1 | 0 | 1 | Known Spanish-only conversation gap |
 | en | `short` | 20 | 25 | — | FLEURS, PriMock57, composed mixed |
-| fr | `short` | 20 | 21 | — | FLEURS, composed mixed |
+| fr | `short` | 20 | 22 | — | FLEURS, SUMM-RE, composed mixed |
 | es | `short` | 20 | 21 | — | FLEURS, composed mixed |
 | en | `medium` | 4 | 8 | — | AMI full meetings |
-| fr | `medium` | 1 | 1 | — | SUMM-RE |
+| fr | `medium` | 1 | 0 | 1 | SUMM-RE example is ~5 min (short) |
 | es | `medium` | 1 | 0 | 1 | — |
 | en | `long` | 2 | 2 | — | Composed AMI meetings |
 | fr | `long` | 0 | 0 | — | Not targeted |
@@ -42,7 +42,7 @@ needs a new source or review.
 | en | `long_over_2h` | 1 | 1 | — | Composed AMI meetings |
 | fr | `long_over_2h` | 0 | 0 | — | Not targeted |
 | es | `long_over_2h` | 0 | 0 | — | Not targeted |
-| en | `clean` | 20 | 30 | — | FLEURS, AMI headset, PriMock57 |
+| en | `clean` | 20 | 31 | — | FLEURS, AMI headset, PriMock57, composed mixed |
 | fr | `clean` | 20 | 22 | — | FLEURS, SUMM-RE, composed |
 | es | `clean` | 20 | 21 | — | FLEURS, composed |
 | en | `noisy` | 1 | 0 | 1 | No noisy-room source verified yet |
@@ -68,7 +68,9 @@ needs a new source or review.
   notes; it is not used until that review is recorded.
 - **French SUMM-RE breadth:** the configured conversation is the small Hugging Face `example`
   subset because the full dev/test parquet row groups exceed the dataset viewer's scan limit.
-  The full `dev`/`test` splits need a Parquet-based or Ortolang acquisition path.
+  It is about five minutes long, so it counts as `fr / short` and `fr / medium` remains a gap
+  until a 10–30 minute French conversation is configured. The full `dev`/`test` splits need a
+  Parquet-based or Ortolang acquisition path.
 - **Noisy rooms and distant microphones:** AMI Array1-01 covers distant microphones in English.
   No verified noisy-room source is configured.
 - **Accents and regions:** FLEURS uses `en_us`, `fr_fr`, and `es_419`; Spanish regional

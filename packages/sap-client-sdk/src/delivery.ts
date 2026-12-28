@@ -213,11 +213,12 @@ export class DeliveryManager {
   }
 
   private async applyAck(watermark: number, channel = 0): Promise<void> {
+    if (channel === 0) this.highestAckedSequence = watermark - 1;
+    // Notify before pruning so stop() cannot observe an empty queue before sync callbacks run.
+    this.config.onAck?.(watermark, channel);
     const store = this.config.opfsStore;
     await store.pruneChunks(watermark, channel);
-    if (channel === 0) this.highestAckedSequence = watermark - 1;
     await this.refreshPendingCount();
-    this.config.onAck?.(watermark, channel);
     this.requestFlush();
   }
 

@@ -515,6 +515,46 @@ export interface ModelManifest {
   models: ModelDescriptor[];
 }
 
+export interface ModelAuditCompliance {
+  level: ComplianceLevel;
+  zero_retention: boolean;
+  allow_foreign_residency: boolean;
+  overridden: boolean;
+  override_reason_hash: string | null;
+}
+
+export interface ModelAuditRecord {
+  seq: number;
+  id: string;
+  event_id: string;
+  session_id: string | null;
+  job_id: string | null;
+  model_id: string;
+  model_version: string;
+  checksum: string;
+  purpose: string;
+  compliance: ModelAuditCompliance;
+  subject_hash: string | null;
+  parameters: Record<string, unknown>;
+  prev_hash: string;
+  record_hash: string;
+  created_at: string;
+}
+
+export interface ModelAuditRecordList {
+  records: ModelAuditRecord[];
+}
+
+export interface AuditRecordQuery {
+  sessionId?: string;
+  model?: string;
+  checksum?: string;
+  override?: boolean;
+  overrideReason?: string;
+  purpose?: string;
+  limit?: number;
+}
+
 export interface RotateWebhookSecretResult {
   secret: string;
   previous_secret_expires_in: number;

@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "huggingface": {
+    "models": {
+      "Qwen/Qwen3-ASR-1.7B": {
+        "architecture": "qwen3_asr",
+        "supported": true,
+        "license": "Apache-2.0",
+        "license_review": false,
+        "checksum": null,
+        "first_seen": "2026-12-26",
+        "status": "existing"
+      },
+      "Qwen/Qwen3-ASR-0.6B": {
+        "architecture": "qwen3_asr",
+        "supported": true,
+        "license": "Apache-2.0",
+        "license_review": false,
+        "checksum": null,
+        "first_seen": "2026-12-26",
+        "status": "existing"
+      },
+      "nvidia/parakeet-tdt-0.6b-v3": {
+        "architecture": "parakeet_tdt",
+        "supported": true,
+        "license": "CC-BY-4.0",
+        "license_review": false,
+        "checksum": null,
+        "first_seen": "2026-12-26",
+        "status": "existing"
+      },
+      "openai/whisper-large-v3-turbo": {
+        "architecture": "whisper",
+        "supported": true,
+        "license": "MIT",
+        "license_review": false,
+        "checksum": null,
+        "first_seen": "2026-12-26",
+        "status": "existing"
+      },
+      "pyannote/speaker-diarization-3.1": {
+        "architecture": "pyannote",
+        "supported": true,
+        "license": "MIT",
+        "license_review": false,
+        "checksum": null,
+        "first_seen": "2026-12-26",
+        "status": "existing"
+      }
+    }
+  },
+  "github_releases": {},
+  "leaderboards": {},
+  "unsupported_architectures": {}
+}

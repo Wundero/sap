@@ -1,0 +1,485 @@
+{
+  "schema": 1,
+  "measurement_kind": "synthetic_fixture",
+  "corpus_version": "synthetic-accuracy-fixture-1",
+  "split": "test",
+  "normalization_version": "3",
+  "hardware": "none (synthetic fixture; no model inference; real RTX 4090 baseline pending)",
+  "note": "Synthetic fixture only: transcripts, timings, and diarization turns are hand-written to exercise scoring. No model inference was run and no real corpus audio was used. Real RTX 4090 baseline pending.",
+  "models": [
+    {
+      "name": "model_a",
+      "kind": "onnx_asr",
+      "version": "synthetic-fixture-a-v1",
+      "weight": 1.0
+    },
+    {
+      "name": "model_b",
+      "kind": "onnx_asr",
+      "version": "synthetic-fixture-b-v1",
+      "weight": 1.0
+    },
+    {
+      "name": "model_c",
+      "kind": "onnx_asr",
+      "version": "synthetic-fixture-c-v1",
+      "weight": 1.0
+    },
+    {
+      "name": "diarizer",
+      "kind": "onnx_diarization",
+      "version": "synthetic-fixture-diarizer-v1",
+      "weight": 1.0
+    }
+  ],
+  "rover": {
+    "groups_compared": 2,
+    "groups_better": 2,
+    "groups_tied": 0,
+    "groups_worse": 0,
+    "mean_difference": -0.29166666666666663,
+    "beats_best_single": true,
+    "recommendation": "keep_rover_default"
+  },
+  "systems": [
+    {
+      "name": "model_a",
+      "groups": [
+        {
+          "domain": "meetings",
+          "language": "en",
+          "unit": "word",
+          "sessions": 1,
+          "counts": {
+            "ref_words": 4,
+            "errors": 1
+          },
+          "wer": 0.25,
+          "interval": null,
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null,
+          "speaker_attributed": {
+            "counts": {
+              "ref_words": 4,
+              "errors": 1
+            },
+            "wer": 0.25,
+            "speakers": 2,
+            "used_diarization": true
+          },
+          "timestamps": {
+            "words": {
+              "matched_words": 3,
+              "start_mae_ms": 20.0,
+              "end_mae_ms": 20.0,
+              "boundary_mae_ms": 20.0,
+              "boundary_p95_ms": 20.0
+            },
+            "turns": {
+              "matched_turns": 1,
+              "onset_mae_ms": 120.0,
+              "offset_mae_ms": 80.0,
+              "boundary_p95_ms": 100.0
+            }
+          }
+        },
+        {
+          "domain": "misc",
+          "language": "fr",
+          "unit": "word",
+          "sessions": 1,
+          "counts": {
+            "ref_words": 3,
+            "errors": 1
+          },
+          "wer": 0.3333333333333333,
+          "interval": null,
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null
+        }
+      ],
+      "missing_items": 0,
+      "unscoreable_items": 0,
+      "language_detection": {
+        "items": 2,
+        "detected": 2,
+        "correct": 2,
+        "accuracy": 1.0,
+        "by_language": {
+          "en": {
+            "items": 1,
+            "detected": 1,
+            "correct": 1
+          },
+          "fr": {
+            "items": 1,
+            "detected": 1,
+            "correct": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "model_b",
+      "groups": [
+        {
+          "domain": "meetings",
+          "language": "en",
+          "unit": "word",
+          "sessions": 1,
+          "counts": {
+            "ref_words": 4,
+            "errors": 1
+          },
+          "wer": 0.25,
+          "interval": null,
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null,
+          "speaker_attributed": {
+            "counts": {
+              "ref_words": 4,
+              "errors": 1
+            },
+            "wer": 0.25,
+            "speakers": 2,
+            "used_diarization": true
+          },
+          "timestamps": {
+            "words": {
+              "matched_words": 3,
+              "start_mae_ms": 20.0,
+              "end_mae_ms": 20.0,
+              "boundary_mae_ms": 20.0,
+              "boundary_p95_ms": 20.0
+            },
+            "turns": {
+              "matched_turns": 1,
+              "onset_mae_ms": 120.0,
+              "offset_mae_ms": 80.0,
+              "boundary_p95_ms": 100.0
+            }
+          }
+        },
+        {
+          "domain": "misc",
+          "language": "fr",
+          "unit": "word",
+          "sessions": 1,
+          "counts": {
+            "ref_words": 3,
+            "errors": 1
+          },
+          "wer": 0.3333333333333333,
+          "interval": null,
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null,
+          "timestamps": {
+            "turns": {
+              "matched_turns": 1,
+              "onset_mae_ms": 120.0,
+              "offset_mae_ms": 120.0,
+              "boundary_p95_ms": 120.0
+            }
+          }
+        }
+      ],
+      "missing_items": 0,
+      "unscoreable_items": 0,
+      "language_detection": {
+        "items": 2,
+        "detected": 2,
+        "correct": 2,
+        "accuracy": 1.0,
+        "by_language": {
+          "en": {
+            "items": 1,
+            "detected": 1,
+            "correct": 1
+          },
+          "fr": {
+            "items": 1,
+            "detected": 1,
+            "correct": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "model_c",
+      "groups": [
+        {
+          "domain": "meetings",
+          "language": "en",
+          "unit": "word",
+          "sessions": 1,
+          "counts": {
+            "ref_words": 4,
+            "errors": 1
+          },
+          "wer": 0.25,
+          "interval": null,
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null,
+          "speaker_attributed": {
+            "counts": {
+              "ref_words": 4,
+              "errors": 1
+            },
+            "wer": 0.25,
+            "speakers": 2,
+            "used_diarization": true
+          },
+          "timestamps": {
+            "words": {
+              "matched_words": 3,
+              "start_mae_ms": 20.0,
+              "end_mae_ms": 20.0,
+              "boundary_mae_ms": 20.0,
+              "boundary_p95_ms": 20.0
+            },
+            "turns": {
+              "matched_turns": 1,
+              "onset_mae_ms": 120.0,
+              "offset_mae_ms": 80.0,
+              "boundary_p95_ms": 100.0
+            }
+          }
+        },
+        {
+          "domain": "misc",
+          "language": "fr",
+          "unit": "word",
+          "sessions": 1,
+          "counts": {
+            "ref_words": 3,
+            "errors": 1
+          },
+          "wer": 0.3333333333333333,
+          "interval": null,
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null
+        }
+      ],
+      "missing_items": 0,
+      "unscoreable_items": 0,
+      "language_detection": {
+        "items": 2,
+        "detected": 2,
+        "correct": 2,
+        "accuracy": 1.0,
+        "by_language": {
+          "en": {
+            "items": 1,
+            "detected": 1,
+            "correct": 1
+          },
+          "fr": {
+            "items": 1,
+            "detected": 1,
+            "correct": 1
+          }
+        }
+      }
+    },
+    {
+      "name": "consensus",
+      "groups": [
+        {
+          "domain": "meetings",
+          "language": "en",
+          "unit": "word",
+          "sessions": 1,
+          "counts": {
+            "ref_words": 4,
+            "errors": 0
+          },
+          "wer": 0.0,
+          "interval": null,
+          "baseline": null,
+          "individual_models": [
+            {
+              "other_system": "model_a",
+              "difference": -0.25,
+              "interval": null,
+              "change": "unclear",
+              "items_compared": 1,
+              "sessions_compared": 1
+            },
+            {
+              "other_system": "model_b",
+              "difference": -0.25,
+              "interval": null,
+              "change": "unclear",
+              "items_compared": 1,
+              "sessions_compared": 1
+            },
+            {
+              "other_system": "model_c",
+              "difference": -0.25,
+              "interval": null,
+              "change": "unclear",
+              "items_compared": 1,
+              "sessions_compared": 1
+            }
+          ],
+          "best_model": {
+            "other_system": "model_a",
+            "difference": -0.25,
+            "interval": null,
+            "change": "unclear",
+            "items_compared": 1,
+            "sessions_compared": 1
+          },
+          "speaker_attributed": {
+            "counts": {
+              "ref_words": 4,
+              "errors": 0
+            },
+            "wer": 0.0,
+            "speakers": 2,
+            "used_diarization": true
+          },
+          "timestamps": {
+            "words": {
+              "matched_words": 4,
+              "start_mae_ms": 20.0,
+              "end_mae_ms": 20.0,
+              "boundary_mae_ms": 20.0,
+              "boundary_p95_ms": 20.0
+            },
+            "turns": {
+              "matched_turns": 2,
+              "onset_mae_ms": 120.0,
+              "offset_mae_ms": 80.0,
+              "boundary_p95_ms": 100.0
+            }
+          }
+        },
+        {
+          "domain": "misc",
+          "language": "fr",
+          "unit": "word",
+          "sessions": 1,
+          "counts": {
+            "ref_words": 3,
+            "errors": 0
+          },
+          "wer": 0.0,
+          "interval": null,
+          "baseline": null,
+          "individual_models": [
+            {
+              "other_system": "model_a",
+              "difference": -0.3333333333333333,
+              "interval": null,
+              "change": "unclear",
+              "items_compared": 1,
+              "sessions_compared": 1
+            },
+            {
+              "other_system": "model_b",
+              "difference": -0.3333333333333333,
+              "interval": null,
+              "change": "unclear",
+              "items_compared": 1,
+              "sessions_compared": 1
+            },
+            {
+              "other_system": "model_c",
+              "difference": -0.3333333333333333,
+              "interval": null,
+              "change": "unclear",
+              "items_compared": 1,
+              "sessions_compared": 1
+            }
+          ],
+          "best_model": {
+            "other_system": "model_a",
+            "difference": -0.3333333333333333,
+            "interval": null,
+            "change": "unclear",
+            "items_compared": 1,
+            "sessions_compared": 1
+          },
+          "timestamps": {
+            "turns": {
+              "matched_turns": 1,
+              "onset_mae_ms": 120.0,
+              "offset_mae_ms": 120.0,
+              "boundary_p95_ms": 120.0
+            }
+          }
+        }
+      ],
+      "missing_items": 0,
+      "unscoreable_items": 0,
+      "language_detection": {
+        "items": 2,
+        "detected": 2,
+        "correct": 2,
+        "accuracy": 1.0,
+        "by_language": {
+          "en": {
+            "items": 1,
+            "detected": 1,
+            "correct": 1
+          },
+          "fr": {
+            "items": 1,
+            "detected": 1,
+            "correct": 1
+          }
+        }
+      }
+    }
+  ],
+  "diarization": [
+    {
+      "name": "diarizer",
+      "groups": [
+        {
+          "domain": "meetings",
+          "language": "en",
+          "items": 1,
+          "sessions": 1,
+          "metrics": {
+            "reference_speech_ms": 2000,
+            "hypothesis_speech_ms": 1950,
+            "correct_speech_ms": 1950,
+            "miss_ms": 50,
+            "false_alarm_ms": 0,
+            "confusion_ms": 0,
+            "error_rate": 0.025,
+            "reference_speakers": 2,
+            "mapped_speakers": 2
+          },
+          "timestamps": {
+            "turns": {
+              "matched_turns": 2,
+              "onset_mae_ms": 25.0,
+              "offset_mae_ms": 0.0,
+              "boundary_p95_ms": 25.0
+            }
+          }
+        }
+      ],
+      "missing_items": 0,
+      "performance": {
+        "timed_items": 2,
+        "audio_ms": 3500,
+        "latency_ms": 350,
+        "real_time_factor": 0.1,
+        "mean_latency_ms": 175.0,
+        "median_latency_ms": 175.0,
+        "p95_latency_ms": 200.0
+      }
+    }
+  ],
+  "coverage_gaps": null
+}

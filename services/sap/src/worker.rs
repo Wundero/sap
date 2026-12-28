@@ -31,6 +31,8 @@ struct TranscriptionHandler {
     compliance_profile: Option<ModelCompliance>,
     embedder_compliance: Option<ModelCompliance>,
     default_requirements: ComplianceRequirements,
+    pipeline: Option<Arc<crate::model_pipeline::ModelPipelineRuntime>>,
+    audit_sinks: Vec<String>,
 }
 
 #[async_trait]
@@ -101,6 +103,33 @@ impl WorkHandler for TranscriptionHandler {
             .job_user_ref(claim.job_id)
             .await
             .map_err(|error| HandlerError::new(error.to_string()))?;
+        let session_id = self
+            .store
+            .get_job_session_id(owner, claim.job_id)
+            .await
+            .map_err(|error| HandlerError::new(error.to_string()))?;
+        let audit_records = crate::audit::plan_model_audit(
+            self.pipeline.as_deref(),
+            self.compliance_profile.as_ref(),
+            self.embedder_compliance.as_ref(),
+            &requirements,
+            &claim.input,
+            &user_ref,
+            session_id,
+            Some(claim.job_id),
+        )
+        .await
+        .map_err(|error| HandlerError::new(error.to_string()))?;
+        self.store
+            .ensure_model_audit(
+                owner,
+                session_id,
+                Some(claim.job_id),
+                &audit_records,
+                &self.audit_sinks,
+            )
+            .await
+            .map_err(|error| HandlerError::new(error.to_string()))?;
         let quota_id = uuid::Uuid::now_v7();
         let estimate = estimate_processed_audio_seconds(audio.size_bytes, &audio.media_type);
         self.store
@@ -125,6 +154,7 @@ impl WorkHandler for TranscriptionHandler {
             audio: audio_identity(&audio),
             policy: stage_policy,
         };
+        let mut shadow_payload: Option<(Vec<u8>, String)> = None;
         let outcome: Result<HandlerOutcome, HandlerError> = async {
             let source_url = if self.embedder.is_none() && self.transcriber.supports_source() {
                 audio_store
@@ -240,6 +270,7 @@ impl WorkHandler for TranscriptionHandler {
                         replace_names_in_transcript(&mut transcript, &matched);
                     }
                 }
+                shadow_payload = Some((bytes, audio.media_type.clone()));
                 transcript
             };
             ensure_model_provenance(
@@ -274,6 +305,22 @@ impl WorkHandler for TranscriptionHandler {
         .await;
         if outcome.is_err() {
             let _ = self.store.release_quota(quota_id).await;
+        } else if let (Some(runtime), Some((bytes, media_type))) = (&self.pipeline, shadow_payload)
+            && let Ok(built) = runtime.pipeline_for(&requirements).await
+        {
+            let session_key = session_id
+                .map(|session| session.to_string())
+                .unwrap_or_else(|| claim.job_id.to_string());
+            let selected = crate::model_pipeline::spawn_shadow_evaluation(
+                built,
+                session_key,
+                bytes,
+                media_type,
+                policy.clone(),
+            );
+            if selected > 0 {
+                tracing::debug!(selected, "spawned shadow model evaluations");
+            }
         }
         outcome
     }
@@ -399,6 +446,8 @@ pub async fn run(
     compliance_profile: Option<ModelCompliance>,
     embedder_compliance: Option<ModelCompliance>,
     default_requirements: ComplianceRequirements,
+    pipeline: Option<Arc<crate::model_pipeline::ModelPipelineRuntime>>,
+    audit_sinks: Vec<String>,
 ) {
     let handler = TranscriptionHandler {
         store,
@@ -409,6 +458,8 @@ pub async fn run(
         compliance_profile,
         embedder_compliance,
         default_requirements,
+        pipeline,
+        audit_sinks,
     };
     let options = WorkerOptions {
         worker_id,
@@ -785,6 +836,8 @@ mod tests {
             default_requirements: ComplianceRequirements::for_level(
                 sap_processing::ComplianceLevel::Open,
             ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
         };
         let options = WorkerOptions {
             worker_id: "quota-test".into(),
@@ -871,6 +924,8 @@ mod tests {
             default_requirements: ComplianceRequirements::for_level(
                 sap_processing::ComplianceLevel::Open,
             ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
         };
         assert!(run_once(&store, &denied_handler, &options).await.unwrap());
         assert_eq!(
@@ -943,6 +998,8 @@ mod tests {
             default_requirements: ComplianceRequirements::for_level(
                 sap_processing::ComplianceLevel::Open,
             ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
         };
         let options = WorkerOptions {
             worker_id: "test-worker".into(),
@@ -1159,6 +1216,8 @@ mod tests {
             default_requirements: ComplianceRequirements::for_level(
                 sap_processing::ComplianceLevel::Open,
             ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
         };
 
         // Top-level label override + default replacement.
@@ -1301,6 +1360,8 @@ mod tests {
             default_requirements: ComplianceRequirements::for_level(
                 sap_processing::ComplianceLevel::Open,
             ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
         };
         let options = WorkerOptions {
             worker_id: "keyterm-test".into(),
@@ -1465,6 +1526,8 @@ mod tests {
             default_requirements: ComplianceRequirements::for_level(
                 sap_processing::ComplianceLevel::Open,
             ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
         };
         let options = WorkerOptions {
             worker_id: "source-test".into(),
@@ -1586,6 +1649,8 @@ mod tests {
             default_requirements: ComplianceRequirements::for_level(
                 sap_processing::ComplianceLevel::Open,
             ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
         };
         let transcribe_options = WorkerOptions {
             worker_id: "transcribe-test".into(),
@@ -1792,6 +1857,8 @@ mod tests {
             default_requirements: ComplianceRequirements::for_level(
                 sap_processing::ComplianceLevel::Open,
             ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
         };
         let options = transcribe_options("stage-asr-a");
         assert!(run_once(&store, &first, &options).await.unwrap());
@@ -1818,6 +1885,8 @@ mod tests {
             default_requirements: ComplianceRequirements::for_level(
                 sap_processing::ComplianceLevel::Open,
             ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
         };
         assert!(
             run_once(&store, &retry, &transcribe_options("stage-asr-b"))
@@ -1867,6 +1936,8 @@ mod tests {
             default_requirements: ComplianceRequirements::for_level(
                 sap_processing::ComplianceLevel::Open,
             ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
         };
         assert!(
             run_once(&store, &first, &transcribe_options("stage-dia-a"))
@@ -1896,6 +1967,8 @@ mod tests {
             default_requirements: ComplianceRequirements::for_level(
                 sap_processing::ComplianceLevel::Open,
             ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
         };
         assert!(
             run_once(&store, &retry, &transcribe_options("stage-dia-b"))
@@ -1966,6 +2039,8 @@ mod tests {
             default_requirements: ComplianceRequirements::for_level(
                 sap_processing::ComplianceLevel::Open,
             ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
         };
         assert!(
             run_once(&store, &first, &transcribe_options("stage-match-a"))
@@ -1990,6 +2065,8 @@ mod tests {
             default_requirements: ComplianceRequirements::for_level(
                 sap_processing::ComplianceLevel::Open,
             ),
+            pipeline: None,
+            audit_sinks: Vec::new(),
         };
         assert!(
             run_once(&store, &retry, &transcribe_options("stage-match-b"))

@@ -17,8 +17,11 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("qwen3-asr")
 
 MODEL_PATH = os.environ.get("MODEL_PATH", "/models/qwen3-asr-1.7b")
-LANGUAGE_NAMES = {
+# Every language Qwen3-ASR accepts, keyed by ISO code or common alias. The service
+# rejects unknown language hints instead of silently falling back to auto-detection.
+LANGUAGE_CODES = {
     "ar": "Arabic",
+    "cmn": "Chinese",
     "cs": "Czech",
     "da": "Danish",
     "de": "German",
@@ -44,12 +47,26 @@ LANGUAGE_NAMES = {
     "ru": "Russian",
     "sv": "Swedish",
     "th": "Thai",
+    "tl": "Filipino",
     "tr": "Turkish",
     "vi": "Vietnamese",
     "yue": "Cantonese",
     "zh": "Chinese",
 }
-LANGUAGE_CODES = {name.lower(): code for code, name in LANGUAGE_NAMES.items()}
+LANGUAGE_NAMES = {
+    name.lower(): name for name in set(LANGUAGE_CODES.values())
+}
+LANGUAGE_NAMES.update({
+    "mandarin": "Chinese",
+    "cantonese": "Cantonese",
+    "farsi": "Persian",
+    "tagalog": "Filipino",
+})
+LANGUAGE_NAME_TO_CODE = {
+    name.lower(): code
+    for code, name in LANGUAGE_CODES.items()
+    if code not in {"cmn", "tl"}
+}
 
 INTERNAL_TOKEN = os.environ.get("SAP_INTERNAL_TOKEN") or None
 # Bound free-form context sent to the model; keyterms and prompts are patient data.
@@ -123,10 +140,10 @@ def decode_audio(audio_base64):
 
 
 def language_name(code):
-    normalized = code.strip().lower()
-    return LANGUAGE_NAMES.get(normalized) or LANGUAGE_NAMES.get(
-        normalized.split("-")[0]
-    )
+    normalized = code.strip().lower().replace("_", "-")
+    if normalized in LANGUAGE_NAMES:
+        return LANGUAGE_NAMES[normalized]
+    return LANGUAGE_CODES.get(normalized.split("-")[0])
 
 
 def language_code(name):
@@ -135,9 +152,9 @@ def language_code(name):
     normalized = name.strip().lower()
     if not normalized:
         return None
-    if normalized in LANGUAGE_NAMES:
+    if normalized in LANGUAGE_CODES:
         return normalized
-    return LANGUAGE_CODES.get(normalized)
+    return LANGUAGE_NAME_TO_CODE.get(normalized)
 
 
 def extract_request(payload):
@@ -154,6 +171,8 @@ def extract_request(payload):
                 if text.startswith(prefix):
                     code = text[len(prefix) :].strip().rstrip(".")
                     language = language_name(code)
+                    if language is None:
+                        raise ValueError(f"unsupported language: {code}")
                 elif text.strip() == "Transcribe the audio.":
                     continue
                 else:

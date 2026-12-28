@@ -1,4 +1,4 @@
-//! Word-error scoring with language attribution.
+//! Word- or character-error scoring with language attribution.
 
 use std::collections::BTreeMap;
 
@@ -10,7 +10,7 @@ use crate::normalize::normalize;
 /// Reference-word and error counts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Counts {
-    /// Number of normalized reference words.
+    /// Number of normalized reference tokens (words or characters).
     pub ref_words: u64,
     /// Substitutions, deletions, and insertions.
     pub errors: u64,
@@ -23,10 +23,10 @@ impl Counts {
         self.errors += other.errors;
     }
 
-    /// Word error rate, or `None` when there are no reference words.
+    /// Error rate over reference tokens, or `None` when there are no reference tokens.
     #[must_use]
     pub fn wer(&self) -> Option<f64> {
-        (self.ref_words > 0).then(|| self.errors as f64 / self.ref_words as f64)
+        (self.ref_words > 0).then_some(self.errors as f64 / self.ref_words as f64)
     }
 }
 
@@ -39,8 +39,8 @@ pub struct ItemScore {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ScoreError {
-    /// No reference word remains after normalization.
-    #[error("reference has no scoreable words")]
+    /// No reference token remains after normalization.
+    #[error("reference has no scoreable tokens")]
     EmptyReference,
 }
 
@@ -193,8 +193,13 @@ mod tests {
                 .map(|(language, text)| Segment {
                     language: (*language).into(),
                     text: (*text).into(),
+                    speaker: None,
+                    start_ms: None,
+                    end_ms: None,
+                    words: None,
                 })
                 .collect(),
+            file: None,
         }
     }
 
@@ -266,6 +271,52 @@ mod tests {
         );
         assert_eq!(
             counts["es"],
+            Counts {
+                ref_words: 2,
+                errors: 1
+            }
+        );
+    }
+
+    #[test]
+    fn languages_without_spaces_score_by_character() {
+        let counts = score(&[("zh", "你好世界")], "你好");
+        assert_eq!(
+            counts["zh"],
+            Counts {
+                ref_words: 4,
+                errors: 2
+            }
+        );
+        let spaced = score(&[("zh", "你好，世界！")], "你好 世界");
+        assert_eq!(
+            spaced["zh"],
+            Counts {
+                ref_words: 4,
+                errors: 0
+            }
+        );
+        let counts = score(&[("th", "สวัสดี")], "สวัสดี");
+        assert_eq!(counts["th"].errors, 0);
+        assert!(counts["th"].ref_words > 1);
+        let counts = score(&[("ja", "こんにちは")], "こんにちわ");
+        assert_eq!(counts["ja"].ref_words, 5);
+        assert_eq!(counts["ja"].errors, 1);
+    }
+
+    #[test]
+    fn languages_with_spaces_still_score_by_word() {
+        let counts = score(&[("hi", "नमस्ते दुनिया")], "नमस्ते दुनिया");
+        assert_eq!(
+            counts["hi"],
+            Counts {
+                ref_words: 2,
+                errors: 0
+            }
+        );
+        let counts = score(&[("ko", "안녕하세요 세계")], "안녕하세요");
+        assert_eq!(
+            counts["ko"],
             Counts {
                 ref_words: 2,
                 errors: 1

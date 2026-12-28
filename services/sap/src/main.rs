@@ -12,8 +12,8 @@ use sap_server::auth::AuthService;
 use sap_server::config::Config;
 use sap_server::retention;
 use sap_server::tts::TtsService;
-use sap_server::{webhooks as webhook, worker};
-use sap_store::Store;
+use sap_server::{audit, webhooks as webhook, worker};
+use sap_store::{AuditQuery, Store};
 
 fn init_tracing(filter: Option<&str>, format: Option<&str>) {
     let filter = filter
@@ -39,8 +39,252 @@ fn init_tracing(filter: Option<&str>, format: Option<&str>) {
     }
 }
 
+async fn run_audit_command(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let database_url = std::env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is required")?;
+    let store = Store::connect(&database_url).await?;
+    match args.first().map(String::as_str) {
+        Some("verify") => {
+            let verification = store.verify_model_audit_chain().await?;
+            if let Some(broken) = verification.broken {
+                eprintln!(
+                    "audit chain broken at seq {} (record {}): {} (expected {}, actual {})",
+                    broken.seq,
+                    broken
+                        .record_id
+                        .map_or_else(|| "unknown".to_owned(), |id| id.to_string()),
+                    broken.reason,
+                    broken.expected.as_deref().unwrap_or("none"),
+                    broken.actual.as_deref().unwrap_or("none"),
+                );
+                return Err("audit chain verification failed".into());
+            }
+            println!(
+                "verified {} model audit records (head {})",
+                verification.records,
+                verification.head_hash.as_deref().unwrap_or("none")
+            );
+            Ok(())
+        }
+        Some("query") => {
+            let mut query = AuditQuery {
+                limit: 100,
+                ..AuditQuery::default()
+            };
+            let mut index = 1;
+            while index < args.len() {
+                let flag = args[index].as_str();
+                let value = args
+                    .get(index + 1)
+                    .ok_or_else(|| format!("missing value for {flag}"))?;
+                match flag {
+                    "--session" => {
+                        query.session_id = Some(sap_domain::SessionId(value.parse()?));
+                    }
+                    "--model" => query.model_id = Some(value.clone()),
+                    "--checksum" => query.model_checksum = Some(value.clone()),
+                    "--override" => {
+                        query.compliance_overridden = Some(match value.as_str() {
+                            "true" | "1" => true,
+                            "false" | "0" => false,
+                            _ => return Err(format!("invalid --override value: {value}").into()),
+                        });
+                    }
+                    "--override-reason" => query.override_reason = Some(value.clone()),
+                    "--purpose" => query.purpose = Some(value.clone()),
+                    "--limit" => query.limit = value.parse()?,
+                    other => return Err(format!("unknown audit query option: {other}").into()),
+                }
+                index += 2;
+            }
+            let records = store.search_model_audit(None, &query).await?;
+            let output = serde_json::json!({
+                "records": records.iter().map(sap_store::ModelAuditRecord::to_json).collect::<Vec<_>>()
+            });
+            println!("{}", serde_json::to_string_pretty(&output)?);
+            Ok(())
+        }
+        _ => Err("usage: sap audit verify | sap audit query [--session UUID] [--model ID] [--checksum SHA256] [--override true|false] [--override-reason TEXT] [--purpose STAGE] [--limit N]".into()),
+    }
+}
+
+fn run_eval_command(args: &[String]) -> Result<String, Box<dyn std::error::Error>> {
+    use sap_asr_eval::gate::{GateThresholds, GoldenSet, evaluate_gate};
+    use sap_asr_eval::runner::RunRecord;
+    let parsed = sap_asr_eval::cli::parse(
+        args,
+        &[
+            "--golden",
+            "--candidate",
+            "--current",
+            "--thresholds",
+            "--data-dir",
+            "--candidate-system",
+            "--current-system",
+            "--split",
+        ],
+        &["--json"],
+    )
+    .map_err(|message| -> Box<dyn std::error::Error> { message.into() })?;
+    let golden = GoldenSet::load_with_data_dir(
+        parsed.required("--golden")?,
+        parsed.optional("--data-dir").map(std::path::Path::new),
+    )?;
+    let candidate: RunRecord =
+        serde_json::from_slice(&std::fs::read(parsed.required("--candidate")?)?)?;
+    let current: RunRecord =
+        serde_json::from_slice(&std::fs::read(parsed.required("--current")?)?)?;
+    let thresholds = GateThresholds::load(parsed.required("--thresholds")?)?;
+    let split = sap_asr_eval::cli::parse_split(parsed.optional("--split").unwrap_or("test"))
+        .map_err(|message| -> Box<dyn std::error::Error> { message.into() })?;
+    let report = evaluate_gate(
+        &golden,
+        &candidate,
+        &current,
+        &thresholds,
+        split,
+        parsed.optional("--candidate-system"),
+        parsed.optional("--current-system"),
+    )?;
+    let rendered = if parsed.has_flag("--json") {
+        let mut text = serde_json::to_string_pretty(&report)?;
+        text.push('\n');
+        text
+    } else {
+        report.render_text()
+    };
+    if report.passed {
+        Ok(rendered)
+    } else {
+        Err(rendered.into())
+    }
+}
+
+async fn run_models_command(args: &[String]) -> Result<String, Box<dyn std::error::Error>> {
+    let command = args
+        .first()
+        .map(String::as_str)
+        .ok_or("usage: sap models promote --manifest <path> --manifest-dir <dir> | rollback --model <id> --manifest-dir <dir> | list [--model <id>]")?;
+    let rest = &args[1..];
+    let parsed = sap_asr_eval::cli::parse(
+        rest,
+        &["--manifest", "--manifest-dir", "--model", "--database-url"],
+        &["--json"],
+    )
+    .map_err(|message| -> Box<dyn std::error::Error> { message.into() })?;
+    let database_url = parsed
+        .optional("--database-url")
+        .map(str::to_owned)
+        .or_else(|| std::env::var("DATABASE_URL").ok())
+        .ok_or("DATABASE_URL is required")?;
+    let store = Store::connect(&database_url).await?;
+    let output = match command {
+        "promote" => {
+            let manifest = parsed.required("--manifest")?;
+            let manifest_dir = parsed.required("--manifest-dir")?;
+            let outcome = sap_server::model_lifecycle::promote(
+                &store,
+                std::path::Path::new(manifest),
+                std::path::Path::new(manifest_dir),
+            )
+            .await?;
+            let retired = outcome
+                .promotion
+                .retired
+                .as_ref()
+                .map_or_else(|| "none".to_owned(), |version| version.version.clone());
+            format!(
+                "promoted {} {} (active); retired {}\nmanifest: {}\n",
+                outcome.promotion.active.model_id,
+                outcome.promotion.active.version,
+                retired,
+                outcome.manifest_path.display()
+            )
+        }
+        "rollback" => {
+            let model = parsed.required("--model")?;
+            let manifest_dir = parsed.required("--manifest-dir")?;
+            let outcome = sap_server::model_lifecycle::rollback(
+                &store,
+                model,
+                std::path::Path::new(manifest_dir),
+            )
+            .await?;
+            let retired = outcome
+                .promotion
+                .retired
+                .as_ref()
+                .map_or_else(|| "none".to_owned(), |version| version.version.clone());
+            format!(
+                "rolled back {} to {}; retired {}\nmanifest: {}\n",
+                outcome.promotion.active.model_id,
+                outcome.promotion.active.version,
+                retired,
+                outcome.manifest_path.display()
+            )
+        }
+        "list" => {
+            let versions = store
+                .list_model_versions(parsed.optional("--model"))
+                .await?;
+            if parsed.has_flag("--json") {
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "versions": versions.iter().map(|version| serde_json::json!({
+                        "model_id": version.model_id,
+                        "version": version.version,
+                        "checksum": version.checksum,
+                        "active": version.active,
+                        "activated_at": version.activated_at,
+                        "retired_at": version.retired_at,
+                    })).collect::<Vec<_>>()
+                }))?
+            } else {
+                versions
+                    .iter()
+                    .map(|version| {
+                        format!(
+                            "{} {} {} activated={}{}\n",
+                            version.model_id,
+                            version.version,
+                            if version.active { "active" } else { "retired" },
+                            version.activated_at,
+                            version
+                                .retired_at
+                                .as_ref()
+                                .map_or_else(String::new, |at| format!(" retired={at}"))
+                        )
+                    })
+                    .collect::<String>()
+            }
+        }
+        other => return Err(format!("unknown models command {other:?}").into()),
+    };
+    Ok(output)
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("models") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        match run_models_command(&args).await {
+            Ok(output) => print!("{output}"),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
+    if std::env::args().nth(1).as_deref() == Some("eval") {
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        match run_eval_command(&args) {
+            Ok(output) => print!("{output}"),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("bootstrap-sysadmin") {
         init_tracing(None, None);
         if std::env::var("SAP_BOOTSTRAP_CONFIRM").as_deref() != Ok("1") {
@@ -52,12 +296,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{secret}");
         return Ok(());
     }
+    if std::env::args().nth(1).as_deref() == Some("audit") {
+        init_tracing(Some("warn"), None);
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        run_audit_command(&args).await?;
+        return Ok(());
+    }
     let config = Config::load()?;
     init_tracing(config.log_filter.as_deref(), Some(&config.log_format));
     let internal_token = std::env::var("SAP_INTERNAL_TOKEN")
         .ok()
         .filter(|token| !token.is_empty());
     let store = Store::connect(&config.database_url).await?;
+    if !config.audit.sinks.is_empty() {
+        let outbox_store = store.clone();
+        let sinks = config.audit.sinks.clone();
+        tokio::spawn(async move {
+            audit::run_audit_outbox_worker(outbox_store, sinks).await;
+        });
+    }
+    if config.audit.retention_seconds > 0 {
+        let retention_store = store.clone();
+        let retention_seconds = config.audit.retention_seconds;
+        tokio::spawn(async move {
+            audit::run_audit_retention(retention_store, retention_seconds).await;
+        });
+    }
     let quota_store = store.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
@@ -155,6 +419,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let model_load = Arc::new(AtomicU32::new(0));
     if let Some(handle) = &cluster_handle {
         sap_server::cluster::spawn_load_reporter(handle.clone(), model_load.clone());
+    }
+    if let Some(runtime) = model_runtime.clone()
+        && config.audit.retention_seconds > 0
+    {
+        let retention_seconds = config.audit.retention_seconds;
+        tokio::spawn(async move {
+            sap_server::model_pipeline::run_weight_retention(runtime, retention_seconds).await;
+        });
     }
     let live_transcriber: Option<Arc<dyn Transcriber>> = if config.live_models.is_configured() {
         let router = sap_processing::LiveModelRouter::new(config.live_models.clone())
@@ -291,6 +563,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             acoustic_wake: acoustic_wake.clone(),
             models,
             compliance: runtime_compliance,
+            audit: config.audit.clone(),
         };
         let bind = config.bind;
         let app = api::router(state);
@@ -385,6 +658,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         let embedder_compliance = embedder.is_some().then(ModelCompliance::unknown_remote);
         let default_requirements = config.compliance.default_requirements();
+        let audit_sinks = config.audit.sink_names();
+        let model_runtime_for_worker = model_runtime.clone();
         for index in 0..config.worker_concurrency {
             let store = store.clone();
             let audio_stores = config.audio_stores.clone();
@@ -395,6 +670,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let queues = config.worker_queues.clone();
             let assembly_store = store.clone();
             let assembly_destinations = audio_stores.clone();
+            let worker_runtime = model_runtime_for_worker.clone();
+            let worker_sinks = audit_sinks.clone();
             tokio::spawn(async move {
                 worker::run(
                     store,
@@ -407,6 +684,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     worker_compliance_profile,
                     embedder_compliance,
                     default_requirements,
+                    worker_runtime,
+                    worker_sinks,
                 )
                 .await;
             });

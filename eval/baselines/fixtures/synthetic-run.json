@@ -1,0 +1,362 @@
+{
+  "corpus_version": "synthetic-accuracy-fixture-1",
+  "window_ms": 30000,
+  "settings": {
+    "fixture": "hand-written synthetic transcripts; no model inference"
+  },
+  "stage": "asr",
+  "mode": "consensus",
+  "language_mode": "given",
+  "hardware": "none (synthetic fixture; no model inference; real RTX 4090 baseline pending)",
+  "models": [
+    {
+      "name": "model_a",
+      "kind": "onnx_asr",
+      "version": "synthetic-fixture-a-v1",
+      "url": "http://fixture.invalid/a",
+      "weight": 1.0
+    },
+    {
+      "name": "model_b",
+      "kind": "onnx_asr",
+      "version": "synthetic-fixture-b-v1",
+      "url": "http://fixture.invalid/b",
+      "weight": 1.0
+    },
+    {
+      "name": "model_c",
+      "kind": "onnx_asr",
+      "version": "synthetic-fixture-c-v1",
+      "url": "http://fixture.invalid/c",
+      "weight": 1.0
+    },
+    {
+      "name": "diarizer",
+      "kind": "onnx_diarization",
+      "version": "synthetic-fixture-diarizer-v1",
+      "url": "http://fixture.invalid/d",
+      "weight": 1.0
+    }
+  ],
+  "allowed_uses": {
+    "en-meeting-001": {
+      "source_id": "fixture",
+      "allowed_uses": [
+        "evaluation",
+        "tuning"
+      ]
+    },
+    "fr-noisy-001": {
+      "source_id": "fixture",
+      "allowed_uses": [
+        "evaluation",
+        "tuning"
+      ]
+    }
+  },
+  "systems": {
+    "model_a": {
+      "en-meeting-001": {
+        "transcript": "hello word good morning",
+        "chunks": [
+          {
+            "index": 0,
+            "language": "en",
+            "text": "hello word good morning",
+            "words": [
+              {
+                "start_ms": 120,
+                "end_ms": 420,
+                "text": "hello",
+                "confidence": 1.0
+              },
+              {
+                "start_ms": 520,
+                "end_ms": 920,
+                "text": "word",
+                "confidence": 1.0
+              },
+              {
+                "start_ms": 1120,
+                "end_ms": 1420,
+                "text": "good",
+                "confidence": 1.0
+              },
+              {
+                "start_ms": 1520,
+                "end_ms": 1920,
+                "text": "morning",
+                "confidence": 1.0
+              }
+            ]
+          }
+        ]
+      },
+      "fr-noisy-001": {
+        "transcript": "bonjour le mondes",
+        "chunks": [
+          {
+            "index": 0,
+            "language": "fr",
+            "text": "bonjour le mondes",
+            "words": [
+              {
+                "start_ms": 120,
+                "end_ms": 380,
+                "text": "bonjour",
+                "confidence": 1.0
+              },
+              {
+                "start_ms": 420,
+                "end_ms": 680,
+                "text": "le",
+                "confidence": 1.0
+              },
+              {
+                "start_ms": 820,
+                "end_ms": 1380,
+                "text": "mondes",
+                "confidence": 1.0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "model_b": {
+      "en-meeting-001": {
+        "transcript": "hello world gud morning",
+        "chunks": [
+          {
+            "index": 0,
+            "language": "en",
+            "text": "hello world gud morning",
+            "words": [
+              {
+                "start_ms": 120,
+                "end_ms": 420,
+                "text": "hello",
+                "confidence": 1.0
+              },
+              {
+                "start_ms": 520,
+                "end_ms": 920,
+                "text": "world",
+                "confidence": 1.0
+              },
+              {
+                "start_ms": 1120,
+                "end_ms": 1420,
+                "text": "gud",
+                "confidence": 1.0
+              },
+              {
+                "start_ms": 1520,
+                "end_ms": 1920,
+                "text": "morning",
+                "confidence": 1.0
+              }
+            ]
+          }
+        ]
+      },
+      "fr-noisy-001": {
+        "transcript": "bonjour la monde",
+        "chunks": [
+          {
+            "index": 0,
+            "language": "fr",
+            "text": "bonjour la monde",
+            "words": [
+              {
+                "start_ms": 120,
+                "end_ms": 380,
+                "text": "bonjour",
+                "confidence": 1.0
+              },
+              {
+                "start_ms": 420,
+                "end_ms": 680,
+                "text": "la",
+                "confidence": 1.0
+              },
+              {
+                "start_ms": 820,
+                "end_ms": 1380,
+                "text": "monde",
+                "confidence": 1.0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "model_c": {
+      "en-meeting-001": {
+        "transcript": "hello world good mornin",
+        "chunks": [
+          {
+            "index": 0,
+            "language": "en",
+            "text": "hello world good mornin",
+            "words": [
+              {
+                "start_ms": 120,
+                "end_ms": 420,
+                "text": "hello",
+                "confidence": 1.0
+              },
+              {
+                "start_ms": 520,
+                "end_ms": 920,
+                "text": "world",
+                "confidence": 1.0
+              },
+              {
+                "start_ms": 1120,
+                "end_ms": 1420,
+                "text": "good",
+                "confidence": 1.0
+              },
+              {
+                "start_ms": 1520,
+                "end_ms": 1920,
+                "text": "mornin",
+                "confidence": 1.0
+              }
+            ]
+          }
+        ]
+      },
+      "fr-noisy-001": {
+        "transcript": "bonjours le monde",
+        "chunks": [
+          {
+            "index": 0,
+            "language": "fr",
+            "text": "bonjours le monde",
+            "words": [
+              {
+                "start_ms": 120,
+                "end_ms": 380,
+                "text": "bonjours",
+                "confidence": 1.0
+              },
+              {
+                "start_ms": 420,
+                "end_ms": 680,
+                "text": "le",
+                "confidence": 1.0
+              },
+              {
+                "start_ms": 820,
+                "end_ms": 1380,
+                "text": "monde",
+                "confidence": 1.0
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "consensus": {
+      "en-meeting-001": {
+        "transcript": "hello world good morning",
+        "chunks": [
+          {
+            "index": 0,
+            "language": "en",
+            "text": "hello world good morning",
+            "words": [
+              {
+                "start_ms": 120,
+                "end_ms": 420,
+                "text": "hello",
+                "confidence": 1.0
+              },
+              {
+                "start_ms": 520,
+                "end_ms": 920,
+                "text": "world",
+                "confidence": 1.0
+              },
+              {
+                "start_ms": 1120,
+                "end_ms": 1420,
+                "text": "good",
+                "confidence": 1.0
+              },
+              {
+                "start_ms": 1520,
+                "end_ms": 1920,
+                "text": "morning",
+                "confidence": 1.0
+              }
+            ]
+          }
+        ]
+      },
+      "fr-noisy-001": {
+        "transcript": "bonjour le monde",
+        "chunks": [
+          {
+            "index": 0,
+            "language": "fr",
+            "text": "bonjour le monde",
+            "words": [
+              {
+                "start_ms": 120,
+                "end_ms": 380,
+                "text": "bonjour",
+                "confidence": 1.0
+              },
+              {
+                "start_ms": 420,
+                "end_ms": 680,
+                "text": "le",
+                "confidence": 1.0
+              },
+              {
+                "start_ms": 820,
+                "end_ms": 1380,
+                "text": "monde",
+                "confidence": 1.0
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "diarization": {
+    "diarizer": {
+      "en-meeting-001": {
+        "turns": [
+          {
+            "start_ms": 0,
+            "end_ms": 1000,
+            "speaker": "S0"
+          },
+          {
+            "start_ms": 1050,
+            "end_ms": 2000,
+            "speaker": "S1"
+          }
+        ],
+        "latency_ms": 200,
+        "audio_ms": 2000
+      },
+      "fr-noisy-001": {
+        "turns": [
+          {
+            "start_ms": 20,
+            "end_ms": 1500,
+            "speaker": "S0"
+          }
+        ],
+        "latency_ms": 150,
+        "audio_ms": 1500
+      }
+    }
+  }
+}

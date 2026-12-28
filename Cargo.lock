@@ -4620,6 +4620,7 @@ name = "sap-asr-eval"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "axum",
  "futures-util",
  "hound",
  "reqwest",
@@ -4631,11 +4632,13 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.24",
  "tokio",
+ "tokio-tungstenite 0.30.0",
  "tracing",
  "tracing-subscriber",
  "unicode-normalization",
  "url",
  "uuid",
+ "wiremock",
 ]
 
 [[package]]
@@ -4773,6 +4776,7 @@ dependencies = [
  "jsonwebtoken",
  "reqwest",
  "rustls",
+ "sap-asr-eval",
  "sap-audio-store",
  "sap-candle",
  "sap-cluster",
@@ -4793,6 +4797,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
  "wiremock",
 ]
@@ -4802,8 +4807,10 @@ name = "sap-store"
 version = "0.1.0"
 dependencies = [
  "aes-gcm",
+ "hmac",
  "sap-domain",
  "serde_json",
+ "sha2 0.11.3",
  "sqlx",
  "thiserror 2.0.24",
  "tokio",

@@ -1,6 +1,6 @@
 //! Reloadable runtime snapshots for the configured model pipeline.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -70,6 +70,12 @@ impl ModelPipelineRuntime {
     #[must_use]
     pub const fn default_requirements(&self) -> ComplianceRequirements {
         self.compliance.default_requirements()
+    }
+
+    /// Returns the configured worker window bound in milliseconds.
+    #[must_use]
+    pub const fn window_ms(&self) -> u64 {
+        self.config.window_ms
     }
 
     /// Returns the current snapshot, reloading it first when manifests changed.
@@ -144,11 +150,96 @@ impl ModelPipelineRuntime {
             self.internal_token.as_deref(),
         )
         .await?;
+        let previous = self.current.read().await.clone();
+        self.retire_removed_weights(&previous.bindings, &built.bindings)
+            .await;
         *self.registry.write().await = registry;
         *self.current.write().await = Arc::new(built);
         *self.permitted.write().await = HashMap::new();
         *self.stamp.write().await = stamp;
         Ok(true)
+    }
+
+    async fn retire_removed_weights(&self, previous: &ValidatedPipeline, next: &ValidatedPipeline) {
+        let keys: BTreeSet<(String, String, String)> = next
+            .model_bindings()
+            .into_iter()
+            .map(|binding| {
+                (
+                    binding.id.clone(),
+                    binding.version.clone(),
+                    binding.checksum.to_ascii_lowercase(),
+                )
+            })
+            .collect();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        for binding in previous.model_bindings() {
+            let key = (
+                binding.id.clone(),
+                binding.version.clone(),
+                binding.checksum.to_ascii_lowercase(),
+            );
+            if keys.contains(&key) {
+                continue;
+            }
+            match self.cache.mark_retired(binding, now).await {
+                Ok(true) => tracing::info!(
+                    model_id = %binding.id,
+                    version = %binding.version,
+                    checksum = %binding.checksum,
+                    "retired model weights kept for audit retention"
+                ),
+                Ok(false) => {}
+                Err(error) => tracing::warn!(
+                    model_id = %binding.id,
+                    version = %binding.version,
+                    %error,
+                    "could not mark retired model weights"
+                ),
+            }
+        }
+    }
+
+    /// Prunes cached weights retired longer ago than `retention`.
+    pub async fn prune_retired_weights(
+        &self,
+        retention: std::time::Duration,
+    ) -> Result<usize, ModelError> {
+        let bindings: Vec<_> = self
+            .current
+            .read()
+            .await
+            .bindings
+            .model_bindings()
+            .into_iter()
+            .cloned()
+            .collect();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        self.cache.prune_retired(retention, &bindings, now).await
+    }
+}
+
+/// Periodically prunes retired model weights once audit retention expires.
+pub async fn run_weight_retention(runtime: Arc<ModelPipelineRuntime>, retention_seconds: u64) {
+    if retention_seconds == 0 {
+        return;
+    }
+    let retention = std::time::Duration::from_secs(retention_seconds);
+    loop {
+        match runtime.prune_retired_weights(retention).await {
+            Ok(deleted) if deleted > 0 => {
+                tracing::info!(deleted, "pruned retired model weights past audit retention");
+            }
+            Ok(_) => {}
+            Err(error) => tracing::warn!(%error, "model weight retention failed"),
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
     }
 }
 
@@ -214,6 +305,78 @@ impl Transcriber for DynamicTranscriber {
     fn supports_source(&self) -> bool {
         false
     }
+}
+
+/// Spawns selected shadow model transcriptions without touching primary output.
+///
+/// The task is detached, errors are only logged, and the primary transcript is
+/// already committed before this is called. Returns the number of selected
+/// shadow models.
+pub fn spawn_shadow_evaluation(
+    pipeline: Arc<BuiltPipeline>,
+    session_key: String,
+    audio: Vec<u8>,
+    media_type: String,
+    policy: TranscribePolicy,
+) -> usize {
+    let selected: Vec<(String, String, String, Arc<dyn Transcriber>)> = pipeline
+        .shadow_for_session(&session_key)
+        .into_iter()
+        .map(|slot| {
+            (
+                slot.model.id.clone(),
+                slot.model.version.clone(),
+                slot.model.checksum.clone(),
+                slot.transcriber.clone(),
+            )
+        })
+        .collect();
+    let count = selected.len();
+    if count == 0 {
+        return 0;
+    }
+    tokio::spawn(async move {
+        let futures = selected
+            .into_iter()
+            .map(|(id, version, checksum, transcriber)| {
+                let audio = &audio;
+                let media_type = &media_type;
+                let policy = &policy;
+                let session_key = &session_key;
+                async move {
+                    let started = std::time::Instant::now();
+                    match transcriber
+                        .transcribe(
+                            AudioInput {
+                                bytes: audio,
+                                media_type,
+                            },
+                            policy,
+                        )
+                        .await
+                    {
+                        Ok(transcript) => tracing::info!(
+                            model_id = %id,
+                            model_version = %version,
+                            model_checksum = %checksum,
+                            session = %session_key,
+                            utterances = transcript.utterances.len(),
+                            latency_ms = started.elapsed().as_millis(),
+                            "shadow evaluation completed"
+                        ),
+                        Err(error) => tracing::warn!(
+                            model_id = %id,
+                            model_version = %version,
+                            session = %session_key,
+                            %error,
+                            "shadow evaluation failed"
+                        ),
+                    }
+                }
+            });
+        futures_util::future::join_all(futures).await;
+    });
+    count
 }
 
 #[cfg(test)]
@@ -405,6 +568,144 @@ sha256 = "{checksum}"
         assert_eq!(still.bindings.asr[0].model.checksum, sha256(&second_bytes));
         let _ = std::fs::remove_dir_all(directory);
     }
+    #[tokio::test]
+    async fn shadow_evaluation_runs_selected_share_without_changing_primary_output() {
+        let primary = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/asr"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "text": "primary output",
+                "tokens": []
+            })))
+            .expect(1)
+            .mount(&primary)
+            .await;
+        let shadow = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/asr"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "text": "shadow output",
+                "tokens": []
+            })))
+            .mount(&shadow)
+            .await;
+
+        let directory =
+            std::env::temp_dir().join(format!("sap-shadow-test-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let asr_path = directory.join("asr.toml");
+        let shadow_path = directory.join("shadow.toml");
+        let asr_bytes = b"asr weights".to_vec();
+        let shadow_bytes = b"shadow weights".to_vec();
+        let asr_uri = "s3://models/asr/v1.bin";
+        let shadow_uri = "s3://models/shadow/v1.bin";
+        std::fs::write(
+            &asr_path,
+            manifest_toml_for("asr", "private", true, false, asr_uri, &sha256(&asr_bytes)),
+        )
+        .unwrap();
+        std::fs::write(
+            &shadow_path,
+            manifest_toml_for(
+                "shadow-asr",
+                "private",
+                true,
+                false,
+                shadow_uri,
+                &sha256(&shadow_bytes),
+            ),
+        )
+        .unwrap();
+        let manifests = vec![asr_path, shadow_path];
+        let source = Arc::new(StaticSource {
+            objects: BTreeMap::from([
+                (asr_uri.to_owned(), asr_bytes),
+                (shadow_uri.to_owned(), shadow_bytes),
+            ]),
+        });
+        let spec: PipelineSpec = toml::from_str(&format!(
+            "asr = [{{ model = \"asr\", url = \"{}\" }}]\n\
+             shadow = [\
+                {{ model = \"shadow-asr\", url = \"{}\", share = 1.0 }},\
+                {{ model = \"shadow-asr\", url = \"{}\", share = 0.0 }}\
+             ]",
+            primary.uri(),
+            shadow.uri(),
+            shadow.uri(),
+        ))
+        .unwrap();
+        let registry = ModelRegistry::load_paths(&manifests, CompliancePolicy::default()).unwrap();
+        let backends = Arc::new(BackendRegistry::with_sidecar());
+        let pipeline = ValidatedPipeline::from_spec(&spec, &registry, &backends).unwrap();
+        let config = ModelPipelineConfig {
+            manifests,
+            cache_dir: directory.join("cache"),
+            compliance: CompliancePolicy::default(),
+            spec,
+            pipeline: pipeline.clone(),
+            s3: S3WeightConfig {
+                endpoint: "http://localhost:9000".into(),
+                bucket: "models".into(),
+                region: "us-east-1".into(),
+                access_key_id: "key".into(),
+                secret_access_key: "secret".into(),
+                session_token: None,
+            },
+            window_ms: 30_000,
+        };
+        let cache = Arc::new(ModelCache::new(&config.cache_dir, source));
+        let built = build_snapshot_with_pipeline(&config, &pipeline, &cache, &backends, None)
+            .await
+            .unwrap();
+        let stamp = manifest_stamp(&config.manifests).unwrap();
+        let runtime = Arc::new(ModelPipelineRuntime {
+            config,
+            cache,
+            backends,
+            internal_token: None,
+            current: RwLock::new(Arc::new(built)),
+            permitted: RwLock::new(HashMap::new()),
+            registry: RwLock::new(registry),
+            stamp: RwLock::new(stamp),
+            reload_lock: Mutex::new(()),
+            compliance: DeploymentCompliance::default(),
+        });
+        let wav = pcm16k_to_wav(&vec![0_i16; 16_000]).unwrap();
+        let transcript = DynamicTranscriber::new(runtime.clone())
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(transcript.utterances[0].text, "primary output");
+        let built = runtime
+            .pipeline_for(&runtime.default_requirements())
+            .await
+            .unwrap();
+        assert_eq!(built.shadow_for_session("session-1").len(), 1);
+        let selected = spawn_shadow_evaluation(
+            built,
+            "session-1".into(),
+            wav,
+            "audio/wav".into(),
+            TranscribePolicy::default(),
+        );
+        assert_eq!(selected, 1);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while shadow.received_requests().await.unwrap().is_empty()
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(shadow.received_requests().await.unwrap().len(), 1);
+        assert_eq!(primary.received_requests().await.unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
     #[tokio::test]
     async fn private_session_never_reaches_third_party_backend() {
         let private_mock = MockServer::start().await;

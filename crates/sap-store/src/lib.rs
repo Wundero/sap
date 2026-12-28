@@ -1,13 +1,19 @@
 //! Postgres persistence and transactional work claiming.
 
+mod audit;
 mod auth;
 mod corrections;
 mod grants;
 mod idempotency;
+mod lifecycle;
 mod quotas;
 mod recordings;
 mod webhooks;
 
+pub use audit::{
+    AuditChainBreak, AuditOutboxEntry, AuditQuery, AuditVerification, ModelAuditRecord,
+    NewModelAuditRecord, append_model_audit_tx,
+};
 pub use auth::{ApiKeyPrincipal, OidcPrincipal};
 pub use corrections::CorrectionWindowRecord;
 pub use grants::{
@@ -15,6 +21,7 @@ pub use grants::{
     issue_principal_live_ticket_tx, revoke_resource_grant_tx,
 };
 pub use idempotency::{IdempotentClaim, IdempotentResponse};
+pub use lifecycle::{ModelPromotion, ModelVersionRecord};
 pub use quotas::{QuotaRequest, RateLimitDecision, reserve_quota_in_tx};
 pub use webhooks::{
     ClaimedDelivery, ClaimedVerification, EVENT_TYPES, WebhookDelivery, WebhookEndpoint,
@@ -610,6 +617,24 @@ impl Store {
         }
         tx.commit().await?;
         Ok(())
+    }
+
+    /// Returns the caller/user reference associated with a session, when present.
+    pub async fn session_user_ref(
+        &self,
+        owner: ResourceOwner,
+        session_id: SessionId,
+    ) -> Result<Option<String>, StoreError> {
+        let value: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT user_ref FROM sessions \
+             WHERE id = $1 AND tenant_id = $2 AND app_id = $3",
+        )
+        .bind(session_id.0)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(value.flatten())
     }
 
     /// Returns the billing user reference associated with a job.

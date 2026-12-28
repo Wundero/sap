@@ -46,6 +46,7 @@ async fn app(primary: Option<String>, fallback: Option<String>) -> (Store, axum:
         acoustic_wake: None,
         models: None,
         compliance: Default::default(),
+        audit: Default::default(),
     });
     (store, app)
 }

@@ -107,6 +107,16 @@ pub(crate) async fn create_conversation(
         .as_ref()
         .map(|grant| crate::grants::prepare_conversation_grant(&caller, grant))
         .transpose()?;
+    let grant_user_ref = prepared_grant.as_ref().map(|grant| grant.user_ref.clone());
+    let mut audit_records = crate::audit::plan_session_audit(
+        &state,
+        &requirements,
+        &policy,
+        grant_user_ref.clone(),
+        None,
+        None,
+    )
+    .await?;
     let Some(key) = key else {
         let reservation = crate::quotas::Reservation::create(
             &state,
@@ -133,6 +143,14 @@ pub(crate) async fn create_conversation(
             Ok(created) => created,
             Err(error) => return Err(error.into()),
         };
+        for record in &mut audit_records {
+            record.session_id = Some(session_id);
+        }
+        if let Err(error) = crate::audit::append_session_audit(&state, owner, &audit_records).await
+        {
+            let _ = state.store.delete_conversation(owner, id).await;
+            return Err(error);
+        }
         if let Err(error) = state
             .store
             .set_session_quota_reservation(owner, session_id, reservation.id())
@@ -179,12 +197,18 @@ pub(crate) async fn create_conversation(
     let id = ConversationId::new();
     let media_type = request.media_type.clone();
     let reservation_id = Uuid::now_v7();
+    for record in &mut audit_records {
+        record.session_id = Some(session_id);
+    }
+    let sinks = state.audit.sink_names();
     let result = state
         .store
         .idempotent(owner, "conversations.create", &key, &fingerprint, |tx| {
             let destination = destination.clone();
             let policy = policy.clone();
             let config = config.clone();
+            let audit_records = audit_records.clone();
+            let sinks = sinks.clone();
             Box::pin(async move {
                 sap_store::reserve_quota_in_tx(
                     tx,
@@ -210,6 +234,7 @@ pub(crate) async fn create_conversation(
                     policy,
                 )
                 .await?;
+                sap_store::append_model_audit_tx(tx, owner, &audit_records, &sinks).await?;
                 sap_store::set_session_quota_reservation_tx(tx, owner, session_id, reservation_id)
                     .await?;
                 sap_store::create_conversation_tx(tx, owner, id, session_id, config).await?;

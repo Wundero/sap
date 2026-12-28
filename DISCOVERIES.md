@@ -1370,6 +1370,15 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - Consensus reports compare against every individual model as well as the best model, and text reports flag unparseable/empty-reference items as unscoreable.
 - The ASR Docker profile binds its published ports to `127.0.0.1`; Qwen weight downloads are staged in a temporary directory and renamed only when complete. Pilot AMI acquisition verifies the dataset revision and manifest versions are immutable once written.
 
+### Evaluation corpus format (issue #54)
+
+- **Schema 2 with legacy compatibility**: manifests now carry top-level `sources` (each with a non-empty `allowed_uses` list) and item `source_id`/optional narrowing `allowed_uses`. Items can add optional `speaker_count`, `tags`, segment `speaker`/`start_ms`/`end_ms`, and `words` timings, plus `audio.variants` and fetchable `reference.file` entries. Schema 1 manifests still validate as evaluation-only so existing baselines do not break; the pilot was migrated to schema 2 with FLEURS/AMI uses derived from their CC BY 4.0 terms (all four uses).
+- **Missing metadata is skipped, not passed**: `checks::item_checks` reports `Skipped` when a check's metadata is absent or only partially present, and `check_optional` centralizes the rule so future end-to-end checks cannot silently treat absent speaker/timing/word data as a pass.
+- **One manifest, filtered runs**: `ItemFilter` and `Corpus::filtered` select by language, length, speaker count, noise, format, extra tags, and named subsets; `--quick` selects the `quick` subset. Primary and variant formats and sample rates are folded into the effective format tags (for example `webm`, `mp3`, `48khz`). `run` and `report` accept the same filter flags.
+- **Variants and external references**: `acquire_pilot.py` is adapter-driven (`ADAPTERS` registry) with a `sources` array; presets generate WebM/Opus, MP3, and 48 kHz WAV from one source file with ffmpeg, and `reference_external` writes reference JSON under `references/` recording only path/checksum/URL in the manifest. `fetch` verifies and downloads variants and reference files; the runner resolves reference files before scoring.
+- **Allowed uses enforcement (#59)**: One shared `allows_use` check backs `Corpus::item_allows`, `RunRecord::item_allows`, and all filtering helpers. `run`/`e2e`/`report`/`compare` require `evaluation`; `rescore`/`report --models` require `tuning`. Saved runs record each item's `RecordedUses` (source and effective uses) plus `excluded_by_allowed_uses`; older run files with no recorded uses are refused for tuning/training. Filtering leaves items out by default, prints counts/sources, fails under `--strict`, and errors when nothing remains. Rescored runs keep a tuning-exclusion marker so later reports re-filter the corpus the same way; report comparisons intersect items, and side-by-side comparisons restrict every run to the same allowed item set. Changing permission requires editing the manifest; there is no override flag.
+  - **History note**: earlier #54 entry deferred mutation/tuning enforcement to #59; it is now implemented and enforced for every current tool, with the rule documented in `AGENTS.md` and `eval/README.md` for future tuning/training tools.
+
 ### Recordings API and client SDK foundation
 
 - **Recording lifecycle composition**: recordings link to the durable session rather than duplicating audio/job/transcript state. Status is derived from session openness, session-assembly jobs, and final transcripts; `recording_events` is a monotonically increasing durable cursor used for reconnect replay.
@@ -1878,6 +1887,98 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
   `cactus-needle` is a dev dependency for the browser test, while Moonshine/Parakeet remain
   optional peers for consumers.
 
+### Varied English, French and Spanish evaluation corpus (issue #55)
+
+- **FLEURS has no speaker ID**: the TSV's first column is the parallel sentence ID shared across languages (for example `1620` appears in both English and French), and there is no speaker column anywhere in the FLEURS TSV or dataset schema. The adapter now records it as `sentence id`, uses the archive member as a recording-level session, and documents that cross-clip speaker identity is unknown.
+- **Idempotent acquisition and verification**: `acquire_pilot.py` checks manifests and file checksums before network work through `cached_item`; reruns reuse verified items and skip downloads. It verifies every primary, variant, and reference file before writing the manifest, supports `--verify-only`, and refuses data directories inside the repository.
+- **Licence review and targets**: `eval/acquisition/corpus-v1.json` records review evidence for FLEURS, AMI, SUMM-RE (CC BY-SA 4.0, references externalized), and PriMock57 (LICENSE.md is CC BY 4.0; mock employees, no real patients). Bangor Miami stays unused pending consent/privacy review (GPL-3.0). Per-language/category targets and gaps are in `eval/COVERAGE.md` and written to `eval/corpus/coverage-v1.json` on acquisition, including the known Spanish conversation gap.
+- **AMI full meetings and long audio**: AMI's Hugging Face copy only provides utterance chunks, so the full-meeting adapter fetches the official mirror Mix-Headset/Array1-01 audio plus the pinned manual annotations zip and builds timed speaker turns. Long corpus targets use composed repeats of a full meeting with minimum-duration checks (`>1h`, `>2h`), since individual AMI meetings are about 20-36 minutes.
+- **SUMM-RE viewer limit**: the full SUMM-RE dev/test parquet row groups exceed the Hugging Face dataset viewer scan limit; the spec uses the small `example` conversation until a Parquet/Ortolang acquisition path is added.
+
+### More languages in the evaluation corpus (issue #56)
+
+- **Qwen3-ASR language list**: the installed `qwen-asr` runtime's `SUPPORTED_LANGUAGES` has 30 canonical names (16 shared with Parakeet v3 plus 14 Qwen-only); the old service map only covered 15 codes and fell back to auto-detect for the rest. `vllm-qwen3-asr` now maps every supported ISO code and language name/alias (including `cmn`, `yue`, `fil`/`tl`, `fa`, `mk`, region suffixes, and case variants), and returns HTTP 400 for an unknown language hint instead of silently auto-detecting. Omitting the hint still auto-detects.
+- **Space-less scoring**: languages written without spaces (`zh`/`cmn`, `yue`, `ja`, `th`, and the generic profile lists `lo`, `km`, `my`, `bo`) now normalize to character tokens and score edit distance per character; reports record the unit (`word` or `character`) per group. `NORMALIZATION_VERSION` is now `3`. Spaced languages, including Hindi and Korean, remain word-scored. Every language in the 39-language corpus has a normalization profile test.
+- **Per-language normalization rules**: English folds diacritics; German expands `ß`/umlauts; Greek strips tonos and folds final sigma; Russian folds `ё`; Arabic and Persian normalize script variants and diacritics; Turkish lowercases dotted `İ` without leaving a combining dot; generic apostrophe/punctuation handling applies to the rest. Adding a new language such as Swahili (`sw`/`sw_ke`) requires only a FLEURS spec entry and manifest tag, no code change.
+- **Model language capabilities**: runner model configs now accept an optional `languages` list. Evaluation runs guard each model transcriber so unsupported languages are not called or voted on, and reports list `unsupported` domain/language groups without counting them as missing or scoring them. Omitting `languages` preserves legacy unrestricted behavior; this does not change production ROVER language voting (#25 remains separate).
+- **AISHELL-4 format and licensing**: OpenSLR SLR111 `test.tar.gz` (4.9 GiB, 20 test meetings) contains `test/TextGrid/<meeting>.TextGrid` long-format multi-tier TextGrids (tier name is the local speaker id, intervals carry Chinese text with inline `<sil>`/`<$>` non-speech markers) and `test/wav/<meeting>.flac` 8-channel 16 kHz recordings. The adapter streams the archive once, extracts channel 0 to mono PCM16 with ffmpeg (no beamforming/multi-channel mix), parses speaker turns, and externalizes reference text under `references/`; converted audio and transcripts never enter git, so the CC BY-SA 4.0 share-alike term does not apply to repository content. All included meetings are test-split because training archives are much larger.
+- **39-language FLEURS mapping**: the pinned FLEURS revision uses configs such as `cmn_hans_cn` for Mandarin `zh`, `yue_hant_hk` for Cantonese, `fil_ph` for Filipino, and `fa_ir` for Persian. The spec lists Mandarin, Hindi, and Korean first after the existing en/fr/es clips; each additional language gets 3 dev and 5 test clips. Parakeet v3 covers 25 European languages, Qwen covers 30, leaving multi-speaker gaps outside Mandarin (AISHELL-4) and the existing en/fr/es sources.
+
+### Single-model evaluation mode (issue #57)
+
+- **Protocols, not model families**: model `kind` values are now wire protocols
+  (`qwen_chat`, `onnx_asr`, `onnx_asr_source`, `onnx_diarization`) with the old
+  `primary`/`secondary`/`tertiary`/`diarization` names accepted as aliases. Unknown names
+  deserialize as `ModelKind::Custom` and resolve through the public `ModelProvider` trait;
+  `ModelConfig.manifest` is the clean selection hook for the model registry (#34), and the
+  built-in HTTP provider rejects it with an actionable error until a manifest-backed
+  provider is registered. A `ModelProvider` also supplies diarizers, so `run --task
+  diarization` uses the same corpus, filters, resume, and metric hooks.
+- **Single-model runs skip consensus**: `EvaluationMode::Single` runs the one selected model
+  and records only that model system, while `Consensus` stays the default for existing
+  configs. `run --model <name>` selects one model from a multi-model file and switches to
+  single mode. Old saved runs deserialize with defaults (`asr`, `consensus`, `given`,
+  no timings or diarization) so previous baselines still compare.
+- **Language detection is measured, not hidden**: `LanguageMode::Auto` omits the expected
+  language from `TranscribePolicy`. Reports compare the model-reported chunk language with
+  the single reference language and print per-language counts and accuracy. The current
+  Qwen client still invents `en` when no language is requested (#24), so auto-detection runs
+  now expose that failure instead of hiding it.
+- **Resume uses atomic per-item writes**: `run` writes the full record atomically after
+  every completed item and resumes by default when the output exists, skipping any item
+  present in every expected system. Resume refuses mismatched stage, mode, language mode,
+  window, settings, or model specs; `--overwrite` starts fresh. Peak GPU memory is sampled
+  in the background with `nvidia-smi` (global device maximum in MiB) and injected through a
+  probe hook in tests; the field is omitted when no probe is available. Latency and audio
+  duration are recorded per item so reports can compute RTF and mean/median/p95 latency
+  without rerunning models.
+- **Side-by-side comparison**: `compare --run a.json --run b.json ...` reuses the same
+  scoring function as `report`, picks each run's consensus when present or its sole model
+  otherwise, and emits per-group WER plus performance/detection summaries in text or JSON.
+  Shared CLI parsing and filter helpers are public for #58.
+- **Acceptance in single-model mode**: `check_local_acceptance.py` applies thresholds
+  directly to the sole model when the report has no consensus system, while full
+  multi-model acceptance still requires all configured models and the consensus gap.
+
+### End-to-end evaluation mode (issue #58)
+
+- **Readiness and isolated API runs**: `sap-asr-eval e2e` checks `sap-server` `/health`, an authenticated `/v1/recordings?limit=1` request (which exercises the server's Postgres connection), the Postgres host/port parsed from `--database-url`/`DATABASE_URL`, and every configured model service `/health` (plus optional diarization/embedding `/health`) before creating any test data. It uses unique upload titles, speaker external ids and an `e2e_run_id` policy marker, writes temporary WebM/Opus files outside the repository, and deletes every recording, speaker, and temporary file in a cleanup pass even when checks fail.
+- **Transports, scenarios, and format coverage**: every selected corpus item is uploaded through the recording chunks/finalize API and read back through the recording snapshot, transcript, and ranged audio endpoints; live sessions stream binary chunks over the session WebSocket and close via the client protocol for the quick subset (or first selected item). WebM/Opus uses a manifest variant when present and otherwise transcodes the first short item with `ffmpeg`; long acquisition specs now request generated `webm_opus` variants so the long composed recordings cover both long and WebM/Opus paths when acquired. Speaker matching enrolls each reference speaker of the first selected timed multi-speaker item from a clipped reference turn, restricts matching to those speakers, and asserts the returned `external_id` labels; it is reported skipped when the selected corpus has no such item.
+- **Structural and margin checks**: output words are scored with the existing normalization/score code against `--max-wer` (default 0.25), language tags are compared with the reference set, speaker count uses `--speaker-count-margin`, speaker turns use overlap with `--turn-overlap`, and reference turns must overlap output timing within `--timing-margin-ms`. Structural failures always fail regardless of margins: failed jobs/parts (assembly vs transcription identified from whether audio was assembled), missing audio (ranged audio readback), empty transcripts, out-of-order utterance/word times, and times past the audio end. The report names each failed recording label (item + scenario) and stage, and output stays compatible with `report`, `compare`, `rescore`, and the single-model acceptance script.
+- **Known expected failures**: with real diarization/embedding services, long recordings hit #20's request-size/body-limit problem and WebM/Opus hits #21's non-WAV diarization gap; the end-to-end mode deliberately reports those as failures rather than skipping them. A verified live run with real weights/GPU still needs the RTX 4090 machine; tests use an in-process fake HTTP/WebSocket server and a TCP listener for Postgres readiness.
+
+### Accuracy measurement and baselines (issue #43)
+
+- **Metrics need timing and speaker metadata, reported only when present**: report
+  computes frame-based DER (10 ms frames, optimal speaker assignment over intersecting
+  speech), speaker-attributed WER (hypothesis words are attributed with diarization
+  turns when recorded, mapped to reference speakers by maximum temporal overlap, or by
+  reference-turn timing otherwise), and word/turn timestamp accuracy. Items lacking
+  speaker labels, timed turns, or word timings omit the corresponding metrics instead
+  of reporting a misleading score. All-zero model word timings are treated as absent
+  because capture synthesizes zero timestamps when a model returns no word times.
+- **Model versions and hardware travel with saved runs and reports**: `RunRecord` now
+  records an optional `hardware` string (`--hardware` on `run`/`e2e`), and reports
+  include `models` (name/kind/version/weight/languages), `hardware`, `diarization`, and
+  an aggregate `rover` summary. `eval/tools/aggregate_baseline.py` refuses measured
+  baselines without model versions and non-synthetic hardware, and requires the ROVER
+  summary whenever a consensus system exists.
+- **Synthetic fixture baseline is labelled, not a measurement**: checked-in
+  `eval/baselines/synthetic-fixture.json` comes from hand-written transcripts/turns in
+  `eval/baselines/fixtures/` to exercise scoring and demonstrate ROVER beating each
+  synthetic model. The real RTX 4090 `corpus-1` baseline remains pending and requires
+  the acquired corpus and running model services.
+- **Split and source independence in `corpus-v1`**: dedicated test-only FLEURS clips
+  feed the composed code-switching item, while single-source composed/derived items
+  (long repeats, noisy/speakerphone transforms) keep the source session and split.
+  Acquisition now rejects composed/derived items that cross dev/test splits and rejects
+  therapy/clinical/medical items unless they declare a synthetic, acted, or explicitly
+  permitted recording source (PriMock57 is tagged `acted_mock`).
+- **Synthetic noisy and speakerphone transforms**: FLEURS does not provide noisy-room or
+  speakerphone recordings; the spec derives deterministic pink-noise and band-limited
+  compressed versions of test clips with ffmpeg, keeps their human-verified text, and
+  records `derivation`/`derived_from`/`microphone` tags while staying in the source
+  session.
 ## Model registry and validated pipelines (issue #34)
 
 - **Manifest identity is the model version**: each TOML manifest describes one immutable
@@ -2034,3 +2135,96 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
   and bound time and response bytes (10 MiB). Postgres identifiers use the strict allowlist and double quoting, values are
   bound, connections are ephemeral and run in `SET TRANSACTION READ ONLY` with
   statement/query timeouts.
+
+## Model audit log and export sinks (issue #36)
+
+- **Audit records are written in the resource transaction where possible**:
+  session/recording/conversation/job creation writes the planned model records and
+  outbox rows in the same transaction (or deletes the just-created session/recording
+  before returning an error when a non-transactional path fails the audit write).
+  Live previews and transcription workers call `ensure_model_audit`, which compares
+  the latest event for the session/job with the active model snapshot and appends a
+  new event only when models, compliance requirements, override details or effective
+  parameters change; this covers mid-session manifest reloads without per-chunk
+  duplicate rows.
+- **Hash chain is global with a retention anchor**: `model_audit_records` uses a
+  single locked chain head and a database trigger that rejects all UPDATEs and any
+  DELETE unless the transaction sets `sap.audit_prune = 'on'`. Retention pruning
+  deletes old rows and advances `anchor_seq`/`anchor_hash` (or clears the anchor
+  hash when all rows are pruned) so verification can still validate the retained
+  chain while detecting missing or forged links. The chain hash uses HMAC-SHA256
+  with a database-stored random key (or `SAP_AUDIT_HASH_KEY`) and includes every
+  stored field plus a canonical `clock_timestamp()` string.
+- **Sensitive values are keyed-hashed before insert**: caller/patient references,
+  override reasons, and sensitive parameter keys (`hints`, `speaker_ids`, etc.) are
+  replaced with `hmac-sha256:<digest>` strings before persisting; lookups by raw
+  override reason hash the input with the same key.
+- **CloudTrail Lake and generic webhook share one outbox table**: each record/sink
+  pair gets an `audit_outbox` row in the audit transaction. The dispatcher claims
+  with `FOR UPDATE SKIP LOCKED`, signs CloudTrail `PutAuditEvents` requests with
+  SigV4 (service `cloudtrail-data`, credentials from config or AWS_* env), posts
+  webhook payloads, and retries with backoff up to ten attempts.
+- **Shadow models extend the validated pipeline**: `[pipeline].shadow` uses the
+  same manifest validation and ASR backend compatibility checks as primary slots,
+  is filtered by compliance requirements, participates in weight preparation, and
+  is audited with purpose `shadow`. No shadow runtime invocation path existed yet,
+  so the pipeline validates/configures them and records their inclusion; executing
+  shadow evaluations in parallel remains follow-up work.
+
+## Evaluation gate, golden set, and shadow mode (issue #37)
+
+- **Golden set commit is the manifest byte digest, not only its version string**:
+  `sap-asr-eval run` and `e2e` record `corpus_commit = sha256(manifest bytes)` on each
+  saved run, and `sap eval` refuses candidate/current runs whose version or commit
+  differs from the golden manifest. Golden-set validation rejects non-permissive or
+  unverified licenses, missing attribution or source records, disallowed evaluation
+  use, and clinical audio without synthetic/acted provenance. The checked-in
+  `golden-v1` set uses CC BY 4.0 FLEURS/AMI plus acted-mock PriMock57.
+- **Clinical entity recall uses explicit tags with a deterministic fallback**:
+  items may declare `clinical_entity` tags; otherwise clinical domains extract a
+  small vocabulary (for example `chest pain`, `headache`) and dosage patterns
+  (`<number> <unit>`). Unmeasured threshold slots fail closed rather than passing.
+- **Shadow selection is deterministic per session and model**: `share` is validated
+  in `0.0..=1.0` (default `1.0`) and hashed from the session key/model id, so retries
+  and reconnects stay in one arm. Shadow stages are built through the same backend
+  factory and chunking path as primary ASR, are filtered by session compliance, and
+  run as detached tasks after the primary transcript is committed. Shadow errors are
+  logged only and cannot modify primary output.
+- **Promotion/rollback rewrites the active manifest file and records history in
+  Postgres**: `model_versions` stores immutable manifest TOML plus active/retired
+  timestamps; `sap models promote|rollback` atomically rewrites the active manifest
+  for the model so the runtime reload takes effect for new sessions only. Live
+  sessions now keep the transcriber snapshot captured at start instead of swapping
+  mid-session.
+- **Retired weights are marked and pruned only after audit retention**: the runtime
+  writes `.retired_at` next to cached weights removed from a new snapshot; active
+  bindings clear the marker (covering rollback), and the retention worker prunes
+  retired cache directories only once `audit.retention_seconds` has elapsed.
+
+## Weekly model scout workflow (issue #38)
+
+- **Hugging Face LFS metadata provides deterministic checksums**: the model file tree
+  endpoint (`/api/models/{id}/tree/main?recursive=true`) returns `lfs.oid` as a
+  SHA-256 digest and `size` for weight files, so the scout does not download weights
+  to compute checksums. It picks the largest weight file with an LFS digest and
+  marks the candidate for review when only a single-file checksum is available.
+- **Deterministic fields are computed before drafting and never overwritten**: the
+  architecture classifier reads `config.json`/tags, licence resolution reads
+  `cardData`/tags against the checked-in table, and weights come from the HF tree.
+  The AI request has only `model`, `temperature` and two messages (no tools,
+  functions or tool choice), wraps model-card text as untrusted data, and only
+  supplies descriptive fields; a failed/missing AI call leaves `# UNKNOWN` markers
+  while still opening the candidate PR.
+- **Publishing is idempotent through branch/issue markers**: open PRs on the scoped
+  branch are reused, unsupported-architecture issues use an HTML marker so one
+  issue stays open per architecture, and the weekly digest uses a date marker.
+  Snapshot changes go through their own PR because nothing is merged
+  automatically; a second scan against the updated snapshot is a no-op.
+- **Read and write permissions are split across jobs**: the scan job has only
+  `contents: read` (plus the optional AI secret), while the publish job alone has
+  repository write permissions and uses `gh auth setup-git` because checkout sets
+  `persist-credentials: false`. Actions remain pinned to commit SHAs.
+- **Verification gap**: offline unit tests cover scanning fixtures, deterministic
+  classification/licences/checksums, AI request/fallback behavior, digest and
+  idempotent publishing. Real GitHub Actions execution, live HF/GitHub API calls
+  and a live AI provider call were not exercised in this environment.

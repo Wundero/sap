@@ -23,6 +23,7 @@ hmac = "0.13"
 hickory-resolver = "0.26"
 jsonwebtoken = { version = "12", features = ["rust_crypto"] }
 sap-audio-store = { path = "../../crates/sap-audio-store", features = ["s3"] }
+sap-asr-eval = { path = "../../crates/sap-asr-eval" }
 sap-candle = { path = "../../crates/sap-candle" }
 sap-cluster = { path = "../../crates/sap-cluster" }
 sap-domain = { path = "../../crates/sap-domain" }
@@ -40,6 +41,7 @@ tokio-util = { version = "0.7", features = ["io"] }
 toml = "1"
 tracing.workspace = true
 tracing-subscriber.workspace = true
+url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

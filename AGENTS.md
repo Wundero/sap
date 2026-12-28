@@ -25,6 +25,24 @@ The unified platform design is `docs/specs/2026-12-23-unified-platform-design.md
 Postgres is the only authoritative datastore. There is no Redis. Audio bytes live in
 configured destinations, never in Postgres.
 
+## Corpus allowed uses
+
+Every tool that uses corpus data for evaluation, tuning, training, or speaker identification
+must call the shared allowed-use check (`Corpus::item_allows` / `RunRecord::item_allows` and
+the filtering helpers built on them). Never add a CLI flag that overrides an allowed-use
+check; changing permission means editing the corpus manifest.
+
+- `run`, `e2e`, `report`, and `compare` include only items allowed for `evaluation`.
+- `rescore` and `report --models` include only items allowed for `tuning`.
+- Filtering leaves disallowed items out by default and reports how many and from which
+  sources; `--strict` fails instead, and an empty result is always an error.
+- Saved runs record each item's effective allowed uses. Items or older run files with no
+  recorded uses are refused for tuning and training.
+- Data must both allow tuning and belong to the `dev` split before it may choose weights,
+  thresholds, ROVER settings, gates, or other settings.
+- Future ROVER/threshold tuning, evaluation gates and shadow mode, fine-tuning exports
+  (including validation data), and enrolled-speaker tests must use the same check.
+
 ## Tests and infrastructure
 
 ```bash

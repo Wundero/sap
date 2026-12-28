@@ -1,4 +1,4 @@
-FROM nvidia/cuda:12.4-runtime-ubuntu22.04
+FROM nvidia/cuda:12.4.1-runtime-ubuntu22.04
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 RUN apt-get update && apt-get install -y --no-install-recommends curl \
     && rm -rf /var/lib/apt/lists/*
@@ -6,6 +6,7 @@ WORKDIR /app
 ENV UV_COMPILE_BYTECODE=1
 ENV UV_LINK_MODE=copy
 COPY pyproject.toml uv.lock .python-version ./
+COPY orjson_compat ./orjson_compat
 RUN uv sync --frozen --no-dev --extra model
 COPY serve.py .
 ENV MODEL_PATH=/models/qwen3-tts-1.7b

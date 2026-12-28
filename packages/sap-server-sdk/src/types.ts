@@ -2,6 +2,13 @@ export type JobStatus = "queued" | "running" | "succeeded" | "failed";
 
 export type KeytermEntry = string | { keys: string[] };
 
+export interface FindReplaceEntry {
+  key: string;
+  value: string;
+  replace?: boolean;
+  keys?: string[] | null;
+}
+
 export interface KeytermMatch {
   key: string;
   value: string;
@@ -26,6 +33,13 @@ export interface TranscribePolicy {
   prompt?: string | null;
   /** Agreement review threshold override in [0, 1]. */
   qa_flag_threshold?: number | null;
+  /**
+   * Find/replace rules applied to final transcript text: up to 128 rules, 128
+   * characters per key or alternate spelling, 512 per value, 2048 total.
+   */
+  find_replace?: FindReplaceEntry[] | null;
+  /** Premade mode name: "pharmaceutical" or "legal". */
+  mode?: string | null;
   [key: string]: unknown;
 }
 

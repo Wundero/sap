@@ -22,6 +22,7 @@ type Schemas = components["schemas"];
 
 export type KeytermEntry = Schemas["KeytermEntry"];
 export type KeytermMatch = Schemas["KeytermMatch"];
+export type FindReplaceEntry = Schemas["FindReplaceEntry"];
 export type TranscribePolicy = Schemas["TranscribePolicy"];
 export type RecordingSource = Schemas["Recording"]["source"];
 export type RecordingStatus = Schemas["Recording"]["status"];

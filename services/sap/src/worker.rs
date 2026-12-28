@@ -10,7 +10,7 @@ use sap_domain::{AudioObject, AudioObjectId, DraftAnnotation, SessionId, Session
 use sap_processing::{
     AudioInput, ComplianceData, ComplianceRequirements, DEFAULT_MATCH_THRESHOLD, Embedder,
     ModelCompliance, SpeakerCandidate, StageStore, TranscribeError, TranscribePolicy, Transcriber,
-    annotate_keyterms, decode_to_wav, match_speakers,
+    decode_to_wav, match_speakers, postprocess_with,
 };
 use sap_store::{Claim, Store};
 use sap_worker::{HandlerError, HandlerOutcome, WorkHandler, WorkerOptions, run_loop};
@@ -47,9 +47,10 @@ impl WorkHandler for TranscriptionHandler {
         let audio_store = self.audio_stores.get(&audio.destination).ok_or_else(|| {
             HandlerError::new(format!("unknown destination {}", audio.destination))
         })?;
-        let mut policy: TranscribePolicy = serde_json::from_value(claim.input.clone())
+        let policy: TranscribePolicy = serde_json::from_value(claim.input.clone())
             .map_err(|_| HandlerError::new("invalid processing policy"))?;
         policy.validate().map_err(HandlerError::new)?;
+        let mut policy = policy.resolved();
         let drafts = if policy.draft_hints {
             match self.store.get_job_session_id(owner, claim.job_id).await {
                 Ok(Some(session_id)) => self
@@ -205,7 +206,11 @@ impl WorkHandler for TranscriptionHandler {
                 }
                 transcript
             };
-            annotate_keyterms(&mut transcript, policy.keyterms.as_deref());
+            postprocess_with(
+                &mut transcript,
+                policy.keyterms.as_deref(),
+                policy.find_replace.as_deref(),
+            );
             if !transcript.warnings.is_empty() {
                 tracing::warn!(
                     warnings = %transcript.warnings.join("; "),
@@ -515,7 +520,8 @@ mod tests {
     use sap_domain::DraftMode;
     use sap_domain::{AudioObject, AudioObjectId};
     use sap_processing::{
-        ChunkedTranscriber, DiarizationTurn, Diarizer, ProcessingPipeline, SecondaryHttpTranscriber,
+        ChunkedTranscriber, DiarizationTurn, Diarizer, PrimaryHttpTranscriber, ProcessingPipeline,
+        SecondaryHttpTranscriber,
     };
     use sap_store::Store;
     use sap_worker::run_once;
@@ -917,7 +923,8 @@ mod tests {
                 serde_json::json!({
                     "language": "en",
                     "prompt": "A board meeting.",
-                    "keyterms": ["secretterm", {"keys": ["secretterm", "secret term"]}]
+                    "keyterms": ["secretterm", {"keys": ["secretterm", "secret term"]}],
+                    "find_replace": [{"key": "report", "value": "summary", "replace": true}]
                 }),
             )
             .await
@@ -950,14 +957,36 @@ mod tests {
             .unwrap();
         assert_eq!(snapshot.job.status, sap_domain::JobStatus::Succeeded);
         let result = snapshot.result.unwrap();
+        assert_eq!(result["utterances"][0]["text"], "the secretterm summary");
+        let words = result["utterances"][0]["words"].as_array().unwrap();
+        assert_eq!(
+            words
+                .iter()
+                .map(|word| word["text"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            vec!["the", "secretterm", "summary"]
+        );
+        assert_eq!(words[2]["start_ms"], 600);
+        assert_eq!(words[2]["end_ms"], 1000);
         let keyterms = result["utterances"][0]["keyterms"].as_array().unwrap();
-        assert_eq!(keyterms.len(), 1);
-        assert_eq!(keyterms[0]["key"], "secretterm");
-        assert_eq!(keyterms[0]["value"], "secretterm");
-        assert_eq!(keyterms[0]["start_index"], 4);
-        assert_eq!(keyterms[0]["end_index"], 14);
-        assert_eq!(keyterms[0]["confidence"], 1.0);
-        assert_eq!(keyterms[0]["replaced"], false);
+        assert_eq!(keyterms.len(), 2);
+        let keyterm = keyterms
+            .iter()
+            .find(|entry| entry["key"] == "secretterm")
+            .unwrap();
+        assert_eq!(keyterm["value"], "secretterm");
+        assert_eq!(keyterm["start_index"], 4);
+        assert_eq!(keyterm["end_index"], 14);
+        assert_eq!(keyterm["confidence"], 1.0);
+        assert_eq!(keyterm["replaced"], false);
+        let rewritten = keyterms
+            .iter()
+            .find(|entry| entry["key"] == "report")
+            .unwrap();
+        assert_eq!(rewritten["value"], "summary");
+        assert_eq!(rewritten["start_index"], 15);
+        assert_eq!(rewritten["end_index"], 22);
+        assert_eq!(rewritten["replaced"], true);
         let warnings = result["warnings"].as_array().unwrap();
         assert!(
             warnings
@@ -973,6 +1002,136 @@ mod tests {
             !warnings
                 .iter()
                 .any(|warning| warning.as_str().unwrap().contains("secretterm"))
+        );
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
+    async fn worker_resolves_mode_biasing_and_find_replace_end_to_end() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{
+                    "message": {"content": "see § 5 cf. foo"},
+                    "logprobs": []
+                }]
+            })))
+            .mount(&server)
+            .await;
+
+        let (_guard, store, _db_lock) = test_store().await;
+        let root = std::env::temp_dir().join(format!("sap-worker-mode-{}", uuid::Uuid::new_v4()));
+        let local = Arc::new(LocalAudioStore::new(&root));
+        let audio_stores = local_registry(&local);
+        let id = AudioObjectId::new();
+        let key = id.to_string();
+        let mut bytes: &[u8] = b"audio";
+        local.put(&key, &mut bytes).await.unwrap();
+        store
+            .create_audio(
+                crate::auth::LOCAL_OWNER,
+                &AudioObject {
+                    id,
+                    destination: "local".into(),
+                    object_key: key,
+                    media_type: "audio/wav".into(),
+                    size_bytes: 5,
+                },
+            )
+            .await
+            .unwrap();
+        let job = store
+            .create_job(
+                crate::auth::LOCAL_OWNER,
+                id,
+                serde_json::json!({
+                    "mode": "legal",
+                    "find_replace": [{"key": "foo", "value": "bar", "replace": true}]
+                }),
+            )
+            .await
+            .unwrap();
+        let handler = TranscriptionHandler {
+            store: store.clone(),
+            audio_stores,
+            transcriber: Arc::new(PrimaryHttpTranscriber::new(server.uri())),
+            embedder: None,
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
+        };
+        let options = WorkerOptions {
+            worker_id: "mode-test".into(),
+            kinds: vec![WorkKind::Transcribe],
+            lease: Duration::from_secs(10),
+            queues: vec!["default".into()],
+            retry_delay: Duration::ZERO,
+        };
+        assert!(run_once(&store, &handler, &options).await.unwrap());
+
+        let requests = server.received_requests().await.unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+        let content = body["messages"][0]["content"].as_array().unwrap();
+        let texts: Vec<&str> = content
+            .iter()
+            .filter_map(|item| item["text"].as_str())
+            .collect();
+        assert_eq!(
+            texts[1],
+            "Legal domain: transcribe case law and citations precisely."
+        );
+        assert_eq!(
+            texts[2],
+            "Use these key terms for guidance: amicus curiae,subpoena,jury selection,voir dire"
+        );
+
+        let snapshot = store
+            .get_job(crate::auth::LOCAL_OWNER, job)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.job.status, sap_domain::JobStatus::Succeeded);
+        let result = snapshot.result.unwrap();
+        assert_eq!(result["utterances"][0]["text"], "see section 5 cf. bar");
+        let words = result["utterances"][0]["words"].as_array().unwrap();
+        assert_eq!(
+            words
+                .iter()
+                .map(|word| word["text"].as_str().unwrap())
+                .collect::<Vec<_>>()
+                .concat(),
+            "see section 5 cf. bar"
+        );
+        let keyterms = result["utterances"][0]["keyterms"].as_array().unwrap();
+        let section = keyterms.iter().find(|entry| entry["key"] == "§").unwrap();
+        assert_eq!(section["value"], "section");
+        assert_eq!(section["replaced"], true);
+        assert_eq!(
+            (
+                section["start_index"].as_i64(),
+                section["end_index"].as_i64()
+            ),
+            (Some(4), Some(11))
+        );
+        let compare = keyterms.iter().find(|entry| entry["key"] == "cf.").unwrap();
+        assert_eq!(compare["value"], "compare");
+        assert_eq!(compare["replaced"], false);
+        assert_eq!(
+            (
+                compare["start_index"].as_i64(),
+                compare["end_index"].as_i64()
+            ),
+            (Some(14), Some(17))
+        );
+        let bar = keyterms.iter().find(|entry| entry["key"] == "foo").unwrap();
+        assert_eq!(bar["value"], "bar");
+        assert_eq!(bar["replaced"], true);
+        assert_eq!(
+            (bar["start_index"].as_i64(), bar["end_index"].as_i64()),
+            (Some(18), Some(21))
         );
         let _ = tokio::fs::remove_dir_all(root).await;
     }

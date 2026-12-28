@@ -343,6 +343,7 @@ async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String>
         acoustic_wake: None,
         models: None,
         compliance: sap_server::compliance::RuntimeCompliance::default(),
+        audit: Default::default(),
         shutdown: shutdown.clone(),
     });
     let api_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -462,6 +463,8 @@ async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String>
             Some(ModelCompliance::unknown_remote()),
             embedder_compliance,
             ComplianceRequirements::for_level(ComplianceLevel::Open),
+            None,
+            Vec::new(),
             shutdown.clone(),
         )));
         guard

@@ -1,9 +1,11 @@
 //! Shared speech processing operations used by live and asynchronous callers.
 
 mod correction;
+pub mod filler;
 pub mod find_replace;
 pub mod keyterms;
 pub mod modes;
+pub mod name_replace;
 pub mod postprocess;
 mod provenance;
 pub mod qa;
@@ -12,10 +14,14 @@ mod rover;
 pub mod text;
 
 pub use correction::diff_fast_vs_accurate;
+pub use filler::{CROSS_LINGUAL_DEFAULT, FillerDeletion, filler_words, remove_fillers};
 pub use find_replace::{apply_find_replace, process_text};
 pub use keyterms::{annotate_keyterms, detect_keyterm_matches, expand_keyterms};
 pub use modes::{MergedRequest, ModeBundle, merge, resolve_policy};
-pub use postprocess::{postprocess_transcript, postprocess_with, process_utterance};
+pub use name_replace::{ResolvedSpeaker, replace_names_in_transcript, replace_names_in_utterances};
+pub use postprocess::{
+    postprocess_transcript, postprocess_with, postprocess_with_filler, process_utterance,
+};
 pub use provenance::{ModelInfo, ensure_model_provenance, merge_model_provenance};
 pub use rewrite::{TextEdit, apply_text_edits, apply_utterance_edits, remap_offset};
 pub use rover::{
@@ -70,20 +76,45 @@ pub use streaming::{
 };
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::io::Cursor;
 
 use async_trait::async_trait;
 use sap_audio::{io::AudioData, vad::VadDetector};
 use sap_domain::{
-    ContestedSpan, FindReplaceEntry, KeytermEntry, ModelProvenance, ModelPurpose, ModelStatus,
-    Speaker, Transcript, TranscriptStatus, Utterance, Word, validate_find_replace,
-    validate_keyterms, validate_prompt,
+    ContestedSpan, FindReplaceEntry, KeytermEntry, MAX_CHANNEL_SPEAKERS, ModelProvenance,
+    ModelPurpose, ModelStatus, Speaker, Transcript, TranscriptStatus, Utterance, Word,
+    validate_find_replace, validate_keyterms, validate_prompt, validate_speaker_ids,
+    validate_speaker_labels,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+/// Per-channel speaker settings that override top-level policy for one channel.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ChannelSpeakers {
+    /// Optional lower bound on distinct speakers for this channel.
+    #[serde(default)]
+    pub min_speakers: Option<u32>,
+    /// Optional upper bound on distinct speakers for this channel.
+    #[serde(default)]
+    pub max_speakers: Option<u32>,
+    /// Optional restriction to these speaker identities for this channel.
+    #[serde(default)]
+    pub speaker_ids: Option<Vec<String>>,
+    /// Minimum cosine similarity for matching a speaker snippet, in `0.0..=1.0`.
+    #[serde(default)]
+    pub speaker_match_threshold: Option<f32>,
+    /// Speaker external id to output-label overrides for this channel.
+    #[serde(default)]
+    pub speaker_labels: Option<HashMap<String, String>>,
+    /// Whether spoken candidate names are rewritten to labels for this channel.
+    #[serde(default)]
+    pub replace_labels_in_transcript: Option<bool>,
+}
+
 /// Caller-selected processing options.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TranscribePolicy {
     /// Requested or expected language code.
     pub language: Option<String>,
@@ -103,6 +134,15 @@ pub struct TranscribePolicy {
     pub speaker_source: Option<NamedSpeakerSource>,
     /// Minimum cosine similarity for matching a speaker snippet, in `0.0..=1.0`.
     pub speaker_match_threshold: Option<f32>,
+    /// Speaker external id to output-label overrides.
+    #[serde(default)]
+    pub speaker_labels: Option<HashMap<String, String>>,
+    /// Whether spoken candidate names are rewritten to their resolved labels.
+    #[serde(default = "default_true")]
+    pub replace_labels_in_transcript: bool,
+    /// Per-channel speaker settings indexed by channel number.
+    #[serde(default)]
+    pub channel_speakers: Option<Vec<ChannelSpeakers>>,
     /// Whether untrusted client drafts may be supplied as final-pass hints.
     #[serde(default)]
     pub draft_hints: bool,
@@ -118,6 +158,9 @@ pub struct TranscribePolicy {
     /// Premade mode name selecting a static prompt/keyterm/find-replace bundle.
     #[serde(default)]
     pub mode: Option<String>,
+    /// Whether final transcript text removes filler words such as "um" and "uh".
+    #[serde(default)]
+    pub filter_filler_words: bool,
     /// Bounded untrusted hints assembled by the worker; never authoritative text.
     #[serde(default, skip_deserializing)]
     pub hints: Vec<String>,
@@ -147,6 +190,37 @@ pub struct NamedSpeakerSource {
     pub user_ids: Vec<String>,
 }
 
+const fn default_true() -> bool {
+    true
+}
+
+impl Default for TranscribePolicy {
+    fn default() -> Self {
+        Self {
+            language: None,
+            min_speakers: None,
+            max_speakers: None,
+            stream_id: None,
+            channel_index: None,
+            speaker_ids: Vec::new(),
+            speaker_source: None,
+            speaker_match_threshold: None,
+            speaker_labels: None,
+            replace_labels_in_transcript: true,
+            qa_flag_threshold: None,
+            channel_speakers: None,
+            draft_hints: false,
+            keyterms: None,
+            prompt: None,
+            find_replace: None,
+            mode: None,
+            filter_filler_words: false,
+            hints: Vec::new(),
+            compliance: None,
+        }
+    }
+}
+
 impl TranscribePolicy {
     /// Validates prompt, keyterm, find/replace, and mode sizes without echoing patient data.
     ///
@@ -166,6 +240,7 @@ impl TranscribePolicy {
         if let Some(find_replace) = &self.find_replace {
             validate_find_replace(find_replace)?;
         }
+        self.validate_speaker_settings()?;
         modes::validate_mode(self.mode.as_deref())?;
         if self.mode.is_some() {
             let resolved = self.resolved();
@@ -180,10 +255,72 @@ impl TranscribePolicy {
         Ok(())
     }
 
+    fn validate_speaker_settings(&self) -> Result<(), String> {
+        validate_speaker_ids(&self.speaker_ids)?;
+        if let Some(labels) = &self.speaker_labels {
+            validate_speaker_labels(labels)?;
+        }
+        validate_speaker_threshold(self.speaker_match_threshold, None)?;
+        if let Some(channels) = &self.channel_speakers {
+            if channels.len() > MAX_CHANNEL_SPEAKERS {
+                return Err(format!(
+                    "channel_speakers must contain at most {MAX_CHANNEL_SPEAKERS} entries"
+                ));
+            }
+            for (index, channel) in channels.iter().enumerate() {
+                if let Some(ids) = &channel.speaker_ids {
+                    validate_speaker_ids(ids)
+                        .map_err(|error| format!("channel_speakers[{index}]: {error}"))?;
+                }
+                if let Some(labels) = &channel.speaker_labels {
+                    validate_speaker_labels(labels)
+                        .map_err(|error| format!("channel_speakers[{index}]: {error}"))?;
+                }
+                validate_speaker_threshold(channel.speaker_match_threshold, Some(index))?;
+            }
+        }
+        Ok(())
+    }
+
     /// Returns an effective policy with the mode bundle merged into the request fields.
     #[must_use]
     pub fn resolved(&self) -> Self {
         modes::resolve_policy(self)
+    }
+
+    /// Returns an effective policy with this channel's speaker settings applied.
+    ///
+    /// Fields present in the matching `channel_speakers` entry override the
+    /// top-level settings; absent fields fall back to the request settings.
+    #[must_use]
+    pub fn for_channel(&self) -> Self {
+        let Some(entry) = self.channel_index.and_then(|index| {
+            self.channel_speakers
+                .as_ref()
+                .and_then(|list| list.get(usize::from(index)))
+        }) else {
+            return self.clone();
+        };
+        let mut policy = self.clone();
+        if entry.min_speakers.is_some() {
+            policy.min_speakers = entry.min_speakers;
+        }
+        if entry.max_speakers.is_some() {
+            policy.max_speakers = entry.max_speakers;
+        }
+        if let Some(speaker_ids) = &entry.speaker_ids {
+            policy.speaker_ids = speaker_ids.clone();
+        }
+        if entry.speaker_match_threshold.is_some() {
+            policy.speaker_match_threshold = entry.speaker_match_threshold;
+        }
+        if let Some(speaker_labels) = &entry.speaker_labels {
+            policy.speaker_labels = Some(speaker_labels.clone());
+        }
+        if let Some(replace) = entry.replace_labels_in_transcript {
+            policy.replace_labels_in_transcript = replace;
+        }
+        policy
     }
 
     /// Whether this policy requests keyterm biasing.
@@ -201,6 +338,26 @@ impl TranscribePolicy {
             .is_some_and(|prompt| !prompt.trim().is_empty())
     }
 }
+fn validate_speaker_threshold(
+    threshold: Option<f32>,
+    channel: Option<usize>,
+) -> Result<(), String> {
+    let Some(threshold) = threshold else {
+        return Ok(());
+    };
+    if !(0.0..=1.0).contains(&threshold) {
+        return Err(match channel {
+            Some(index) => {
+                format!(
+                    "channel_speakers[{index}]: speaker_match_threshold must be between 0 and 1"
+                )
+            }
+            None => "speaker_match_threshold must be between 0 and 1".into(),
+        });
+    }
+    Ok(())
+}
+
 /// Validates a raw JSON processing policy from an API request.
 ///
 /// Unknown policy fields remain allowed for queue, priority, and future options.
@@ -1168,6 +1325,9 @@ fn assign_speakers(utterances: &mut Vec<Utterance>, turns: &[DiarizationTurn]) {
             result.push(utterance);
             continue;
         }
+        let aligned = groups
+            .iter()
+            .all(|(_, group)| group.iter().all(|(_, offset)| offset.is_some()));
         let mut previous_end = 0usize;
         let mut group_word_start = 0usize;
         for (index, (speaker, group)) in groups.into_iter().enumerate() {
@@ -1178,22 +1338,20 @@ fn assign_speakers(utterances: &mut Vec<Utterance>, turns: &[DiarizationTurn]) {
             let end_ms = group
                 .last()
                 .map_or(utterance.end_ms, |(word, _)| word.end_ms);
-            let group_end = group
-                .last()
-                .and_then(|(_, offset)| offset.map(|(_, end)| end));
-            let text = match group_end {
-                Some(end) => {
-                    let start = if index == 0 { 0 } else { previous_end };
-                    previous_end = end;
-                    utterance
-                        .text
-                        .get(start..end)
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| {
-                            group.iter().map(|(word, _)| word.text.as_str()).collect()
-                        })
-                }
-                None => group.iter().map(|(word, _)| word.text.as_str()).collect(),
+            let text = if aligned {
+                let end = group
+                    .last()
+                    .and_then(|(_, offset)| offset.map(|(_, end)| end))
+                    .unwrap_or(previous_end);
+                let start = if index == 0 { 0 } else { previous_end };
+                previous_end = end;
+                utterance
+                    .text
+                    .get(start..end)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| group.iter().map(|(word, _)| word.text.as_str()).collect())
+            } else {
+                group.iter().map(|(word, _)| word.text.as_str()).collect()
             };
             let words: Vec<Word> = group.into_iter().map(|(word, _)| word).collect();
             let split_spans = remap_contested_spans(&contested_spans, group_word_start, &words);
@@ -2652,6 +2810,104 @@ mod tests {
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
+    #[test]
+    fn policy_defaults_replace_names_on_and_parses_new_fields() {
+        let policy: TranscribePolicy = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(policy.replace_labels_in_transcript);
+        assert!(policy.speaker_labels.is_none());
+        assert!(policy.channel_speakers.is_none());
+
+        let policy: TranscribePolicy = serde_json::from_value(serde_json::json!({
+            "speaker_labels": {"alice": "Clinician"},
+            "replace_labels_in_transcript": false
+        }))
+        .unwrap();
+        assert!(!policy.replace_labels_in_transcript);
+        assert_eq!(
+            policy
+                .speaker_labels
+                .as_ref()
+                .unwrap()
+                .get("alice")
+                .map(String::as_str),
+            Some("Clinician")
+        );
+    }
+
+    #[test]
+    fn channel_speakers_override_per_field_and_fall_back_to_request() {
+        let mut labels = HashMap::new();
+        labels.insert("alice".to_owned(), "ChannelClinician".to_owned());
+        let policy = TranscribePolicy {
+            channel_index: Some(1),
+            min_speakers: Some(1),
+            max_speakers: Some(3),
+            speaker_ids: vec!["alice".into(), "bob".into()],
+            speaker_match_threshold: Some(0.8),
+            speaker_labels: Some(HashMap::from([(
+                "alice".to_owned(),
+                "Clinician".to_owned(),
+            )])),
+            replace_labels_in_transcript: true,
+            channel_speakers: Some(vec![
+                ChannelSpeakers {
+                    min_speakers: Some(2),
+                    ..ChannelSpeakers::default()
+                },
+                ChannelSpeakers {
+                    speaker_ids: Some(vec!["bob".into()]),
+                    speaker_labels: Some(labels.clone()),
+                    replace_labels_in_transcript: Some(false),
+                    ..ChannelSpeakers::default()
+                },
+            ]),
+            ..TranscribePolicy::default()
+        };
+        let channel = policy.for_channel();
+        assert_eq!(channel.min_speakers, Some(1));
+        assert_eq!(channel.max_speakers, Some(3));
+        assert_eq!(channel.speaker_ids, vec!["bob".to_owned()]);
+        assert_eq!(channel.speaker_match_threshold, Some(0.8));
+        assert_eq!(
+            channel
+                .speaker_labels
+                .as_ref()
+                .unwrap()
+                .get("alice")
+                .map(String::as_str),
+            Some("ChannelClinician")
+        );
+        assert!(!channel.replace_labels_in_transcript);
+
+        let mut uncovered = policy.clone();
+        uncovered.channel_index = Some(2);
+        let fallback = uncovered.for_channel();
+        assert_eq!(
+            fallback.speaker_ids,
+            vec!["alice".to_owned(), "bob".to_owned()]
+        );
+        assert_eq!(
+            fallback
+                .speaker_labels
+                .as_ref()
+                .unwrap()
+                .get("alice")
+                .map(String::as_str),
+            Some("Clinician")
+        );
+        assert!(fallback.replace_labels_in_transcript);
+
+        let mut partial = policy;
+        partial.channel_index = Some(0);
+        let partial = partial.for_channel();
+        assert_eq!(partial.min_speakers, Some(2));
+        assert_eq!(partial.max_speakers, Some(3));
+        assert_eq!(
+            partial.speaker_ids,
+            vec!["alice".to_owned(), "bob".to_owned()]
+        );
+    }
+
     #[tokio::test]
     async fn maps_secondary_response_to_final_transcript() {
         let server = MockServer::start().await;
@@ -3075,12 +3331,12 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(index, text)| Word {
+                id: uuid::Uuid::new_v4(),
                 start_ms: index as u64 * 500,
                 end_ms: (index as u64 + 1) * 500,
                 text: (*text).into(),
                 confidence: None,
                 estimated: false,
-                id: uuid::Uuid::new_v4(),
             })
             .collect();
         let mut utterances = vec![Utterance {
@@ -3148,6 +3404,63 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn split_with_incomplete_word_alignment_falls_back_to_word_text() {
+        let turns = vec![
+            DiarizationTurn {
+                start_ms: 0,
+                end_ms: 500,
+                speaker: "a".into(),
+            },
+            DiarizationTurn {
+                start_ms: 500,
+                end_ms: 1000,
+                speaker: "b".into(),
+            },
+        ];
+        let mut utterances = vec![Utterance {
+            id: uuid::Uuid::new_v4(),
+            start_ms: 0,
+            end_ms: 1000,
+            text: "hello world".into(),
+            speaker: None,
+            words: vec![
+                Word {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: 400,
+                    text: "hello".into(),
+                    confidence: None,
+                    estimated: false,
+                },
+                Word {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 400,
+                    end_ms: 500,
+                    text: " ...".into(),
+                    confidence: None,
+                    estimated: false,
+                },
+                Word {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 500,
+                    end_ms: 1000,
+                    text: " world".into(),
+                    confidence: None,
+                    estimated: false,
+                },
+            ],
+            agreement_score: None,
+            flagged_for_review: false,
+            contested_spans: Vec::new(),
+            keyterms: Vec::new(),
+        }];
+        assign_speakers(&mut utterances, &turns);
+        assert_eq!(utterances.len(), 2);
+        assert_eq!(utterances[0].text, "hello ...");
+        assert_eq!(utterances[1].text, " world");
     }
 
     #[tokio::test]
@@ -3419,6 +3732,53 @@ mod tests {
         let error = validate_policy_json(&oversized_mode_find_replace).unwrap_err();
         assert!(error.contains("at most"));
 
+        let mut many_labels = serde_json::Map::new();
+        for index in 0..=sap_domain::MAX_SPEAKER_LABELS {
+            many_labels.insert(format!("speaker-{index}"), "Label".into());
+        }
+        let error =
+            validate_policy_json(&serde_json::json!({"speaker_labels": many_labels})).unwrap_err();
+        assert!(error.contains("at most"));
+
+        let error = validate_policy_json(&serde_json::json!({
+            "speaker_labels": {"alice": secret.repeat(20)}
+        }))
+        .unwrap_err();
+        assert!(error.contains("values must not exceed"));
+        assert!(!error.contains(secret));
+
+        let error = validate_policy_json(&serde_json::json!({
+            "speaker_ids": ["alice", &secret.repeat(40)]
+        }))
+        .unwrap_err();
+        assert!(error.contains("exceeds"));
+        assert!(!error.contains(secret));
+
+        let too_many_channels = serde_json::json!({
+            "channel_speakers": vec![serde_json::json!({}); sap_domain::MAX_CHANNEL_SPEAKERS + 1]
+        });
+        let error = validate_policy_json(&too_many_channels).unwrap_err();
+        assert!(error.contains("at most"));
+
+        let error = validate_policy_json(&serde_json::json!({
+            "channel_speakers": [{"speaker_labels": {"alice": secret.repeat(20)}}]
+        }))
+        .unwrap_err();
+        assert!(error.contains("channel_speakers[0]"));
+        assert!(!error.contains(secret));
+
+        let error = validate_policy_json(&serde_json::json!({
+            "speaker_match_threshold": 2.0
+        }))
+        .unwrap_err();
+        assert!(error.contains("between 0 and 1"));
+
+        let error = validate_policy_json(&serde_json::json!({
+            "channel_speakers": [{"speaker_match_threshold": -0.1}]
+        }))
+        .unwrap_err();
+        assert!(error.contains("channel_speakers[0]"));
+
         let secret_mode = format!("{secret}-mode");
         let unknown_mode =
             validate_policy_json(&serde_json::json!({"mode": secret_mode})).unwrap_err();
@@ -3430,10 +3790,19 @@ mod tests {
             "keyterms": ["CBT", {"keys": ["CBT", "see BT"]}],
             "prompt": "A clinical intake conversation.",
             "mode": "pharmaceutical",
+            "filter_filler_words": true,
             "find_replace": [
                 {"key": "CBT", "value": "cognitive behavioural therapy", "replace": true},
                 {"key": "see BT", "value": "CBT", "replace": false, "keys": ["see bee tee"]}
             ],
+            "speaker_ids": ["customer-123"],
+            "speaker_labels": {"customer-123": "Clinician"},
+            "speaker_match_threshold": 0.7,
+            "channel_speakers": [{
+                "speaker_ids": ["customer-123"],
+                "speaker_labels": {"customer-123": "Channel 0"},
+                "replace_labels_in_transcript": false
+            }],
             "queue": "premium",
             "priority": 2
         });

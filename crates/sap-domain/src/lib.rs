@@ -5,6 +5,7 @@ mod identity;
 mod keyterms;
 mod recording;
 mod session;
+mod speakers;
 mod transcript;
 
 pub use correction::{
@@ -23,6 +24,11 @@ pub use recording::{
     RecordingId, RecordingPartStatus, RecordingSource, RecordingStatus, derive_recording_status,
 };
 pub use session::{ConversationState, DraftAnnotation, DraftMode, SessionId, SessionStatus};
+pub use speakers::{
+    MAX_CANDIDATE_NAME_CHARS, MAX_CANDIDATE_NAMES, MAX_CANDIDATE_NAMES_TOTAL_CHARS,
+    MAX_CHANNEL_SPEAKERS, MAX_SPEAKER_ID_BYTES, MAX_SPEAKER_IDS, MAX_SPEAKER_LABEL_CHARS,
+    MAX_SPEAKER_LABELS, validate_candidate_names, validate_speaker_ids, validate_speaker_labels,
+};
 pub use transcript::{
     ContestedSpan, ModelProvenance, ModelPurpose, ModelStatus, Speaker, Transcript,
     TranscriptStatus, Utterance, Word,

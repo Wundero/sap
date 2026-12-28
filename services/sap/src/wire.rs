@@ -93,6 +93,107 @@ impl utoipa::PartialSchema for CompliancePolicy {
 
 impl ToSchema for CompliancePolicy {}
 
+fn speaker_labels_schema() -> utoipa::openapi::schema::Object {
+    use utoipa::openapi::schema::{AdditionalProperties, ObjectBuilder, SchemaType, Type};
+    let nullable = |kind: Type| -> SchemaType { [kind, Type::Null].into_iter().collect() };
+    ObjectBuilder::new()
+        .schema_type(nullable(Type::Object))
+        .max_properties(Some(128))
+        .property_names(Some(
+            ObjectBuilder::new()
+                .schema_type(Type::String)
+                .max_length(Some(512))
+                .build(),
+        ))
+        .additional_properties(Some(AdditionalProperties::from(
+            ObjectBuilder::new()
+                .schema_type(Type::String)
+                .max_length(Some(128)),
+        )))
+        .build()
+}
+
+fn channel_speakers_schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+    use utoipa::openapi::schema::{
+        AdditionalProperties, ArrayBuilder, ObjectBuilder, Schema, SchemaType, Type,
+    };
+    let nullable = |kind: Type| -> SchemaType { [kind, Type::Null].into_iter().collect() };
+    let speaker_ids = ArrayBuilder::new()
+        .schema_type(nullable(Type::Array))
+        .items(
+            ObjectBuilder::new()
+                .schema_type(Type::String)
+                .max_length(Some(512)),
+        )
+        .max_items(Some(100))
+        .build();
+    let object = ObjectBuilder::new()
+        .schema_type(Type::Object)
+        .description(Some("Per-channel speaker settings overriding top-level policy fields for that channel; absent fields fall back to request settings."))
+        .additional_properties(Some(AdditionalProperties::FreeForm(true)))
+        .property(
+            "min_speakers",
+            ObjectBuilder::new()
+                .schema_type(nullable(Type::Integer))
+                .minimum(Some(0i32)),
+        )
+        .property(
+            "max_speakers",
+            ObjectBuilder::new()
+                .schema_type(nullable(Type::Integer))
+                .minimum(Some(0i32)),
+        )
+        .property("speaker_ids", Schema::Array(speaker_ids))
+        .property(
+            "speaker_match_threshold",
+            ObjectBuilder::new()
+                .schema_type(nullable(Type::Number))
+                .minimum(Some(0.0f64))
+                .maximum(Some(1.0f64)),
+        )
+        .property("speaker_labels", Schema::Object(speaker_labels_schema()))
+        .property(
+            "replace_labels_in_transcript",
+            ObjectBuilder::new().schema_type(nullable(Type::Boolean)),
+        )
+        .build();
+    utoipa::openapi::RefOr::T(Schema::Object(object))
+}
+
+#[derive(Serialize)]
+#[allow(dead_code)]
+pub(crate) struct ChannelSpeakers;
+
+impl utoipa::PartialSchema for ChannelSpeakers {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        channel_speakers_schema()
+    }
+}
+
+impl ToSchema for ChannelSpeakers {}
+
+#[derive(Serialize)]
+#[allow(dead_code)]
+pub(crate) struct CandidateNames;
+
+impl utoipa::PartialSchema for CandidateNames {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        use utoipa::openapi::schema::{ArrayBuilder, ObjectBuilder, Schema, Type};
+        let array = ArrayBuilder::new()
+            .schema_type(Type::Array)
+            .items(
+                ObjectBuilder::new()
+                    .schema_type(Type::String)
+                    .max_length(Some(128)),
+            )
+            .max_items(Some(128))
+            .build();
+        utoipa::openapi::RefOr::T(Schema::Array(array))
+    }
+}
+
+impl ToSchema for CandidateNames {}
+
 fn policy_schema(
     compliance_schema: &str,
 ) -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
@@ -110,9 +211,22 @@ fn policy_schema(
         .items(utoipa::openapi::Ref::from_schema_name("FindReplaceEntry"))
         .max_items(Some(128))
         .build();
+    let speaker_ids = ArrayBuilder::new()
+        .items(
+            ObjectBuilder::new()
+                .schema_type(Type::String)
+                .max_length(Some(512)),
+        )
+        .max_items(Some(100))
+        .build();
+    let channel_speakers = ArrayBuilder::new()
+        .schema_type(nullable(Type::Array))
+        .items(utoipa::openapi::Ref::from_schema_name("ChannelSpeakers"))
+        .max_items(Some(64))
+        .build();
     let object = ObjectBuilder::new()
         .schema_type(Type::Object)
-        .description(Some("Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry."))
+        .description(Some("Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged."))
         .additional_properties(Some(AdditionalProperties::FreeForm(true)))
         .property(
             "language",
@@ -144,12 +258,7 @@ fn policy_schema(
                 .minimum(Some(0i32))
                 .maximum(Some(65535i32)),
         )
-        .property(
-            "speaker_ids",
-            ArrayBuilder::new()
-                .items(ObjectBuilder::new().schema_type(Type::String))
-                .build(),
-        )
+        .property("speaker_ids", Schema::Array(speaker_ids))
         .property(
             "speaker_source",
             utoipa::openapi::Ref::from_schema_name("SpeakerSourceSelection"),
@@ -161,6 +270,14 @@ fn policy_schema(
                 .minimum(Some(0.0f64))
                 .maximum(Some(1.0f64)),
         )
+        .property("speaker_labels", Schema::Object(speaker_labels_schema()))
+        .property(
+            "replace_labels_in_transcript",
+            ObjectBuilder::new()
+                .schema_type(Type::Boolean)
+                .default(Some(Value::Bool(true))),
+        )
+        .property("channel_speakers", Schema::Array(channel_speakers))
         .property(
             "draft_hints",
             ObjectBuilder::new()
@@ -173,6 +290,12 @@ fn policy_schema(
             ObjectBuilder::new()
                 .schema_type(nullable(Type::String))
                 .max_length(Some(512)),
+        )
+        .property(
+            "filter_filler_words",
+            ObjectBuilder::new()
+                .schema_type(Type::Boolean)
+                .default(Some(Value::Bool(false))),
         )
         .property("find_replace", Schema::Array(find_replace))
         .property(
@@ -304,6 +427,8 @@ pub(crate) struct CreatedSession {
 pub(crate) struct CreatedSpeaker {
     pub id: Uuid,
     pub external_id: String,
+    #[schema(value_type = CandidateNames)]
+    pub candidate_names: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub grant: Option<CreatedGrant>,
@@ -764,6 +889,8 @@ pub(crate) struct SpeakerRecord {
     pub external_id: String,
     #[schema(required = true)]
     pub display_name: Option<String>,
+    #[schema(value_type = CandidateNames)]
+    pub candidate_names: Vec<String>,
     #[schema(inline)]
     pub samples: Vec<SpeakerSample>,
 }
@@ -841,6 +968,56 @@ impl utoipa::PartialSchema for OpenApiDocument {
 }
 
 impl ToSchema for OpenApiDocument {}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ModelAuditComplianceLevel {
+    Local,
+    Private,
+    Baa,
+    Open,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub(crate) struct ModelAuditCompliance {
+    #[schema(inline)]
+    pub level: ModelAuditComplianceLevel,
+    pub zero_retention: bool,
+    pub allow_foreign_residency: bool,
+    pub overridden: bool,
+    #[schema(required = true)]
+    pub override_reason_hash: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub(crate) struct ModelAuditRecord {
+    pub seq: i64,
+    pub id: Uuid,
+    pub event_id: Uuid,
+    #[schema(required = true)]
+    pub session_id: Option<Uuid>,
+    #[schema(required = true)]
+    pub job_id: Option<Uuid>,
+    pub model_id: String,
+    pub model_version: String,
+    pub checksum: String,
+    pub purpose: String,
+    #[schema(inline)]
+    pub compliance: ModelAuditCompliance,
+    #[schema(required = true)]
+    pub subject_hash: Option<String>,
+    #[schema(schema_with = crate::wire::free_form_object)]
+    pub parameters: Value,
+    pub prev_hash: String,
+    pub record_hash: String,
+    #[schema(format = "date-time")]
+    pub created_at: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub(crate) struct ModelAuditRecordList {
+    pub records: Vec<ModelAuditRecord>,
+}
 
 // Admin API types.
 

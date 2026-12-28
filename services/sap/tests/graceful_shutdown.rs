@@ -134,6 +134,7 @@ async fn shutdown_during_live_session_notifies_reconnect_and_preserves_acked_aud
         cluster: None,
         compliance: Default::default(),
         shutdown: shutdown.clone(),
+        audit: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

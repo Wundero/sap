@@ -26,6 +26,9 @@ pub struct PipelineSpec {
     /// Optional diarization configuration.
     #[serde(default)]
     pub diarization: Option<DiarizationSpec>,
+    /// Optional shadow evaluation ASR models recorded and filtered for compliance.
+    #[serde(default, alias = "shadow_models")]
+    pub shadow: Vec<AsrSlotSpec>,
 }
 
 /// One ASR model entry in pipeline configuration.
@@ -118,6 +121,8 @@ pub struct ValidatedPipeline {
     pub asr: Vec<ValidatedAsrSlot>,
     /// Validated diarization configuration.
     pub diarization: Option<ValidatedDiarization>,
+    /// Validated shadow evaluation models.
+    pub shadow: Vec<ValidatedAsrSlot>,
 }
 
 impl PipelineSpec {
@@ -178,7 +183,27 @@ impl ValidatedPipeline {
             .as_ref()
             .map(|spec| validate_diarization(spec, registry, backends))
             .transpose()?;
-        Ok(Self { asr, diarization })
+        let mut shadow = Vec::with_capacity(spec.shadow.len());
+        for slot in &spec.shadow {
+            if !slot.weight.is_finite() || slot.weight <= 0.0 {
+                return Err(ModelError::InvalidPipeline(format!(
+                    "shadow model '{}' must have a finite weight greater than zero",
+                    slot.model
+                )));
+            }
+            let binding = resolve(registry, &slot.model, StageKind::Asr)?;
+            backends.validate_stage(&binding, StageKind::Asr, slot.url.as_deref())?;
+            shadow.push(ValidatedAsrSlot {
+                model: binding,
+                weight: slot.weight,
+                url: slot.url.clone(),
+            });
+        }
+        Ok(Self {
+            asr,
+            diarization,
+            shadow,
+        })
     }
 
     /// Returns a pipeline containing only backends permitted by `requirements`.
@@ -211,7 +236,17 @@ impl ValidatedPipeline {
             .as_ref()
             .map(|diarization| permit_diarization(diarization, requirements))
             .transpose()?;
-        Ok(Self { asr, diarization })
+        let shadow = self
+            .shadow
+            .iter()
+            .filter(|slot| requirements.permits(&slot.model.compliance).is_ok())
+            .cloned()
+            .collect();
+        Ok(Self {
+            asr,
+            diarization,
+            shadow,
+        })
     }
 
     /// Returns the data categories touched by each configured stage for audit and policy errors.
@@ -224,6 +259,9 @@ impl ValidatedPipeline {
         ];
         if self.diarization.is_some() {
             data.push(ComplianceData::Embeddings);
+        }
+        if !self.shadow.is_empty() {
+            data.push(ComplianceData::ShadowModels);
         }
         data
     }
@@ -247,6 +285,7 @@ impl ValidatedPipeline {
                 bindings.push(&substage.model);
             }
         }
+        bindings.extend(self.shadow.iter().map(|slot| &slot.model));
         bindings
     }
 

@@ -40,7 +40,13 @@ A processing policy (on jobs, sessions, recordings, and retry requests) may incl
     { "key": "CBT", "value": "Cognitive Behavioral Therapy", "replace": true, "keys": ["see BT"] },
     { "key": "cf.", "value": "compare", "replace": false }
   ],
-  "mode": "legal"
+  "mode": "legal",
+  "filter_filler_words": true,
+  "speaker_labels": { "customer-123": "Clinician" },
+  "replace_labels_in_transcript": true,
+  "channel_speakers": [
+    { "speaker_ids": ["customer-123"], "speaker_labels": { "customer-123": "Channel 0" } }
+  ]
 }
 ```
 
@@ -74,6 +80,25 @@ deduplication (mode entries first), and request find/replace entries override a
 mode entry with the same `key` in place while other mode entries pass through.
 Unknown modes are rejected by generic validation errors that do not echo the supplied value,
 and merged mode fields are validated against the same keyterm and find/replace limits.
+
+`filter_filler_words` defaults to `false`. When enabled, a final pass removes
+standalone filler words such as `um`, `uh`, `erm`, and `hmm` after find/replace
+rewrites, updating text and word lists consistently. Lists are per-language
+(English, Mandarin, Hindi, Korean, Spanish, and French) and conservative:
+meaningful words with common non-filler senses such as `like` and longer words
+containing a filler as a substring (`umbrella`) are preserved. Languages
+without a list are left unchanged. Keyterm and find/replace matches are remapped
+into final-text offsets after filler removal; matches whose span covers a removed
+filler are dropped rather than published with stale values.
+
+Speaker policies resolve matched speaker identities from the speaker store. `speaker_labels`
+maps a matched speaker's `external_id` to its output `name`, overriding `display_name`.
+`replace_labels_in_transcript` defaults to `true` and rewrites spoken candidate names of
+matched speakers to their resolved label using the shared text-rewriting engine; list
+entries update utterance text, words, and timestamps together, ambiguous names shared by
+speakers with different labels stay unchanged, and `false` disables replacement.
+`channel_speakers` overrides speaker settings per channel index (falling back to top-level
+settings when a field or channel entry is absent).
 
 ## Voting
 

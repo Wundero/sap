@@ -1,6 +1,7 @@
 //! Reloadable runtime snapshots for the configured model pipeline.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use sap_processing::{
@@ -26,6 +27,7 @@ pub struct ModelPipelineRuntime {
     registry: RwLock<ModelRegistry>,
     stamp: RwLock<String>,
     reload_lock: Mutex<()>,
+    supports_source: AtomicBool,
 }
 
 impl ModelPipelineRuntime {
@@ -47,6 +49,7 @@ impl ModelPipelineRuntime {
         )
         .await?;
         let stamp = manifest_stamp(&config.manifests)?;
+        let supports_source = built.transcriber.supports_source();
         Ok(Self {
             config,
             cache,
@@ -56,6 +59,7 @@ impl ModelPipelineRuntime {
             registry: RwLock::new(registry),
             stamp: RwLock::new(stamp),
             reload_lock: Mutex::new(()),
+            supports_source: AtomicBool::new(supports_source),
         })
     }
 
@@ -81,23 +85,32 @@ impl ModelPipelineRuntime {
         if *self.stamp.read().await == stamp {
             return Ok(false);
         }
-        let registry = {
-            let current = self.registry.read().await;
-            current.refresh(&self.config.manifests)?
-        };
-        let pipeline = ValidatedPipeline::from_spec(&self.config.spec, &registry, &self.backends)?;
-        let built = build_snapshot_with_pipeline(
-            &self.config,
-            &pipeline,
-            &self.cache,
-            &self.backends,
-            self.internal_token.as_deref(),
-        )
-        .await?;
-        *self.registry.write().await = registry;
-        *self.current.write().await = Arc::new(built);
+        let result = async {
+            let registry = {
+                let current = self.registry.read().await;
+                current.refresh(&self.config.manifests)?
+            };
+            let pipeline =
+                ValidatedPipeline::from_spec(&self.config.spec, &registry, &self.backends)?;
+            let built = build_snapshot_with_pipeline(
+                &self.config,
+                &pipeline,
+                &self.cache,
+                &self.backends,
+                self.internal_token.as_deref(),
+            )
+            .await?;
+            self.supports_source
+                .store(built.transcriber.supports_source(), Ordering::Relaxed);
+            *self.registry.write().await = registry;
+            *self.current.write().await = Arc::new(built);
+            Ok(())
+        }
+        .await;
+        // Record the attempted stamp even on failure so an invalid edit is not
+        // retried on every new session or job until the manifests change again.
         *self.stamp.write().await = stamp;
-        Ok(true)
+        result.map(|()| true)
     }
 }
 
@@ -154,7 +167,16 @@ impl Transcriber for DynamicTranscriber {
     }
 
     fn supports_source(&self) -> bool {
-        false
+        self.runtime.supports_source.load(Ordering::Relaxed)
+    }
+
+    async fn transcribe_source(
+        &self,
+        url: &str,
+        policy: &TranscribePolicy,
+    ) -> Result<sap_domain::Transcript, TranscribeError> {
+        let pipeline = self.runtime.current().await;
+        pipeline.transcriber.transcribe_source(url, policy).await
     }
 }
 
@@ -168,6 +190,7 @@ mod tests {
 
     struct StaticSource {
         objects: BTreeMap<String, Vec<u8>>,
+        opens: std::sync::atomic::AtomicUsize,
     }
 
     #[async_trait]
@@ -176,6 +199,7 @@ mod tests {
             &self,
             uri: &str,
         ) -> Result<Box<dyn tokio::io::AsyncRead + Unpin + Send>, ModelError> {
+            self.opens.fetch_add(1, Ordering::SeqCst);
             let bytes = self
                 .objects
                 .get(uri)
@@ -235,6 +259,7 @@ sha256 = "{checksum}"
                 (second_uri.to_owned(), second_bytes.clone()),
                 (third_uri.to_owned(), third_bytes.clone()),
             ]),
+            opens: std::sync::atomic::AtomicUsize::new(0),
         });
         let spec: PipelineSpec =
             toml::from_str("asr = [{ model = \"asr\", url = \"http://127.0.0.1:9\" }]").unwrap();
@@ -261,7 +286,7 @@ sha256 = "{checksum}"
             },
             window_ms: 30_000,
         };
-        let cache = Arc::new(ModelCache::new(&config.cache_dir, source));
+        let cache = Arc::new(ModelCache::new(&config.cache_dir, source.clone()));
         let built = build_snapshot_with_pipeline(&config, &pipeline, &cache, &backends, None)
             .await
             .unwrap();
@@ -275,6 +300,7 @@ sha256 = "{checksum}"
             registry: RwLock::new(registry),
             stamp: RwLock::new(stamp),
             reload_lock: Mutex::new(()),
+            supports_source: AtomicBool::new(false),
         };
 
         let before = runtime.current().await;
@@ -305,6 +331,28 @@ sha256 = "{checksum}"
         let still = runtime.current().await;
         assert_eq!(still.bindings.asr[0].model.version, "1.1.0");
         assert_eq!(still.bindings.asr[0].model.checksum, sha256(&second_bytes));
+        assert!(!runtime.refresh_if_changed().await.unwrap());
+
+        // A failed weight fetch also records the attempted stamp so repeated
+        // session/job snapshot lookups do not repeat the failing download.
+        let missing_uri = "s3://models/asr/missing.bin";
+        std::fs::write(
+            &manifest_path,
+            manifest_toml("1.2.0", missing_uri, &sha256(&third_bytes)),
+        )
+        .unwrap();
+        let opens_before = source.opens.load(Ordering::SeqCst);
+        assert_eq!(opens_before, 2);
+        let error = runtime.refresh_if_changed().await.unwrap_err();
+        assert!(error.to_string().contains("missing fixture"), "{error}");
+        let opens = source.opens.load(Ordering::SeqCst);
+        assert_eq!(opens, opens_before + 1);
+        for _ in 0..3 {
+            let snapshot = runtime.current().await;
+            assert_eq!(snapshot.bindings.asr[0].model.version, "1.1.0");
+        }
+        assert!(!runtime.refresh_if_changed().await.unwrap());
+        assert_eq!(source.opens.load(Ordering::SeqCst), opens);
         let _ = std::fs::remove_dir_all(directory);
     }
 }

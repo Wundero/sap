@@ -254,6 +254,18 @@ impl Transcriber for ChunkedTranscriber {
             "window_ms": self.window_ms,
         })
     }
+
+    fn supports_source(&self) -> bool {
+        self.inner.supports_source()
+    }
+
+    async fn transcribe_source(
+        &self,
+        url: &str,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        self.inner.transcribe_source(url, policy).await
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

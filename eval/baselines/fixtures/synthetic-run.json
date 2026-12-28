@@ -6,7 +6,7 @@
   },
   "stage": "asr",
   "mode": "consensus",
-  "language_mode": "given",
+  "language_mode": "auto",
   "hardware": "none (synthetic fixture; no model inference; real RTX 4090 baseline pending)",
   "models": [
     {

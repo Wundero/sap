@@ -39,7 +39,8 @@
     "groups_worse": 0,
     "mean_difference": -0.29166666666666663,
     "beats_best_single": true,
-    "recommendation": "keep_rover_default"
+    "tuning_eligible": false,
+    "recommendation": "diagnostic_only"
   },
   "systems": [
     {

@@ -43,8 +43,9 @@ WER, timestamp accuracy, and the ROVER comparison against the best single model.
    ```
 
 3. Score the held-out split and aggregate it. The script refuses missing model versions
-   or hardware, refuses synthetic-looking hardware for `measured`, and requires the
-   ROVER summary whenever a consensus system is present:
+   or hardware, requires a concrete hardware description with model and runtime/driver
+   versions for `measured`, and requires the ROVER summary whenever a consensus system
+   is present:
 
    ```bash
    target/debug/sap-asr-eval report \
@@ -58,10 +59,12 @@ WER, timestamp accuracy, and the ROVER comparison against the best single model.
      --output eval/baselines/corpus-1-measured.json
    ```
 
-4. Check `rover.beats_best_single`. If the report says `reconsider_rover_default`,
-   revisit the ROVER default/voting policy before accepting the baseline; do not hide a
-   consensus regression. Use `--split dev` for tuning decisions and keep `test` for
-   comparisons.
+4. Check `rover.beats_best_single`. Test-split reports record
+   `recommendation: diagnostic_only` and are not tuning decisions; use `--split dev`
+   with tuning-allowed data to get `keep_rover_default` or `reconsider_rover_default`.
+   If a dev tuning report says `reconsider_rover_default`, revisit the ROVER
+   default/voting policy before accepting the baseline; do not hide a consensus
+   regression.
 
 ## Regenerating the synthetic fixture
 

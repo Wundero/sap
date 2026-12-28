@@ -48,13 +48,16 @@ pub enum TtsError {
     Store(#[from] sap_store::StoreError),
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct TtsRequest {
+    #[schema(min_length = 1, max_length = 10000)]
     text: String,
     #[serde(default)]
+    #[schema(nullable = false)]
     language: Option<String>,
     #[serde(default)]
+    #[schema(nullable = false)]
     voice: Option<String>,
 }
 
@@ -229,6 +232,15 @@ impl TtsService {
     }
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/tts/stream",
+    operation_id = "streamTts",
+    tag = "tts",
+    summary = "Synthesize speech",
+    request_body = TtsRequest,
+    responses((status = 202, description = "Successful response", body = inline(crate::wire::BinaryBody), content_type = "audio/wav"))
+)]
 pub(crate) async fn tts_stream(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -269,12 +281,23 @@ pub(crate) async fn tts_stream(
     Ok(tts_response(result))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct CreateTtsResource {
     #[serde(default)]
     grant: Option<crate::grants::NewGrant>,
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/tts/requests",
+    operation_id = "createTtsResource",
+    tag = "tts",
+    summary = "Create a grant-addressable TTS request",
+    params(crate::wire::IdempotencyKeyHeader),
+    request_body = CreateTtsResource,
+    responses((status = 200, description = "Successful response", body = crate::wire::CreatedTtsResource))
+)]
 pub(crate) async fn create_tts_resource(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -359,6 +382,16 @@ pub(crate) async fn create_tts_resource(
     crate::idempotency::json_response(result.status, result.body)
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/tts/requests/{request_id}/grants",
+    operation_id = "createTtsGrant",
+    tag = "grants",
+    summary = "Create a TTS request grant",
+    params(("request_id" = Uuid, Path), crate::wire::IdempotencyKeyHeader),
+    request_body = crate::grants::NewGrant,
+    responses((status = 200, description = "Successful response", body = crate::wire::CreatedGrant))
+)]
 pub(crate) async fn create_tts_grant(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -433,6 +466,16 @@ pub(crate) async fn create_tts_grant(
     crate::idempotency::json_response(result.status, result.body)
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/tts/requests/{request_id}/stream",
+    operation_id = "streamExistingTts",
+    tag = "tts",
+    summary = "Synthesize speech for an existing TTS request",
+    params(("request_id" = Uuid, Path)),
+    request_body = TtsRequest,
+    responses((status = 202, description = "Successful response", body = inline(crate::wire::BinaryBody), content_type = "audio/wav"))
+)]
 pub(crate) async fn tts_stream_existing(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -491,6 +534,15 @@ pub(crate) fn tts_response(result: TtsStream) -> Response {
     response
 }
 
+#[utoipa::path(
+    post,
+    path = "/v1/tts/stream/{request_id}/cancel",
+    operation_id = "cancelTts",
+    tag = "tts",
+    summary = "Cancel synthesis",
+    params(("request_id" = Uuid, Path)),
+    responses((status = 204, description = "No content"))
+)]
 pub(crate) async fn cancel_tts(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,

@@ -93,21 +93,23 @@ export class IndexedDbStore implements OPFSStore {
   public pruneChunks(watermark: number, channel = 0): Promise<void> {
     return this.enqueue(async () => {
       const record = await this.requireRecord();
+      const previous = highestAckedForChannel(record.state, channel);
+      const acked = Math.max(previous, watermark - 1);
       if (channel === 0) {
-        record.state.highestAckedSequence = watermark - 1;
+        record.state.highestAckedSequence = acked;
       } else {
         record.state.highestAckedByChannel = {
           ...record.state.highestAckedByChannel,
-          [String(channel)]: watermark - 1,
+          [String(channel)]: acked,
         };
       }
       for (const pending of record.state.pendingChunks) {
-        if (pendingChannel(pending) === channel && pending.seq < watermark) {
+        if (pendingChannel(pending) === channel && pending.seq <= acked) {
           record.frames.delete(pendingKey(pending));
         }
       }
       record.state.pendingChunks = record.state.pendingChunks.filter(
-        (p) => pendingChannel(p) !== channel || p.seq >= watermark,
+        (p) => pendingChannel(p) !== channel || p.seq > acked,
       );
       await this.writeRecord(record);
     });

@@ -1,7 +1,9 @@
 //! Stage contracts and backend adapters shared by native, ONNX, sidecar, and vendor runtimes.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 
@@ -234,6 +236,107 @@ pub struct BackendOptions {
     pub internal_token: Option<String>,
     /// Sidecar base URL from pipeline configuration.
     pub base_url: Option<String>,
+    /// Verified local path to this model version's cached weight artifact.
+    pub weights_path: Option<PathBuf>,
+}
+
+/// Wraps a transcriber so model panics or task failures become ordinary errors.
+///
+/// Inference runs in a spawned task under a bounded concurrency permit. A poisoned or
+/// panicking model therefore fails that transcription instead of unwinding the caller's
+/// live connection task. This cannot contain process-level aborts or hardware faults; use
+/// a separate role/process or sidecar where those must be isolated.
+pub struct FaultIsolatedTranscriber {
+    inner: Arc<dyn Transcriber>,
+    permits: Arc<tokio::sync::Semaphore>,
+    queue_timeout: Duration,
+}
+
+impl FaultIsolatedTranscriber {
+    /// Wraps `inner` with at most `max_concurrency` in-flight calls and a queue timeout.
+    #[must_use]
+    pub fn new(
+        inner: Box<dyn Transcriber>,
+        max_concurrency: usize,
+        queue_timeout: Duration,
+    ) -> Self {
+        Self {
+            inner: Arc::from(inner),
+            permits: Arc::new(tokio::sync::Semaphore::new(max_concurrency.max(1))),
+            queue_timeout,
+        }
+    }
+
+    async fn permit(&self) -> Result<tokio::sync::OwnedSemaphorePermit, TranscribeError> {
+        match tokio::time::timeout(self.queue_timeout, self.permits.clone().acquire_owned()).await {
+            Ok(Ok(permit)) => Ok(permit),
+            Ok(Err(_)) => Err(TranscribeError::new("model concurrency limiter closed")),
+            Err(_) => Err(TranscribeError::new(format!(
+                "model concurrency limit reached; queued longer than {} ms",
+                self.queue_timeout.as_millis()
+            ))),
+        }
+    }
+}
+
+#[async_trait]
+impl Transcriber for FaultIsolatedTranscriber {
+    async fn transcribe(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+    ) -> Result<sap_domain::Transcript, TranscribeError> {
+        let permit = self.permit().await?;
+        let inner = self.inner.clone();
+        let bytes = audio.bytes.to_vec();
+        let media_type = audio.media_type.to_owned();
+        let policy = policy.clone();
+        let handle = tokio::spawn(async move {
+            let _permit = permit;
+            inner
+                .transcribe(
+                    AudioInput {
+                        bytes: &bytes,
+                        media_type: &media_type,
+                    },
+                    &policy,
+                )
+                .await
+        });
+        handle.await.map_err(|error| {
+            TranscribeError::new(if error.is_panic() {
+                "in-process model panicked while transcribing".to_owned()
+            } else {
+                format!("in-process model task failed: {error}")
+            })
+        })?
+    }
+
+    fn supports_source(&self) -> bool {
+        self.inner.supports_source()
+    }
+
+    async fn transcribe_source(
+        &self,
+        url: &str,
+        policy: &TranscribePolicy,
+    ) -> Result<sap_domain::Transcript, TranscribeError> {
+        let permit = self.permit().await?;
+        let inner = self.inner.clone();
+        let url = url.to_owned();
+        let policy = policy.clone();
+        let handle = tokio::spawn(async move {
+            let _permit = permit;
+            inner.transcribe_source(&url, &policy).await
+        });
+        handle.await.map_err(|error| {
+            TranscribeError::new(if error.is_panic() {
+                "in-process model panicked while transcribing".to_owned()
+            } else {
+                format!("in-process model task failed: {error}")
+            })
+        })?
+    }
 }
 
 /// Factory that builds stage traits for one backend kind.
@@ -523,5 +626,114 @@ impl BackendFactory for SidecarBackendFactory {
             None => client,
         };
         Ok(Box::new(BoundDiarizer::new(binding, Box::new(client))))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use async_trait::async_trait;
+    use sap_domain::{Transcript, TranscriptStatus};
+
+    use super::*;
+
+    struct PanicOnce {
+        panicked: AtomicBool,
+    }
+
+    #[async_trait]
+    impl Transcriber for PanicOnce {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<Transcript, TranscribeError> {
+            if !self.panicked.swap(true, Ordering::SeqCst) {
+                panic!("simulated model panic");
+            }
+            Ok(Transcript {
+                status: TranscriptStatus::Final,
+                language: None,
+                utterances: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn fault_isolation_turns_model_panics_into_errors() {
+        let isolated = FaultIsolatedTranscriber::new(
+            Box::new(PanicOnce {
+                panicked: AtomicBool::new(false),
+            }),
+            1,
+            Duration::from_secs(1),
+        );
+        let audio = AudioInput {
+            bytes: b"audio",
+            media_type: "audio/wav",
+        };
+        let policy = TranscribePolicy::default();
+        let error = isolated.transcribe(audio, &policy).await.unwrap_err();
+        assert!(error.to_string().contains("panicked"), "{error}");
+        // The caller's task and the limiter remain usable after a model panic.
+        isolated.transcribe(audio, &policy).await.unwrap();
+    }
+
+    struct SlowTranscriber;
+
+    #[async_trait]
+    impl Transcriber for SlowTranscriber {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<Transcript, TranscribeError> {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            Ok(Transcript {
+                status: TranscriptStatus::Final,
+                language: None,
+                utterances: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn fault_isolation_bounds_concurrency_and_times_out_queued_calls() {
+        let isolated = Arc::new(FaultIsolatedTranscriber::new(
+            Box::new(SlowTranscriber),
+            1,
+            Duration::from_millis(20),
+        ));
+        let first = {
+            let isolated = isolated.clone();
+            tokio::spawn(async move {
+                isolated
+                    .transcribe(
+                        AudioInput {
+                            bytes: b"audio",
+                            media_type: "audio/wav",
+                        },
+                        &TranscribePolicy::default(),
+                    )
+                    .await
+            })
+        };
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        let error = isolated
+            .transcribe(
+                AudioInput {
+                    bytes: b"audio",
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("concurrency limit"), "{error}");
+        first.await.unwrap().unwrap();
     }
 }

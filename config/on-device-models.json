@@ -1,0 +1,216 @@
+{
+  "models": [
+    {
+      "id": "cactus-whistle",
+      "name": "Cactus Whistle",
+      "version": "Cactus-Compute/whistle@b358ddadd89b7a713b5aa131f23032d3cca1b251",
+      "languages": [
+        "en",
+        "fr",
+        "es",
+        "de",
+        "it",
+        "nl",
+        "pl"
+      ],
+      "detects_language": true,
+      "memory_bytes": null,
+      "license": "Apache-2.0",
+      "attribution": "Cactus Whistle by Cactus Compute; browser runtime cactus-needle 0.3.0 (Apache-2.0).",
+      "files": [
+        {
+          "name": "whistle.cact",
+          "url": "https://huggingface.co/Cactus-Compute/whistle/resolve/b358ddadd89b7a713b5aa131f23032d3cca1b251/whistle.cact",
+          "sha256": "b6e02f048568ac5d01a2042556c658061e699acbc0aa2a1439f52f3d461dffeb",
+          "media_type": "application/octet-stream",
+          "size_bytes": 16919407
+        }
+      ]
+    },
+    {
+      "id": "moonshine-tiny",
+      "name": "Moonshine Tiny Streaming",
+      "version": "moonshine-ai/moonshine-streaming-tiny@quantized_26_07_30",
+      "languages": [
+        "en"
+      ],
+      "detects_language": false,
+      "memory_bytes": null,
+      "license": "MIT",
+      "attribution": "Moonshine Voice by Moonshine AI (MIT); browser runtime @moonshine-ai/moonshine-wasm 0.1.6.",
+      "files": [
+        {
+          "name": "adapter.ort",
+          "url": "https://download.moonshine.ai/model/tiny-streaming-en/quantized_26_07_30/adapter.ort",
+          "sha256": "22ecc949e146c49667fda28d102d4e30749a107dc88a396292aa8f277ef1347c",
+          "media_type": "application/octet-stream",
+          "size_bytes": 1319664
+        },
+        {
+          "name": "cross_kv.ort",
+          "url": "https://download.moonshine.ai/model/tiny-streaming-en/quantized_26_07_30/cross_kv.ort",
+          "sha256": "143a36667b8d05fd9d04e8c337b7ee121f37ef299aea6b3d82bdb3d3401950b4",
+          "media_type": "application/octet-stream",
+          "size_bytes": 1287544
+        },
+        {
+          "name": "decoder_kv.ort",
+          "url": "https://download.moonshine.ai/model/tiny-streaming-en/quantized_26_07_30/decoder_kv.ort",
+          "sha256": "8852553f312adb6c9aa4d17418015049b30f412209ee569d336548c0044627de",
+          "media_type": "application/octet-stream",
+          "size_bytes": 32583720
+        },
+        {
+          "name": "encoder.ort",
+          "url": "https://download.moonshine.ai/model/tiny-streaming-en/quantized_26_07_30/encoder.ort",
+          "sha256": "a8414e1a5dedf9f2093d7680601dd8a9b0433e7020260eafe0e370ead91134ca",
+          "media_type": "application/octet-stream",
+          "size_bytes": 7675440
+        },
+        {
+          "name": "frontend.ort",
+          "url": "https://download.moonshine.ai/model/tiny-streaming-en/quantized_26_07_30/frontend.ort",
+          "sha256": "271a563251f11e6311949530f8025ed4d345c5d69d4ac1efa74093779927d636",
+          "media_type": "application/octet-stream",
+          "size_bytes": 8324920
+        },
+        {
+          "name": "streaming_config.json",
+          "url": "https://download.moonshine.ai/model/tiny-streaming-en/quantized_26_07_30/streaming_config.json",
+          "sha256": "74fe5ddebd63b17caf59e8a3b18c17547ff7bce1642050edbb1c3962674f8950",
+          "media_type": "application/json",
+          "size_bytes": 509
+        },
+        {
+          "name": "tokenizer.bin",
+          "url": "https://download.moonshine.ai/model/tiny-streaming-en/quantized_26_07_30/tokenizer.bin",
+          "sha256": "6884b35fd6377d4c4d32336a0bc152f36b64d1e45b6503683cdc238250a8472d",
+          "media_type": "application/octet-stream",
+          "size_bytes": 249974
+        }
+      ]
+    },
+    {
+      "id": "moonshine-small",
+      "name": "Moonshine Small Streaming",
+      "version": "moonshine-ai/moonshine-streaming-small@quantized_26_07_30",
+      "languages": [
+        "en"
+      ],
+      "detects_language": false,
+      "memory_bytes": null,
+      "license": "MIT",
+      "attribution": "Moonshine Voice by Moonshine AI (MIT); browser runtime @moonshine-ai/moonshine-wasm 0.1.6.",
+      "files": [
+        {
+          "name": "adapter.ort",
+          "url": "https://download.moonshine.ai/model/small-streaming-en/quantized_26_07_30/adapter.ort",
+          "sha256": "c665f742364febad597cc9ac1e0b341ffbee0e24a1466e2f3bde95e6e4771762",
+          "media_type": "application/octet-stream",
+          "size_bytes": 2870368
+        },
+        {
+          "name": "cross_kv.ort",
+          "url": "https://download.moonshine.ai/model/small-streaming-en/quantized_26_07_30/cross_kv.ort",
+          "sha256": "e2d3417144e9514055ebfefe8dcc4c0a55a55adcb8530435844c75c53e352bf6",
+          "media_type": "application/octet-stream",
+          "size_bytes": 5356536
+        },
+        {
+          "name": "decoder_kv.ort",
+          "url": "https://download.moonshine.ai/model/small-streaming-en/quantized_26_07_30/decoder_kv.ort",
+          "sha256": "1a05465b1dd955858dfcbee039c0020fb5dd982b0f5094c34e61735d518d771b",
+          "media_type": "application/octet-stream",
+          "size_bytes": 81878600
+        },
+        {
+          "name": "encoder.ort",
+          "url": "https://download.moonshine.ai/model/small-streaming-en/quantized_26_07_30/encoder.ort",
+          "sha256": "2d4d973e91e8aca08c51e7e7efa28a46ab265b63d809d5294d18b86bcd85b993",
+          "media_type": "application/octet-stream",
+          "size_bytes": 44148576
+        },
+        {
+          "name": "frontend.ort",
+          "url": "https://download.moonshine.ai/model/small-streaming-en/quantized_26_07_30/frontend.ort",
+          "sha256": "d1be8145bc9ef3e8625bb7bcb7a5b2930eeb828c91d6c1897bc215d7de6f2b93",
+          "media_type": "application/octet-stream",
+          "size_bytes": 30984520
+        },
+        {
+          "name": "streaming_config.json",
+          "url": "https://download.moonshine.ai/model/small-streaming-en/quantized_26_07_30/streaming_config.json",
+          "sha256": "26f02b6afb22d60871a5efd85c3d38e569cc0ddb6c5eb6e93d3260152ae8a47a",
+          "media_type": "application/json",
+          "size_bytes": 512
+        },
+        {
+          "name": "tokenizer.bin",
+          "url": "https://download.moonshine.ai/model/small-streaming-en/quantized_26_07_30/tokenizer.bin",
+          "sha256": "6884b35fd6377d4c4d32336a0bc152f36b64d1e45b6503683cdc238250a8472d",
+          "media_type": "application/octet-stream",
+          "size_bytes": 249974
+        }
+      ]
+    },
+    {
+      "id": "parakeet-v3",
+      "name": "NVIDIA Parakeet TDT 0.6B v3",
+      "version": "efederici/parakeet-tdt-0.6b-v3-onnx-int4@9828da0021d81df726b3d5ddb2d6d04354942749",
+      "languages": [
+        "en",
+        "es",
+        "fr",
+        "de",
+        "bg",
+        "hr",
+        "cs",
+        "da",
+        "nl",
+        "et",
+        "fi",
+        "el",
+        "hu",
+        "it",
+        "lv",
+        "lt",
+        "mt",
+        "pl",
+        "pt",
+        "ro",
+        "sk",
+        "sl",
+        "sv",
+        "ru",
+        "uk"
+      ],
+      "detects_language": true,
+      "memory_bytes": null,
+      "license": "CC-BY-4.0",
+      "attribution": "NVIDIA Parakeet TDT 0.6B v3 (CC-BY-4.0); int4/int8 ONNX conversion by efederici; browser runtime parakeet.js 1.4.4 (MIT).",
+      "files": [
+        {
+          "name": "encoder-model.int4.onnx",
+          "url": "https://huggingface.co/efederici/parakeet-tdt-0.6b-v3-onnx-int4/resolve/9828da0021d81df726b3d5ddb2d6d04354942749/encoder-model.int4.onnx",
+          "sha256": "df4f1e5ff7a3af4e9d4b7078055164b11005e5d8a4c100e67f583c23975f7a31",
+          "media_type": "application/octet-stream",
+          "size_bytes": 390929172
+        },
+        {
+          "name": "decoder_joint-model.int8.onnx",
+          "url": "https://huggingface.co/efederici/parakeet-tdt-0.6b-v3-onnx-int4/resolve/9828da0021d81df726b3d5ddb2d6d04354942749/decoder_joint-model.int8.onnx",
+          "sha256": "eea7483ee3d1a30375daedc8ed83e3960c91b098812127a0d99d1c8977667a70",
+          "media_type": "application/octet-stream",
+          "size_bytes": 18202004
+        },
+        {
+          "name": "vocab.txt",
+          "url": "https://huggingface.co/efederici/parakeet-tdt-0.6b-v3-onnx-int4/resolve/9828da0021d81df726b3d5ddb2d6d04354942749/vocab.txt",
+          "sha256": "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+          "media_type": "text/plain",
+          "size_bytes": 93939
+        }
+      ]
+    }
+  ]
+}

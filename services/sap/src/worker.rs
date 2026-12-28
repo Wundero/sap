@@ -9,7 +9,8 @@ use sap_audio_store::AudioStoreRegistry;
 use sap_domain::{AudioObject, AudioObjectId, DraftAnnotation, SessionId, SessionStatus, WorkKind};
 use sap_processing::{
     AudioInput, ComplianceData, ComplianceRequirements, DEFAULT_MATCH_THRESHOLD, Embedder,
-    ModelCompliance, StageStore, TranscribeError, TranscribePolicy, Transcriber, match_speakers,
+    ModelCompliance, StageStore, TranscribeError, TranscribePolicy, Transcriber, decode_to_wav,
+    match_speakers,
 };
 use sap_store::{Claim, Store};
 use sap_worker::{HandlerError, HandlerOutcome, WorkHandler, WorkerOptions, run_loop};
@@ -144,12 +145,25 @@ impl WorkHandler for TranscriptionHandler {
                     .read_to_end(&mut bytes)
                     .await
                     .map_err(|error| HandlerError::new(error.to_string()))?;
+                let decoded = if self.embedder.is_some() {
+                    Some(
+                        decode_to_wav(&bytes, &audio.media_type)
+                            .await
+                            .map_err(|error| HandlerError::new(error.to_string()))?,
+                    )
+                } else {
+                    None
+                };
+                let (input_bytes, input_media_type) = match &decoded {
+                    Some(wav) => (wav.as_ref(), "audio/wav"),
+                    None => (bytes.as_slice(), audio.media_type.as_str()),
+                };
                 let mut transcript = self
                     .transcriber
                     .transcribe_tracked(
                         AudioInput {
-                            bytes: &bytes,
-                            media_type: &audio.media_type,
+                            bytes: input_bytes,
+                            media_type: input_media_type,
                         },
                         &policy,
                         Some(&stages),
@@ -206,8 +220,8 @@ impl WorkHandler for TranscriptionHandler {
                     let candidates = resolution.candidates;
                     match_speakers(
                         AudioInput {
-                            bytes: &bytes,
-                            media_type: &audio.media_type,
+                            bytes: input_bytes,
+                            media_type: input_media_type,
                         },
                         &mut transcript,
                         &candidates,
@@ -851,96 +865,10 @@ mod tests {
             )
             .await
             .unwrap();
-        let job = store
-            .create_job(
-                crate::auth::LOCAL_OWNER,
-                id,
-                serde_json::json!({"language": "en"}),
-            )
-            .await
-            .unwrap();
-
-        let handler = TranscriptionHandler {
-            store: store.clone(),
-            audio_stores,
-            transcriber: Arc::new(SecondaryHttpTranscriber::new(server.uri())),
-            embedder: None,
-            speaker_sources: Default::default(),
-            compliance_profile: None,
-            embedder_compliance: None,
-            default_requirements: ComplianceRequirements::for_level(
-                sap_processing::ComplianceLevel::Open,
-            ),
-        };
-        let options = WorkerOptions {
-            worker_id: "test-worker".into(),
-            kinds: vec![WorkKind::Transcribe],
-            lease: Duration::from_secs(10),
-            queues: vec!["default".into()],
-            retry_delay: Duration::ZERO,
-        };
-        assert!(run_once(&store, &handler, &options).await.unwrap());
-
-        let snapshot = store
-            .get_job(crate::auth::LOCAL_OWNER, job)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(snapshot.job.status, sap_domain::JobStatus::Succeeded);
-        assert_eq!(snapshot.result.unwrap()["utterances"][0]["text"], "hello");
-        let final_transcripts: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM transcripts WHERE job_id = $1 AND status = 'final'",
-        )
-        .bind(job.0)
-        .fetch_one(store.pool())
-        .await
-        .unwrap();
-        assert_eq!(final_transcripts, 1);
-        let _ = tokio::fs::remove_dir_all(root).await;
-    }
-
-    #[tokio::test]
-    async fn worker_resolves_named_api_source_and_reports_skipped_ids() {
-        let server = MockServer::start().await;
-        let wav = sap_processing::pcm16k_to_wav(&vec![0_i16; 1600]).unwrap();
-        Mock::given(method("GET"))
-            .and(path("/api/user-audio-snippets/u1"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .insert_header("Content-Type", "audio/wav")
-                    .insert_header("Cache-Control", "max-age=3600")
-                    .set_body_bytes(wav),
-            )
-            .mount(&server)
-            .await;
-        Mock::given(method("GET"))
-            .and(path("/api/user-audio-snippets/bad"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .insert_header("Content-Type", "audio/wav")
-                    .set_body_bytes(b"not audio".to_vec()),
-            )
-            .mount(&server)
-            .await;
-
-        let (_guard, store, _db_lock) = test_store().await;
-        store
-            .allow_speaker_source(crate::auth::LOCAL_APP_ID, "directory")
-            .await
-            .unwrap();
-        let root = std::env::temp_dir().join(format!("sap-source-worker-{}", uuid::Uuid::new_v4()));
-        let local = Arc::new(LocalAudioStore::new(&root));
-        let audio_stores = AudioStoreRegistry::new(
-            "local",
-            std::collections::HashMap::from([(
-                "local".to_owned(),
-                local.clone() as Arc<dyn sap_audio_store::AudioStore>,
-            )]),
-        )
-        .unwrap();
         let id = AudioObjectId::new();
         let key = id.to_string();
-        let mut bytes: &[u8] = b"audio";
+        let audio_wav = sap_processing::pcm16k_to_wav(&vec![0_i16; 1600]).unwrap();
+        let mut bytes: &[u8] = &audio_wav;
         local.put(&key, &mut bytes).await.unwrap();
         store
             .create_audio(
@@ -950,97 +878,15 @@ mod tests {
                     destination: "local".into(),
                     object_key: key,
                     media_type: "audio/wav".into(),
-                    size_bytes: 5,
+                    size_bytes: i64::try_from(audio_wav.len()).unwrap(),
                 },
             )
             .await
             .unwrap();
-        let job = store
-            .create_job(
-                crate::auth::LOCAL_OWNER,
-                id,
-                serde_json::json!({
-                    "language": "en",
-                    "speaker_source": {
-                        "name": "directory",
-                        "user_ids": ["u1", "missing", "bad"]
-                    }
-                }),
-            )
-            .await
-            .unwrap();
-        let source = crate::speaker_sources::ExternalApiSource::new(
-            "directory",
-            &server.uri(),
-            &[],
-            None,
-            7200,
-            None,
-            sap_processing::ComplianceDeclaration::default(),
-        )
-        .unwrap();
-        let registry =
-            crate::speaker_sources::SpeakerSourceRegistry::new(std::collections::HashMap::from([
-                (
-                    "directory".to_owned(),
-                    Arc::new(source) as Arc<dyn crate::speaker_sources::SpeakerSource>,
-                ),
-            ]));
-        let handler = TranscriptionHandler {
-            store: store.clone(),
-            audio_stores,
-            transcriber: Arc::new(StaticTranscriber),
-            embedder: Some(Arc::new(ConstantEmbedder)),
-            speaker_sources: registry,
-            compliance_profile: None,
-            embedder_compliance: None,
-            default_requirements: ComplianceRequirements::for_level(
-                sap_processing::ComplianceLevel::Open,
-            ),
-        };
-        let options = WorkerOptions {
-            worker_id: "source-test".into(),
-            kinds: vec![WorkKind::Transcribe],
-            lease: Duration::from_secs(10),
-            queues: vec!["default".into()],
-            retry_delay: Duration::ZERO,
-        };
-        assert!(run_once(&store, &handler, &options).await.unwrap());
-        let snapshot = store
-            .get_job(crate::auth::LOCAL_OWNER, job)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(snapshot.job.status, sap_domain::JobStatus::Succeeded);
-        assert_eq!(
-            snapshot.result.unwrap()["skipped_speaker_ids"],
-            serde_json::json!(["missing", "bad"])
-        );
-        let _ = tokio::fs::remove_dir_all(root).await;
-    }
-
-    #[tokio::test]
-    async fn worker_rejects_external_source_disallowed_by_job_compliance() {
-        let server = MockServer::start().await;
-        let (_guard, store, _db_lock) = test_store().await;
-        store
-            .allow_speaker_source(crate::auth::LOCAL_APP_ID, "directory")
-            .await
-            .unwrap();
-        let root =
-            std::env::temp_dir().join(format!("sap-source-compliance-{}", uuid::Uuid::new_v4()));
-        let local = Arc::new(LocalAudioStore::new(&root));
-        let audio_stores = AudioStoreRegistry::new(
-            "local",
-            std::collections::HashMap::from([(
-                "local".to_owned(),
-                local.clone() as Arc<dyn sap_audio_store::AudioStore>,
-            )]),
-        )
-        .unwrap();
         let id = AudioObjectId::new();
         let key = id.to_string();
-        let mut bytes: &[u8] = b"audio";
+        let audio_wav = sap_processing::pcm16k_to_wav(&vec![0_i16; 1600]).unwrap();
+        let mut bytes: &[u8] = &audio_wav;
         local.put(&key, &mut bytes).await.unwrap();
         store
             .create_audio(
@@ -1050,7 +896,7 @@ mod tests {
                     destination: "local".into(),
                     object_key: key,
                     media_type: "audio/wav".into(),
-                    size_bytes: 5,
+                    size_bytes: i64::try_from(audio_wav.len()).unwrap(),
                 },
             )
             .await

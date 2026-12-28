@@ -131,6 +131,7 @@ async fn shutdown_during_live_session_notifies_reconnect_and_preserves_acked_aud
         agent: None,
         acoustic_wake: None,
         models: None,
+        cluster: None,
         compliance: Default::default(),
         shutdown: shutdown.clone(),
     });

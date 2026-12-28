@@ -33,11 +33,13 @@
   `Cache-Control` responses, and `SnippetCache` uses checked `Instant + Duration` addition
   so an extreme server `max-age` or configured TTL skips caching instead of panicking an
   abort-on-panic worker.
-- **Migration numbering**: the base compliance branch already owns migration `0028`
-  (`processing_stage_results`), so the speaker-sources allowlist table is migration
-  `0029_speaker_sources.sql`.
+- **Migration numbering**: main owns `0028_processing_stage_results`,
+  `0029_rolling_correction`, and `0030_live_provisional_tracks` (with `0031` claimed by
+  an in-flight branch), so the speaker-sources allowlist table is migration
+  `0032_speaker_sources.sql`.
 - **Validation note**: verified on a fresh Postgres database with
   `cargo test -p sap-processing`, `cargo test -p sap-server --lib`,
   `cargo test -p sap-server --test speaker_sources --test openapi_routes`,
-  `cargo clippy -p sap-processing -p sap-server --all-targets -- -D warnings`,
-  and the server SDK `bun test`, `bun run typecheck`, and generated-client contract tests.
+  `cargo clippy -p sap-processing -p sap-server -p sap-candle -p sap-asr-eval -p sap-e2e --all-targets -- -D warnings`,
+  `cargo fmt --check` on those packages, and the server SDK `bun test`,
+  `bun run typecheck`, and generated-client contract tests.

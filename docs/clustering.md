@@ -1,0 +1,145 @@
+# Iroh clustering and automatic model placement
+
+Clustering is optional and self-contained in `crates/sap-cluster`. A single-node server
+needs no cluster configuration, starts no iroh endpoint, and behaves exactly as before.
+
+## Authority and scope
+
+- **Postgres stays authoritative.** Gossip carries only node advertisements (hardware,
+  loaded model versions, current load, desired model requirements), placement plans, and
+  session affinity/routing metadata. Jobs, work items, leases, fencing tokens, sessions,
+  transcripts, audio, and credentials never travel over gossip or iroh.
+- **Weights still come directly from S3.** Each node independently fetches, verifies, and
+  caches model artifacts from the configured S3 bucket. Weights are never relayed through
+  iroh or gossip.
+- **Distributed KV cache is out of scope.** A session stays pinned to one healthy node;
+  cross-node KV-cache sharing or migration is not implemented and should only be
+  considered if profiling shows session affinity is insufficient.
+
+## Joining and admission
+
+A node has an iroh endpoint identity (stable if `cluster.key` / `SAP_CLUSTER_KEY` is set,
+generated per process otherwise) and joins the `iroh-gossip` topic derived from
+`cluster.topic`. With `relay = "default"` the endpoint uses iroh's relay and DNS/pkarr
+address lookup; with `relay = "disabled"` it uses the minimal preset and only configured
+seed/platform addresses, avoiding public relay and pkarr publication on private networks.
+
+Bootstrap peers come from:
+
+1. `cluster.seeds` / `SAP_CLUSTER_SEEDS`: entries of `node_id` or
+   `node_id@addr[,addr...]`, where `addr` is a socket address or relay URL.
+2. Platform discovery via `cluster.discovery_dns` / `SAP_CLUSTER_DISCOVERY_DNS`: DNS TXT
+   records whose values are comma-separated seed entries in the same format. This covers
+   platform-injected discovery (for example a platform DNS namespace) without adding
+   per-platform adapters to the mesh.
+
+Every gossip envelope contains an `incarnation`, monotonic `generation`, and payload
+signed with the sender's Ed25519 iroh endpoint key. Receivers reject envelopes with an
+invalid signature, a mismatched advertisement id, or an unadmitted sender. Admission is
+either:
+
+- an explicit allowlist (`cluster.allowed_peers` / `SAP_CLUSTER_ALLOWED_PEERS`), and/or
+- a shared join secret (`cluster.secret` / `SAP_CLUSTER_SECRET`) whose HMAC proof is
+  carried in the envelope.
+
+At least one admission mechanism is required when clustering is enabled, so unknown peers
+are rejected by default. Restarted nodes generate a new incarnation and rejoin immediately
+instead of waiting for the previous incarnation to expire.
+
+## Advertisements and placement
+
+Each node advertises:
+
+- hardware: logical CPU cores, host memory MiB, and detected accelerators (NVIDIA via
+  `nvidia-smi`, DRM VRAM sysfs fallback, or `SAP_CLUSTER_GPU_MEMORY_MB` as a comma-separated
+  MiB override);
+- currently loaded model versions — in cluster mode the server starts with no models
+  built and updates this set only after a `ModelHost` load/unload succeeds;
+- active/queued request load (the server wraps transcribers to report active requests);
+- desired models and their requirements derived from the validated model registry and
+  pipeline. Manifests may set explicit `memory_mb` and `gpu_memory_mb` requirements; when
+  `memory_mb` is omitted, the server estimates runtime RAM as `2 × weight size + 128 MiB`
+  (minimum 128 MiB) rather than treating the download size as total memory. An explicitly
+  GPU-targeted `SAP_CANDLE_DEVICE` also makes native models advertise a GPU requirement.
+
+Every node computes the same placement locally from the advertised view: no central
+scheduler and no placement service. The algorithm filters healthy, non-draining nodes by
+each model's hardware requirements and remaining aggregate host/GPU memory capacity, then
+assigns each model to the eligible node with the fewest already-assigned models, then
+lowest advertised load, then lowest node id. Fallback nodes are ordered deterministically
+by rendezvous hash. Because every node recomputes from gossiped state without depending on
+its previous local loaded set, concurrent decisions converge rather than racing.
+
+When a node joins, leaves, expires, drains, or changes load, nodes recompute the plan.
+`ModelHost` receives load/unload actions for models assigned to/unassigned from the local
+node. Reconciliation runs in a separate single-flight task with per-operation timeouts and
+cancellation, so slow weight downloads or model loads never block gossip heartbeats or
+shutdown. Models with no capable node remain unplaced rather than being assigned to an
+incapable node.
+
+The server wires `RuntimeModelHost` to its model pipeline runtime: loaded models are fetched
+and built on demand, unloading drops the pipeline snapshot until its models are assigned
+again, and session attachment routes through `ClusterHandle::route_session` so a node only
+serves a session whose required models it is primary for. Cross-node remote model execution
+is still not proxied; sessions route to a node that hosts all required models and can fail
+over to another healthy eligible host when the first drains or disappears.
+
+## Session affinity and recovery
+
+A live session is routed with deterministic rendezvous ordering across healthy eligible
+nodes (active node first, ordered fallbacks after). While the active node stays healthy
+the route is stable. If the node drains, fails, or misses heartbeats past
+`peer_timeout_ms`, the session fails over to the next healthy candidate; if no healthy
+node is available, routing returns an error and durable work stays in Postgres for retry.
+
+Session state is not migrated over the mesh. Connection-local buffering and decoder state
+are discarded on disconnect/failover and rebuilt from Postgres and acknowledged input,
+matching the existing reconnect contract. Durable jobs, sessions, transcripts, and audio
+remain unaffected.
+
+## Mesh loss and durability
+
+Losing the mesh never loses durable work:
+
+- jobs/work items are claimed and renewed by workers from Postgres with leases and
+  fencing tokens, independent of cluster membership;
+- sessions, transcripts, audio metadata, and grants live in Postgres/object storage;
+- a node continues serving its existing work standalone if gossip or iroh fails, and the
+  server logs cluster startup/runtime failures and keeps running;
+- when connectivity returns, advertisements and placement recompute from fresh state.
+
+## Configuration
+
+See [platform-configuration.md](platform-configuration.md) for the `[cluster]` table and
+`SAP_CLUSTER_*` environment variables. Example two-node shared-secret setup:
+
+```toml
+[cluster]
+topic = "sap"
+seeds = ["<node-b-endpoint-id>@10.0.0.12:4000"]
+secret = "use-a-secret-manager-in-production"
+```
+
+Node B points at Node A's seed (or both discover each other via DNS TXT). Each node keeps
+its S3 model weight configuration; no weights are copied through the mesh.
+
+## Verification
+
+Implemented tests cover:
+
+- signed admission, unknown/forged peer rejection, allowlist and shared-secret admission,
+  expiry, leave, and incarnation rejoin;
+- hardware filtering, deterministic placement, load balancing, join rebalance/unload, and
+  leave reassignment;
+- session stickiness, failover on leave/drain, no-healthy-node error, recovery, and
+  multi-model routing that refuses hardware fallback nodes which do not host the model;
+- a local multi-threaded iroh networking test with two nodes on `127.0.0.1` plus a
+  wrong-secret third node: join, automatic model load/unload balancing via `ModelHost`,
+  rejection of the unknown peer, takeover after graceful shutdown, and continued
+  heartbeats/timeout/shutdown while a model load is pending;
+- DNS TXT entry parsing skips malformed entries without discarding valid peers,
+  incarnation replay rejection, dynamic runtime model load/unload, and config validation.
+
+Not verified here (requires real multi-node deployment): NAT relay fallback across
+networks, DNS TXT platform discovery against a real DNS server, clock/heartbeat behavior
+under real network partitions, and multi-host model engine execution/forwarding.

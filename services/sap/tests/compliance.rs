@@ -87,6 +87,7 @@ fn router(store: Store, root: &std::path::Path, compliance: RuntimeCompliance) -
         embedder: None,
         live_transcriber: None,
         pipeline: None,
+        cluster: None,
         tts: None,
         agent: None,
         acoustic_wake: None,

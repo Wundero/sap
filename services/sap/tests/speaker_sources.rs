@@ -110,6 +110,7 @@ async fn named_sources_are_validated_at_request_time_and_credentials_stay_out_of
         embedder: None,
         live_transcriber: None,
         pipeline: None,
+        cluster: None,
         tts: None,
         agent: None,
         acoustic_wake: None,

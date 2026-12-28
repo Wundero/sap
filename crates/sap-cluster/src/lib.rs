@@ -1,0 +1,28 @@
+//! Iroh-based clustering, automatic model placement, and session affinity.
+//!
+//! Gossip carries only node advertisements (hardware, loaded models, load, and desired
+//! model requirements), placement, and session routing metadata. Durable work, sessions,
+//! and transcripts remain in Postgres, and model weights continue to be fetched directly
+//! from S3 by every node.
+
+mod error;
+mod id;
+mod placement;
+mod runtime;
+mod session;
+mod state;
+
+pub use error::ClusterError;
+pub use id::{ModelKey, NodeId, PeerSeed, node_identity};
+pub use placement::{
+    Placement, PlacementPlan, RebalancePlan, compute_placement, rebalance_for_local,
+};
+pub use runtime::{
+    ClusterHandle, ClusterOptions, ClusterRelayMode, LocalUpdate, ModelHost, PeerDiscovery,
+    StaticDiscovery, local_rebalance_actions, start_cluster, unix_ms,
+};
+pub use session::{SessionRoute, SessionRouter};
+pub use state::{
+    AdmissionPolicy, ClusterEnvelope, ClusterMessage, ClusterState, GpuDevice, Hardware,
+    ModelRequirements, NodeAdvertisement, NodeLoad, ReceiveOutcome,
+};

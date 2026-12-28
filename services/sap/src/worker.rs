@@ -10,7 +10,7 @@ use sap_domain::{AudioObject, AudioObjectId, DraftAnnotation, SessionId, Session
 use sap_processing::{
     AudioInput, ComplianceData, ComplianceRequirements, DEFAULT_MATCH_THRESHOLD, Embedder,
     ModelCompliance, SpeakerCandidate, StageStore, TranscribeError, TranscribePolicy, Transcriber,
-    decode_to_wav, match_speakers,
+    annotate_keyterms, decode_to_wav, match_speakers,
 };
 use sap_store::{Claim, Store};
 use sap_worker::{HandlerError, HandlerOutcome, WorkHandler, WorkerOptions, run_loop};
@@ -48,7 +48,8 @@ impl WorkHandler for TranscriptionHandler {
             HandlerError::new(format!("unknown destination {}", audio.destination))
         })?;
         let mut policy: TranscribePolicy = serde_json::from_value(claim.input.clone())
-            .map_err(|error| HandlerError::new(format!("invalid policy: {error}")))?;
+            .map_err(|_| HandlerError::new("invalid processing policy"))?;
+        policy.validate().map_err(HandlerError::new)?;
         let drafts = if policy.draft_hints {
             match self.store.get_job_session_id(owner, claim.job_id).await {
                 Ok(Some(session_id)) => self
@@ -122,7 +123,7 @@ impl WorkHandler for TranscriptionHandler {
             } else {
                 None
             };
-            let transcript = if let Some(url) = source_url {
+            let mut transcript = if let Some(url) = source_url {
                 self.transcriber
                     .transcribe_source(&url, &policy)
                     .await
@@ -203,6 +204,13 @@ impl WorkHandler for TranscriptionHandler {
                 }
                 transcript
             };
+            annotate_keyterms(&mut transcript, policy.keyterms.as_deref());
+            if !transcript.warnings.is_empty() {
+                tracing::warn!(
+                    warnings = %transcript.warnings.join("; "),
+                    "ASR biasing options were not supported by every model"
+                );
+            }
             let duration_ms = transcript
                 .utterances
                 .iter()
@@ -563,7 +571,9 @@ mod tests {
                     text: "ok".into(),
                     speaker: None,
                     words: Vec::new(),
+                    keyterms: Vec::new(),
                 }],
+                warnings: Vec::new(),
             })
         }
     }
@@ -840,6 +850,119 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn worker_annotates_keyterms_and_reports_unsupported_models() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/asr"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "text": "the secretterm report",
+                "language": "en",
+                "tokens": [
+                    {"text": "the", "confidence": 0.9, "start": 0.0, "end": 0.2},
+                    {"text": " secretterm", "confidence": 0.8, "start": 0.2, "end": 0.6},
+                    {"text": " report", "confidence": 0.9, "start": 0.6, "end": 1.0}
+                ]
+            })))
+            .mount(&server)
+            .await;
+
+        let (_guard, store, _db_lock) = test_store().await;
+        let root =
+            std::env::temp_dir().join(format!("sap-worker-keyterm-{}", uuid::Uuid::new_v4()));
+        let local = Arc::new(LocalAudioStore::new(&root));
+        let audio_stores = AudioStoreRegistry::new(
+            "local",
+            std::collections::HashMap::from([(
+                "local".to_owned(),
+                local.clone() as Arc<dyn sap_audio_store::AudioStore>,
+            )]),
+        )
+        .unwrap();
+        let id = AudioObjectId::new();
+        let key = id.to_string();
+        let mut bytes: &[u8] = b"audio";
+        local.put(&key, &mut bytes).await.unwrap();
+        store
+            .create_audio(
+                crate::auth::LOCAL_OWNER,
+                &AudioObject {
+                    id,
+                    destination: "local".into(),
+                    object_key: key,
+                    media_type: "audio/wav".into(),
+                    size_bytes: 5,
+                },
+            )
+            .await
+            .unwrap();
+        let job = store
+            .create_job(
+                crate::auth::LOCAL_OWNER,
+                id,
+                serde_json::json!({
+                    "language": "en",
+                    "prompt": "A board meeting.",
+                    "keyterms": ["secretterm", {"keys": ["secretterm", "secret term"]}]
+                }),
+            )
+            .await
+            .unwrap();
+
+        let handler = TranscriptionHandler {
+            store: store.clone(),
+            audio_stores,
+            transcriber: Arc::new(SecondaryHttpTranscriber::new(server.uri())),
+            embedder: None,
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
+        };
+        let options = WorkerOptions {
+            worker_id: "keyterm-test".into(),
+            kinds: vec![WorkKind::Transcribe],
+            lease: Duration::from_secs(10),
+            queues: vec!["default".into()],
+            retry_delay: Duration::ZERO,
+        };
+        assert!(run_once(&store, &handler, &options).await.unwrap());
+
+        let snapshot = store
+            .get_job(crate::auth::LOCAL_OWNER, job)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.job.status, sap_domain::JobStatus::Succeeded);
+        let result = snapshot.result.unwrap();
+        let keyterms = result["utterances"][0]["keyterms"].as_array().unwrap();
+        assert_eq!(keyterms.len(), 1);
+        assert_eq!(keyterms[0]["key"], "secretterm");
+        assert_eq!(keyterms[0]["value"], "secretterm");
+        assert_eq!(keyterms[0]["start_index"], 4);
+        assert_eq!(keyterms[0]["end_index"], 14);
+        assert_eq!(keyterms[0]["confidence"], 1.0);
+        assert_eq!(keyterms[0]["replaced"], false);
+        let warnings = result["warnings"].as_array().unwrap();
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.as_str().unwrap().contains("keyterm biasing"))
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.as_str().unwrap().contains("prompts"))
+        );
+        assert!(
+            !warnings
+                .iter()
+                .any(|warning| warning.as_str().unwrap().contains("secretterm"))
+        );
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    #[tokio::test]
     async fn assembly_concatenates_chunks_verifies_sequence_and_queues_transcription() {
         let (_guard, store, _db_lock) = test_store().await;
         let root = std::env::temp_dir().join(format!("sap-assembly-test-{}", uuid::Uuid::new_v4()));
@@ -985,7 +1108,9 @@ mod tests {
                     text: format!("window-{call}"),
                     speaker: None,
                     words: Vec::new(),
+                    keyterms: Vec::new(),
                 }],
+                warnings: Vec::new(),
             })
         }
 

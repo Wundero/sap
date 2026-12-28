@@ -860,6 +860,7 @@ sha256 = "{checksum}"
                 status: sap_domain::TranscriptStatus::Final,
                 language: None,
                 utterances: Vec::new(),
+                warnings: Vec::new(),
             })
         }
     }
@@ -1116,6 +1117,7 @@ clustering = { model = "native-cluster" }
                 status: sap_domain::TranscriptStatus::Final,
                 language: None,
                 utterances: Vec::new(),
+                warnings: Vec::new(),
             })
         }
     }

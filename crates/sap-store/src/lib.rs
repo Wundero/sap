@@ -4176,6 +4176,7 @@ mod tests {
                     status: sap_domain::TranscriptStatus::Final,
                     language: Some("en".into()),
                     utterances: Vec::new(),
+                    warnings: Vec::new(),
                 },
             )
             .await
@@ -4229,6 +4230,7 @@ mod tests {
                     status: sap_domain::TranscriptStatus::Final,
                     language: Some("new".into()),
                     utterances: Vec::new(),
+                    warnings: Vec::new(),
                 },
             )
             .await
@@ -4368,6 +4370,7 @@ mod tests {
                     status: sap_domain::TranscriptStatus::Final,
                     language: Some("en".into()),
                     utterances: Vec::new(),
+                    warnings: Vec::new(),
                 },
             )
             .await

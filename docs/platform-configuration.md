@@ -213,7 +213,10 @@ region = "us-east-1"
 - Recording uploads and events live under `/v1/recordings`: create/list/get/delete,
   `/transcript`, `/transcript/revisions`, `/audio`, `/transcriptions`, `/events`,
   `/stream`, `/chunks`, and `/finalize`. Set `draft_hints: true` in a session/recording
-  policy to allow bounded client draft text as best-effort final ASR hints.
+  policy to allow bounded client draft text as best-effort final ASR hints. Policies also
+  accept `prompt` (up to 512 characters) and `keyterms` (plain strings or `{ "keys": [...] }`
+  groups, up to 128 entries, 128 characters per spelling, 2048 characters total) for primary
+  model contextual biasing; unsupported models are reported in transcript `warnings`.
 
 ## Authentication and application ownership
 

@@ -214,6 +214,7 @@ pub fn rover_vote_hypotheses(
             status: TranscriptStatus::Final,
             language: fallback_language,
             utterances: Vec::new(),
+            warnings: Vec::new(),
         });
     }
     let language = weighted_language(&inputs);
@@ -337,7 +338,9 @@ pub fn rover_vote_hypotheses(
             text,
             speaker: None,
             words: words_out,
+            keyterms: Vec::new(),
         }],
+        warnings: Vec::new(),
     })
 }
 
@@ -746,7 +749,9 @@ mod tests {
                         .join(" "),
                     speaker: None,
                     words,
+                    keyterms: Vec::new(),
                 }],
+                warnings: Vec::new(),
             },
             weight,
         )
@@ -760,6 +765,7 @@ mod tests {
                     status: TranscriptStatus::Final,
                     language: language.map(str::to_owned),
                     utterances: Vec::new(),
+                    warnings: Vec::new(),
                 },
                 1.0,
             )
@@ -943,7 +949,9 @@ mod tests {
                         .join(" "),
                     speaker: None,
                     words,
+                    keyterms: Vec::new(),
                 }],
+                warnings: Vec::new(),
             },
             weight,
         )

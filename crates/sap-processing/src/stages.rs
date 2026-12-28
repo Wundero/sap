@@ -657,6 +657,7 @@ mod tests {
                 status: TranscriptStatus::Final,
                 language: None,
                 utterances: Vec::new(),
+                warnings: Vec::new(),
             })
         }
     }
@@ -695,6 +696,7 @@ mod tests {
                 status: TranscriptStatus::Final,
                 language: None,
                 utterances: Vec::new(),
+                warnings: Vec::new(),
             })
         }
     }

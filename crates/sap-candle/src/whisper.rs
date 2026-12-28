@@ -172,7 +172,7 @@ fn utterance_from_segment(segment: &WhisperSegment) -> Utterance {
                 format!(" {token}")
             },
             confidence: Some(confidence),
-            estimated: false,
+            estimated: true,
         })
         .collect();
     Utterance {

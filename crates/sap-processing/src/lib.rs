@@ -12,6 +12,7 @@ pub use rover::{
 use rover::{language_supported, normalize_language};
 
 mod benchmark;
+mod compliance;
 mod pipeline;
 mod registry;
 mod speaker_match;
@@ -19,6 +20,11 @@ mod stages;
 mod weights;
 
 pub use benchmark::{BenchmarkReport, BenchmarkSample, benchmark_transcriber, report_row};
+pub use compliance::{
+    ComplianceData, ComplianceDeclaration, ComplianceError, ComplianceInput, ComplianceLevel,
+    ComplianceRequest, ComplianceRequirements, ComplianceResolution, DeploymentCompliance,
+    ModelCompliance,
+};
 pub use pipeline::{
     AsrSlotSpec, BuiltPipeline, DiarizationSpec, PipelineSpec, SubstageSpec, ValidatedAsrSlot,
     ValidatedDiarization, ValidatedPipeline, ValidatedSubstage, prepare_pipeline_weights,
@@ -81,6 +87,9 @@ pub struct TranscribePolicy {
     /// Bounded untrusted hints assembled by the worker; never authoritative text.
     #[serde(default, skip_deserializing)]
     pub hints: Vec<String>,
+    /// Effective compliance constraints for this request, resolved by the API.
+    #[serde(default)]
+    pub compliance: Option<ComplianceRequirements>,
 }
 
 /// Durable storage for intermediate processing stage results.

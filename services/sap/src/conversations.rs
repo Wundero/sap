@@ -86,11 +86,13 @@ pub(crate) async fn create_conversation(
     {
         return Err(ApiError::Forbidden);
     }
-    let policy = crate::rolling::normalize_policy(
+    let mut policy = crate::rolling::normalize_policy(
         request.policy.clone(),
         request.rolling_correction.clone(),
     )
     .map_err(ApiError::BadRequest)?;
+    let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+    crate::compliance::validate_backends(&state, &requirements).await?;
     let config = json!({
         "voice": &request.voice,
         "language": &request.language,
@@ -768,6 +770,13 @@ pub(crate) async fn attach_stream(
         .get_conversation(owner, ConversationId(conversation_id))
         .await?
         .ok_or_else(|| ApiError::NotFound("conversation not found".into()))?;
+    let session = state
+        .store
+        .get_session(owner, conversation.session_id)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("session not found".into()))?;
+    let requirements = state.compliance.requirements_for_policy(&session.policy);
+    crate::compliance::validate_backends(&state, &requirements).await?;
     let expires_at = caller
         .grant()
         .map(|grant| tokio::time::Instant::now() + grant.expires_in);
@@ -844,9 +853,22 @@ async fn handle_conversation_socket(
         .and_then(Value::as_u64)
         .unwrap_or(1000);
     let mut active = wake_matcher.is_empty();
-    let mut live = crate::session::LiveSession::new(&state, owner, session.clone())
-        .await
-        .ok();
+    let mut live = match crate::session::LiveSession::new(&state, owner, session.clone()).await {
+        Ok(live) => Some(live),
+        Err(error) => {
+            let _ = crate::session::send(
+                &mut socket,
+                json!({
+                    "type": "error",
+                    "code": "compliance_denied",
+                    "message": error,
+                    "fatal": true
+                }),
+            )
+            .await;
+            return;
+        }
+    };
     let mut last_audio = Instant::now();
     let mut last_transcript = None;
     let mut last_transcript_change = Instant::now();

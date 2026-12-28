@@ -189,13 +189,53 @@ fn document(operations: &[OperationSpec<'_>]) -> Value {
 
 fn schemas() -> Value {
     let mut schemas = json!({
+                        "CompliancePolicyInput": {
+                            "oneOf": [
+                                {"type": "string", "enum": ["local", "private", "baa", "open"]},
+                                {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "properties": {
+                                        "level": {"type": "string", "enum": ["local", "private", "baa", "open"]},
+                                        "zero_retention": {"type": "boolean"},
+                                        "allow_foreign_residency": {"type": "boolean"},
+                                        "reason": {"type": "string"}
+                                    }
+                                }
+                            ]
+                        },
+                        "PolicyInput": {
+                            "type": "object",
+                            "additionalProperties": true,
+                            "properties": {
+                                "compliance": {"$ref": "#/components/schemas/CompliancePolicyInput"}
+                            }
+                        },
+                        "CompliancePolicy": {
+                            "type": "object",
+                            "required": ["level", "zero_retention", "allow_foreign_residency", "overridden"],
+                            "properties": {
+                                "level": {"type": "string", "enum": ["local", "private", "baa", "open"]},
+                                "zero_retention": {"type": "boolean"},
+                                "allow_foreign_residency": {"type": "boolean"},
+                                "overridden": {"type": "boolean"},
+                                "reason": {"type": "string"}
+                            }
+                        },
+                        "Policy": {
+                            "type": "object",
+                            "additionalProperties": true,
+                            "properties": {
+                                "compliance": {"$ref": "#/components/schemas/CompliancePolicy"}
+                            }
+                        },
                         "CreateJob": {
                             "type": "object",
                             "additionalProperties": false,
                             "required": ["audio_id"],
                             "properties": {
                                 "audio_id": {"type": "string", "format": "uuid"},
-                                "policy": {"type": "object", "additionalProperties": true},
+                                "policy": {"$ref": "#/components/schemas/PolicyInput"},
                                 "queue": {"type": "string"},
                                 "priority": {"type": "integer"}
                             }
@@ -254,7 +294,7 @@ fn schemas() -> Value {
                                 "destination": {"type": "string"},
                                 "draft_mode": {"type": "string", "enum": ["server", "client"]},
                                 "media_type": {"type": "string"},
-                                "policy": {"type": "object", "additionalProperties": true},
+                                "policy": {"$ref": "#/components/schemas/PolicyInput"},
                                 "rolling_correction": {
                                     "anyOf": [
                                         {"$ref": "#/components/schemas/RollingCorrectionConfig"},
@@ -286,13 +326,20 @@ fn schemas() -> Value {
                         },
                         "Session": {
                             "type": "object",
-                            "required": ["id", "destination", "draft_mode", "status", "final_job_id"],
+                            "required": ["id", "destination", "draft_mode", "status", "final_job_id", "policy"],
                             "properties": {
                                 "id": {"type": "string", "format": "uuid"},
                                 "destination": {"type": "string"},
                                 "draft_mode": {"type": "string"},
                                 "status": {"type": "string", "enum": ["open", "closed"]},
-                                "final_job_id": {"type": ["string", "null"], "format": "uuid"}
+                                "final_job_id": {"type": ["string", "null"], "format": "uuid"},
+                                "policy": {"$ref": "#/components/schemas/Policy"},
+                                "rolling_correction": {
+                                    "anyOf": [
+                                        {"$ref": "#/components/schemas/RollingCorrectionConfig"},
+                                        {"type": "null"}
+                                    ]
+                                }
                             }
                         },
                         "CreateSpeaker": {
@@ -347,7 +394,7 @@ fn schemas() -> Value {
                             "properties": {
                                 "destination": {"type": "string"},
                                 "media_type": {"type": "string"},
-                                "policy": {"type": "object", "additionalProperties": true},
+                                "policy": {"$ref": "#/components/schemas/PolicyInput"},
                                 "voice": {"type": "string"},
                                 "language": {"type": "string"},
                                 "wake_phrases": {"type": "array", "items": {"type": "string"}},
@@ -624,7 +671,7 @@ fn schemas() -> Value {
                                     "title": {"type": ["string", "null"]},
                                     "destination": {"type": "string"},
                                     "media_type": {"type": "string"},
-                                    "policy": {"type": "object", "additionalProperties": true},
+                                    "policy": {"$ref": "#/components/schemas/PolicyInput"},
                                     "rolling_correction": {
                                         "anyOf": [
                                             {"$ref": "#/components/schemas/RollingCorrectionConfig"},
@@ -719,7 +766,7 @@ fn schemas() -> Value {
                                     "session_id": {"type": "string", "format": "uuid"},
                                     "destination": {"type": "string"},
                                     "media_type": {"type": "string"},
-                                    "policy": {"type": "object", "additionalProperties": true},
+                                    "policy": {"$ref": "#/components/schemas/Policy"},
                                     "draft_mode": {"type": "string", "enum": ["server", "client"]},
                                     "expected_size_bytes": {"type": ["integer", "null"]},
                                     "checksum_sha256": {"type": ["string", "null"]},
@@ -784,7 +831,7 @@ fn schemas() -> Value {
                                     "session_id": {"type": "string", "format": "uuid"},
                                     "destination": {"type": "string"},
                                     "media_type": {"type": "string"},
-                                    "policy": {"type": "object", "additionalProperties": true},
+                                    "policy": {"$ref": "#/components/schemas/Policy"},
                                     "draft_mode": {"type": "string", "enum": ["server", "client"]},
                                     "expected_size_bytes": {"type": ["integer", "null"]},
                                     "checksum_sha256": {"type": ["string", "null"]},
@@ -924,7 +971,7 @@ fn schemas() -> Value {
                                 "type": "object",
                                 "additionalProperties": false,
                                 "properties": {
-                                    "policy": {"type": "object", "additionalProperties": true}
+                                    "policy": {"$ref": "#/components/schemas/PolicyInput"}
                                 }
                             },
                             "FinalizeRecording": {

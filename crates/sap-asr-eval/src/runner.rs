@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use sap_domain::{Transcript, TranscriptStatus, Utterance};
+use sap_domain::{Transcript, TranscriptStatus, Utterance, Word};
 use sap_processing::{
     AudioInput, ChunkedTranscriber, MultiModelTranscriber, PARAKEET_LANGUAGES,
     PrimaryHttpTranscriber, QWEN3_LANGUAGES, SecondaryHttpTranscriber, TertiaryHttpTranscriber,
@@ -412,9 +412,23 @@ fn model_languages(kind: ModelKind) -> Option<&'static [&'static str]> {
 }
 
 fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
-    let start_ms = chunk.words.first().map_or(0, |word| word.start_ms);
-    let end_ms = chunk.words.last().map_or(0, |word| word.end_ms);
-    let utterances = if chunk.words.is_empty() && chunk.text.trim().is_empty() {
+    let mut words = chunk.words.clone();
+    if words.is_empty() && !chunk.text.trim().is_empty() {
+        words = chunk
+            .text
+            .split_whitespace()
+            .map(|word| Word {
+                start_ms: 0,
+                end_ms: 0,
+                text: word.to_owned(),
+                confidence: None,
+                estimated: true,
+            })
+            .collect();
+    }
+    let start_ms = words.first().map_or(0, |word| word.start_ms);
+    let end_ms = words.last().map_or(0, |word| word.end_ms);
+    let utterances = if words.is_empty() {
         Vec::new()
     } else {
         vec![Utterance {
@@ -423,7 +437,7 @@ fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
             end_ms,
             text: chunk.text.clone(),
             speaker: None,
-            words: chunk.words.clone(),
+            words,
             agreement_score: None,
             flagged_for_review: false,
             contested_spans: Vec::new(),
@@ -640,20 +654,15 @@ mod tests {
             sample_format: hound::SampleFormat::Int,
         };
         let mut writer = hound::WavWriter::create(path, spec).unwrap();
-        for sample in 0..48_000_usize {
-            if (16_000..32_000).contains(&sample) {
-                writer.write_sample(0_i16).unwrap();
-                continue;
-            }
-            let t = sample as f32 / 16_000.0;
+        for index in 0..32_000 {
+            let t = (index % 16_000) as f32 / 16_000.0;
             let envelope = 0.5 + 0.5 * (2.0 * std::f32::consts::PI * 4.0 * t).sin();
             let f0 = 120.0 + 30.0 * (2.0 * std::f32::consts::PI * 3.0 * t).sin();
-            let signal = 0.7 * (2.0 * std::f32::consts::PI * f0 * t).sin()
+            let tone = 0.7 * (2.0 * std::f32::consts::PI * f0 * t).sin()
                 + 0.3 * (2.0 * std::f32::consts::PI * 2.0 * f0 * t).sin()
                 + 0.2 * (2.0 * std::f32::consts::PI * 3.0 * f0 * t).sin();
-            writer
-                .write_sample((signal * envelope * 0.6 * f32::from(i16::MAX)) as i16)
-                .unwrap();
+            let sample = (tone * envelope * 0.6).clamp(-1.0, 1.0) * f32::from(i16::MAX);
+            writer.write_sample(sample as i16).unwrap();
         }
         writer.finalize().unwrap();
     }
@@ -827,6 +836,110 @@ mod tests {
         let consensus = &record.systems["consensus"]["one"];
         assert!(consensus.error.is_some());
         assert!(!consensus.is_usable());
+    }
+
+    #[test]
+    fn rescore_filters_models_unsupported_for_consensus_language() {
+        use crate::capture::{CapturedTranscript, SystemResult};
+        let word = |text: &str| Word {
+            start_ms: 0,
+            end_ms: 100,
+            text: text.into(),
+            confidence: Some(0.9),
+            estimated: false,
+        };
+        let mut run = RunRecord {
+            corpus_version: "v1".into(),
+            window_ms: 1_000,
+            settings: serde_json::Value::Null,
+            models: vec![
+                ModelSpec {
+                    kind: ModelKind::Primary,
+                    ..spec("qwen", 1.0)
+                },
+                ModelSpec {
+                    kind: ModelKind::Tertiary,
+                    ..spec("parakeet", 1.0)
+                },
+            ],
+            systems: BTreeMap::new(),
+        };
+        for (name, language, text) in [("qwen", "zh", "你好"), ("parakeet", "en", "hello")] {
+            run.systems.insert(
+                name.into(),
+                BTreeMap::from([(
+                    "one".into(),
+                    SystemResult {
+                        transcript: Some(text.into()),
+                        error: None,
+                        chunks: vec![CapturedTranscript {
+                            index: 0,
+                            language: Some(language.into()),
+                            text: text.into(),
+                            words: vec![word(text)],
+                            qa_utterances: Vec::new(),
+                        }],
+                    },
+                )]),
+            );
+        }
+        let config = RunnerConfig {
+            window_ms: 1_000,
+            settings: serde_json::Value::Null,
+            models: vec![
+                ModelConfig {
+                    kind: ModelKind::Primary,
+                    ..model_config("qwen", 1.0)
+                },
+                ModelConfig {
+                    kind: ModelKind::Tertiary,
+                    ..model_config("parakeet", 1.0)
+                },
+            ],
+        };
+        let rescored = rescore_with_config(&run, &config).unwrap();
+        assert_eq!(
+            rescored.systems["consensus"]["one"].transcript.as_deref(),
+            Some("你好")
+        );
+    }
+
+    #[test]
+    fn rescore_accepts_saved_chunks_without_words() {
+        use crate::capture::{CapturedTranscript, SystemResult};
+        let run = RunRecord {
+            corpus_version: "v1".into(),
+            window_ms: 1_000,
+            settings: serde_json::Value::Null,
+            models: vec![spec("legacy", 1.0)],
+            systems: BTreeMap::from([(
+                "legacy".into(),
+                BTreeMap::from([(
+                    "one".into(),
+                    SystemResult {
+                        transcript: Some("hello".into()),
+                        error: None,
+                        chunks: vec![CapturedTranscript {
+                            index: 0,
+                            language: Some("en".into()),
+                            text: "hello".into(),
+                            words: Vec::new(),
+                            qa_utterances: Vec::new(),
+                        }],
+                    },
+                )]),
+            )]),
+        };
+        let config = RunnerConfig {
+            window_ms: 1_000,
+            settings: serde_json::Value::Null,
+            models: vec![model_config("legacy", 1.0)],
+        };
+        let rescored = rescore_with_config(&run, &config).unwrap();
+        assert_eq!(
+            rescored.systems["consensus"]["one"].transcript.as_deref(),
+            Some("hello")
+        );
     }
 
     #[test]

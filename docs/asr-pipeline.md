@@ -36,12 +36,14 @@ example `zh-CN` and `zh` are the same language), and a model never votes when it
 language is outside its declared supported languages. Hypotheses are only merged within the
 consensus detected language, so a model that returns words from another language cannot
 inject them into the transcript. A model whose reported language is missing can still merge
-when it declares support for the consensus language.
+when it declares support for the consensus language (unrestricted models always qualify).
 
 Successful hypotheses are aligned using normalized alphanumeric text and weighted
 Levenshtein alignment. Space-delimited scripts are aligned by word; scripts without spaces
 between words (Han, kana, Thai, Lao, Khmer, Myanmar, and Tibetan) are split into character
-tokens for alignment and joined back into words without artificial spaces in the output.
+tokens for alignment. Regrouping preserves whether tokens had whitespace between them, so
+mixed-script words stay together, Han/kana text rejoins without spaces, and explicit
+separators in space-using scripts such as Thai and Lao are retained.
 Each aligned slot sums model weights per token variant; the highest-weight variant wins,
 with confidence breaking ties. A token proposed by any model is retained so consensus stays
 inclusion-biased; this single-model-word policy is intentional and tested. A failed or
@@ -83,6 +85,18 @@ default against the evaluation corpus.
 
 The shared processing pipeline then runs optional diarization and snippet matching on the
 merged transcript.
+
+## Resumable stages
+
+Workers persist intermediate stage results in Postgres keyed by job, stage, and window
+index, together with the audio metadata, effective policy, and model identities that
+produced them. Each completed bounded ASR window is saved before the next window starts,
+so a retry skips windows that already have a matching saved result and resumes from the
+first missing one. Completed diarization turns are saved too, so retries of diarization or
+speaker matching do not call ASR again. Saved results whose audio, policy, or model
+identity differs are ignored and replaced. Saves are fenced by the work item lease token,
+so a worker that lost its lease cannot overwrite newer results. Intermediate stage rows are
+deleted with their job under the normal retention policy.
 
 ## Evaluation
 

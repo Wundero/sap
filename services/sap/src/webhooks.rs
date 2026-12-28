@@ -795,12 +795,19 @@ pub async fn process_once_with_transport(store: &Store, transport: &dyn WebhookT
     process_once(store, transport).await
 }
 
-/// Runs endpoint verification and event delivery until the process stops.
-pub async fn run_worker(store: Store) {
+/// Runs endpoint verification and event delivery until shutdown drains.
+pub async fn run_worker(store: Store, shutdown: crate::shutdown::Shutdown) {
     let transport = PublicHttpsTransport;
+    let mut drain = shutdown.subscribe();
     loop {
+        if drain.borrow().is_some() {
+            return;
+        }
         if !process_once(&store, &transport).await {
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            tokio::select! {
+                () = tokio::time::sleep(Duration::from_secs(1)) => {}
+                () = crate::shutdown::wait_for_drain(&mut drain) => return,
+            }
         }
     }
 }

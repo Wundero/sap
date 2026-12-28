@@ -10,6 +10,7 @@ use sap_server::api;
 use sap_server::auth::AuthService;
 use sap_server::config::Config;
 use sap_server::retention;
+use sap_server::shutdown::{Shutdown, wait_for_drain};
 use sap_server::tts::TtsService;
 use sap_server::{webhooks as webhook, worker};
 use sap_store::Store;
@@ -38,6 +39,26 @@ fn init_tracing(filter: Option<&str>, format: Option<&str>) {
     }
 }
 
+async fn shutdown_signal() -> std::io::Result<()> {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c().await?;
+        Ok::<(), std::io::Error>(())
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?
+            .recv()
+            .await;
+        Ok::<(), std::io::Error>(())
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<std::io::Result<()>>();
+    tokio::select! {
+        result = ctrl_c => result,
+        result = terminate => result,
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::args().nth(1).as_deref() == Some("bootstrap-sysadmin") {
@@ -53,6 +74,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let config = Config::load()?;
     init_tracing(config.log_filter.as_deref(), Some(&config.log_format));
+    let shutdown = Shutdown::new();
     let internal_token = std::env::var("SAP_INTERNAL_TOKEN")
         .ok()
         .filter(|token| !token.is_empty());
@@ -199,6 +221,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             sap_server::tts::listen_cancellations(database_url, sender).await;
         });
     }
+    let mut drain_tasks = tokio::task::JoinSet::new();
     if config.api {
         let models = sap_server::models::ModelStore::from_env().map(Arc::new);
         let state = api::AppState {
@@ -212,10 +235,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             agent: agent.clone(),
             acoustic_wake: acoustic_wake.clone(),
             models,
+            shutdown: shutdown.clone(),
         };
         let bind = config.bind;
         let app = api::router(state);
-        tokio::spawn(async move {
+        let mut api_drain = shutdown.subscribe();
+        drain_tasks.spawn(async move {
             let listener = tokio::net::TcpListener::bind(bind)
                 .await
                 .expect("bind API listener");
@@ -224,6 +249,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 listener,
                 app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
             )
+            .with_graceful_shutdown(async move {
+                wait_for_drain(&mut api_drain).await;
+            })
             .await
             .expect("API server failed");
         });
@@ -288,8 +316,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         };
         let webhook_store = store.clone();
-        tokio::spawn(async move {
-            webhook::run_worker(webhook_store).await;
+        let webhook_shutdown = shutdown.clone();
+        drain_tasks.spawn(async move {
+            webhook::run_worker(webhook_store, webhook_shutdown).await;
         });
         for index in 0..config.worker_concurrency {
             let store = store.clone();
@@ -298,9 +327,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let embedder = embedder.clone();
             let worker_id = format!("{}-{index}", config.worker_id);
             let queues = config.worker_queues.clone();
+            let worker_shutdown = shutdown.clone();
             let assembly_store = store.clone();
             let assembly_destinations = audio_stores.clone();
-            tokio::spawn(async move {
+            drain_tasks.spawn(async move {
                 worker::run(
                     store,
                     audio_stores,
@@ -308,16 +338,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     embedder,
                     queues,
                     worker_id,
+                    worker_shutdown,
                 )
                 .await;
             });
             let assembly_queues = config.worker_queues.clone();
-            tokio::spawn(async move {
+            let assembly_shutdown = shutdown.clone();
+            drain_tasks.spawn(async move {
                 worker::run_session_assembly(
                     assembly_store,
                     assembly_destinations,
                     assembly_queues,
                     format!("assembly-{index}"),
+                    assembly_shutdown,
                 )
                 .await;
             });
@@ -333,6 +366,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    tokio::signal::ctrl_c().await?;
+    shutdown_signal().await?;
+    let grace = config.shutdown_timeout;
+    let deadline = shutdown.begin(grace);
+    tracing::info!(?grace, "shutdown signal received; draining");
+    let hard_deadline = deadline + std::time::Duration::from_secs(5);
+    while !drain_tasks.is_empty() {
+        tokio::select! {
+            result = drain_tasks.join_next() => {
+                if let Some(Err(error)) = result
+                    && !error.is_cancelled()
+                {
+                    tracing::error!(%error, "shutdown task failed");
+                }
+            }
+            () = tokio::time::sleep_until(hard_deadline) => {
+                tracing::warn!(
+                    remaining = drain_tasks.len(),
+                    "shutdown deadline reached; aborting remaining tasks"
+                );
+                drain_tasks.abort_all();
+                break;
+            }
+        }
+    }
     Ok(())
 }

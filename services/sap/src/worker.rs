@@ -10,7 +10,7 @@ use sap_domain::{AudioObject, AudioObjectId, DraftAnnotation, SessionId, Session
 use sap_processing::{
     AudioInput, ComplianceData, ComplianceRequirements, DEFAULT_MATCH_THRESHOLD, Embedder,
     ModelCompliance, SpeakerCandidate, StageStore, TranscribeError, TranscribePolicy, Transcriber,
-    match_speakers,
+    decode_to_wav, match_speakers,
 };
 use sap_store::{Claim, Store};
 use sap_worker::{HandlerError, HandlerOutcome, WorkHandler, WorkerOptions, run_loop};
@@ -166,12 +166,25 @@ impl WorkHandler for TranscriptionHandler {
                     .read_to_end(&mut bytes)
                     .await
                     .map_err(|error| HandlerError::new(error.to_string()))?;
+                let decoded = if self.embedder.is_some() {
+                    Some(
+                        decode_to_wav(&bytes, &audio.media_type)
+                            .await
+                            .map_err(|error| HandlerError::new(error.to_string()))?,
+                    )
+                } else {
+                    None
+                };
+                let (input_bytes, input_media_type) = match &decoded {
+                    Some(wav) => (wav.as_ref(), "audio/wav"),
+                    None => (bytes.as_slice(), audio.media_type.as_str()),
+                };
                 let mut transcript = self
                     .transcriber
                     .transcribe_tracked(
                         AudioInput {
-                            bytes: &bytes,
-                            media_type: &audio.media_type,
+                            bytes: input_bytes,
+                            media_type: input_media_type,
                         },
                         &policy,
                         Some(&stages),
@@ -206,8 +219,8 @@ impl WorkHandler for TranscriptionHandler {
                     }
                     match_speakers(
                         AudioInput {
-                            bytes: &bytes,
-                            media_type: &audio.media_type,
+                            bytes: input_bytes,
+                            media_type: input_media_type,
                         },
                         &mut transcript,
                         &candidates,

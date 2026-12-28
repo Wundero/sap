@@ -43,6 +43,7 @@
   is audited with purpose `shadow`. No shadow runtime invocation path existed yet,
   so the pipeline validates/configures them and records their inclusion; executing
   shadow evaluations in parallel remains follow-up work.
-- **Base merge notes**: the migration was renumbered to `0029_model_audit.sql`
-  because base added `0028_processing_stage_results.sql`; the audit log docs moved
-  into this folder while base discovery files and `archive.md` stayed intact.
+- **Base merge notes**: the migration is numbered `0031_model_audit.sql` after main's
+  `0028_processing_stage_results.sql`, `0029_rolling_correction.sql`, and
+  `0030_live_provisional_tracks.sql`; the audit log docs moved into this folder while
+  base discovery files and `archive.md` stayed intact.

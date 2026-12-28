@@ -106,7 +106,8 @@ fn router(store: Store, root: &std::path::Path, audit: AuditConfig) -> axum::Rou
         },
         audit,
         shutdown: Default::default(),
-    })
+            cluster: None,
+})
 }
 
 async fn serve(router: axum::Router) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
@@ -345,7 +346,8 @@ async fn session_does_not_start_when_audit_write_fails() {
         compliance,
         audit: AuditConfig::default(),
         shutdown: Default::default(),
-    });
+            cluster: None,
+});
     let (address, server) = serve(app_router).await;
     let client = reqwest::Client::new();
     let response = client

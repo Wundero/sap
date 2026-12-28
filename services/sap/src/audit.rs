@@ -357,7 +357,8 @@ pub(crate) async fn ensure_audit_current(
         .map_err(ApiError::from)
 }
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Deserialize, Default, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 pub(crate) struct ListAuditQuery {
     #[serde(default)]
     session_id: Option<Uuid>,
@@ -376,6 +377,15 @@ pub(crate) struct ListAuditQuery {
 }
 
 /// Lists model audit records for the caller's app with lookup filters.
+#[utoipa::path(
+    get,
+    path = "/v1/audit-records",
+    operation_id = "listAuditRecords",
+    tag = "audit",
+    summary = "List model audit records",
+    params(ListAuditQuery),
+    responses((status = 200, description = "Successful response", body = crate::wire::ModelAuditRecordList))
+)]
 pub(crate) async fn list_audit_records(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,

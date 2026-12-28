@@ -20,18 +20,23 @@ const MIN_GRANT_TTL_SECONDS: i64 = 60;
 const TICKET_TTL_SECONDS: i64 = 90;
 
 /// Parameters for issuing a delegated resource grant.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct NewGrant {
     /// App-local user reference.
+    #[schema(min_length = 1, max_length = 512)]
     pub user_ref: String,
     /// Optional grant role; defaults to member.
     #[serde(default)]
-    pub role: Option<String>,
+    #[schema(inline, nullable = false)]
+    pub role: Option<crate::wire::GrantRole>,
     /// Optional scopes; defaults depend on the resource.
     #[serde(default)]
+    #[schema(nullable = false)]
     pub scopes: Option<Vec<String>>,
     /// Optional lifetime in seconds, clamped to one minute through one day.
     #[serde(default)]
+    #[schema(nullable = false)]
     pub ttl_seconds: Option<i64>,
 }
 
@@ -159,7 +164,10 @@ fn prepare_grant(
             "user_ref must contain 1 to 512 characters".into(),
         ));
     }
-    let role = request.role.as_deref().unwrap_or("member");
+    let role = request
+        .role
+        .unwrap_or(crate::wire::GrantRole::Member)
+        .as_str();
     if !matches!(role, "member" | "viewer") {
         return Err(ApiError::BadRequest(
             "grant role must be member or viewer".into(),
@@ -232,6 +240,15 @@ async fn insert_prepared_grant(
 }
 
 /// Revokes one grant belonging to the caller's app.
+#[utoipa::path(
+    delete,
+    path = "/v1/grants/{grant_id}",
+    operation_id = "revokeGrant",
+    tag = "grants",
+    summary = "Revoke a resource grant",
+    params(("grant_id" = Uuid, Path), crate::wire::IdempotencyKeyHeader),
+    responses((status = 200, description = "Successful response", body = crate::wire::RevokedGrant))
+)]
 pub(crate) async fn revoke_grant(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -277,14 +294,19 @@ pub(crate) async fn revoke_grant(
     crate::idempotency::json_response(result.status, result.body)
 }
 
-#[derive(Deserialize)]
-pub(crate) struct CreateTicket {
-    resource_kind: ResourceKind,
-    resource_id: Uuid,
-    operation: String,
-}
+use crate::wire::{ConversationTicketOperation, CreateLiveTicket, RecordingTicketOperation};
 
 /// Issues a single-use ticket for a WebSocket connection.
+#[utoipa::path(
+    post,
+    path = "/v1/live-tickets",
+    operation_id = "createLiveTicket",
+    tag = "grants",
+    summary = "Create a single-use WebSocket ticket",
+    params(crate::wire::IdempotencyKeyHeader),
+    request_body = CreateLiveTicket,
+    responses((status = 200, description = "Successful response", body = crate::wire::LiveTicket))
+)]
 pub(crate) async fn create_live_ticket(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
@@ -303,42 +325,44 @@ pub(crate) async fn create_live_ticket(
         &fingerprint,
     )
     .await?;
-    let request: CreateTicket = crate::idempotency::parse_json(&headers, &body)
+    let request: CreateLiveTicket = crate::idempotency::parse_json(&headers, &body)
         .map_err(|message| ApiError::BadRequest(message.into()))?;
-    let (action, path, operation) = match (request.resource_kind, request.operation.as_str()) {
-        (ResourceKind::Recording, "stream") => {
+    let (action, path, operation, resource_kind, resource_id) = match request {
+        CreateLiveTicket::Recording {
+            resource_id,
+            operation,
+        } => {
             let record = state
                 .store
-                .get_recording(owner, RecordingId(request.resource_id))
+                .get_recording(owner, RecordingId(resource_id))
                 .await?
                 .ok_or_else(|| ApiError::NotFound("recording not found".into()))?;
             let action = match record.source {
                 RecordingSource::Live => Action::LiveUse,
                 RecordingSource::Upload => Action::AudioWrite,
             };
-            (
-                action,
-                format!("/v1/recordings/{}/stream", request.resource_id),
-                "stream",
-            )
-        }
-        (ResourceKind::Recording, "events") => {
-            if state
-                .store
-                .get_recording(owner, RecordingId(request.resource_id))
-                .await?
-                .is_none()
-            {
-                return Err(ApiError::NotFound("recording not found".into()));
+            match operation {
+                RecordingTicketOperation::Stream => (
+                    action,
+                    format!("/v1/recordings/{resource_id}/stream"),
+                    "stream",
+                    ResourceKind::Recording,
+                    resource_id,
+                ),
+                RecordingTicketOperation::Events => (
+                    Action::JobsRead,
+                    format!("/v1/recordings/{resource_id}/events/stream"),
+                    "events",
+                    ResourceKind::Recording,
+                    resource_id,
+                ),
             }
-            (
-                Action::JobsRead,
-                format!("/v1/recordings/{}/events/stream", request.resource_id),
-                "events",
-            )
         }
-        (ResourceKind::Conversation, "stream") => {
-            let conversation_id = sap_domain::ConversationId(request.resource_id);
+        CreateLiveTicket::Conversation {
+            resource_id,
+            operation: ConversationTicketOperation::Stream,
+        } => {
+            let conversation_id = sap_domain::ConversationId(resource_id);
             if state
                 .store
                 .get_conversation(owner, conversation_id)
@@ -349,19 +373,15 @@ pub(crate) async fn create_live_ticket(
             }
             (
                 Action::ConversationUse,
-                format!("/v1/conversations/{}/stream", request.resource_id),
+                format!("/v1/conversations/{resource_id}/stream"),
                 "stream",
+                ResourceKind::Conversation,
+                resource_id,
             )
-        }
-        (ResourceKind::Recording | ResourceKind::Conversation, _) => {
-            return Err(ApiError::BadRequest("unsupported ticket operation".into()));
-        }
-        _ => {
-            return Err(ApiError::BadRequest("unsupported ticket resource".into()));
         }
     };
     if caller.grant().is_some() {
-        caller.require_resource(action, request.resource_kind, request.resource_id)?;
+        caller.require_resource(action, resource_kind, resource_id)?;
     } else {
         caller.require(action)?;
     }
@@ -387,8 +407,8 @@ pub(crate) async fn create_live_ticket(
                     &ticket_hash,
                     owner,
                     grant.id,
-                    request.resource_kind,
-                    request.resource_id,
+                    resource_kind,
+                    resource_id,
                     operation,
                     origin.as_deref(),
                     TICKET_TTL_SECONDS,
@@ -403,8 +423,8 @@ pub(crate) async fn create_live_ticket(
                     &ticket_hash,
                     owner,
                     caller.principal_id,
-                    request.resource_kind,
-                    request.resource_id,
+                    resource_kind,
+                    resource_id,
                     operation,
                     origin.as_deref(),
                     caller.role.as_str(),
@@ -423,8 +443,6 @@ pub(crate) async fn create_live_ticket(
     let principal_id = caller.principal_id;
     let role = caller.role.as_str().to_owned();
     let scopes: Vec<String> = caller.scopes.iter().cloned().collect();
-    let resource_kind = request.resource_kind;
-    let resource_id = request.resource_id;
     let operation = operation.to_owned();
     let result = state
         .store

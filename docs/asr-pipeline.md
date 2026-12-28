@@ -5,11 +5,17 @@ with weighted ROVER voting.
 
 ## Models and defaults
 
-| Model | Service | Default weight | Role |
-|---|---|---:|---|
-| Qwen3-ASR | `services/vllm-qwen3-asr` | `1.0` | Multilingual primary |
-| Parakeet-TDT | `services/onnx-parakeet` | `1.0` | Fast English/European tertiary |
-| Whisper large-v3 | `services/onnx-whisper` | `0.8` | Lowest-weight secondary |
+| Model | Service | Default weight | Languages | Role |
+|---|---|---:|---|---|
+| Qwen3-ASR | `services/vllm-qwen3-asr` | `1.0` | 30 languages, including `en`, `zh`, `hi`, `ko` | Multilingual primary |
+| Parakeet-TDT | `services/onnx-parakeet` | `1.0` | 25 European languages; no `zh`, `hi`, or `ko` | Fast European tertiary |
+| Whisper large-v3 | `services/onnx-whisper` | `0.8` | 99 languages | Lowest-weight secondary |
+
+Each HTTP transcriber declares its model's supported language codes through
+`Transcriber::supported_languages()`. The lists live beside ROVER in
+`crates/sap-processing/src/rover.rs` (`QWEN3_LANGUAGES`, `PARAKEET_LANGUAGES`,
+`WHISPER_LANGUAGES`). When the request names a language the model does not support, the
+multi-model transcriber skips that call instead of sending audio it cannot transcribe.
 
 Configure URLs with `SAP_ASR_PRIMARY_URL`, `SAP_ASR_TERTIARY_URL`, and `SAP_ASR_URL`
 (secondary). Weights use `SAP_ASR_PRIMARY_WEIGHT`, `SAP_ASR_TERTIARY_WEIGHT`, and
@@ -24,16 +30,33 @@ on a development corpus.
 
 ## Voting
 
-The transcriber runs configured models concurrently. Successful hypotheses are aligned at
-the word level using normalized alphanumeric text and weighted Levenshtein alignment.
-Each aligned slot sums model weights per word variant; the highest-weight variant wins,
-with confidence breaking ties. Consensus language is chosen the same way: reported
-languages are tallied by model weight instead of taking the first non-empty model. A word proposed by any model is retained so consensus stays
-inclusion-biased. A failed model attempt is omitted while remaining successes still
-produce a transcript; all models failing fails the work attempt.
+The transcriber runs configured models concurrently. Consensus language is chosen by
+weighted language vote: reported language tags are normalized to their base code (for
+example `zh-CN` and `zh` are the same language), and a model never votes when its reported
+language is outside its declared supported languages. Hypotheses are only merged within the
+consensus detected language, so a model that returns words from another language cannot
+inject them into the transcript. A model whose reported language is missing can still merge
+when it declares support for the consensus language (unrestricted models always qualify).
+
+Successful hypotheses are aligned using normalized alphanumeric text and weighted
+Levenshtein alignment. Space-delimited scripts are aligned by word; scripts without spaces
+between words (Han, kana, Thai, Lao, Khmer, Myanmar, and Tibetan) are split into character
+tokens for alignment. Regrouping preserves whether tokens had whitespace between them, so
+mixed-script words stay together, Han/kana text rejoins without spaces, and explicit
+separators in space-using scripts such as Thai and Lao are retained.
+Each aligned slot sums model weights per token variant; the highest-weight variant wins,
+with confidence breaking ties. A token proposed by any model is retained so consensus stays
+inclusion-biased; this single-model-word policy is intentional and tested. A failed or
+unsupported-language model attempt is omitted while remaining successes still produce a
+transcript; all models failing fails the work attempt.
 
 Primary ASR has no token timestamps, so its timestamps are distributed across decoded audio
-duration before voting. Secondary/tertiary token timestamps are used directly.
+duration and marked `estimated: true` before voting. Secondary/tertiary token timestamps are
+used directly and marked `estimated: false`. Consensus takes a word's timing from a
+real-timestamped vote in the slot whenever one exists, even if another model won the text
+vote. Words with only estimated timings are placed between their neighbouring timed words
+(or the audio bounds at the edges), and final word times are clamped to stay monotonic and
+non-overlapping.
 
 Qwen3 returns generated token log-probabilities, which are converted to per-word confidence.
 Parakeet returns token log-probabilities through sherpa-onnx and converts them per token.
@@ -41,8 +64,11 @@ The sherpa-onnx Whisper decoder does not expose log-probabilities, so Whisper to
 back to confidence 1.0. Confidence breaks equal-weight voting ties; model weights remain
 the primary ranking signal because confidence calibration differs between model families.
 
-The shared processing pipeline then runs optional diarization and snippet matching on the
-merged transcript.
+The shared processing pipeline decodes encoded input once to 16 kHz mono WAV and shares it
+with ASR and optional diarization; workers decode once when speaker matching is configured
+and reuse that borrowed canonical WAV for ASR, diarization, and speaker embedding clips.
+Long recordings still hold one full decoded WAV in memory plus a transient request/clip
+copy (~2x decoded size, ~700 MB for 3 hours at 16 kHz mono PCM16).
 
 ## Resumable stages
 
@@ -63,6 +89,8 @@ domain and language. See [eval/README.md](../eval/README.md) for the manifest an
 
 ## Current limits
 
-- ROVER alignment is word-based and does not do phoneme/lattice voting.
-- Primary timestamps are approximate when its words win.
+- ROVER aligns space-delimited text by word and no-space scripts by character; it does not
+  do phoneme or lattice voting or use a language model tokenizer.
+- Primary-only words and transcripts still carry estimated timings; there is no forced
+  aligner to refine them against the audio.
 - Model failures are best-effort; there is no per-model circuit breaker yet.

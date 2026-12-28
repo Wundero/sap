@@ -75,6 +75,7 @@ the path of the process handling real-time audio.
 | [Auth and quotas](docs/auth-and-quotas.md) | Credential, tenancy, quota, rates, breakers |
 | [Queues and retention](docs/queues-and-retention.md) | Partitions, priorities, NOTIFY, retention |
 | [SDK gaps](docs/sdk-gaps.md) | Future client capabilities |
+| [Releasing](docs/releasing.md) | Package versions, change files, release PRs |
 
 ## Repository layout
 

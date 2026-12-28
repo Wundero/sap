@@ -198,8 +198,15 @@ async fn serve_stream(
     }
 
     let mut tick = tokio::time::interval(Duration::from_millis(300));
-    loop {
+    let mut shutdown = state.shutdown.subscribe();
+    let mut reconnecting = false;
+    'stream: loop {
         let message = tokio::select! {
+            biased;
+            () = crate::shutdown::wait_for_drain(&mut shutdown) => {
+                reconnecting = true;
+                break 'stream;
+            }
             result = async {
                 match expires_at {
                     Some(deadline) => tokio::time::timeout_at(deadline, socket.recv())
@@ -414,6 +421,9 @@ async fn serve_stream(
             session = updated;
         }
     }
+    if reconnecting {
+        crate::session::send_reconnect(&mut socket).await;
+    }
 }
 
 async fn handle_draft(
@@ -466,8 +476,15 @@ async fn serve_events(
         Err(_) => return,
     }
     let mut tick = tokio::time::interval(Duration::from_millis(300));
+    let mut shutdown = state.shutdown.subscribe();
+    let mut reconnecting = false;
     loop {
         tokio::select! {
+            biased;
+            () = crate::shutdown::wait_for_drain(&mut shutdown) => {
+                reconnecting = true;
+                break;
+            }
             message = socket.recv() => {
                 match message {
                     Some(Ok(Message::Close(_))) | None => break,
@@ -503,6 +520,9 @@ async fn serve_events(
                 }
             }
         }
+    }
+    if reconnecting {
+        crate::session::send_reconnect(&mut socket).await;
     }
 }
 

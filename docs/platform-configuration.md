@@ -42,6 +42,7 @@ asr_primary_url = "http://vllm-qwen3-asr:8000" # Qwen3-ASR, weight 1.0
 asr_tertiary_url = "http://onnx-parakeet:8084" # Parakeet, weight 1.0
 asr_window_ms = 30000
 qa_flag_threshold = 0.7 # consensus utterance review threshold, 0..=1
+rolling_correction_concurrency = 1
 asr_primary_weight = 1.0
 asr_secondary_weight = 0.8
 asr_tertiary_weight = 1.0
@@ -92,6 +93,10 @@ secret_access_key = "..."
   threshold (default `0.7`, range `0..=1`). A job, session, or recording `policy` may set
   `qa_flag_threshold` to override it for that request. See
   [qa-calibration.md](qa-calibration.md).
+- `SAP_ROLLING_CORRECTION_CONCURRENCY` (alias `SAP_ROLLING_CORRECTION_MAX_CONCURRENCY`,
+  or `worker.rolling_correction_concurrency`) caps concurrent rolling-correction
+  re-transcription workers, bounding continuous background GPU load; default 1. Rolling
+  correction uses `SAP_ASR_PRIMARY_URL` when configured, otherwise the live transcriber.
 - `SAP_WORKER_QUEUES` selects queue partitions.
 - `SAP_LLM_URL`, `SAP_LLM_MODEL`, `SAP_LLM_API_KEY`, and `SAP_LLM_SYSTEM_PROMPT` configure
   conversation replies.

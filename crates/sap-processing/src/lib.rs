@@ -1,9 +1,11 @@
 //! Shared speech processing operations used by live and asynchronous callers.
 
+mod correction;
 mod provenance;
 pub mod qa;
 mod rover;
 
+pub use correction::diff_fast_vs_accurate;
 pub use provenance::{ModelInfo, ensure_model_provenance, merge_model_provenance};
 pub use rover::{
     PARAKEET_LANGUAGES, QWEN3_LANGUAGES, WHISPER_LANGUAGES, WeightedHypothesis, rover_vote,
@@ -1544,6 +1546,7 @@ impl Transcriber for PrimaryHttpTranscriber {
             .iter()
             .enumerate()
             .map(|(index, token)| Word {
+                id: uuid::Uuid::new_v4(),
                 start_ms: index as u64 * step,
                 end_ms: (index as u64 + 1) * step,
                 text: if index == 0 {
@@ -1919,6 +1922,7 @@ fn response_words(tokens: &[Token]) -> Vec<Word> {
         boundary = false;
         words.push((
             Word {
+                id: uuid::Uuid::new_v4(),
                 start_ms,
                 end_ms,
                 text: trimmed.to_owned(),
@@ -2130,6 +2134,7 @@ mod tests {
                     text: text.into(),
                     speaker: None,
                     words: vec![Word {
+                        id: uuid::Uuid::new_v4(),
                         start_ms: 0,
                         end_ms: 100,
                         text: text.into(),
@@ -2336,6 +2341,7 @@ mod tests {
             contested_spans: Vec::new(),
             words: vec![
                 Word {
+                    id: uuid::Uuid::new_v4(),
                     start_ms: 0,
                     end_ms: 400,
                     text: "hello".into(),
@@ -2343,6 +2349,7 @@ mod tests {
                     estimated: false,
                 },
                 Word {
+                    id: uuid::Uuid::new_v4(),
                     start_ms: 400,
                     end_ms: 900,
                     text: " world".into(),
@@ -2803,6 +2810,7 @@ mod tests {
                 .iter()
                 .enumerate()
                 .map(|(index, text)| Word {
+                    id: uuid::Uuid::new_v4(),
                     start_ms: index as u64 * 100,
                     end_ms: (index + 1) as u64 * 100,
                     text: (*text).to_owned(),

@@ -8,6 +8,8 @@ Status: **implemented foundation.** `@sam-audio/client-sdk` now exposes recordin
 - `RecordingObserver` follows `/v1/recordings/{id}/events/stream` with reconnect and durable `after` cursors; `GET /events?after=` is available for polling clients.
 - Session endpoints remain for conversation internals but delegate to the same recording upload/stream implementation.
 
+- `LiveRecordingController` and `RecordingObserver` apply durable rolling `correction` events to the provisional transcript using stable utterance/word IDs; final transcripts ignore late corrections. `applyCorrection` is exported for custom clients.
+
 ## Async upload, job, and result client
 
 - `RecordingsClient` supports complete file uploads with resumable, checksummed chunks and progress.

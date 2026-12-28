@@ -42,3 +42,12 @@ records with `model`, `version`, `purpose` (`asr`, `diarization`, or `embedding`
 model registry manifests. Multi-model consensus keeps failed model entries alongside the
 winning models, and diarization or speaker-matching stages record their models or the reason
 they were skipped. Older transcript JSON without the field deserializes with an empty list.
+
+## Rolling corrections
+
+Rolling-corrected live windows are stored as durable `correction` recording events rather
+than rewriting transcript rows. Each span refers to a stable utterance ID and, when the
+fast transcript has words, stable word IDs plus indices. Provisional transcript rows are
+never mutated by corrections, and a correction window is skipped if a final transcript
+already exists. Clients apply spans to the provisional transcript in event order; reconnect
+replays the durable event stream.

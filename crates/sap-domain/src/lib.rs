@@ -1,10 +1,16 @@
 //! Shared domain types for the speech platform.
 
+mod correction;
 mod identity;
 mod recording;
 mod session;
 mod transcript;
 
+pub use correction::{
+    CorrectionEvent, CorrectionKind, CorrectionMode, CorrectionRange, CorrectionSpan,
+    DEFAULT_WINDOW_LIFETIME_SECONDS, MAX_TURN_COUNT, MAX_WINDOW_LIFETIME_SECONDS, MIN_TURN_COUNT,
+    MIN_WINDOW_LIFETIME_SECONDS, RollingCorrectionConfig,
+};
 pub use identity::{ApiKeyId, AppId, PrincipalId, ResourceKind, ResourceOwner, TenantId};
 pub use recording::{
     RecordingId, RecordingPartStatus, RecordingSource, RecordingStatus, derive_recording_status,

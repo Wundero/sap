@@ -2646,11 +2646,12 @@ impl Store {
         Ok(result.rows_affected() > 0)
     }
 
-    /// Lists every speaker with its sample embeddings for matching.
-    #[tracing::instrument(level = "debug", skip_all)]
+    /// Lists every speaker with its sample embeddings from `embedding_model` for matching.
+    #[tracing::instrument(level = "debug", skip_all, fields(embedding_model))]
     pub async fn list_speakers_with_embeddings(
         &self,
         owner: ResourceOwner,
+        embedding_model: &str,
     ) -> Result<Vec<SpeakerWithEmbeddings>, StoreError> {
         let rows = sqlx::query(
             "SELECT id, external_id, display_name FROM speakers \
@@ -2671,6 +2672,7 @@ impl Store {
                 .list_speaker_samples(owner, speaker.id)
                 .await?
                 .into_iter()
+                .filter(|sample| sample.embedding_model == embedding_model)
                 .map(|sample| sample.embedding)
                 .collect();
             output.push(SpeakerWithEmbeddings {
@@ -3635,6 +3637,29 @@ mod tests {
                 .iter()
                 .all(|entry| entry.sample_id != sample)
         );
+        let second_audio = AudioObject {
+            id: AudioObjectId::new(),
+            destination: "local".into(),
+            object_key: format!("{}.wav", Uuid::new_v4()),
+            media_type: "audio/wav".into(),
+            size_bytes: 4,
+        };
+        store
+            .add_speaker_sample(owner, speaker, &second_audio, &[0.0, 1.0], "new-model")
+            .await
+            .unwrap();
+        let matching = store
+            .list_speakers_with_embeddings(owner, "new-model")
+            .await
+            .unwrap();
+        assert_eq!(matching.len(), 1);
+        assert_eq!(matching[0].embeddings, vec![vec![1.0, 0.0], vec![0.0, 1.0]]);
+        let missing = store
+            .list_speakers_with_embeddings(owner, "old-model-2")
+            .await
+            .unwrap();
+        assert_eq!(missing.len(), 1);
+        assert!(missing[0].embeddings.is_empty());
     }
 
     async fn queued_job(store: &Store) -> JobId {

@@ -442,7 +442,7 @@ fn overall_wer(system: &SystemReport) -> Option<(f64, u64, u64)> {
         ref_words += group.counts.ref_words;
         errors += group.counts.errors;
     }
-    (ref_words > 0).then(|| (errors as f64 / ref_words as f64, errors, ref_words))
+    (ref_words > 0).then_some((errors as f64 / ref_words as f64, errors, ref_words))
 }
 
 fn p95_latency(system: &SystemReport) -> Option<f64> {

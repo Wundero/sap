@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::Json;
@@ -10,8 +11,8 @@ use sap_domain::{
     DraftAnnotation, DraftMode, ResourceOwner, SessionId, Transcript, TranscriptStatus,
 };
 use sap_processing::{
-    AudioInput, StreamingAudioDecoder, TranscribePolicy, annotate_keyterms, audio_duration_ms,
-    decode_pcm16k, pcm16k_to_wav,
+    AudioInput, StreamingAudioDecoder, TranscribePolicy, Transcriber, annotate_keyterms,
+    audio_duration_ms, decode_pcm16k, pcm16k_to_wav,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -282,6 +283,7 @@ pub(crate) struct LiveSession {
     pending_pcm: Vec<i16>,
     processed_ms: u64,
     transcript: Transcript,
+    transcriber: Option<Arc<dyn Transcriber>>,
 }
 
 impl Drop for LiveSession {
@@ -296,6 +298,10 @@ impl LiveSession {
         owner: ResourceOwner,
         record: sap_store::SessionRecord,
     ) -> Result<Self, String> {
+        let transcriber = match &state.pipeline {
+            Some(runtime) => Some(runtime.current().await.asr.clone()),
+            None => state.live_transcriber.clone(),
+        };
         let spool_path = std::env::temp_dir().join(format!(
             "sap-live-{}-{}.audio",
             record.id,
@@ -378,6 +384,7 @@ impl LiveSession {
             pending_pcm,
             processed_ms,
             transcript,
+            transcriber,
         })
     }
 
@@ -400,7 +407,7 @@ impl LiveSession {
         &mut self,
         state: &AppState,
     ) -> Result<Option<(Transcript, Vec<i16>)>, String> {
-        let Some(transcriber) = state.live_transcriber.as_ref() else {
+        let Some(transcriber) = self.transcriber.clone() else {
             return Ok(None);
         };
         if let Some(decoder) = &mut self.decoder {

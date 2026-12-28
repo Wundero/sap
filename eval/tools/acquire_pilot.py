@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import tarfile
@@ -49,6 +50,7 @@ TARGET_CATEGORIES = (
     "clean",
     "noisy",
     "distant",
+    "speakerphone",
     "code_switching",
     "clinical",
 )
@@ -73,6 +75,93 @@ VARIANT_PRESETS = {
         "ffmpeg_args": ["-ar", "48000", "-ac", "1", "-c:a", "pcm_s16le"],
     },
 }
+
+
+# Deterministic synthetic degradations for noisy-room and speakerphone coverage.
+# They reuse an openly licensed source recording and keep its human-verified
+# reference text; generated audio stays under the external data directory.
+TRANSFORMS = {
+    "noisy": {
+        "description": "synthetic pink room-noise overlay (deterministic seed)",
+        "noise": "noisy",
+        "derivation": "synthetic_noise",
+        "extra": {"microphone": ["simulated_far_field"]},
+        "ffmpeg_inputs": [
+            "-f",
+            "lavfi",
+            "-i",
+            "anoisesrc=color=pink:amplitude=0.02:seed=1",
+        ],
+        "ffmpeg_filter": (
+            "[0:a][1:a]amix=inputs=2:duration=first:dropout_transition=0,"
+            "alimiter=limit=0.95[out]"
+        ),
+        "map": "[out]",
+    },
+    "speakerphone": {
+        "description": "simulated narrow-band speakerphone (band-limit and compression)",
+        "noise": "speakerphone",
+        "derivation": "speakerphone_simulated",
+        "extra": {"microphone": ["simulated_speakerphone"]},
+        "ffmpeg_filter": (
+            "highpass=f=300,lowpass=f=3400,"
+            "acompressor=threshold=-18dB:ratio=3:attack=5:release=80,"
+            "alimiter=limit=0.95"
+        ),
+    },
+}
+
+ALLOWED_THERAPY_SOURCES = {
+    "synthetic",
+    "acted",
+    "acted_mock",
+    "permitted",
+    "explicit_permission",
+}
+
+
+def resolve_transform(name):
+    if name not in TRANSFORMS:
+        raise RuntimeError(f"unknown audio transform {name!r}")
+    return TRANSFORMS[name]
+
+
+def transform_audio(source_bytes, transform_name):
+    transform = resolve_transform(transform_name)
+    ffmpeg = os.environ.get("FFMPEG", "ffmpeg")
+    with tempfile.TemporaryDirectory() as directory:
+        source_path = Path(directory) / "source.wav"
+        destination = Path(directory) / "output.wav"
+        source_path.write_bytes(source_bytes)
+        command = [
+            ffmpeg,
+            "-y",
+            "-loglevel",
+            "error",
+            "-i",
+            str(source_path),
+            *transform.get("ffmpeg_inputs", []),
+        ]
+        filter_graph = transform.get("ffmpeg_filter")
+        if filter_graph:
+            command.extend(["-filter_complex", filter_graph])
+        if transform.get("map"):
+            command.extend(["-map", transform["map"]])
+        command.extend(
+            ["-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(destination)]
+        )
+        try:
+            subprocess.run(command, check=True, capture_output=True, text=True)
+        except FileNotFoundError as error:
+            raise RuntimeError(
+                "ffmpeg is required to generate derived audio; install ffmpeg "
+                "or set FFMPEG to its path"
+            ) from error
+        except subprocess.CalledProcessError as error:
+            raise RuntimeError(
+                f"ffmpeg failed for transform {transform_name!r}: {error.stderr.strip()}"
+            ) from error
+        return destination.read_bytes()
 
 
 def fetch(url):
@@ -509,19 +598,25 @@ def parse_fleurs_tsv(content):
     return rows
 
 
-def select_fleurs_rows(rows, count):
+def select_fleurs_rows(rows, count, offset=0):
     """Pick distinct sentence prompts deterministically in TSV order.
 
     Column 0 is the parallel sentence id, not a speaker id. Selecting one clip
     per sentence avoids near-duplicate references; speaker identity is not
-    available from FLEURS metadata.
+    available from FLEURS metadata. `offset` skips earlier distinct sentences so
+    a dedicated item (for example a composed code-switching clip) can use a
+    different recording than the general read-speech items.
     """
     selected = []
     seen = set()
+    skipped = 0
     for row in rows:
         if row["sentence_id"] in seen:
             continue
         seen.add(row["sentence_id"])
+        if skipped < offset:
+            skipped += 1
+            continue
         selected.append(row)
         if len(selected) == count:
             break
@@ -605,7 +700,9 @@ def acquire_fleurs(source, data_dir):
             f"{revision}/{base}/audio/{config['split']}.tar.gz"
         )
         selected = select_fleurs_rows(
-            parse_fleurs_tsv(fetch_bytes(tsv_url)), wanted
+            parse_fleurs_tsv(fetch_bytes(tsv_url)),
+            wanted,
+            offset=int(config.get("offset", 0)),
         )
         if len(selected) < wanted:
             raise RuntimeError(
@@ -978,6 +1075,227 @@ def mix_audio_tracks(tracks):
         return transcode_to_pcm16(output.read_bytes())
 
 
+def decode_channel0_file(path):
+    """Decode any FFmpeg-supported recording to mono PCM16 using channel 0."""
+    ffmpeg = os.environ.get("FFMPEG", "ffmpeg")
+    with tempfile.TemporaryDirectory() as directory:
+        output = Path(directory) / "channel0.wav"
+        command = [
+            ffmpeg,
+            "-y",
+            "-loglevel",
+            "error",
+            "-i",
+            str(path),
+            "-af",
+            "pan=mono|c0=c0",
+            "-ar",
+            "16000",
+            "-ac",
+            "1",
+            "-c:a",
+            "pcm_s16le",
+            str(output),
+        ]
+        try:
+            subprocess.run(command, check=True, capture_output=True, text=True)
+        except FileNotFoundError as error:
+            raise RuntimeError(
+                "ffmpeg is required to decode AISHELL-4 audio; install ffmpeg "
+                "or set FFMPEG to its path"
+            ) from error
+        except subprocess.CalledProcessError as error:
+            raise RuntimeError(
+                f"ffmpeg failed decoding channel 0: {error.stderr.strip()}"
+            ) from error
+        return transcode_to_pcm16(output.read_bytes())
+
+
+def decode_channel0_bytes(audio, suffix=".flac"):
+    with tempfile.TemporaryDirectory() as directory:
+        source = Path(directory) / f"input{suffix}"
+        source.write_bytes(audio)
+        return decode_channel0_file(source)
+
+
+def clean_aishell_text(text):
+    text = text.replace('\\"', '"')
+    text = re.sub(r"<[^>]*>", "", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+_AISHELL_TIER = re.compile(r"item\s*\[\d+\]\s*:")
+_AISHELL_NAME = re.compile(r'^\s*name\s*=\s*"((?:[^"\\]|\\.)*)"', re.MULTILINE)
+_AISHELL_INTERVAL = re.compile(
+    r'xmin\s*=\s*([0-9.eE+-]+)\s+xmax\s*=\s*([0-9.eE+-]+)\s+'
+    r'text\s*=\s*"((?:[^"\\]|\\.)*)"',
+    re.DOTALL,
+)
+
+
+def parse_aishell_textgrid(content):
+    """Parse an AISHELL-4 TextGrid into speaker-labelled Chinese turns."""
+    text = content.decode("utf-8")
+    tier_matches = list(_AISHELL_TIER.finditer(text))
+    segments = []
+    speakers = set()
+    for index, match in enumerate(tier_matches):
+        end = (
+            tier_matches[index + 1].start()
+            if index + 1 < len(tier_matches)
+            else len(text)
+        )
+        block = text[match.end() : end]
+        name_match = _AISHELL_NAME.search(block)
+        speaker = (
+            clean_aishell_text(name_match.group(1)) if name_match else f"speaker-{index + 1}"
+        )
+        for interval in _AISHELL_INTERVAL.finditer(block):
+            words = clean_aishell_text(interval.group(3))
+            if not words or not any(character.isalnum() for character in words):
+                continue
+            start = float(interval.group(1))
+            finish = float(interval.group(2))
+            speakers.add(speaker)
+            segments.append(
+                {
+                    "language": "zh",
+                    "text": words,
+                    "speaker": speaker,
+                    "start_ms": int(round(start * 1000)),
+                    "end_ms": int(round(finish * 1000)),
+                }
+            )
+    segments.sort(key=lambda segment: (segment["start_ms"], segment["speaker"]))
+    return segments, len(speakers)
+
+
+def acquire_aishell4(source, data_dir):
+    data_dir = Path(data_dir)
+    license_info = license_record(source.get("license"), source["id"])
+    archive_url = source["archive_url"]
+    items = []
+    cached = [
+        cached_item(
+            spec["id"],
+            data_dir,
+            source_id=source["id"],
+            description_parts=(
+                f"AISHELL-4 test archive member {spec['meeting']}",
+                f"archive {archive_url}",
+            ),
+        )
+        for spec in source["items"]
+    ]
+    if all(cached):
+        return cached
+    needed = {
+        spec["meeting"]
+        for spec, existing in zip(source["items"], cached)
+        if existing is None
+    }
+    textgrids = {}
+    audio_paths = {}
+    with tempfile.TemporaryDirectory() as directory:
+        temporary = Path(directory)
+        with fetch(archive_url) as response:
+            with tarfile.open(fileobj=response, mode="r|gz") as archive:
+                for member in archive:
+                    if not member.isfile():
+                        continue
+                    member_path = Path(member.name)
+                    meeting = member_path.stem
+                    if meeting not in needed:
+                        continue
+                    if member_path.suffix == ".TextGrid":
+                        extracted = archive.extractfile(member)
+                        if extracted is not None:
+                            textgrids[meeting] = extracted.read()
+                    elif member_path.suffix.lower() in (".flac", ".wav"):
+                        extracted = archive.extractfile(member)
+                        if extracted is not None:
+                            destination = temporary / member_path.name
+                            with destination.open("wb") as output:
+                                shutil.copyfileobj(extracted, output)
+                            audio_paths[meeting] = destination
+                    if all(
+                        name in textgrids and name in audio_paths for name in needed
+                    ):
+                        break
+        missing = sorted(
+            name
+            for name in needed
+            if name not in textgrids or name not in audio_paths
+        )
+        if missing:
+            raise RuntimeError(
+                f"AISHELL-4 archive {archive_url} was missing meeting(s): "
+                + ", ".join(missing)
+            )
+        for index, spec in enumerate(source["items"]):
+            if cached[index] is not None:
+                items.append(cached[index])
+                continue
+            item_id = spec["id"]
+            meeting = spec["meeting"]
+            segments, speaker_count = parse_aishell_textgrid(textgrids[meeting])
+            if not segments:
+                raise RuntimeError(
+                    f"AISHELL-4 meeting {meeting!r} has no usable transcript turns"
+                )
+            channels, rate, pcm, audio = decode_channel0_file(audio_paths[meeting])
+            seconds = duration_seconds(rate, channels, 2, pcm)
+            default_tags = {
+                "length": length_label(seconds),
+                "noise": "distant",
+                "extra": {
+                    "speech": ["conversation"],
+                    "microphone": ["array_channel0"],
+                },
+            }
+            tags = merge_tags(default_tags, source.get("tags"), spec.get("tags"))
+            item = {
+                "id": item_id,
+                "domain": spec.get("domain", "meetings"),
+                "session": f"aishell4-{meeting}",
+                "split": spec.get("corpus_split", "test"),
+                "source_id": source["id"],
+                "speaker_count": speaker_count,
+                "tags": tags,
+                "audio": {"path": f"audio/{item_id}.wav"},
+                "source": {
+                    "description": (
+                        f"AISHELL-4 test archive member {meeting}; "
+                        f"archive {archive_url}; first channel decoded from "
+                        f"8-channel array recording to mono PCM16; speakers "
+                        f"{speaker_count}; duration {seconds:.1f}s; manual "
+                        "TextGrid transcript"
+                    ),
+                    "url": source.get("url", "https://openslr.org/111/"),
+                },
+                "license": license_info,
+                "reference": {"kind": "human_verified", "segments": segments},
+            }
+            if spec.get("allowed_uses") is not None:
+                item["allowed_uses"] = spec["allowed_uses"]
+            variants = [*source.get("variants", []), *spec.get("variants", [])]
+            items.append(
+                write_item(
+                    data_dir,
+                    audio,
+                    item,
+                    variants=variants,
+                    reference_external=spec.get(
+                        "reference_external", source.get("reference_external", True)
+                    ),
+                    reference_url=spec.get(
+                        "reference_url", source.get("reference_url")
+                    ),
+                )
+            )
+    return items
+
+
 def acquire_primock(source, data_dir):
     data_dir = Path(data_dir)
     license_info = license_record(source.get("license"), source["id"])
@@ -1017,7 +1335,13 @@ def acquire_primock(source, data_dir):
         default_tags = {
             "length": length_label(seconds),
             "noise": "clean",
-            "extra": {"speech": ["conversation"], "clinical": ["true"]},
+            "extra": {
+                "speech": ["conversation"],
+                "clinical": ["true"],
+                # PriMock57 is performed by actors as mock consultations; no
+                # real patient audio is used.
+                "recording_source": ["acted_mock"],
+            },
         }
         tags = merge_tags(default_tags, source.get("tags"), spec.get("tags"))
         item = {
@@ -1246,6 +1570,23 @@ def acquire_composed(spec, source_items, source, data_dir):
     repeat = int(spec.get("repeat", 1))
     if repeat < 1:
         raise RuntimeError("composed repeat must be positive")
+    target_split = spec.get("corpus_split", chosen[0]["split"])
+    if any(item["split"] != target_split for item in chosen):
+        raise RuntimeError(
+            f"composed item {spec['id']!r} crosses dev and test splits"
+        )
+    chosen_sessions = {item["session"] for item in chosen}
+    if len(chosen_sessions) == 1:
+        # Reusing one recording (for example repeated meetings) stays in the
+        # source session so uncertainty estimates do not treat it as independent.
+        composed_session = next(iter(chosen_sessions))
+    else:
+        composed_session = spec.get("session")
+        if not composed_session:
+            raise RuntimeError(
+                f"composed item {spec['id']!r} needs a session when joining "
+                "multiple source sessions"
+            )
     sequence = chosen * repeat
     source_ids = [item["id"] for item in sequence]
     description = (
@@ -1333,8 +1674,8 @@ def acquire_composed(spec, source_items, source, data_dir):
     item = {
         "id": item_id,
         "domain": spec.get("domain", "mixed"),
-        "session": spec["session"],
-        "split": spec.get("corpus_split", "test"),
+        "session": composed_session,
+        "split": target_split,
         "origin": "composed",
         "source_id": source["id"],
         "speaker_count": speaker_count,
@@ -1359,6 +1700,105 @@ def acquire_composed(spec, source_items, source, data_dir):
         variants=variants,
         reference_external=spec.get(
             "reference_external", source.get("reference_external", False)
+        ),
+        reference_url=spec.get("reference_url", source.get("reference_url")),
+    )
+
+
+def acquire_derived(spec, source_items, source, data_dir):
+    data_dir = Path(data_dir)
+    source_item_id = spec["item_id"]
+    source_item = next(
+        (item for item in source_items if item["id"] == source_item_id), None
+    )
+    if source_item is None:
+        raise RuntimeError(
+            f"derived item {spec['id']!r} references unknown source item "
+            f"{source_item_id!r}"
+        )
+    transform_name = spec.get("transform")
+    transform = resolve_transform(transform_name)
+    split = spec.get("corpus_split", source_item["split"])
+    if source_item["split"] != split:
+        raise RuntimeError(
+            f"derived item {spec['id']!r} would move {source_item_id!r} "
+            "across dev and test splits"
+        )
+    cached = cached_item(
+        spec["id"],
+        data_dir,
+        source_id=source["id"],
+        description_parts=(
+            f"derived {transform_name} audio from {source_item_id}",
+            "human-verified reference from source",
+        ),
+    )
+    if cached is not None:
+        return cached
+    audio = transform_audio(
+        (data_dir / source_item["audio"]["path"]).read_bytes(), transform_name
+    )
+    segments = copy.deepcopy(reference_segments(source_item, data_dir))
+    tags = merge_tags(
+        source_item.get("tags"),
+        {"noise": transform["noise"]},
+        spec.get("tags"),
+    )
+    extra = copy.deepcopy(tags.get("extra", {}))
+    for key, values in transform.get("extra", {}).items():
+        bucket = extra.setdefault(key, [])
+        for value in values:
+            if value not in bucket:
+                bucket.append(value)
+    for key, values in spec.get("extra_tags", {}).items():
+        bucket = extra.setdefault(key, [])
+        for value in values:
+            if value not in bucket:
+                bucket.append(value)
+    derived_from = extra.setdefault("derived_from", [])
+    if source_item_id not in derived_from:
+        derived_from.append(source_item_id)
+    derivation = extra.setdefault("derivation", [])
+    if transform["derivation"] not in derivation:
+        derivation.append(transform["derivation"])
+    tags["extra"] = extra
+    item_id = spec["id"]
+    description = (
+        f"{transform['description']} applied to source item {source_item_id}; "
+        f"{source_item.get('source', {}).get('description', '')}"
+    ).strip()
+    license_info = copy.deepcopy(
+        source_item.get("license") or license_record(source.get("license"), source["id"])
+    )
+    item = {
+        "id": item_id,
+        "domain": spec.get("domain", source_item.get("domain", "misc")),
+        "session": source_item["session"],
+        "split": split,
+        "origin": "composed",
+        "source_id": source["id"],
+        "speaker_count": source_item.get("speaker_count"),
+        "tags": tags,
+        "audio": {"path": f"audio/{item_id}.wav"},
+        "source": {
+            "description": description,
+            "url": source_item.get("source", {}).get(
+                "url", source.get("url", "")
+            ),
+        },
+        "license": license_info,
+        "reference": {"kind": "human_verified", "segments": segments},
+    }
+    if spec.get("allowed_uses") is not None:
+        item["allowed_uses"] = spec["allowed_uses"]
+    return write_item(
+        data_dir,
+        audio,
+        item,
+        variants=[*source.get("variants", []), *spec.get("variants", [])],
+        reference_external=spec.get(
+            "reference_external",
+            "file" in source_item.get("reference", {}),
         ),
         reference_url=spec.get("reference_url", source.get("reference_url")),
     )
@@ -1488,8 +1928,13 @@ def category_matches(item, category, data_dir=None):
         return bool({"over_1h", "over_2h"} & set(extra.get("duration") or []))
     if category == "long_over_2h":
         return "over_2h" in (extra.get("duration") or [])
-    if category in ("clean", "noisy", "distant"):
-        return tags.get("noise") == category
+    if category in ("clean", "noisy", "distant", "speakerphone"):
+        if tags.get("noise") == category:
+            return True
+        return category == "speakerphone" and any(
+            "speakerphone" in str(value).lower()
+            for value in extra.get("microphone") or []
+        )
     if category == "code_switching":
         if item.get("domain") == "mixed":
             return True
@@ -1589,6 +2034,18 @@ def validate_generated_manifest(manifest, data_dir=None):
                     f"item {item_id!r} has {item.get('speaker_count')} "
                     "speakers but lacks speaker turns"
                 )
+        if item.get("domain") in ("therapy", "clinical", "medical"):
+            extra = item.get("tags", {}).get("extra", {}) or {}
+            sources = {
+                value
+                for key in ("recording_source", "audio_origin", "consent")
+                for value in (extra.get(key) or [])
+            }
+            if not sources & ALLOWED_THERAPY_SOURCES:
+                raise RuntimeError(
+                    f"item {item_id!r} therapy-style audio must be synthetic, "
+                    "acted, or explicitly permitted"
+                )
 
 
 ADAPTERS = {
@@ -1597,6 +2054,7 @@ ADAPTERS = {
     "ami_full": acquire_ami_full,
     "primock": acquire_primock,
     "summe": acquire_summe,
+    "aishell4": acquire_aishell4,
 }
 
 
@@ -1635,6 +2093,21 @@ def build_manifest(spec, data_dir, existing_manifest=None):
             )
             items.append(item)
             print(f"composed {item['id']}")
+
+        for derived in spec.get("derived", []):
+            source_id = derived.get("source_id")
+            if source_id not in sources_by_id:
+                raise RuntimeError(
+                    f"derived item {derived.get('id')!r} needs a known source_id"
+                )
+            item = acquire_derived(
+                derived,
+                items_by_source.get(source_id, []),
+                sources_by_id[source_id],
+                data_dir,
+            )
+            items.append(item)
+            print(f"derived {item['id']}")
     finally:
         set_existing_manifest(None)
 

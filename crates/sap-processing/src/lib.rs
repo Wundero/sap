@@ -31,8 +31,9 @@ use std::io::Cursor;
 use async_trait::async_trait;
 use sap_audio::{io::AudioData, vad::VadDetector};
 use sap_domain::{
-    FindReplaceEntry, KeytermEntry, Speaker, Transcript, TranscriptStatus, Utterance, Word,
-    validate_find_replace, validate_keyterms, validate_prompt,
+    FindReplaceEntry, KeytermEntry, MAX_CHANNEL_SPEAKERS, Speaker, Transcript, TranscriptStatus,
+    Utterance, Word, validate_find_replace, validate_keyterms, validate_prompt,
+    validate_speaker_ids, validate_speaker_labels,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -148,6 +149,7 @@ impl TranscribePolicy {
         if let Some(find_replace) = &self.find_replace {
             validate_find_replace(find_replace)?;
         }
+        self.validate_speaker_settings()?;
         modes::validate_mode(self.mode.as_deref())?;
         if self.mode.is_some() {
             let resolved = self.resolved();
@@ -157,6 +159,33 @@ impl TranscribePolicy {
             }
             if let Some(find_replace) = &resolved.find_replace {
                 validate_find_replace(find_replace)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn validate_speaker_settings(&self) -> Result<(), String> {
+        validate_speaker_ids(&self.speaker_ids)?;
+        if let Some(labels) = &self.speaker_labels {
+            validate_speaker_labels(labels)?;
+        }
+        validate_speaker_threshold(self.speaker_match_threshold, None)?;
+        if let Some(channels) = &self.channel_speakers {
+            if channels.len() > MAX_CHANNEL_SPEAKERS {
+                return Err(format!(
+                    "channel_speakers must contain at most {MAX_CHANNEL_SPEAKERS} entries"
+                ));
+            }
+            for (index, channel) in channels.iter().enumerate() {
+                if let Some(ids) = &channel.speaker_ids {
+                    validate_speaker_ids(ids)
+                        .map_err(|error| format!("channel_speakers[{index}]: {error}"))?;
+                }
+                if let Some(labels) = &channel.speaker_labels {
+                    validate_speaker_labels(labels)
+                        .map_err(|error| format!("channel_speakers[{index}]: {error}"))?;
+                }
+                validate_speaker_threshold(channel.speaker_match_threshold, Some(index))?;
             }
         }
         Ok(())
@@ -218,6 +247,26 @@ impl TranscribePolicy {
             .as_deref()
             .is_some_and(|prompt| !prompt.trim().is_empty())
     }
+}
+
+fn validate_speaker_threshold(
+    threshold: Option<f32>,
+    channel: Option<usize>,
+) -> Result<(), String> {
+    let Some(threshold) = threshold else {
+        return Ok(());
+    };
+    if !(0.0..=1.0).contains(&threshold) {
+        return Err(match channel {
+            Some(index) => {
+                format!(
+                    "channel_speakers[{index}]: speaker_match_threshold must be between 0 and 1"
+                )
+            }
+            None => "speaker_match_threshold must be between 0 and 1".into(),
+        });
+    }
+    Ok(())
 }
 
 /// Validates a raw JSON processing policy from an API request.
@@ -951,6 +1000,9 @@ fn assign_speakers(utterances: &mut Vec<Utterance>, turns: &[DiarizationTurn]) {
             result.push(utterance);
             continue;
         }
+        let aligned = groups
+            .iter()
+            .all(|(_, group)| group.iter().all(|(_, offset)| offset.is_some()));
         let mut previous_end = 0usize;
         for (index, (speaker, group)) in groups.into_iter().enumerate() {
             let start_ms = group
@@ -959,22 +1011,20 @@ fn assign_speakers(utterances: &mut Vec<Utterance>, turns: &[DiarizationTurn]) {
             let end_ms = group
                 .last()
                 .map_or(utterance.end_ms, |(word, _)| word.end_ms);
-            let group_end = group
-                .last()
-                .and_then(|(_, offset)| offset.map(|(_, end)| end));
-            let text = match group_end {
-                Some(end) => {
-                    let start = if index == 0 { 0 } else { previous_end };
-                    previous_end = end;
-                    utterance
-                        .text
-                        .get(start..end)
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| {
-                            group.iter().map(|(word, _)| word.text.as_str()).collect()
-                        })
-                }
-                None => group.iter().map(|(word, _)| word.text.as_str()).collect(),
+            let text = if aligned {
+                let end = group
+                    .last()
+                    .and_then(|(_, offset)| offset.map(|(_, end)| end))
+                    .unwrap_or(previous_end);
+                let start = if index == 0 { 0 } else { previous_end };
+                previous_end = end;
+                utterance
+                    .text
+                    .get(start..end)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| group.iter().map(|(word, _)| word.text.as_str()).collect())
+            } else {
+                group.iter().map(|(word, _)| word.text.as_str()).collect()
             };
             let words = group.into_iter().map(|(word, _)| word).collect();
             result.push(Utterance {
@@ -2484,6 +2534,54 @@ mod tests {
         assert_eq!(utterances[1].text, " world");
     }
 
+    #[test]
+    fn split_with_incomplete_word_alignment_falls_back_to_word_text() {
+        let turns = vec![
+            DiarizationTurn {
+                start_ms: 0,
+                end_ms: 500,
+                speaker: "a".into(),
+            },
+            DiarizationTurn {
+                start_ms: 500,
+                end_ms: 1000,
+                speaker: "b".into(),
+            },
+        ];
+        let mut utterances = vec![Utterance {
+            id: uuid::Uuid::new_v4(),
+            start_ms: 0,
+            end_ms: 1000,
+            text: "hello world".into(),
+            speaker: None,
+            words: vec![
+                Word {
+                    start_ms: 0,
+                    end_ms: 400,
+                    text: "hello".into(),
+                    confidence: None,
+                },
+                Word {
+                    start_ms: 400,
+                    end_ms: 500,
+                    text: " ...".into(),
+                    confidence: None,
+                },
+                Word {
+                    start_ms: 500,
+                    end_ms: 1000,
+                    text: " world".into(),
+                    confidence: None,
+                },
+            ],
+            keyterms: Vec::new(),
+        }];
+        assign_speakers(&mut utterances, &turns);
+        assert_eq!(utterances.len(), 2);
+        assert_eq!(utterances[0].text, "hello ...");
+        assert_eq!(utterances[1].text, " world");
+    }
+
     #[tokio::test]
     async fn utterances_without_words_use_overlap_for_one_speaker() {
         let turns = vec![
@@ -2744,6 +2842,53 @@ mod tests {
         let error = validate_policy_json(&oversized_mode_find_replace).unwrap_err();
         assert!(error.contains("at most"));
 
+        let mut many_labels = serde_json::Map::new();
+        for index in 0..=sap_domain::MAX_SPEAKER_LABELS {
+            many_labels.insert(format!("speaker-{index}"), "Label".into());
+        }
+        let error =
+            validate_policy_json(&serde_json::json!({"speaker_labels": many_labels})).unwrap_err();
+        assert!(error.contains("at most"));
+
+        let error = validate_policy_json(&serde_json::json!({
+            "speaker_labels": {"alice": secret.repeat(20)}
+        }))
+        .unwrap_err();
+        assert!(error.contains("values must not exceed"));
+        assert!(!error.contains(secret));
+
+        let error = validate_policy_json(&serde_json::json!({
+            "speaker_ids": ["alice", &secret.repeat(20)]
+        }))
+        .unwrap_err();
+        assert!(error.contains("exceeds"));
+        assert!(!error.contains(secret));
+
+        let too_many_channels = serde_json::json!({
+            "channel_speakers": vec![serde_json::json!({}); sap_domain::MAX_CHANNEL_SPEAKERS + 1]
+        });
+        let error = validate_policy_json(&too_many_channels).unwrap_err();
+        assert!(error.contains("at most"));
+
+        let error = validate_policy_json(&serde_json::json!({
+            "channel_speakers": [{"speaker_labels": {"alice": secret.repeat(20)}}]
+        }))
+        .unwrap_err();
+        assert!(error.contains("channel_speakers[0]"));
+        assert!(!error.contains(secret));
+
+        let error = validate_policy_json(&serde_json::json!({
+            "speaker_match_threshold": 2.0
+        }))
+        .unwrap_err();
+        assert!(error.contains("between 0 and 1"));
+
+        let error = validate_policy_json(&serde_json::json!({
+            "channel_speakers": [{"speaker_match_threshold": -0.1}]
+        }))
+        .unwrap_err();
+        assert!(error.contains("channel_speakers[0]"));
+
         let secret_mode = format!("{secret}-mode");
         let unknown_mode =
             validate_policy_json(&serde_json::json!({"mode": secret_mode})).unwrap_err();
@@ -2759,6 +2904,14 @@ mod tests {
                 {"key": "CBT", "value": "cognitive behavioural therapy", "replace": true},
                 {"key": "see BT", "value": "CBT", "replace": false, "keys": ["see bee tee"]}
             ],
+            "speaker_ids": ["customer-123"],
+            "speaker_labels": {"customer-123": "Clinician"},
+            "speaker_match_threshold": 0.7,
+            "channel_speakers": [{
+                "speaker_ids": ["customer-123"],
+                "speaker_labels": {"customer-123": "Channel 0"},
+                "replace_labels_in_transcript": false
+            }],
             "queue": "premium",
             "priority": 2
         });

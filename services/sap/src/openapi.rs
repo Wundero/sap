@@ -287,7 +287,9 @@ fn schemas() -> Value {
                                 "display_name": {"type": ["string", "null"]},
                                 "candidate_names": {
                                     "type": ["array", "null"],
-                                    "items": {"type": "string"},
+                                    "description": "Spoken names to replace with the speaker's resolved label. Limited to 128 entries of 128 characters each (2048 characters total) with no empty or case-folded duplicates.",
+                                    "maxItems": 128,
+                                    "items": {"type": "string", "maxLength": 128},
                                     "default": []
                                 },
                                 "grant": {
@@ -306,7 +308,8 @@ fn schemas() -> Value {
                                 "external_id": {"type": "string"},
                                 "candidate_names": {
                                     "type": "array",
-                                    "items": {"type": "string"}
+                                    "maxItems": 128,
+                                    "items": {"type": "string", "maxLength": 128}
                                 },
                                 "grant": {"$ref": "#/components/schemas/CreatedGrant"}
                             }
@@ -320,7 +323,8 @@ fn schemas() -> Value {
                                 "display_name": {"type": ["string", "null"]},
                                 "candidate_names": {
                                     "type": "array",
-                                    "items": {"type": "string"}
+                                    "maxItems": 128,
+                                    "items": {"type": "string", "maxLength": 128}
                                 },
                                 "samples": {
                                     "type": "array",
@@ -569,12 +573,15 @@ fn schemas() -> Value {
                                     "max_speakers": {"type": ["integer", "null"], "minimum": 0},
                                     "speaker_ids": {
                                         "type": ["array", "null"],
-                                        "items": {"type": "string"}
+                                        "maxItems": 128,
+                                        "items": {"type": "string", "maxLength": 128}
                                     },
                                     "speaker_match_threshold": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
                                     "speaker_labels": {
                                         "type": ["object", "null"],
-                                        "additionalProperties": {"type": "string"}
+                                        "maxProperties": 128,
+                                        "propertyNames": {"maxLength": 128},
+                                        "additionalProperties": {"type": "string", "maxLength": 128}
                                     },
                                     "replace_labels_in_transcript": {"type": ["boolean", "null"]}
                                 }
@@ -582,22 +589,29 @@ fn schemas() -> Value {
                             "TranscribePolicy": {
                                 "type": "object",
                                 "additionalProperties": true,
-                                "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings.",
+                                "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 speaker ids or label entries per list/map, and 128 characters per id or label.",
                                 "properties": {
                                     "language": {"type": ["string", "null"]},
                                     "min_speakers": {"type": ["integer", "null"], "minimum": 0},
                                     "max_speakers": {"type": ["integer", "null"], "minimum": 0},
                                     "stream_id": {"type": ["integer", "null"], "minimum": 0, "maximum": 65535},
                                     "channel_index": {"type": ["integer", "null"], "minimum": 0, "maximum": 65535},
-                                    "speaker_ids": {"type": "array", "items": {"type": "string"}},
+                                    "speaker_ids": {
+                                        "type": "array",
+                                        "maxItems": 128,
+                                        "items": {"type": "string", "maxLength": 128}
+                                    },
                                     "speaker_match_threshold": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
                                     "speaker_labels": {
                                         "type": ["object", "null"],
-                                        "additionalProperties": {"type": "string"}
+                                        "maxProperties": 128,
+                                        "propertyNames": {"maxLength": 128},
+                                        "additionalProperties": {"type": "string", "maxLength": 128}
                                     },
                                     "replace_labels_in_transcript": {"type": "boolean", "default": true},
                                     "channel_speakers": {
                                         "type": ["array", "null"],
+                                        "maxItems": 64,
                                         "items": {"$ref": "#/components/schemas/ChannelSpeakers"}
                                     },
                                     "draft_hints": {"type": "boolean", "default": false},
@@ -2193,6 +2207,29 @@ mod tests {
         );
         assert!(
             schemas["CreateSpeaker"]["properties"]["candidate_names"]["items"]["type"] == "string"
+        );
+        assert_eq!(
+            schemas["CreateSpeaker"]["properties"]["candidate_names"]["maxItems"],
+            128
+        );
+        assert_eq!(
+            schemas["CreateSpeaker"]["properties"]["candidate_names"]["items"]["maxLength"],
+            128
+        );
+        assert_eq!(policy["properties"]["speaker_ids"]["maxItems"], 128);
+        assert_eq!(
+            policy["properties"]["speaker_ids"]["items"]["maxLength"],
+            128
+        );
+        assert_eq!(policy["properties"]["speaker_labels"]["maxProperties"], 128);
+        assert_eq!(
+            policy["properties"]["speaker_labels"]["additionalProperties"]["maxLength"],
+            128
+        );
+        assert_eq!(policy["properties"]["channel_speakers"]["maxItems"], 64);
+        assert_eq!(
+            schemas["ChannelSpeakers"]["properties"]["speaker_labels"]["additionalProperties"]["maxLength"],
+            128
         );
         assert_eq!(policy["properties"]["prompt"]["maxLength"], 512);
         assert_eq!(

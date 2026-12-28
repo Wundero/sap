@@ -3126,6 +3126,7 @@ pub async fn create_speaker_tx(
             "external_id must not be empty".into(),
         ));
     }
+    sap_domain::validate_candidate_names(candidate_names).map_err(StoreError::Validation)?;
     sqlx::query(
         "INSERT INTO speakers \
          (id, external_id, display_name, candidate_names, tenant_id, app_id) \

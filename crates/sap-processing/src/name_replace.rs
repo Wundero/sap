@@ -62,6 +62,7 @@ pub fn replace_names_in_utterances(utterances: &mut [Utterance], resolved: &[Res
     let mut canonicals: Vec<String> = Vec::new();
     let mut patterns: Vec<Vec<String>> = Vec::new();
     let mut replacements: Vec<String> = Vec::new();
+    let mut seen_patterns: HashSet<String> = HashSet::new();
     for speaker in resolved {
         if speaker.resolved_label.is_empty() {
             continue;
@@ -69,7 +70,11 @@ pub fn replace_names_in_utterances(utterances: &mut [Utterance], resolved: &[Res
         let label_folded = fold(&speaker.resolved_label);
         for name in &speaker.candidate_names {
             let folded = fold(name);
-            if folded.is_empty() || ambiguous.contains(&folded) || folded == label_folded {
+            if folded.is_empty()
+                || ambiguous.contains(&folded)
+                || folded == label_folded
+                || !seen_patterns.insert(folded)
+            {
                 continue;
             }
             canonicals.push(name.clone());

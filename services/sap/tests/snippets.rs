@@ -53,6 +53,24 @@ async fn speaker_sample_api_stores_computes_and_deletes_sample() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let client = reqwest::Client::new();
 
+    for candidate_names in [
+        serde_json::json!([" "]),
+        serde_json::json!(["Dr. Test", "dr. test"]),
+        serde_json::json!(["x".repeat(129)]),
+        serde_json::json!(vec!["name"; 129]),
+    ] {
+        let rejected = client
+            .post(format!("http://{address}/v1/speakers"))
+            .json(&serde_json::json!({
+                "external_id": uuid::Uuid::new_v4().to_string(),
+                "candidate_names": candidate_names,
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), reqwest::StatusCode::BAD_REQUEST);
+    }
+
     let speaker: Value = client
         .post(format!("http://{address}/v1/speakers"))
         .json(&serde_json::json!({

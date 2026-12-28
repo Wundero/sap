@@ -412,6 +412,33 @@ describe("generated Zod contracts", () => {
         candidate_names: ["Dr. Alice Smith", "Alice Smith"],
       }).success,
     ).toBe(true);
+    expect(
+      generatedZod.CreateSpeakerSchema.safeParse({
+        external_id: "alice",
+        candidate_names: ["x".repeat(129)],
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.CreateSpeakerSchema.safeParse({
+        external_id: "alice",
+        candidate_names: Array.from({ length: 129 }, (_, index) => `name-${index}`),
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        speaker_labels: { alice: "x".repeat(129) },
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        channel_speakers: Array.from({ length: 65 }, () => ({})),
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        channel_speakers: [{ speaker_labels: { alice: "x".repeat(129) } }],
+      }).success,
+    ).toBe(false);
   });
 
   test("generated Zod source is up to date with openapi/public.json", () => {

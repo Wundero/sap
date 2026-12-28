@@ -70,10 +70,18 @@ consistent. A candidate name shared by matched speakers with different resolved 
 left unchanged. Set `replace_labels_in_transcript: false` to keep spoken names untouched.
 `channel_speakers` may supply per-channel speaker settings (`min_speakers`, `max_speakers`,
 `speaker_ids`, `speaker_match_threshold`, `speaker_labels`, `replace_labels_in_transcript`);
-absent fields fall back to the request's top-level policy.
+absent fields fall back to the request's top-level policy. Channel overrides apply to
+asynchronous worker jobs (including closed sessions); provisional live windows use only
+the top-level session policy.
+
+Candidate names, speaker ids, speaker labels, and channel settings are bounded: up to 128
+candidate names of 128 characters each (2048 characters total, no empty or case-folded
+duplicate names), 64 channel entries, 128 ids or label entries per list/map, and 128
+characters per id or label.
 
 ## Current limits
 
+- There is no speaker update endpoint; candidate names are set when a speaker is created.
 - Matching runs in the asynchronous worker; provisional live transcripts do not match
   snippets yet.
 - Embeddings are stored as a float array in Postgres; moving to pgvector and approximate

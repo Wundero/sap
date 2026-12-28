@@ -1045,6 +1045,32 @@ mod tests {
         assert_eq!(utterance["speaker"]["name"], "ChannelClinician");
         assert_eq!(utterance["text"], "thanks ChannelClinician");
 
+        // Opting out of replacement still resolves the speaker label.
+        let mut labels = serde_json::Map::new();
+        labels.insert(external_id.clone(), serde_json::json!("Clinician"));
+        let job = queue_speaker_job(
+            &store,
+            &local,
+            serde_json::json!({
+                "language": "en",
+                "speaker_labels": labels,
+                "replace_labels_in_transcript": false
+            }),
+            "no-replace",
+        )
+        .await;
+        assert!(run_once(&store, &handler, &options).await.unwrap());
+        let result = store
+            .get_job(crate::auth::LOCAL_OWNER, job)
+            .await
+            .unwrap()
+            .unwrap()
+            .result
+            .unwrap();
+        let utterance = &result["utterances"][0];
+        assert_eq!(utterance["speaker"]["name"], "Clinician");
+        assert_eq!(utterance["text"], "thanks Dr. Alice Smith");
+
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 
@@ -1711,7 +1737,7 @@ mod tests {
         let audio_stores = local_registry(&local);
         let external_id = format!("speaker-{}", uuid::Uuid::new_v4());
         let speaker_id = store
-            .create_speaker(crate::auth::LOCAL_OWNER, &external_id, Some("Alex"))
+            .create_speaker(crate::auth::LOCAL_OWNER, &external_id, Some("Alex"), &[])
             .await
             .unwrap();
         let sample_audio = AudioObject {

@@ -133,7 +133,11 @@ function convertObject(schema, depth) {
   if (names.length === 0) {
     if (schema.additionalProperties === false) return "z.object({}).strict()";
     if (schema.additionalProperties && typeof schema.additionalProperties === "object") {
-      return `z.record(z.string(), ${convert(schema.additionalProperties, depth)})`;
+      const key =
+        schema.propertyNames?.maxLength !== undefined
+          ? `z.string().max(${schema.propertyNames.maxLength})`
+          : "z.string()";
+      return `z.record(${key}, ${convert(schema.additionalProperties, depth)})`;
     }
     return "z.record(z.string(), z.unknown())";
   }

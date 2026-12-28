@@ -23,7 +23,7 @@ jobs:
   scout:
     name: Scan model sources
     if: github.repository == 'Wundero/sap'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
     steps:
@@ -54,7 +54,7 @@ jobs:
     name: Open review artifacts
     needs: scout
     if: github.repository == 'Wundero/sap' && (github.event_name != 'workflow_dispatch' || inputs.dry_run != true)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     permissions:
       contents: write
       pull-requests: write

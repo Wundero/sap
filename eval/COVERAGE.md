@@ -58,6 +58,48 @@ needs a new source or review.
 | fr | `clinical` | 1 | 0 | 1 | No verified source |
 | es | `clinical` | 1 | 0 | 1 | No verified source |
 
+## Additional languages (corpus-v1)
+
+The expanded spec adds FLEURS read speech for every language Qwen3-ASR or Parakeet v3
+supports. Priority languages (`zh` Mandarin, `hi` Hindi, `ko` Korean) are listed first,
+followed by the remaining shared, Qwen-only, and Parakeet-only languages. FLEURS is
+attributed as "Google FLEURS speech corpus, CC BY 4.0".
+
+| Language(s) | `read_speech` target | Planned (P) | `short`/`clean` target | `conversation_3plus` target | Planned (P) | Multi-speaker gap | Main source |
+|---|---:|---:|---:|---:|---:|---|---|
+| zh (Mandarin) | 8 | 8 | 8 | 1 | 6 | — | FLEURS; AISHELL-4 test meetings |
+| hi (Hindi) | 8 | 8 | 8 | 1 | 0 | 1 | FLEURS only |
+| ko (Korean) | 8 | 8 | 8 | 1 | 0 | 1 | FLEURS only |
+| de, it, pt, nl, pl, ru, sv, da, fi, cs, el, hu, ro | 8 each | 8 each | 8 each | 0 | 0 | Not targeted; read speech only | FLEURS dev/test |
+| yue, ja, ar, tr, vi, th, id, ms, fil, fa, mk | 8 each | 8 each | 8 each | 0 | 0 | Not targeted; read speech only | FLEURS dev/test |
+| bg, hr, et, lv, lt, mt, sk, sl, uk | 8 each | 8 each | 8 each | 0 | 0 | Not targeted; read speech only | FLEURS dev/test |
+
+Mandarin additionally has `medium` target 1 (planned 6) and `distant` target 1 (planned
+6) met by the six AISHELL-4 test meetings, which have 4-8 speakers each, manual TextGrid
+turns and words, and `speaker_count` recorded per item. AISHELL-4 is attributed as
+"AISHELL-4 Mandarin meeting corpus (Beijing Shell Shell Technology Co., Ltd. / AISHELL),
+CC BY-SA 4.0". The source is CC BY-SA 4.0; its audio and externalized reference files stay
+under the external data directory and are never committed to this repository.
+
+### Additional gaps
+
+- **Multi-speaker languages:** only Mandarin has a configured open multi-speaker source
+  (AISHELL-4 test meetings, test split only because the training archives are huge).
+  Hindi and Korean conversation targets are gaps, and the other 33 additional languages
+  have read speech only. FLEURS publishes single-speaker clips and no speaker IDs, so it
+  cannot fill conversation targets.
+- **AISHELL-4 archive scope:** only `test.tar.gz` is downloaded (about 4.9 GiB); all six
+  included meetings are in the `test` split, so Mandarin conversations have no separate
+  `dev` sessions from AISHELL-4. Each meeting is decoded from channel 0 of the 8-channel
+  array recording to mono, not from a beamformed or multi-channel reference mix.
+- **Space-less languages:** Mandarin, Cantonese, Japanese, and Thai are scored by
+  character; Hindi and Korean are scored by word. Spaced and unspaced languages are
+  reported separately and never averaged together.
+- **Model coverage:** Parakeet v3 does not support Mandarin, Cantonese, Hindi, Korean, or
+  the other Qwen-only languages; Qwen3-ASR does not support the nine Parakeet-only
+  languages. Reports mark those model/language groups `unsupported` instead of scoring
+  them. Whisper's language list is not restricted in the checked-in model files.
+
 ## Gaps and limitations
 
 - **Spanish-only conversations:** no openly licensed Spanish-only corpus with speaker labels
@@ -88,7 +130,8 @@ needs a new source or review.
 
 | Source | Licence | Status | Evidence and notes |
 |---|---|---|---|
-| FLEURS | CC BY 4.0 | Used | Dataset card declares CC BY 4.0. Column 0 of the TSV is a shared sentence id, not a speaker id. |
+| FLEURS | CC BY 4.0 | Used | Dataset card declares CC BY 4.0; attribution "Google FLEURS speech corpus, CC BY 4.0". Column 0 of the TSV is a shared sentence id, not a speaker id. |
+| AISHELL-4 | CC BY-SA 4.0 | Used | OpenSLR SLR111 declares CC BY-SA 4.0; attribution "AISHELL-4 Mandarin meeting corpus (Beijing Shell Shell Technology Co., Ltd. / AISHELL), CC BY-SA 4.0". Only `test.tar.gz` is downloaded; audio and TextGrid reference text stay outside git (reference text externalized), so no adapted AISHELL-4 data is distributed in the repository. |
 | AMI | CC BY 4.0 | Used | AMI licence page states corpus and annotations are CC BY 4.0; manual word annotations. |
 | SUMM-RE | CC BY-SA 4.0 | Used | Dataset card and LPL README declare CC BY-SA 4.0; reference text is stored under `data_dir/references/`, not committed. |
 | PriMock57 | CC BY 4.0 | Used | `LICENSE.md` is CC BY 4.0; mock consultations, manual TextGrid transcripts. |

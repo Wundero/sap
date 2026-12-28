@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::manifest::{Corpus, ReferenceKind, Split};
-use crate::normalize::NORMALIZATION_VERSION;
+use crate::normalize::{NORMALIZATION_VERSION, ScoringUnit, same_language, scoring_unit};
 use crate::runner::RunRecord;
 use crate::score::{Counts, score_item};
 use crate::stats::{Interval, bootstrap_difference, bootstrap_wer};
@@ -48,6 +48,9 @@ pub struct GroupReport {
     pub domain: String,
     /// Reference language tag.
     pub language: String,
+    /// Unit scored for this language (words or characters).
+    #[serde(default)]
+    pub unit: ScoringUnit,
     /// Seeded sessions contributing words.
     pub sessions: usize,
     /// Reference-word and error totals.
@@ -76,6 +79,20 @@ pub struct SystemReport {
     pub missing_items: usize,
     /// Human-referenced items whose reference had no scoreable words.
     pub unscoreable_items: usize,
+    /// Groups this system does not support, excluded from scoring.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unsupported_groups: Vec<UnsupportedGroup>,
+}
+
+/// A domain and language a model does not support.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnsupportedGroup {
+    /// Audio domain.
+    pub domain: String,
+    /// Unsupported reference language tag.
+    pub language: String,
+    /// Human-referenced items with this unsupported language.
+    pub items: usize,
 }
 
 /// An expected domain and language combination with no scored corpus item.
@@ -125,6 +142,7 @@ struct Evidence {
     contributions: Vec<Contribution>,
     missing_items: usize,
     unscoreable_items: usize,
+    unsupported: BTreeMap<GroupKey, usize>,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -218,19 +236,40 @@ pub fn report_split(
     });
     let names = system_order(run);
 
+    let capabilities = system_languages(run);
     let current: BTreeMap<&str, Evidence> = names
         .iter()
-        .map(|name| (name.as_str(), collect_evidence(corpus, run, name, split)))
+        .map(|name| {
+            (
+                name.as_str(),
+                collect_evidence(
+                    corpus,
+                    run,
+                    name,
+                    split,
+                    capabilities.get(name.as_str()).and_then(Option::as_deref),
+                ),
+            )
+        })
         .collect();
     let previous: BTreeMap<&str, Evidence> = baseline
         .map(|baseline| {
+            let baseline_capabilities = system_languages(baseline);
             names
                 .iter()
                 .filter(|name| baseline.systems.contains_key(*name))
                 .map(|name| {
                     (
                         name.as_str(),
-                        collect_evidence(corpus, baseline, name, split),
+                        collect_evidence(
+                            corpus,
+                            baseline,
+                            name,
+                            split,
+                            baseline_capabilities
+                                .get(name.as_str())
+                                .and_then(Option::as_deref),
+                        ),
                     )
                 })
                 .collect()
@@ -307,6 +346,7 @@ pub fn report_split(
             groups.push(GroupReport {
                 domain: group.domain.clone(),
                 language: group.language.clone(),
+                unit: scoring_unit(&group.language),
                 sessions: sessions.len(),
                 counts,
                 wer,
@@ -322,6 +362,15 @@ pub fn report_split(
             groups,
             missing_items: evidence.missing_items,
             unscoreable_items: evidence.unscoreable_items,
+            unsupported_groups: evidence
+                .unsupported
+                .iter()
+                .map(|(group, items)| UnsupportedGroup {
+                    domain: group.domain.clone(),
+                    language: group.language.clone(),
+                    items: *items,
+                })
+                .collect(),
         });
     }
 
@@ -354,11 +403,51 @@ fn system_order(run: &RunRecord) -> Vec<String> {
     names
 }
 
+fn system_languages(run: &RunRecord) -> BTreeMap<String, Option<Vec<String>>> {
+    let mut languages = BTreeMap::new();
+    let mut unrestricted = false;
+    let mut consensus: Vec<String> = Vec::new();
+    for model in &run.models {
+        languages.insert(model.name.clone(), model.languages.clone());
+        match &model.languages {
+            None => unrestricted = true,
+            Some(supported) => {
+                for language in supported {
+                    if !consensus
+                        .iter()
+                        .any(|candidate| same_language(candidate, language))
+                    {
+                        consensus.push(language.clone());
+                    }
+                }
+            }
+        }
+    }
+    languages.insert(
+        "consensus".into(),
+        if unrestricted || run.models.is_empty() {
+            None
+        } else {
+            Some(consensus)
+        },
+    );
+    languages
+}
+
+fn supports_language(languages: Option<&[String]>, language: &str) -> bool {
+    languages.is_none_or(|languages| {
+        languages
+            .iter()
+            .any(|supported| same_language(supported, language))
+    })
+}
+
 fn collect_evidence(
     corpus: &Corpus,
     run: &RunRecord,
     system: &str,
     split: Option<Split>,
+    languages: Option<&[String]>,
 ) -> Evidence {
     let mut evidence = Evidence::default();
     let results = run.systems.get(system);
@@ -366,6 +455,27 @@ fn collect_evidence(
         if split.is_some_and(|split| item.split != split)
             || item.reference.kind != ReferenceKind::HumanVerified
         {
+            continue;
+        }
+        let mut seen = BTreeSet::new();
+        let mut supported = false;
+        for segment in &item.reference.segments {
+            if !seen.insert(segment.language.as_str()) {
+                continue;
+            }
+            if supports_language(languages, &segment.language) {
+                supported = true;
+            } else {
+                *evidence
+                    .unsupported
+                    .entry(GroupKey {
+                        domain: item.domain.clone(),
+                        language: segment.language.clone(),
+                    })
+                    .or_default() += 1;
+            }
+        }
+        if !supported {
             continue;
         }
         let Some(result) = results.and_then(|results| results.get(&item.id)) else {
@@ -377,10 +487,13 @@ fn collect_evidence(
             continue;
         }
         let hypothesis = result.transcript.as_deref().unwrap_or_default();
-        let Ok(score) = score_item(&item.reference, hypothesis) else {
+        let Ok(mut score) = score_item(&item.reference, hypothesis) else {
             evidence.unscoreable_items += 1;
             continue;
         };
+        score
+            .by_language
+            .retain(|language, _| supports_language(languages, language));
         for (language, counts) in score.by_language {
             evidence.contributions.push(Contribution {
                 item_id: item.id.clone(),
@@ -545,17 +658,22 @@ impl Report {
                     system.unscoreable_items
                 ));
             }
-            if system.groups.is_empty() {
+            if system.groups.is_empty() && system.unsupported_groups.is_empty() {
                 output.push_str("  no scored groups\n");
             }
             for group in &system.groups {
+                let unit = match group.unit {
+                    ScoringUnit::Word => "words",
+                    ScoringUnit::Character => "characters",
+                };
                 output.push_str(&format!(
-                    "  {}/{}: {:.2}% ({} / {} words, {} session(s))",
+                    "  {}/{}: {:.2}% ({} / {} {}, {} session(s))",
                     group.domain,
                     group.language,
                     group.wer * 100.0,
                     group.counts.errors,
                     group.counts.ref_words,
+                    unit,
                     group.sessions
                 ));
                 if let Some(interval) = group.interval {
@@ -575,6 +693,12 @@ impl Report {
                     "vs best individual model",
                     group.best_model.as_ref(),
                 );
+            }
+            for group in &system.unsupported_groups {
+                output.push_str(&format!(
+                    "  {}/{}: unsupported ({} item(s))\n",
+                    group.domain, group.language, group.items
+                ));
             }
         }
         output
@@ -686,6 +810,7 @@ mod tests {
                 version: "1".into(),
                 url: "http://example.test".into(),
                 weight: 1.0,
+                languages: None,
             }],
             systems: BTreeMap::from([
                 (
@@ -735,6 +860,7 @@ mod tests {
                 version: "2".into(),
                 url: "http://example.test".into(),
                 weight: 1.0,
+                languages: None,
             },
             ModelSpec {
                 name: "two".into(),
@@ -742,6 +868,7 @@ mod tests {
                 version: "2".into(),
                 url: "http://example.test".into(),
                 weight: 1.0,
+                languages: None,
             },
         ];
         for system in ["one", "two", "consensus"] {
@@ -838,6 +965,57 @@ mod tests {
         assert!(text.contains("meetings/en: 50.00%"));
         assert!(text.contains("vs individual model"));
         assert!(text.contains("vs best individual model"));
+    }
+
+    #[test]
+    fn unsupported_language_is_reported_not_scored() {
+        let mut corpus = corpus();
+        corpus
+            .items
+            .push(item("zh", "s5", "meetings", "zh", "你好世界"));
+        let mut run = run(&corpus, "hello world", "hello world");
+        run.models[0].languages = Some(vec!["en".into()]);
+        for system in ["one", "consensus"] {
+            if let Some(result) = run.systems.get_mut(system) {
+                result.insert(
+                    "zh".into(),
+                    SystemResult {
+                        transcript: None,
+                        error: Some("unsupported language zh".into()),
+                        chunks: Vec::new(),
+                    },
+                );
+            }
+        }
+        let report = report(&corpus, &run, None, 0.0).unwrap();
+        for system in &report.systems {
+            assert_eq!(system.missing_items, 0);
+            assert!(system.groups.iter().all(|group| group.language == "en"));
+            assert_eq!(
+                system.unsupported_groups,
+                vec![UnsupportedGroup {
+                    domain: "meetings".into(),
+                    language: "zh".into(),
+                    items: 1,
+                }]
+            );
+        }
+        let text = report.render_text();
+        assert!(text.contains("meetings/zh: unsupported (1 item(s))"));
+    }
+
+    #[test]
+    fn character_languages_report_characters() {
+        let mut corpus = corpus();
+        corpus.items = vec![item("zh", "s1", "misc", "zh", "你好世界")];
+        let mut run = run(&corpus, "你好", "你好");
+        run.models[0].languages = Some(vec!["zh".into()]);
+        let report = report(&corpus, &run, None, 0.0).unwrap();
+        let group = &report.systems[0].groups[0];
+        assert_eq!(group.unit, ScoringUnit::Character);
+        assert_eq!(group.counts.ref_words, 4);
+        assert_eq!(group.counts.errors, 2);
+        assert!(report.render_text().contains("2 / 4 characters"));
     }
 
     #[test]

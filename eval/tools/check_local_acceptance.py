@@ -10,11 +10,27 @@ def load(path):
     return json.loads(Path(path).read_text())
 
 
+def reference_segments(item, data_dir):
+    reference = item["reference"]
+    if "segments" in reference:
+        return reference["segments"]
+    file = reference.get("file")
+    if not file or not data_dir:
+        return None
+    path = Path(data_dir) / file["path"]
+    if not path.is_file():
+        return None
+    return load(path)["segments"]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--corpus", required=True)
     parser.add_argument("--run", required=True)
     parser.add_argument("--report", required=True)
+    parser.add_argument(
+        "--data-dir", help="data directory for externalized reference files"
+    )
     parser.add_argument(
         "--criteria", default="eval/acceptance.json", help="acceptance JSON file"
     )
@@ -50,7 +66,13 @@ def main():
             f"{group['domain']}/{group['language']}"
             for group in system["groups"]
         }
+        unsupported_groups = {
+            f"{group['domain']}/{group['language']}"
+            for group in system.get("unsupported_groups", [])
+        }
         for group_name in criteria["max_wer"]:
+            if group_name in unsupported_groups:
+                continue
             if group_name not in model_groups:
                 failures.append(
                     f"required model {name} has no score for {group_name}"
@@ -111,13 +133,18 @@ def main():
     for item in corpus["items"]:
         if item["origin"] != "natural":
             continue
-        key = (item["domain"], item["reference"]["segments"][0]["language"])
+        segments = reference_segments(item, args.data_dir)
+        if not segments:
+            print(
+                f"cannot display reference for {item['id']}: "
+                "externalized reference file unavailable (pass --data-dir)"
+            )
+            continue
+        key = (item["domain"], segments[0]["language"])
         if key in seen or f"{key[0]}/{key[1]}" not in criteria["max_wer"]:
             continue
         seen.add(key)
-        reference = " ".join(
-            segment["text"] for segment in item["reference"]["segments"]
-        )
+        reference = " ".join(segment["text"] for segment in segments)
         print(f"\n[{key[0]}/{key[1]}] {item['id']}")
         print(f"reference: {reference}")
         print(f"consensus: {run['systems']['consensus'][item['id']]['transcript']}")

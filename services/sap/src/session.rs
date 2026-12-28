@@ -732,6 +732,8 @@ fn remaining_samples(samples: &[i16], processed_samples: u64) -> &[i16] {
         &samples[skip..]
     } else {
         &[]
+    }
+}
 
 pub(crate) async fn validate_draft(
     state: &AppState,

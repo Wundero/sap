@@ -1837,6 +1837,7 @@
       "corpus_split": "test",
       "speaker_count": 4,
       "reference_external": true,
+      "variants": ["webm_opus"],
       "tags": {
         "length": "long",
         "noise": "clean"
@@ -1855,6 +1856,7 @@
       "corpus_split": "test",
       "speaker_count": 4,
       "reference_external": true,
+      "variants": ["webm_opus"],
       "tags": {
         "length": "long",
         "noise": "clean"

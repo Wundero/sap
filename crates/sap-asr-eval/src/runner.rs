@@ -328,6 +328,9 @@ pub struct RunRecord {
     pub models: Vec<ModelSpec>,
     /// Item results by system name (`consensus` plus model labels in consensus mode).
     pub systems: BTreeMap<String, BTreeMap<String, SystemResult>>,
+    /// Item ids whose end-to-end checks failed and must be rerun on resume.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub e2e_failed_items: BTreeSet<String>,
     /// Diarization results by model label and item id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub diarization: BTreeMap<String, BTreeMap<String, DiarizationResult>>,
@@ -696,6 +699,7 @@ pub async fn run_with_transcribers_options(
                 .iter()
                 .map(|name| (name.clone(), BTreeMap::new()))
                 .collect(),
+            e2e_failed_items: BTreeSet::new(),
             diarization: BTreeMap::new(),
         },
     };
@@ -864,6 +868,7 @@ pub async fn run_diarization_with_diarizers(
             peak_gpu_memory_mb: None,
             models: specs.clone(),
             systems: BTreeMap::new(),
+            e2e_failed_items: BTreeSet::new(),
             diarization: specs
                 .iter()
                 .map(|spec| (spec.name.clone(), BTreeMap::new()))

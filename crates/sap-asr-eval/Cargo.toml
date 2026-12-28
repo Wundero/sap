@@ -16,11 +16,13 @@ serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-tungstenite.workspace = true
 unicode-normalization = "0.1"
 url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+axum.workspace = true
 hound.workspace = true
 tempfile = "3"
 wiremock.workspace = true

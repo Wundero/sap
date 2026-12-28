@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use crate::e2e::{E2eConfig, E2eMargins, run_e2e};
 use crate::fetch::fetch_corpus;
 use crate::manifest::{Corpus, ItemFilter, Split};
 use crate::report::{compare_runs, report_split};
@@ -19,6 +20,15 @@ Usage:
 --models <models.json> --output <run.json> [--model <name>] \
 [--mode consensus|single] [--task asr|diarization] [--language-mode given|auto] \
 [--overwrite] [filters]
+  sap-asr-eval e2e      --corpus <manifest.json> --data-dir <directory> \
+--models <models.json> --output <run.json> --server-url <url> --database-url <url> \
+[--api-key <token>] [--report-output <e2e-report.json>] \
+[--model <name>] [--mode consensus|single] [--task asr|diarization] \
+[--language-mode given|auto] [--diarization-url <url>] [--embedding-url <url>] \
+[--max-wer <fraction>] [--speaker-count-margin <n>] [--timing-margin-ms <ms>] \
+[--turn-overlap <fraction>] [--speaker-threshold <fraction>] \
+[--poll-interval-ms <ms>] [--timeout-seconds <s>] [--chunk-bytes <n>] \
+[--no-live] [--no-webm] [--no-speaker-match] [--json] [--overwrite] [filters]
   sap-asr-eval report   --corpus <manifest.json> --run <run.json> \
 [--data-dir <directory>] [--baseline <run.json>] [--models <models.json>] \
 [--split test|dev|all] [--tolerance <fraction>] [--json] [filters]
@@ -40,6 +50,7 @@ pub async fn execute(args: &[String]) -> Result<String, String> {
         "validate" => validate_command(rest).await,
         "fetch" => fetch_command(rest).await,
         "run" => run_command(rest).await,
+        "e2e" => e2e_command(rest).await,
         "report" => report_command(rest),
         "compare" => compare_command(rest),
         "rescore" => rescore_command(rest),
@@ -308,6 +319,189 @@ async fn run_command(args: &[String]) -> Result<String, String> {
     ))
 }
 
+fn parse_number<T: std::str::FromStr>(parsed: &Parsed, name: &str) -> Result<Option<T>, String> {
+    parsed
+        .optional(name)
+        .map(|value| {
+            value
+                .parse::<T>()
+                .map_err(|_| format!("invalid {name} value {value:?}"))
+        })
+        .transpose()
+}
+
+#[allow(clippy::too_many_lines)]
+async fn e2e_command(args: &[String]) -> Result<String, String> {
+    let mut value_options = vec![
+        "--corpus",
+        "--data-dir",
+        "--models",
+        "--output",
+        "--model",
+        "--mode",
+        "--task",
+        "--language-mode",
+        "--server-url",
+        "--database-url",
+        "--api-key",
+        "--diarization-url",
+        "--embedding-url",
+        "--report-output",
+        "--max-wer",
+        "--speaker-count-margin",
+        "--timing-margin-ms",
+        "--turn-overlap",
+        "--speaker-threshold",
+        "--poll-interval-ms",
+        "--timeout-seconds",
+        "--chunk-bytes",
+    ];
+    value_options.extend_from_slice(FILTER_VALUE_OPTIONS);
+    let parsed = parse(
+        args,
+        &value_options,
+        &[
+            "--quick",
+            "--overwrite",
+            "--json",
+            "--no-live",
+            "--no-webm",
+            "--no-speaker-match",
+        ],
+    )?;
+    let corpus = Corpus::load(parsed.required("--corpus")?).map_err(|error| error.to_string())?;
+    let corpus = corpus
+        .filtered(&parse_filter(&parsed)?)
+        .map_err(|error| error.to_string())?;
+    let mut config =
+        RunnerConfig::load(parsed.required("--models")?).map_err(|error| error.to_string())?;
+    if let Some(mode) = parsed.optional("--mode") {
+        config.mode = parse_mode(mode)?;
+    }
+    if let Some(task) = parsed.optional("--task") {
+        config.stage = parse_stage(task)?;
+    }
+    if let Some(language_mode) = parsed.optional("--language-mode") {
+        config.language_mode = parse_language_mode(language_mode)?;
+    }
+    if let Some(model) = parsed.optional("--model") {
+        let selected = config
+            .models
+            .iter()
+            .find(|candidate| candidate.name == model)
+            .cloned()
+            .ok_or_else(|| format!("model {model:?} is not in the models file"))?;
+        config.models = vec![selected];
+        config.mode = EvaluationMode::Single;
+    }
+    config.validate().map_err(|error| error.to_string())?;
+    let server_url = parsed
+        .optional("--server-url")
+        .map(str::to_owned)
+        .or_else(|| std::env::var("SAP_E2E_SERVER_URL").ok())
+        .unwrap_or_else(|| "http://127.0.0.1:8080".into());
+    let database_url = parsed
+        .optional("--database-url")
+        .map(str::to_owned)
+        .or_else(|| std::env::var("DATABASE_URL").ok())
+        .unwrap_or_default();
+    let api_key = parsed
+        .optional("--api-key")
+        .map(str::to_owned)
+        .or_else(|| std::env::var("SAP_API_KEY").ok());
+    let diarization_url = parsed
+        .optional("--diarization-url")
+        .map(str::to_owned)
+        .or_else(|| std::env::var("SAP_DIARIZATION_URL").ok());
+    let embedding_url = parsed
+        .optional("--embedding-url")
+        .map(str::to_owned)
+        .or_else(|| std::env::var("SAP_EMBEDDING_URL").ok());
+    let defaults = E2eMargins::default();
+    let margins = E2eMargins {
+        max_wer: parse_number::<f64>(&parsed, "--max-wer")?.unwrap_or(defaults.max_wer),
+        speaker_count_margin: parse_number::<u32>(&parsed, "--speaker-count-margin")?
+            .unwrap_or(defaults.speaker_count_margin),
+        timing_margin_ms: parse_number::<u64>(&parsed, "--timing-margin-ms")?
+            .unwrap_or(defaults.timing_margin_ms),
+        turn_overlap: parse_number::<f64>(&parsed, "--turn-overlap")?
+            .unwrap_or(defaults.turn_overlap),
+    };
+    let e2e_config = E2eConfig {
+        server_url,
+        database_url,
+        api_key,
+        diarization_url,
+        embedding_url,
+        margins,
+        poll_interval: std::time::Duration::from_millis(
+            parse_number::<u64>(&parsed, "--poll-interval-ms")?
+                .unwrap_or(crate::e2e::DEFAULT_POLL_INTERVAL_MS),
+        ),
+        timeout: std::time::Duration::from_secs(
+            parse_number::<u64>(&parsed, "--timeout-seconds")?
+                .unwrap_or(crate::e2e::DEFAULT_TIMEOUT_SECONDS),
+        ),
+        chunk_bytes: parse_number::<usize>(&parsed, "--chunk-bytes")?
+            .unwrap_or(crate::e2e::DEFAULT_CHUNK_BYTES),
+        live_sessions: !parsed.has_flag("--no-live"),
+        webm_opus: !parsed.has_flag("--no-webm"),
+        speaker_matching: !parsed.has_flag("--no-speaker-match"),
+        speaker_match_threshold: parse_number::<f32>(&parsed, "--speaker-threshold")?,
+    };
+    let output = parsed.required("--output")?;
+    let output_path = Path::new(output);
+    let existing = if parsed.has_flag("--overwrite") || !output_path.exists() {
+        None
+    } else {
+        let bytes = std::fs::read(output_path).map_err(|error| {
+            format!("cannot read existing run {output:?} (pass --overwrite to replace it): {error}")
+        })?;
+        let run: RunRecord = serde_json::from_slice(&bytes).map_err(|error| {
+            format!(
+                "cannot resume from existing run {output:?} (pass --overwrite to replace it): {error}"
+            )
+        })?;
+        Some(run)
+    };
+    let progress_output = output.to_owned();
+    let mut on_progress = move |record: &RunRecord| -> Result<(), String> {
+        let bytes = serde_json::to_vec_pretty(record).map_err(|error| error.to_string())?;
+        write_atomic(Path::new(&progress_output), &bytes)
+    };
+    let outcome = run_e2e(
+        &corpus,
+        parsed.required("--data-dir")?,
+        &config,
+        &e2e_config,
+        existing,
+        &mut on_progress,
+    )
+    .await?;
+    let bytes = serde_json::to_vec_pretty(&outcome.run).map_err(|error| error.to_string())?;
+    write_atomic(output_path, &bytes)?;
+    if let Some(report_output) = parsed.optional("--report-output") {
+        let bytes =
+            serde_json::to_vec_pretty(&outcome.report).map_err(|error| error.to_string())?;
+        write_atomic(Path::new(report_output), &bytes)?;
+    }
+    let rendered = if parsed.has_flag("--json") {
+        serde_json::to_string_pretty(&outcome.report)
+            .map(|mut text| {
+                text.push('\n');
+                text
+            })
+            .map_err(|error| error.to_string())?
+    } else {
+        outcome.report.render_text()
+    };
+    if outcome.report.failures().is_empty() {
+        Ok(rendered)
+    } else {
+        Err(rendered)
+    }
+}
+
 fn rescore_command(args: &[String]) -> Result<String, String> {
     let parsed = parse(args, &["--run", "--models", "--output"], &[])?;
     let run: RunRecord = read_json(parsed.required("--run")?)?;
@@ -453,7 +647,7 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &str) -> Result<T, String> {
     serde_json::from_slice(&bytes).map_err(|error| error.to_string())
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -564,6 +758,7 @@ mod tests {
                     },
                 )]),
             )]),
+            e2e_failed_items: BTreeSet::new(),
             diarization: BTreeMap::new(),
         }
     }
@@ -661,6 +856,7 @@ mod tests {
                 ("two".into(), result("world")),
                 ("consensus".into(), result("hello")),
             ]),
+            e2e_failed_items: BTreeSet::new(),
             diarization: BTreeMap::new(),
         }
     }

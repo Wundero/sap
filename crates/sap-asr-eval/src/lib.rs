@@ -5,6 +5,7 @@ pub mod checks;
 pub mod cli;
 pub mod e2e;
 pub mod fetch;
+pub mod live;
 pub mod manifest;
 pub mod metrics;
 pub mod normalize;

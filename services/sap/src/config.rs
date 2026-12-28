@@ -21,6 +21,7 @@ pub struct Config {
     pub asr_url: Option<String>,
     pub asr_primary_url: Option<String>,
     pub asr_tertiary_url: Option<String>,
+    pub live_models: sap_processing::StreamingModelConfig,
     pub asr_primary_weight: f32,
     pub asr_secondary_weight: f32,
     pub asr_tertiary_weight: f32,
@@ -117,6 +118,8 @@ struct FileConfig {
     retention: RetentionConfig,
     #[serde(default)]
     logging: LoggingConfig,
+    #[serde(default)]
+    live: LiveConfigFile,
     #[serde(default)]
     models: ModelsConfig,
     #[serde(default)]
@@ -216,6 +219,13 @@ struct RetentionConfig {
 struct LoggingConfig {
     filter: Option<String>,
     format: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+struct LiveConfigFile {
+    fallback_url: Option<String>,
+    #[serde(default)]
+    fast_languages: HashMap<String, String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -443,6 +453,20 @@ impl Config {
                     .into(),
             );
         }
+        let live_fallback_url = std::env::var("SAP_LIVE_FALLBACK_URL")
+            .ok()
+            .or_else(|| std::env::var("SAP_LIVE_MODEL_URL").ok())
+            .filter(|value| !value.trim().is_empty())
+            .or(file.live.fallback_url)
+            .filter(|value| !value.trim().is_empty());
+        let mut live_fast_languages = normalize_fast_languages(file.live.fast_languages);
+        if let Ok(value) = std::env::var("SAP_LIVE_FAST_LANGUAGES") {
+            live_fast_languages.extend(parse_live_fast_languages(&value)?);
+        }
+        let live_models = sap_processing::StreamingModelConfig {
+            fallback_url: live_fallback_url,
+            fast_languages: live_fast_languages.into_iter().collect(),
+        };
         Ok(Self {
             database_url,
             bind,
@@ -454,6 +478,7 @@ impl Config {
             asr_url,
             asr_primary_url,
             asr_tertiary_url,
+            live_models,
             asr_primary_weight,
             asr_secondary_weight,
             asr_tertiary_weight,
@@ -485,6 +510,43 @@ impl Config {
             compliance,
         })
     }
+}
+
+fn normalize_fast_languages(
+    entries: impl IntoIterator<Item = (String, String)>,
+) -> HashMap<String, String> {
+    let mut normalized = HashMap::new();
+    for (language, url) in entries {
+        let language = sap_processing::streaming::normalize_language_code(&language);
+        if !language.is_empty() && !url.trim().is_empty() {
+            normalized.insert(language, url.trim().to_owned());
+        }
+    }
+    normalized
+}
+
+fn parse_live_fast_languages(value: &str) -> Result<HashMap<String, String>, String> {
+    let mut parsed = HashMap::new();
+    for entry in value
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+    {
+        let Some((language, url)) = entry.split_once('=') else {
+            return Err(format!(
+                "invalid SAP_LIVE_FAST_LANGUAGES entry {entry:?}; expected language=url"
+            ));
+        };
+        let language = sap_processing::streaming::normalize_language_code(language);
+        let url = url.trim();
+        if language.is_empty() || url.is_empty() {
+            return Err(format!(
+                "invalid SAP_LIVE_FAST_LANGUAGES entry {entry:?}; expected language=url"
+            ));
+        }
+        parsed.insert(language, url.to_owned());
+    }
+    Ok(parsed)
 }
 
 fn build_compliance(config: ComplianceConfig) -> Result<DeploymentCompliance, String> {
@@ -767,6 +829,46 @@ mod tests {
             config.embedding.model.as_deref(),
             Some("speakrs-test-model")
         );
+    }
+
+    #[test]
+    fn parses_live_models_separately_from_worker_asr() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [worker]
+            asr_url = "http://whisper"
+            asr_primary_url = "http://qwen"
+
+            [live]
+            fallback_url = "ws://live-fallback/stream"
+            [live.fast_languages]
+            EN = "ws://live-en/stream"
+            "pt-BR" = "ws://live-ptbr/stream"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            config.live.fallback_url.as_deref(),
+            Some("ws://live-fallback/stream")
+        );
+        let fast = normalize_fast_languages(config.live.fast_languages);
+        assert_eq!(
+            fast.get("en").map(String::as_str),
+            Some("ws://live-en/stream")
+        );
+        assert_eq!(
+            fast.get("pt-br").map(String::as_str),
+            Some("ws://live-ptbr/stream")
+        );
+        assert_eq!(config.worker.asr_url.as_deref(), Some("http://whisper"));
+    }
+
+    #[test]
+    fn parses_live_fast_language_env_map() {
+        let parsed = parse_live_fast_languages("en=ws://en/stream, fr=ws://fr/stream").unwrap();
+        assert_eq!(parsed.get("en").map(String::as_str), Some("ws://en/stream"));
+        assert_eq!(parsed.get("fr").map(String::as_str), Some("ws://fr/stream"));
+        assert!(parse_live_fast_languages("broken").is_err());
     }
 
     #[test]

@@ -258,6 +258,7 @@ export interface SessionTranscript {
   transcript: Transcript | null;
   transcripts: SessionTranscriptEntry[];
   provisional: Transcript | null;
+  provisional_transcripts?: SessionTranscriptEntry[];
 }
 
 export interface RecordingPage {

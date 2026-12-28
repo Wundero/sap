@@ -463,6 +463,7 @@ export const SessionTranscriptEntrySchema = z.object({
 export const SessionTranscriptSchema = z.object({
   final_job_id: z.uuid().nullable(),
   provisional: TranscriptSchema.nullable(),
+  provisional_transcripts: z.array(SessionTranscriptEntrySchema).optional(),
   session_id: z.uuid(),
   status: z.enum(["open","closed"]),
   transcript: TranscriptSchema.nullable(),

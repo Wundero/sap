@@ -1939,6 +1939,12 @@
               }
             ]
           },
+          "provisional_transcripts": {
+            "items": {
+              "$ref": "#/components/schemas/SessionTranscriptEntry"
+            },
+            "type": "array"
+          },
           "session_id": {
             "format": "uuid",
             "type": "string"

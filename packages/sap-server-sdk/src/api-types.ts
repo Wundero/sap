@@ -1467,6 +1467,7 @@ export interface components {
             /** Format: uuid */
             final_job_id: string | null;
             provisional: null | components["schemas"]["Transcript"];
+            provisional_transcripts?: components["schemas"]["SessionTranscriptEntry"][];
             /** Format: uuid */
             session_id: string;
             /**

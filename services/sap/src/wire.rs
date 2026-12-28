@@ -624,6 +624,8 @@ pub(crate) struct SessionTranscript {
     pub transcripts: Vec<SessionTranscriptEntry>,
     #[schema(required = true)]
     pub provisional: Option<Transcript>,
+    #[schema(required = false)]
+    pub provisional_transcripts: Vec<SessionTranscriptEntry>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]

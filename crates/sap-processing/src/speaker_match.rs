@@ -21,6 +21,9 @@ pub struct SpeakerCandidate {
 /// Default minimum cosine similarity for accepting a speaker match.
 pub const DEFAULT_MATCH_THRESHOLD: f32 = 0.7;
 
+/// Maximum audio sent to `/embed` per speaker cluster.
+pub const MAX_EMBED_CLIP_SECONDS: u32 = 30;
+
 /// Labels matching diarization speakers in `transcript` from snippet candidates.
 ///
 /// Non-WAV input and transcripts without diarization speakers are left unchanged.
@@ -145,12 +148,18 @@ fn speaker_intervals(utterances: &[Utterance]) -> HashMap<String, Vec<(u64, u64)
 
 fn collect_ranges(samples: &[f32], sample_rate: u32, ranges: &[(u64, u64)]) -> Vec<f32> {
     let rate = u64::from(sample_rate);
+    let max_samples =
+        usize::try_from(rate * u64::from(MAX_EMBED_CLIP_SECONDS)).unwrap_or(usize::MAX);
     let mut output = Vec::new();
     for &(start_ms, end_ms) in ranges {
+        if output.len() >= max_samples {
+            break;
+        }
         let start = (start_ms * rate / 1000) as usize;
         let end = ((end_ms * rate / 1000) as usize).min(samples.len());
         if start < end {
-            output.extend_from_slice(&samples[start..end]);
+            let take = (end - start).min(max_samples - output.len());
+            output.extend_from_slice(&samples[start..start + take]);
         }
     }
     output
@@ -289,6 +298,14 @@ mod tests {
             "a"
         );
         assert!(best_candidate(&[0.0, 0.0], &candidates, 0.7).is_none());
+    }
+
+    #[test]
+    fn collect_ranges_bounds_clip_to_max_embed_seconds() {
+        let samples = vec![0.5_f32; 40 * 16_000];
+        let ranges = vec![(0, 20_000), (20_000, 40_000)];
+        let clip = collect_ranges(&samples, 16_000, &ranges);
+        assert_eq!(clip.len(), 30 * 16_000);
     }
 
     #[tokio::test]

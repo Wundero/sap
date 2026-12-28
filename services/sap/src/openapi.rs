@@ -527,15 +527,39 @@ fn schemas() -> Value {
                                     }
                                 }
                             },
+                            "ModelPurpose": {
+                                "type": "string",
+                                "enum": ["asr", "diarization", "embedding"]
+                            },
+                            "ModelStatus": {
+                                "type": "string",
+                                "enum": ["succeeded", "failed", "skipped"]
+                            },
+                            "ModelProvenance": {
+                                "type": "object",
+                                "required": ["model", "version", "purpose", "status", "error", "manifest_id"],
+                                "properties": {
+                                    "model": {"type": "string"},
+                                    "version": {"type": "string"},
+                                    "purpose": {"$ref": "#/components/schemas/ModelPurpose"},
+                                    "status": {"$ref": "#/components/schemas/ModelStatus"},
+                                    "error": {"type": ["string", "null"]},
+                                    "manifest_id": {"type": ["string", "null"]}
+                                }
+                            },
                             "Transcript": {
                                 "type": "object",
-                                "required": ["status", "language", "utterances"],
+                                "required": ["status", "language", "utterances", "model_provenance"],
                                 "properties": {
                                     "status": {"type": "string", "enum": ["provisional", "final", "superseded"]},
                                     "language": {"type": ["string", "null"]},
                                     "utterances": {
                                         "type": "array",
                                         "items": {"$ref": "#/components/schemas/TranscriptUtterance"}
+                                    },
+                                    "model_provenance": {
+                                        "type": "array",
+                                        "items": {"$ref": "#/components/schemas/ModelProvenance"}
                                     }
                                 }
                             },
@@ -2059,10 +2083,28 @@ mod tests {
         );
 
         let transcript = &schemas["Transcript"];
-        assert_required(transcript, &["status", "language", "utterances"]);
+        assert_required(
+            transcript,
+            &["status", "language", "utterances", "model_provenance"],
+        );
         assert_eq!(
             transcript["properties"]["utterances"]["items"]["$ref"],
             "#/components/schemas/TranscriptUtterance"
+        );
+        assert_eq!(
+            transcript["properties"]["model_provenance"]["items"]["$ref"],
+            "#/components/schemas/ModelProvenance"
+        );
+        assert_required(
+            &schemas["ModelProvenance"],
+            &[
+                "model",
+                "version",
+                "purpose",
+                "status",
+                "error",
+                "manifest_id",
+            ],
         );
         let utterance = &schemas["TranscriptUtterance"];
         assert_required(

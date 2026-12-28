@@ -1,11 +1,13 @@
 //! Word-level ROVER voting across multiple ASR hypotheses.
 
-use sap_domain::{ContestedSpan, Transcript, TranscriptStatus, Utterance, Word};
+use sap_domain::{
+    ContestedSpan, ModelProvenance, ModelStatus, Transcript, TranscriptStatus, Utterance, Word,
+};
 
-use crate::TranscribeError;
 use crate::qa::{
     DEFAULT_QA_FLAG_THRESHOLD, QaScore, compute_three_way_from_margins, should_flag, two_way_score,
 };
+use crate::{TranscribeError, merge_model_provenance};
 
 /// Language codes supported by Qwen3-ASR.
 pub const QWEN3_LANGUAGES: &[&str] = &[
@@ -177,27 +179,60 @@ pub fn rover_vote_hypotheses_with_threshold(
     if hypotheses.is_empty() {
         return Err(TranscribeError::new("no ASR hypotheses were provided"));
     }
+    let mut provenance = Vec::new();
     if hypotheses
         .iter()
         .all(|hypothesis| words(&hypothesis.transcript).is_empty())
     {
+        for hypothesis in hypotheses {
+            merge_model_provenance(
+                &mut provenance,
+                skipped_provenance(
+                    hypothesis.transcript.model_provenance,
+                    "no recognized words",
+                ),
+            );
+        }
         return Ok(Transcript {
             status: TranscriptStatus::Final,
             language: None,
             utterances: Vec::new(),
+            model_provenance: provenance,
         });
     }
-    let mut inputs = hypotheses
-        .into_iter()
-        .filter(|hypothesis| !words(&hypothesis.transcript).is_empty())
-        .filter(|hypothesis| {
-            detected_language(&hypothesis.transcript).is_none_or(|language| {
-                hypothesis
-                    .supported_languages
-                    .is_none_or(|supported| language_supported(supported, &language))
-            })
-        })
-        .collect::<Vec<_>>();
+    let mut inputs = Vec::new();
+    for hypothesis in hypotheses {
+        if words(&hypothesis.transcript).is_empty() {
+            merge_model_provenance(
+                &mut provenance,
+                skipped_provenance(
+                    hypothesis.transcript.model_provenance,
+                    "no recognized words",
+                ),
+            );
+            continue;
+        }
+        let unsupported = detected_language(&hypothesis.transcript).is_some_and(|language| {
+            !hypothesis
+                .supported_languages
+                .is_none_or(|supported| language_supported(supported, &language))
+        });
+        if unsupported {
+            merge_model_provenance(
+                &mut provenance,
+                skipped_provenance(
+                    hypothesis.transcript.model_provenance,
+                    "language not supported",
+                ),
+            );
+            continue;
+        }
+        merge_model_provenance(
+            &mut provenance,
+            hypothesis.transcript.model_provenance.clone(),
+        );
+        inputs.push(hypothesis);
+    }
     if inputs.is_empty() {
         return Err(TranscribeError::new(
             "no ASR hypothesis supported the detected language",
@@ -348,7 +383,21 @@ pub fn rover_vote_hypotheses_with_threshold(
             flagged_for_review,
             contested_spans,
         }],
+        model_provenance: provenance,
     })
+}
+
+fn skipped_provenance(entries: Vec<ModelProvenance>, reason: &str) -> Vec<ModelProvenance> {
+    entries
+        .into_iter()
+        .map(|mut entry| {
+            if entry.status == ModelStatus::Succeeded {
+                entry.status = ModelStatus::Skipped;
+                entry.error = Some(reason.to_owned());
+            }
+            entry
+        })
+        .collect()
 }
 
 fn normalized_tokens(transcript: &Transcript) -> Vec<String> {
@@ -767,6 +816,7 @@ mod tests {
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                 }],
+                model_provenance: Vec::new(),
             },
             weight,
         )
@@ -895,6 +945,7 @@ mod tests {
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                 }],
+                model_provenance: Vec::new(),
             },
             weight,
         )

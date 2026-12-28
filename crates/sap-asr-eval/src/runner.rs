@@ -158,9 +158,18 @@ pub async fn run_corpus(
     let mut models = Vec::new();
     for model in &config.models {
         let inner: Box<dyn Transcriber> = match model.kind {
-            ModelKind::Primary => Box::new(PrimaryHttpTranscriber::new(model.url.clone())),
-            ModelKind::Secondary => Box::new(SecondaryHttpTranscriber::new(model.url.clone())),
-            ModelKind::Tertiary => Box::new(TertiaryHttpTranscriber::new(model.url.clone())),
+            ModelKind::Primary => Box::new(
+                PrimaryHttpTranscriber::new(model.url.clone())
+                    .with_model(model.name.clone(), model.version.clone()),
+            ),
+            ModelKind::Secondary => Box::new(
+                SecondaryHttpTranscriber::new(model.url.clone())
+                    .with_model(model.name.clone(), model.version.clone()),
+            ),
+            ModelKind::Tertiary => Box::new(
+                TertiaryHttpTranscriber::new(model.url.clone())
+                    .with_model(model.name.clone(), model.version.clone()),
+            ),
         };
         models.push((
             ModelSpec {
@@ -433,6 +442,7 @@ fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
         status: TranscriptStatus::Final,
         language: chunk.language.clone(),
         utterances,
+        model_provenance: Vec::new(),
     }
 }
 
@@ -574,6 +584,7 @@ mod tests {
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                 }],
+                model_provenance: Vec::new(),
             })
         }
     }

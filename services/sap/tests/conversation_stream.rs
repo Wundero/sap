@@ -38,6 +38,7 @@ impl Transcriber for FakeLive {
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
             }],
+            model_provenance: Vec::new(),
         })
     }
 }

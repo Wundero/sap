@@ -1078,6 +1078,18 @@ export interface components {
         ModelManifest: {
             models: components["schemas"]["ModelDescriptor"][];
         };
+        ModelProvenance: {
+            error: string | null;
+            manifest_id: string | null;
+            model: string;
+            purpose: components["schemas"]["ModelPurpose"];
+            status: components["schemas"]["ModelStatus"];
+            version: string;
+        };
+        /** @enum {string} */
+        ModelPurpose: "asr" | "diarization" | "embedding";
+        /** @enum {string} */
+        ModelStatus: "succeeded" | "failed" | "skipped";
         NewGrant: {
             /** @enum {string} */
             role?: "member" | "viewer";
@@ -1245,6 +1257,7 @@ export interface components {
         };
         Transcript: {
             language: string | null;
+            model_provenance: components["schemas"]["ModelProvenance"][];
             /** @enum {string} */
             status: "provisional" | "final" | "superseded";
             utterances: components["schemas"]["TranscriptUtterance"][];

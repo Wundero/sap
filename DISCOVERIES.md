@@ -1645,3 +1645,11 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
   human-verified references and reports precision/recall/F1 by threshold. The default
   `0.7` has **not** been checked against real model errors on the #43 corpus yet; the
   script and docs implement the hook/tooling and its unit test uses synthetic data only.
+
+## Model provenance in transcripts (issue #33)
+
+- **Transcript content is JSONB**: `model_provenance` lives inside the existing `transcripts.content` JSONB, so no migration is needed. The field uses `#[serde(default)]` so transcripts stored before this change still deserialize with an empty list.
+- **Model identities before manifests (#34)**: processing HTTP clients carry default model/version identities matching the bundled images (`qwen3-asr`/`1.7b`, `whisper-large-v3`/`large-v3`, `parakeet-tdt`/`0.6b-v3-int8`, `pyannote-segmentation`/`3.0`, `3dspeaker-embedding`/`eres2net-base`) and expose `with_model` plus `with_manifest_id` builders. `ModelProvenance.manifest_id` is nullable and ready for the manifest registry; config-driven wiring is deferred to #34.
+- **Degraded consensus visibility**: `MultiModelTranscriber` keeps failed models as `failed` entries with their error while returning the remaining successful transcript. Provenance merging is keyed by model/version/purpose/manifest id and lets failure dominate success across pipeline windows, while skip reasons are cleared if another window succeeded.
+- **Skipped embedding**: `match_speakers` records a `skipped` embedding entry when there are no enrolled candidates, no diarized speakers, non-WAV input, or no speaker audio to embed, so a missing speaker assignment path is visible in the transcript.
+- **OpenAPI SDK generation tooling**: `openapi-typescript@7.13.0` crashes under the pinned TypeScript 7.1.2 package (`ts.factory` undefined). The regenerated `api-types.ts` was produced with the same `openapi-typescript` version under TypeScript 5.9.3 in a temporary tool directory; `generate:zod` and `generate:client` ran normally with the repo Bun install.

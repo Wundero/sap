@@ -3,9 +3,9 @@
 use std::collections::HashMap;
 use std::io::Cursor;
 
-use sap_domain::{Transcript, Utterance};
+use sap_domain::{ModelPurpose, ModelStatus, Transcript, Utterance};
 
-use crate::{AudioInput, Embedder, TranscribeError};
+use crate::{AudioInput, Embedder, TranscribeError, merge_model_provenance};
 
 /// One enrolled speaker and its sample embeddings.
 #[derive(Debug, Clone)]
@@ -32,10 +32,32 @@ pub async fn match_speakers(
     embedder: &dyn Embedder,
     threshold: f32,
 ) -> Result<(), TranscribeError> {
+    let model = embedder.model();
     if candidates.is_empty() || !has_speakers(transcript) {
+        let reason = if candidates.is_empty() {
+            "no enrolled speaker candidates"
+        } else {
+            "transcript has no speaker turns"
+        };
+        merge_model_provenance(
+            &mut transcript.model_provenance,
+            [model.provenance(
+                ModelPurpose::Embedding,
+                ModelStatus::Skipped,
+                Some(reason.into()),
+            )],
+        );
         return Ok(());
     }
     let Ok((samples, sample_rate)) = decode_mono_wav(audio.bytes) else {
+        merge_model_provenance(
+            &mut transcript.model_provenance,
+            [model.provenance(
+                ModelPurpose::Embedding,
+                ModelStatus::Skipped,
+                Some("audio is not wav".into()),
+            )],
+        );
         return Ok(());
     };
     let intervals = speaker_intervals(&transcript.utterances);
@@ -66,6 +88,18 @@ pub async fn match_speakers(
             speaker.name = candidate.display_name.clone();
         }
     }
+    let (status, error) = if cluster_embeddings.is_empty() {
+        (
+            ModelStatus::Skipped,
+            Some("no speaker audio to embed".into()),
+        )
+    } else {
+        (ModelStatus::Succeeded, None)
+    };
+    merge_model_provenance(
+        &mut transcript.model_provenance,
+        [model.provenance(ModelPurpose::Embedding, status, error)],
+    );
     Ok(())
 }
 
@@ -226,6 +260,10 @@ mod tests {
         async fn embed(&self, _audio: AudioInput<'_>) -> Result<Vec<f32>, TranscribeError> {
             Ok(self.0.clone())
         }
+
+        fn model(&self) -> crate::ModelInfo {
+            crate::ModelInfo::new("embedder", "1")
+        }
     }
 
     #[test]
@@ -274,6 +312,7 @@ mod tests {
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
             }],
+            model_provenance: Vec::new(),
         };
         let candidates = vec![SpeakerCandidate {
             external_id: "customer-1".into(),
@@ -295,6 +334,47 @@ mod tests {
         let speaker = transcript.utterances[0].speaker.as_ref().unwrap();
         assert_eq!(speaker.external_id.as_deref(), Some("customer-1"));
         assert_eq!(speaker.name.as_deref(), Some("Alex"));
+        assert_eq!(transcript.model_provenance.len(), 1);
+        assert_eq!(transcript.model_provenance[0].model, "embedder");
+        assert_eq!(
+            transcript.model_provenance[0].purpose,
+            ModelPurpose::Embedding
+        );
+        assert_eq!(
+            transcript.model_provenance[0].status,
+            ModelStatus::Succeeded
+        );
+    }
+
+    #[tokio::test]
+    async fn skipped_matching_is_recorded() {
+        let wav = wav_bytes();
+        let mut transcript = Transcript {
+            status: sap_domain::TranscriptStatus::Final,
+            language: None,
+            utterances: Vec::new(),
+            model_provenance: Vec::new(),
+        };
+        match_speakers(
+            AudioInput {
+                bytes: &wav,
+                media_type: "audio/wav",
+            },
+            &mut transcript,
+            &[],
+            &ConstantEmbedder(vec![1.0, 0.0]),
+            DEFAULT_MATCH_THRESHOLD,
+        )
+        .await
+        .unwrap();
+        assert_eq!(transcript.model_provenance.len(), 1);
+        assert_eq!(transcript.model_provenance[0].status, ModelStatus::Skipped);
+        assert!(
+            transcript.model_provenance[0]
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("no enrolled speaker candidates"))
+        );
     }
 
     fn wav_bytes() -> Vec<u8> {

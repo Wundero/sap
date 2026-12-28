@@ -941,6 +941,59 @@
         ],
         "type": "object"
       },
+      "ModelProvenance": {
+        "properties": {
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "manifest_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "type": "string"
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/ModelPurpose"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ModelStatus"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "version",
+          "purpose",
+          "status",
+          "error",
+          "manifest_id"
+        ],
+        "type": "object"
+      },
+      "ModelPurpose": {
+        "enum": [
+          "asr",
+          "diarization",
+          "embedding"
+        ],
+        "type": "string"
+      },
+      "ModelStatus": {
+        "enum": [
+          "succeeded",
+          "failed",
+          "skipped"
+        ],
+        "type": "string"
+      },
       "NewGrant": {
         "additionalProperties": false,
         "properties": {
@@ -1650,6 +1703,12 @@
               "null"
             ]
           },
+          "model_provenance": {
+            "items": {
+              "$ref": "#/components/schemas/ModelProvenance"
+            },
+            "type": "array"
+          },
           "status": {
             "enum": [
               "provisional",
@@ -1668,7 +1727,8 @@
         "required": [
           "status",
           "language",
-          "utterances"
+          "utterances",
+          "model_provenance"
         ],
         "type": "object"
       },

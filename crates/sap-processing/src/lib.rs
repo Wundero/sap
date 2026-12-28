@@ -1,8 +1,10 @@
 //! Shared speech processing operations used by live and asynchronous callers.
 
+mod provenance;
 pub mod qa;
 mod rover;
 
+pub use provenance::{ModelInfo, ensure_model_provenance, merge_model_provenance};
 pub use rover::{
     PARAKEET_LANGUAGES, QWEN3_LANGUAGES, WHISPER_LANGUAGES, WeightedHypothesis, rover_vote,
     rover_vote_hypotheses, rover_vote_hypotheses_with_threshold,
@@ -21,7 +23,9 @@ use std::io::Cursor;
 
 use async_trait::async_trait;
 use sap_audio::{io::AudioData, vad::VadDetector};
-use sap_domain::{Speaker, Transcript, TranscriptStatus, Utterance, Word};
+use sap_domain::{
+    ModelPurpose, ModelStatus, Speaker, Transcript, TranscriptStatus, Utterance, Word,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -84,6 +88,11 @@ pub trait Transcriber: Send + Sync {
         None
     }
 
+    /// Identifies the ASR model or models this implementation invokes.
+    fn models(&self) -> Vec<ModelInfo> {
+        vec![ModelInfo::unknown()]
+    }
+
     /// Transcribes audio fetched directly from a storage URL.
     async fn transcribe_source(
         &self,
@@ -130,6 +139,7 @@ impl Transcriber for ChunkedTranscriber {
         let mut pending = Vec::<i16>::new();
         let mut utterances = Vec::new();
         let mut language = None;
+        let mut provenance = Vec::new();
         let mut offset_ms = 0_u64;
         for chunk in audio.bytes.chunks(64 * 1024) {
             decoder.push(chunk).await?;
@@ -144,6 +154,7 @@ impl Transcriber for ChunkedTranscriber {
                     offset_ms,
                     &mut utterances,
                     &mut language,
+                    &mut provenance,
                 )
                 .await?;
                 offset_ms += u64::try_from(window.len() * 1000 / 16_000).unwrap_or(0);
@@ -164,15 +175,34 @@ impl Transcriber for ChunkedTranscriber {
                 offset_ms,
                 &mut utterances,
                 &mut language,
+                &mut provenance,
             )
             .await?;
             offset_ms += u64::try_from(window.len() * 1000 / 16_000).unwrap_or(0);
         }
-        Ok(Transcript {
+        let mut transcript = Transcript {
             status: TranscriptStatus::Final,
             language,
             utterances,
-        })
+            model_provenance: provenance,
+        };
+        if transcript.model_provenance.is_empty() {
+            let skipped = self.inner.models().into_iter().map(|model| {
+                model.provenance(
+                    ModelPurpose::Asr,
+                    ModelStatus::Skipped,
+                    Some("no audio windows".into()),
+                )
+            });
+            merge_model_provenance(&mut transcript.model_provenance, skipped);
+        } else {
+            ensure_model_provenance(&mut transcript, &self.inner.models(), ModelPurpose::Asr);
+        }
+        Ok(transcript)
+    }
+
+    fn models(&self) -> Vec<ModelInfo> {
+        self.inner.models()
     }
 
     fn supported_languages(&self) -> Option<&'static [&'static str]> {
@@ -180,6 +210,7 @@ impl Transcriber for ChunkedTranscriber {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn transcribe_window(
     inner: &dyn Transcriber,
     pcm: &[i16],
@@ -187,6 +218,7 @@ async fn transcribe_window(
     offset_ms: u64,
     utterances: &mut Vec<Utterance>,
     language: &mut Option<String>,
+    provenance: &mut Vec<sap_domain::ModelProvenance>,
 ) -> Result<(), TranscribeError> {
     if pcm.is_empty() || !window_has_speech(pcm) {
         return Ok(());
@@ -201,6 +233,8 @@ async fn transcribe_window(
             policy,
         )
         .await?;
+    ensure_model_provenance(&mut part, &inner.models(), ModelPurpose::Asr);
+    merge_model_provenance(provenance, part.model_provenance);
     if language.is_none() {
         *language = part.language.take();
     }
@@ -323,25 +357,6 @@ impl MultiModelTranscriber {
         }
         active
     }
-
-    fn collect_hypotheses(
-        results: Vec<Result<Transcript, TranscribeError>>,
-        active: &[&(Box<dyn Transcriber>, f32)],
-        errors: &mut Vec<String>,
-    ) -> Vec<WeightedHypothesis> {
-        let mut hypotheses = Vec::new();
-        for (result, (model, weight)) in results.into_iter().zip(active) {
-            match result {
-                Ok(transcript) => hypotheses.push(WeightedHypothesis {
-                    transcript,
-                    weight: *weight,
-                    supported_languages: model.supported_languages(),
-                }),
-                Err(error) => errors.push(error.to_string()),
-            }
-        }
-        hypotheses
-    }
 }
 
 #[async_trait]
@@ -364,18 +379,26 @@ impl Transcriber for MultiModelTranscriber {
                 errors.join("; ")
             )));
         }
+        let identities: Vec<Vec<ModelInfo>> =
+            active.iter().map(|(model, _)| model.models()).collect();
         let futures = active
             .iter()
             .map(|(model, _)| model.transcribe(audio, policy));
         let results = futures_util::future::join_all(futures).await;
-        let hypotheses = Self::collect_hypotheses(results, &active, &mut errors);
-        if hypotheses.is_empty() {
-            return Err(TranscribeError::new(format!(
-                "all ASR models failed: {}",
-                errors.join("; ")
-            )));
-        }
-        rover_vote_hypotheses_with_threshold(hypotheses, qa_flag_threshold)
+        combine_model_results(
+            results,
+            &active,
+            &identities,
+            qa_flag_threshold,
+            "all ASR models failed",
+        )
+    }
+
+    fn models(&self) -> Vec<ModelInfo> {
+        self.models
+            .iter()
+            .flat_map(|(model, _)| model.models())
+            .collect()
     }
 
     fn supports_source(&self) -> bool {
@@ -400,19 +423,68 @@ impl Transcriber for MultiModelTranscriber {
                 errors.join("; ")
             )));
         }
+        let identities: Vec<Vec<ModelInfo>> =
+            active.iter().map(|(model, _)| model.models()).collect();
         let futures = active
             .iter()
             .map(|(model, _)| model.transcribe_source(url, policy));
         let results = futures_util::future::join_all(futures).await;
-        let hypotheses = Self::collect_hypotheses(results, &active, &mut errors);
-        if hypotheses.is_empty() {
-            return Err(TranscribeError::new(format!(
-                "all source ASR models failed: {}",
-                errors.join("; ")
-            )));
-        }
-        rover_vote_hypotheses_with_threshold(hypotheses, qa_flag_threshold)
+        combine_model_results(
+            results,
+            &active,
+            &identities,
+            qa_flag_threshold,
+            "all source ASR models failed",
+        )
     }
+}
+
+fn combine_model_results(
+    results: Vec<Result<Transcript, TranscribeError>>,
+    models: &[&(Box<dyn Transcriber>, f32)],
+    identities: &[Vec<ModelInfo>],
+    qa_flag_threshold: f64,
+    failure_prefix: &str,
+) -> Result<Transcript, TranscribeError> {
+    let mut hypotheses = Vec::new();
+    let mut errors = Vec::new();
+    let mut failures = Vec::new();
+    for (index, (result, (model, weight))) in results.into_iter().zip(models).enumerate() {
+        match result {
+            Ok(mut transcript) => {
+                ensure_model_provenance(&mut transcript, &identities[index], ModelPurpose::Asr);
+                hypotheses.push(WeightedHypothesis {
+                    transcript,
+                    weight: *weight,
+                    supported_languages: model.supported_languages(),
+                });
+            }
+            Err(error) => {
+                let message = error.to_string();
+                errors.push(message.clone());
+                failures.extend(identities[index].iter().map(|info| {
+                    info.provenance(
+                        ModelPurpose::Asr,
+                        ModelStatus::Failed,
+                        Some(message.clone()),
+                    )
+                }));
+            }
+        }
+    }
+    if hypotheses.is_empty() {
+        return Err(TranscribeError::new(format!(
+            "{failure_prefix}: {}",
+            errors.join("; ")
+        )));
+    }
+    let mut transcript = if hypotheses.len() == 1 {
+        hypotheses.remove(0).transcript
+    } else {
+        rover_vote_hypotheses_with_threshold(hypotheses, qa_flag_threshold)?
+    };
+    merge_model_provenance(&mut transcript.model_provenance, failures);
+    Ok(transcript)
 }
 
 /// A transcription failure that a worker may retry.
@@ -447,6 +519,11 @@ pub trait Diarizer: Send + Sync {
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
     ) -> Result<Vec<DiarizationTurn>, TranscribeError>;
+
+    /// Identifies the diarization model this implementation invokes.
+    fn model(&self) -> ModelInfo {
+        ModelInfo::unknown()
+    }
 }
 
 fn apply_bearer(request: reqwest::RequestBuilder, token: Option<&str>) -> reqwest::RequestBuilder {
@@ -461,6 +538,7 @@ pub struct HttpDiarizer {
     client: reqwest::Client,
     base_url: String,
     token: Option<String>,
+    model: ModelInfo,
 }
 
 impl HttpDiarizer {
@@ -471,6 +549,7 @@ impl HttpDiarizer {
             client: reqwest::Client::new(),
             base_url: base_url.into().trim_end_matches('/').to_owned(),
             token: None,
+            model: ModelInfo::new("pyannote-segmentation", "3.0"),
         }
     }
 
@@ -478,6 +557,20 @@ impl HttpDiarizer {
     #[must_use]
     pub fn with_token(mut self, token: impl Into<String>) -> Self {
         self.token = Some(token.into());
+        self
+    }
+
+    /// Overrides the model name and version recorded in transcript provenance.
+    #[must_use]
+    pub fn with_model(mut self, model: impl Into<String>, version: impl Into<String>) -> Self {
+        self.model = ModelInfo::new(model, version);
+        self
+    }
+
+    /// Attaches an optional model manifest identifier to transcript provenance.
+    #[must_use]
+    pub fn with_manifest_id(mut self, manifest_id: impl Into<String>) -> Self {
+        self.model = self.model.with_manifest_id(manifest_id);
         self
     }
 }
@@ -536,6 +629,10 @@ impl Diarizer for HttpDiarizer {
             })
             .collect())
     }
+
+    fn model(&self) -> ModelInfo {
+        self.model.clone()
+    }
 }
 
 /// Transcription followed by optional diarization and speaker assignment.
@@ -564,7 +661,13 @@ impl Transcriber for ProcessingPipeline {
         policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
         let mut transcript = self.transcriber.transcribe(audio, policy).await?;
+        ensure_model_provenance(
+            &mut transcript,
+            &self.transcriber.models(),
+            ModelPurpose::Asr,
+        );
         if let Some(diarizer) = &self.diarizer {
+            let model = diarizer.model();
             let turns = diarizer
                 .diarize(
                     AudioInput {
@@ -574,6 +677,10 @@ impl Transcriber for ProcessingPipeline {
                     policy,
                 )
                 .await?;
+            merge_model_provenance(
+                &mut transcript.model_provenance,
+                [model.provenance(ModelPurpose::Diarization, ModelStatus::Succeeded, None)],
+            );
             assign_speakers(&mut transcript.utterances, &turns);
         }
         Ok(transcript)
@@ -581,6 +688,10 @@ impl Transcriber for ProcessingPipeline {
 
     fn supported_languages(&self) -> Option<&'static [&'static str]> {
         self.transcriber.supported_languages()
+    }
+
+    fn models(&self) -> Vec<ModelInfo> {
+        self.transcriber.models()
     }
 
     fn supports_source(&self) -> bool {
@@ -592,7 +703,13 @@ impl Transcriber for ProcessingPipeline {
         url: &str,
         policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
-        self.transcriber.transcribe_source(url, policy).await
+        let mut transcript = self.transcriber.transcribe_source(url, policy).await?;
+        ensure_model_provenance(
+            &mut transcript,
+            &self.transcriber.models(),
+            ModelPurpose::Asr,
+        );
+        Ok(transcript)
     }
 }
 
@@ -692,6 +809,11 @@ fn best_speaker(start_ms: u64, end_ms: u64, turns: &[DiarizationTurn]) -> Option
 pub trait Embedder: Send + Sync {
     /// Returns the embedding for the supplied audio.
     async fn embed(&self, audio: AudioInput<'_>) -> Result<Vec<f32>, TranscribeError>;
+
+    /// Identifies the embedding model this implementation invokes.
+    fn model(&self) -> ModelInfo {
+        ModelInfo::unknown()
+    }
 }
 
 /// HTTP client for a speaker embedding service exposing `POST /embed`.
@@ -699,6 +821,7 @@ pub struct HttpEmbedder {
     client: reqwest::Client,
     base_url: String,
     token: Option<String>,
+    model: ModelInfo,
 }
 
 impl HttpEmbedder {
@@ -709,6 +832,7 @@ impl HttpEmbedder {
             client: reqwest::Client::new(),
             base_url: base_url.into().trim_end_matches('/').to_owned(),
             token: None,
+            model: ModelInfo::new("3dspeaker-embedding", "eres2net-base"),
         }
     }
 
@@ -716,6 +840,20 @@ impl HttpEmbedder {
     #[must_use]
     pub fn with_token(mut self, token: impl Into<String>) -> Self {
         self.token = Some(token.into());
+        self
+    }
+
+    /// Overrides the model name and version recorded in transcript provenance.
+    #[must_use]
+    pub fn with_model(mut self, model: impl Into<String>, version: impl Into<String>) -> Self {
+        self.model = ModelInfo::new(model, version);
+        self
+    }
+
+    /// Attaches an optional model manifest identifier to transcript provenance.
+    #[must_use]
+    pub fn with_manifest_id(mut self, manifest_id: impl Into<String>) -> Self {
+        self.model = self.model.with_manifest_id(manifest_id);
         self
     }
 }
@@ -749,6 +887,10 @@ impl Embedder for HttpEmbedder {
             TranscribeError::new(format!("invalid embedding response: {error}"))
         })?;
         Ok(parsed.embedding)
+    }
+
+    fn model(&self) -> ModelInfo {
+        self.model.clone()
     }
 }
 
@@ -1250,6 +1392,7 @@ pub struct PrimaryHttpTranscriber {
     client: reqwest::Client,
     base_url: String,
     token: Option<String>,
+    model: ModelInfo,
 }
 
 impl PrimaryHttpTranscriber {
@@ -1260,6 +1403,7 @@ impl PrimaryHttpTranscriber {
             client: reqwest::Client::new(),
             base_url: base_url.into().trim_end_matches('/').to_owned(),
             token: None,
+            model: ModelInfo::new("qwen3-asr", "1.7b"),
         }
     }
 
@@ -1267,6 +1411,20 @@ impl PrimaryHttpTranscriber {
     #[must_use]
     pub fn with_token(mut self, token: impl Into<String>) -> Self {
         self.token = Some(token.into());
+        self
+    }
+
+    /// Overrides the model name and version recorded in transcript provenance.
+    #[must_use]
+    pub fn with_model(mut self, model: impl Into<String>, version: impl Into<String>) -> Self {
+        self.model = ModelInfo::new(model, version);
+        self
+    }
+
+    /// Attaches an optional model manifest identifier to transcript provenance.
+    #[must_use]
+    pub fn with_manifest_id(mut self, manifest_id: impl Into<String>) -> Self {
+        self.model = self.model.with_manifest_id(manifest_id);
         self
     }
 }
@@ -1412,11 +1570,20 @@ impl Transcriber for PrimaryHttpTranscriber {
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
             }],
+            model_provenance: vec![self.model.provenance(
+                ModelPurpose::Asr,
+                ModelStatus::Succeeded,
+                None,
+            )],
         })
     }
 
     fn supported_languages(&self) -> Option<&'static [&'static str]> {
         Some(QWEN3_LANGUAGES)
+    }
+
+    fn models(&self) -> Vec<ModelInfo> {
+        vec![self.model.clone()]
     }
 }
 
@@ -1461,15 +1628,29 @@ impl TertiaryHttpTranscriber {
     /// Creates a client targeting `/asr`.
     #[must_use]
     pub fn new(base_url: impl Into<String>) -> Self {
-        Self {
-            inner: SecondaryHttpTranscriber::new(base_url),
-        }
+        let inner =
+            SecondaryHttpTranscriber::new(base_url).with_model("parakeet-tdt", "0.6b-v3-int8");
+        Self { inner }
     }
 
     /// Sends `Authorization: Bearer <token>` on requests to the service.
     #[must_use]
     pub fn with_token(mut self, token: impl Into<String>) -> Self {
         self.inner = self.inner.with_token(token);
+        self
+    }
+
+    /// Overrides the model name and version recorded in transcript provenance.
+    #[must_use]
+    pub fn with_model(mut self, model: impl Into<String>, version: impl Into<String>) -> Self {
+        self.inner = self.inner.with_model(model, version);
+        self
+    }
+
+    /// Attaches an optional model manifest identifier to transcript provenance.
+    #[must_use]
+    pub fn with_manifest_id(mut self, manifest_id: impl Into<String>) -> Self {
+        self.inner = self.inner.with_manifest_id(manifest_id);
         self
     }
 }
@@ -1500,6 +1681,10 @@ impl Transcriber for TertiaryHttpTranscriber {
     ) -> Result<Transcript, TranscribeError> {
         self.inner.transcribe_source(url, policy).await
     }
+
+    fn models(&self) -> Vec<ModelInfo> {
+        vec![self.inner.model.clone()]
+    }
 }
 
 /// Client for the existing sherpa-onnx secondary ASR HTTP service.
@@ -1507,6 +1692,7 @@ pub struct SecondaryHttpTranscriber {
     client: reqwest::Client,
     base_url: String,
     token: Option<String>,
+    model: ModelInfo,
 }
 
 impl SecondaryHttpTranscriber {
@@ -1517,6 +1703,7 @@ impl SecondaryHttpTranscriber {
             client: reqwest::Client::new(),
             base_url: base_url.into().trim_end_matches('/').to_owned(),
             token: None,
+            model: ModelInfo::new("whisper-large-v3", "large-v3"),
         }
     }
 
@@ -1524,6 +1711,20 @@ impl SecondaryHttpTranscriber {
     #[must_use]
     pub fn with_token(mut self, token: impl Into<String>) -> Self {
         self.token = Some(token.into());
+        self
+    }
+
+    /// Overrides the model name and version recorded in transcript provenance.
+    #[must_use]
+    pub fn with_model(mut self, model: impl Into<String>, version: impl Into<String>) -> Self {
+        self.model = ModelInfo::new(model, version);
+        self
+    }
+
+    /// Attaches an optional model manifest identifier to transcript provenance.
+    #[must_use]
+    pub fn with_manifest_id(mut self, manifest_id: impl Into<String>) -> Self {
+        self.model = self.model.with_manifest_id(manifest_id);
         self
     }
 }
@@ -1612,7 +1813,16 @@ impl Transcriber for SecondaryHttpTranscriber {
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
             }],
+            model_provenance: vec![self.model.provenance(
+                ModelPurpose::Asr,
+                ModelStatus::Succeeded,
+                None,
+            )],
         })
+    }
+
+    fn models(&self) -> Vec<ModelInfo> {
+        vec![self.model.clone()]
     }
 
     fn supports_source(&self) -> bool {
@@ -1664,6 +1874,11 @@ impl Transcriber for SecondaryHttpTranscriber {
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
             }],
+            model_provenance: vec![self.model.provenance(
+                ModelPurpose::Asr,
+                ModelStatus::Succeeded,
+                None,
+            )],
         })
     }
 }
@@ -1881,6 +2096,205 @@ mod tests {
                 .words
                 .iter()
                 .all(|word| !word.estimated)
+        );
+        assert_eq!(result.model_provenance.len(), 1);
+        assert_eq!(result.model_provenance[0].model, "whisper-large-v3");
+        assert_eq!(result.model_provenance[0].version, "large-v3");
+        assert_eq!(result.model_provenance[0].purpose, ModelPurpose::Asr);
+        assert_eq!(result.model_provenance[0].status, ModelStatus::Succeeded);
+        assert_eq!(result.model_provenance[0].manifest_id, None);
+    }
+
+    struct FixedTranscriber {
+        model: ModelInfo,
+        text: Option<&'static str>,
+    }
+
+    #[async_trait]
+    impl Transcriber for FixedTranscriber {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<Transcript, TranscribeError> {
+            let text = self
+                .text
+                .ok_or_else(|| TranscribeError::new("model unavailable"))?;
+            Ok(Transcript {
+                status: TranscriptStatus::Final,
+                language: Some("en".into()),
+                utterances: vec![Utterance {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: 100,
+                    text: text.into(),
+                    speaker: None,
+                    words: vec![Word {
+                        start_ms: 0,
+                        end_ms: 100,
+                        text: text.into(),
+                        confidence: Some(1.0),
+                        estimated: false,
+                    }],
+                    agreement_score: None,
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
+                }],
+                model_provenance: Vec::new(),
+            })
+        }
+
+        fn models(&self) -> Vec<ModelInfo> {
+            vec![self.model.clone()]
+        }
+    }
+
+    struct FixedDiarizer;
+
+    #[async_trait]
+    impl Diarizer for FixedDiarizer {
+        async fn diarize(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<Vec<DiarizationTurn>, TranscribeError> {
+            Ok(vec![DiarizationTurn {
+                start_ms: 0,
+                end_ms: 100,
+                speaker: "speaker_00".into(),
+            }])
+        }
+
+        fn model(&self) -> ModelInfo {
+            ModelInfo::new("pyannote-segmentation", "3.0").with_manifest_id("diarizer-manifest")
+        }
+    }
+
+    #[tokio::test]
+    async fn multi_model_records_failed_model_alongside_success() {
+        let transcriber = MultiModelTranscriber::new(vec![
+            (
+                Box::new(FixedTranscriber {
+                    model: ModelInfo::new("primary", "1"),
+                    text: Some("hello"),
+                }),
+                1.0,
+            ),
+            (
+                Box::new(FixedTranscriber {
+                    model: ModelInfo::new("secondary", "2"),
+                    text: None,
+                }),
+                1.0,
+            ),
+        ]);
+        let transcript = transcriber
+            .transcribe(
+                AudioInput {
+                    bytes: b"audio",
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(transcript.model_provenance.len(), 2);
+        let primary = transcript
+            .model_provenance
+            .iter()
+            .find(|entry| entry.model == "primary")
+            .unwrap();
+        assert_eq!(primary.version, "1");
+        assert_eq!(primary.status, ModelStatus::Succeeded);
+        let secondary = transcript
+            .model_provenance
+            .iter()
+            .find(|entry| entry.model == "secondary")
+            .unwrap();
+        assert_eq!(secondary.version, "2");
+        assert_eq!(secondary.status, ModelStatus::Failed);
+        assert!(
+            secondary
+                .error
+                .as_deref()
+                .is_some_and(|error| error.contains("model unavailable"))
+        );
+    }
+
+    #[tokio::test]
+    async fn pipeline_includes_diarization_model_provenance() {
+        let pipeline = ProcessingPipeline::new(
+            Box::new(FixedTranscriber {
+                model: ModelInfo::new("primary", "1"),
+                text: Some("hello"),
+            }),
+            Some(Box::new(FixedDiarizer)),
+        );
+        let transcript = pipeline
+            .transcribe(
+                AudioInput {
+                    bytes: b"audio",
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(transcript.model_provenance.len(), 2);
+        let asr = transcript
+            .model_provenance
+            .iter()
+            .find(|entry| entry.purpose == ModelPurpose::Asr)
+            .unwrap();
+        assert_eq!(asr.model, "primary");
+        assert_eq!(asr.status, ModelStatus::Succeeded);
+        let diarization = transcript
+            .model_provenance
+            .iter()
+            .find(|entry| entry.purpose == ModelPurpose::Diarization)
+            .unwrap();
+        assert_eq!(diarization.model, "pyannote-segmentation");
+        assert_eq!(diarization.version, "3.0");
+        assert_eq!(
+            diarization.manifest_id.as_deref(),
+            Some("diarizer-manifest")
+        );
+        assert_eq!(diarization.status, ModelStatus::Succeeded);
+        assert_eq!(
+            transcript.utterances[0].speaker.as_ref().unwrap().id,
+            "speaker_00"
+        );
+    }
+
+    #[test]
+    fn http_clients_expose_and_override_model_provenance() {
+        let primary = PrimaryHttpTranscriber::new("http://example.invalid");
+        assert_eq!(primary.models(), vec![ModelInfo::new("qwen3-asr", "1.7b")]);
+        assert_eq!(
+            primary
+                .with_model("custom-qwen", "2.0")
+                .with_manifest_id("manifest-qwen")
+                .models(),
+            vec![ModelInfo::new("custom-qwen", "2.0").with_manifest_id("manifest-qwen")]
+        );
+        let tertiary = TertiaryHttpTranscriber::new("http://example.invalid");
+        assert_eq!(
+            tertiary.models(),
+            vec![ModelInfo::new("parakeet-tdt", "0.6b-v3-int8")]
+        );
+        let diarizer = HttpDiarizer::new("http://example.invalid")
+            .with_model("diarizer", "2")
+            .with_manifest_id("manifest-diarizer");
+        assert_eq!(
+            diarizer.model(),
+            ModelInfo::new("diarizer", "2").with_manifest_id("manifest-diarizer")
+        );
+        let embedder = HttpEmbedder::new("http://example.invalid")
+            .with_model("embedder", "3")
+            .with_manifest_id("manifest-embedder");
+        assert_eq!(
+            embedder.model(),
+            ModelInfo::new("embedder", "3").with_manifest_id("manifest-embedder")
         );
     }
 
@@ -2410,6 +2824,7 @@ mod tests {
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                 }],
+                model_provenance: Vec::new(),
             })
         }
 

@@ -49,6 +49,9 @@ export type {
   ClientDraft,
   CreateRecordingRequest,
   DelegatedGrantRequest,
+  ModelProvenance,
+  ModelPurpose,
+  ModelStatus,
   RecordingEvent,
   RecordingList,
   RecordingMessage,
@@ -61,6 +64,10 @@ export type {
   RecordingUploadState,
   RecordingUploaderOptions,
   RecordingsClientOptions,
+  Transcript,
+  TranscriptSpeaker,
+  TranscriptUtterance,
+  TranscriptWord,
 } from "./recordings";
 export {
   encodeUploadFrame,

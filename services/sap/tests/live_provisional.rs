@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
 use sap_domain::{DraftMode, Transcript, TranscriptStatus, Utterance};
-use sap_processing::{AudioInput, TranscribeError, TranscribePolicy, Transcriber};
+use sap_processing::{AudioInput, ModelInfo, TranscribeError, TranscribePolicy, Transcriber};
 use sap_server::api;
 use sap_store::Store;
 use serde_json::json;
@@ -35,7 +35,12 @@ impl Transcriber for FakeLiveTranscriber {
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
             }],
+            model_provenance: Vec::new(),
         })
+    }
+
+    fn models(&self) -> Vec<ModelInfo> {
+        vec![ModelInfo::new("fake-live", "1")]
     }
 }
 
@@ -100,6 +105,18 @@ async fn server_mode_publishes_provisional_transcript_over_websocket() {
     assert_eq!(
         transcript.as_ref().unwrap()["utterances"][0]["text"],
         "live"
+    );
+    assert_eq!(
+        transcript.as_ref().unwrap()["model_provenance"][0]["model"],
+        "fake-live"
+    );
+    assert_eq!(
+        transcript.as_ref().unwrap()["model_provenance"][0]["purpose"],
+        "asr"
+    );
+    assert_eq!(
+        transcript.as_ref().unwrap()["model_provenance"][0]["status"],
+        "succeeded"
     );
 
     let stored = store

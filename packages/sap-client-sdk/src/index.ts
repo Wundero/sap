@@ -58,6 +58,7 @@ export type {
   ClientDraft,
   CreateRecordingRequest,
   DelegatedGrantRequest,
+  FindReplaceEntry,
   KeytermEntry,
   KeytermMatch,
   ModelProvenance,

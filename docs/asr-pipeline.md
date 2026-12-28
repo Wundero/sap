@@ -35,7 +35,12 @@ A processing policy (on jobs, sessions, recordings, and retry requests) may incl
 ```json
 {
   "prompt": "A clinical intake conversation.",
-  "keyterms": ["CBT", { "keys": ["CBT", "see BT"] }]
+  "keyterms": ["CBT", { "keys": ["CBT", "see BT"] }],
+  "find_replace": [
+    { "key": "CBT", "value": "Cognitive Behavioral Therapy", "replace": true, "keys": ["see BT"] },
+    { "key": "cf.", "value": "compare", "replace": false }
+  ],
+  "mode": "legal"
 }
 ```
 
@@ -49,6 +54,26 @@ support prompts; prompt ignored`). Every detected keyterm spelling is returned p
 utterance in `keyterms[]` with canonical `key`, `value`, character `start_index` /
 `end_index`, `confidence`, and `replaced: false`. Prompt, keyterms, and generated
 guidance are patient data and are never logged.
+
+`find_replace` rules run on the final reconciled transcript text after model
+votes are merged. Matching is literal, case-insensitive, and longest-first, and each
+rule supports alternate spellings through `keys`. Rules are limited to 128 entries,
+128 characters per key or alternate spelling, 128 alternate spellings per entry,
+512 characters per value, and 2048 characters total. A `replace: true` rule rewrites
+the text and its word list consistently (merged multi-word replacements span the
+first word's start time through the last word's end time; if source words cannot be
+aligned with the utterance text, the word list is cleared so published words stay
+consistent); `replace: false` leaves text and words untouched. Every match is reported
+in the utterance `keyterms[]` with final-text character offsets, `value`, and
+`replaced`, whether or not it was rewritten.
+
+`mode` selects a static premade bundle (`pharmaceutical` or `legal`) of prompt,
+keyterms, and find/replace rules. When a request also supplies its own fields, the
+request prompt fully replaces the mode prompt, keyterms are merged with exact-match
+deduplication (mode entries first), and request find/replace entries override a
+mode entry with the same `key` in place while other mode entries pass through.
+Unknown modes are rejected by generic validation errors that do not echo the supplied value,
+and merged mode fields are validated against the same keyterm and find/replace limits.
 
 ## Voting
 

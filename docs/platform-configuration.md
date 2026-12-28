@@ -7,6 +7,7 @@ file. Environment variables override file values.
 [server]
 bind = "0.0.0.0:8080"
 roles = ["api", "worker"]
+shutdown_timeout_seconds = 25 # handler drain grace before workers release work
 
 [database]
 url = "postgres://sap:sap@postgres:5432/sap"
@@ -88,6 +89,12 @@ secret_access_key = "..."
 - `SAP_LLM_URL`, `SAP_LLM_MODEL`, `SAP_LLM_API_KEY`, and `SAP_LLM_SYSTEM_PROMPT` configure
   conversation replies.
 - `SAP_WORKER_QUEUES` selects queue partitions (comma-separated).
+- `SAP_SHUTDOWN_TIMEOUT_SECONDS` (or `server.shutdown_timeout_seconds`) sets the
+  graceful-shutdown grace period, default 25 seconds. SIGTERM and Ctrl+C share the same
+  path: `/ready` fails immediately, the API stops accepting connections and tells live
+  WebSocket clients to reconnect, and workers stop claiming new work. In-flight jobs may
+  finish until the deadline; work still running then is released back to the queue. The
+  process allows an additional 5 seconds for releases and server shutdown to complete.
 - `SAP_RETENTION_SECONDS` enables periodic pruning of finished jobs, result transcript
   rows, and unreferenced audio objects older than the interval.
 - `SAP_LOG_FILTER` (or standard `RUST_LOG`) configures tracing filters, for example
@@ -109,7 +116,9 @@ secret_access_key = "..."
 
 ## Authentication and application ownership
 
-- `SAP_AUTH_MODE` defaults to `api_key`; every `/v1/*` route except `/health` requires an
+- `GET /health` is the liveness probe and stays `200 ok`. `GET /ready` is the readiness
+  probe; it returns `200 ready` normally and `503 draining` as soon as shutdown starts.
+- `SAP_AUTH_MODE` defaults to `api_key`; every `/v1/*` route except `/health` and `/ready` requires an
   `Authorization: Bearer` credential. `disabled` is accepted only with
   `SAP_ALLOW_INSECURE_LOCAL=1` and a loopback `SAP_BIND`.
 - Create the first sysadmin credential once with `SAP_BOOTSTRAP_CONFIRM=1

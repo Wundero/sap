@@ -1,8 +1,8 @@
 # ASR evaluation
 
-`sap-asr-eval` scores recognized words from individual models and the production consensus.
-It reports each domain and language separately; word error rate is not comparable across
-languages. The manifest can also carry optional speaker turns, timings, speaker counts, and
+`sap-asr-eval` scores recognized words (or characters for languages written without
+spaces) from individual models and the production consensus. It reports each domain and
+language separately; error rates are not comparable across languages. The manifest can also carry optional speaker turns, timings, speaker counts, and
 word times. Missing optional metadata is allowed; checks that need it report `skipped`, not
 `passed`.
 
@@ -15,7 +15,7 @@ cargo build -p sap-asr-eval
 ```
 
 Acquire the pilot and verify its checksums. Media lives outside git, under the data
-directory:
+directory (the acquisition tool refuses a data directory inside the repository):
 
 ```bash
 python3 eval/tools/acquire_pilot.py \
@@ -24,6 +24,25 @@ python3 eval/tools/acquire_pilot.py \
 target/debug/sap-asr-eval validate --corpus eval/corpus/pilot-v3.json
 target/debug/sap-asr-eval fetch --corpus eval/corpus/pilot-v3.json --data-dir /srv/sap-eval
 ```
+
+The same command acquires the expanded 39-language corpus (FLEURS read speech plus
+English/French/Spanish conversations and Mandarin AISHELL-4 meetings), verifies every
+downloaded file against the manifest checksums, writes `eval/corpus/coverage-v1.json`,
+and is idempotent: rerunning it reuses and verifies files already present instead of
+downloading them again. `--verify-only` checks an existing data directory without
+downloading:
+
+```bash
+python3 eval/tools/acquire_pilot.py \
+  --spec eval/acquisition/corpus-v1.json --data-dir /srv/sap-eval
+python3 eval/tools/acquire_pilot.py \
+  --spec eval/acquisition/corpus-v1.json --data-dir /srv/sap-eval --verify-only
+```
+
+Targets, licence reviews, and known gaps are in [COVERAGE.md](COVERAGE.md). In
+particular, no Spanish-only open conversation corpus is used, Bangor Miami is held out
+pending consent/privacy review, and noisy-room/French and Spanish long-form targets are
+reported gaps.
 
 Point [models.example.json](models.example.json) at the running model services, then run and
 report:
@@ -38,6 +57,59 @@ target/debug/sap-asr-eval report \
   --corpus eval/corpus/pilot-v3.json --run /srv/sap-eval/runs/current.json \
   --baseline /srv/sap-eval/runs/baseline.json
 ```
+
+### Single-model runs
+
+To evaluate one model alone, pass `--model <name>` with a models file (or set
+`"mode": "single"` in a one-model file). Single-model runs do not create a consensus
+system, and their saved run contains only the selected model:
+
+```bash
+target/debug/sap-asr-eval run \
+  --corpus eval/corpus/corpus-v1.json --data-dir /srv/sap-eval \
+  --models eval/models.example.json --model qwen3 \
+  --output /srv/sap-eval/runs/qwen3.json
+```
+
+`--language-mode auto` omits the reference language hint so model detection is exercised;
+the default `given` passes the single reference language for single-language items. Reports
+print language detection accuracy for auto-detected runs; given-language runs omit it
+because clients echo the requested hint. `--task diarization` runs a diarization model
+alone over the same corpus and filters, saving speaker turns under `diarization` in the
+run file.
+
+Each run records per-item latency and audio duration plus peak GPU memory sampled from
+`nvidia-smi` (the field is omitted when no probe is available). Reports show WER by domain
+and language together with real-time factor, mean/median/p95 latency, peak GPU memory, and
+language detection accuracy.
+
+A models file's `kind` names the wire protocol rather than one model family:
+`qwen_chat`, `onnx_asr`, `onnx_asr_source`, and `onnx_diarization` (the old
+`primary`/`secondary`/`tertiary`/`diarization` values remain accepted). Unknown protocol
+strings deserialize as custom kinds and can be served through the public `ModelProvider`
+extension point without editing the runner. Each model also accepts a `manifest` field as
+the selection hook for the model registry (#34); the built-in HTTP provider rejects it with
+a clear error until a manifest-backed provider is supplied.
+
+Runs write the output after every item. Rerunning the same command with an existing output
+file resumes and skips items already present in all systems; use `--overwrite` to start
+fresh. A resume is refused when the corpus version, selected item set/filters, settings,
+mode, language mode, stage, window, or models differ from the saved run.
+
+Compare two or more saved runs side by side (filters and split match `report`):
+
+```bash
+target/debug/sap-asr-eval compare \
+  --corpus eval/corpus/corpus-v1.json \
+  --run /srv/sap-eval/runs/qwen3.json \
+  --run /srv/sap-eval/runs/whisper.json \
+  --split test
+```
+
+`compare` selects each run's `consensus` system when present, otherwise its sole model;
+use `--system <name>` to select another system. `--json` emits the same table as structured
+data. The CLI option parser and corpus filter helpers are public so the end-to-end mode
+(#58) can reuse the same commands, filters, and report structures.
 
 Reports use the `test` split by default; use `--split dev` for corpora that define
 development items, or `--split all` for a combined view. The checked-in `pilot-v3` manifest
@@ -64,7 +136,10 @@ corpus runs stay aligned. Reports resolve fetched reference files with `--data-d
 A run uses the production HTTP transcribers, `MultiModelTranscriber`, and
 `ChunkedTranscriber`. Recording wrappers save each model's output during the same run that
 produces consensus, so all scores share the same audio and chunking. A model failure does
-not fail an item when consensus succeeds. A failed consensus does fail the item.
+not fail an item when consensus succeeds. A failed consensus does fail the item. Models
+may declare `languages` in the model configuration; a model that does not support an
+item's language is skipped for that item and reported as `unsupported` rather than scored
+or treated as a failed/missing result. Omitting `languages` means unrestricted/unknown.
 
 Run files include word-level hypotheses for every model chunk, so voting weights can be
 changed without rerunning model services. The replacement models file must name the same
@@ -108,12 +183,14 @@ python3 eval/tools/check_local_acceptance.py \
   --report /srv/sap-eval/runs/local-report.json
 ```
 
-The check uses [acceptance.json](acceptance.json): Qwen3, Whisper, and Parakeet must all
-produce results, every natural pilot item must have a consensus result, the long English
-recording and English/French/Spanish misc and English meeting groups must stay under their
-WER thresholds, and consensus must not trail the best individual model by more than two
-percentage points. It also prints consensus transcripts beside their references. The ASR
-profile publishes its endpoints on `127.0.0.1` only.
+The check uses [acceptance.json](acceptance.json): in consensus mode Qwen3, Whisper, and
+Parakeet must all produce results, every natural pilot item must have a consensus result,
+the long English recording and English/French/Spanish misc and English meeting groups must
+stay under their WER thresholds, and consensus must not trail the best individual model by
+more than two percentage points. A single-model run has no consensus system, so the check
+accepts the sole model automatically (or models named with `--model`) and applies the WER
+thresholds directly to it. It also prints consensus or model transcripts beside their
+references. The ASR profile publishes its endpoints on `127.0.0.1` only.
 
 The composed mixed-language recording is excluded from that threshold and reported
 separately. In the current services a request is effectively assigned one language: Qwen3
@@ -239,11 +316,52 @@ an item; the validator cannot decide whether a license is suitable. A source wit
 
 ## Languages
 
-Scoring does not depend on the language list. Normalization composes Unicode, lowercases,
-removes punctuation, joins apostrophes, and collapses dotted initialisms such as `U.N.` to
-`un`. English additionally folds diacritics; French, Spanish, and unknown tags keep them. Add a language tag to a reference segment and it works
-with this generic profile immediately. Add language-specific rules only when the generic
-profile changes the intended comparison, and bump `NORMALIZATION_VERSION` when rules change.
+Scoring does not depend on the language list; model support checks use the optional
+`languages` field on each model in a models file:
+
+```json
+{
+  "name": "parakeet",
+  "kind": "onnx_asr_source",
+  "version": "parakeet-tdt-0.6b-v3",
+  "url": "http://localhost:8082",
+  "weight": 1.0,
+  "languages": ["en", "fr", "es", "de", "it", "pt", "nl", "pl", "ru", "sv", "da", "fi", "cs", "el", "hu", "ro", "bg", "hr", "et", "lv", "lt", "mt", "sk", "sl", "uk"]
+}
+```
+
+A model without `languages` is treated as unrestricted, so existing model files still
+load. For a language outside a model's list, the report prints
+`domain/language: unsupported (N item(s))` instead of a score; consensus still uses the
+supporting models. The checked-in `models.*.json` files declare Qwen3's 30 languages and
+Parakeet v3's 25 European languages; Whisper is left unrestricted.
+
+`NORMALIZATION_VERSION` is `3`. Normalization composes Unicode, lowercases, removes
+punctuation, joins apostrophes, and collapses dotted initialisms such as `U.N.` to `un`.
+Language-specific profiles are tested for every language in the 39-language corpus:
+
+| Languages | Normalization and scoring |
+|---|---|
+| `zh`, `cmn`, `yue`, `ja`, `th` (and `lo`, `km`, `my`, `bo`) | Scored by character; whitespace and punctuation are ignored, combining marks stay with their base character. |
+| `en` | Folds diacritics and joins apostrophes. |
+| `de` | `ß` to `ss`; `ä`, `ö`, `ü` to `ae`, `oe`, `ue`. |
+| `fr`, `es` | Keep diacritics; apostrophes join elisions; inverted punctuation is ignored. |
+| `el` | Folds tonos/combining accents and maps final sigma `ς` to `σ`. |
+| `ru` | Folds `ё` to `е`. |
+| `ar` | Removes diacritics and normalizes alef/ta-marbuta/yeh variants. |
+| `fa` | Removes diacritics and zero-width non-joiner, and normalizes Persian yeh/kaf variants. |
+| `tr` | Lowercases dotted `İ` without leaving a combining dot; keeps Turkish letters. |
+| `hi`, `ko`, and other spaced languages | Word tokens with combining marks retained; generic punctuation and apostrophe rules. |
+
+Add a language tag to a reference segment and it works with the generic Unicode profile
+immediately; language-specific rules are only needed when the generic profile changes the
+intended comparison, and changing rules bumps `NORMALIZATION_VERSION`. For example, adding
+Swahili needs no code change: add a FLEURS entry to the acquisition spec with
+`"language": "sw", "config": "sw_ke"`, a target if wanted, and a model `languages` list if
+your models declare support, then acquire a manifest with
+`{"language": "sw", "text": "Habari yako"}`. Scoring uses word tokens by default; a new
+space-less language can opt into character tokens in `normalize::scoring_unit` with tests.
+The acquisition tests exercise this no-code-change `sw`/`sw_ke` path.
 
 ## Corpus sourcing status
 
@@ -270,6 +388,46 @@ from a pinned development archive and converted from float WAV to mono PCM16. Ea
 `source` records those details. The pilot manifest includes a named `quick` subset of one
 English FLEURS, one French FLEURS, one Spanish FLEURS, and one AMI item.
 
+### Expanded corpus (`corpus-v1`)
+
+`eval/acquisition/corpus-v1.json` configures 348 FLEURS read-speech clips across 39
+languages: 20 each for English, French, and Spanish (8 dev / 12 test) and 8 each for the
+other 36 languages (3 dev / 5 test), including Mandarin (`zh`), Hindi (`hi`), and Korean
+(`ko`) first. The extra languages cover every language Qwen3-ASR or Parakeet v3 supports:
+16 shared, 14 Qwen-only, and 9 Parakeet-only. FLEURS attribution is "Google FLEURS speech
+corpus, CC BY 4.0". The same spec also configures six full AMI headset meetings plus two
+distant-array meetings with manual speaker turns (CC BY 4.0), six AISHELL-4 Mandarin test
+meetings with manual speaker turns and words (CC BY-SA 4.0), four PriMock57 mock clinical
+consultations (doctor/patient mixed, no real patients, CC BY 4.0), one SUMM-RE French
+conversation from the example subset (CC BY-SA 4.0, share-alike reference text
+externalized), a composed English/French/Spanish turn recording, and composed English
+recordings over one hour and over two hours. Targets and gaps for each language and
+category are listed in [COVERAGE.md](COVERAGE.md).
+
+AISHELL-4 attribution is "AISHELL-4 Mandarin meeting corpus (Beijing Shell Shell
+Technology Co., Ltd. / AISHELL), CC BY-SA 4.0". Acquisition streams only the 4.9 GiB
+`test.tar.gz` archive from OpenSLR, decodes channel 0 (one channel, not a multi-channel
+mix) of each 8-channel meeting FLAC to mono PCM16, and parses the manual `<speaker>.TextGrid`
+tiers into speaker turns. The archive and converted audio stay under the external data
+directory; AISHELL-4 reference text is externalized under `references/` through
+`reference_external: true`, so neither the share-alike transcripts nor adapted audio are
+committed to this repository. Sources that remain usable only with restrictions are listed
+in [COVERAGE.md](COVERAGE.md); no AISHELL-4 training archives are downloaded.
+
+FLEURS does not publish a speaker ID column. Its TSV column 0 is the sentence ID shared
+across languages (for example `1620` appears in both English and French); the expanded
+adapter records it as `sentence id`, uses the archive member as the session, and sets
+`speaker_count: 1`. Two clips from the same FLEURS sentence prompt are not assumed to be
+the same speaker. New manifests must keep dev and test sessions disjoint and are rejected
+if a natural multi-speaker item lacks speaker turns, a reference is not `human_verified`,
+or a source licence was not marked reviewed.
+
+Each source in the spec may carry a `license_review` record with the check date, evidence
+URL, and notes. `require_reviewed_licenses: true` makes acquisition refuse any source
+without one, and placeholder licences such as `NOASSERTION` or `UNKNOWN` are rejected.
+Downloaded audio and externalized reference files stay under the external data directory
+and are covered by `.gitignore` patterns for repository-local paths.
+
 ## Adding a source
 
 The acquisition specification is data-driven. Add an entry under `sources` with an `id`,
@@ -280,4 +438,6 @@ the single source recording, for example `["webm_opus", "mp3", "wav_48k"]`, and
 `reference_external: true` (with an optional `reference_url` template containing `{id}`)
 writes reference JSON under `references/` and records its path, checksum, and URL in the
 manifest instead of committing the text. Run `python3 eval/tools/acquire_pilot.py --spec
-<spec> --data-dir <dir>` to fetch, convert, generate variants, and write the manifest.
+<spec> --data-dir <dir>` to fetch, convert, generate variants, verify checksums, write the
+manifest and coverage report, and skip files that are already present and valid. Adapters
+should check `cached_item` before network work so reruns are offline for completed items.

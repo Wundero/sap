@@ -1,28 +1,117 @@
-//! Runs corpus recordings through the production multi-model pipeline.
+//! Runs corpus recordings through the production pipeline or one model alone.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
+use async_trait::async_trait;
 use sap_domain::{Transcript, TranscriptStatus, Utterance};
 use sap_processing::{
-    AudioInput, ChunkedTranscriber, MultiModelTranscriber, PrimaryHttpTranscriber,
-    SecondaryHttpTranscriber, TertiaryHttpTranscriber, TranscribePolicy, Transcriber, rover_vote,
+    AudioInput, ChunkedTranscriber, DiarizationTurn, Diarizer, HttpDiarizer, MultiModelTranscriber,
+    PrimaryHttpTranscriber, SecondaryHttpTranscriber, TertiaryHttpTranscriber, TranscribeError,
+    TranscribePolicy, Transcriber, audio_duration_ms, rover_vote,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::capture::{Capture, CapturedTranscript, RecordingTranscriber, SystemResult};
+use crate::capture::{
+    Capture, CapturedTranscript, DiarizationResult, RecordedTurn, RecordingTranscriber,
+    SystemResult,
+};
 use crate::manifest::Corpus;
+use crate::normalize::same_language;
 
-/// Production model service family.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// Wire protocol used by a model service.
+///
+/// The names describe the service protocol, not one vendor model, so a new
+/// model that speaks an existing protocol needs only configuration. Unknown
+/// protocols deserialize as [`ModelKind::Custom`] and can be served by a
+/// custom [`ModelProvider`] without pretending to be an existing kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModelKind {
-    /// Qwen3 OpenAI-compatible chat completions.
+    /// OpenAI-compatible chat completions with base64 audio.
     Primary,
-    /// sherpa-onnx Whisper service.
+    /// `POST /asr` service without storage source support.
     Secondary,
-    /// sherpa-onnx Parakeet service.
+    /// `POST /asr` and `POST /asr/source` service.
     Tertiary,
+    /// `POST /diarize` diarization service.
+    Diarization,
+    /// An extension protocol supplied by a custom [`ModelProvider`].
+    Custom(String),
+}
+
+impl ModelKind {
+    /// Lower-case protocol name recorded in run files.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Primary => "qwen_chat",
+            Self::Secondary => "onnx_asr",
+            Self::Tertiary => "onnx_asr_source",
+            Self::Diarization => "onnx_diarization",
+            Self::Custom(name) => name,
+        }
+    }
+}
+
+impl std::fmt::Display for ModelKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
+}
+
+impl Serialize for ModelKind {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for ModelKind {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        Ok(match value.as_str() {
+            "primary" | "qwen_chat" | "openai_chat" => Self::Primary,
+            "secondary" | "onnx_asr" => Self::Secondary,
+            "tertiary" | "onnx_asr_source" => Self::Tertiary,
+            "diarization" | "onnx_diarization" => Self::Diarization,
+            other => Self::Custom(other.to_owned()),
+        })
+    }
+}
+
+/// Evaluation stage being run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelStage {
+    /// Automatic speech recognition.
+    #[default]
+    Asr,
+    /// Speaker diarization.
+    Diarization,
+}
+
+/// Whether a run evaluates one model or the production consensus.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvaluationMode {
+    /// Production multi-model ROVER consensus.
+    #[default]
+    Consensus,
+    /// One model alone, without a consensus system.
+    Single,
+}
+
+/// Whether models receive the expected language or must detect it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LanguageMode {
+    /// Pass the reference language of single-language items to the model.
+    #[default]
+    Given,
+    /// Do not pass a language if the model can detect it.
+    Auto,
 }
 
 /// One model in the evaluated pipeline.
@@ -30,7 +119,7 @@ pub enum ModelKind {
 pub struct ModelConfig {
     /// Label used in reports.
     pub name: String,
-    /// Model family and protocol.
+    /// Model service protocol.
     pub kind: ModelKind,
     /// Model identifier or version chosen by the operator.
     pub version: String,
@@ -38,6 +127,15 @@ pub struct ModelConfig {
     pub url: String,
     /// Weight passed to the production consensus.
     pub weight: f32,
+    /// Languages this model supports. Omit when unknown or unrestricted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub languages: Option<Vec<String>>,
+    /// Reserved hook for choosing the model through a model manifest (see #34).
+    ///
+    /// The built-in HTTP provider rejects this field with a clear message until a
+    /// manifest-backed [`ModelProvider`] is registered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<String>,
 }
 
 /// Runner configuration.
@@ -49,6 +147,15 @@ pub struct RunnerConfig {
     /// Arbitrary decode or runtime settings recorded with the run.
     #[serde(default)]
     pub settings: serde_json::Value,
+    /// ASR or diarization evaluation.
+    #[serde(default)]
+    pub stage: ModelStage,
+    /// Consensus or single-model mode.
+    #[serde(default)]
+    pub mode: EvaluationMode,
+    /// Given or auto-detected language policy.
+    #[serde(default)]
+    pub language_mode: LanguageMode,
     /// Models and their voting weights.
     pub models: Vec<ModelConfig>,
 }
@@ -78,6 +185,12 @@ impl RunnerConfig {
                 "at least one model is required".into(),
             ));
         }
+        if self.mode == EvaluationMode::Single && self.models.len() != 1 {
+            return Err(RunConfigError::Invalid(format!(
+                "single mode requires exactly one model, got {}",
+                self.models.len()
+            )));
+        }
         let mut names = BTreeSet::new();
         for model in &self.models {
             if model.name.trim().is_empty() || model.name == "consensus" {
@@ -104,11 +217,48 @@ impl RunnerConfig {
                     model.name
                 )));
             }
+            if model.kind.as_str().trim().is_empty() {
+                return Err(RunConfigError::Invalid(format!(
+                    "model {:?} needs a protocol or kind",
+                    model.name
+                )));
+            }
+            if let Some(manifest) = &model.manifest
+                && manifest.trim().is_empty()
+            {
+                return Err(RunConfigError::Invalid(format!(
+                    "model {:?} manifest path must not be empty",
+                    model.name
+                )));
+            }
             if !model.weight.is_finite() || model.weight <= 0.0 {
                 return Err(RunConfigError::Invalid(format!(
                     "model {:?} needs a positive finite weight",
                     model.name
                 )));
+            }
+            if let Some(languages) = &model.languages {
+                if languages.is_empty() {
+                    return Err(RunConfigError::Invalid(format!(
+                        "model {:?} languages must not be empty; omit the field to allow all",
+                        model.name
+                    )));
+                }
+                let mut seen = BTreeSet::new();
+                for language in languages {
+                    if language.trim().is_empty() {
+                        return Err(RunConfigError::Invalid(format!(
+                            "model {:?} has an empty supported language",
+                            model.name
+                        )));
+                    }
+                    if !seen.insert(language.to_ascii_lowercase()) {
+                        return Err(RunConfigError::Invalid(format!(
+                            "model {:?} repeats supported language {language:?}",
+                            model.name
+                        )));
+                    }
+                }
             }
         }
         Ok(())
@@ -120,7 +270,7 @@ impl RunnerConfig {
 pub struct ModelSpec {
     /// Label used in reports.
     pub name: String,
-    /// Model family and protocol.
+    /// Model service protocol.
     pub kind: ModelKind,
     /// Model identifier or version.
     pub version: String,
@@ -128,6 +278,26 @@ pub struct ModelSpec {
     pub url: String,
     /// Consensus weight.
     pub weight: f32,
+    /// Languages this model supports, when declared in the runner configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub languages: Option<Vec<String>>,
+    /// Model manifest hook, when declared in the runner configuration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<String>,
+}
+
+impl From<&ModelConfig> for ModelSpec {
+    fn from(model: &ModelConfig) -> Self {
+        Self {
+            name: model.name.clone(),
+            kind: model.kind.clone(),
+            version: model.version.clone(),
+            url: model.url.clone(),
+            weight: model.weight,
+            languages: model.languages.clone(),
+            manifest: model.manifest.clone(),
+        }
+    }
 }
 
 /// Complete saved run, including item-level hypotheses.
@@ -135,14 +305,230 @@ pub struct ModelSpec {
 pub struct RunRecord {
     /// Corpus version evaluated.
     pub corpus_version: String,
+    /// Corpus item identifiers selected by the run's filters.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub item_ids: Vec<String>,
     /// Production chunk size.
     pub window_ms: u64,
     /// Recorded decode or runtime settings.
     pub settings: serde_json::Value,
+    /// Evaluation stage.
+    #[serde(default)]
+    pub stage: ModelStage,
+    /// Consensus or single-model mode.
+    #[serde(default)]
+    pub mode: EvaluationMode,
+    /// Given or auto-detected language policy.
+    #[serde(default)]
+    pub language_mode: LanguageMode,
+    /// Peak GPU memory observed while the run executed, in MiB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_gpu_memory_mb: Option<u64>,
     /// Models used for this run.
     pub models: Vec<ModelSpec>,
-    /// Item results by system name (`consensus` plus model labels).
+    /// Item results by system name (`consensus` plus model labels in consensus mode).
     pub systems: BTreeMap<String, BTreeMap<String, SystemResult>>,
+    /// Diarization results by model label and item id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub diarization: BTreeMap<String, BTreeMap<String, DiarizationResult>>,
+}
+
+/// Factory for model service clients.
+///
+/// A registry-backed provider can later resolve model manifests (#34) and
+/// map protocol strings to native, ONNX, sidecar, or vendor clients without
+/// changing the runner or reports.
+pub trait ModelProvider: Send + Sync {
+    /// Builds an ASR transcriber for one model configuration.
+    fn transcriber(&self, model: &ModelConfig) -> Result<Box<dyn Transcriber>, RunError>;
+    /// Builds a diarizer for one model configuration.
+    fn diarizer(&self, model: &ModelConfig) -> Result<Box<dyn Diarizer>, RunError>;
+}
+
+/// Built-in HTTP provider for the sidecar wire protocols.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct HttpModelProvider;
+
+impl ModelProvider for HttpModelProvider {
+    fn transcriber(&self, model: &ModelConfig) -> Result<Box<dyn Transcriber>, RunError> {
+        reject_manifest(model)?;
+        match &model.kind {
+            ModelKind::Primary => Ok(Box::new(PrimaryHttpTranscriber::new(model.url.clone()))),
+            ModelKind::Secondary => Ok(Box::new(SecondaryHttpTranscriber::new(model.url.clone()))),
+            ModelKind::Tertiary => Ok(Box::new(TertiaryHttpTranscriber::new(model.url.clone()))),
+            ModelKind::Diarization => Err(RunError::WrongStage {
+                model: model.name.clone(),
+                kind: model.kind.as_str().to_owned(),
+                stage: "asr",
+            }),
+            ModelKind::Custom(kind) => Err(RunError::UnsupportedModelKind {
+                model: model.name.clone(),
+                kind: kind.clone(),
+            }),
+        }
+    }
+
+    fn diarizer(&self, model: &ModelConfig) -> Result<Box<dyn Diarizer>, RunError> {
+        reject_manifest(model)?;
+        match &model.kind {
+            ModelKind::Diarization => Ok(Box::new(HttpDiarizer::new(model.url.clone()))),
+            other => Err(RunError::WrongStage {
+                model: model.name.clone(),
+                kind: other.as_str().to_owned(),
+                stage: "diarization",
+            }),
+        }
+    }
+}
+
+fn reject_manifest(model: &ModelConfig) -> Result<(), RunError> {
+    if let Some(manifest) = &model.manifest {
+        return Err(RunError::ManifestUnsupported {
+            model: model.name.clone(),
+            manifest: manifest.clone(),
+        });
+    }
+    Ok(())
+}
+
+/// Callback invoked with the current partial run after each completed item.
+pub type ProgressCallback<'a> = dyn FnMut(&RunRecord) -> Result<(), String> + 'a;
+
+/// Hooks around a run: memory sampling and incremental progress persistence.
+#[derive(Default)]
+pub struct RunHooks<'a> {
+    /// Returns current GPU memory use in MiB, when a GPU probe is available.
+    pub memory_probe: Option<Arc<dyn Fn() -> Option<u64> + Send + Sync>>,
+    /// Called after each item is recorded so interrupted runs can resume.
+    pub on_progress: Option<&'a mut ProgressCallback<'a>>,
+}
+
+/// Options shared by ASR and diarization runs.
+pub struct RunOptions<'a> {
+    /// Consensus or single-model mode.
+    pub mode: EvaluationMode,
+    /// Given or auto-detected language policy.
+    pub language_mode: LanguageMode,
+    /// Previously saved partial run to resume.
+    pub existing: Option<RunRecord>,
+    /// Progress and measurement hooks.
+    pub hooks: RunHooks<'a>,
+}
+
+impl Default for RunOptions<'_> {
+    fn default() -> Self {
+        Self {
+            mode: EvaluationMode::Consensus,
+            language_mode: LanguageMode::Given,
+            existing: None,
+            hooks: RunHooks::default(),
+        }
+    }
+}
+
+/// Returns a probe reading the maximum nvidia-smi GPU memory use in MiB.
+#[must_use]
+pub fn default_gpu_memory_probe() -> Arc<dyn Fn() -> Option<u64> + Send + Sync> {
+    Arc::new(|| {
+        let output = std::process::Command::new("nvidia-smi")
+            .args(["--query-gpu=memory.used", "--format=csv,noheader,nounits"])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| line.trim().parse::<u64>().ok())
+            .max()
+    })
+}
+
+struct MemoryMonitor {
+    peak: Arc<AtomicU64>,
+    seen: Arc<AtomicBool>,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    handle: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl MemoryMonitor {
+    fn start(probe: Option<Arc<dyn Fn() -> Option<u64> + Send + Sync>>) -> Self {
+        let peak = Arc::new(AtomicU64::new(0));
+        let seen = Arc::new(AtomicBool::new(false));
+        let Some(probe) = probe else {
+            return Self {
+                peak,
+                seen,
+                stop: None,
+                handle: None,
+            };
+        };
+        sample_memory(&probe, &peak, &seen);
+        let (stop, mut receiver) = tokio::sync::oneshot::channel();
+        let task_peak = Arc::clone(&peak);
+        let task_seen = Arc::clone(&seen);
+        let handle = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_millis(200));
+            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = &mut receiver => break,
+                    _ = interval.tick() => {
+                        let probe = Arc::clone(&probe);
+                        let peak = Arc::clone(&task_peak);
+                        let seen = Arc::clone(&task_seen);
+                        let _ = tokio::task::spawn_blocking(move || {
+                            sample_memory(&probe, &peak, &seen);
+                        })
+                        .await;
+                    }
+                }
+            }
+        });
+        Self {
+            peak,
+            seen,
+            stop: Some(stop),
+            handle: Some(handle),
+        }
+    }
+
+    fn current(&self) -> Option<u64> {
+        self.seen
+            .load(Ordering::Relaxed)
+            .then(|| self.peak.load(Ordering::Relaxed))
+    }
+
+    async fn finish(mut self) -> Option<u64> {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.await;
+        }
+        self.current()
+    }
+}
+
+fn update_peak(record: &mut RunRecord, peak: Option<u64>) {
+    if let Some(peak) = peak {
+        record.peak_gpu_memory_mb = Some(
+            record
+                .peak_gpu_memory_mb
+                .map_or(peak, |existing| existing.max(peak)),
+        );
+    }
+}
+
+fn sample_memory(
+    probe: &Arc<dyn Fn() -> Option<u64> + Send + Sync>,
+    peak: &AtomicU64,
+    seen: &AtomicBool,
+) {
+    if let Some(value) = probe() {
+        seen.store(true, Ordering::Relaxed);
+        peak.fetch_max(value, Ordering::Relaxed);
+    }
 }
 
 /// Runs an openly configured model set against every corpus item.
@@ -152,37 +538,71 @@ pub async fn run_corpus(
     data_dir: impl AsRef<Path>,
     config: &RunnerConfig,
 ) -> Result<RunRecord, RunError> {
-    config.validate()?;
-    let data_dir = data_dir.as_ref();
-    let mut models = Vec::new();
-    for model in &config.models {
-        let inner: Box<dyn Transcriber> = match model.kind {
-            ModelKind::Primary => Box::new(PrimaryHttpTranscriber::new(model.url.clone())),
-            ModelKind::Secondary => Box::new(SecondaryHttpTranscriber::new(model.url.clone())),
-            ModelKind::Tertiary => Box::new(TertiaryHttpTranscriber::new(model.url.clone())),
-        };
-        models.push((
-            ModelSpec {
-                name: model.name.clone(),
-                kind: model.kind,
-                version: model.version.clone(),
-                url: model.url.clone(),
-                weight: model.weight,
-            },
-            inner,
-        ));
-    }
-    run_with_transcribers(
+    run_corpus_resumable(
         corpus,
         data_dir,
-        config.window_ms,
-        config.settings.clone(),
-        models,
+        config,
+        &HttpModelProvider,
+        None,
+        RunHooks::default(),
     )
     .await
 }
 
-/// Runs supplied transcribers, allowing tests to avoid network model services.
+/// Runs a configured evaluation, optionally resuming a saved partial record.
+#[tracing::instrument(skip_all, level = "debug", fields(items = corpus.items.len(), models = config.models.len()))]
+pub async fn run_corpus_resumable(
+    corpus: &Corpus,
+    data_dir: impl AsRef<Path>,
+    config: &RunnerConfig,
+    provider: &dyn ModelProvider,
+    existing: Option<RunRecord>,
+    hooks: RunHooks<'_>,
+) -> Result<RunRecord, RunError> {
+    config.validate()?;
+    let data_dir = data_dir.as_ref();
+    let specs: Vec<ModelSpec> = config.models.iter().map(ModelSpec::from).collect();
+    let options = RunOptions {
+        mode: config.mode,
+        language_mode: config.language_mode,
+        existing,
+        hooks,
+    };
+    match config.stage {
+        ModelStage::Asr => {
+            let mut models = Vec::with_capacity(config.models.len());
+            for (model, spec) in config.models.iter().zip(specs) {
+                models.push((spec, provider.transcriber(model)?));
+            }
+            run_with_transcribers_options(
+                corpus,
+                data_dir,
+                config.window_ms,
+                config.settings.clone(),
+                models,
+                options,
+            )
+            .await
+        }
+        ModelStage::Diarization => {
+            let mut models = Vec::with_capacity(config.models.len());
+            for (model, spec) in config.models.iter().zip(specs) {
+                models.push((spec, provider.diarizer(model)?));
+            }
+            run_diarization_with_diarizers(
+                corpus,
+                data_dir,
+                config.window_ms,
+                config.settings.clone(),
+                models,
+                options,
+            )
+            .await
+        }
+    }
+}
+
+/// Runs supplied ASR transcribers, allowing tests to avoid network model services.
 #[tracing::instrument(skip_all, level = "debug", fields(models = models.len(), window_ms))]
 pub async fn run_with_transcribers(
     corpus: &Corpus,
@@ -191,44 +611,108 @@ pub async fn run_with_transcribers(
     settings: serde_json::Value,
     models: Vec<(ModelSpec, Box<dyn Transcriber>)>,
 ) -> Result<RunRecord, RunError> {
+    run_with_transcribers_options(
+        corpus,
+        data_dir,
+        window_ms,
+        settings,
+        models,
+        RunOptions::default(),
+    )
+    .await
+}
+
+/// Runs supplied ASR transcribers with explicit mode, resume, and metric hooks.
+#[tracing::instrument(skip_all, level = "debug", fields(models = models.len(), window_ms))]
+pub async fn run_with_transcribers_options(
+    corpus: &Corpus,
+    data_dir: &Path,
+    window_ms: u64,
+    settings: serde_json::Value,
+    models: Vec<(ModelSpec, Box<dyn Transcriber>)>,
+    options: RunOptions<'_>,
+) -> Result<RunRecord, RunError> {
     if window_ms < 1_000 {
         return Err(RunError::InvalidWindow(window_ms));
     }
     if models.is_empty() {
         return Err(RunError::NoModels);
     }
+    if options.mode == EvaluationMode::Single && models.len() != 1 {
+        return Err(RunError::InvalidSingleModels(models.len()));
+    }
+    let specs: Vec<ModelSpec> = models.iter().map(|(spec, _)| spec.clone()).collect();
     let corpus = corpus.resolve_references(data_dir)?;
+    let item_ids: Vec<String> = corpus.items.iter().map(|item| item.id.clone()).collect();
+    if let Some(existing) = &options.existing {
+        validate_resume(
+            existing,
+            &corpus.version,
+            &item_ids,
+            ModelStage::Asr,
+            options.mode,
+            options.language_mode,
+            window_ms,
+            &settings,
+            &specs,
+        )?;
+    }
+    let monitor = MemoryMonitor::start(options.hooks.memory_probe.clone());
+    let RunOptions {
+        mode,
+        language_mode,
+        existing,
+        hooks,
+    } = options;
+    let mut on_progress = hooks.on_progress;
 
     let mut captured = Vec::new();
-    let mut weighted = Vec::new();
-    let mut specs = Vec::new();
+    let mut shared_models = Vec::new();
     for (spec, inner) in models {
         let capture = Capture::default();
-        captured.push((spec.name.clone(), capture.clone()));
-        weighted.push((
-            Box::new(RecordingTranscriber::new(inner, capture)) as Box<dyn Transcriber>,
-            spec.weight,
-        ));
-        specs.push(spec);
+        captured.push((spec.name.clone(), capture));
+        let inner: Arc<dyn Transcriber> = Arc::from(inner);
+        shared_models.push((spec, inner));
     }
-    let base: Box<dyn Transcriber> = if weighted.len() == 1 {
-        weighted.remove(0).0
-    } else {
-        Box::new(MultiModelTranscriber::new(weighted))
-    };
     let consensus_capture = Capture::default();
-    let transcriber = RecordingTranscriber::new(
-        Box::new(ChunkedTranscriber::new(base, window_ms)),
-        consensus_capture.clone(),
-    );
 
-    let mut systems: BTreeMap<String, BTreeMap<String, SystemResult>> = specs
-        .iter()
-        .map(|spec| (spec.name.clone(), BTreeMap::new()))
-        .collect();
-    systems.insert("consensus".into(), BTreeMap::new());
+    let mut system_names: Vec<String> = specs.iter().map(|spec| spec.name.clone()).collect();
+    if mode == EvaluationMode::Consensus {
+        system_names.push("consensus".into());
+    }
+    let mut record = match existing {
+        Some(existing) => existing,
+        None => RunRecord {
+            corpus_version: corpus.version.clone(),
+            item_ids: item_ids.clone(),
+            window_ms,
+            settings,
+            stage: ModelStage::Asr,
+            mode,
+            language_mode,
+            peak_gpu_memory_mb: None,
+            models: specs.clone(),
+            systems: system_names
+                .iter()
+                .map(|name| (name.clone(), BTreeMap::new()))
+                .collect(),
+            diarization: BTreeMap::new(),
+        },
+    };
+    for name in &system_names {
+        record.systems.entry(name.clone()).or_default();
+    }
 
     for item in &corpus.items {
+        let finished = system_names.iter().all(|name| {
+            record
+                .systems
+                .get(name)
+                .is_some_and(|systems| systems.contains_key(&item.id))
+        });
+        if finished {
+            continue;
+        }
         for (_, capture) in &captured {
             capture.clear();
         }
@@ -242,40 +726,328 @@ pub async fn run_with_transcribers(
                 path: path.clone(),
                 source,
             })?;
-        let language = unique_language(item);
+        let media_type = media_type(&item.audio.path);
+        let audio_ms = audio_duration_ms(&bytes, media_type).await.ok();
+        let item_languages = item_languages(item);
+        let language = match language_mode {
+            LanguageMode::Given => unique_language(item),
+            LanguageMode::Auto => None,
+        };
         let policy = TranscribePolicy {
             language,
             ..TranscribePolicy::default()
         };
+        let started = Instant::now();
+        let mut weighted = Vec::new();
+        for ((spec, inner), (_, capture)) in shared_models.iter().zip(&captured) {
+            let guarded: Box<dyn Transcriber> = Box::new(LanguageGuard {
+                inner: Box::new(SharedTranscriber(Arc::clone(inner))),
+                languages: spec.languages.clone(),
+                item_languages: item_languages.clone(),
+            });
+            weighted.push((
+                Box::new(RecordingTranscriber::new(guarded, capture.clone()))
+                    as Box<dyn Transcriber>,
+                spec.weight,
+            ));
+        }
+        let base: Box<dyn Transcriber> = if weighted.len() == 1 {
+            weighted.remove(0).0
+        } else {
+            Box::new(MultiModelTranscriber::new(weighted))
+        };
+        let transcriber = RecordingTranscriber::new(
+            Box::new(ChunkedTranscriber::new(base, window_ms)),
+            consensus_capture.clone(),
+        );
         let _ = transcriber
             .transcribe(
                 AudioInput {
                     bytes: &bytes,
-                    media_type: media_type(&item.audio.path),
+                    media_type,
                 },
                 &policy,
             )
             .await;
+        let wall_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let consensus_result = consensus_capture.result();
 
         for (name, capture) in &captured {
-            systems
+            let mut result = capture.result();
+            result.audio_ms = audio_ms;
+            if mode == EvaluationMode::Single {
+                result.latency_ms = Some(wall_ms);
+                if result.error.is_none() && result.transcript.is_none() {
+                    result.error = consensus_result.error.clone();
+                }
+            }
+            record
+                .systems
                 .get_mut(name)
                 .expect("model system exists")
-                .insert(item.id.clone(), capture.result());
+                .insert(item.id.clone(), result);
         }
-        systems
-            .get_mut("consensus")
-            .expect("consensus system exists")
-            .insert(item.id.clone(), consensus_capture.result());
+        if mode == EvaluationMode::Consensus {
+            let mut result = consensus_result;
+            result.latency_ms = Some(wall_ms);
+            result.audio_ms = audio_ms;
+            record
+                .systems
+                .get_mut("consensus")
+                .expect("consensus system exists")
+                .insert(item.id.clone(), result);
+        }
+        update_peak(&mut record, monitor.current());
+        if let Some(callback) = on_progress.as_mut() {
+            callback(&record).map_err(RunError::Progress)?;
+        }
     }
 
-    Ok(RunRecord {
-        corpus_version: corpus.version.clone(),
-        window_ms,
-        settings,
-        models: specs,
-        systems,
-    })
+    update_peak(&mut record, monitor.finish().await);
+    Ok(record)
+}
+
+/// Runs supplied diarizers alone, saving speaker turns under `diarization`.
+#[tracing::instrument(skip_all, level = "debug", fields(models = models.len()))]
+pub async fn run_diarization_with_diarizers(
+    corpus: &Corpus,
+    data_dir: &Path,
+    window_ms: u64,
+    settings: serde_json::Value,
+    models: Vec<(ModelSpec, Box<dyn Diarizer>)>,
+    options: RunOptions<'_>,
+) -> Result<RunRecord, RunError> {
+    if window_ms < 1_000 {
+        return Err(RunError::InvalidWindow(window_ms));
+    }
+    if models.is_empty() {
+        return Err(RunError::NoModels);
+    }
+    if options.mode == EvaluationMode::Single && models.len() != 1 {
+        return Err(RunError::InvalidSingleModels(models.len()));
+    }
+    let specs: Vec<ModelSpec> = models.iter().map(|(spec, _)| spec.clone()).collect();
+    let corpus = corpus.resolve_references(data_dir)?;
+    let item_ids: Vec<String> = corpus.items.iter().map(|item| item.id.clone()).collect();
+    if let Some(existing) = &options.existing {
+        validate_resume(
+            existing,
+            &corpus.version,
+            &item_ids,
+            ModelStage::Diarization,
+            options.mode,
+            options.language_mode,
+            window_ms,
+            &settings,
+            &specs,
+        )?;
+    }
+    let monitor = MemoryMonitor::start(options.hooks.memory_probe.clone());
+    let RunOptions {
+        mode,
+        language_mode,
+        existing,
+        hooks,
+    } = options;
+    let mut on_progress = hooks.on_progress;
+
+    let mut record = match existing {
+        Some(existing) => existing,
+        None => RunRecord {
+            corpus_version: corpus.version.clone(),
+            item_ids: item_ids.clone(),
+            window_ms,
+            settings,
+            stage: ModelStage::Diarization,
+            mode,
+            language_mode,
+            peak_gpu_memory_mb: None,
+            models: specs.clone(),
+            systems: BTreeMap::new(),
+            diarization: specs
+                .iter()
+                .map(|spec| (spec.name.clone(), BTreeMap::new()))
+                .collect(),
+        },
+    };
+    for spec in &specs {
+        record.diarization.entry(spec.name.clone()).or_default();
+    }
+
+    for item in &corpus.items {
+        let finished = specs.iter().all(|spec| {
+            record
+                .diarization
+                .get(&spec.name)
+                .is_some_and(|results| results.contains_key(&item.id))
+        });
+        if finished {
+            continue;
+        }
+        let path = data_dir.join(&item.audio.path);
+        let bytes = tokio::fs::read(&path)
+            .await
+            .map_err(|source| RunError::ReadAudio {
+                id: item.id.clone(),
+                path: path.clone(),
+                source,
+            })?;
+        let media_type = media_type(&item.audio.path);
+        let audio_ms = audio_duration_ms(&bytes, media_type).await.ok();
+        let policy = TranscribePolicy::default();
+        for (spec, diarizer) in &models {
+            let started = Instant::now();
+            let result = diarizer
+                .diarize(
+                    AudioInput {
+                        bytes: &bytes,
+                        media_type,
+                    },
+                    &policy,
+                )
+                .await;
+            let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let saved = match result {
+                Ok(turns) => DiarizationResult {
+                    turns: turns.into_iter().map(recorded_turn).collect(),
+                    error: None,
+                    latency_ms: Some(latency_ms),
+                    audio_ms,
+                },
+                Err(error) => DiarizationResult {
+                    turns: Vec::new(),
+                    error: Some(error.to_string()),
+                    latency_ms: Some(latency_ms),
+                    audio_ms,
+                },
+            };
+            record
+                .diarization
+                .get_mut(&spec.name)
+                .expect("diarizer system exists")
+                .insert(item.id.clone(), saved);
+        }
+        update_peak(&mut record, monitor.current());
+        if let Some(callback) = on_progress.as_mut() {
+            callback(&record).map_err(RunError::Progress)?;
+        }
+    }
+
+    update_peak(&mut record, monitor.finish().await);
+    Ok(record)
+}
+
+fn recorded_turn(turn: DiarizationTurn) -> RecordedTurn {
+    RecordedTurn {
+        start_ms: turn.start_ms,
+        end_ms: turn.end_ms,
+        speaker: turn.speaker,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn validate_resume(
+    existing: &RunRecord,
+    corpus_version: &str,
+    item_ids: &[String],
+    stage: ModelStage,
+    mode: EvaluationMode,
+    language_mode: LanguageMode,
+    window_ms: u64,
+    settings: &serde_json::Value,
+    specs: &[ModelSpec],
+) -> Result<(), RunError> {
+    let mismatch = |detail: &str| Err(RunError::ResumeMismatch(detail.to_owned()));
+    if existing.corpus_version != corpus_version {
+        return mismatch("saved run has a different corpus version");
+    }
+    if existing.item_ids != item_ids {
+        return mismatch("saved run used a different corpus item set or filters");
+    }
+    if existing.stage != stage {
+        return mismatch("saved run has a different evaluation stage");
+    }
+    if existing.mode != mode {
+        return mismatch("saved run has a different evaluation mode");
+    }
+    if existing.language_mode != language_mode {
+        return mismatch("saved run uses a different language mode");
+    }
+    if existing.window_ms != window_ms {
+        return mismatch("saved run has a different window_ms");
+    }
+    if existing.settings != *settings {
+        return mismatch("saved run has different settings");
+    }
+    if existing.models != specs {
+        return mismatch("saved run has different models");
+    }
+    Ok(())
+}
+
+struct SharedTranscriber(Arc<dyn Transcriber>);
+
+#[async_trait]
+impl Transcriber for SharedTranscriber {
+    async fn transcribe(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        self.0.transcribe(audio, policy).await
+    }
+
+    async fn transcribe_tracked(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn sap_processing::StageStore>,
+    ) -> Result<Transcript, TranscribeError> {
+        self.0.transcribe_tracked(audio, policy, stages).await
+    }
+
+    fn model_identity(&self) -> serde_json::Value {
+        self.0.model_identity()
+    }
+
+    fn supports_source(&self) -> bool {
+        self.0.supports_source()
+    }
+
+    async fn transcribe_source(
+        &self,
+        url: &str,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        self.0.transcribe_source(url, policy).await
+    }
+}
+
+struct LanguageGuard {
+    inner: Box<dyn Transcriber>,
+    languages: Option<Vec<String>>,
+    item_languages: Vec<String>,
+}
+
+#[async_trait]
+impl Transcriber for LanguageGuard {
+    async fn transcribe(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        if let Some(languages) = &self.languages {
+            for language in self.item_languages.iter().chain(policy.language.iter()) {
+                if !languages
+                    .iter()
+                    .any(|supported| same_language(supported, language))
+                {
+                    return Err(TranscribeError(format!("unsupported language {language}")));
+                }
+            }
+        }
+        self.inner.transcribe(audio, policy).await
+    }
 }
 
 /// Recomputes consensus from saved word-level hypotheses with new voting weights.
@@ -297,14 +1069,16 @@ pub fn rescore_with_config(
     if let Some(name) = run_names.difference(&config_names).next() {
         return Err(RescoreError::MissingModel((*name).to_owned()));
     }
-    let weights: BTreeMap<&str, f32> = config
+    let replacements: BTreeMap<&str, &ModelConfig> = config
         .models
         .iter()
-        .map(|model| (model.name.as_str(), model.weight))
+        .map(|model| (model.name.as_str(), model))
         .collect();
     let mut rescored = run.clone();
     for spec in &mut rescored.models {
-        spec.weight = weights[spec.name.as_str()];
+        let replacement = replacements[spec.name.as_str()];
+        spec.weight = replacement.weight;
+        spec.languages = replacement.languages.clone();
     }
 
     let item_ids: BTreeSet<String> = run
@@ -345,6 +1119,8 @@ pub fn rescore_with_config(
                 transcript: None,
                 error: Some("no usable model hypotheses".into()),
                 chunks: Vec::new(),
+                latency_ms: None,
+                audio_ms: None,
             }
         } else {
             let mut texts = Vec::new();
@@ -377,6 +1153,8 @@ pub fn rescore_with_config(
                     transcript: None,
                     error: Some(error),
                     chunks: Vec::new(),
+                    latency_ms: None,
+                    audio_ms: None,
                 }
             } else {
                 let text = texts.join(" ");
@@ -389,6 +1167,8 @@ pub fn rescore_with_config(
                         text,
                         words,
                     }],
+                    latency_ms: None,
+                    audio_ms: None,
                 }
             }
         };
@@ -422,14 +1202,19 @@ fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
     }
 }
 
-fn unique_language(item: &crate::manifest::Item) -> Option<String> {
-    let languages: BTreeSet<&str> = item
-        .reference
+fn item_languages(item: &crate::manifest::Item) -> Vec<String> {
+    item.reference
         .segments
         .iter()
-        .map(|segment| segment.language.as_str())
-        .collect();
-    (languages.len() == 1).then(|| languages.into_iter().next().unwrap_or_default().to_owned())
+        .map(|segment| segment.language.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+fn unique_language(item: &crate::manifest::Item) -> Option<String> {
+    let languages = item_languages(item);
+    (languages.len() == 1).then(|| languages[0].clone())
 }
 
 fn media_type(path: &str) -> &'static str {
@@ -500,6 +1285,9 @@ pub enum RunError {
     /// Chunk window is too small.
     #[error("window_ms must be at least 1000, got {0}")]
     InvalidWindow(u64),
+    /// Single mode received more than one model.
+    #[error("single mode requires exactly one model, got {0}")]
+    InvalidSingleModels(usize),
     /// An audio file could not be read.
     #[error("cannot read audio for item {id:?} at {path:?}: {source}")]
     ReadAudio {
@@ -509,6 +1297,40 @@ pub enum RunError {
         path: std::path::PathBuf,
         /// File system error.
         source: std::io::Error,
+    },
+    /// A saved partial run cannot be resumed with this configuration.
+    #[error("cannot resume saved run: {0}")]
+    ResumeMismatch(String),
+    /// Incremental progress could not be written.
+    #[error("cannot write run progress: {0}")]
+    Progress(String),
+    /// A model manifest was configured without a registry provider.
+    #[error(
+        "model {model:?} uses manifest {manifest:?}, but this provider has no model registry; provide a manifest-backed provider once #34 lands"
+    )]
+    ManifestUnsupported {
+        /// Model label.
+        model: String,
+        /// Configured manifest path or identifier.
+        manifest: String,
+    },
+    /// The built-in provider does not know a custom protocol.
+    #[error("model {model:?} uses unsupported model protocol {kind:?}")]
+    UnsupportedModelKind {
+        /// Model label.
+        model: String,
+        /// Configured protocol name.
+        kind: String,
+    },
+    /// A model protocol cannot serve the requested stage.
+    #[error("model {model:?} protocol {kind:?} cannot run the {stage} stage")]
+    WrongStage {
+        /// Model label.
+        model: String,
+        /// Configured protocol name.
+        kind: String,
+        /// Requested stage.
+        stage: &'static str,
     },
 }
 
@@ -526,6 +1348,17 @@ mod tests {
     struct Fixed {
         text: String,
         fail: bool,
+        language: Option<String>,
+    }
+
+    impl Fixed {
+        fn text(text: &str) -> Self {
+            Self {
+                text: text.into(),
+                fail: false,
+                language: Some("en".into()),
+            }
+        }
     }
 
     #[async_trait]
@@ -533,7 +1366,7 @@ mod tests {
         async fn transcribe(
             &self,
             _audio: AudioInput<'_>,
-            _policy: &TranscribePolicy,
+            policy: &TranscribePolicy,
         ) -> Result<Transcript, TranscribeError> {
             if self.fail {
                 return Err(TranscribeError("model unavailable".into()));
@@ -553,7 +1386,7 @@ mod tests {
                 .collect();
             Ok(Transcript {
                 status: TranscriptStatus::Final,
-                language: Some("en".into()),
+                language: policy.language.clone().or_else(|| self.language.clone()),
                 utterances: vec![Utterance {
                     id: uuid::Uuid::new_v4(),
                     start_ms: 0,
@@ -563,6 +1396,61 @@ mod tests {
                     words,
                 }],
             })
+        }
+    }
+
+    struct Counting {
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+        policy_languages: Arc<std::sync::Mutex<Vec<Option<String>>>>,
+        language: Option<String>,
+    }
+
+    #[async_trait]
+    impl Transcriber for Counting {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            policy: &TranscribePolicy,
+        ) -> Result<Transcript, TranscribeError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.policy_languages
+                .lock()
+                .unwrap()
+                .push(policy.language.clone());
+            Ok(Transcript {
+                status: TranscriptStatus::Final,
+                language: policy.language.clone().or_else(|| self.language.clone()),
+                utterances: vec![Utterance {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: 1_000,
+                    text: "hello".into(),
+                    speaker: None,
+                    words: vec![Word {
+                        start_ms: 0,
+                        end_ms: 100,
+                        text: "hello".into(),
+                        confidence: Some(1.0),
+                    }],
+                }],
+            })
+        }
+    }
+
+    struct FixedDiarizer;
+
+    #[async_trait]
+    impl Diarizer for FixedDiarizer {
+        async fn diarize(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<Vec<DiarizationTurn>, TranscribeError> {
+            Ok(vec![DiarizationTurn {
+                start_ms: 0,
+                end_ms: 500,
+                speaker: "speaker_00".into(),
+            }])
         }
     }
 
@@ -612,6 +1500,16 @@ mod tests {
         }
     }
 
+    fn two_item_corpus() -> Corpus {
+        let mut corpus = corpus();
+        let mut second = corpus.items[0].clone();
+        second.id = "two".into();
+        second.session = "s2".into();
+        second.audio.path = "two.wav".into();
+        corpus.items.push(second);
+        corpus
+    }
+
     fn spec(name: &str, weight: f32) -> ModelSpec {
         ModelSpec {
             name: name.into(),
@@ -619,6 +1517,8 @@ mod tests {
             version: "test-1".into(),
             url: "http://example.test".into(),
             weight,
+            languages: None,
+            manifest: None,
         }
     }
 
@@ -629,6 +1529,8 @@ mod tests {
             version: "test-1".into(),
             url: "http://example.test".into(),
             weight,
+            languages: None,
+            manifest: None,
         }
     }
 
@@ -656,15 +1558,10 @@ mod tests {
                 Box::new(Fixed {
                     text: "hello".into(),
                     fail: model_fail,
+                    language: Some("en".into()),
                 }),
             ),
-            (
-                spec("second", 1.0),
-                Box::new(Fixed {
-                    text: "hello".into(),
-                    fail: false,
-                }),
-            ),
+            (spec("second", 1.0), Box::new(Fixed::text("hello"))),
         ];
         run_with_transcribers(
             &corpus(),
@@ -685,6 +1582,8 @@ mod tests {
         assert_eq!(first.transcript.as_deref(), Some("hello hello"));
         assert_eq!(consensus.transcript.as_deref(), Some("hello hello"));
         assert!(first.is_usable());
+        assert!(first.audio_ms.is_some());
+        assert!(first.latency_ms.is_some());
     }
 
     #[tokio::test]
@@ -705,6 +1604,7 @@ mod tests {
             Box::new(Fixed {
                 text: "hello".into(),
                 fail: true,
+                language: Some("en".into()),
             }),
         )];
         let record = run_with_transcribers(
@@ -722,25 +1622,370 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn single_model_mode_skips_consensus_and_records_metrics() {
+        let directory = tempfile::tempdir().unwrap();
+        write_audio(&directory.path().join("one.wav"));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let languages = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let models: Vec<(ModelSpec, Box<dyn Transcriber>)> = vec![(
+            spec("only", 1.0),
+            Box::new(Counting {
+                calls: Arc::clone(&calls),
+                policy_languages: Arc::clone(&languages),
+                language: Some("fr".into()),
+            }),
+        )];
+        let probe: Arc<dyn Fn() -> Option<u64> + Send + Sync> = Arc::new(|| Some(512));
+        let record = run_with_transcribers_options(
+            &corpus(),
+            directory.path(),
+            30_000,
+            serde_json::Value::Null,
+            models,
+            RunOptions {
+                mode: EvaluationMode::Single,
+                language_mode: LanguageMode::Auto,
+                existing: None,
+                hooks: RunHooks {
+                    memory_probe: Some(probe),
+                    on_progress: None,
+                },
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(record.mode, EvaluationMode::Single);
+        assert_eq!(record.language_mode, LanguageMode::Auto);
+        assert_eq!(
+            record.systems.keys().cloned().collect::<Vec<_>>(),
+            vec!["only".to_string()]
+        );
+        let result = &record.systems["only"]["one"];
+        assert_eq!(result.detected_language(), Some("fr"));
+        assert!(result.latency_ms.is_some());
+        assert_eq!(result.audio_ms, Some(2_000));
+        assert_eq!(record.peak_gpu_memory_mb, Some(512));
+        assert_eq!(*languages.lock().unwrap(), vec![None]);
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn given_language_mode_passes_reference_language() {
+        let directory = tempfile::tempdir().unwrap();
+        write_audio(&directory.path().join("one.wav"));
+        let languages = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let models: Vec<(ModelSpec, Box<dyn Transcriber>)> = vec![(
+            spec("only", 1.0),
+            Box::new(Counting {
+                calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                policy_languages: Arc::clone(&languages),
+                language: Some("en".into()),
+            }),
+        )];
+        run_with_transcribers_options(
+            &corpus(),
+            directory.path(),
+            30_000,
+            serde_json::Value::Null,
+            models,
+            RunOptions {
+                mode: EvaluationMode::Single,
+                language_mode: LanguageMode::Given,
+                existing: None,
+                hooks: RunHooks::default(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(*languages.lock().unwrap(), vec![Some("en".to_string())]);
+    }
+
+    #[tokio::test]
+    async fn interrupted_run_resumes_without_repeating_finished_items() {
+        let directory = tempfile::tempdir().unwrap();
+        write_audio(&directory.path().join("one.wav"));
+        write_audio(&directory.path().join("two.wav"));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let make_models = |calls: Arc<std::sync::atomic::AtomicUsize>| {
+            let models: Vec<(ModelSpec, Box<dyn Transcriber>)> = vec![(
+                spec("only", 1.0),
+                Box::new(Counting {
+                    calls,
+                    policy_languages: Arc::new(std::sync::Mutex::new(Vec::new())),
+                    language: Some("en".into()),
+                }),
+            )];
+            models
+        };
+        let saved = Arc::new(std::sync::Mutex::new(None));
+        let saved_callback = Arc::clone(&saved);
+        let mut progress = move |record: &RunRecord| -> Result<(), String> {
+            let mut saved = saved_callback.lock().unwrap();
+            *saved = Some(record.clone());
+            if saved.as_ref().unwrap().systems["only"].contains_key("one") {
+                Err("simulated interruption".into())
+            } else {
+                Ok(())
+            }
+        };
+        let error = run_with_transcribers_options(
+            &two_item_corpus(),
+            directory.path(),
+            30_000,
+            serde_json::Value::Null,
+            make_models(Arc::clone(&calls)),
+            RunOptions {
+                mode: EvaluationMode::Single,
+                language_mode: LanguageMode::Given,
+                existing: None,
+                hooks: RunHooks {
+                    memory_probe: None,
+                    on_progress: Some(&mut progress),
+                },
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, RunError::Progress(_)));
+        let partial = saved.lock().unwrap().clone().unwrap();
+        assert!(partial.systems["only"].contains_key("one"));
+        assert!(!partial.systems["only"].contains_key("two"));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let resumed = run_with_transcribers_options(
+            &two_item_corpus(),
+            directory.path(),
+            30_000,
+            serde_json::Value::Null,
+            make_models(Arc::clone(&calls)),
+            RunOptions {
+                mode: EvaluationMode::Single,
+                language_mode: LanguageMode::Given,
+                existing: Some(partial),
+                hooks: RunHooks::default(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(resumed.systems["only"].contains_key("one"));
+        assert!(resumed.systems["only"].contains_key("two"));
+    }
+
+    #[tokio::test]
+    async fn resume_rejects_different_corpus_version_and_filtered_items() {
+        let directory = tempfile::tempdir().unwrap();
+        write_audio(&directory.path().join("one.wav"));
+        write_audio(&directory.path().join("two.wav"));
+        let make_models = || -> Vec<(ModelSpec, Box<dyn Transcriber>)> {
+            vec![(spec("only", 1.0), Box::new(Fixed::text("hello")))]
+        };
+        let record = run_with_transcribers_options(
+            &two_item_corpus(),
+            directory.path(),
+            30_000,
+            serde_json::Value::Null,
+            make_models(),
+            RunOptions {
+                mode: EvaluationMode::Single,
+                ..RunOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(record.item_ids, vec!["one", "two"]);
+
+        let mut changed_version = two_item_corpus();
+        changed_version.version = "v2".into();
+        let error = run_with_transcribers_options(
+            &changed_version,
+            directory.path(),
+            30_000,
+            serde_json::Value::Null,
+            make_models(),
+            RunOptions {
+                mode: EvaluationMode::Single,
+                existing: Some(record.clone()),
+                ..RunOptions::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, RunError::ResumeMismatch(_)));
+        assert!(error.to_string().contains("corpus version"));
+
+        let mut filtered = two_item_corpus();
+        filtered.items.truncate(1);
+        let error = run_with_transcribers_options(
+            &filtered,
+            directory.path(),
+            30_000,
+            serde_json::Value::Null,
+            make_models(),
+            RunOptions {
+                mode: EvaluationMode::Single,
+                existing: Some(record),
+                ..RunOptions::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, RunError::ResumeMismatch(_)));
+        assert!(error.to_string().contains("item set or filters"));
+    }
+
+    #[tokio::test]
+    async fn resume_preserves_peak_gpu_memory_from_progress_writes() {
+        let directory = tempfile::tempdir().unwrap();
+        write_audio(&directory.path().join("one.wav"));
+        write_audio(&directory.path().join("two.wav"));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let make_models = |calls: Arc<std::sync::atomic::AtomicUsize>| {
+            let models: Vec<(ModelSpec, Box<dyn Transcriber>)> = vec![(
+                spec("only", 1.0),
+                Box::new(Counting {
+                    calls,
+                    policy_languages: Arc::new(std::sync::Mutex::new(Vec::new())),
+                    language: Some("en".into()),
+                }),
+            )];
+            models
+        };
+        let saved = Arc::new(std::sync::Mutex::new(None));
+        let saved_callback = Arc::clone(&saved);
+        let mut progress = move |record: &RunRecord| -> Result<(), String> {
+            *saved_callback.lock().unwrap() = Some(record.clone());
+            if record.systems["only"].contains_key("one") {
+                Err("simulated interruption".into())
+            } else {
+                Ok(())
+            }
+        };
+        let probe: Arc<dyn Fn() -> Option<u64> + Send + Sync> = Arc::new(|| Some(111));
+        let error = run_with_transcribers_options(
+            &two_item_corpus(),
+            directory.path(),
+            30_000,
+            serde_json::Value::Null,
+            make_models(Arc::clone(&calls)),
+            RunOptions {
+                mode: EvaluationMode::Single,
+                language_mode: LanguageMode::Given,
+                existing: None,
+                hooks: RunHooks {
+                    memory_probe: Some(probe),
+                    on_progress: Some(&mut progress),
+                },
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, RunError::Progress(_)));
+        let partial = saved.lock().unwrap().clone().unwrap();
+        assert_eq!(partial.peak_gpu_memory_mb, Some(111));
+
+        let resumed = run_with_transcribers_options(
+            &two_item_corpus(),
+            directory.path(),
+            30_000,
+            serde_json::Value::Null,
+            make_models(Arc::clone(&calls)),
+            RunOptions {
+                mode: EvaluationMode::Single,
+                language_mode: LanguageMode::Given,
+                existing: Some(partial),
+                hooks: RunHooks::default(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(resumed.peak_gpu_memory_mb, Some(111));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn resume_rejects_different_models() {
+        let directory = tempfile::tempdir().unwrap();
+        write_audio(&directory.path().join("one.wav"));
+        let models: Vec<(ModelSpec, Box<dyn Transcriber>)> =
+            vec![(spec("one", 1.0), Box::new(Fixed::text("hello")))];
+        let record = run_with_transcribers_options(
+            &corpus(),
+            directory.path(),
+            30_000,
+            serde_json::Value::Null,
+            models,
+            RunOptions {
+                mode: EvaluationMode::Single,
+                ..RunOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+        let models: Vec<(ModelSpec, Box<dyn Transcriber>)> =
+            vec![(spec("two", 1.0), Box::new(Fixed::text("hello")))];
+        let error = run_with_transcribers_options(
+            &corpus(),
+            directory.path(),
+            30_000,
+            serde_json::Value::Null,
+            models,
+            RunOptions {
+                mode: EvaluationMode::Single,
+                existing: Some(record),
+                ..RunOptions::default()
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, RunError::ResumeMismatch(_)));
+    }
+
+    #[tokio::test]
+    async fn diarization_runs_alone_and_saves_turns() {
+        let directory = tempfile::tempdir().unwrap();
+        write_audio(&directory.path().join("one.wav"));
+        let mut diarization_spec = spec("diarizer", 1.0);
+        diarization_spec.kind = ModelKind::Diarization;
+        let models: Vec<(ModelSpec, Box<dyn Diarizer>)> =
+            vec![(diarization_spec, Box::new(FixedDiarizer))];
+        let record = run_diarization_with_diarizers(
+            &corpus(),
+            directory.path(),
+            1_000,
+            serde_json::Value::Null,
+            models,
+            RunOptions {
+                mode: EvaluationMode::Single,
+                ..RunOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(record.stage, ModelStage::Diarization);
+        assert!(record.systems.is_empty());
+        let result = &record.diarization["diarizer"]["one"];
+        assert_eq!(
+            result.turns,
+            vec![RecordedTurn {
+                start_ms: 0,
+                end_ms: 500,
+                speaker: "speaker_00".into()
+            }]
+        );
+        assert!(result.is_usable());
+        assert!(result.latency_ms.is_some());
+        assert_eq!(result.audio_ms, Some(2_000));
+    }
+
+    #[tokio::test]
     async fn rescore_revotes_saved_hypotheses_with_changed_weights() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("one.wav");
         write_audio(&path);
         let models: Vec<(ModelSpec, Box<dyn Transcriber>)> = vec![
-            (
-                spec("first", 1.0),
-                Box::new(Fixed {
-                    text: "hello".into(),
-                    fail: false,
-                }),
-            ),
-            (
-                spec("second", 1.0),
-                Box::new(Fixed {
-                    text: "world".into(),
-                    fail: false,
-                }),
-            ),
+            (spec("first", 1.0), Box::new(Fixed::text("hello"))),
+            (spec("second", 1.0), Box::new(Fixed::text("world"))),
         ];
         let record = run_with_transcribers(
             &corpus(),
@@ -767,7 +2012,16 @@ mod tests {
         let config = RunnerConfig {
             window_ms: 1_000,
             settings: serde_json::Value::Null,
-            models: vec![model_config("first", 1.0), model_config("second", 2.0)],
+            stage: ModelStage::Asr,
+            mode: EvaluationMode::Consensus,
+            language_mode: LanguageMode::Given,
+            models: vec![
+                ModelConfig {
+                    languages: Some(vec!["en".into()]),
+                    ..model_config("first", 1.0)
+                },
+                model_config("second", 2.0),
+            ],
         };
         let rescored = rescore_with_config(&loaded, &config).unwrap();
         assert_eq!(
@@ -775,6 +2029,7 @@ mod tests {
             Some("world world")
         );
         assert_eq!(rescored.models[1].weight, 2.0);
+        assert_eq!(rescored.models[0].languages, Some(vec!["en".into()]));
     }
 
     #[tokio::test]
@@ -782,20 +2037,8 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(directory.path().join("one.wav"), b"not a wav file").unwrap();
         let models: Vec<(ModelSpec, Box<dyn Transcriber>)> = vec![
-            (
-                spec("first", 1.0),
-                Box::new(Fixed {
-                    text: "hello".into(),
-                    fail: false,
-                }),
-            ),
-            (
-                spec("second", 1.0),
-                Box::new(Fixed {
-                    text: "hello".into(),
-                    fail: false,
-                }),
-            ),
+            (spec("first", 1.0), Box::new(Fixed::text("hello"))),
+            (spec("second", 1.0), Box::new(Fixed::text("hello"))),
         ];
         let record = run_with_transcribers(
             &corpus(),
@@ -817,17 +2060,122 @@ mod tests {
         assert!(!consensus.is_usable());
     }
 
+    #[tokio::test]
+    async fn model_unsupported_language_is_not_called_or_voted() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("one.wav");
+        write_audio(&path);
+        let mut corpus = corpus();
+        corpus.items[0].reference.segments[0].language = "zh".into();
+        corpus.items[0].reference.segments[0].text = "你好".into();
+        let mut english_only = spec("english_only", 1.0);
+        english_only.languages = Some(vec!["en".into()]);
+        let models: Vec<(ModelSpec, Box<dyn Transcriber>)> = vec![
+            (english_only, Box::new(Fixed::text("hello"))),
+            (spec("multilingual", 1.0), Box::new(Fixed::text("ni hao"))),
+        ];
+        let record = run_with_transcribers(
+            &corpus,
+            directory.path(),
+            1_000,
+            serde_json::Value::Null,
+            models,
+        )
+        .await
+        .unwrap();
+        let unsupported = &record.systems["english_only"]["one"];
+        assert!(!unsupported.is_usable());
+        assert!(
+            unsupported
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("unsupported language zh")
+        );
+        assert_eq!(
+            record.systems["consensus"]["one"].transcript.as_deref(),
+            Some("ni hao ni hao")
+        );
+    }
+
+    #[tokio::test]
+    async fn model_unsupported_language_in_mixed_item_is_not_called_or_voted() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("one.wav");
+        write_audio(&path);
+        let mut corpus = corpus();
+        corpus.items[0].reference.segments = vec![
+            crate::manifest::Segment {
+                language: "en".into(),
+                text: "hello".into(),
+                speaker: None,
+                start_ms: None,
+                end_ms: None,
+                words: None,
+            },
+            crate::manifest::Segment {
+                language: "zh".into(),
+                text: "你好".into(),
+                speaker: None,
+                start_ms: None,
+                end_ms: None,
+                words: None,
+            },
+        ];
+        let mut english_only = spec("english_only", 1.0);
+        english_only.languages = Some(vec!["en".into()]);
+        let mut chinese_only = spec("chinese_only", 1.0);
+        chinese_only.languages = Some(vec!["zh".into()]);
+        let models: Vec<(ModelSpec, Box<dyn Transcriber>)> = vec![
+            (english_only, Box::new(Fixed::text("hello"))),
+            (chinese_only, Box::new(Fixed::text("ni hao"))),
+            (
+                spec("multilingual", 1.0),
+                Box::new(Fixed::text("hello ni hao")),
+            ),
+        ];
+        let record = run_with_transcribers(
+            &corpus,
+            directory.path(),
+            1_000,
+            serde_json::Value::Null,
+            models,
+        )
+        .await
+        .unwrap();
+        for (name, missing) in [("english_only", "zh"), ("chinese_only", "en")] {
+            let unsupported = &record.systems[name]["one"];
+            assert!(!unsupported.is_usable());
+            assert!(
+                unsupported
+                    .error
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains(&format!("unsupported language {missing}"))
+            );
+        }
+        assert_eq!(
+            record.systems["consensus"]["one"].transcript.as_deref(),
+            Some("hello ni hao hello ni hao")
+        );
+    }
+
     #[test]
     fn configuration_rejects_bad_weights_and_reserved_names() {
         let base = RunnerConfig {
             window_ms: 30_000,
             settings: serde_json::Value::Null,
+            stage: ModelStage::Asr,
+            mode: EvaluationMode::Consensus,
+            language_mode: LanguageMode::Given,
             models: vec![ModelConfig {
                 name: "qwen".into(),
                 kind: ModelKind::Primary,
                 version: "1".into(),
                 url: "http://example.test".into(),
                 weight: 1.0,
+                languages: None,
+                manifest: None,
             }],
         };
         base.validate().unwrap();
@@ -836,8 +2184,155 @@ mod tests {
         bad.models[0].weight = 0.0;
         assert!(bad.validate().is_err());
 
-        let mut reserved = base;
+        let mut reserved = base.clone();
         reserved.models[0].name = "consensus".into();
         assert!(reserved.validate().is_err());
+        let mut empty_languages = base.clone();
+        empty_languages.models[0].languages = Some(Vec::new());
+        assert!(empty_languages.validate().is_err());
+
+        let mut single_multiple = base;
+        single_multiple.mode = EvaluationMode::Single;
+        single_multiple.models.push(ModelConfig {
+            name: "whisper".into(),
+            kind: ModelKind::Secondary,
+            version: "1".into(),
+            url: "http://example.test".into(),
+            weight: 1.0,
+            languages: None,
+            manifest: None,
+        });
+        assert!(single_multiple.validate().is_err());
+    }
+
+    #[test]
+    fn model_kinds_accept_protocol_names_aliases_and_custom_extensions() {
+        let parse = |kind: &str| {
+            serde_json::from_value::<ModelKind>(serde_json::Value::String(kind.into())).unwrap()
+        };
+        assert_eq!(parse("primary"), ModelKind::Primary);
+        assert_eq!(parse("qwen_chat"), ModelKind::Primary);
+        assert_eq!(parse("secondary"), ModelKind::Secondary);
+        assert_eq!(parse("onnx_asr"), ModelKind::Secondary);
+        assert_eq!(parse("tertiary"), ModelKind::Tertiary);
+        assert_eq!(parse("onnx_diarization"), ModelKind::Diarization);
+        assert_eq!(
+            parse("my_protocol"),
+            ModelKind::Custom("my_protocol".into())
+        );
+        let model = ModelConfig {
+            name: "new".into(),
+            kind: ModelKind::Custom("my_protocol".into()),
+            version: "1".into(),
+            url: "http://example.test".into(),
+            weight: 1.0,
+            languages: None,
+            manifest: None,
+        };
+        let error = match HttpModelProvider.transcriber(&model) {
+            Err(error) => error,
+            Ok(_) => panic!("custom protocol should need a provider"),
+        };
+        assert!(matches!(error, RunError::UnsupportedModelKind { .. }));
+
+        let mut manifest_model = model;
+        manifest_model.manifest = Some("models/new.toml".into());
+        let error = match HttpModelProvider.transcriber(&manifest_model) {
+            Err(error) => error,
+            Ok(_) => panic!("manifest should need a registry provider"),
+        };
+        assert!(matches!(error, RunError::ManifestUnsupported { .. }));
+    }
+
+    struct CustomProvider;
+
+    impl ModelProvider for CustomProvider {
+        fn transcriber(&self, model: &ModelConfig) -> Result<Box<dyn Transcriber>, RunError> {
+            if model.kind == ModelKind::Custom("my_protocol".into())
+                && model.manifest.as_deref() == Some("models/new.toml")
+            {
+                Ok(Box::new(Fixed::text("hello")))
+            } else {
+                Err(RunError::UnsupportedModelKind {
+                    model: model.name.clone(),
+                    kind: model.kind.as_str().to_owned(),
+                })
+            }
+        }
+
+        fn diarizer(&self, model: &ModelConfig) -> Result<Box<dyn Diarizer>, RunError> {
+            Err(RunError::WrongStage {
+                model: model.name.clone(),
+                kind: model.kind.as_str().to_owned(),
+                stage: "diarization",
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn custom_provider_can_resolve_a_new_protocol_or_manifest() {
+        let directory = tempfile::tempdir().unwrap();
+        write_audio(&directory.path().join("one.wav"));
+        let config = RunnerConfig {
+            window_ms: 30_000,
+            settings: serde_json::Value::Null,
+            stage: ModelStage::Asr,
+            mode: EvaluationMode::Single,
+            language_mode: LanguageMode::Auto,
+            models: vec![ModelConfig {
+                name: "new-model".into(),
+                kind: ModelKind::Custom("my_protocol".into()),
+                version: "1".into(),
+                url: "http://example.test".into(),
+                weight: 1.0,
+                languages: None,
+                manifest: Some("models/new.toml".into()),
+            }],
+        };
+        let record = run_corpus_resumable(
+            &corpus(),
+            directory.path(),
+            &config,
+            &CustomProvider,
+            None,
+            RunHooks::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            record.systems["new-model"]["one"].transcript.as_deref(),
+            Some("hello")
+        );
+    }
+
+    #[test]
+    fn legacy_run_files_default_new_fields() {
+        let legacy = serde_json::json!({
+            "corpus_version": "v1",
+            "window_ms": 30000,
+            "settings": null,
+            "models": [{
+                "name": "one",
+                "kind": "primary",
+                "version": "1",
+                "url": "http://example.test",
+                "weight": 1.0
+            }],
+            "systems": {
+                "consensus": {
+                    "one": {"transcript": "hello", "error": null}
+                }
+            }
+        });
+        let record: RunRecord = serde_json::from_value(legacy).unwrap();
+        assert_eq!(record.stage, ModelStage::Asr);
+        assert_eq!(record.mode, EvaluationMode::Consensus);
+        assert_eq!(record.language_mode, LanguageMode::Given);
+        assert!(record.item_ids.is_empty());
+        assert_eq!(record.models[0].kind, ModelKind::Primary);
+        assert_eq!(record.models[0].manifest, None);
+        assert_eq!(record.peak_gpu_memory_mb, None);
+        assert!(record.diarization.is_empty());
+        assert_eq!(record.systems["consensus"]["one"].latency_ms, None);
     }
 }

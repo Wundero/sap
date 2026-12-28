@@ -6,7 +6,27 @@ mod rover;
 pub use correction::diff_fast_vs_accurate;
 pub use rover::rover_vote;
 
+mod pipeline;
+mod registry;
 mod speaker_match;
+mod stages;
+mod weights;
+
+pub use pipeline::{
+    AsrSlotSpec, BuiltPipeline, DiarizationSpec, PipelineSpec, SubstageSpec, ValidatedAsrSlot,
+    ValidatedDiarization, ValidatedPipeline, ValidatedSubstage, prepare_pipeline_weights,
+};
+pub use registry::{
+    BackendKind, Capabilities, CommercialUse, CompliancePolicy, MANIFEST_SCHEMA, ModelBinding,
+    ModelError, ModelLicense, ModelManifest, ModelRegistry, SidecarProtocol, StageKind,
+    WeightArtifact,
+};
+pub use stages::{
+    AsrStage, BackendFactory, BackendOptions, BackendRegistry, BoundAsr, BoundDiarizer,
+    ClusteringStage, DiarizationPipeline, DiarizationStage, SegmentationStage,
+    SidecarBackendFactory, SpeakerEmbeddingStage, SpeechSegment, StageIdentity,
+};
+pub use weights::{ModelCache, S3WeightConfig, S3WeightSource, WeightSource};
 
 pub use speaker_match::{
     DEFAULT_MATCH_THRESHOLD, MAX_EMBED_CLIP_SECONDS, SpeakerCandidate, cosine_similarity,
@@ -237,6 +257,18 @@ impl Transcriber for ChunkedTranscriber {
             "window_ms": self.window_ms,
         })
     }
+
+    fn supports_source(&self) -> bool {
+        self.inner.supports_source()
+    }
+
+    async fn transcribe_source(
+        &self,
+        url: &str,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        self.inner.transcribe_source(url, policy).await
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -449,7 +481,8 @@ impl Transcriber for MultiModelTranscriber {
 pub struct TranscribeError(pub String);
 
 impl TranscribeError {
-    fn new(message: impl Into<String>) -> Self {
+    /// Creates a model or stage transcription error.
+    pub fn new(message: impl Into<String>) -> Self {
         Self(message.into())
     }
 }

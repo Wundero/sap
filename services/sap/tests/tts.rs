@@ -36,6 +36,7 @@ async fn app(primary: Option<String>, fallback: Option<String>) -> (Store, axum:
         }),
         embedder: None,
         live_transcriber: None,
+        pipeline: None,
         tts: Some(Arc::new(TtsService::new(
             primary,
             fallback,

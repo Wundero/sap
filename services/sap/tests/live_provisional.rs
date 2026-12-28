@@ -70,6 +70,7 @@ async fn server_mode_publishes_provisional_transcript_over_websocket() {
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
         embedder: None,
         live_transcriber: Some(Arc::new(FakeLiveTranscriber)),
+        pipeline: None,
         tts: None,
         agent: None,
         acoustic_wake: None,

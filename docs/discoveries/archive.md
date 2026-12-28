@@ -1618,3 +1618,7 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
 - **Platform stays on x64**: Candle 0.11.1 pulls `gemm-f16`/`gemm-common` 0.19.0, whose AArch64 FP16 inline assembly fails to assemble on GitHub's `ubuntu-24.04-arm` runner (`instruction requires: fullfp16`). Keep the Platform job on `ubuntu-latest` x64; the other CI jobs and server-image/Helm/model-scout jobs run on `ubuntu-24.04-arm`. The Candle/cluster PR stack (#80/#87) exercises this dependency.
 - **Knope release workflows stay on x64**: `knope-dev/action@v2.1.2` downloads only `*x86_64*linux*` binaries; keep `prepare-release.yml` and `release-check.yml` on `ubuntu-latest` until the action supports arm64.
 - **Public repo changes**: GitHub-hosted standard runners are free/unlimited and are 4-core/16GB; cache keys now include `runner.arch` and old x64 caches were removed; `ci.yml` cancels superseded runs per ref via `concurrency`, and checkouts disable persisted credentials. Release-check now passes `--repo` to `gh` so it also works without a checkout.
+
+## vLLM setuptools constraint (2026-12-28)
+
+- **setuptools stays below 81 for `vllm-qwen3-tts`**: `vllm` 0.35.0 and 0.36.0 both require `setuptools<81,>=78.1.1` on Python >3.11. Bumping setuptools to 84.1.0 makes `uv` backtrack on Python 3.12 to `vllm 0.8.5.post1`, `vllm-omni 0.11.0rc1`, and `torch 2.6.0` and drags in 52 extra packages, so `services/vllm-qwen3-tts/pyproject.toml` constrains `setuptools<81` and keeps 80.10.2 until vLLM relaxes its pin.

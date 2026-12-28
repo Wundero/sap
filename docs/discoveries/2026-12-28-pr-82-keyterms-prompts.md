@@ -26,6 +26,10 @@
   repository's TypeScript 7.1.2 (`ts.factory` undefined). `api-types.ts` was regenerated
   using TypeScript 5.9.3 for that step; `generate-zod.mjs` and `generate-generated.mjs`
   work unchanged. Re-check this when upgrading SDK tooling.
-- **Remaining validation**: real-weight recall and unspoken-term insertion testing was not
-  run because Qwen3-ASR weights/GPU were unavailable in this environment; unit and smoke
-  tests cover request validation, annotation, warning propagation, and context forwarding.
+- **Real-weight validation**: `tests/test_real_weights.py` is opt-in via
+  `SAP_QWEN3_ASR_MODEL_PATH` and skipped in normal CI. Run against the pinned Qwen3-ASR
+  1.7B `-hf` weights on an RTX 4090 with an espeak-ng fixture, the baseline transcribed
+  "Start rivaroxaban 25 milligrams twice daily." while keyterm guidance produced "Start
+  brivaracetam 25 milligrams twice daily."; the unspoken guidance terms carbamazepine and
+  phenytoin were not inserted. Request validation, annotation, warning propagation, and
+  context forwarding remain covered by the default unit and smoke suites.

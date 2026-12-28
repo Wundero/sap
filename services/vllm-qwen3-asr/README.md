@@ -43,3 +43,9 @@ docker compose -f docker/platform-compose.yml --profile asr up -d --build \
 ```
 
 The service is published as `http://localhost:8085` by the compose file.
+
+Run the opt-in real-weight keyterm check (skipped by default) against downloaded weights:
+
+```bash
+SAP_QWEN3_ASR_MODEL_PATH=/models/qwen3-asr-1.7b uv run --extra model pytest tests/test_real_weights.py
+```

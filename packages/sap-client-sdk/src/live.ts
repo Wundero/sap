@@ -231,8 +231,9 @@ export class LiveRecordingController {
     await pcm?.stop().catch(() => undefined);
     this.frameQueue = [];
     this.oldestFrameAt = null;
+    // Flush the trailing local window before delivery drains so final drafts
+    // can still be sent as remaining chunk acknowledgements arrive.
     await this.localSession?.close().catch(() => undefined);
-    this.localSession = null;
     try {
       await this.recorder?.stop();
       if (!this.synced) {
@@ -254,6 +255,7 @@ export class LiveRecordingController {
       throw error;
     } finally {
       this.stopping = false;
+      this.localSession = null;
       this.recorder = null;
       this.stopOwnedStream();
     }

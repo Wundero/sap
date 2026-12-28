@@ -14,8 +14,8 @@ use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use sap_asr_eval::e2e::{E2eConfig, E2eMargins, RecordingOutcome, run_e2e};
 use sap_asr_eval::manifest::{
-    Access, AllowedUse, AudioSource, AudioVariant, Corpus, Item, License, Origin, Reference,
-    ReferenceKind, Segment, Source, Split, Tags,
+    Access, AllowedUse, AudioSource, AudioVariant, Corpus, ExcludedItems, Item, License, Origin,
+    Reference, ReferenceKind, Segment, Source, Split, Tags,
 };
 use sap_asr_eval::runner::{EvaluationMode, LanguageMode, ModelConfig, ModelKind, RunnerConfig};
 use serde_json::{Value, json};
@@ -26,6 +26,7 @@ use uuid::Uuid;
 enum Mode {
     Good,
     TimingBad,
+    WrongWords,
     Empty,
 }
 
@@ -105,6 +106,7 @@ fn transcript_value(state: &FakeState, media_type: &str) -> Value {
     let (text_a, text_b, start_a, end_a, start_b, end_b) = match mode {
         Mode::Good => ("hello", "world", 0, 1_000, 1_000, 2_000),
         Mode::TimingBad => ("hello", "world", 500, 700, 100, 200),
+        Mode::WrongWords => ("hello", "wrong", 0, 1_000, 1_000, 2_000),
         Mode::Empty => ("", "", 0, 0, 0, 0),
     };
     let mut utterances = Vec::new();
@@ -960,4 +962,183 @@ async fn e2e_filters_evaluation_uses_and_supports_strict() {
     let error = sap_asr_eval::cli::execute(&strict_args).await.unwrap_err();
     assert!(error.contains("strict"), "{error}");
     assert!(error.contains("tuning_only"), "{error}");
+}
+
+#[tokio::test]
+async fn e2e_mixed_corpus_skips_disallowed_items_and_records_uses() {
+    let state = FakeState::new();
+    let server = spawn_server(Arc::clone(&state)).await;
+    let database = spawn_postgres_probe().await;
+    let directory = tempfile::tempdir().unwrap();
+    let mut corpus = make_corpus(directory.path());
+    corpus.schema = 2;
+    corpus.sources = BTreeMap::from([
+        (
+            "open".into(),
+            Source {
+                allowed_uses: vec![AllowedUse::Evaluation, AllowedUse::Tuning],
+            },
+        ),
+        (
+            "tuning_only".into(),
+            Source {
+                allowed_uses: vec![AllowedUse::Tuning],
+            },
+        ),
+    ]);
+    corpus.items[0].source_id = Some("open".into());
+    let audio = wav_bytes();
+    std::fs::write(directory.path().join("audio/two.wav"), &audio).unwrap();
+    let mut second = corpus.items[0].clone();
+    second.id = "two".into();
+    second.session = "s2".into();
+    second.source_id = Some("tuning_only".into());
+    second.audio.path = "audio/two.wav".into();
+    second.audio.sha256 = sha256_hex(&audio);
+    second.audio.variants.clear();
+    corpus.items.push(second);
+
+    let outcome = run_e2e(
+        &corpus,
+        directory.path(),
+        &runner(&server),
+        &upload_only_config(&server, &database),
+        None,
+        |_| Ok(()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.report.recordings.len(), 1);
+    assert_eq!(outcome.report.recordings[0].item_id, "one");
+    let expected_excluded = ExcludedItems {
+        purpose: AllowedUse::Evaluation,
+        items: 1,
+        sources: BTreeMap::from([("tuning_only".into(), 1)]),
+    };
+    assert_eq!(outcome.report.excluded_by_allowed_uses, vec![expected_excluded.clone()]);
+    assert!(outcome.report.render_text().contains("Filtered data:"));
+    assert!(outcome.report.render_text().contains("tuning_only=1"));
+    assert_eq!(
+        outcome.run.systems["consensus"].keys().collect::<Vec<_>>(),
+        vec!["one"]
+    );
+    assert_eq!(outcome.run.allowed_uses.len(), 1);
+    assert_eq!(
+        outcome.run.allowed_uses["one"].source_id.as_deref(),
+        Some("open")
+    );
+    assert_eq!(
+        outcome.run.allowed_uses["one"].allowed_uses,
+        vec![AllowedUse::Evaluation, AllowedUse::Tuning]
+    );
+    assert_eq!(outcome.run.excluded_by_allowed_uses, vec![expected_excluded]);
+}
+
+fn upload_only_config(server: &str, database: &str) -> E2eConfig {
+    E2eConfig {
+        live_sessions: false,
+        webm_opus: false,
+        speaker_matching: false,
+        ..config(server, database)
+    }
+}
+
+#[tokio::test]
+async fn e2e_resume_skips_completed_upload_items() {
+    let state = FakeState::new();
+    let server = spawn_server(Arc::clone(&state)).await;
+    let database = spawn_postgres_probe().await;
+    let directory = tempfile::tempdir().unwrap();
+    let corpus = make_corpus(directory.path());
+    let outcome = run_e2e(
+        &corpus,
+        directory.path(),
+        &runner(&server),
+        &upload_only_config(&server, &database),
+        None,
+        |_| Ok(()),
+    )
+    .await
+    .unwrap();
+    let first_chunks = *state.upload_chunks.lock().unwrap();
+    assert!(first_chunks > 0);
+    let resumed = run_e2e(
+        &corpus,
+        directory.path(),
+        &runner(&server),
+        &upload_only_config(&server, &database),
+        Some(outcome.run),
+        |_| Ok(()),
+    )
+    .await
+    .unwrap();
+    assert!(resumed.report.recordings.is_empty());
+    assert_eq!(*state.upload_chunks.lock().unwrap(), first_chunks);
+}
+
+#[tokio::test]
+async fn e2e_resume_reruns_items_that_failed_quality_checks() {
+    let state = FakeState::new();
+    *state.mode.lock().unwrap() = Mode::WrongWords;
+    let server = spawn_server(Arc::clone(&state)).await;
+    let database = spawn_postgres_probe().await;
+    let directory = tempfile::tempdir().unwrap();
+    let corpus = make_corpus(directory.path());
+    let config = upload_only_config(&server, &database);
+    let failed = run_e2e(
+        &corpus,
+        directory.path(),
+        &runner(&server),
+        &config,
+        None,
+        |_| Ok(()),
+    )
+    .await
+    .unwrap();
+    let first_chunks = *state.upload_chunks.lock().unwrap();
+    assert!(
+        failed
+            .report
+            .failures()
+            .iter()
+            .any(|(_, failure)| failure.stage == sap_asr_eval::e2e::E2eStage::Words)
+    );
+    let saved = &failed.run.systems["consensus"]["one"];
+    assert!(saved.error.is_none());
+    assert!(saved.is_usable());
+    assert!(failed.run.e2e_failed_items.contains("one"));
+
+    let resumed = run_e2e(
+        &corpus,
+        directory.path(),
+        &runner(&server),
+        &config,
+        Some(failed.run),
+        |_| Ok(()),
+    )
+    .await
+    .unwrap();
+    assert!(*state.upload_chunks.lock().unwrap() > first_chunks);
+    assert!(
+        resumed
+            .report
+            .failures()
+            .iter()
+            .any(|(_, failure)| failure.stage == sap_asr_eval::e2e::E2eStage::Words)
+    );
+    assert!(resumed.run.e2e_failed_items.contains("one"));
+
+    *state.mode.lock().unwrap() = Mode::Good;
+    let passed = run_e2e(
+        &corpus,
+        directory.path(),
+        &runner(&server),
+        &config,
+        Some(resumed.run),
+        |_| Ok(()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(passed.report.failures(), Vec::new());
+    assert!(!passed.run.e2e_failed_items.contains("one"));
 }

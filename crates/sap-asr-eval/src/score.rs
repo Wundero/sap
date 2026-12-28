@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::manifest::Reference;
-use crate::normalize::normalize;
+use crate::normalize::{normalize, normalize_mixed};
 
 /// Reference-word and error counts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -26,7 +26,7 @@ impl Counts {
     /// Error rate over reference tokens, or `None` when there are no reference tokens.
     #[must_use]
     pub fn wer(&self) -> Option<f64> {
-        (self.ref_words > 0).then(|| self.errors as f64 / self.ref_words as f64)
+        (self.ref_words > 0).then_some(self.errors as f64 / self.ref_words as f64)
     }
 }
 
@@ -69,15 +69,8 @@ pub fn score_item(reference: &Reference, hypothesis: &str) -> Result<ItemScore, 
         return Err(ScoreError::EmptyReference);
     }
 
-    let hypothesis_language = if languages.len() == 1 {
-        languages[0].as_str()
-    } else {
-        // A mixed recording has no single language rule for the hypothesis.
-        "und"
-    };
-    let hypothesis_tokens = normalize(hypothesis, hypothesis_language);
-
     if languages.len() == 1 {
+        let hypothesis_tokens = normalize(hypothesis, &languages[0]);
         let counts = Counts {
             ref_words: u64::try_from(reference_tokens.len()).unwrap_or(u64::MAX),
             errors: u64::try_from(levenshtein(
@@ -95,7 +88,7 @@ pub fn score_item(reference: &Reference, hypothesis: &str) -> Result<ItemScore, 
     }
 
     Ok(ItemScore {
-        by_language: mixed_counts(&reference_tokens, &hypothesis_tokens),
+        by_language: mixed_counts(&reference_tokens, &normalize_mixed(hypothesis)),
     })
 }
 
@@ -341,5 +334,48 @@ mod tests {
                 errors: 1
             }
         );
+    }
+
+    #[test]
+    fn mixed_items_score_character_languages_consistently() {
+        let counts = score(
+            &[("en", "good morning"), ("zh", "你好世界")],
+            "good morning 你好世界",
+        );
+        assert_eq!(
+            counts["en"],
+            Counts {
+                ref_words: 2,
+                errors: 0
+            }
+        );
+        assert_eq!(
+            counts["zh"],
+            Counts {
+                ref_words: 4,
+                errors: 0
+            }
+        );
+
+        let counts = score(&[("ja", "こんにちは"), ("en", "hello")], "こんにちはhello");
+        assert_eq!(
+            counts["ja"],
+            Counts {
+                ref_words: 5,
+                errors: 0
+            }
+        );
+        assert_eq!(
+            counts["en"],
+            Counts {
+                ref_words: 1,
+                errors: 0
+            }
+        );
+
+        let counts = score(&[("th", "สวัสดี"), ("en", "hi")], "สวัสดี hi");
+        assert_eq!(counts["th"].errors, 0);
+        assert_eq!(counts["en"].errors, 0);
+        assert!(counts["th"].ref_words > 1);
     }
 }

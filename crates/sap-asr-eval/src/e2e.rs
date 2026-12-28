@@ -64,8 +64,10 @@ pub enum E2eStage {
     Transcription,
     /// Reading the result back through the API.
     Readback,
-    /// Output or reference timing check.
+    /// Output transcript timestamp structure.
     Timing,
+    /// Reference timing margin check.
+    ReferenceTiming,
     /// Language check.
     Language,
     /// Word error rate check.
@@ -93,6 +95,7 @@ impl std::fmt::Display for E2eStage {
             Self::Transcription => "transcription",
             Self::Readback => "readback",
             Self::Timing => "timing",
+            Self::ReferenceTiming => "reference_timing",
             Self::Language => "language",
             Self::Words => "words",
             Self::SpeakerCount => "speaker_count",
@@ -573,27 +576,26 @@ impl E2eSession {
         existing: Option<RunRecord>,
     ) -> Result<Self, String> {
         let corpus_version = corpus.version.clone();
+        let item_ids: Vec<String> = corpus.items.iter().map(|item| item.id.clone()).collect();
         let specs: Vec<ModelSpec> = runner.models.iter().map(ModelSpec::from).collect();
         let system = system_name(runner);
         let recorded_uses = corpus.recorded_uses();
         let record = match existing {
             Some(mut record) => {
-                validate_resume(&record, runner, &specs)?;
-                let item_ids: BTreeSet<&str> =
+                validate_resume(&record, &corpus_version, &item_ids, runner, &specs)?;
+                let item_id_set: BTreeSet<&str> =
                     corpus.items.iter().map(|item| item.id.as_str()).collect();
                 for items in record.systems.values_mut() {
-                    items.retain(|item_id, _| item_ids.contains(item_id.as_str()));
+                    items.retain(|item_id, _| item_id_set.contains(item_id.as_str()));
                 }
                 for items in record.diarization.values_mut() {
-                    items.retain(|item_id, _| item_ids.contains(item_id.as_str()));
+                    items.retain(|item_id, _| item_id_set.contains(item_id.as_str()));
                 }
                 record
                     .allowed_uses
-                    .retain(|item_id, _| item_ids.contains(item_id.as_str()));
+                    .retain(|item_id, _| item_id_set.contains(item_id.as_str()));
                 record.allowed_uses.extend(recorded_uses);
-                record
-                    .excluded_by_allowed_uses
-                    .retain(|entry| entry.purpose != AllowedUse::Evaluation);
+                record.excluded_by_allowed_uses.clear();
                 record.excluded_by_allowed_uses.extend(excluded.clone());
                 if runner.stage == ModelStage::Asr {
                     record.systems.entry(system.clone()).or_default();
@@ -604,6 +606,7 @@ impl E2eSession {
             }
             None => RunRecord {
                 corpus_version: corpus_version.clone(),
+                item_ids: item_ids.clone(),
                 window_ms: runner.window_ms,
                 settings: runner.settings.clone(),
                 stage: runner.stage,
@@ -618,6 +621,7 @@ impl E2eSession {
                 } else {
                     BTreeMap::new()
                 },
+                e2e_failed_items: BTreeSet::new(),
                 diarization: if runner.stage == ModelStage::Diarization {
                     BTreeMap::from([(system.clone(), BTreeMap::new())])
                 } else {
@@ -686,6 +690,9 @@ impl E2eSession {
     }
 
     fn item_finished(&self, item_id: &str) -> bool {
+        if self.record.e2e_failed_items.contains(item_id) {
+            return false;
+        }
         match self.record.stage {
             ModelStage::Asr => self
                 .record
@@ -714,6 +721,11 @@ impl E2eSession {
             .iter()
             .find(|failure| is_structural_stage(failure.stage));
         let error = failure.map(|failure| format!("{}: {}", failure.stage, failure.message));
+        if report.failures.is_empty() {
+            self.record.e2e_failed_items.remove(&item.id);
+        } else {
+            self.record.e2e_failed_items.insert(item.id.clone());
+        }
         match stage {
             ModelStage::Asr => {
                 let (transcript, chunks, wall_ms, audio_ms) = match success {
@@ -1506,10 +1518,18 @@ fn system_name(runner: &RunnerConfig) -> String {
 
 fn validate_resume(
     existing: &RunRecord,
+    corpus_version: &str,
+    item_ids: &[String],
     runner: &RunnerConfig,
     specs: &[ModelSpec],
 ) -> Result<(), String> {
     let mismatch = |detail: &str| Err(format!("saved run cannot be resumed: {detail}"));
+    if existing.corpus_version != corpus_version {
+        return mismatch("corpus version differs");
+    }
+    if existing.item_ids != item_ids {
+        return mismatch("selected corpus items or filters differ");
+    }
     if existing.stage != runner.stage {
         return mismatch("stage differs");
     }
@@ -1704,10 +1724,13 @@ async fn decode_json(response: Response) -> Result<Value, String> {
 fn truncate_body(body: &str) -> String {
     const LIMIT: usize = 300;
     if body.len() <= LIMIT {
-        body.to_owned()
-    } else {
-        format!("{}...", &body[..LIMIT])
+        return body.to_owned();
     }
+    let mut end = LIMIT;
+    while !body.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &body[..end])
 }
 
 fn encode_chunk(stream_id: u16, channel_index: u16, sequence: u64, payload: &[u8]) -> Vec<u8> {
@@ -2274,7 +2297,7 @@ fn evaluate_transcript(
             Err(detail) => {
                 checks.push(CheckOutcome::failed("timing", detail.clone()));
                 failures.push(E2eFailure::new(
-                    E2eStage::Timing,
+                    E2eStage::ReferenceTiming,
                     format!("timing: {detail}"),
                 ));
             }
@@ -2741,6 +2764,39 @@ mod tests {
         };
         let failure = validate_structure(&words_past_end, "hello", 1_000).unwrap();
         assert_eq!(failure.stage, E2eStage::Timing);
+    }
+
+    #[test]
+    fn reference_timing_margins_are_not_structural() {
+        let mut segment = segment("en", "hello");
+        segment.start_ms = Some(0);
+        segment.end_ms = Some(1_000);
+        let item = item("one", vec![segment], None);
+        let transcript = transcript(Some("en"), vec![("hello", 3_000, 4_000)]);
+        let evaluation = evaluate_transcript(
+            &item,
+            &transcript,
+            "hello",
+            4_000,
+            &E2eMargins::default(),
+            false,
+        );
+        assert!(
+            evaluation
+                .failures
+                .iter()
+                .any(|failure| failure.stage == E2eStage::ReferenceTiming),
+            "{:?}",
+            evaluation.failures
+        );
+        assert!(!is_structural_stage(E2eStage::ReferenceTiming));
+    }
+
+    #[test]
+    fn truncate_body_respects_char_boundaries() {
+        let body = format!("{}あ", "a".repeat(299));
+        assert_eq!(truncate_body(&body), format!("{}...", "a".repeat(299)));
+        assert_eq!(truncate_body("short"), "short");
     }
 
     #[test]

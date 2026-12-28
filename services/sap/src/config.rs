@@ -33,6 +33,7 @@ pub struct Config {
     pub wake_backend: String,
     pub wake_model_path: Option<String>,
     pub retention_seconds: u64,
+    pub shutdown_timeout: std::time::Duration,
     pub worker_id: String,
     pub worker_concurrency: usize,
     pub worker_queues: Vec<String>,
@@ -68,6 +69,7 @@ struct FileConfig {
 struct ServerConfig {
     bind: Option<String>,
     roles: Option<Vec<String>>,
+    shutdown_timeout_seconds: Option<u64>,
 }
 
 #[derive(Default, Deserialize)]
@@ -249,6 +251,12 @@ impl Config {
         let retention_seconds = env_parse("SAP_RETENTION_SECONDS")?
             .or(file.retention.seconds)
             .unwrap_or(0);
+        let shutdown_timeout_seconds = env_parse("SAP_SHUTDOWN_TIMEOUT_SECONDS")?
+            .or(file.server.shutdown_timeout_seconds)
+            .unwrap_or(25);
+        if shutdown_timeout_seconds == 0 {
+            return Err("shutdown timeout must be at least 1 second".into());
+        }
         let log_filter = std::env::var("SAP_LOG_FILTER").ok().or(file.logging.filter);
         let log_format = std::env::var("SAP_LOG_FORMAT")
             .ok()
@@ -318,6 +326,7 @@ impl Config {
             wake_backend,
             wake_model_path,
             retention_seconds,
+            shutdown_timeout: std::time::Duration::from_secs(shutdown_timeout_seconds),
             worker_id: std::env::var("SAP_WORKER_ID")
                 .ok()
                 .or(file.worker.id)

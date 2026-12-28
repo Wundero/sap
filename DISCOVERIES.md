@@ -1553,6 +1553,40 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
   `AWS_CONTAINER_AUTHORIZATION_TOKEN_FILE`, not the plain `AWS_CONTAINER_AUTHORIZATION_TOKEN`
   environment variable; ECS task roles (relative URI) and EKS Pod Identity (token file) work.
 
+## Auto-detected ASR language (issue #24)
+
+- **Qwen3-ASR already detects language**: the bundled `qwen-asr` runtime's
+  `parse_asr_output(decoded, user_language=...)` returns `(language_name, text)`. The
+  service previously discarded the first element and the OpenAI-style response had no
+  language field. It now maps Qwen's canonical names (all 30 supported languages, with the
+  existing ISO-code hint table expanded to match) back to lowercase language codes and
+  returns them in a top-level `language` field (`null` when unknown). This is additive, so
+  existing chat-completions fields are unchanged.
+- **Client no longer fabricates English**: `PrimaryHttpTranscriber` reads top-level
+  `language` (ignoring empty/`auto`) and only falls back to an explicitly requested
+  `TranscribePolicy.language`; with neither it reports `None`. The inference path's
+  language field is still the source of truth for ROVER.
+- **Language consensus is weighted**: `rover_vote` previously took the first non-empty
+  `Transcript.language` in input order, so the primary model's label always won. It now
+  sums model weights per reported language; ties keep the first-reported language. Empty
+  and blank labels are ignored.
+
+## Dependabot critical/high remediation (2026-12-24)
+
+- **ASR moved to native Transformers Qwen3-ASR**: `qwen-asr==0.0.6` exact-pinned Transformers 4.57.6 and failed at import when forced to Transformers 5.25 (`@check_model_inputs()` API change; Transformers 5 already provides the native Qwen3-ASR config). The service now loads `Qwen3ASRForConditionalGeneration`/`Qwen3ASRProcessor` directly, uses `apply_transcription_request` for language/prompt handling, keeps 16 kHz resampling with librosa, and parses output with the native processor. Removing qwen-asr also removes gradio/flask, orjson, and Pillow<13 from the ASR lock.
+- **ASR checkpoint and generation API**: native Transformers expects the converted `Qwen/Qwen3-ASR-1.7B-hf` checkpoint (top-level `audio_config`/`text_config`); the original `Qwen3-ASR-1.7B` checkpoint uses `thinker_config` and would load with mismatched weights. `scripts/fetch-models.sh` now pins the `-hf` revision. Model loading passes `use_kernels=False` so inference is airgap-safe without Hugging Face hub kernel downloads, and generation passes `return_dict_in_generate=True` to get token scores in Transformers 5.
+- **TTS orjson replacement**: upstream orjson had no fixed release (latest 3.13.0). `sap-orjson-compat` is a local memory-safe shim backed by stdlib json implementing the subset vLLM uses (`dumps`, `loads`, `Fragment`, `OPT_SERIALIZE_NUMPY`, `OPT_NON_STR_KEYS`); `[tool.uv] exclude-dependencies = ["orjson"]` keeps the vulnerable package out of the lock. `loads` rejects `NaN`/`Infinity` and UTF-8 BOM to match orjson; the shim is intentionally narrow (no datetime/UUID/Enum serialization) and slower than compiled orjson, so replace it once upstream ships a fixed release.
+- **Chatterbox pins overridden**: upgraded chatterbox-tts 0.1.1 -> 0.1.7, excluded its Gradio demo dependency (which pulls orjson and Pillow<13), and overrode old exact pins with torch/torchaudio 2.10.0, transformers >=5.25.1, diffusers >=0.38.0, safetensors >=0.8.0, and onnx >=1.21.0. Torch 2.10 wheels bundle CUDA 12.8 libraries, so the deployment driver must support CUDA 12.8. The pre-existing `serve.py` mismatch with the Chatterbox API (`chatterbox.tts.ChatterboxMultilingualTTS` vs `chatterbox.mtl_tts`, missing `generate_stream`, and `from_pretrained(device)` requiring `from_local(ckpt_dir, device)` for baked weights) is unchanged and still blocks real model loading.
+- **Docker base image tags and CUDA wheels**: TTS and Chatterbox Dockerfiles referenced nonexistent `nvidia/cuda:12.4-runtime-ubuntu22.04`; changed both to `12.4.1-runtime-ubuntu22.04` to match ASR and allow local builds. The pip-installed torch wheels still bundle newer CUDA libraries: Chatterbox torch 2.10 uses CUDA 12.8, while ASR torch 2.16 and TTS torch 2.14 use CUDA 13, so host drivers must support the corresponding CUDA version.
+- **Validation**: all three service unit suites pass (ASR 11, TTS 24, Chatterbox 15); OSV scans of the regenerated locks report 0 critical/high vulnerabilities. Local Docker builds and container checks passed on the RTX 4090 host: ASR loaded the `-hf` checkpoint offline on CUDA and served `/v1/chat/completions` with real transcription/logprobs (forced-language and auto-detect); TTS validated the strict local orjson shim through vLLM's JSON response path; Chatterbox imported its upgraded model libraries and ran a CUDA tensor test. Two pre-existing runtime issues remain outside this security change: `vllm_omni` 0.20.0 cannot import against vLLM 0.35.0 (`supports_xccl` mismatch), and Chatterbox's `serve.py` still uses the wrong class path/module API; its gated model weights were not downloaded for a full inference test.
+
+## Graceful shutdown (#42)
+
+- **Shared drain deadline**: `Shutdown` broadcasts an optional deadline over a `watch` channel. The main process installs both `ctrl_c` and Unix `SIGTERM` handlers into one `shutdown_signal` future, marks readiness failed immediately (`GET /ready` returns `503 draining` while `/health` stays `200`), then awaits the API server and role workers up to the deadline plus a 5-second release/cleanup window before aborting leftovers.
+- **Worker release restores attempts**: `Store::release` returns a claimed work item to `pending` at `available_at = now()` and decrements `attempts`, so a shutdown deadline does not burn a retry. Workers stop claiming as soon as the drain signal is observed and cancel/release an in-flight handler at the deadline. Dropping a handler mid-flight may leave its internal processed-audio quota reservation until the quota TTL expires and is reconciled by another process; the work item lease itself is released immediately.
+- **Acknowledged audio boundary**: WebSocket chunks are acknowledged only after the object write, chunk row, and quota commit succeed. On drain, live recording/session/events and conversation sockets receive `{"type":"error","code":"server_shutting_down","fatal":true,"reconnect":true}` and close; any unacknowledged client frame is resent after reconnecting from the durable watermark.
+- **Webhook worker**: stops starting new claim rounds on drain but lets the current delivery finish before returning; the main drain wait bounds hung HTTP calls.
+
 ## Diarization audio body limit (issue #20)
 
 - **Explicit 512 MiB body limit**: `onnx-diarization` now builds its router through

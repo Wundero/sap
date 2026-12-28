@@ -127,6 +127,12 @@ region = "us-east-1"
   WebSocket clients to reconnect, and workers stop claiming new work. In-flight jobs may
   finish until the deadline; work still running then is released back to the queue. The
   process allows an additional 5 seconds for releases and server shutdown to complete.
+- `SAP_MIGRATE_ON_START=false` skips embedded schema migrations on server startup; use
+  with `sap migrate` (or the Helm migration job) when a deployment applies migrations
+  separately. Defaults to `true`. `sap migrate` connects with `DATABASE_URL`, applies
+  embedded migrations, and exits; it is safe to run alongside other instances because
+  `sqlx` serializes migrations with a Postgres advisory lock. See
+  [platform-kubernetes.md](platform-kubernetes.md) for the Helm setup.
 - `SAP_RETENTION_SECONDS` enables periodic pruning of finished jobs, result transcript
   rows, and unreferenced audio objects older than the interval.
 - `SAP_LOG_FILTER` (or standard `RUST_LOG`) configures tracing filters, for example

@@ -608,7 +608,7 @@ mod tests {
     use super::*;
     use crate::capture::SystemResult;
     use crate::manifest::{
-        Access, AudioSource, Coverage, Item, License, Origin, Reference, Segment, Split,
+        Access, AudioSource, Coverage, Item, License, Origin, Reference, Segment, Split, Tags,
     };
     use crate::runner::{ModelKind, ModelSpec};
 
@@ -624,6 +624,7 @@ mod tests {
                 path: format!("audio/{id}.wav"),
                 url: Some("https://example.test/audio.wav".into()),
                 sha256: "a".repeat(64),
+                variants: BTreeMap::new(),
             },
             source: None,
             license: License {
@@ -636,8 +637,17 @@ mod tests {
                 segments: vec![Segment {
                     language: language.into(),
                     text: text.into(),
+                    speaker: None,
+                    start_ms: None,
+                    end_ms: None,
+                    words: None,
                 }],
+                file: None,
             },
+            source_id: None,
+            allowed_uses: None,
+            speaker_count: None,
+            tags: Tags::default(),
         }
     }
 
@@ -645,6 +655,7 @@ mod tests {
         Corpus {
             schema: 1,
             version: "v1".into(),
+            sources: BTreeMap::new(),
             items: vec![
                 item("a", "s1", "meetings", "en", "hello world"),
                 item("b", "s2", "meetings", "en", "hello world"),
@@ -652,6 +663,7 @@ mod tests {
                 item("d", "s4", "meetings", "en", "hello world"),
             ],
             coverage: None,
+            subsets: BTreeMap::new(),
         }
     }
 

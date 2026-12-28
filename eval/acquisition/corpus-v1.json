@@ -1,0 +1,374 @@
+{
+  "corpus_version": "corpus-1",
+  "manifest_path": "eval/corpus/corpus-v1.json",
+  "coverage_report_path": "eval/corpus/coverage-v1.json",
+  "require_reviewed_licenses": true,
+  "coverage": {
+    "domains": [
+      "meetings",
+      "therapy",
+      "misc",
+      "mixed",
+      "long"
+    ],
+    "languages": [
+      "en",
+      "fr",
+      "es"
+    ]
+  },
+  "targets": [
+    {"language": "en", "category": "read_speech", "target": 20},
+    {"language": "fr", "category": "read_speech", "target": 20},
+    {"language": "es", "category": "read_speech", "target": 20},
+    {"language": "en", "category": "conversation_2", "target": 2},
+    {"language": "fr", "category": "conversation_2", "target": 1},
+    {"language": "es", "category": "conversation_2", "target": 1},
+    {"language": "en", "category": "conversation_3plus", "target": 4},
+    {"language": "fr", "category": "conversation_3plus", "target": 1},
+    {"language": "es", "category": "conversation_3plus", "target": 1},
+    {"language": "en", "category": "short", "target": 20},
+    {"language": "fr", "category": "short", "target": 20},
+    {"language": "es", "category": "short", "target": 20},
+    {"language": "en", "category": "medium", "target": 4},
+    {"language": "fr", "category": "medium", "target": 1},
+    {"language": "es", "category": "medium", "target": 1},
+    {"language": "en", "category": "long", "target": 2},
+    {"language": "fr", "category": "long", "target": 0},
+    {"language": "es", "category": "long", "target": 0},
+    {"language": "en", "category": "long_over_1h", "target": 1},
+    {"language": "fr", "category": "long_over_1h", "target": 0},
+    {"language": "es", "category": "long_over_1h", "target": 0},
+    {"language": "en", "category": "long_over_2h", "target": 1},
+    {"language": "fr", "category": "long_over_2h", "target": 0},
+    {"language": "es", "category": "long_over_2h", "target": 0},
+    {"language": "en", "category": "clean", "target": 20},
+    {"language": "fr", "category": "clean", "target": 20},
+    {"language": "es", "category": "clean", "target": 20},
+    {"language": "en", "category": "noisy", "target": 1},
+    {"language": "fr", "category": "noisy", "target": 1},
+    {"language": "es", "category": "noisy", "target": 1},
+    {"language": "en", "category": "distant", "target": 2},
+    {"language": "fr", "category": "distant", "target": 1},
+    {"language": "es", "category": "distant", "target": 1},
+    {"language": "en", "category": "code_switching", "target": 1},
+    {"language": "fr", "category": "code_switching", "target": 1},
+    {"language": "es", "category": "code_switching", "target": 1},
+    {"language": "en", "category": "clinical", "target": 2},
+    {"language": "fr", "category": "clinical", "target": 1},
+    {"language": "es", "category": "clinical", "target": 1}
+  ],
+  "sources": [
+    {
+      "id": "fleurs",
+      "adapter": "fleurs",
+      "url": "https://huggingface.co/datasets/google/fleurs",
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "Google FLEURS speech corpus, CC BY 4.0"
+      },
+      "license_review": {
+        "checked": "2026-12-26",
+        "evidence": "https://huggingface.co/datasets/google/fleurs",
+        "notes": "Dataset card declares CC BY 4.0. The TSV has no speaker column: column 0 is the sentence id shared across languages; sessions are recordings."
+      },
+      "allowed_uses": [
+        "evaluation",
+        "tuning",
+        "training",
+        "speaker_identification"
+      ],
+      "tags": {
+        "length": "short",
+        "noise": "clean"
+      },
+      "speaker_count": 1,
+      "items": [
+        {
+          "language": "en",
+          "config": "en_us",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-en-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 8
+        },
+        {
+          "language": "en",
+          "config": "en_us",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-en-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 12
+        },
+        {
+          "language": "fr",
+          "config": "fr_fr",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-fr-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 8
+        },
+        {
+          "language": "fr",
+          "config": "fr_fr",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-fr-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 12
+        },
+        {
+          "language": "es",
+          "config": "es_419",
+          "split": "dev",
+          "corpus_split": "dev",
+          "id_prefix": "fleurs-es-dev",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 8
+        },
+        {
+          "language": "es",
+          "config": "es_419",
+          "split": "test",
+          "corpus_split": "test",
+          "id_prefix": "fleurs-es-test",
+          "revision": "70bb2e84b976b7e960aa89f1c648e09c59f894dd",
+          "count": 12
+        }
+      ]
+    },
+    {
+      "id": "ami-full",
+      "adapter": "ami_full",
+      "url": "https://groups.inf.ed.ac.uk/ami/corpus/",
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "AMI Meeting Corpus, CC BY 4.0"
+      },
+      "license_review": {
+        "checked": "2026-12-26",
+        "evidence": "https://groups.inf.ed.ac.uk/ami/corpus/license.shtml",
+        "notes": "AMI corpus page states the corpus and annotations are released under CC BY 4.0; manual word annotations are human transcriptions."
+      },
+      "allowed_uses": [
+        "evaluation",
+        "tuning",
+        "training",
+        "speaker_identification"
+      ],
+      "tags": {
+        "noise": "clean",
+        "extra": {
+          "microphone": ["headset_mix"]
+        }
+      },
+      "reference_external": true,
+      "annotations_url": "https://groups.inf.ed.ac.uk/ami/AMICorpusAnnotations/ami_public_manual_1.6.2.zip",
+      "annotations_sha256": "b56e5babb2496b8795deeeda7e71178d7fbc9963f94276cf2a3f4b56ebbc9f9d",
+      "audio_url_template": "https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorpus/{meeting}/audio/{meeting}.Mix-Headset.wav",
+      "items": [
+        {"id": "ami-full-en-dev-01", "meeting": "ES2002a", "corpus_split": "dev"},
+        {"id": "ami-full-en-dev-02", "meeting": "TS3005a", "corpus_split": "dev"},
+        {"id": "ami-full-en-test-01", "meeting": "EN2002a", "corpus_split": "test"},
+        {"id": "ami-full-en-test-02", "meeting": "EN2002b", "corpus_split": "test"},
+        {"id": "ami-full-en-test-03", "meeting": "IS1001b", "corpus_split": "test"},
+        {"id": "ami-full-en-test-04", "meeting": "ES2002b", "corpus_split": "test"}
+      ]
+    },
+    {
+      "id": "ami-array",
+      "adapter": "ami_full",
+      "url": "https://groups.inf.ed.ac.uk/ami/corpus/",
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://creativecommons.org/licenses/by/4.0/",
+        "attribution": "AMI Meeting Corpus, CC BY 4.0"
+      },
+      "license_review": {
+        "checked": "2026-12-26",
+        "evidence": "https://groups.inf.ed.ac.uk/ami/corpus/license.shtml",
+        "notes": "AMI corpus page states the corpus and annotations are released under CC BY 4.0; same manual annotations as headset meetings."
+      },
+      "allowed_uses": [
+        "evaluation",
+        "tuning",
+        "training",
+        "speaker_identification"
+      ],
+      "tags": {
+        "noise": "distant",
+        "extra": {
+          "microphone": ["array1_01"]
+        }
+      },
+      "reference_external": true,
+      "annotations_url": "https://groups.inf.ed.ac.uk/ami/AMICorpusAnnotations/ami_public_manual_1.6.2.zip",
+      "annotations_sha256": "b56e5babb2496b8795deeeda7e71178d7fbc9963f94276cf2a3f4b56ebbc9f9d",
+      "audio_url_template": "https://groups.inf.ed.ac.uk/ami/AMICorpusMirror/amicorpus/{meeting}/audio/{meeting}.Array1-01.wav",
+      "items": [
+        {"id": "ami-array-en-dev-01", "meeting": "ES2002a", "corpus_split": "dev"},
+        {"id": "ami-array-en-test-01", "meeting": "EN2002a", "corpus_split": "test"}
+      ]
+    },
+    {
+      "id": "summre",
+      "adapter": "summe",
+      "url": "https://huggingface.co/datasets/linagora/SUMM-RE",
+      "license": {
+        "spdx": "CC-BY-SA-4.0",
+        "url": "https://creativecommons.org/licenses/by-sa/4.0/",
+        "attribution": "SUMM-RE French conversation corpus (LINAGORA / LPL Aix-Marseille), CC BY-SA 4.0"
+      },
+      "license_review": {
+        "checked": "2026-12-26",
+        "evidence": "https://huggingface.co/datasets/linagora/SUMM-RE/blob/main/README.md",
+        "notes": "Dataset card and LPL README declare CC BY-SA 4.0. Reference text is externalized under data_dir/references rather than committed to the repository."
+      },
+      "allowed_uses": [
+        "evaluation",
+        "tuning",
+        "training",
+        "speaker_identification"
+      ],
+      "tags": {
+        "noise": "clean"
+      },
+      "dataset": "linagora/SUMM-RE",
+      "revision": "47cb4ec3437ef5497b6092b8c6d1e0b5b1d86dc0",
+      "config": "example",
+      "split": "train",
+      "rows": {
+        "offset": 0,
+        "length": 10
+      },
+      "items": [
+        {
+          "id": "summre-fr-test-01",
+          "meeting_id": "004c_PAPH",
+          "corpus_split": "test",
+          "domain": "meetings",
+          "reference_external": true
+        }
+      ]
+    },
+    {
+      "id": "primock57",
+      "adapter": "primock",
+      "url": "https://github.com/savkov/primock57",
+      "license": {
+        "spdx": "CC-BY-4.0",
+        "url": "https://github.com/savkov/primock57/blob/cd2ac707ad03cb4d2531f4ec6b90c659bf4357c5/LICENSE.md",
+        "attribution": "PriMock57 mock primary-care consultations (Korfiatis et al., 2022), CC BY 4.0"
+      },
+      "license_review": {
+        "checked": "2026-12-26",
+        "evidence": "https://github.com/savkov/primock57/blob/main/LICENSE.md",
+        "notes": "LICENSE.md is CC BY 4.0; README says mock consultations performed by Babylon employees acting as patients (no real patient audio) with manual utterance transcripts."
+      },
+      "allowed_uses": [
+        "evaluation",
+        "tuning",
+        "training",
+        "speaker_identification"
+      ],
+      "tags": {
+        "noise": "clean"
+      },
+      "revision": "cd2ac707ad03cb4d2531f4ec6b90c659bf4357c5",
+      "reference_external": true,
+      "items": [
+        {
+          "id": "primock57-en-dev-01",
+          "consultation": "day1_consultation01",
+          "corpus_split": "dev",
+          "domain": "therapy"
+        },
+        {
+          "id": "primock57-en-dev-02",
+          "consultation": "day1_consultation02",
+          "corpus_split": "dev",
+          "domain": "therapy"
+        },
+        {
+          "id": "primock57-en-test-01",
+          "consultation": "day1_consultation03",
+          "corpus_split": "test",
+          "domain": "therapy"
+        },
+        {
+          "id": "primock57-en-test-02",
+          "consultation": "day1_consultation04",
+          "corpus_split": "test",
+          "domain": "therapy"
+        }
+      ]
+    }
+  ],
+  "composed": [
+    {
+      "id": "mixed-en-fr-es-v1-001",
+      "session": "mixed-v1-001",
+      "source_id": "fleurs",
+      "item_ids": [
+        "fleurs-en-test-01",
+        "fleurs-fr-test-01",
+        "fleurs-es-test-01"
+      ],
+      "label_turns": true,
+      "speaker_count": 3,
+      "domain": "mixed",
+      "corpus_split": "test",
+      "tags": {
+        "length": "short",
+        "noise": "clean"
+      }
+    },
+    {
+      "id": "long-en-over-1h",
+      "session": "long-en-over-1h",
+      "source_id": "ami-full",
+      "item_ids": ["ami-full-en-test-01"],
+      "repeat": 2,
+      "min_duration_seconds": 3600,
+      "domain": "long",
+      "corpus_split": "test",
+      "speaker_count": 4,
+      "reference_external": true,
+      "tags": {
+        "length": "long",
+        "noise": "clean"
+      }
+    },
+    {
+      "id": "long-en-over-2h",
+      "session": "long-en-over-2h",
+      "source_id": "ami-full",
+      "item_ids": ["ami-full-en-test-01"],
+      "repeat": 4,
+      "min_duration_seconds": 7200,
+      "domain": "long",
+      "corpus_split": "test",
+      "speaker_count": 4,
+      "reference_external": true,
+      "tags": {
+        "length": "long",
+        "noise": "clean"
+      }
+    }
+  ],
+  "subsets": {
+    "quick": [
+      "fleurs-en-test-01",
+      "fleurs-fr-test-01",
+      "fleurs-es-test-01",
+      "ami-full-en-test-01",
+      "primock57-en-test-01",
+      "mixed-en-fr-es-v1-001"
+    ]
+  }
+}

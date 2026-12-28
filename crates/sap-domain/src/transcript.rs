@@ -30,6 +30,9 @@ impl TranscriptStatus {
 /// A recognized word with its time range.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Word {
+    /// Stable identifier used to reference this word in corrections.
+    #[serde(default)]
+    pub id: Uuid,
     /// Start offset in milliseconds from the start of the audio object.
     pub start_ms: u64,
     /// End offset in milliseconds.

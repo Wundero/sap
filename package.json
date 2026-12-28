@@ -34,6 +34,8 @@
     "@types/react-dom": "19.3.0"
   },
   "devDependencies": {
+    "@actions/github": "^9.1.1",
+    "@changesets/ghcommit": "^3.0.0",
     "turbo": "^2.11.17",
     "oxlint": "^1.99.0",
     "typescript": "catalog:"

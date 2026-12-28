@@ -42,6 +42,7 @@ const LANGUAGE_ALIASES: &[(&str, &str)] =
     &[("cmn", "zh"), ("fil", "tl"), ("in", "id"), ("iw", "he")];
 
 struct Vote {
+    id: uuid::Uuid,
     text: String,
     normalized: String,
     weight: f32,
@@ -150,6 +151,7 @@ impl Slot {
                 .is_some_and(is_space_separated_script),
         };
         Vote {
+            id: representative.id,
             text: representative.text.clone(),
             normalized,
             weight: total_weight,
@@ -282,6 +284,7 @@ pub fn rover_vote_hypotheses(
             let winner = slot.winner();
             (
                 Word {
+                    id: winner.id,
                     start_ms: winner.start_ms,
                     end_ms: winner.end_ms,
                     text: winner.text.trim().to_owned(),
@@ -397,6 +400,7 @@ fn empty_slot() -> Slot {
 
 fn vote_from_word(token: &TokenizedWord, weight: f32) -> Vote {
     Vote {
+        id: token.word.id,
         text: token.word.text.clone(),
         normalized: normalize(&token.word.text),
         weight,
@@ -535,6 +539,7 @@ fn split_word(word: &Word) -> Vec<TokenizedWord> {
             };
             TokenizedWord {
                 word: Word {
+                    id: word.id,
                     start_ms,
                     end_ms: end_ms.max(start_ms),
                     text,
@@ -549,6 +554,7 @@ fn split_word(word: &Word) -> Vec<TokenizedWord> {
 
 fn group_words(units: Vec<TokenizedWord>) -> Vec<Word> {
     struct Group {
+        id: uuid::Uuid,
         start_ms: u64,
         end_ms: u64,
         text: String,
@@ -574,6 +580,7 @@ fn group_words(units: Vec<TokenizedWord>) -> Vec<Word> {
             continue;
         }
         groups.push(Group {
+            id: unit.word.id,
             start_ms: unit.word.start_ms,
             end_ms: unit.word.end_ms,
             text: text.to_owned(),
@@ -585,6 +592,7 @@ fn group_words(units: Vec<TokenizedWord>) -> Vec<Word> {
     groups
         .into_iter()
         .map(|group| Word {
+            id: group.id,
             start_ms: group.start_ms,
             end_ms: group.end_ms,
             text: group.text,
@@ -701,6 +709,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(index, word)| Word {
+                id: uuid::Uuid::new_v4(),
                 start_ms: index as u64 * 100,
                 end_ms: (index + 1) as u64 * 100,
                 text: (*word).to_owned(),
@@ -808,6 +817,7 @@ mod tests {
         let words: Vec<Word> = words
             .iter()
             .map(|(text, start_ms, end_ms, estimated, confidence)| Word {
+                id: uuid::Uuid::new_v4(),
                 start_ms: *start_ms,
                 end_ms: *end_ms,
                 text: (*text).to_owned(),

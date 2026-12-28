@@ -1,6 +1,7 @@
 //! Postgres persistence and transactional work claiming.
 
 mod auth;
+mod corrections;
 mod grants;
 mod idempotency;
 mod quotas;
@@ -8,6 +9,7 @@ mod recordings;
 mod webhooks;
 
 pub use auth::{ApiKeyPrincipal, OidcPrincipal};
+pub use corrections::CorrectionWindowRecord;
 pub use grants::{
     ConsumedTicket, GrantPrincipal, create_resource_grant_tx, issue_live_ticket_tx,
     issue_principal_live_ticket_tx, revoke_resource_grant_tx,

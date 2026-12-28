@@ -1566,6 +1566,13 @@ system-wide live audio format (docs/live-api.md). No per-session sample rate is 
   to `api-types.ts` manually. `bun install` does not install optional peer dependencies;
   `cactus-needle` is a dev dependency for the browser test, while Moonshine/Parakeet remain
   optional peers for consumers.
+- **Streaming finalization**: windowed (Cactus/Parakeet) and Moonshine loaders expose
+  `flush()` and accept `finalizeOnEnd: false` for one-frame live calls; batch `transcribe()`
+  calls still finalize trailing audio at iterator end. `LocalTranscriptionSession.close()`
+  flushes before closing the runtime, and the live controller keeps that session referenced
+  through delivery drain so trailing drafts are emitted once their audio is acknowledged.
+  The browser fallback test injects an immediately failing WebSocket instead of relying on a
+  loopback connection timeout, which was flaky in Firefox CI.
 
 ## S3 IAM role credentials (issue #30)
 

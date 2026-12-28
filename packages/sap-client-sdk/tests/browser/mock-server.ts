@@ -698,7 +698,7 @@ function staticContentType(path: string): string {
 
 function serveNodeModule(urlPath: string): Response | null {
   const relative = urlPath.slice("/node_modules/".length);
-  if (relative.length === 0 || relative.includes("..")) return null;
+  if (relative.length === 0 || relative.startsWith("/") || relative.includes("..")) return null;
   for (const root of [packageRoot, repositoryRoot]) {
     const candidate = resolve(root, "node_modules", relative);
     if (existsSync(candidate)) {

@@ -13,6 +13,7 @@ dependencies = [
 [project.optional-dependencies]
 model = [
     "numpy>=1.26",
+    "sap-orjson-compat",
     "soundfile>=0.12",
     "torch>=2.4",
     "transformers>=4.44",
@@ -24,7 +25,15 @@ model = [
 dev = [
     "httpx>=0.27",
     "pytest>=8",
+    "sap-orjson-compat",
 ]
+
+[tool.uv]
+# Upstream orjson is unpatched; sap-orjson-compat provides the vLLM-used API subset.
+exclude-dependencies = ["orjson"]
+
+[tool.uv.sources]
+sap-orjson-compat = { path = "orjson_compat" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

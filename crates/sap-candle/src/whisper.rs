@@ -163,6 +163,7 @@ fn utterance_from_segment(segment: &WhisperSegment) -> Utterance {
         .iter()
         .enumerate()
         .map(|(index, token)| Word {
+            id: uuid::Uuid::new_v4(),
             start_ms: segment.start_ms + index as u64 * step,
             end_ms: segment.start_ms + (index as u64 + 1) * step,
             text: if index == 0 {
@@ -171,6 +172,7 @@ fn utterance_from_segment(segment: &WhisperSegment) -> Utterance {
                 format!(" {token}")
             },
             confidence: Some(confidence),
+            estimated: true,
         })
         .collect();
     Utterance {

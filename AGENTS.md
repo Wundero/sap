@@ -3,7 +3,8 @@
 ## After Every Large Unit of Work
 
 1. Run formatting, tests, and clippy for touched packages.
-2. Record non-obvious findings in `DISCOVERIES.md`.
+2. Record non-obvious findings in a new Markdown file under `docs/discoveries/`
+   (see `docs/discoveries/README.md`); do not append to an existing file.
 3. Commit atomically with Conventional Commits and push.
 
 Do not run workspace-wide `cargo fmt --check` blindly: legacy model-service and admin code

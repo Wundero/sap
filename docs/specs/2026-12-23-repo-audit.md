@@ -22,7 +22,7 @@ direct Redis dependency include nearly every pipeline worker and gateway.
 
 Postgres is used for speaker enrollments and samples and by the admin application. The
 admin dashboard reads job, stage, and configuration tables that the pipeline does not
-populate; this mismatch was already recorded in `DISCOVERIES.md`. There is no
+populate; this mismatch was already recorded in `docs/discoveries/archive.md`. There is no
 transactional relationship between Redis job progress and speaker or session rows in
 Postgres.
 

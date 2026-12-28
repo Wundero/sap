@@ -26,6 +26,7 @@ pub struct AppState {
     pub store: Store,
     pub auth: AuthService,
     pub audio_stores: AudioStoreRegistry,
+    pub speaker_sources: crate::speaker_sources::SpeakerSourceRegistry,
     pub embedder: Option<Arc<dyn Embedder>>,
     pub live_transcriber: Option<Arc<dyn Transcriber>>,
     pub pipeline: Option<Arc<crate::model_pipeline::ModelPipelineRuntime>>,
@@ -164,6 +165,9 @@ pub fn router_with_inventory(state: AppState) -> (Router, Vec<(&'static str, &'s
         "/v1/admin/keys/{key_id}" => [delete: crate::admin::revoke_key],
         "/v1/admin/apps/{app_id}/destinations" => [
             post: crate::admin::allow_destination
+        ],
+        "/v1/admin/apps/{app_id}/speaker-sources" => [
+            post: crate::admin::allow_speaker_source
         ],
         "/v1/admin/oidc-identities" => [post: crate::admin::bind_oidc],
         "/v1/admin/worker-keys" => [post: crate::admin::create_worker_key],
@@ -568,6 +572,7 @@ async fn create_job(
     };
     sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
     let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+    crate::speaker_sources::validate_policy(&state, owner, &mut policy, &requirements).await?;
     crate::compliance::validate_backends(&state, &requirements).await?;
     let mut audit_records =
         crate::audit::plan_session_audit(&state, &requirements, &policy, None, None, None).await?;

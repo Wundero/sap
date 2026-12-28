@@ -84,6 +84,7 @@ async fn setup_with_agent(
         store: store.clone(),
         auth: AuthService::new(store.clone(), AuthMode::Required),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,

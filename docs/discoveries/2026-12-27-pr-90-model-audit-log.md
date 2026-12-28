@@ -44,7 +44,7 @@
   so the pipeline validates/configures them and records their inclusion; executing
   shadow evaluations in parallel remains follow-up work.
 - **Base merge notes**: the migration is numbered `0033_model_audit.sql`; main has
-  `0028_processing_stage_results.sql`, `0029_rolling_correction.sql`, and
-  `0030_live_provisional_tracks.sql`, while open PRs reserve `0031` and `0032`.
-  The audit log docs live in this folder and base discovery files plus `archive.md`
-  stay intact.
+  `0028_processing_stage_results.sql`, `0029_rolling_correction.sql`,
+  `0030_live_provisional_tracks.sql`, and `0032_speaker_sources.sql`, leaving
+  `0033` free for the audit table. The audit log docs live in this folder and base
+  discovery files plus `archive.md` stay intact.

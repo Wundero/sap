@@ -1026,6 +1026,39 @@
         },
         "type": "object"
       },
+      "FindReplaceEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "keys": {
+            "items": {
+              "maxLength": 128,
+              "type": "string"
+            },
+            "maxItems": 128,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "replace": {
+            "default": false,
+            "type": "boolean"
+          },
+          "value": {
+            "maxLength": 512,
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "value"
+        ],
+        "type": "object"
+      },
       "Job": {
         "properties": {
           "audio_id": {
@@ -1423,6 +1456,68 @@
         ],
         "type": "object"
       },
+      "ModelProvenance": {
+        "description": "Provenance for one model involved in producing a transcript.",
+        "properties": {
+          "error": {
+            "description": "Failure or skip reason when the model did not succeed.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "manifest_id": {
+            "description": "Optional model manifest identifier when a model registry is configured.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "model": {
+            "description": "Model identifier, such as the service or model family name.",
+            "type": "string"
+          },
+          "purpose": {
+            "$ref": "#/components/schemas/ModelPurpose",
+            "description": "Processing stage the model served."
+          },
+          "status": {
+            "$ref": "#/components/schemas/ModelStatus",
+            "description": "Whether the model succeeded, failed, or was skipped."
+          },
+          "version": {
+            "description": "Model version or revision.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "model",
+          "version",
+          "purpose",
+          "status",
+          "error",
+          "manifest_id"
+        ],
+        "type": "object"
+      },
+      "ModelPurpose": {
+        "description": "The processing stage a model contributed to.",
+        "enum": [
+          "asr",
+          "diarization",
+          "embedding"
+        ],
+        "type": "string"
+      },
+      "ModelStatus": {
+        "description": "Outcome of one model for a transcript.",
+        "enum": [
+          "succeeded",
+          "failed",
+          "skipped"
+        ],
+        "type": "string"
+      },
       "NewGrant": {
         "additionalProperties": false,
         "description": "Parameters for issuing a delegated resource grant.",
@@ -1469,6 +1564,7 @@
       },
       "Policy": {
         "additionalProperties": true,
+        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry.",
         "properties": {
           "channel_index": {
             "maximum": 65535,
@@ -1485,6 +1581,16 @@
             "default": false,
             "type": "boolean"
           },
+          "find_replace": {
+            "items": {
+              "$ref": "#/components/schemas/FindReplaceEntry"
+            },
+            "maxItems": 128,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "keyterms": {
             "items": {
               "$ref": "#/components/schemas/KeytermEntry"
@@ -1515,6 +1621,13 @@
               "null"
             ]
           },
+          "mode": {
+            "description": "Premade mode name: pharmaceutical or legal.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "prompt": {
             "maxLength": 512,
             "type": [
@@ -1536,6 +1649,9 @@
               "null"
             ]
           },
+          "speaker_source": {
+            "$ref": "#/components/schemas/SpeakerSourceSelection"
+          },
           "stream_id": {
             "maximum": 65535,
             "minimum": 0,
@@ -1549,6 +1665,7 @@
       },
       "PolicyInput": {
         "additionalProperties": true,
+        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry.",
         "properties": {
           "channel_index": {
             "maximum": 65535,
@@ -1565,6 +1682,16 @@
             "default": false,
             "type": "boolean"
           },
+          "find_replace": {
+            "items": {
+              "$ref": "#/components/schemas/FindReplaceEntry"
+            },
+            "maxItems": 128,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "keyterms": {
             "items": {
               "$ref": "#/components/schemas/KeytermEntry"
@@ -1595,6 +1722,13 @@
               "null"
             ]
           },
+          "mode": {
+            "description": "Premade mode name: pharmaceutical or legal.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "prompt": {
             "maxLength": 512,
             "type": [
@@ -1615,6 +1749,9 @@
               "number",
               "null"
             ]
+          },
+          "speaker_source": {
+            "$ref": "#/components/schemas/SpeakerSourceSelection"
           },
           "stream_id": {
             "maximum": 65535,
@@ -2395,8 +2532,26 @@
         ],
         "type": "object"
       },
+      "SpeakerSourceSelection": {
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "user_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "type": "object"
+      },
       "TranscribePolicy": {
         "additionalProperties": true,
+        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry.",
         "properties": {
           "channel_index": {
             "maximum": 65535,
@@ -2412,6 +2567,16 @@
           "draft_hints": {
             "default": false,
             "type": "boolean"
+          },
+          "find_replace": {
+            "items": {
+              "$ref": "#/components/schemas/FindReplaceEntry"
+            },
+            "maxItems": 128,
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "keyterms": {
             "items": {
@@ -2443,6 +2608,13 @@
               "null"
             ]
           },
+          "mode": {
+            "description": "Premade mode name: pharmaceutical or legal.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "prompt": {
             "maxLength": 512,
             "type": [
@@ -2464,6 +2636,9 @@
               "null"
             ]
           },
+          "speaker_source": {
+            "$ref": "#/components/schemas/SpeakerSourceSelection"
+          },
           "stream_id": {
             "maximum": 65535,
             "minimum": 0,
@@ -2484,6 +2659,20 @@
               "string",
               "null"
             ]
+          },
+          "model_provenance": {
+            "description": "Models that produced, failed, or were skipped for this result.",
+            "items": {
+              "$ref": "#/components/schemas/ModelProvenance"
+            },
+            "type": "array"
+          },
+          "skipped_speaker_ids": {
+            "description": "Speaker or user identifiers whose reference snippets were missing or undecodable.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "status": {
             "description": "Lifecycle of this result.",
@@ -2517,7 +2706,8 @@
         "required": [
           "status",
           "language",
-          "utterances"
+          "utterances",
+          "model_provenance"
         ],
         "type": "object"
       },

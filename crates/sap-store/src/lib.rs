@@ -4199,6 +4199,8 @@ mod tests {
                     status: sap_domain::TranscriptStatus::Final,
                     language: Some("en".into()),
                     utterances: Vec::new(),
+                    model_provenance: Vec::new(),
+                    skipped_speaker_ids: Vec::new(),
                     warnings: Vec::new(),
                 },
             )
@@ -4253,6 +4255,8 @@ mod tests {
                     status: sap_domain::TranscriptStatus::Final,
                     language: Some("new".into()),
                     utterances: Vec::new(),
+                    model_provenance: Vec::new(),
+                    skipped_speaker_ids: Vec::new(),
                     warnings: Vec::new(),
                 },
             )
@@ -4393,6 +4397,8 @@ mod tests {
                     status: sap_domain::TranscriptStatus::Final,
                     language: Some("en".into()),
                     utterances: Vec::new(),
+                    model_provenance: Vec::new(),
+                    skipped_speaker_ids: Vec::new(),
                     warnings: Vec::new(),
                 },
             )

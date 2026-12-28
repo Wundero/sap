@@ -657,6 +657,8 @@ mod tests {
                 status: TranscriptStatus::Final,
                 language: None,
                 utterances: Vec::new(),
+                model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
             })
         }
@@ -696,6 +698,8 @@ mod tests {
                 status: TranscriptStatus::Final,
                 language: None,
                 utterances: Vec::new(),
+                model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
             })
         }

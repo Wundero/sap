@@ -34,6 +34,7 @@ async fn upload_recording_resumes_checks_checksums_and_deletes() {
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,
@@ -162,6 +163,7 @@ async fn concurrent_chunk_write_keeps_winner_blob_and_cleans_loser() {
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,
@@ -267,6 +269,7 @@ async fn finalize_locks_session_against_racing_chunk() {
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,
@@ -392,6 +395,7 @@ async fn recording_finalize_retry_revisions_and_internal_error_mapping() {
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,
@@ -532,6 +536,22 @@ async fn recording_finalize_retry_revisions_and_internal_error_mapping() {
         .unwrap();
     assert_eq!(snapshot["status"], "ready");
     assert_eq!(snapshot["parts"][0]["revision"], 1);
+    assert_eq!(
+        snapshot["parts"][0]["transcript"]["model_provenance"],
+        json!([])
+    );
+    let transcript_response: Value = client
+        .get(format!("http://{address}/v1/recordings/{id}/transcript"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        transcript_response["parts"][0]["transcript"]["model_provenance"],
+        json!([])
+    );
     let revisions: Value = client
         .get(format!(
             "http://{address}/v1/recordings/{id}/transcript/revisions"
@@ -544,6 +564,10 @@ async fn recording_finalize_retry_revisions_and_internal_error_mapping() {
         .unwrap();
     assert_eq!(revisions["revisions"].as_array().unwrap().len(), 1);
     assert_eq!(revisions["revisions"][0]["revision"], 1);
+    assert_eq!(
+        revisions["revisions"][0]["transcript"]["model_provenance"],
+        json!([])
+    );
 
     // A missing stored chunk is an internal failure, not a 400 validation error.
     let created_internal: Value = client
@@ -643,6 +667,7 @@ async fn audio_upload_publishes_linked_recording_and_job() {
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,
@@ -739,6 +764,7 @@ async fn recording_stream_streams_new_durable_events_after_connect() {
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,

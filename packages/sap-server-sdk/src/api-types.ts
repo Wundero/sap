@@ -1215,6 +1215,13 @@ export interface components {
         FinalizeRecording: {
             checksum_sha256?: string;
         };
+        FindReplaceEntry: {
+            key: string;
+            keys?: string[] | null;
+            /** @default false */
+            replace?: boolean;
+            value: string;
+        };
         Job: {
             /** Format: uuid */
             audio_id: string;
@@ -1313,6 +1320,25 @@ export interface components {
         ModelManifest: {
             models: components["schemas"]["ModelDescriptor"][];
         };
+        /** @description Provenance for one model involved in producing a transcript. */
+        ModelProvenance: {
+            /** @description Failure or skip reason when the model did not succeed. */
+            error: string | null;
+            /** @description Optional model manifest identifier when a model registry is configured. */
+            manifest_id: string | null;
+            /** @description Model identifier, such as the service or model family name. */
+            model: string;
+            /** @description Processing stage the model served. */
+            purpose: components["schemas"]["ModelPurpose"];
+            /** @description Whether the model succeeded, failed, or was skipped. */
+            status: components["schemas"]["ModelStatus"];
+            /** @description Model version or revision. */
+            version: string;
+        };
+        /** @description The processing stage a model contributed to. */
+        ModelPurpose: "asr" | "diarization" | "embedding";
+        /** @description Outcome of one model for a transcript. */
+        ModelStatus: "succeeded" | "failed" | "skipped";
         /** @description Parameters for issuing a delegated resource grant. */
         NewGrant: {
             /** @description Optional grant role; defaults to member. */
@@ -1330,50 +1356,44 @@ export interface components {
         OpenApiDocument: {
             [key: string]: unknown;
         };
+        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. */
         Policy: {
             channel_index?: number | null;
             compliance?: components["schemas"]["CompliancePolicy"];
             /** @default false */
             draft_hints?: boolean;
+            find_replace?: components["schemas"]["FindReplaceEntry"][] | null;
             keyterms?: components["schemas"]["KeytermEntry"][] | null;
             language?: string | null;
             max_speakers?: number | null;
             min_speakers?: number | null;
+            /** @description Premade mode name: pharmaceutical or legal. */
+            mode?: string | null;
             prompt?: string | null;
             speaker_ids?: string[];
             speaker_match_threshold?: number | null;
+            speaker_source?: components["schemas"]["SpeakerSourceSelection"];
             stream_id?: number | null;
         } & {
             [key: string]: unknown;
         };
+        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. */
         PolicyInput: {
             channel_index?: number | null;
             compliance?: components["schemas"]["CompliancePolicyInput"];
             /** @default false */
             draft_hints?: boolean;
+            find_replace?: components["schemas"]["FindReplaceEntry"][] | null;
             keyterms?: components["schemas"]["KeytermEntry"][] | null;
             language?: string | null;
             max_speakers?: number | null;
             min_speakers?: number | null;
+            /** @description Premade mode name: pharmaceutical or legal. */
+            mode?: string | null;
             prompt?: string | null;
             speaker_ids?: string[];
             speaker_match_threshold?: number | null;
-            stream_id?: number | null;
-        } & {
-            [key: string]: unknown;
-        };
-        TranscribePolicy: {
-            channel_index?: number | null;
-            compliance?: components["schemas"]["CompliancePolicyInput"];
-            /** @default false */
-            draft_hints?: boolean;
-            keyterms?: components["schemas"]["KeytermEntry"][] | null;
-            language?: string | null;
-            max_speakers?: number | null;
-            min_speakers?: number | null;
-            prompt?: string | null;
-            speaker_ids?: string[];
-            speaker_match_threshold?: number | null;
+            speaker_source?: components["schemas"]["SpeakerSourceSelection"];
             stream_id?: number | null;
         } & {
             [key: string]: unknown;
@@ -1537,7 +1557,7 @@ export interface components {
              * Format: int64
              * @default 30
              */
-            window_lifetime_seconds: number | null;
+            window_lifetime_seconds?: number | null;
         };
         /** @enum {string} */
         RollingCorrectionMode: "window_lifetime" | "turn_count";
@@ -1601,10 +1621,39 @@ export interface components {
                 size_bytes: number;
             }[];
         };
+        SpeakerSourceSelection: {
+            name: string;
+            user_ids?: string[];
+        };
+        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. */
+        TranscribePolicy: {
+            channel_index?: number | null;
+            compliance?: components["schemas"]["CompliancePolicyInput"];
+            /** @default false */
+            draft_hints?: boolean;
+            find_replace?: components["schemas"]["FindReplaceEntry"][] | null;
+            keyterms?: components["schemas"]["KeytermEntry"][] | null;
+            language?: string | null;
+            max_speakers?: number | null;
+            min_speakers?: number | null;
+            /** @description Premade mode name: pharmaceutical or legal. */
+            mode?: string | null;
+            prompt?: string | null;
+            speaker_ids?: string[];
+            speaker_match_threshold?: number | null;
+            speaker_source?: components["schemas"]["SpeakerSourceSelection"];
+            stream_id?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
         /** @description A complete transcript for an audio object or session. */
         Transcript: {
             /** @description Detected or requested language. */
             language: string | null;
+            /** @description Models that produced, failed, or were skipped for this result. */
+            model_provenance: components["schemas"]["ModelProvenance"][];
+            /** @description Speaker or user identifiers whose reference snippets were missing or undecodable. */
+            skipped_speaker_ids?: string[];
             /** @description Lifecycle of this result. */
             status: "provisional" | "final" | "superseded";
             /** @description Ordered spoken units. */

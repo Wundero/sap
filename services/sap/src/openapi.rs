@@ -115,9 +115,11 @@ use crate::auth::{Action, AuthCaller};
         crate::wire::CompliancePolicyInput,
         crate::wire::Policy,
         crate::wire::PolicyInput,
+        crate::wire::SpeakerSourceSelection,
         crate::wire::TranscribePolicy,
         sap_domain::KeytermEntry,
         sap_domain::KeytermMatch,
+        sap_domain::FindReplaceEntry,
         crate::wire::RollingCorrectionConfig,
         crate::wire::Recording,
         crate::wire::RecordingEvent,
@@ -135,6 +137,9 @@ use crate::auth::{Action, AuthCaller};
         crate::wire::SessionTranscript,
         crate::wire::SessionTranscriptEntry,
         crate::wire::SpeakerRecord,
+        sap_domain::ModelProvenance,
+        sap_domain::ModelPurpose,
+        sap_domain::ModelStatus,
         sap_domain::Transcript,
         crate::wire::TranscriptRevision,
         crate::wire::TranscriptRevisions,
@@ -166,6 +171,7 @@ pub(crate) struct PublicApi;
         crate::admin::create_app_key,
         crate::admin::revoke_key,
         crate::admin::allow_destination,
+        crate::admin::allow_speaker_source,
         crate::admin::bind_oidc,
         crate::admin::set_quota,
         crate::admin::create_worker_key
@@ -177,11 +183,13 @@ pub(crate) struct PublicApi;
         crate::wire::CreatedApp,
         crate::wire::CreateAppKey,
         crate::wire::AllowDestination,
+        crate::wire::AllowSpeakerSource,
         crate::wire::BindOidcIdentity,
         crate::wire::SetQuota,
         crate::wire::CreatedKey,
         crate::wire::RevokedKey,
         crate::wire::AllowedDestination,
+        crate::wire::AllowedSpeakerSource,
         crate::wire::BoundOidcIdentity,
         crate::wire::QuotaUpdated,
         crate::wire::OpenApiDocument
@@ -631,10 +639,37 @@ mod tests {
         );
 
         let transcript = &schemas["Transcript"];
-        assert_required(transcript, &["status", "language", "utterances"]);
+        assert_required(
+            transcript,
+            &["status", "language", "utterances", "model_provenance"],
+        );
         assert_eq!(
             transcript["properties"]["utterances"]["items"]["$ref"],
             "#/components/schemas/TranscriptUtterance"
+        );
+        assert_eq!(
+            transcript["properties"]["model_provenance"]["items"]["$ref"],
+            "#/components/schemas/ModelProvenance"
+        );
+        assert_required(
+            &schemas["ModelProvenance"],
+            &[
+                "model",
+                "version",
+                "purpose",
+                "status",
+                "error",
+                "manifest_id",
+            ],
+        );
+        assert_eq!(
+            transcript["properties"]["skipped_speaker_ids"]["items"]["type"],
+            "string"
+        );
+        let policy = &schemas["PolicyInput"];
+        assert_eq!(
+            policy["properties"]["speaker_source"]["$ref"],
+            "#/components/schemas/SpeakerSourceSelection"
         );
         let utterance = &schemas["TranscriptUtterance"];
         assert_required(
@@ -644,6 +679,36 @@ mod tests {
         assert_eq!(
             utterance["properties"]["words"]["items"]["$ref"],
             "#/components/schemas/TranscriptWord"
+        );
+        assert_eq!(
+            utterance["properties"]["keyterms"]["items"]["$ref"],
+            "#/components/schemas/KeytermMatch"
+        );
+
+        let policy = &schemas["TranscribePolicy"];
+        assert_eq!(
+            policy["properties"]["keyterms"]["items"]["$ref"],
+            "#/components/schemas/KeytermEntry"
+        );
+        assert_eq!(policy["properties"]["prompt"]["maxLength"], 512);
+        assert_eq!(policy["properties"]["find_replace"]["maxItems"], 128);
+        assert_eq!(
+            policy["properties"]["find_replace"]["items"]["$ref"],
+            "#/components/schemas/FindReplaceEntry"
+        );
+        assert_eq!(
+            policy["properties"]["mode"]["type"],
+            json!(["string", "null"])
+        );
+        let find_replace = &schemas["FindReplaceEntry"];
+        assert_required(find_replace, &["key", "value"]);
+        assert_eq!(find_replace["properties"]["replace"]["default"], false);
+        assert_eq!(find_replace["properties"]["key"]["maxLength"], 128);
+        assert_eq!(find_replace["properties"]["value"]["maxLength"], 512);
+        assert_eq!(find_replace["properties"]["keys"]["maxItems"], 128);
+        assert_eq!(
+            find_replace["properties"]["keys"]["items"]["maxLength"],
+            128
         );
 
         let recording_transcript = &schemas["RecordingTranscript"];

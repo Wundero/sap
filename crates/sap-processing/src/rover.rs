@@ -1,8 +1,8 @@
 //! Word-level ROVER voting across multiple ASR hypotheses.
 
-use sap_domain::{Transcript, TranscriptStatus, Utterance, Word};
+use sap_domain::{ModelProvenance, ModelStatus, Transcript, TranscriptStatus, Utterance, Word};
 
-use crate::TranscribeError;
+use crate::{TranscribeError, merge_model_provenance};
 
 /// Language codes supported by Qwen3-ASR.
 pub const QWEN3_LANGUAGES: &[&str] = &[
@@ -193,17 +193,35 @@ pub fn rover_vote_hypotheses(
     let has_words = hypotheses
         .iter()
         .any(|hypothesis| !words(&hypothesis.transcript).is_empty());
-    let mut inputs = hypotheses
-        .into_iter()
-        .filter(|hypothesis| !words(&hypothesis.transcript).is_empty())
-        .filter(|hypothesis| {
-            detected_language(&hypothesis.transcript).is_none_or(|language| {
-                hypothesis
-                    .supported_languages
-                    .is_none_or(|supported| language_supported(supported, &language))
-            })
-        })
-        .collect::<Vec<_>>();
+    let mut provenance = Vec::new();
+    let mut inputs = Vec::with_capacity(hypotheses.len());
+    for hypothesis in hypotheses {
+        if words(&hypothesis.transcript).is_empty() {
+            merge_model_provenance(
+                &mut provenance,
+                skipped_provenance(
+                    hypothesis.transcript.model_provenance,
+                    "no recognized words",
+                ),
+            );
+            continue;
+        }
+        if detected_language(&hypothesis.transcript).is_some_and(|language| {
+            hypothesis
+                .supported_languages
+                .is_some_and(|supported| !language_supported(supported, &language))
+        }) {
+            merge_model_provenance(
+                &mut provenance,
+                skipped_provenance(
+                    hypothesis.transcript.model_provenance,
+                    "model does not support the detected language",
+                ),
+            );
+            continue;
+        }
+        inputs.push(hypothesis);
+    }
     if inputs.is_empty() {
         if has_words {
             return Err(TranscribeError::new(
@@ -214,22 +232,41 @@ pub fn rover_vote_hypotheses(
             status: TranscriptStatus::Final,
             language: fallback_language,
             utterances: Vec::new(),
+            model_provenance: provenance,
+            skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
         });
     }
     let language = weighted_language(&inputs);
     let target = language.as_deref().and_then(normalize_language);
-    inputs.retain(|hypothesis| {
+    let mut matched = Vec::with_capacity(inputs.len());
+    for hypothesis in inputs {
         let detected = detected_language(&hypothesis.transcript);
-        match (detected.as_deref(), target.as_deref()) {
+        let matches = match (detected.as_deref(), target.as_deref()) {
             (Some(detected), Some(target)) => detected == target,
             (None, Some(target)) => hypothesis
                 .supported_languages
                 .is_none_or(|supported| language_supported(supported, target)),
             (Some(_), None) => false,
             (None, None) => true,
+        };
+        if matches {
+            merge_model_provenance(
+                &mut provenance,
+                hypothesis.transcript.model_provenance.iter().cloned(),
+            );
+            matched.push(hypothesis);
+        } else {
+            merge_model_provenance(
+                &mut provenance,
+                skipped_provenance(
+                    hypothesis.transcript.model_provenance,
+                    "hypothesis language did not match the consensus language",
+                ),
+            );
         }
-    });
+    }
+    let mut inputs = matched;
     if inputs.is_empty() {
         return Err(TranscribeError::new(
             "no ASR hypothesis matched the consensus language",
@@ -340,8 +377,26 @@ pub fn rover_vote_hypotheses(
             words: words_out,
             keyterms: Vec::new(),
         }],
+        model_provenance: provenance,
+        skipped_speaker_ids: Vec::new(),
         warnings: Vec::new(),
     })
+}
+
+fn skipped_provenance(
+    entries: impl IntoIterator<Item = ModelProvenance>,
+    reason: &str,
+) -> Vec<ModelProvenance> {
+    entries
+        .into_iter()
+        .map(|mut entry| {
+            if entry.status == ModelStatus::Succeeded {
+                entry.status = ModelStatus::Skipped;
+                entry.error = Some(reason.to_owned());
+            }
+            entry
+        })
+        .collect()
 }
 
 fn weighted_language(inputs: &[WeightedHypothesis]) -> Option<String> {
@@ -751,6 +806,8 @@ mod tests {
                     words,
                     keyterms: Vec::new(),
                 }],
+                model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
             },
             weight,
@@ -765,6 +822,8 @@ mod tests {
                     status: TranscriptStatus::Final,
                     language: language.map(str::to_owned),
                     utterances: Vec::new(),
+                    model_provenance: Vec::new(),
+                    skipped_speaker_ids: Vec::new(),
                     warnings: Vec::new(),
                 },
                 1.0,
@@ -951,6 +1010,8 @@ mod tests {
                     words,
                     keyterms: Vec::new(),
                 }],
+                model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
             },
             weight,

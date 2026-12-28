@@ -154,6 +154,16 @@ function transcriptValue(text: string, status: "provisional" | "final"): Record<
         words: [],
       },
     ],
+    model_provenance: [
+      {
+        model: "mock-asr",
+        version: "1",
+        purpose: "asr",
+        status: "succeeded",
+        error: null,
+        manifest_id: null,
+      },
+    ],
   };
 }
 

@@ -83,21 +83,36 @@ export const RollingCorrectionConfigSchema = z.object({
   window_lifetime_seconds: z.number().int().min(15).max(900).nullable().optional()
 }).strict();
 
+export const FindReplaceEntrySchema = z.object({
+  key: z.string().max(128),
+  keys: z.array(z.string().max(128)).max(128).nullable().optional(),
+  replace: z.boolean().optional(),
+  value: z.string().max(512)
+}).strict();
+
 export const KeytermEntrySchema = z.union([z.string().max(128), z.object({
   keys: z.array(z.string().max(128)).min(1).max(128)
 }).strict()]);
+
+export const SpeakerSourceSelectionSchema = z.object({
+  name: z.string(),
+  user_ids: z.array(z.string()).optional()
+}).loose();
 
 export const TranscribePolicySchema = z.object({
   channel_index: z.number().int().min(0).max(65535).nullable().optional(),
   compliance: CompliancePolicyInputSchema.optional(),
   draft_hints: z.boolean().optional(),
+  find_replace: z.array(FindReplaceEntrySchema).max(128).nullable().optional(),
   keyterms: z.array(KeytermEntrySchema).max(128).nullable().optional(),
   language: z.string().nullable().optional(),
   max_speakers: z.number().int().min(0).nullable().optional(),
   min_speakers: z.number().int().min(0).nullable().optional(),
+  mode: z.string().nullable().optional(),
   prompt: z.string().max(512).nullable().optional(),
   speaker_ids: z.array(z.string()).optional(),
   speaker_match_threshold: z.number().min(0).max(1).nullable().optional(),
+  speaker_source: SpeakerSourceSelectionSchema.optional(),
   stream_id: z.number().int().min(0).max(65535).nullable().optional()
 }).loose();
 
@@ -209,14 +224,30 @@ export const PolicySchema = z.object({
   channel_index: z.number().int().min(0).max(65535).nullable().optional(),
   compliance: CompliancePolicySchema.optional(),
   draft_hints: z.boolean().optional(),
+  find_replace: z.array(FindReplaceEntrySchema).max(128).nullable().optional(),
   keyterms: z.array(KeytermEntrySchema).max(128).nullable().optional(),
   language: z.string().nullable().optional(),
   max_speakers: z.number().int().min(0).nullable().optional(),
   min_speakers: z.number().int().min(0).nullable().optional(),
+  mode: z.string().nullable().optional(),
   prompt: z.string().max(512).nullable().optional(),
   speaker_ids: z.array(z.string()).optional(),
   speaker_match_threshold: z.number().min(0).max(1).nullable().optional(),
+  speaker_source: SpeakerSourceSelectionSchema.optional(),
   stream_id: z.number().int().min(0).max(65535).nullable().optional()
+}).loose();
+
+export const ModelPurposeSchema = z.enum(["asr","diarization","embedding"]);
+
+export const ModelStatusSchema = z.enum(["succeeded","failed","skipped"]);
+
+export const ModelProvenanceSchema = z.object({
+  error: z.string().nullable(),
+  manifest_id: z.string().nullable(),
+  model: z.string(),
+  purpose: ModelPurposeSchema,
+  status: ModelStatusSchema,
+  version: z.string()
 }).loose();
 
 export const KeytermMatchSchema = z.object({
@@ -255,6 +286,8 @@ export const TranscriptUtteranceSchema = z.object({
 
 export const TranscriptSchema = z.object({
   language: z.string().nullable(),
+  model_provenance: z.array(ModelProvenanceSchema),
+  skipped_speaker_ids: z.array(z.string()).optional(),
   status: z.enum(["provisional","final","superseded"]),
   utterances: z.array(TranscriptUtteranceSchema),
   warnings: z.array(z.string()).optional()
@@ -392,13 +425,16 @@ export const PolicyInputSchema = z.object({
   channel_index: z.number().int().min(0).max(65535).nullable().optional(),
   compliance: CompliancePolicyInputSchema.optional(),
   draft_hints: z.boolean().optional(),
+  find_replace: z.array(FindReplaceEntrySchema).max(128).nullable().optional(),
   keyterms: z.array(KeytermEntrySchema).max(128).nullable().optional(),
   language: z.string().nullable().optional(),
   max_speakers: z.number().int().min(0).nullable().optional(),
   min_speakers: z.number().int().min(0).nullable().optional(),
+  mode: z.string().nullable().optional(),
   prompt: z.string().max(512).nullable().optional(),
   speaker_ids: z.array(z.string()).optional(),
   speaker_match_threshold: z.number().min(0).max(1).nullable().optional(),
+  speaker_source: SpeakerSourceSelectionSchema.optional(),
   stream_id: z.number().int().min(0).max(65535).nullable().optional()
 }).loose();
 

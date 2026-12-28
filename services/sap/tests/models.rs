@@ -58,6 +58,7 @@ async fn model_proxy_downloads_verifies_caches_and_serves_ranges() {
         store,
         auth,
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
         embedder: None,
         live_transcriber: None,
         pipeline: None,

@@ -9,11 +9,13 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use sap_domain::{
-    DraftAnnotation, DraftMode, ResourceOwner, SessionId, Transcript, TranscriptStatus,
+    DraftAnnotation, DraftMode, ModelPurpose, ResourceOwner, SessionId, Transcript,
+    TranscriptStatus,
 };
 use sap_processing::{
     AudioInput, ComplianceRequirements, StreamingAudioDecoder, TranscribePolicy, Transcriber,
-    ValidatedPipeline, annotate_keyterms, audio_duration_ms, decode_pcm16k, pcm16k_to_wav,
+    ValidatedPipeline, annotate_keyterms, audio_duration_ms, decode_pcm16k,
+    ensure_model_provenance, merge_model_provenance, pcm16k_to_wav, postprocess_with,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -98,6 +100,7 @@ pub(crate) async fn create_session(
         .map_err(ApiError::BadRequest)?;
     sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
     let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+    crate::speaker_sources::validate_policy(&state, owner, &mut policy, &requirements).await?;
     crate::compliance::validate_backends(&state, &requirements).await?;
     let Some(key) = key else {
         let mut audit_records =
@@ -503,6 +506,7 @@ impl LiveSession {
     ) -> Result<Self, String> {
         let policy: TranscribePolicy =
             serde_json::from_value(record.policy.clone()).unwrap_or_default();
+        let policy = policy.resolved();
         let requirements = state.compliance.requirements_for_policy(&record.policy);
         state
             .compliance
@@ -585,6 +589,8 @@ impl LiveSession {
                     status: TranscriptStatus::Provisional,
                     language: None,
                     utterances: Vec::new(),
+                    model_provenance: Vec::new(),
+                    skipped_speaker_ids: Vec::new(),
                     warnings: Vec::new(),
                 },
                 None,
@@ -697,6 +703,8 @@ impl LiveSession {
                         status: TranscriptStatus::Provisional,
                         language: None,
                         utterances: Vec::new(),
+                        model_provenance: Vec::new(),
+                        skipped_speaker_ids: Vec::new(),
                         warnings: Vec::new(),
                     },
                     session: None,
@@ -862,12 +870,21 @@ impl LiveSession {
                     return Err(error.to_string());
                 }
             };
-            annotate_keyterms(&mut window, policy.keyterms.as_deref());
+            ensure_model_provenance(&mut window, &transcriber.models(), ModelPurpose::Asr);
+            postprocess_with(
+                &mut window,
+                policy.keyterms.as_deref(),
+                policy.find_replace.as_deref(),
+            );
             for warning in window.warnings {
                 if !track.transcript.warnings.contains(&warning) {
                     track.transcript.warnings.push(warning);
                 }
             }
+            merge_model_provenance(
+                &mut track.transcript.model_provenance,
+                window.model_provenance,
+            );
             for mut utterance in window.utterances {
                 utterance.start_ms += base_ms;
                 utterance.end_ms += base_ms;
@@ -882,6 +899,11 @@ impl LiveSession {
                 track.transcript.language = window.language;
             }
         }
+        ensure_model_provenance(
+            &mut track.transcript,
+            &transcriber.models(),
+            ModelPurpose::Asr,
+        );
         track.transcript.status = TranscriptStatus::Provisional;
         track.processed_samples = end_samples;
         let transcript = track.transcript.clone();

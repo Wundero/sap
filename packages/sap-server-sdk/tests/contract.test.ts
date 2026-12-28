@@ -324,6 +324,11 @@ describe("generated Zod contracts", () => {
       generatedZod.TranscribePolicySchema.safeParse({
         prompt: "A board meeting about drug safety.",
         keyterms: ["CBT", { keys: ["CBT", "see BT"] }],
+        find_replace: [
+          { key: "CBT", value: "Cognitive Behavioral Therapy", replace: true, keys: ["see BT"] },
+          { key: "cf.", value: "compare" },
+        ],
+        mode: "legal",
       }).success,
     ).toBe(true);
     expect(
@@ -345,6 +350,45 @@ describe("generated Zod contracts", () => {
     expect(
       generatedZod.TranscribePolicySchema.safeParse({ keyterms: ["CBT"] }).success,
     ).toBe(true);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        find_replace: [{ key: "CBT", value: "Cognitive Behavioral Therapy" }],
+      }).success,
+    ).toBe(true);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        find_replace: [{ key: "CBT" }],
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        find_replace: Array.from({ length: 129 }, (_, index) => ({
+          key: `term${index}`,
+          value: "value",
+        })),
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        find_replace: [{ key: "x".repeat(129), value: "value" }],
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        find_replace: [{ key: "key", value: "x".repeat(513) }],
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        find_replace: [
+          {
+            key: "key",
+            value: "value",
+            keys: Array.from({ length: 129 }, (_, index) => `k${index}`),
+          },
+        ],
+      }).success,
+    ).toBe(false);
   });
 
   test("generated Zod source is up to date with openapi/public.json", () => {
@@ -355,6 +399,29 @@ describe("generated Zod contracts", () => {
       stderr: "pipe",
     });
     expect(result.exitCode).toBe(0);
+  });
+
+  test("transcript schema requires model provenance", () => {
+    const base = {
+      status: "final",
+      language: "en",
+      utterances: [],
+    };
+    expect(generatedZod.TranscriptSchema.safeParse(base).success).toBe(false);
+    const parsed = generatedZod.TranscriptSchema.safeParse({
+      ...base,
+      model_provenance: [
+        {
+          model: "qwen3-asr",
+          version: "1.7b",
+          purpose: "asr",
+          status: "failed",
+          error: "timeout",
+          manifest_id: null,
+        },
+      ],
+    });
+    expect(parsed.success).toBe(true);
   });
 });
 

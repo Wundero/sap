@@ -14,14 +14,19 @@ pub use correction::{
 };
 pub use identity::{ApiKeyId, AppId, PrincipalId, ResourceKind, ResourceOwner, TenantId};
 pub use keyterms::{
-    KeytermEntry, KeytermMatch, MAX_KEYTERM_CHARS, MAX_KEYTERMS, MAX_KEYTERMS_TOTAL_CHARS,
-    MAX_PROMPT_CHARS, validate_keyterms, validate_prompt,
+    FindReplaceEntry, KeytermEntry, KeytermMatch, MAX_FIND_REPLACE_ENTRIES,
+    MAX_FIND_REPLACE_KEY_CHARS, MAX_FIND_REPLACE_KEYS, MAX_FIND_REPLACE_TOTAL_CHARS,
+    MAX_FIND_REPLACE_VALUE_CHARS, MAX_KEYTERM_CHARS, MAX_KEYTERMS, MAX_KEYTERMS_TOTAL_CHARS,
+    MAX_PROMPT_CHARS, PREMADE_MODES, validate_find_replace, validate_keyterms, validate_prompt,
 };
 pub use recording::{
     RecordingId, RecordingPartStatus, RecordingSource, RecordingStatus, derive_recording_status,
 };
 pub use session::{ConversationState, DraftAnnotation, DraftMode, SessionId, SessionStatus};
-pub use transcript::{Speaker, Transcript, TranscriptStatus, Utterance, Word};
+pub use transcript::{
+    ModelProvenance, ModelPurpose, ModelStatus, Speaker, Transcript, TranscriptStatus, Utterance,
+    Word,
+};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;

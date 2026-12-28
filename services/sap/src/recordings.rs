@@ -134,6 +134,7 @@ pub(crate) async fn create_recording(
     .map_err(ApiError::BadRequest)?;
     sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
     let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
+    crate::speaker_sources::validate_policy(&state, owner, &mut policy, &requirements).await?;
     crate::compliance::validate_backends(&state, &requirements).await?;
     let draft_mode = request.draft_mode.unwrap_or(match request.source {
         RecordingSource::Live => DraftMode::Server,
@@ -901,7 +902,7 @@ pub(crate) async fn transcribe_again(
             "cannot reprocess an open recording".into(),
         ));
     }
-    let policy = match request.policy {
+    let mut policy = match request.policy {
         None => session.policy.clone(),
         Some(mut policy) => {
             if policy.is_null() {
@@ -925,6 +926,7 @@ pub(crate) async fn transcribe_again(
     };
     sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
     let requirements = state.compliance.requirements_for_policy(&policy);
+    crate::speaker_sources::validate_policy(&state, owner, &mut policy, &requirements).await?;
     crate::compliance::validate_backends(&state, &requirements).await?;
     let Some(key) = key else {
         let jobs = state

@@ -860,6 +860,21 @@ export interface components {
             type: "chunk_ack";
             watermark: number;
         };
+        CompliancePolicy: {
+            allow_foreign_residency: boolean;
+            /** @enum {string} */
+            level: "local" | "private" | "baa" | "open";
+            overridden: boolean;
+            reason?: string;
+            zero_retention: boolean;
+        };
+        CompliancePolicyInput: ("local" | "private" | "baa" | "open") | {
+            allow_foreign_residency?: boolean;
+            /** @enum {string} */
+            level?: "local" | "private" | "baa" | "open";
+            reason?: string;
+            zero_retention?: boolean;
+        };
         Conversation: {
             config: {
                 [key: string]: unknown;
@@ -870,6 +885,33 @@ export interface components {
             session_id: string;
             /** @enum {string} */
             state: "active" | "stopped";
+        };
+        CorrectionEvent: {
+            /** Format: uuid */
+            session_id: string;
+            spans: components["schemas"]["CorrectionSpan"][];
+            window: {
+                end_ms: number;
+                start_ms: number;
+            };
+            /** Format: uuid */
+            window_id: string;
+        };
+        CorrectionSpan: {
+            from_ms: number;
+            /** Format: uuid */
+            from_word_id: string | null;
+            from_word_index: number;
+            /** @enum {string} */
+            kind: "replace" | "insert" | "delete";
+            old_text?: string;
+            text: string;
+            to_ms: number;
+            /** Format: uuid */
+            to_word_id: string | null;
+            to_word_index: number;
+            /** Format: uuid */
+            utterance_id: string;
         };
         CreateConversation: {
             destination?: string;
@@ -914,6 +956,7 @@ export interface components {
             grant?: components["schemas"]["NewGrant"] | null;
             media_type?: string;
             policy?: components["schemas"]["TranscribePolicy"];
+            rolling_correction?: components["schemas"]["RollingCorrectionConfig"] | null;
             /** @enum {string} */
             source: "live" | "upload";
             title?: string | null;
@@ -924,6 +967,7 @@ export interface components {
             draft_mode?: "server" | "client";
             media_type?: string;
             policy?: components["schemas"]["TranscribePolicy"];
+            rolling_correction?: components["schemas"]["RollingCorrectionConfig"] | null;
         };
         CreateSpeaker: {
             display_name?: string | null;
@@ -981,7 +1025,7 @@ export interface components {
             id: string;
             media_type: string;
             parts: components["schemas"]["RecordingPart"][];
-            policy: components["schemas"]["TranscribePolicy"];
+            policy: components["schemas"]["Policy"];
             provisional: components["schemas"]["Transcript"] | null;
             /** Format: uuid */
             session_id: string;
@@ -1108,6 +1152,23 @@ export interface components {
         OpenApiDocument: {
             [key: string]: unknown;
         };
+        Policy: {
+            channel_index?: number | null;
+            compliance?: components["schemas"]["CompliancePolicy"];
+            /** @default false */
+            draft_hints?: boolean;
+            keyterms?: components["schemas"]["KeytermEntry"][] | null;
+            language?: string | null;
+            max_speakers?: number | null;
+            min_speakers?: number | null;
+            prompt?: string | null;
+            speaker_ids?: string[];
+            speaker_match_threshold?: number | null;
+            stream_id?: number | null;
+        } & {
+            [key: string]: unknown;
+        };
+        PolicyInput: components["schemas"]["TranscribePolicy"];
         Recording: {
             checksum_sha256: string | null;
             chunk_url: string;
@@ -1125,7 +1186,7 @@ export interface components {
             id: string;
             media_type: string;
             parts: components["schemas"]["RecordingPart"][];
-            policy: components["schemas"]["TranscribePolicy"];
+            policy: components["schemas"]["Policy"];
             provisional: components["schemas"]["Transcript"] | null;
             /** Format: uuid */
             session_id: string;
@@ -1209,6 +1270,14 @@ export interface components {
         RetryRecordingTranscription: {
             policy?: components["schemas"]["TranscribePolicy"];
         };
+        RollingCorrectionConfig: {
+            enabled: boolean;
+            /** @enum {string} */
+            mode?: "window_lifetime" | "turn_count";
+            turn_count?: number | null;
+            /** @default 30 */
+            window_lifetime_seconds?: number | null;
+        };
         RevokedGrant: {
             revoked: boolean;
         };
@@ -1223,6 +1292,8 @@ export interface components {
             final_job_id: string | null;
             /** Format: uuid */
             id: string;
+            policy: components["schemas"]["Policy"];
+            rolling_correction?: components["schemas"]["RollingCorrectionConfig"] | null;
             /** @enum {string} */
             status: "open" | "closed";
         };
@@ -1262,6 +1333,7 @@ export interface components {
         /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. */
         TranscribePolicy: {
             channel_index?: number | null;
+            compliance?: components["schemas"]["CompliancePolicyInput"];
             /** @default false */
             draft_hints?: boolean;
             keyterms?: components["schemas"]["KeytermEntry"][] | null;

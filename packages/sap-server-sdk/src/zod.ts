@@ -18,11 +18,49 @@ export const ChunkAckSchema = z.object({
   watermark: z.number().int()
 }).loose();
 
+export const CompliancePolicySchema = z.object({
+  allow_foreign_residency: z.boolean(),
+  level: z.enum(["local","private","baa","open"]),
+  overridden: z.boolean(),
+  reason: z.string().optional(),
+  zero_retention: z.boolean()
+}).loose();
+
+export const CompliancePolicyInputSchema = z.union([z.enum(["local","private","baa","open"]), z.object({
+  allow_foreign_residency: z.boolean().optional(),
+  level: z.enum(["local","private","baa","open"]).optional(),
+  reason: z.string().optional(),
+  zero_retention: z.boolean().optional()
+}).strict()]);
+
 export const ConversationSchema = z.object({
   config: z.record(z.string(), z.unknown()),
   id: z.uuid(),
   session_id: z.uuid(),
   state: z.enum(["active","stopped"])
+}).loose();
+
+export const CorrectionSpanSchema = z.object({
+  from_ms: z.number().int(),
+  from_word_id: z.uuid().nullable().optional(),
+  from_word_index: z.number().int(),
+  kind: z.enum(["replace","insert","delete"]),
+  old_text: z.string().optional(),
+  text: z.string(),
+  to_ms: z.number().int(),
+  to_word_id: z.uuid().nullable().optional(),
+  to_word_index: z.number().int(),
+  utterance_id: z.uuid()
+}).loose();
+
+export const CorrectionEventSchema = z.object({
+  session_id: z.uuid(),
+  spans: z.array(CorrectionSpanSchema),
+  window: z.object({
+    end_ms: z.number().int(),
+    start_ms: z.number().int()
+  }).loose(),
+  window_id: z.uuid()
 }).loose();
 
 export const NewGrantSchema = z.object({
@@ -38,6 +76,7 @@ export const KeytermEntrySchema = z.union([z.string().max(128), z.object({
 
 export const TranscribePolicySchema = z.object({
   channel_index: z.number().int().min(0).max(65535).nullable().optional(),
+  compliance: CompliancePolicyInputSchema.optional(),
   draft_hints: z.boolean().optional(),
   keyterms: z.array(KeytermEntrySchema).max(128).nullable().optional(),
   language: z.string().nullable().optional(),
@@ -79,6 +118,13 @@ export const CreateLiveTicketSchema = z.union([z.object({
   resource_kind: z.literal("conversation")
 }).strict()]);
 
+export const RollingCorrectionConfigSchema = z.object({
+  enabled: z.boolean(),
+  mode: z.enum(["window_lifetime","turn_count"]).optional(),
+  turn_count: z.number().int().min(5).max(50).nullable().optional(),
+  window_lifetime_seconds: z.number().int().min(15).max(900).nullable().optional()
+}).strict();
+
 export const CreateRecordingSchema = z.object({
   checksum_sha256: z.string().regex(new RegExp("^[0-9a-fA-F]{64}$")).nullable().optional(),
   destination: z.string().optional(),
@@ -87,6 +133,7 @@ export const CreateRecordingSchema = z.object({
   grant: NewGrantSchema.nullable().optional(),
   media_type: z.string().optional(),
   policy: TranscribePolicySchema.optional(),
+  rolling_correction: RollingCorrectionConfigSchema.nullable().optional(),
   source: z.enum(["live","upload"]),
   title: z.string().nullable().optional()
 }).strict();
@@ -95,7 +142,8 @@ export const CreateSessionSchema = z.object({
   destination: z.string().optional(),
   draft_mode: z.enum(["server","client"]).optional(),
   media_type: z.string().optional(),
-  policy: TranscribePolicySchema.optional()
+  policy: TranscribePolicySchema.optional(),
+  rolling_correction: RollingCorrectionConfigSchema.nullable().optional()
 }).strict();
 
 export const CreateSpeakerSchema = z.object({
@@ -150,6 +198,20 @@ export const DraftAnnotationSchema = z.object({
   text: z.string()
 }).loose();
 
+export const PolicySchema = z.object({
+  channel_index: z.number().int().min(0).max(65535).nullable().optional(),
+  compliance: CompliancePolicySchema.optional(),
+  draft_hints: z.boolean().optional(),
+  keyterms: z.array(KeytermEntrySchema).max(128).nullable().optional(),
+  language: z.string().nullable().optional(),
+  max_speakers: z.number().int().min(0).nullable().optional(),
+  min_speakers: z.number().int().min(0).nullable().optional(),
+  prompt: z.string().max(512).nullable().optional(),
+  speaker_ids: z.array(z.string()).optional(),
+  speaker_match_threshold: z.number().min(0).max(1).nullable().optional(),
+  stream_id: z.number().int().min(0).max(65535).nullable().optional()
+}).loose();
+
 export const KeytermMatchSchema = z.object({
   confidence: z.number(),
   end_index: z.number().int(),
@@ -169,6 +231,7 @@ export const TranscriptWordSchema = z.object({
   confidence: z.number().nullable(),
   end_ms: z.number().int(),
   estimated: z.boolean(),
+  id: z.uuid().nullable().optional(),
   start_ms: z.number().int(),
   text: z.string()
 }).loose();
@@ -219,7 +282,7 @@ export const CreatedRecordingSchema = z.object({
   id: z.uuid(),
   media_type: z.string(),
   parts: z.array(RecordingPartSchema),
-  policy: TranscribePolicySchema,
+  policy: PolicySchema,
   provisional: TranscriptSchema.nullable(),
   session_id: z.uuid(),
   source: z.enum(["live","upload"]),
@@ -318,6 +381,8 @@ export const ModelManifestSchema = z.object({
 
 export const OpenApiDocumentSchema = z.record(z.string(), z.unknown());
 
+export const PolicyInputSchema = TranscribePolicySchema;
+
 export const RecordingSchema = z.object({
   checksum_sha256: z.string().nullable(),
   chunk_url: z.string(),
@@ -332,7 +397,7 @@ export const RecordingSchema = z.object({
   id: z.uuid(),
   media_type: z.string(),
   parts: z.array(RecordingPartSchema),
-  policy: TranscribePolicySchema,
+  policy: PolicySchema,
   provisional: TranscriptSchema.nullable(),
   session_id: z.uuid(),
   source: z.enum(["live","upload"]),
@@ -410,6 +475,8 @@ export const SessionSchema = z.object({
   draft_mode: z.string(),
   final_job_id: z.uuid().nullable(),
   id: z.uuid(),
+  policy: PolicySchema,
+  rolling_correction: RollingCorrectionConfigSchema.nullable().optional(),
   status: z.enum(["open","closed"])
 }).loose();
 

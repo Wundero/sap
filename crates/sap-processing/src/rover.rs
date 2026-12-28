@@ -186,6 +186,15 @@ pub fn rover_vote(hypotheses: Vec<(Transcript, f32)>) -> Result<Transcript, Tran
 pub fn rover_vote_hypotheses(
     hypotheses: Vec<WeightedHypothesis>,
 ) -> Result<Transcript, TranscribeError> {
+    if hypotheses.is_empty() {
+        return Err(TranscribeError::new(
+            "no ASR hypothesis contained recognized words",
+        ));
+    }
+    let fallback_language = weighted_language(&hypotheses);
+    let has_words = hypotheses
+        .iter()
+        .any(|hypothesis| !words(&hypothesis.transcript).is_empty());
     let mut inputs = hypotheses
         .into_iter()
         .filter(|hypothesis| !words(&hypothesis.transcript).is_empty())
@@ -198,9 +207,17 @@ pub fn rover_vote_hypotheses(
         })
         .collect::<Vec<_>>();
     if inputs.is_empty() {
-        return Err(TranscribeError::new(
-            "no ASR hypothesis contained recognized words",
-        ));
+        if has_words {
+            return Err(TranscribeError::new(
+                "no ASR hypothesis contained recognized words",
+            ));
+        }
+        return Ok(Transcript {
+            status: TranscriptStatus::Final,
+            language: fallback_language,
+            utterances: Vec::new(),
+            warnings: Vec::new(),
+        });
     }
     let language = weighted_language(&inputs);
     let target = language.as_deref().and_then(normalize_language);
@@ -740,6 +757,68 @@ mod tests {
             },
             weight,
         )
+    }
+
+    #[test]
+    fn all_empty_hypotheses_produce_an_empty_transcript() {
+        let empty = |language: Option<&str>| {
+            (
+                Transcript {
+                    status: TranscriptStatus::Final,
+                    language: language.map(str::to_owned),
+                    utterances: Vec::new(),
+                    warnings: Vec::new(),
+                },
+                1.0,
+            )
+        };
+        let merged = rover_vote(vec![empty(Some("en")), empty(None)]).unwrap();
+        assert_eq!(merged.language.as_deref(), Some("en"));
+        assert!(merged.utterances.is_empty());
+        assert!(rover_vote(Vec::new()).is_err());
+    }
+
+    #[test]
+    fn language_ignores_empty_hypotheses_when_words_exist() {
+        let merged = rover_vote(vec![
+            hypothesis_with_language(&[], 10.0, Some("en")),
+            hypothesis_with_language(&["bonjour"], 1.0, Some("fr")),
+        ])
+        .unwrap();
+        assert_eq!(merged.language.as_deref(), Some("fr"));
+    }
+
+    #[test]
+    fn mixed_timestamps_stay_monotonic() {
+        let mut first = hypothesis(&["good", "morning", "everyone"], 1.0);
+        for (word, (start, end, confidence)) in first.0.utterances[0].words.iter_mut().zip([
+            (0, 500, 0.99),
+            (1_000, 1_500, 0.4),
+            (1_712, 2_250, 0.99),
+        ]) {
+            word.start_ms = start;
+            word.end_ms = end;
+            word.confidence = Some(confidence);
+        }
+        let mut second = hypothesis(&["good", "morning", "everyone"], 1.0);
+        for (word, (start, end, confidence)) in second.0.utterances[0].words.iter_mut().zip([
+            (10_000, 10_240, 0.5),
+            (10_240, 10_480, 0.99),
+            (10_480, 10_800, 0.5),
+        ]) {
+            word.start_ms = start;
+            word.end_ms = end;
+            word.confidence = Some(confidence);
+        }
+        let merged = rover_vote(vec![first, second]).unwrap();
+        let words = &merged.utterances[0].words;
+        assert_eq!(words[1].start_ms, 10_240);
+        assert_eq!(words[2].start_ms, 10_480);
+        for pair in words.windows(2) {
+            assert!(pair[0].start_ms <= pair[1].start_ms);
+            assert!(pair[0].end_ms <= pair[1].start_ms);
+        }
+        assert!(words.iter().all(|word| word.start_ms <= word.end_ms));
     }
 
     #[test]

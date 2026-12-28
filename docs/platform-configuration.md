@@ -28,6 +28,11 @@ system_prompt = "You are a concise, helpful voice assistant."
 [retention]
 seconds = 2592000 # optional finished-job retention; 0/omitted disables pruning
 
+[compliance]
+default_level = "private" # local | private | baa | open; default open
+loosest_level = "baa" # hard ceiling for any session, including overrides; default open
+require_override_reason = true # require policy.compliance.reason when loosening above default
+
 [logging]
 filter = "info" # tracing EnvFilter directives; RUST_LOG is also supported
 format = "text" # or "json"
@@ -127,8 +132,25 @@ region = "us-east-1"
   WebSocket clients to reconnect, and workers stop claiming new work. In-flight jobs may
   finish until the deadline; work still running then is released back to the queue. The
   process allows an additional 5 seconds for releases and server shutdown to complete.
+- `SAP_MIGRATE_ON_START=false` skips embedded schema migrations on server startup; use
+  with `sap migrate` (or the Helm migration job) when a deployment applies migrations
+  separately. Defaults to `true`. `sap migrate` connects with `DATABASE_URL`, applies
+  embedded migrations, and exits; it is safe to run alongside other instances because
+  `sqlx` serializes migrations with a Postgres advisory lock. See
+  [platform-kubernetes.md](platform-kubernetes.md) for the Helm setup.
 - `SAP_RETENTION_SECONDS` enables periodic pruning of finished jobs, result transcript
   rows, and unreferenced audio objects older than the interval.
+- `[compliance]` sets the deployment default level and hard ceiling. Sessions create,
+  recordings, conversations and jobs accept an optional `policy.compliance` object
+  (`level`, optional `zero_retention` and `allow_foreign_residency` qualifiers, and
+  `reason`) or a shorthand level string; `POST /v1/audio` uploads always use the
+  deployment default. Tightening from the default needs no
+  special permission; loosening needs an app key with the `compliance:override` scope
+  and a reason when `require_override_reason` is true. The effective values are stored
+  in `policy.compliance` on the session/job and returned by `GET /v1/sessions/{id}`.
+  `SAP_COMPLIANCE_DEFAULT_LEVEL`, `SAP_COMPLIANCE_LOOSEST_LEVEL` and
+  `SAP_COMPLIANCE_REQUIRE_OVERRIDE_REASON` override the file values. A session with no
+  permitted backend for a configured stage fails to start.
 - `SAP_LOG_FILTER` (or standard `RUST_LOG`) configures tracing filters, for example
   `info,sap_server=debug`. `SAP_LOG_FORMAT=text|json` selects text or JSON log output.
   The model services use the same environment variables; `SAP_LOG_FILTER` takes

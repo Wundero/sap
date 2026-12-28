@@ -8,8 +8,9 @@ use async_trait::async_trait;
 use sap_audio_store::AudioStoreRegistry;
 use sap_domain::{AudioObject, AudioObjectId, DraftAnnotation, SessionId, SessionStatus, WorkKind};
 use sap_processing::{
-    AudioInput, DEFAULT_MATCH_THRESHOLD, Embedder, SpeakerCandidate, StageStore, TranscribeError,
-    TranscribePolicy, Transcriber, annotate_keyterms, decode_to_wav, match_speakers,
+    AudioInput, ComplianceData, ComplianceRequirements, DEFAULT_MATCH_THRESHOLD, Embedder,
+    ModelCompliance, SpeakerCandidate, StageStore, TranscribeError, TranscribePolicy, Transcriber,
+    annotate_keyterms, decode_to_wav, match_speakers,
 };
 use sap_store::{Claim, Store};
 use sap_worker::{HandlerError, HandlerOutcome, WorkHandler, WorkerOptions, run_loop};
@@ -22,6 +23,9 @@ struct TranscriptionHandler {
     audio_stores: AudioStoreRegistry,
     transcriber: Arc<dyn Transcriber>,
     embedder: Option<Arc<dyn Embedder>>,
+    compliance_profile: Option<ModelCompliance>,
+    embedder_compliance: Option<ModelCompliance>,
+    default_requirements: ComplianceRequirements,
 }
 
 #[async_trait]
@@ -59,6 +63,27 @@ impl WorkHandler for TranscriptionHandler {
             Vec::new()
         };
         apply_draft_hints(&mut policy, &drafts);
+        let requirements = policy.compliance.unwrap_or(self.default_requirements);
+        if let Some(profile) = &self.compliance_profile {
+            for data in [
+                ComplianceData::Audio,
+                ComplianceData::Hints,
+                ComplianceData::Transcripts,
+            ] {
+                profile
+                    .check(&requirements, data)
+                    .map_err(|reason| HandlerError::new(format!("compliance policy: {reason}")))?;
+            }
+        }
+        if self.embedder.is_some()
+            && let Some(profile) = &self.embedder_compliance
+        {
+            for data in [ComplianceData::Audio, ComplianceData::Embeddings] {
+                profile
+                    .check(&requirements, data)
+                    .map_err(|reason| HandlerError::new(format!("compliance policy: {reason}")))?;
+            }
+        }
         let user_ref = self
             .store
             .job_user_ref(claim.job_id)
@@ -308,6 +333,7 @@ fn apply_draft_hints(policy: &mut TranscribePolicy, drafts: &[DraftAnnotation]) 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     store: Store,
     audio_stores: AudioStoreRegistry,
@@ -315,6 +341,9 @@ pub async fn run(
     embedder: Option<Arc<dyn Embedder>>,
     queues: Vec<String>,
     worker_id: String,
+    compliance_profile: Option<ModelCompliance>,
+    embedder_compliance: Option<ModelCompliance>,
+    default_requirements: ComplianceRequirements,
     shutdown: crate::shutdown::Shutdown,
 ) {
     let handler = TranscriptionHandler {
@@ -322,6 +351,9 @@ pub async fn run(
         audio_stores,
         transcriber,
         embedder,
+        compliance_profile,
+        embedder_compliance,
+        default_requirements,
     };
     let options = WorkerOptions {
         worker_id,
@@ -628,6 +660,11 @@ mod tests {
                 calls: calls.clone(),
             }),
             embedder: None,
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
         };
         let options = WorkerOptions {
             worker_id: "quota-test".into(),
@@ -708,6 +745,11 @@ mod tests {
                 calls: denied_calls.clone(),
             }),
             embedder: None,
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
         };
         assert!(run_once(&store, &denied_handler, &options).await.unwrap());
         assert_eq!(
@@ -774,6 +816,11 @@ mod tests {
             audio_stores,
             transcriber: Arc::new(SecondaryHttpTranscriber::new(server.uri())),
             embedder: None,
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
         };
         let options = WorkerOptions {
             worker_id: "test-worker".into(),
@@ -866,6 +913,11 @@ mod tests {
             audio_stores,
             transcriber: Arc::new(SecondaryHttpTranscriber::new(server.uri())),
             embedder: None,
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
         };
         let options = WorkerOptions {
             worker_id: "keyterm-test".into(),
@@ -1003,6 +1055,11 @@ mod tests {
             audio_stores: registry,
             transcriber: Arc::new(SecondaryHttpTranscriber::new(server.uri())),
             embedder: None,
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
         };
         let transcribe_options = WorkerOptions {
             worker_id: "transcribe-test".into(),
@@ -1198,6 +1255,11 @@ mod tests {
             audio_stores: audio_stores.clone(),
             transcriber: stage_transcriber(asr_calls.clone(), Some(1), diarize_calls.clone(), None),
             embedder: None,
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
         };
         let options = transcribe_options("stage-asr-a");
         assert!(run_once(&store, &first, &options).await.unwrap());
@@ -1218,6 +1280,11 @@ mod tests {
             audio_stores: audio_stores.clone(),
             transcriber: stage_transcriber(asr_calls.clone(), None, diarize_calls.clone(), None),
             embedder: None,
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
         };
         assert!(
             run_once(&store, &retry, &transcribe_options("stage-asr-b"))
@@ -1261,6 +1328,11 @@ mod tests {
             audio_stores: audio_stores.clone(),
             transcriber: stage_transcriber(asr_calls.clone(), None, diarize_calls.clone(), Some(0)),
             embedder: None,
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
         };
         assert!(
             run_once(&store, &first, &transcribe_options("stage-dia-a"))
@@ -1284,6 +1356,11 @@ mod tests {
             audio_stores: audio_stores.clone(),
             transcriber: stage_transcriber(asr_calls.clone(), None, diarize_calls.clone(), None),
             embedder: None,
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
         };
         assert!(
             run_once(&store, &retry, &transcribe_options("stage-dia-b"))
@@ -1348,6 +1425,11 @@ mod tests {
                 calls: embed_calls.clone(),
                 fail_at: Some(0),
             })),
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
         };
         assert!(
             run_once(&store, &first, &transcribe_options("stage-match-a"))
@@ -1366,6 +1448,11 @@ mod tests {
                 calls: embed_calls.clone(),
                 fail_at: None,
             })),
+            compliance_profile: None,
+            embedder_compliance: None,
+            default_requirements: ComplianceRequirements::for_level(
+                sap_processing::ComplianceLevel::Open,
+            ),
         };
         assert!(
             run_once(&store, &retry, &transcribe_options("stage-match-b"))

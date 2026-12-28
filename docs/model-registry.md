@@ -31,6 +31,11 @@ url = "https://example.test/licence"
 attribution = "Example attribution"
 commercial_use = "allowed" # allowed | not_allowed
 
+[compliance]
+level = "private" # local | private | baa | open
+zero_retention = true # promise not to retain input/output beyond the request
+foreign_residency = false # true if data may leave the local jurisdiction
+
 [weights]
 uri = "s3://sap-models/qwen3-asr/1.0.0/model.tar"
 sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -47,6 +52,13 @@ size_bytes = 123456789
 - `commercial_use = "not_allowed"` models can be catalogued, but a pipeline that selects
   them is rejected while the deployment has commercial use enabled (the default). The
   error names the model, version, and licence and says what to do.
+- `[compliance]` declares how a backend may handle audio, hints, transcripts,
+  embeddings, rescorers and shadow models. Omitted fields default conservatively:
+  in-process `native`/`onnx` backends are `local` with zero retention and no foreign
+  residency; `sidecar`/`vendor` backends default to `open` with no zero-retention or
+  residency promise, so an operator must state `level = "private"` plus
+  `zero_retention = true` and `foreign_residency = false` to make a self-hosted sidecar
+  usable by a `private` session.
 
 ## Weights from S3
 
@@ -130,6 +142,23 @@ fields remain supported when `[pipeline]` is omitted.
   an API-only process keeps live connections up if a model pipeline fails to load, while
   worker and combined API+worker processes fail fast at startup. Other runtimes register
   factories behind the same stage traits without changing pipeline or server code.
+
+## Compliance enforcement
+
+The deployment config sets `[compliance]` `default_level` and `loosest_level` (see
+[platform-configuration.md](platform-configuration.md)). Each session may tighten from
+the default; requesting a looser level or qualifier requires the `compliance:override`
+permission and, when configured, a non-empty reason. The effective policy is stored in
+the session/job policy under `policy.compliance` and is copied to all jobs derived from
+that session.
+
+When a session starts or a worker resolves a pipeline, models whose `level` is looser
+than the session or whose retention/residency qualifiers conflict are excluded. Multiple
+ASR slots may be filtered down to the permitted subset, but if an ASR or diarization
+stage has no permitted backend the pipeline fails to start or the job fails instead of
+dropping that stage. Legacy HTTP `[worker]` transcription and `embedding.url` endpoints
+have no manifest metadata and are treated as `open`/retained/foreign-residency, so strict
+sessions reject them rather than contacting an unknown third party.
 
 ## Manifest changes and sessions
 

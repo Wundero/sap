@@ -189,6 +189,56 @@ fn document(operations: &[OperationSpec<'_>]) -> Value {
 
 fn schemas() -> Value {
     let mut schemas = json!({
+                        "CompliancePolicyInput": {
+                            "oneOf": [
+                                {"type": "string", "enum": ["local", "private", "baa", "open"]},
+                                {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "properties": {
+                                        "level": {"type": "string", "enum": ["local", "private", "baa", "open"]},
+                                        "zero_retention": {"type": "boolean"},
+                                        "allow_foreign_residency": {"type": "boolean"},
+                                        "reason": {"type": "string"}
+                                    }
+                                }
+                            ]
+                        },
+                        "PolicyInput": {
+                            "$ref": "#/components/schemas/TranscribePolicy"
+                        },
+                        "CompliancePolicy": {
+                            "type": "object",
+                            "required": ["level", "zero_retention", "allow_foreign_residency", "overridden"],
+                            "properties": {
+                                "level": {"type": "string", "enum": ["local", "private", "baa", "open"]},
+                                "zero_retention": {"type": "boolean"},
+                                "allow_foreign_residency": {"type": "boolean"},
+                                "overridden": {"type": "boolean"},
+                                "reason": {"type": "string"}
+                            }
+                        },
+                        "Policy": {
+                            "type": "object",
+                            "additionalProperties": true,
+                            "properties": {
+                                "language": {"type": ["string", "null"]},
+                                "min_speakers": {"type": ["integer", "null"], "minimum": 0},
+                                "max_speakers": {"type": ["integer", "null"], "minimum": 0},
+                                "stream_id": {"type": ["integer", "null"], "minimum": 0, "maximum": 65535},
+                                "channel_index": {"type": ["integer", "null"], "minimum": 0, "maximum": 65535},
+                                "speaker_ids": {"type": "array", "items": {"type": "string"}},
+                                "speaker_match_threshold": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
+                                "draft_hints": {"type": "boolean", "default": false},
+                                "keyterms": {
+                                    "type": ["array", "null"],
+                                    "maxItems": 128,
+                                    "items": {"$ref": "#/components/schemas/KeytermEntry"}
+                                },
+                                "prompt": {"type": ["string", "null"], "maxLength": 512},
+                                "compliance": {"$ref": "#/components/schemas/CompliancePolicy"}
+                            }
+                        },
                         "CreateJob": {
                             "type": "object",
                             "additionalProperties": false,
@@ -286,13 +336,20 @@ fn schemas() -> Value {
                         },
                         "Session": {
                             "type": "object",
-                            "required": ["id", "destination", "draft_mode", "status", "final_job_id"],
+                            "required": ["id", "destination", "draft_mode", "status", "final_job_id", "policy"],
                             "properties": {
                                 "id": {"type": "string", "format": "uuid"},
                                 "destination": {"type": "string"},
                                 "draft_mode": {"type": "string"},
                                 "status": {"type": "string", "enum": ["open", "closed"]},
-                                "final_job_id": {"type": ["string", "null"], "format": "uuid"}
+                                "final_job_id": {"type": ["string", "null"], "format": "uuid"},
+                                "policy": {"$ref": "#/components/schemas/Policy"},
+                                "rolling_correction": {
+                                    "anyOf": [
+                                        {"$ref": "#/components/schemas/RollingCorrectionConfig"},
+                                        {"type": "null"}
+                                    ]
+                                }
                             }
                         },
                         "CreateSpeaker": {
@@ -569,7 +626,8 @@ fn schemas() -> Value {
                                         "maxItems": 128,
                                         "items": {"$ref": "#/components/schemas/KeytermEntry"}
                                     },
-                                    "prompt": {"type": ["string", "null"], "maxLength": 512}
+                                    "prompt": {"type": ["string", "null"], "maxLength": 512},
+                                    "compliance": {"$ref": "#/components/schemas/CompliancePolicyInput"}
                                 }
                             },
                             "Transcript": {
@@ -778,7 +836,7 @@ fn schemas() -> Value {
                                     "session_id": {"type": "string", "format": "uuid"},
                                     "destination": {"type": "string"},
                                     "media_type": {"type": "string"},
-                                    "policy": {"$ref": "#/components/schemas/TranscribePolicy"},
+                                    "policy": {"$ref": "#/components/schemas/Policy"},
                                     "draft_mode": {"type": "string", "enum": ["server", "client"]},
                                     "expected_size_bytes": {"type": ["integer", "null"]},
                                     "checksum_sha256": {"type": ["string", "null"]},
@@ -843,7 +901,7 @@ fn schemas() -> Value {
                                     "session_id": {"type": "string", "format": "uuid"},
                                     "destination": {"type": "string"},
                                     "media_type": {"type": "string"},
-                                    "policy": {"$ref": "#/components/schemas/TranscribePolicy"},
+                                    "policy": {"$ref": "#/components/schemas/Policy"},
                                     "draft_mode": {"type": "string", "enum": ["server", "client"]},
                                     "expected_size_bytes": {"type": ["integer", "null"]},
                                     "checksum_sha256": {"type": ["string", "null"]},

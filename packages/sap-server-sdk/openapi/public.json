@@ -52,6 +52,75 @@
         ],
         "type": "object"
       },
+      "CompliancePolicy": {
+        "properties": {
+          "allow_foreign_residency": {
+            "type": "boolean"
+          },
+          "level": {
+            "enum": [
+              "local",
+              "private",
+              "baa",
+              "open"
+            ],
+            "type": "string"
+          },
+          "overridden": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "zero_retention": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "level",
+          "zero_retention",
+          "allow_foreign_residency",
+          "overridden"
+        ],
+        "type": "object"
+      },
+      "CompliancePolicyInput": {
+        "oneOf": [
+          {
+            "enum": [
+              "local",
+              "private",
+              "baa",
+              "open"
+            ],
+            "type": "string"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "allow_foreign_residency": {
+                "type": "boolean"
+              },
+              "level": {
+                "enum": [
+                  "local",
+                  "private",
+                  "baa",
+                  "open"
+                ],
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "zero_retention": {
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          }
+        ]
+      },
       "Conversation": {
         "properties": {
           "config": {
@@ -79,6 +148,104 @@
           "session_id",
           "state",
           "config"
+        ],
+        "type": "object"
+      },
+      "CorrectionEvent": {
+        "properties": {
+          "session_id": {
+            "format": "uuid",
+            "type": "string"
+          },
+          "spans": {
+            "items": {
+              "$ref": "#/components/schemas/CorrectionSpan"
+            },
+            "type": "array"
+          },
+          "window": {
+            "properties": {
+              "end_ms": {
+                "type": "integer"
+              },
+              "start_ms": {
+                "type": "integer"
+              }
+            },
+            "required": [
+              "start_ms",
+              "end_ms"
+            ],
+            "type": "object"
+          },
+          "window_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "window_id",
+          "session_id",
+          "window",
+          "spans"
+        ],
+        "type": "object"
+      },
+      "CorrectionSpan": {
+        "properties": {
+          "from_ms": {
+            "type": "integer"
+          },
+          "from_word_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "from_word_index": {
+            "type": "integer"
+          },
+          "kind": {
+            "enum": [
+              "replace",
+              "insert",
+              "delete"
+            ],
+            "type": "string"
+          },
+          "old_text": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "to_ms": {
+            "type": "integer"
+          },
+          "to_word_id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "to_word_index": {
+            "type": "integer"
+          },
+          "utterance_id": {
+            "format": "uuid",
+            "type": "string"
+          }
+        },
+        "required": [
+          "utterance_id",
+          "from_word_index",
+          "to_word_index",
+          "from_ms",
+          "to_ms",
+          "text",
+          "kind"
         ],
         "type": "object"
       },
@@ -243,6 +410,16 @@
           "policy": {
             "$ref": "#/components/schemas/TranscribePolicy"
           },
+          "rolling_correction": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RollingCorrectionConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "source": {
             "enum": [
               "live",
@@ -280,6 +457,16 @@
           },
           "policy": {
             "$ref": "#/components/schemas/TranscribePolicy"
+          },
+          "rolling_correction": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RollingCorrectionConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object"
@@ -499,7 +686,7 @@
             "type": "array"
           },
           "policy": {
-            "$ref": "#/components/schemas/TranscribePolicy"
+            "$ref": "#/components/schemas/Policy"
           },
           "provisional": {
             "anyOf": [
@@ -1036,6 +1223,89 @@
         "additionalProperties": true,
         "type": "object"
       },
+      "Policy": {
+        "additionalProperties": true,
+        "properties": {
+          "channel_index": {
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "compliance": {
+            "$ref": "#/components/schemas/CompliancePolicy"
+          },
+          "draft_hints": {
+            "default": false,
+            "type": "boolean"
+          },
+          "keyterms": {
+            "items": {
+              "$ref": "#/components/schemas/KeytermEntry"
+            },
+            "maxItems": 128,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "language": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max_speakers": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "min_speakers": {
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "prompt": {
+            "maxLength": 512,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "speaker_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "speaker_match_threshold": {
+            "maximum": 1,
+            "minimum": 0,
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "stream_id": {
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "PolicyInput": {
+        "$ref": "#/components/schemas/TranscribePolicy"
+      },
       "Recording": {
         "properties": {
           "checksum_sha256": {
@@ -1096,7 +1366,7 @@
             "type": "array"
           },
           "policy": {
-            "$ref": "#/components/schemas/TranscribePolicy"
+            "$ref": "#/components/schemas/Policy"
           },
           "provisional": {
             "anyOf": [
@@ -1501,6 +1771,42 @@
         ],
         "type": "object"
       },
+      "RollingCorrectionConfig": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "mode": {
+            "enum": [
+              "window_lifetime",
+              "turn_count"
+            ],
+            "type": "string"
+          },
+          "turn_count": {
+            "maximum": 50,
+            "minimum": 5,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "window_lifetime_seconds": {
+            "default": 30,
+            "maximum": 900,
+            "minimum": 15,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "type": "object"
+      },
       "RotateWebhookSecretResult": {
         "properties": {
           "previous_secret_expires_in": {
@@ -1535,6 +1841,19 @@
             "format": "uuid",
             "type": "string"
           },
+          "policy": {
+            "$ref": "#/components/schemas/Policy"
+          },
+          "rolling_correction": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/RollingCorrectionConfig"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "status": {
             "enum": [
               "open",
@@ -1548,7 +1867,8 @@
           "destination",
           "draft_mode",
           "status",
-          "final_job_id"
+          "final_job_id",
+          "policy"
         ],
         "type": "object"
       },
@@ -1710,6 +2030,9 @@
               "integer",
               "null"
             ]
+          },
+          "compliance": {
+            "$ref": "#/components/schemas/CompliancePolicyInput"
           },
           "draft_hints": {
             "default": false,
@@ -1967,6 +2290,13 @@
           },
           "estimated": {
             "type": "boolean"
+          },
+          "id": {
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "start_ms": {
             "type": "integer"

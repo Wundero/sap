@@ -15,6 +15,7 @@ pub use rover::{
 use rover::{language_supported, normalize_language};
 
 mod benchmark;
+mod compliance;
 mod pipeline;
 mod registry;
 mod speaker_match;
@@ -22,6 +23,11 @@ mod stages;
 mod weights;
 
 pub use benchmark::{BenchmarkReport, BenchmarkSample, benchmark_transcriber, report_row};
+pub use compliance::{
+    ComplianceData, ComplianceDeclaration, ComplianceError, ComplianceInput, ComplianceLevel,
+    ComplianceRequest, ComplianceRequirements, ComplianceResolution, DeploymentCompliance,
+    ModelCompliance,
+};
 pub use pipeline::{
     AsrSlotSpec, BuiltPipeline, DiarizationSpec, PipelineSpec, SubstageSpec, ValidatedAsrSlot,
     ValidatedDiarization, ValidatedPipeline, ValidatedSubstage, prepare_pipeline_weights,
@@ -85,6 +91,9 @@ pub struct TranscribePolicy {
     /// Bounded untrusted hints assembled by the worker; never authoritative text.
     #[serde(default, skip_deserializing)]
     pub hints: Vec<String>,
+    /// Effective compliance constraints for this request, resolved by the API.
+    #[serde(default)]
+    pub compliance: Option<ComplianceRequirements>,
 }
 
 impl TranscribePolicy {
@@ -134,8 +143,12 @@ pub fn validate_policy_json(policy: &serde_json::Value) -> Result<(), String> {
     if !policy.is_object() {
         return Err("processing policy must be an object".into());
     }
-    let parsed: TranscribePolicy = serde_json::from_value(policy.clone())
-        .map_err(|_| "invalid processing policy".to_owned())?;
+    let mut processing = policy.clone();
+    if let Some(object) = processing.as_object_mut() {
+        object.remove("compliance");
+    }
+    let parsed: TranscribePolicy =
+        serde_json::from_value(processing).map_err(|_| "invalid processing policy".to_owned())?;
     parsed.validate()
 }
 
@@ -2332,6 +2345,46 @@ mod tests {
     }
 
     #[test]
+    fn single_speaker_split_preserves_utterance_words() {
+        let turns = vec![DiarizationTurn {
+            start_ms: 0,
+            end_ms: 1000,
+            speaker: "a".into(),
+        }];
+        let mut utterances = vec![Utterance {
+            id: uuid::Uuid::new_v4(),
+            start_ms: 0,
+            end_ms: 1000,
+            text: "hello world".into(),
+            speaker: None,
+            words: vec![
+                Word {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: 500,
+                    text: "hello".into(),
+                    confidence: None,
+                    estimated: false,
+                },
+                Word {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 500,
+                    end_ms: 1000,
+                    text: " world".into(),
+                    confidence: None,
+                    estimated: false,
+                },
+            ],
+            keyterms: Vec::new(),
+        }];
+        assign_speakers(&mut utterances, &turns);
+        assert_eq!(utterances.len(), 1);
+        assert_eq!(utterances[0].speaker.as_ref().unwrap().id, "a");
+        assert_eq!(utterances[0].words.len(), 2);
+        assert_eq!(utterances[0].words[1].text, " world");
+    }
+
+    #[test]
     fn split_preserves_spaces_when_words_have_no_leading_whitespace() {
         let turns = vec![
             DiarizationTurn {
@@ -2595,6 +2648,13 @@ mod tests {
             "priority": 2
         });
         assert!(validate_policy_json(&valid).is_ok());
+        assert!(
+            validate_policy_json(&serde_json::json!({
+                "compliance": {"level": "local"},
+                "keyterms": ["CBT"]
+            }))
+            .is_ok()
+        );
         assert!(validate_policy_json(&serde_json::Value::Null).is_ok());
     }
 

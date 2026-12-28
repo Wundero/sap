@@ -19,7 +19,9 @@ use crate::capture::{
     Capture, CapturedTranscript, DiarizationResult, RecordedTurn, RecordingTranscriber,
     SystemResult,
 };
-use crate::manifest::Corpus;
+use crate::manifest::{
+    AllowedUse, AllowedUseError, Corpus, ExcludedItems, RecordedUses, allows_use, filter_items,
+};
 use crate::normalize::same_language;
 
 /// Wire protocol used by a model service.
@@ -326,6 +328,12 @@ pub struct RunRecord {
     pub peak_gpu_memory_mb: Option<u64>,
     /// Models used for this run.
     pub models: Vec<ModelSpec>,
+    /// Effective allowed uses recorded for each item when the run was created.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub allowed_uses: BTreeMap<String, RecordedUses>,
+    /// Items left out by allowed-use checks when this run was created or rescored.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_by_allowed_uses: Vec<ExcludedItems>,
     /// Item results by system name (`consensus` plus model labels in consensus mode).
     pub systems: BTreeMap<String, BTreeMap<String, SystemResult>>,
     /// Item ids whose end-to-end checks failed and must be rerun on resume.
@@ -334,6 +342,81 @@ pub struct RunRecord {
     /// Diarization results by model label and item id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub diarization: BTreeMap<String, BTreeMap<String, DiarizationResult>>,
+}
+
+impl RunRecord {
+    /// Returns whether an item recorded in this run permits a purpose.
+    ///
+    /// Items with no recorded uses are refused for every purpose, including
+    /// tuning and training in older run files.
+    #[must_use]
+    pub fn item_allows(&self, item_id: &str, purpose: AllowedUse) -> bool {
+        allows_use(
+            self.allowed_uses
+                .get(item_id)
+                .map(|recorded| recorded.allowed_uses.as_slice()),
+            purpose,
+        )
+    }
+
+    /// Returns a copy with only items permitted for a purpose.
+    pub fn filter_allowed(
+        &self,
+        purpose: AllowedUse,
+        strict: bool,
+    ) -> Result<(Self, Option<ExcludedItems>), AllowedUseError> {
+        let mut item_ids = BTreeSet::new();
+        for items in self.systems.values() {
+            item_ids.extend(items.keys().cloned());
+        }
+        for items in self.diarization.values() {
+            item_ids.extend(items.keys().cloned());
+        }
+        let (kept, excluded) = filter_items(item_ids.into_iter(), purpose, strict, |item_id| {
+            let recorded = self.allowed_uses.get(item_id);
+            (
+                self.item_allows(item_id, purpose),
+                recorded.and_then(|recorded| recorded.source_id.clone()),
+            )
+        })?;
+        let kept: BTreeSet<&str> = kept.iter().map(String::as_str).collect();
+        let mut filtered = self.clone();
+        for items in filtered.systems.values_mut() {
+            items.retain(|item_id, _| kept.contains(item_id.as_str()));
+        }
+        for items in filtered.diarization.values_mut() {
+            items.retain(|item_id, _| kept.contains(item_id.as_str()));
+        }
+        filtered
+            .allowed_uses
+            .retain(|item_id, _| kept.contains(item_id.as_str()));
+        Ok((filtered, excluded))
+    }
+
+    /// Returns a corpus copy containing only items this run recorded as
+    /// permitted for a purpose.
+    pub fn filter_corpus_for_use(
+        &self,
+        corpus: &Corpus,
+        purpose: AllowedUse,
+        strict: bool,
+    ) -> Result<(Corpus, Option<ExcludedItems>), AllowedUseError> {
+        let (items, excluded) =
+            filter_items(corpus.items.iter().cloned(), purpose, strict, |item| {
+                let recorded = self.allowed_uses.get(&item.id);
+                let source = recorded
+                    .and_then(|recorded| recorded.source_id.clone())
+                    .or_else(|| item.source_id.clone());
+                (self.item_allows(&item.id, purpose), source)
+            })?;
+        Ok((
+            Corpus {
+                items,
+                ..corpus.clone()
+            },
+            excluded,
+        ))
+    }
 }
 
 /// Factory for model service clients.
@@ -645,6 +728,7 @@ pub async fn run_with_transcribers_options(
         return Err(RunError::InvalidSingleModels(models.len()));
     }
     let specs: Vec<ModelSpec> = models.iter().map(|(spec, _)| spec.clone()).collect();
+    let (corpus, use_exclusions) = corpus.filter_allowed(AllowedUse::Evaluation, false)?;
     let corpus = corpus.resolve_references(data_dir)?;
     let item_ids: Vec<String> = corpus.items.iter().map(|item| item.id.clone()).collect();
     if let Some(existing) = &options.existing {
@@ -683,8 +767,27 @@ pub async fn run_with_transcribers_options(
     if mode == EvaluationMode::Consensus {
         system_names.push("consensus".into());
     }
+    let recorded_uses = corpus.recorded_uses();
     let mut record = match existing {
-        Some(existing) => existing,
+        Some(mut existing) => {
+            let item_ids: BTreeSet<&str> =
+                corpus.items.iter().map(|item| item.id.as_str()).collect();
+            for items in existing.systems.values_mut() {
+                items.retain(|item_id, _| item_ids.contains(item_id.as_str()));
+            }
+            for items in existing.diarization.values_mut() {
+                items.retain(|item_id, _| item_ids.contains(item_id.as_str()));
+            }
+            existing
+                .allowed_uses
+                .retain(|item_id, _| item_ids.contains(item_id.as_str()));
+            existing.allowed_uses.extend(recorded_uses);
+            existing.excluded_by_allowed_uses.clear();
+            if let Some(excluded) = use_exclusions {
+                existing.excluded_by_allowed_uses.push(excluded);
+            }
+            existing
+        }
         None => RunRecord {
             corpus_version: corpus.version.clone(),
             item_ids: item_ids.clone(),
@@ -695,6 +798,8 @@ pub async fn run_with_transcribers_options(
             language_mode,
             peak_gpu_memory_mb: None,
             models: specs.clone(),
+            allowed_uses: recorded_uses,
+            excluded_by_allowed_uses: use_exclusions.into_iter().collect(),
             systems: system_names
                 .iter()
                 .map(|name| (name.clone(), BTreeMap::new()))
@@ -831,6 +936,7 @@ pub async fn run_diarization_with_diarizers(
         return Err(RunError::InvalidSingleModels(models.len()));
     }
     let specs: Vec<ModelSpec> = models.iter().map(|(spec, _)| spec.clone()).collect();
+    let (corpus, use_exclusions) = corpus.filter_allowed(AllowedUse::Evaluation, false)?;
     let corpus = corpus.resolve_references(data_dir)?;
     let item_ids: Vec<String> = corpus.items.iter().map(|item| item.id.clone()).collect();
     if let Some(existing) = &options.existing {
@@ -855,8 +961,27 @@ pub async fn run_diarization_with_diarizers(
     } = options;
     let mut on_progress = hooks.on_progress;
 
+    let recorded_uses = corpus.recorded_uses();
     let mut record = match existing {
-        Some(existing) => existing,
+        Some(mut existing) => {
+            let item_ids: BTreeSet<&str> =
+                corpus.items.iter().map(|item| item.id.as_str()).collect();
+            for items in existing.systems.values_mut() {
+                items.retain(|item_id, _| item_ids.contains(item_id.as_str()));
+            }
+            for items in existing.diarization.values_mut() {
+                items.retain(|item_id, _| item_ids.contains(item_id.as_str()));
+            }
+            existing
+                .allowed_uses
+                .retain(|item_id, _| item_ids.contains(item_id.as_str()));
+            existing.allowed_uses.extend(recorded_uses);
+            existing.excluded_by_allowed_uses.clear();
+            if let Some(excluded) = use_exclusions {
+                existing.excluded_by_allowed_uses.push(excluded);
+            }
+            existing
+        }
         None => RunRecord {
             corpus_version: corpus.version.clone(),
             item_ids: item_ids.clone(),
@@ -867,6 +992,8 @@ pub async fn run_diarization_with_diarizers(
             language_mode,
             peak_gpu_memory_mb: None,
             models: specs.clone(),
+            allowed_uses: recorded_uses,
+            excluded_by_allowed_uses: use_exclusions.into_iter().collect(),
             systems: BTreeMap::new(),
             e2e_failed_items: BTreeSet::new(),
             diarization: specs
@@ -1061,6 +1188,15 @@ pub fn rescore_with_config(
     run: &RunRecord,
     config: &RunnerConfig,
 ) -> Result<RunRecord, RescoreError> {
+    rescore_with_config_strict(run, config, false).map(|(record, _)| record)
+}
+
+/// Recomputes consensus with new voting weights for items allowed for tuning.
+pub fn rescore_with_config_strict(
+    run: &RunRecord,
+    config: &RunnerConfig,
+    strict: bool,
+) -> Result<(RunRecord, Option<ExcludedItems>), RescoreError> {
     config.validate()?;
     let run_names: BTreeSet<&str> = run.models.iter().map(|model| model.name.as_str()).collect();
     let config_names: BTreeSet<&str> = config
@@ -1074,19 +1210,34 @@ pub fn rescore_with_config(
     if let Some(name) = run_names.difference(&config_names).next() {
         return Err(RescoreError::MissingModel((*name).to_owned()));
     }
+    let (filtered, excluded) = run.filter_allowed(AllowedUse::Tuning, strict)?;
     let replacements: BTreeMap<&str, &ModelConfig> = config
         .models
         .iter()
         .map(|model| (model.name.as_str(), model))
         .collect();
-    let mut rescored = run.clone();
+    let mut rescored = filtered;
+    if let Some(excluded) = &excluded {
+        if let Some(existing) = rescored
+            .excluded_by_allowed_uses
+            .iter_mut()
+            .find(|entry| entry.purpose == AllowedUse::Tuning)
+        {
+            existing.items += excluded.items;
+            for (source, count) in &excluded.sources {
+                *existing.sources.entry(source.clone()).or_default() += count;
+            }
+        } else {
+            rescored.excluded_by_allowed_uses.push(excluded.clone());
+        }
+    }
     for spec in &mut rescored.models {
         let replacement = replacements[spec.name.as_str()];
         spec.weight = replacement.weight;
         spec.languages = replacement.languages.clone();
     }
 
-    let item_ids: BTreeSet<String> = run
+    let item_ids: BTreeSet<String> = rescored
         .systems
         .values()
         .flat_map(|items| items.keys().cloned())
@@ -1095,7 +1246,7 @@ pub fn rescore_with_config(
     for item_id in item_ids {
         let mut chunks_by_index: BTreeMap<usize, Vec<(Transcript, f32)>> = BTreeMap::new();
         for spec in &rescored.models {
-            let Some(result) = run
+            let Some(result) = rescored
                 .systems
                 .get(&spec.name)
                 .and_then(|systems| systems.get(&item_id))
@@ -1182,7 +1333,7 @@ pub fn rescore_with_config(
     rescored
         .systems
         .insert("consensus".into(), consensus_results);
-    Ok(rescored)
+    Ok((rescored, excluded))
 }
 
 fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
@@ -1261,6 +1412,9 @@ pub enum RescoreError {
         /// Model system name.
         system: String,
     },
+    /// Allowed-use filtering failed.
+    #[error(transparent)]
+    AllowedUse(#[from] AllowedUseError),
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1284,6 +1438,9 @@ pub enum RunError {
     /// The corpus manifest or a fetched reference file is invalid.
     #[error(transparent)]
     Manifest(#[from] crate::manifest::ManifestError),
+    /// Allowed-use filtering failed.
+    #[error(transparent)]
+    AllowedUse(#[from] AllowedUseError),
     /// No models were supplied.
     #[error("at least one model is required")]
     NoModels,
@@ -1347,7 +1504,8 @@ mod tests {
 
     use super::*;
     use crate::manifest::{
-        Access, AudioSource, Item, License, Origin, Reference, ReferenceKind, Segment, Split, Tags,
+        Access, AudioSource, Item, License, Origin, Reference, ReferenceKind, Segment, Source,
+        Split, Tags,
     };
 
     struct Fixed {
@@ -1512,6 +1670,21 @@ mod tests {
         second.session = "s2".into();
         second.audio.path = "two.wav".into();
         corpus.items.push(second);
+        corpus
+    }
+
+    fn sourced_corpus(uses: &[AllowedUse]) -> Corpus {
+        let mut corpus = corpus();
+        corpus.schema = 2;
+        corpus.sources.insert(
+            "test".into(),
+            Source {
+                allowed_uses: uses.to_vec(),
+            },
+        );
+        for item in &mut corpus.items {
+            item.source_id = Some("test".into());
+        }
         corpus
     }
 
@@ -1992,8 +2165,9 @@ mod tests {
             (spec("first", 1.0), Box::new(Fixed::text("hello"))),
             (spec("second", 1.0), Box::new(Fixed::text("world"))),
         ];
+        let tuning_corpus = sourced_corpus(&[AllowedUse::Evaluation, AllowedUse::Tuning]);
         let record = run_with_transcribers(
-            &corpus(),
+            &tuning_corpus,
             directory.path(),
             1_000,
             serde_json::Value::Null,
@@ -2035,6 +2209,251 @@ mod tests {
         );
         assert_eq!(rescored.models[1].weight, 2.0);
         assert_eq!(rescored.models[0].languages, Some(vec!["en".into()]));
+    }
+
+    #[tokio::test]
+    async fn run_filters_disallowed_evaluation_and_records_allowed_uses() {
+        let directory = tempfile::tempdir().unwrap();
+        write_audio(&directory.path().join("one.wav"));
+        write_audio(&directory.path().join("two.wav"));
+        let mut corpus = two_item_corpus();
+        corpus.schema = 2;
+        corpus.sources = BTreeMap::from([
+            (
+                "open".into(),
+                Source {
+                    allowed_uses: vec![AllowedUse::Evaluation, AllowedUse::Tuning],
+                },
+            ),
+            (
+                "tuning".into(),
+                Source {
+                    allowed_uses: vec![AllowedUse::Tuning],
+                },
+            ),
+        ]);
+        corpus.items[0].source_id = Some("open".into());
+        corpus.items[1].source_id = Some("tuning".into());
+        let models: Vec<(ModelSpec, Box<dyn Transcriber>)> =
+            vec![(spec("first", 1.0), Box::new(Fixed::text("hello")))];
+        let record = run_with_transcribers(
+            &corpus,
+            directory.path(),
+            1_000,
+            serde_json::Value::Null,
+            models,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            record.systems["consensus"].keys().collect::<Vec<_>>(),
+            vec!["one"]
+        );
+        assert_eq!(record.allowed_uses.len(), 1);
+        assert_eq!(
+            record.allowed_uses["one"].source_id.as_deref(),
+            Some("open")
+        );
+        assert_eq!(
+            record.allowed_uses["one"].allowed_uses,
+            vec![AllowedUse::Evaluation, AllowedUse::Tuning]
+        );
+        assert!(record.item_allows("one", AllowedUse::Evaluation));
+        assert!(record.item_allows("one", AllowedUse::Tuning));
+        assert!(!record.item_allows("two", AllowedUse::Evaluation));
+        assert_eq!(
+            record.excluded_by_allowed_uses,
+            vec![ExcludedItems {
+                purpose: AllowedUse::Evaluation,
+                items: 1,
+                sources: BTreeMap::from([("tuning".into(), 1)]),
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn rescore_filters_tuning_uses_and_refuses_missing_allowed_uses() {
+        let directory = tempfile::tempdir().unwrap();
+        write_audio(&directory.path().join("one.wav"));
+        write_audio(&directory.path().join("two.wav"));
+        let mut corpus = two_item_corpus();
+        corpus.schema = 2;
+        corpus.sources = BTreeMap::from([
+            (
+                "open".into(),
+                Source {
+                    allowed_uses: vec![AllowedUse::Evaluation, AllowedUse::Tuning],
+                },
+            ),
+            (
+                "eval_only".into(),
+                Source {
+                    allowed_uses: vec![AllowedUse::Evaluation],
+                },
+            ),
+        ]);
+        corpus.items[0].source_id = Some("open".into());
+        corpus.items[1].source_id = Some("eval_only".into());
+        let models: Vec<(ModelSpec, Box<dyn Transcriber>)> = vec![
+            (spec("first", 1.0), Box::new(Fixed::text("hello"))),
+            (spec("second", 1.0), Box::new(Fixed::text("world"))),
+        ];
+        let record = run_with_transcribers(
+            &corpus,
+            directory.path(),
+            1_000,
+            serde_json::Value::Null,
+            models,
+        )
+        .await
+        .unwrap();
+        let config = RunnerConfig {
+            window_ms: 1_000,
+            settings: serde_json::Value::Null,
+            stage: ModelStage::Asr,
+            mode: EvaluationMode::Consensus,
+            language_mode: LanguageMode::Given,
+            models: vec![model_config("first", 1.0), model_config("second", 2.0)],
+        };
+
+        let (rescored, excluded) = rescore_with_config_strict(&record, &config, false).unwrap();
+        assert_eq!(
+            rescored.systems["consensus"].keys().collect::<Vec<_>>(),
+            vec!["one"]
+        );
+        assert!(rescored.allowed_uses.contains_key("one"));
+        assert!(!rescored.allowed_uses.contains_key("two"));
+        assert_eq!(
+            excluded,
+            Some(ExcludedItems {
+                purpose: AllowedUse::Tuning,
+                items: 1,
+                sources: BTreeMap::from([("eval_only".into(), 1)]),
+            })
+        );
+        assert_eq!(rescored.excluded_by_allowed_uses, vec![excluded.unwrap()]);
+
+        let prior_exclusions = rescored.excluded_by_allowed_uses.clone();
+        let (rescored_again, excluded_again) =
+            rescore_with_config_strict(&rescored, &config, false).unwrap();
+        assert_eq!(excluded_again, None);
+        assert_eq!(rescored_again.excluded_by_allowed_uses, prior_exclusions);
+        assert_eq!(
+            rescored_again.systems["consensus"]
+                .keys()
+                .collect::<Vec<_>>(),
+            vec!["one"]
+        );
+
+        let error = rescore_with_config_strict(&record, &config, true).unwrap_err();
+        assert!(error.to_string().contains("strict"));
+        assert!(error.to_string().contains("eval_only"));
+
+        let mut missing_uses = record.clone();
+        missing_uses.allowed_uses.clear();
+        let error = rescore_with_config(&missing_uses, &config).unwrap_err();
+        assert!(matches!(
+            error,
+            RescoreError::AllowedUse(AllowedUseError::Empty { .. })
+        ));
+        assert!(error.to_string().contains("tuning"));
+    }
+
+    #[tokio::test]
+    async fn resume_clears_stale_tuning_exclusions_from_rescored_run() {
+        let directory = tempfile::tempdir().unwrap();
+        write_audio(&directory.path().join("one.wav"));
+        write_audio(&directory.path().join("two.wav"));
+        let mut corpus = two_item_corpus();
+        corpus.schema = 2;
+        corpus.sources = BTreeMap::from([
+            (
+                "open".into(),
+                Source {
+                    allowed_uses: vec![AllowedUse::Evaluation, AllowedUse::Tuning],
+                },
+            ),
+            (
+                "eval_only".into(),
+                Source {
+                    allowed_uses: vec![AllowedUse::Evaluation],
+                },
+            ),
+            (
+                "tuning_only".into(),
+                Source {
+                    allowed_uses: vec![AllowedUse::Tuning],
+                },
+            ),
+        ]);
+        corpus.items[0].source_id = Some("open".into());
+        corpus.items[1].source_id = Some("eval_only".into());
+        let mut third = corpus.items[1].clone();
+        third.id = "three".into();
+        third.session = "s3".into();
+        third.audio.path = "three.wav".into();
+        third.source_id = Some("tuning_only".into());
+        corpus.items.push(third);
+        let run_models = || -> Vec<(ModelSpec, Box<dyn Transcriber>)> {
+            vec![
+                (spec("first", 1.0), Box::new(Fixed::text("hello"))),
+                (spec("second", 1.0), Box::new(Fixed::text("world"))),
+            ]
+        };
+        let record = run_with_transcribers(
+            &corpus,
+            directory.path(),
+            1_000,
+            serde_json::Value::Null,
+            run_models(),
+        )
+        .await
+        .unwrap();
+        let config = RunnerConfig {
+            window_ms: 1_000,
+            settings: serde_json::Value::Null,
+            stage: ModelStage::Asr,
+            mode: EvaluationMode::Consensus,
+            language_mode: LanguageMode::Given,
+            models: vec![model_config("first", 1.0), model_config("second", 1.0)],
+        };
+        let (rescored, _) = rescore_with_config_strict(&record, &config, false).unwrap();
+        assert_eq!(
+            rescored.systems["consensus"].keys().collect::<Vec<_>>(),
+            vec!["one"]
+        );
+        assert!(
+            rescored
+                .excluded_by_allowed_uses
+                .iter()
+                .any(|entry| entry.purpose == AllowedUse::Tuning)
+        );
+
+        let resumed = run_with_transcribers_options(
+            &corpus,
+            directory.path(),
+            1_000,
+            serde_json::Value::Null,
+            run_models(),
+            RunOptions {
+                existing: Some(rescored),
+                ..RunOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            resumed.systems["consensus"].keys().collect::<Vec<_>>(),
+            vec!["one", "two"]
+        );
+        assert_eq!(
+            resumed.excluded_by_allowed_uses,
+            vec![ExcludedItems {
+                purpose: AllowedUse::Evaluation,
+                items: 1,
+                sources: BTreeMap::from([("tuning_only".into(), 1)]),
+            }]
+        );
     }
 
     #[tokio::test]
@@ -2339,5 +2758,37 @@ mod tests {
         assert_eq!(record.peak_gpu_memory_mb, None);
         assert!(record.diarization.is_empty());
         assert_eq!(record.systems["consensus"]["one"].latency_ms, None);
+        assert!(record.allowed_uses.is_empty());
+        assert!(!record.item_allows("one", AllowedUse::Tuning));
+        assert!(!record.item_allows("one", AllowedUse::Training));
+
+        let with_uses = serde_json::json!({
+            "corpus_version": "v1",
+            "window_ms": 30000,
+            "settings": null,
+            "models": [],
+            "allowed_uses": {
+                "one": {
+                    "source_id": "test",
+                    "allowed_uses": [
+                        "evaluation",
+                        "tuning",
+                        "training",
+                        "speaker_identification"
+                    ]
+                }
+            },
+            "systems": {}
+        });
+        let record: RunRecord = serde_json::from_value(with_uses).unwrap();
+        for purpose in [
+            AllowedUse::Evaluation,
+            AllowedUse::Tuning,
+            AllowedUse::Training,
+            AllowedUse::SpeakerIdentification,
+        ] {
+            assert!(record.item_allows("one", purpose), "{}", purpose.as_str());
+        }
+        assert!(!record.item_allows("missing", AllowedUse::Evaluation));
     }
 }

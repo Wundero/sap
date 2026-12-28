@@ -131,6 +131,10 @@ target/debug/sap-asr-eval run \
 
 The filter selects items from the same manifest as the full run, so quick checks and full
 corpus runs stay aligned. Reports resolve fetched reference files with `--data-dir`.
+Every command that uses corpus items also applies the manifest's allowed uses: disallowed
+items are left out and summarized by source, `--strict` fails when any are left out, and an
+empty selection fails. Reports made from filtered data say so and compare the same items on
+both sides.
 
 A run uses the production HTTP transcribers, `MultiModelTranscriber`, and
 `ChunkedTranscriber`. Recording wrappers save each model's output during the same run that
@@ -153,6 +157,15 @@ target/debug/sap-asr-eval report \
   --corpus eval/corpus/pilot-v3.json --run /srv/sap-eval/runs/current.json \
   --models eval/models.example.json
 ```
+
+Saved runs record each item's allowed uses. `rescore` and `report --models` include only
+items whose recorded uses allow `tuning`; older run files with no recorded uses are refused
+for tuning. By default disallowed items are left out and the command prints how many and
+from which sources; pass `--strict` to fail instead. If no item remains, the command fails.
+There is no flag to override the check: change the manifest to change permission. `run`,
+`e2e`, `report`, and `compare` likewise include only items allowed for `evaluation`.
+Reports made from filtered data include `excluded_by_allowed_uses` in JSON and a
+`Filtered data:` line in text, and comparisons use the same filtered items on both sides.
 
 Run files contain item-level hypotheses. Do not share them for restricted corpora. The text
 and JSON reports contain only aggregate counts and scores.
@@ -192,7 +205,8 @@ target/debug/sap-asr-eval e2e \
 ```
 
 Every selected item is uploaded as a file in bounded chunks with streaming checksum
-verification, so long recordings do not need to fit in one request. Live sessions are
+verification, so long recordings do not need to fit in one request. `e2e` applies the same
+evaluation allowed-use filter and `--strict` behavior as `run`. Live sessions are
 also covered over the session WebSocket for the selected quick subset (or the first
 selected item when no quick subset applies). A WebM/Opus variant is tested from the
 manifest when present, otherwise the first short item is transcoded to WebM/Opus with
@@ -354,8 +368,12 @@ manifests, but new corpora and sources must use schema 2.
   `tuning` (weights, thresholds, and other settings), `training` (including fine-tuning and
   validation during training), and `speaker_identification`. Every schema 2 item names a
   `source_id`; an item may set its own `allowed_uses` to narrow the source list, never to
-  widen it. Unlisted uses are refused by `Corpus::item_allows`; tool enforcement follows in
-  #59. Existing FLEURS and AMI items are CC BY 4.0 and allow all four uses.
+  widen it. All tools enforce this through the shared check in `Corpus::item_allows` /
+  `RunRecord::item_allows`: `run`, `e2e`, `report`, and `compare` require `evaluation`;
+  `rescore` and `report --models` require `tuning`. Missing recorded uses are refused for
+  tuning and training. There is no override flag; editing the manifest changes permission.
+  Data must also be in the `dev` split before it may choose tuning settings. Existing
+  FLEURS and AMI items are CC BY 4.0 and allow all four uses.
 - Optional `speaker_count`, segment `speaker`/`start_ms`/`end_ms`, and segment `words` with
   start and end times hold speaker turns and timing for checks that need them. They may be
   omitted; `ItemFilter` and `checks::item_checks` show which information is available.
@@ -375,6 +393,11 @@ manifests, but new corpora and sources must use schema 2.
 The public manifest only documents accepted license terms. Verify the terms before adding
 an item; the validator cannot decide whether a license is suitable. A source without an
 `allowed_uses` list fails validation.
+
+Future tools that change a model or setting must call the same allowed-use check. This
+includes choosing ROVER weights or the review threshold, the evaluation gate and shadow
+mode, exporting fine-tuning data (including validation data), and enrolled-speaker tests.
+Do not add an override flag to bypass a permission; edit the corpus manifest instead.
 
 ## Languages
 

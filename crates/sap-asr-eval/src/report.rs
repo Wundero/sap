@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::manifest::{Corpus, ReferenceKind, Split};
+use crate::manifest::{AllowedUse, AllowedUseError, Corpus, ExcludedItems, ReferenceKind, Split};
 use crate::normalize::{NORMALIZATION_VERSION, ScoringUnit, same_language, scoring_unit};
 use crate::runner::{LanguageMode, RunRecord};
 use crate::score::{Counts, score_item};
@@ -177,6 +177,9 @@ pub struct Report {
     pub tolerance: f64,
     /// Items excluded because their reference was model-generated.
     pub excluded_model_references: usize,
+    /// Items left out by allowed-use checks applied to this report.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_by_allowed_uses: Vec<ExcludedItems>,
     /// Missing expected groups when the manifest declares coverage.
     pub coverage_gaps: Option<Vec<CoverageGap>>,
     /// System results in display order.
@@ -239,6 +242,9 @@ pub enum ReportError {
         /// Systems present in the run.
         systems: Vec<String>,
     },
+    /// Allowed-use filtering failed.
+    #[error(transparent)]
+    AllowedUse(#[from] AllowedUseError),
 }
 
 /// Scores all items in a run, optionally comparing with a baseline.
@@ -259,6 +265,18 @@ pub fn report_split(
     tolerance: f64,
     split: Option<Split>,
 ) -> Result<Report, ReportError> {
+    report_split_strict(corpus, run, baseline, tolerance, split, false)
+}
+
+/// Scores one split, failing in strict mode when allowed-use filtering excludes items.
+pub fn report_split_strict(
+    corpus: &Corpus,
+    run: &RunRecord,
+    baseline: Option<&RunRecord>,
+    tolerance: f64,
+    split: Option<Split>,
+    strict: bool,
+) -> Result<Report, ReportError> {
     if run.corpus_version != corpus.version {
         return Err(ReportError::RunCorpusMismatch {
             run: run.corpus_version.clone(),
@@ -273,6 +291,24 @@ pub fn report_split(
             manifest: corpus.version.clone(),
         });
     }
+    let (mut filtered_corpus, evaluation_excluded) =
+        corpus.filter_allowed(AllowedUse::Evaluation, strict)?;
+    let mut excluded_by_allowed_uses: Vec<ExcludedItems> =
+        evaluation_excluded.into_iter().collect();
+    let prior_purposes: Vec<AllowedUse> = run
+        .excluded_by_allowed_uses
+        .iter()
+        .map(|excluded| excluded.purpose)
+        .filter(|purpose| *purpose != AllowedUse::Evaluation)
+        .collect();
+    for purpose in prior_purposes {
+        let (filtered, excluded) = run.filter_corpus_for_use(&filtered_corpus, purpose, strict)?;
+        filtered_corpus = filtered;
+        if let Some(excluded) = excluded {
+            excluded_by_allowed_uses.push(excluded);
+        }
+    }
+    let corpus = &filtered_corpus;
     let tolerance = tolerance.max(0.0);
     let excluded_model_references = corpus
         .items
@@ -465,6 +501,7 @@ pub fn report_split(
         normalization_version: NORMALIZATION_VERSION.into(),
         tolerance,
         excluded_model_references,
+        excluded_by_allowed_uses,
         coverage_gaps,
         systems,
     })
@@ -704,6 +741,9 @@ pub struct SideBySideReport {
     pub split: Option<Split>,
     /// Version of the text normalization rules.
     pub normalization_version: String,
+    /// Items left out by allowed-use checks applied to this comparison.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_by_allowed_uses: Vec<ExcludedItems>,
     /// One entry per saved run in command order.
     pub runs: Vec<SideBySideRun>,
     /// Per-group WER side by side for all runs.
@@ -772,6 +812,43 @@ pub fn compare_runs(
     tolerance: f64,
     split: Option<Split>,
 ) -> Result<SideBySideReport, ReportError> {
+    compare_runs_strict(corpus, runs, system, tolerance, split, false)
+}
+
+/// Compares saved runs side by side, failing in strict mode when items are excluded.
+pub fn compare_runs_strict(
+    corpus: &Corpus,
+    runs: &[(String, &RunRecord)],
+    system: Option<&str>,
+    tolerance: f64,
+    split: Option<Split>,
+    strict: bool,
+) -> Result<SideBySideReport, ReportError> {
+    let (mut filtered_corpus, evaluation_excluded) =
+        corpus.filter_allowed(AllowedUse::Evaluation, strict)?;
+    let mut excluded_by_allowed_uses: Vec<ExcludedItems> =
+        evaluation_excluded.into_iter().collect();
+    let prior_purposes: BTreeSet<AllowedUse> = runs
+        .iter()
+        .flat_map(|(_, run)| run.excluded_by_allowed_uses.iter())
+        .map(|excluded| excluded.purpose)
+        .filter(|purpose| *purpose != AllowedUse::Evaluation)
+        .collect();
+    for purpose in prior_purposes {
+        for (_, run) in runs.iter().filter(|(_, run)| {
+            run.excluded_by_allowed_uses
+                .iter()
+                .any(|excluded| excluded.purpose == purpose)
+        }) {
+            let (filtered, excluded) =
+                run.filter_corpus_for_use(&filtered_corpus, purpose, strict)?;
+            filtered_corpus = filtered;
+            if let Some(excluded) = excluded {
+                excluded_by_allowed_uses.push(excluded);
+            }
+        }
+    }
+    let corpus = &filtered_corpus;
     let mut side_by_side_runs = Vec::new();
     let mut selected_by_run = Vec::new();
     let mut group_order = Vec::<(String, String, ScoringUnit)>::new();
@@ -850,6 +927,7 @@ pub fn compare_runs(
         corpus_version: corpus.version.clone(),
         split,
         normalization_version: NORMALIZATION_VERSION.into(),
+        excluded_by_allowed_uses,
         runs: side_by_side_runs,
         groups,
     })
@@ -899,6 +977,9 @@ impl SideBySideReport {
             "Corpus {} split {} side-by-side (normalization v{})\n",
             self.corpus_version, split, self.normalization_version
         );
+        for excluded in &self.excluded_by_allowed_uses {
+            output.push_str(&format!("Filtered data: {}\n", excluded.message()));
+        }
         let columns: Vec<String> = self
             .runs
             .iter()
@@ -1116,6 +1197,9 @@ impl Report {
                 self.excluded_model_references
             ));
         }
+        for excluded in &self.excluded_by_allowed_uses {
+            output.push_str(&format!("Filtered data: {}\n", excluded.message()));
+        }
         if let Some(gaps) = &self.coverage_gaps {
             if gaps.is_empty() {
                 output.push_str("Coverage: all expected groups present\n");
@@ -1227,7 +1311,8 @@ mod tests {
     use super::*;
     use crate::capture::{CapturedTranscript, SystemResult};
     use crate::manifest::{
-        Access, AudioSource, Coverage, Item, License, Origin, Reference, Segment, Split, Tags,
+        Access, AudioSource, Coverage, Item, License, Origin, Reference, Segment, Source, Split,
+        Tags,
     };
     use crate::runner::{ModelKind, ModelSpec};
 
@@ -1315,6 +1400,8 @@ mod tests {
                 languages: None,
                 manifest: None,
             }],
+            allowed_uses: corpus.recorded_uses(),
+            excluded_by_allowed_uses: Vec::new(),
             systems: BTreeMap::from([
                 (
                     "one".into(),
@@ -1589,6 +1676,195 @@ mod tests {
         run.language_mode = LanguageMode::Given;
         let given = crate::report::report(&corpus, &run, None, 0.0).unwrap();
         assert!(given.systems[0].language_detection.is_none());
+    }
+
+    #[test]
+    fn report_filters_evaluation_uses_says_so_and_compares_same_items() {
+        let mut corpus = corpus();
+        corpus.schema = 2;
+        corpus.sources = BTreeMap::from([
+            (
+                "open".into(),
+                Source {
+                    allowed_uses: vec![AllowedUse::Evaluation, AllowedUse::Tuning],
+                },
+            ),
+            (
+                "restricted".into(),
+                Source {
+                    allowed_uses: vec![AllowedUse::Tuning],
+                },
+            ),
+        ]);
+        for item in &mut corpus.items {
+            item.source_id = Some("open".into());
+        }
+        corpus.items[3].source_id = Some("restricted".into());
+        let current = run(&corpus, "hello world", "hello world");
+        let baseline = run(&corpus, "hello", "hello");
+        let generated = report(&corpus, &current, Some(&baseline), 0.0).unwrap();
+        assert_eq!(
+            generated.excluded_by_allowed_uses,
+            vec![ExcludedItems {
+                purpose: AllowedUse::Evaluation,
+                items: 1,
+                sources: BTreeMap::from([("restricted".into(), 1)]),
+            }]
+        );
+        let consensus = generated
+            .systems
+            .iter()
+            .find(|system| system.name == "consensus")
+            .unwrap();
+        assert_eq!(consensus.missing_items, 0);
+        let group = &consensus.groups[0];
+        assert_eq!(group.sessions, 3);
+        let baseline_comparison = group.baseline.as_ref().unwrap();
+        assert_eq!(baseline_comparison.items_compared, 3);
+        assert_eq!(baseline_comparison.sessions_compared, 3);
+        let text = generated.render_text();
+        assert!(text.contains("Filtered data:"));
+        assert!(text.contains("evaluation"));
+        assert!(text.contains("restricted=1"));
+
+        let error = report_split_strict(
+            &corpus,
+            &current,
+            Some(&baseline),
+            0.0,
+            Some(Split::Test),
+            true,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            ReportError::AllowedUse(AllowedUseError::Excluded(_))
+        ));
+        assert!(error.to_string().contains("restricted"));
+
+        let mut only_restricted = corpus.clone();
+        only_restricted.items.retain(|item| item.id == "d");
+        let error = report(&only_restricted, &current, None, 0.0).unwrap_err();
+        assert!(matches!(
+            error,
+            ReportError::AllowedUse(AllowedUseError::Empty { .. })
+        ));
+        assert!(error.to_string().contains("evaluation"));
+        assert!(error.to_string().contains("restricted"));
+    }
+
+    #[test]
+    fn report_honors_saved_tuning_filter_and_compares_same_items() {
+        let mut corpus = corpus();
+        corpus.items.truncate(2);
+        corpus.schema = 2;
+        corpus.sources = BTreeMap::from([
+            (
+                "open".into(),
+                Source {
+                    allowed_uses: vec![AllowedUse::Evaluation, AllowedUse::Tuning],
+                },
+            ),
+            (
+                "eval_only".into(),
+                Source {
+                    allowed_uses: vec![AllowedUse::Evaluation],
+                },
+            ),
+        ]);
+        corpus.items[0].source_id = Some("open".into());
+        corpus.items[1].source_id = Some("eval_only".into());
+        let baseline = run(&corpus, "hello", "hello");
+        let mut rescored = run(&corpus, "hello world", "hello world");
+        for items in rescored.systems.values_mut() {
+            items.retain(|item_id, _| item_id == "a");
+        }
+        rescored.allowed_uses.retain(|item_id, _| item_id == "a");
+        rescored.excluded_by_allowed_uses.push(ExcludedItems {
+            purpose: AllowedUse::Tuning,
+            items: 1,
+            sources: BTreeMap::from([("eval_only".into(), 1)]),
+        });
+        let report = report(&corpus, &rescored, Some(&baseline), 0.0).unwrap();
+        assert_eq!(
+            report.excluded_by_allowed_uses,
+            vec![ExcludedItems {
+                purpose: AllowedUse::Tuning,
+                items: 1,
+                sources: BTreeMap::from([("eval_only".into(), 1)]),
+            }]
+        );
+        let consensus = report
+            .systems
+            .iter()
+            .find(|system| system.name == "consensus")
+            .unwrap();
+        assert_eq!(consensus.missing_items, 0);
+        let group = &consensus.groups[0];
+        assert_eq!(group.sessions, 1);
+        assert_eq!(group.baseline.as_ref().unwrap().items_compared, 1);
+        let text = report.render_text();
+        assert!(text.contains("Filtered data:"));
+        assert!(text.contains("tuning"));
+        assert!(text.contains("eval_only=1"));
+    }
+
+    #[test]
+    fn side_by_side_uses_same_filtered_items_for_every_run() {
+        let mut corpus = corpus();
+        corpus.items.truncate(2);
+        corpus.schema = 2;
+        corpus.sources = BTreeMap::from([
+            (
+                "open".into(),
+                Source {
+                    allowed_uses: vec![AllowedUse::Evaluation, AllowedUse::Tuning],
+                },
+            ),
+            (
+                "eval_only".into(),
+                Source {
+                    allowed_uses: vec![AllowedUse::Evaluation],
+                },
+            ),
+        ]);
+        corpus.items[0].source_id = Some("open".into());
+        corpus.items[1].source_id = Some("eval_only".into());
+        let full = run(&corpus, "hello world", "hello world");
+        let mut filtered = run(&corpus, "hello", "hello");
+        for items in filtered.systems.values_mut() {
+            items.retain(|item_id, _| item_id == "a");
+        }
+        filtered.allowed_uses.retain(|item_id, _| item_id == "a");
+        filtered.excluded_by_allowed_uses.push(ExcludedItems {
+            purpose: AllowedUse::Tuning,
+            items: 1,
+            sources: BTreeMap::from([("eval_only".into(), 1)]),
+        });
+        let comparison = compare_runs(
+            &corpus,
+            &[("filtered".into(), &filtered), ("full".into(), &full)],
+            None,
+            0.0,
+            Some(Split::Test),
+        )
+        .unwrap();
+        assert_eq!(
+            comparison.excluded_by_allowed_uses,
+            vec![ExcludedItems {
+                purpose: AllowedUse::Tuning,
+                items: 1,
+                sources: BTreeMap::from([("eval_only".into(), 1)]),
+            }]
+        );
+        assert_eq!(comparison.groups.len(), 1);
+        for value in &comparison.groups[0].runs {
+            assert_eq!(value.sessions, 1);
+            assert_eq!(value.counts.unwrap().ref_words, 2);
+        }
+        let text = comparison.render_text();
+        assert!(text.contains("Filtered data:"));
+        assert!(text.contains("eval_only=1"));
     }
 
     #[test]

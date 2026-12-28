@@ -7,6 +7,7 @@ WORKDIR /app
 ENV UV_COMPILE_BYTECODE=1
 ENV UV_LINK_MODE=copy
 COPY pyproject.toml uv.lock .python-version ./
+COPY orjson_compat ./orjson_compat
 RUN uv sync --frozen --no-dev --extra model
 # Fail image builds if the pinned vLLM/vLLM-Omni pair cannot import together.
 RUN CUDA_VISIBLE_DEVICES="" uv run --frozen --no-dev --extra model python -c \

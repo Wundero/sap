@@ -852,6 +852,10 @@ async fn handle_conversation_socket(
     let mut pending: Option<Message> = None;
 
     loop {
+        if state.shutdown.is_draining() {
+            crate::session::send_reconnect(&mut socket).await;
+            break;
+        }
         if expires_at.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) {
             let _ = crate::session::send(
                 &mut socket,
@@ -1081,6 +1085,7 @@ async fn run_agent_turn(
     text: &str,
     user_ref: Option<&str>,
 ) -> Option<Message> {
+    let mut shutdown = state.shutdown.subscribe();
     let Some(agent) = &state.agent else {
         let _ = crate::session::send(
             socket,
@@ -1135,6 +1140,10 @@ async fn run_agent_turn(
     let mut sentences = Vec::new();
     loop {
         let sentence = tokio::select! {
+            biased;
+            () = crate::shutdown::wait_for_drain(&mut shutdown) => {
+                return Some(Message::Close(None));
+            }
             sentence = sentence_rx.recv() => match sentence {
                 Some(Ok(sentence)) => sentence,
                 Some(Err(error)) => {
@@ -1199,6 +1208,10 @@ async fn run_agent_turn(
         .await;
         loop {
             tokio::select! {
+                biased;
+                () = crate::shutdown::wait_for_drain(&mut shutdown) => {
+                    return Some(Message::Close(None));
+                }
                 chunk = audio.stream.next() => match chunk {
                     Some(Ok(bytes)) => {
                         if socket.send(Message::Binary(bytes)).await.is_err() {

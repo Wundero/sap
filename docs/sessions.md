@@ -109,6 +109,20 @@ Draft messages may include a stable `draft_id` and monotonically increasing `rev
 
 This closes the session and replies `closed`.
 
+On graceful server shutdown, live recording, session, events, and conversation streams receive:
+
+```json
+{
+  "type": "error",
+  "code": "server_shutting_down",
+  "message": "server is shutting down; reconnect to resume",
+  "fatal": true,
+  "reconnect": true
+}
+```
+
+The server then closes the WebSocket. Chunks are acknowledged only after they are durably stored, so reconnecting and resuming from the acknowledged watermark loses no acknowledged audio.
+
 ## Closing and final processing
 
 Closing a session creates one job per `(stream_id, channel_index)` that has audio. Each

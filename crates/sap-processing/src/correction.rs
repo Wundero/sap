@@ -311,9 +311,11 @@ mod tests {
                             estimated: false,
                         })
                         .collect(),
+                    keyterms: Vec::new(),
                 })
                 .collect(),
             skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 
@@ -335,12 +337,14 @@ mod tests {
                     estimated: false,
                 })
                 .collect(),
+            keyterms: Vec::new(),
         };
         Transcript {
             status: TranscriptStatus::Final,
             language: Some("en".into()),
             utterances: vec![utterance],
             skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 
@@ -429,8 +433,10 @@ mod tests {
                 text: "helo world".into(),
                 speaker: None,
                 words: Vec::new(),
+                keyterms: Vec::new(),
             }],
             skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
         };
         let spans = diff_fast_vs_accurate(&fast, &accurate(&["hello", "world"]));
         assert_eq!(spans.len(), 1);

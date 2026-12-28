@@ -512,7 +512,7 @@ pub(crate) struct CreateJob {
     #[schema(value_type = Uuid)]
     audio_id: AudioObjectId,
     #[serde(default)]
-    #[schema(value_type = crate::wire::PolicyInput)]
+    #[schema(value_type = crate::wire::TranscribePolicy)]
     policy: Value,
     #[serde(default)]
     #[schema(nullable = false)]
@@ -558,6 +558,7 @@ async fn create_job(
     } else {
         request.policy
     };
+    sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
     let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
     crate::speaker_sources::validate_policy(&state, owner, &mut policy, &requirements).await?;
     crate::compliance::validate_backends(&state, &requirements).await?;

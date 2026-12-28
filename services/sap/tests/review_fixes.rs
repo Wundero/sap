@@ -49,9 +49,10 @@ impl Transcriber for FakeLive {
                 text: "hey there".into(),
                 speaker: None,
                 words: Vec::new(),
+                keyterms: Vec::new(),
             }],
-
             skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
         })
     }
 }

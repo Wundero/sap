@@ -28,7 +28,7 @@ pub(crate) struct CreateConversation {
     #[serde(default = "default_media_type")]
     media_type: String,
     #[serde(default)]
-    #[schema(value_type = crate::wire::PolicyInput)]
+    #[schema(value_type = crate::wire::TranscribePolicy)]
     policy: Value,
     #[serde(default)]
     #[schema(value_type = Option<crate::wire::RollingCorrectionConfig>)]
@@ -110,6 +110,7 @@ pub(crate) async fn create_conversation(
         request.rolling_correction.clone(),
     )
     .map_err(ApiError::BadRequest)?;
+    sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
     let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
     crate::speaker_sources::validate_policy(&state, owner, &mut policy, &requirements).await?;
     crate::compliance::validate_backends(&state, &requirements).await?;

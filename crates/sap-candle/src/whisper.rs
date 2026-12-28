@@ -147,6 +147,7 @@ impl WhisperOutput {
             language: self.language,
             utterances,
             skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 }
@@ -183,6 +184,7 @@ fn utterance_from_segment(segment: &WhisperSegment) -> Utterance {
         text: tokens.join(" "),
         speaker: None,
         words,
+        keyterms: Vec::new(),
     }
 }
 

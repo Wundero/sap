@@ -20,6 +20,7 @@ import logging
 import os
 import struct
 import sys
+import threading
 from typing import Any, Iterator, Optional
 
 import uvicorn
@@ -53,6 +54,7 @@ async def require_internal_token(request: Request, call_next):
 engine = None
 engine_path: Optional[str] = None
 model_loaded = False
+_engine_lock = threading.RLock()
 
 DEFAULT_MODEL_PATH = "/models/chatterbox-multilingual-v3"
 DEFAULT_FINETUNE_PATH = "/models/chatterbox-finetunes"
@@ -227,6 +229,55 @@ def _generate_with_engine(engine: Any, text: str, language: Optional[str]) -> It
         yield pcm[i:i + chunk_bytes]
 
 
+def _patch_offline_cangjie() -> None:
+    """Load ``Cangjie5_TC.json`` from the checkpoint instead of the Hub.
+
+    chatterbox-tts 0.1.7 calls ``hf_hub_download(cache_dir=ckpt_dir)``, which
+    expects the Hugging Face cache layout rather than the flat file staged
+    under MODEL_PATH and fails under ``HF_HUB_OFFLINE=1``. Redirect that
+    filename to the staged file (falling back to MODEL_PATH for finetunes) so
+    Chinese tokenization never touches the network.
+    """
+    from chatterbox.models.tokenizers import tokenizer as tokenizer_module
+
+    original = getattr(
+        tokenizer_module, "_sap_original_hf_hub_download",
+        tokenizer_module.hf_hub_download,
+    )
+
+    def local_hf_hub_download(*args, **kwargs):
+        if kwargs.get("filename") == "Cangjie5_TC.json":
+            candidates = []
+            cache_dir = kwargs.get("cache_dir")
+            if cache_dir:
+                candidates.append(os.path.join(str(cache_dir), "Cangjie5_TC.json"))
+            candidates.append(
+                os.path.join(os.environ.get("MODEL_PATH", DEFAULT_MODEL_PATH),
+                             "Cangjie5_TC.json")
+            )
+            for candidate in candidates:
+                if os.path.isfile(candidate):
+                    return candidate
+            raise FileNotFoundError(
+                "Cangjie5_TC.json not staged under checkpoint or MODEL_PATH"
+            )
+        return original(*args, **kwargs)
+
+    tokenizer_module.hf_hub_download = local_hf_hub_download
+    tokenizer_module._sap_original_hf_hub_download = original
+
+
+def _release_engine(old_engine: Any) -> None:
+    """Drop the previous engine reference and release CUDA cache."""
+    del old_engine
+    try:
+        import torch
+    except ImportError:
+        return
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
 def load_model(language: Optional[str] = None):
     """Load the selected local Chatterbox checkpoint via ``from_local``.
 
@@ -235,20 +286,39 @@ def load_model(language: Optional[str] = None):
     without chatterbox installed.
     """
     global engine, engine_path, model_loaded
-    model_path = resolve_checkpoint(language)
-    if model_loaded and engine is not None and engine_path == model_path:
-        return
-    logger.info(f"Loading Chatterbox model from {model_path}...")
-    try:
-        from chatterbox.mtl_tts import ChatterboxMultilingualTTS
-        loaded = ChatterboxMultilingualTTS.from_local(model_path, "cuda")
-    except Exception as e:
-        logger.error(f"Failed to load model: {e}")
-        raise
-    engine = loaded
-    engine_path = model_path
-    model_loaded = True
-    logger.info("Model loaded successfully")
+    with _engine_lock:
+        model_path = resolve_checkpoint(language)
+        if model_loaded and engine is not None and engine_path == model_path:
+            return
+        logger.info(f"Loading Chatterbox model from {model_path}...")
+        try:
+            from chatterbox.mtl_tts import ChatterboxMultilingualTTS
+            _patch_offline_cangjie()
+        except Exception as e:
+            logger.error(f"Failed to load model: {e}")
+            raise
+        old_engine = engine
+        engine = None
+        engine_path = None
+        model_loaded = False
+        if old_engine is not None:
+            _release_engine(old_engine)
+        try:
+            loaded = ChatterboxMultilingualTTS.from_local(model_path, "cuda")
+            tokenizer = getattr(loaded, "tokenizer", None)
+            converter = getattr(tokenizer, "cangjie_converter", None)
+            if converter is not None and not getattr(converter, "word2cj", None):
+                raise RuntimeError(
+                    "Chinese Cangjie mapping failed to load; "
+                    "stage Cangjie5_TC.json with the model weights"
+                )
+        except Exception as e:
+            logger.error(f"Failed to load model: {e}")
+            raise
+        engine = loaded
+        engine_path = model_path
+        model_loaded = True
+        logger.info("Model loaded successfully")
 
 
 def synthesize(text: str, voice: str, language: Optional[str],
@@ -263,13 +333,15 @@ def synthesize(text: str, voice: str, language: Optional[str],
     the wire format is always PCM (WAV container).
     """
     target = resolve_checkpoint(language)
-    if engine is None or (engine_path is not None and engine_path != target):
-        load_model(language)
-    if engine is None:
+    with _engine_lock:
+        if engine is None or engine_path != target:
+            load_model(language)
+        loaded_engine = engine if engine_path == target else None
+    if loaded_engine is None:
         raise RuntimeError("engine not loaded; call load_model() first")
-    sample_rate = _engine_sample_rate(engine)
+    sample_rate = _engine_sample_rate(loaded_engine)
     yield wav_header(sample_rate=sample_rate)
-    yield from _generate_with_engine(engine, text, language)
+    yield from _generate_with_engine(loaded_engine, text, language)
 
 
 @app.get("/health")
@@ -283,20 +355,19 @@ async def audio_speech(request: SpeechRequest):
         raise HTTPException(status_code=400, detail="Input text is empty")
 
     target = resolve_checkpoint(request.language)
-    needs_load = not model_loaded or (
-        engine is not None and engine_path is not None
-        and engine_path != target
-    )
+    with _engine_lock:
+        needs_load = (
+            not model_loaded or engine is None or engine_path != target
+        )
     if needs_load:
         try:
             load_model(request.language)
         except Exception as e:
             logger.error(f"Failed to load model: {e}")
 
-    if not model_loaded or (
-        engine is not None and engine_path is not None
-        and engine_path != target
-    ):
+    with _engine_lock:
+        ready = model_loaded and engine is not None and engine_path == target
+    if not ready:
         raise HTTPException(status_code=503, detail="Model not loaded")
 
     if request.response_format not in ("wav", "ogg"):

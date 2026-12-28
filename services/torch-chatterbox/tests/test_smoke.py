@@ -107,7 +107,7 @@ def test_speech_empty_input_returns_400():
 
 def test_speech_model_unloaded_returns_503(monkeypatch):
     """Valid request with unloadable model -> 503."""
-    monkeypatch.setattr(serve, "load_model", lambda: None)
+    monkeypatch.setattr(serve, "load_model", lambda *a, **k: None)
     response = client.post("/v1/audio/speech", json=_speech_payload())
     assert response.status_code == 503
 
@@ -137,6 +137,8 @@ def test_speech_rejects_unknown_field(monkeypatch):
 def test_speech_streams_audio_from_mocked_synthesize(monkeypatch):
     """Mocked synthesize -> 200 with WAV header + PCM chunks streamed."""
     monkeypatch.setattr(serve, "model_loaded", True)
+    monkeypatch.setattr(serve, "engine", _FakeEngine())
+    monkeypatch.setattr(serve, "engine_path", MODEL_PATH)
     header = serve.wav_header()
     pcm = b"\x00\x00\x01\x00" * 64
 
@@ -157,6 +159,8 @@ def test_speech_streams_audio_from_mocked_synthesize(monkeypatch):
 def test_speech_ogg_media_type(monkeypatch):
     """response_format='ogg' -> Content-Type audio/ogg."""
     monkeypatch.setattr(serve, "model_loaded", True)
+    monkeypatch.setattr(serve, "engine", _FakeEngine())
+    monkeypatch.setattr(serve, "engine_path", MODEL_PATH)
     monkeypatch.setattr(serve, "synthesize",
                         lambda *a, **k: iter([serve.wav_header()]))
     response = client.post("/v1/audio/speech",
@@ -203,8 +207,26 @@ def _install_fake_chatterbox(monkeypatch, from_local):
     mtl_tts.ChatterboxMultilingualTTS = type(
         "ChatterboxMultilingualTTS", (), {"from_local": staticmethod(from_local)}
     )
+    models = types.ModuleType("chatterbox.models")
+    models.__path__ = []
+    tokenizers = types.ModuleType("chatterbox.models.tokenizers")
+    tokenizers.__path__ = []
+    tokenizer_module = types.ModuleType("chatterbox.models.tokenizers.tokenizer")
+
+    def _unexpected_hf_download(*args, **kwargs):
+        raise AssertionError("unexpected Hugging Face download")
+
+    tokenizer_module.hf_hub_download = _unexpected_hf_download
+    tokenizers.tokenizer = tokenizer_module
+    models.tokenizers = tokenizers
+    package.models = models
     monkeypatch.setitem(sys.modules, "chatterbox", package)
     monkeypatch.setitem(sys.modules, "chatterbox.mtl_tts", mtl_tts)
+    monkeypatch.setitem(sys.modules, "chatterbox.models", models)
+    monkeypatch.setitem(sys.modules, "chatterbox.models.tokenizers", tokenizers)
+    monkeypatch.setitem(
+        sys.modules, "chatterbox.models.tokenizers.tokenizer", tokenizer_module
+    )
 
 
 class _FakeEngine:
@@ -279,6 +301,81 @@ def test_load_model_falls_back_when_finetune_absent(monkeypatch, tmp_path):
     serve.load_model("hi")
 
     assert calls == [(str(general), "cuda")]
+
+
+def test_chinese_tokenizer_reads_staged_cangjie_offline(monkeypatch, tmp_path):
+    """Cangjie mapping resolves to flat staged files without Hub downloads."""
+    general = tmp_path / "general"
+    finetune = tmp_path / "finetunes" / "zh-cmn"
+    general.mkdir(parents=True)
+    finetune.mkdir(parents=True)
+    cangjie = general / "Cangjie5_TC.json"
+    cangjie.write_text("[]", encoding="utf-8")
+    monkeypatch.setenv("MODEL_PATH", str(general))
+    monkeypatch.setenv("FINETUNE_PATH", str(tmp_path / "finetunes"))
+    monkeypatch.setattr(serve, "_release_engine", lambda engine: None)
+    resolved = []
+
+    def from_local(ckpt_dir, device):
+        tokenizer_module = sys.modules["chatterbox.models.tokenizers.tokenizer"]
+        resolved.append(tokenizer_module.hf_hub_download(
+            repo_id="ResembleAI/chatterbox",
+            filename="Cangjie5_TC.json",
+            cache_dir=ckpt_dir,
+        ))
+        return _FakeEngine()
+
+    _install_fake_chatterbox(monkeypatch, from_local)
+    serve.load_model("ar")
+    serve.load_model("zh-cmn")
+
+    assert resolved == [str(cangjie), str(cangjie)]
+
+
+def test_load_model_switch_releases_previous_engine(monkeypatch, tmp_path):
+    """Switching checkpoints releases the old engine before loading the new one."""
+    general = tmp_path / "general"
+    finetune = tmp_path / "finetunes" / "hi"
+    general.mkdir(parents=True)
+    finetune.mkdir(parents=True)
+    monkeypatch.setenv("MODEL_PATH", str(general))
+    monkeypatch.setenv("FINETUNE_PATH", str(tmp_path / "finetunes"))
+    engines = []
+
+    def from_local(ckpt_dir, device):
+        engine = _FakeEngine()
+        engines.append(engine)
+        return engine
+
+    released = []
+    monkeypatch.setattr(serve, "_release_engine", released.append)
+    _install_fake_chatterbox(monkeypatch, from_local)
+    serve.load_model("ar")
+    serve.load_model("hi")
+
+    assert released == [engines[0]]
+    assert serve.engine is engines[1]
+    assert serve.engine_path == str(finetune)
+
+
+def test_load_model_fails_when_cangjie_mapping_missing(monkeypatch, tmp_path):
+    """An empty Chinese converter is rejected instead of silently degrading."""
+    general = tmp_path / "general"
+    general.mkdir()
+    monkeypatch.setenv("MODEL_PATH", str(general))
+    engine = _FakeEngine()
+    engine.tokenizer = types.SimpleNamespace(
+        cangjie_converter=types.SimpleNamespace(word2cj={})
+    )
+
+    def from_local(ckpt_dir, device):
+        return engine
+
+    _install_fake_chatterbox(monkeypatch, from_local)
+    with pytest.raises(RuntimeError, match="Cangjie"):
+        serve.load_model()
+    assert serve.model_loaded is False
+    assert serve.engine is None
 
 
 def test_load_model_failure_is_raised(monkeypatch, tmp_path):

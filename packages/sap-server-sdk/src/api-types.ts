@@ -1222,7 +1222,9 @@ export interface components {
             uploaded_bytes: number;
         };
         RecordingEvent: {
-            data: unknown;
+            data: {
+                [key: string]: unknown;
+            };
             /** Format: int64 */
             id: number;
             type: string;

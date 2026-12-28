@@ -398,7 +398,7 @@ pub(crate) struct CreatedRecording {
 pub(crate) struct RecordingEvent {
     pub id: i64,
     pub r#type: String,
-    #[schema(value_type = Value)]
+    #[schema(schema_with = crate::wire::free_form_object)]
     pub data: Value,
 }
 

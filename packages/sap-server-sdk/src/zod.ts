@@ -312,7 +312,7 @@ export const RecordingSchema = z.object({
 }).loose();
 
 export const RecordingEventSchema = z.object({
-  data: z.unknown(),
+  data: z.record(z.string(), z.unknown()),
   id: z.number().int(),
   type: z.string()
 }).loose();

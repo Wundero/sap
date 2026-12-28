@@ -1179,7 +1179,10 @@
       },
       "RecordingEvent": {
         "properties": {
-          "data": {},
+          "data": {
+            "additionalProperties": true,
+            "type": "object"
+          },
           "id": {
             "format": "int64",
             "type": "integer"

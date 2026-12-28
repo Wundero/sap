@@ -8,6 +8,13 @@ import { SdkRequestError, type SdkTransport } from "./transport";
 import { LiveRecordingController, type LiveRecordingOptions } from "./live";
 import type { DeliveryPath, FallbackState } from "./types";
 import { hex, sha256 } from "./upload-frame";
+import {
+  applyCorrection,
+  isCorrectionEvent,
+  isTranscript,
+  type CorrectionEvent,
+  type Transcript,
+} from "./transcript";
 
 export type RecordingSource = "live" | "upload";
 export type RecordingStatus =
@@ -114,6 +121,8 @@ export interface RecordingEvent {
 
 export interface RecordingObserverState {
   snapshot: RecordingSnapshot | null;
+  /** Latest provisional transcript with durable corrections applied. */
+  transcript: Transcript | null;
   cursor: number;
   connected: boolean;
   error: string | null;
@@ -299,10 +308,12 @@ export interface RecordingObserverSubscription {
 export class RecordingObserver {
   private state: RecordingObserverState = {
     snapshot: null,
+    transcript: null,
     cursor: 0,
     connected: false,
     error: null,
   };
+  private corrections = new Map<string, CorrectionEvent>();
   private readonly listeners = new Set<RecordingObserverSubscription>();
   private socket: WebSocket | null = null;
   private closed = false;
@@ -344,8 +355,16 @@ export class RecordingObserver {
         this.refreshRequested = false;
         try {
           const snapshot = await this.client.get(this.id);
+          let transcript = this.state.transcript;
+          if (isTranscript(snapshot.provisional)) {
+            transcript = snapshot.provisional;
+            for (const correction of this.corrections.values()) {
+              transcript = applyCorrection(transcript, correction);
+            }
+          }
           this.update({
             snapshot,
+            transcript,
             cursor: Math.max(this.state.cursor, snapshot.event_cursor),
             error: null,
           });
@@ -465,6 +484,13 @@ export class RecordingObserver {
       const id = typeof parsed.id === "number" ? parsed.id : undefined;
       if (id !== undefined) this.update({ cursor: Math.max(this.state.cursor, id) });
       const eventType = parsed.event_type;
+      const data = parsed.data;
+      if (eventType === "transcript" && typeof data === "object" && data !== null) {
+        const transcript = (data as Record<string, unknown>).transcript;
+        if (isTranscript(transcript)) this.setTranscript(transcript);
+      } else if (eventType === "correction" && isCorrectionEvent(data)) {
+        this.applyCorrection(data);
+      }
       if (
         eventType === "transcript" ||
         eventType === "status" ||
@@ -474,6 +500,23 @@ export class RecordingObserver {
         void this.refresh();
       }
     }
+  }
+
+  private setTranscript(transcript: Transcript): void {
+    let next = transcript;
+    for (const correction of this.corrections.values()) {
+      next = applyCorrection(next, correction);
+    }
+    this.update({ transcript: next });
+  }
+
+  private applyCorrection(correction: CorrectionEvent): void {
+    const key = correction.window_id ?? JSON.stringify(correction);
+    if (this.corrections.has(key)) return;
+    this.corrections.set(key, correction);
+    const current = this.state.transcript;
+    if (current === null) return;
+    this.update({ transcript: applyCorrection(current, correction) });
   }
 
   private update(patch: Partial<RecordingObserverState>): void {

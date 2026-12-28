@@ -23,7 +23,24 @@
   "devDependencies": {
     "@playwright/test": "1.66.1",
     "@types/bun": "latest",
+    "cactus-needle": "0.3.0",
     "oxlint": "^1.99.0",
     "typescript": "catalog:"
+  },
+  "peerDependencies": {
+    "@moonshine-ai/moonshine-wasm": "0.1.6",
+    "cactus-needle": "0.3.0",
+    "parakeet.js": "1.4.4"
+  },
+  "peerDependenciesMeta": {
+    "@moonshine-ai/moonshine-wasm": {
+      "optional": true
+    },
+    "cactus-needle": {
+      "optional": true
+    },
+    "parakeet.js": {
+      "optional": true
+    }
   }
 }

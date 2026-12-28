@@ -3,6 +3,11 @@
 ## Legacy inline API (retained)
 
 - ONNX ASR services accept `POST /asr` with raw WAV bytes.
+- The diarization service accepts `POST /diarize` and `/embed` with any audio format the
+  shared decoder supports (including WebM/Opus and ffmpeg-fallback formats), and resamples
+  WAV input to 16 kHz mono PCM before diarization or embedding. The 512 MiB body limit
+  bounds compressed bytes rather than decoded PCM/`f32` memory; a 3-hour recording still
+  needs roughly 1 GB of service heap, so keep the endpoint bearer-protected.
 - Primary Qwen3 ASR accepts OpenAI-compatible `/v1/chat/completions` with base64 audio.
 - These remain supported; no existing client breaks.
 

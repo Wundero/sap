@@ -9,7 +9,8 @@ import hmac
 import os
 import struct
 import logging
-from typing import Iterator, Optional
+from collections.abc import Mapping
+from typing import AsyncIterator, Optional
 
 import uvicorn
 from fastapi import FastAPI, HTTPException, Request
@@ -18,6 +19,11 @@ from pydantic import BaseModel, ConfigDict
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
+
+# FlashInfer's sampling kernels JIT-compile with nvcc on first use, which fails
+# in runtime-only containers (no CUDA toolchain). PyTorch's sampler works
+# without compilation; deployments with a matching toolchain can opt back in.
+os.environ.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
 
 INTERNAL_TOKEN = os.environ.get("SAP_INTERNAL_TOKEN") or None
 
@@ -41,6 +47,25 @@ async def require_internal_token(request: Request, call_next):
 engine = None
 model_loaded = False
 
+DEFAULT_MODEL_PATH = "/models/qwen3-tts-1.7b"
+DEFAULT_VOICE = "vivian"
+
+# Gateway language codes -> Qwen3-TTS language names (codec_language_id keys).
+_LANGUAGE_BY_CODE = {
+    "en": "English",
+    "zh": "Chinese",
+    "ja": "Japanese",
+    "ko": "Korean",
+    "de": "German",
+    "fr": "French",
+    "ru": "Russian",
+    "pt": "Portuguese",
+    "es": "Spanish",
+    "it": "Italian",
+}
+
+_prompt_cache = {}
+
 
 class SpeechRequest(BaseModel):
     # `extra="forbid"` is the voice-cloning guard: `reference_audio` (and any
@@ -56,19 +81,103 @@ class SpeechRequest(BaseModel):
     stream: bool = False            # ignored: this service always streams (chunked)
 
 
+def _normalize_language(language: Optional[str]) -> str:
+    """Map gateway ISO codes (en, zh, pt-br, ...) to Qwen3-TTS language names."""
+    if not language:
+        return "Auto"
+    raw = language.strip()
+    lowered = raw.lower()
+    if lowered in _LANGUAGE_BY_CODE:
+        return _LANGUAGE_BY_CODE[lowered]
+    base = lowered.split("-", maxsplit=1)[0]
+    if base in _LANGUAGE_BY_CODE:
+        return _LANGUAGE_BY_CODE[base]
+    for name in set(_LANGUAGE_BY_CODE.values()):
+        if lowered == name.lower():
+            return name
+    return "Auto"
+
+
+def _normalize_voice(voice: str) -> str:
+    """Map the gateway's generic "default" voice to a Qwen3-TTS preset speaker."""
+    if voice.strip().lower() == "default":
+        return os.environ.get("DEFAULT_VOICE", DEFAULT_VOICE)
+    return voice
+
+
+def _prompt_resources(model_path: str):
+    """Load and cache tokenizer + talker config for prompt-length estimation."""
+    cached = _prompt_cache.get(model_path)
+    if cached is not None:
+        return cached
+    from transformers import AutoTokenizer
+    from vllm_omni.model_executor.models.qwen3_tts.configuration_qwen3_tts import (
+        Qwen3TTSConfig,
+    )
+
+    tokenizer = AutoTokenizer.from_pretrained(
+        model_path, trust_remote_code=True, padding_side="left"
+    )
+    config = Qwen3TTSConfig.from_pretrained(model_path, trust_remote_code=True)
+    talker_config = getattr(config, "talker_config", None)
+    cached = (
+        tokenizer,
+        getattr(talker_config, "codec_language_id", None),
+        getattr(talker_config, "spk_is_dialect", None),
+    )
+    _prompt_cache[model_path] = cached
+    return cached
+
+
+def _estimate_prompt_len(model_path: str, tts_params: dict) -> int:
+    """Mirror vLLM-Omni's Qwen3-TTS prompt-length estimator for offline prompts."""
+    try:
+        from vllm_omni.model_executor.models.qwen3_tts.prompt_embeds_builder import (
+            Qwen3TTSPromptEmbedsBuilder,
+        )
+
+        tokenizer, codec_language_id, spk_is_dialect = _prompt_resources(model_path)
+        return Qwen3TTSPromptEmbedsBuilder.estimate_prompt_len_from_additional_information(
+            additional_information=tts_params,
+            task_type="CustomVoice",
+            tokenize_prompt=lambda text: tokenizer(text, padding=False)["input_ids"],
+            codec_language_id=codec_language_id,
+            spk_is_dialect=spk_is_dialect,
+        )
+    except Exception as e:
+        logger.warning("Failed to estimate Qwen3-TTS prompt length; using 2048: %s", e)
+        return 2048
+
+
+def _build_tts_prompt(model_path: str, text: str, voice: str, language: Optional[str]) -> dict:
+    """Build the Omni prompt for Qwen3-TTS CustomVoice (preset speaker) synthesis."""
+    tts_params = {
+        "task_type": ["CustomVoice"],
+        "text": [text],
+        "language": [_normalize_language(language)],
+        "speaker": [_normalize_voice(voice)],
+        "instruct": [""],
+        "max_new_tokens": [2048],
+    }
+    return {
+        "prompt_token_ids": [0] * _estimate_prompt_len(model_path, tts_params),
+        "additional_information": tts_params,
+    }
+
+
 def load_model():
     """Load the vLLM-Omni TTS engine from MODEL_PATH. Called lazily."""
     global engine, model_loaded
-    model_path = os.environ.get("MODEL_PATH", "/models/qwen3-tts-1.7b")
+    model_path = os.environ.get("MODEL_PATH", DEFAULT_MODEL_PATH)
     logger.info(f"Loading vLLM-Omni TTS engine from {model_path}...")
     try:
-        from vllm_omni import LLM as OmniLLM
+        from vllm_omni import AsyncOmni
     except ImportError as e:
         # Fail here, loudly — never silently fake audio in production.
         logger.error(f"vLLM-Omni is not installed: {e}")
         raise
     try:
-        engine = OmniLLM(
+        engine = AsyncOmni(
             model=model_path,
             trust_remote_code=True,
             enforce_eager=True,  # Disable CUDA graphs for audio models
@@ -111,32 +220,85 @@ def wav_header(sample_rate: int = 24000, channels: int = 1, bits: int = 16) -> b
     )
 
 
-def _generate_with_engine(engine, text: str, voice: str, language: Optional[str],
-                          sample_rate: int = 24000) -> Iterator[bytes]:
-    """vLLM-Omni TTS call — the ONLY place the engine is invoked.
+def _to_pcm_bytes(audio) -> bytes:
+    """Convert a float waveform or tensor/list into 16-bit mono PCM bytes."""
+    import numpy as np
+
+    if hasattr(audio, "detach"):
+        audio = audio.detach().cpu().numpy()
+    elif hasattr(audio, "cpu"):
+        audio = audio.cpu().numpy()
+    samples = np.asarray(audio, dtype=np.float32).reshape(-1)
+    if samples.size == 0:
+        return b""
+    return (np.clip(samples, -1.0, 1.0) * 32767).astype(np.int16).tobytes()
+
+
+def _coerce_sample_rate(value) -> Optional[int]:
+    if value is None:
+        return None
+    if isinstance(value, (list, tuple)):
+        for candidate in reversed(value):
+            rate = _coerce_sample_rate(candidate)
+            if rate is not None:
+                return rate
+        return None
+    numel = getattr(value, "numel", None)
+    if callable(numel) and numel() == 0:
+        return None
+    size = getattr(value, "size", None)
+    if isinstance(size, int) and size == 0:
+        return None
+    if hasattr(value, "item"):
+        value = value.item()
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _extract_audio_output(output) -> tuple[Optional[Mapping], Optional[str]]:
+    """Return (multimodal_output dict, audio key) from an OmniRequestOutput."""
+    mm = getattr(output, "multimodal_output", None)
+    if not mm:
+        for completion in getattr(output, "outputs", None) or []:
+            completion_mm = getattr(completion, "multimodal_output", None)
+            if completion_mm:
+                mm = completion_mm
+                break
+    if not mm:
+        return None, None
+    for key in ("audio", "model_outputs"):
+        if key in mm:
+            return mm, key
+    return None, None
+
+
+async def _generate_with_engine(engine, text: str, voice: str, language: Optional[str],
+                                sample_rate: int = 24000) -> AsyncIterator[bytes]:
+    """vLLM-Omni AsyncOmni TTS call — the ONLY place the engine is invoked.
 
     This is the single seam between the service and the vLLM-Omni engine;
     tests monkeypatch `synthesize`, never this function. Yields 16-bit mono
-    PCM chunks (~50 ms each) so audio streams incrementally.
+    PCM chunks (~50 ms each) as the async engine produces them.
     """
-    import numpy as np
+    model_path = os.environ.get("MODEL_PATH", DEFAULT_MODEL_PATH)
+    prompt = _build_tts_prompt(model_path, text, voice, language)
+    async for output in engine.generate(prompt):
+        mm, key = _extract_audio_output(output)
+        if key is None:
+            continue
+        rate = _coerce_sample_rate(mm.get("sr")) or sample_rate
+        chunk_bytes = max(2, (rate // 20) * 2)
+        audio = mm[key]
+        chunks = audio if isinstance(audio, (list, tuple)) else [audio]
+        for chunk in chunks:
+            pcm = _to_pcm_bytes(chunk)
+            for i in range(0, len(pcm), chunk_bytes):
+                yield pcm[i:i + chunk_bytes]
 
-    conversation = [{"role": "user", "content": [{"type": "text", "text": text}]}]
-    outputs = engine.generate(
-        conversation,
-        use_audio=True,
-        voice=voice,
-        language=language,
-        sampling_params={"temperature": 0.0},
-    )
-    audio = outputs[0].audio  # float32 numpy array in [-1, 1]
-    pcm = (np.clip(audio, -1.0, 1.0) * 32767).astype(np.int16)
-    chunk_size = sample_rate // 20
-    for i in range(0, len(pcm), chunk_size):
-        yield pcm[i:i + chunk_size].tobytes()
 
-
-def synthesize(text: str, voice: str, language: Optional[str], response_format: str) -> Iterator[bytes]:
+async def synthesize(text: str, voice: str, language: Optional[str], response_format: str) -> AsyncIterator[bytes]:
     """Stream audio for `text`: WAV header first, then PCM chunks.
 
     Lazily loads the model on first call; raises HTTPException(503) if the
@@ -152,7 +314,8 @@ def synthesize(text: str, voice: str, language: Optional[str], response_format: 
         )
     sample_rate = 24000
     yield wav_header(sample_rate=sample_rate)
-    yield from _generate_with_engine(engine, text, voice, language, sample_rate=sample_rate)
+    async for chunk in _generate_with_engine(engine, text, voice, language, sample_rate=sample_rate):
+        yield chunk
 
 
 @app.get("/health")

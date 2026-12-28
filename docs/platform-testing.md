@@ -3,11 +3,14 @@
 Start the Postgres and SeaweedFS S3-compatible services used by the new platform:
 
 ```bash
-docker compose -f docker/platform-compose.yml up -d
+docker compose -f docker/platform-compose.yml up -d postgres s3
 ```
 
 This exposes Postgres on `5432` and S3 on `8333`, with bucket `my-bucket` and credentials
-`admin` / `secret`.
+`admin` / `secret`. A plain `docker compose up -d` also starts the `sap-server` API
+container on port `8080`; use the explicit `postgres s3` service list when running the
+server on the host. See [platform-deployment.md](platform-deployment.md) for the full
+container stack and model profiles.
 
 Run the database-backed tests against it:
 

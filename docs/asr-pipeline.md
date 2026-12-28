@@ -49,7 +49,8 @@ guidance are patient data and are never logged.
 The transcriber runs configured models concurrently. Successful hypotheses are aligned at
 the word level using normalized alphanumeric text and weighted Levenshtein alignment.
 Each aligned slot sums model weights per word variant; the highest-weight variant wins,
-with confidence breaking ties. A word proposed by any model is retained so consensus stays
+with confidence breaking ties. Consensus language is chosen the same way: reported
+languages are tallied by model weight instead of taking the first non-empty model. A word proposed by any model is retained so consensus stays
 inclusion-biased. A failed model attempt is omitted while remaining successes still
 produce a transcript; all models failing fails the work attempt.
 
@@ -63,8 +64,22 @@ back to confidence 1.0. Confidence breaks equal-weight voting ties; model weight
 the primary ranking signal because confidence calibration differs between model families.
 
 The shared processing pipeline decodes encoded input once to 16 kHz mono WAV and shares it
-with ASR and optional diarization; workers decode once more only when speaker matching is
-configured, then reuse that WAV for ASR, diarization, and speaker embedding clips.
+with ASR and optional diarization; workers decode once when speaker matching is configured
+and reuse that borrowed canonical WAV for ASR, diarization, and speaker embedding clips.
+Long recordings still hold one full decoded WAV in memory plus a transient request/clip
+copy (~2x decoded size, ~700 MB for 3 hours at 16 kHz mono PCM16).
+
+## Resumable stages
+
+Workers persist intermediate stage results in Postgres keyed by job, stage, and window
+index, together with the audio metadata, effective policy, and model identities that
+produced them. Each completed bounded ASR window is saved before the next window starts,
+so a retry skips windows that already have a matching saved result and resumes from the
+first missing one. Completed diarization turns are saved too, so retries of diarization or
+speaker matching do not call ASR again. Saved results whose audio, policy, or model
+identity differs are ignored and replaced. Saves are fenced by the work item lease token,
+so a worker that lost its lease cannot overwrite newer results. Intermediate stage rows are
+deleted with their job under the normal retention policy.
 
 ## Evaluation
 

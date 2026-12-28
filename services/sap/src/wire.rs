@@ -956,6 +956,56 @@ impl utoipa::PartialSchema for OpenApiDocument {
 
 impl ToSchema for OpenApiDocument {}
 
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ModelAuditComplianceLevel {
+    Local,
+    Private,
+    Baa,
+    Open,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub(crate) struct ModelAuditCompliance {
+    #[schema(inline)]
+    pub level: ModelAuditComplianceLevel,
+    pub zero_retention: bool,
+    pub allow_foreign_residency: bool,
+    pub overridden: bool,
+    #[schema(required = true)]
+    pub override_reason_hash: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub(crate) struct ModelAuditRecord {
+    pub seq: i64,
+    pub id: Uuid,
+    pub event_id: Uuid,
+    #[schema(required = true)]
+    pub session_id: Option<Uuid>,
+    #[schema(required = true)]
+    pub job_id: Option<Uuid>,
+    pub model_id: String,
+    pub model_version: String,
+    pub checksum: String,
+    pub purpose: String,
+    #[schema(inline)]
+    pub compliance: ModelAuditCompliance,
+    #[schema(required = true)]
+    pub subject_hash: Option<String>,
+    #[schema(schema_with = crate::wire::free_form_object)]
+    pub parameters: Value,
+    pub prev_hash: String,
+    pub record_hash: String,
+    #[schema(format = "date-time")]
+    pub created_at: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub(crate) struct ModelAuditRecordList {
+    pub records: Vec<ModelAuditRecord>,
+}
+
 // Admin API types.
 
 #[derive(Serialize, Deserialize, ToSchema)]

@@ -143,6 +143,12 @@ impl ModelPipelineRuntime {
         self.compliance.default_requirements()
     }
 
+    /// Returns the configured worker window bound in milliseconds.
+    #[must_use]
+    pub const fn window_ms(&self) -> u64 {
+        self.config.window_ms
+    }
+
     /// Returns the current snapshot, reloading it first when manifests changed.
     ///
     /// Panics if cluster-managed models are not fully loaded; server callers use

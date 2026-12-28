@@ -23,6 +23,7 @@ use crate::auth::{Action, AuthCaller};
         crate::api::upload_audio,
         crate::api::create_job,
         crate::api::get_job,
+        crate::audit::list_audit_records,
         crate::session::create_session,
         crate::session::get_session,
         crate::session::attach_stream,
@@ -98,6 +99,8 @@ use crate::auth::{Action, AuthCaller};
         crate::wire::CreatedTtsResource,
         crate::wire::CreatedTurn,
         crate::wire::CreatedWebhookEndpoint,
+        crate::wire::ModelAuditRecord,
+        crate::wire::ModelAuditRecordList,
         sap_domain::DraftAnnotation,
         sap_domain::CorrectionEvent,
         sap_domain::CorrectionSpan,
@@ -391,6 +394,12 @@ mod tests {
     fn public_operations_reference_typed_contracts() {
         let doc = public_document();
         let contracts = [
+            (
+                "/v1/audit-records",
+                "get",
+                None,
+                Some("ModelAuditRecordList"),
+            ),
             (
                 "/v1/sessions/{session_id}/transcript",
                 "get",

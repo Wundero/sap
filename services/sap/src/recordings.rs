@@ -150,6 +150,15 @@ pub(crate) async fn create_recording(
     let grant_user_ref = prepared_grant
         .as_ref()
         .map(|grant| grant.user_ref().to_owned());
+    let mut audit_records = crate::audit::plan_session_audit(
+        &state,
+        &requirements,
+        &policy,
+        grant_user_ref.clone(),
+        None,
+        None,
+    )
+    .await?;
     let Some(key) = key else {
         let live_reservation = if request.source == RecordingSource::Live {
             Some(
@@ -174,6 +183,14 @@ pub(crate) async fn create_recording(
             Ok(session_id) => session_id,
             Err(error) => return Err(error.into()),
         };
+        for record in &mut audit_records {
+            record.session_id = Some(session_id);
+        }
+        if let Err(error) = crate::audit::append_session_audit(&state, owner, &audit_records).await
+        {
+            let _ = state.store.delete_session(owner, session_id).await;
+            return Err(error);
+        }
         if let Some(reservation) = live_reservation {
             if let Err(error) = state
                 .store
@@ -243,12 +260,18 @@ pub(crate) async fn create_recording(
     let expected_size_bytes = request.expected_size_bytes;
     let checksum_sha256 = request.checksum_sha256;
     let live_reservation_id = (source == RecordingSource::Live).then(Uuid::now_v7);
+    for record in &mut audit_records {
+        record.session_id = Some(session_id);
+    }
+    let sinks = state.audit.sink_names();
     let result = state
         .store
         .idempotent(owner, "recordings.create", &key, &fingerprint, |tx| {
             let destination = destination.clone();
             let media_type = media_type.clone();
             let policy = policy.clone();
+            let audit_records = audit_records.clone();
+            let sinks = sinks.clone();
             Box::pin(async move {
                 if let Some(reservation_id) = live_reservation_id {
                     sap_store::reserve_quota_in_tx(
@@ -274,6 +297,7 @@ pub(crate) async fn create_recording(
                     policy.clone(),
                 )
                 .await?;
+                sap_store::append_model_audit_tx(tx, owner, &audit_records, &sinks).await?;
                 if let Some(reservation_id) = live_reservation_id {
                     sap_store::set_session_quota_reservation_tx(
                         tx,

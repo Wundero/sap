@@ -860,6 +860,21 @@ export interface components {
             type: "chunk_ack";
             watermark: number;
         };
+        CompliancePolicy: {
+            allow_foreign_residency: boolean;
+            /** @enum {string} */
+            level: "local" | "private" | "baa" | "open";
+            overridden: boolean;
+            reason?: string;
+            zero_retention: boolean;
+        };
+        CompliancePolicyInput: ("local" | "private" | "baa" | "open") | {
+            allow_foreign_residency?: boolean;
+            /** @enum {string} */
+            level?: "local" | "private" | "baa" | "open";
+            reason?: string;
+            zero_retention?: boolean;
+        };
         Conversation: {
             config: {
                 [key: string]: unknown;
@@ -877,9 +892,7 @@ export interface components {
             grant?: components["schemas"]["NewGrant"] | null;
             language?: string;
             media_type?: string;
-            policy?: {
-                [key: string]: unknown;
-            };
+            policy?: components["schemas"]["PolicyInput"];
             voice?: string;
             wake_backend?: string;
             wake_phrase_tolerance?: number;
@@ -888,9 +901,7 @@ export interface components {
         CreateJob: {
             /** Format: uuid */
             audio_id: string;
-            policy?: {
-                [key: string]: unknown;
-            };
+            policy?: components["schemas"]["PolicyInput"];
             priority?: number;
             queue?: string;
         };
@@ -917,9 +928,7 @@ export interface components {
             expected_size_bytes?: number | null;
             grant?: components["schemas"]["NewGrant"] | null;
             media_type?: string;
-            policy?: {
-                [key: string]: unknown;
-            };
+            policy?: components["schemas"]["PolicyInput"];
             /** @enum {string} */
             source: "live" | "upload";
             title?: string | null;
@@ -929,9 +938,7 @@ export interface components {
             /** @enum {string} */
             draft_mode?: "server" | "client";
             media_type?: string;
-            policy?: {
-                [key: string]: unknown;
-            };
+            policy?: components["schemas"]["PolicyInput"];
         };
         CreateSpeaker: {
             display_name?: string | null;
@@ -989,9 +996,7 @@ export interface components {
             id: string;
             media_type: string;
             parts: components["schemas"]["RecordingPart"][];
-            policy: {
-                [key: string]: unknown;
-            };
+            policy: components["schemas"]["Policy"];
             provisional: components["schemas"]["Transcript"] | null;
             /** Format: uuid */
             session_id: string;
@@ -1077,10 +1082,12 @@ export interface components {
             url: string;
         };
         ModelDescriptor: {
+            attribution: string | null;
             detects_language: boolean;
             files: components["schemas"]["ModelFileDescriptor"][];
             id: string;
             languages: string[];
+            license: string | null;
             memory_bytes: number | null;
             name: string;
             version: string;
@@ -1105,6 +1112,14 @@ export interface components {
         OpenApiDocument: {
             [key: string]: unknown;
         };
+        Policy: {
+            compliance?: components["schemas"]["CompliancePolicy"];
+            [key: string]: unknown;
+        };
+        PolicyInput: {
+            compliance?: components["schemas"]["CompliancePolicyInput"];
+            [key: string]: unknown;
+        };
         Recording: {
             checksum_sha256: string | null;
             chunk_url: string;
@@ -1122,9 +1137,7 @@ export interface components {
             id: string;
             media_type: string;
             parts: components["schemas"]["RecordingPart"][];
-            policy: {
-                [key: string]: unknown;
-            };
+            policy: components["schemas"]["Policy"];
             provisional: components["schemas"]["Transcript"] | null;
             /** Format: uuid */
             session_id: string;
@@ -1206,9 +1219,7 @@ export interface components {
             id: string;
         };
         RetryRecordingTranscription: {
-            policy?: {
-                [key: string]: unknown;
-            };
+            policy?: components["schemas"]["PolicyInput"];
         };
         RevokedGrant: {
             revoked: boolean;
@@ -1224,6 +1235,7 @@ export interface components {
             final_job_id: string | null;
             /** Format: uuid */
             id: string;
+            policy: components["schemas"]["Policy"];
             /** @enum {string} */
             status: "open" | "closed";
         };

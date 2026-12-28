@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
 use sap_processing::{
-    ChunkedTranscriber, Embedder, HttpDiarizer, HttpEmbedder, MultiModelTranscriber,
-    PrimaryHttpTranscriber, ProcessingPipeline, SecondaryHttpTranscriber, TertiaryHttpTranscriber,
-    Transcriber,
+    ChunkedTranscriber, Embedder, HttpDiarizer, HttpEmbedder, ModelCompliance,
+    MultiModelTranscriber, PrimaryHttpTranscriber, ProcessingPipeline, SecondaryHttpTranscriber,
+    TertiaryHttpTranscriber, Transcriber,
 };
 use sap_server::agent::AgentService;
 use sap_server::api;
@@ -59,8 +59,65 @@ async fn shutdown_signal() -> std::io::Result<()> {
     }
 }
 
+fn build_live_transcriber(
+    live_models: &sap_processing::StreamingModelConfig,
+    asr_url: Option<String>,
+    asr_primary_url: Option<String>,
+    asr_tertiary_url: Option<String>,
+    internal_token: Option<String>,
+) -> Option<Arc<dyn Transcriber>> {
+    if live_models.is_configured() {
+        let router =
+            sap_processing::LiveModelRouter::new(live_models.clone()).with_token(internal_token);
+        return Some(Arc::new(router) as Arc<dyn Transcriber>);
+    }
+    asr_url
+        .map(|url| {
+            let client = SecondaryHttpTranscriber::new(url);
+            let client = match &internal_token {
+                Some(token) => client.with_token(token),
+                None => client,
+            };
+            Arc::new(client) as Arc<dyn Transcriber>
+        })
+        .or_else(|| {
+            asr_primary_url.map(|url| {
+                let client = PrimaryHttpTranscriber::new(url);
+                let client = match &internal_token {
+                    Some(token) => client.with_token(token),
+                    None => client,
+                };
+                Arc::new(client) as Arc<dyn Transcriber>
+            })
+        })
+        .or_else(|| {
+            asr_tertiary_url.map(|url| {
+                let client = TertiaryHttpTranscriber::new(url);
+                let client = match &internal_token {
+                    Some(token) => client.with_token(token),
+                    None => client,
+                };
+                Arc::new(client) as Arc<dyn Transcriber>
+            })
+        })
+}
+
+fn migrate_on_start() -> Result<bool, String> {
+    match std::env::var("SAP_MIGRATE_ON_START").ok().as_deref() {
+        None | Some("1") | Some("true") | Some("TRUE") | Some("yes") | Some("on") => Ok(true),
+        Some("0") | Some("false") | Some("FALSE") | Some("no") | Some("off") => Ok(false),
+        Some(other) => Err(format!("invalid SAP_MIGRATE_ON_START value: {other}")),
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::args().nth(1).as_deref() == Some("migrate") {
+        init_tracing(None, None);
+        let database_url = std::env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is required")?;
+        Store::connect(&database_url).await?;
+        return Ok(());
+    }
     if std::env::args().nth(1).as_deref() == Some("bootstrap-sysadmin") {
         init_tracing(None, None);
         if std::env::var("SAP_BOOTSTRAP_CONFIRM").as_deref() != Ok("1") {
@@ -78,7 +135,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let internal_token = std::env::var("SAP_INTERNAL_TOKEN")
         .ok()
         .filter(|token| !token.is_empty());
-    let store = Store::connect(&config.database_url).await?;
+    let store = if migrate_on_start()? {
+        Store::connect(&config.database_url).await?
+    } else {
+        Store::connect_without_migrations(&config.database_url).await?
+    };
     let quota_store = store.clone();
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
@@ -128,37 +189,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         Arc::new(client) as Arc<dyn Embedder>
     });
-    let live_transcriber: Option<Arc<dyn Transcriber>> = config
-        .asr_url
+    let model_runtime = sap_server::model_pipeline::load_optional_runtime(
+        config.model_pipeline.clone(),
+        config.api,
+        config.worker,
+        internal_token.clone(),
+        config.compliance,
+    )
+    .await?;
+    let live_transcriber: Option<Arc<dyn Transcriber>> = if model_runtime.is_some() {
+        None
+    } else {
+        build_live_transcriber(
+            &config.live_models,
+            config.asr_url.clone(),
+            config.asr_primary_url.clone(),
+            config.asr_tertiary_url.clone(),
+            internal_token.clone(),
+        )
+    };
+    let correction_transcriber: Option<Arc<dyn Transcriber>> = config
+        .asr_primary_url
         .clone()
         .map(|url| {
-            let client = SecondaryHttpTranscriber::new(url);
+            let client = PrimaryHttpTranscriber::new(url);
             let client = match &internal_token {
                 Some(token) => client.with_token(token),
                 None => client,
             };
             Arc::new(client) as Arc<dyn Transcriber>
         })
-        .or_else(|| {
-            config.asr_primary_url.clone().map(|url| {
-                let client = PrimaryHttpTranscriber::new(url);
-                let client = match &internal_token {
-                    Some(token) => client.with_token(token),
-                    None => client,
-                };
-                Arc::new(client) as Arc<dyn Transcriber>
-            })
-        })
-        .or_else(|| {
-            config.asr_tertiary_url.clone().map(|url| {
-                let client = TertiaryHttpTranscriber::new(url);
-                let client = match &internal_token {
-                    Some(token) => client.with_token(token),
-                    None => client,
-                };
-                Arc::new(client) as Arc<dyn Transcriber>
-            })
-        });
+        .or_else(|| live_transcriber.clone());
     let tts = (config.tts_primary_url.is_some() || config.tts_fallback_url.is_some()).then(|| {
         Arc::new(
             TtsService::new(
@@ -206,6 +267,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             sap_server::tts::listen_cancellations(database_url, sender).await;
         });
     }
+    let runtime_compliance = sap_server::compliance::RuntimeCompliance {
+        settings: config.compliance,
+        legacy_asr: live_transcriber
+            .is_some()
+            .then(ModelCompliance::unknown_remote),
+        embedder: embedder.is_some().then(ModelCompliance::unknown_remote),
+        rescorer: None,
+        shadow_models: Vec::new(),
+    };
     let mut drain_tasks = tokio::task::JoinSet::new();
     if config.api {
         let models = sap_server::models::ModelStore::from_env().map(Arc::new);
@@ -215,10 +285,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             audio_stores: config.audio_stores.clone(),
             embedder: embedder.clone(),
             live_transcriber: live_transcriber.clone(),
+            pipeline: model_runtime.clone(),
             tts: tts.clone(),
             agent: agent.clone(),
             acoustic_wake: acoustic_wake.clone(),
             models,
+            compliance: runtime_compliance,
             shutdown: shutdown.clone(),
         };
         let bind = config.bind;
@@ -250,56 +322,69 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         {
             return Err("SAP_WORKER_KEY is not an active worker credential".into());
         }
-        let mut models: Vec<(Box<dyn Transcriber>, f32)> = Vec::new();
-        if let Some(url) = config.asr_primary_url.clone() {
-            let client = PrimaryHttpTranscriber::new(url);
-            let client = match &internal_token {
-                Some(token) => client.with_token(token),
-                None => client,
-            };
-            models.push((Box::new(client), config.asr_primary_weight));
-        }
-        if let Some(url) = config.asr_tertiary_url.clone() {
-            let client = TertiaryHttpTranscriber::new(url);
-            let client = match &internal_token {
-                Some(token) => client.with_token(token),
-                None => client,
-            };
-            models.push((Box::new(client), config.asr_tertiary_weight));
-        }
-        if let Some(url) = config.asr_url.clone() {
-            let client = SecondaryHttpTranscriber::new(url);
-            let client = match &internal_token {
-                Some(token) => client.with_token(token),
-                None => client,
-            };
-            models.push((Box::new(client), config.asr_secondary_weight));
-        }
-        let base: Box<dyn Transcriber> = if models.len() == 1 {
-            models.remove(0).0
+        let transcriber: Arc<dyn Transcriber> = if let Some(runtime) = model_runtime.clone() {
+            Arc::new(sap_server::model_pipeline::DynamicTranscriber::new(runtime))
         } else {
-            Box::new(MultiModelTranscriber::new(models))
-        };
-        let chunked: Box<dyn Transcriber> =
-            Box::new(ChunkedTranscriber::new(base, config.asr_window_ms));
-        let transcriber: Arc<dyn Transcriber> = match config.diarization_url.clone() {
-            Some(diarization_url) => Arc::new(ProcessingPipeline::new(
-                chunked,
-                Some(Box::new({
-                    let client = HttpDiarizer::new(diarization_url);
-                    match &internal_token {
-                        Some(token) => client.with_token(token),
-                        None => client,
-                    }
-                })),
-            )),
-            None => Arc::from(chunked),
+            let mut models: Vec<(Box<dyn Transcriber>, f32)> = Vec::new();
+            if let Some(url) = config.asr_primary_url.clone() {
+                let client = PrimaryHttpTranscriber::new(url);
+                let client = match &internal_token {
+                    Some(token) => client.with_token(token),
+                    None => client,
+                };
+                models.push((Box::new(client), config.asr_primary_weight));
+            }
+            if let Some(url) = config.asr_tertiary_url.clone() {
+                let client = TertiaryHttpTranscriber::new(url);
+                let client = match &internal_token {
+                    Some(token) => client.with_token(token),
+                    None => client,
+                };
+                models.push((Box::new(client), config.asr_tertiary_weight));
+            }
+            if let Some(url) = config.asr_url.clone() {
+                let client = SecondaryHttpTranscriber::new(url);
+                let client = match &internal_token {
+                    Some(token) => client.with_token(token),
+                    None => client,
+                };
+                models.push((Box::new(client), config.asr_secondary_weight));
+            }
+            let base: Box<dyn Transcriber> = if models.len() == 1 {
+                models.remove(0).0
+            } else {
+                Box::new(MultiModelTranscriber::new(models))
+            };
+            let chunked: Box<dyn Transcriber> =
+                Box::new(ChunkedTranscriber::new(base, config.asr_window_ms));
+            match config.diarization_url.clone() {
+                Some(diarization_url) => Arc::new(ProcessingPipeline::new(
+                    chunked,
+                    Some(Box::new({
+                        let client = HttpDiarizer::new(diarization_url);
+                        match &internal_token {
+                            Some(token) => client.with_token(token),
+                            None => client,
+                        }
+                    })),
+                )),
+                None => Arc::from(chunked),
+            }
         };
         let webhook_store = store.clone();
         let webhook_shutdown = shutdown.clone();
         drain_tasks.spawn(async move {
             webhook::run_worker(webhook_store, webhook_shutdown).await;
         });
+        let worker_compliance_profile = if model_runtime.is_some() {
+            None
+        } else {
+            live_transcriber
+                .is_some()
+                .then(ModelCompliance::unknown_remote)
+        };
+        let embedder_compliance = embedder.is_some().then(ModelCompliance::unknown_remote);
+        let default_requirements = config.compliance.default_requirements();
         for index in 0..config.worker_concurrency {
             let store = store.clone();
             let audio_stores = config.audio_stores.clone();
@@ -318,6 +403,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     embedder,
                     queues,
                     worker_id,
+                    worker_compliance_profile,
+                    embedder_compliance,
+                    default_requirements,
                     worker_shutdown,
                 )
                 .await;
@@ -334,6 +422,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
                 .await;
             });
+        }
+        if let Some(correction_transcriber) = correction_transcriber {
+            let slots = config.rolling_correction_concurrency;
+            for index in 0..slots {
+                let store = store.clone();
+                let audio_stores = config.audio_stores.clone();
+                let transcriber = correction_transcriber.clone();
+                let worker_id = format!("{}-rolling-{index}", config.worker_id);
+                tokio::spawn(async move {
+                    sap_server::correction::run(store, audio_stores, transcriber, worker_id).await;
+                });
+            }
         }
     }
 
@@ -371,4 +471,42 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_transcriber_prefers_streaming_models_and_keeps_legacy_fallback() {
+        let streaming = sap_processing::StreamingModelConfig {
+            fallback_url: Some("ws://live/stream".into()),
+            fast_languages: Default::default(),
+        };
+        let live =
+            build_live_transcriber(&streaming, Some("http://legacy".into()), None, None, None)
+                .expect("streaming transcriber");
+        assert!(live.supports_streaming());
+
+        let legacy = build_live_transcriber(
+            &sap_processing::StreamingModelConfig::default(),
+            None,
+            Some("http://primary".into()),
+            Some("http://tertiary".into()),
+            None,
+        )
+        .expect("legacy transcriber");
+        assert!(!legacy.supports_streaming());
+
+        assert!(
+            build_live_transcriber(
+                &sap_processing::StreamingModelConfig::default(),
+                None,
+                None,
+                None,
+                None,
+            )
+            .is_none()
+        );
+    }
 }

@@ -125,10 +125,12 @@ async fn shutdown_during_live_session_notifies_reconnect_and_preserves_acked_aud
         audio_stores,
         embedder: None,
         live_transcriber: None,
+        pipeline: None,
         tts: None,
         agent: None,
         acoustic_wake: None,
         models: None,
+        compliance: Default::default(),
         shutdown: shutdown.clone(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

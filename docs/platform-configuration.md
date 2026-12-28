@@ -28,6 +28,11 @@ system_prompt = "You are a concise, helpful voice assistant."
 [retention]
 seconds = 2592000 # optional finished-job retention; 0/omitted disables pruning
 
+[compliance]
+default_level = "private" # local | private | baa | open; default open
+loosest_level = "baa" # hard ceiling for any session, including overrides; default open
+require_override_reason = true # require policy.compliance.reason when loosening above default
+
 [logging]
 filter = "info" # tracing EnvFilter directives; RUST_LOG is also supported
 format = "text" # or "json"
@@ -37,11 +42,19 @@ primary_url = "http://vllm-qwen3-tts:8000" # optional
 fallback_url = "http://torch-chatterbox:8001" # optional
 default_voice = "default"
 
+[live]
+# Live streaming models are configured separately from worker final-pass models.
+fallback_url = "ws://onnx-parakeet:8084/stream" # multilingual streaming fallback
+[live.fast_languages]
+en = "ws://asr-live-fast-en:8080/stream"
+# es = "ws://asr-live-fast-es:8080/stream"
+
 [worker]
 asr_url = "http://onnx-whisper:8081" # Whisper, weight 0.8
 asr_primary_url = "http://vllm-qwen3-asr:8000" # Qwen3-ASR, weight 1.0
 asr_tertiary_url = "http://onnx-parakeet:8084" # Parakeet, weight 1.0
 asr_window_ms = 30000
+rolling_correction_concurrency = 1
 asr_primary_weight = 1.0
 asr_secondary_weight = 0.8
 asr_tertiary_weight = 1.0
@@ -69,6 +82,16 @@ region = "us-east-1"
 
 - `roles` is `api`, `worker`, or both. A local process can run both; production can deploy
   the same binary twice.
+- `[models]` and `[pipeline]` replace the fixed three-slot ASR wiring with TOML model
+  manifests (immutable version, checksum, capabilities, licence, backend). `backend =
+  "native"` runs supported models in-process through Candle (`architecture = "whisper"`);
+  `SAP_CANDLE_DEVICE`, `SAP_CANDLE_CONCURRENCY`, and `SAP_CANDLE_QUEUE_TIMEOUT_MS`
+  configure that tier; see [candle-inference.md](candle-inference.md). `[models.s3]`
+  supplies the bucket for direct weight downloads into `models.cache_dir`; selected
+  manifests are validated when config loads, including commercial-use restrictions and
+  backend stage compatibility. See [model-registry.md](model-registry.md) for the manifest
+  schema, pipeline example, sub-stage diarization and reload/new-session semantics. Legacy
+  `[worker]` ASR and diarization URL fields still work when `[pipeline]` is omitted.
 - `SAP_CONFIG` selects the file. Without a file, the default is one local destination
   named `local` rooted at `SAP_AUDIO_DIR` (default `./data/audio`).
 - `SAP_DEFAULT_DESTINATION` overrides `audio.default_destination` and requires that the
@@ -99,6 +122,23 @@ region = "us-east-1"
   Parakeet-TDT: 25 European languages, Whisper large-v3: 99 languages).
 - `SAP_WAKE_BACKEND=text|acoustic` and `SAP_WAKE_MODEL_PATH` configure wake detection.
 - `SAP_ASR_WINDOW_MS` bounds worker model request windows; model weights tune ROVER.
+- `SAP_LIVE_FALLBACK_URL` (or `SAP_LIVE_MODEL_URL`) and `SAP_LIVE_FAST_LANGUAGES`
+  (`en=ws://...,es=ws://...`) configure live streaming models independently of the worker
+  ASR URLs. `[live]` / `[live.fast_languages]` provide the same file configuration.
+  Sessions with no matching language use the multilingual fallback. When no live streaming
+  model is configured, server-side live provisional transcription falls back to the legacy
+  request/response path using `SAP_ASR_URL`, `SAP_ASR_PRIMARY_URL`, or
+  `SAP_ASR_TERTIARY_URL` in that order.
+- `onnx-parakeet` exposes `/stream` only when `PARAKEET_STREAM_MODEL_PATH` points at a
+  streaming FastConformer-TDT model directory; `PARAKEET_STREAM_MODEL_TYPE` overrides the
+  sherpa-onnx model type (default `nemo_transducer`).
+- `SAP_WEIGHT_CACHE_DIR` overrides `models.cache_dir` for verified server model weight
+  downloads; `SAP_COMMERCIAL_USE` (`1`/`0`/`true`/`false`/`yes`/`no`) overrides
+  `models.commercial_use`.
+- `SAP_ROLLING_CORRECTION_CONCURRENCY` (alias `SAP_ROLLING_CORRECTION_MAX_CONCURRENCY`,
+  or `worker.rolling_correction_concurrency`) caps concurrent rolling-correction
+  re-transcription workers, bounding continuous background GPU load; default 1. Rolling
+  correction uses `SAP_ASR_PRIMARY_URL` when configured, otherwise the live transcriber.
 - `SAP_WORKER_QUEUES` selects queue partitions.
 - `SAP_LLM_URL`, `SAP_LLM_MODEL`, `SAP_LLM_API_KEY`, and `SAP_LLM_SYSTEM_PROMPT` configure
   conversation replies.
@@ -109,8 +149,25 @@ region = "us-east-1"
   WebSocket clients to reconnect, and workers stop claiming new work. In-flight jobs may
   finish until the deadline; work still running then is released back to the queue. The
   process allows an additional 5 seconds for releases and server shutdown to complete.
+- `SAP_MIGRATE_ON_START=false` skips embedded schema migrations on server startup; use
+  with `sap migrate` (or the Helm migration job) when a deployment applies migrations
+  separately. Defaults to `true`. `sap migrate` connects with `DATABASE_URL`, applies
+  embedded migrations, and exits; it is safe to run alongside other instances because
+  `sqlx` serializes migrations with a Postgres advisory lock. See
+  [platform-kubernetes.md](platform-kubernetes.md) for the Helm setup.
 - `SAP_RETENTION_SECONDS` enables periodic pruning of finished jobs, result transcript
   rows, and unreferenced audio objects older than the interval.
+- `[compliance]` sets the deployment default level and hard ceiling. Sessions create,
+  recordings, conversations and jobs accept an optional `policy.compliance` object
+  (`level`, optional `zero_retention` and `allow_foreign_residency` qualifiers, and
+  `reason`) or a shorthand level string; `POST /v1/audio` uploads always use the
+  deployment default. Tightening from the default needs no
+  special permission; loosening needs an app key with the `compliance:override` scope
+  and a reason when `require_override_reason` is true. The effective values are stored
+  in `policy.compliance` on the session/job and returned by `GET /v1/sessions/{id}`.
+  `SAP_COMPLIANCE_DEFAULT_LEVEL`, `SAP_COMPLIANCE_LOOSEST_LEVEL` and
+  `SAP_COMPLIANCE_REQUIRE_OVERRIDE_REASON` override the file values. A session with no
+  permitted backend for a configured stage fails to start.
 - `SAP_LOG_FILTER` (or standard `RUST_LOG`) configures tracing filters, for example
   `info,sap_server=debug`. `SAP_LOG_FORMAT=text|json` selects text or JSON log output.
   The model services use the same environment variables; `SAP_LOG_FILTER` takes
@@ -119,10 +176,12 @@ region = "us-east-1"
   the default. The destination name and object key are stored with the audio metadata;
   workers resolve the same name from their own configuration.
 - `SAP_MODEL_MANIFEST` points to a JSON manifest of on-device models, each file declaring an
-  upstream URL and SHA-256. `SAP_MODEL_CACHE_DIR` (default system temp `sap-models`)
-  stores verified downloads. The API serves the manifest at `GET /v1/models` and files at
-  `GET /v1/models/{id}/files/{name}` with range and ETag support, so client pages do not
-  need to allow upstream model hosts in CSP.
+  immutable upstream URL, size, and SHA-256. Models can also declare `license` and
+  `attribution` metadata; a ready-to-use pinned manifest ships at
+  `config/on-device-models.json` (Cactus Whistle, Moonshine Tiny/Small Streaming, Parakeet v3).
+  `SAP_MODEL_CACHE_DIR` (default system temp `sap-models`) stores verified downloads. The API
+  serves the manifest at `GET /v1/models` and files at `GET /v1/models/{id}/files/{name}` with
+  range and ETag support, so client pages do not need to allow upstream model hosts in CSP.
 - Recording uploads and events live under `/v1/recordings`: create/list/get/delete,
   `/transcript`, `/transcript/revisions`, `/audio`, `/transcriptions`, `/events`,
   `/stream`, `/chunks`, and `/finalize`. Set `draft_hints: true` in a session/recording
@@ -137,6 +196,8 @@ region = "us-east-1"
   `SAP_ALLOW_INSECURE_LOCAL=1` and a loopback `SAP_BIND`.
 - Create the first sysadmin credential once with `SAP_BOOTSTRAP_CONFIRM=1
   DATABASE_URL=... sap bootstrap-sysadmin`. It prints the key once and stores only a hash.
+  See [platform-deployment.md](platform-deployment.md#first-time-credential-setup) for the
+  container bootstrap and app/worker key setup flow.
 - Use the sysadmin API to create tenants, apps, app API keys, allowed upload destinations,
   OIDC mappings, and worker credentials. App resources are isolated by tenant and app;
   resource routes require the caller's app ownership and scopes.

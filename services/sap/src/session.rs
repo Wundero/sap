@@ -313,7 +313,35 @@ pub(crate) async fn attach_stream(
             record.destination
         )));
     }
+    route_cluster_session(&state, id).await?;
     crate::recording_stream::attach_session_stream(state, owner, path, query, upgrade).await
+}
+
+/// Routes a live session to its sticky healthy node and requires this node to own it.
+pub(crate) async fn route_cluster_session(
+    state: &AppState,
+    session_id: SessionId,
+) -> Result<(), ApiError> {
+    let Some(cluster) = &state.cluster else {
+        return Ok(());
+    };
+    let Some(pipeline) = &state.pipeline else {
+        return Ok(());
+    };
+    let required = pipeline.required_models().await;
+    if required.is_empty() {
+        return Ok(());
+    }
+    let required: Vec<_> = required.into_iter().collect();
+    let route = cluster
+        .route_session(&session_id.to_string(), &required, sap_cluster::unix_ms())
+        .map_err(|error| ApiError::Unavailable(error.to_string()))?;
+    if route.primary() != Some(&cluster.node_id()) {
+        return Err(ApiError::Unavailable(format!(
+            "session {session_id} is routed to another cluster node"
+        )));
+    }
+    Ok(())
 }
 
 pub(crate) async fn send(socket: &mut WebSocket, value: Value) -> Result<(), axum::Error> {

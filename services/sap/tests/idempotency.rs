@@ -79,6 +79,7 @@ async fn setup_with_agent(
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let router = api::router(api::AppState {
+        cluster: None,
         shutdown: Default::default(),
         store: store.clone(),
         auth: AuthService::new(store.clone(), AuthMode::Required),

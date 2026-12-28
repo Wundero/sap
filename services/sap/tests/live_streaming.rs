@@ -112,6 +112,7 @@ async fn setup() -> (
             state: Arc::new(FakeState::default()),
         })),
         pipeline: None,
+        cluster: None,
         tts: None,
         agent: None,
         acoustic_wake: None,

@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::AtomicU32;
 
 use sap_processing::diarization::{
     BackendDiarizer, BackendEmbedder, DiarizationBackend, HttpDiarizationBackend,
@@ -269,14 +270,83 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
-    let model_runtime = sap_server::model_pipeline::load_optional_runtime(
-        config.model_pipeline.clone(),
-        config.api,
-        config.worker,
-        internal_token.clone(),
-        config.compliance,
-    )
-    .await?;
+    let cluster_enabled = config.cluster.is_some();
+    let model_runtime = if cluster_enabled {
+        sap_server::model_pipeline::load_optional_managed_runtime(
+            config.model_pipeline.clone(),
+            config.api,
+            config.worker,
+            internal_token.clone(),
+            config.compliance,
+        )
+        .await?
+    } else {
+        sap_server::model_pipeline::load_optional_runtime(
+            config.model_pipeline.clone(),
+            config.api,
+            config.worker,
+            internal_token.clone(),
+            config.compliance,
+        )
+        .await?
+    };
+    let cluster_handle = match config.cluster.as_ref() {
+        Some(cluster_config) => {
+            let pipeline = config
+                .model_pipeline
+                .as_ref()
+                .map(|config| config.pipeline.clone());
+            let loaded_models = match &model_runtime {
+                Some(runtime) => runtime.loaded_models().await,
+                None => Default::default(),
+            };
+            let model_host = model_runtime.as_ref().map(|runtime| {
+                Arc::new(sap_server::cluster::RuntimeModelHost::new(runtime.clone()))
+                    as Arc<dyn sap_cluster::ModelHost>
+            });
+            match sap_server::cluster::start_with_host(
+                cluster_config,
+                pipeline.as_ref(),
+                model_host,
+                loaded_models,
+            )
+            .await
+            {
+                Ok(handle) => {
+                    tracing::info!(
+                        node_id = %handle.node_id(),
+                        "cluster runtime started"
+                    );
+                    Some(handle)
+                }
+                Err(error) => {
+                    tracing::error!(
+                        %error,
+                        "cluster runtime failed to start; continuing without cluster coordination"
+                    );
+                    None
+                }
+            }
+        }
+        None => None,
+    };
+    if cluster_enabled
+        && cluster_handle.is_none()
+        && let Some(runtime) = &model_runtime
+    {
+        match runtime.load_all_models().await {
+            Ok(()) => tracing::info!("cluster unavailable; loaded model pipeline locally"),
+            Err(error) if config.api && !config.worker => tracing::error!(
+                %error,
+                "model pipeline failed to load; API-only role will stay up without it"
+            ),
+            Err(error) => return Err(format!("model pipeline: {error}").into()),
+        }
+    }
+    let model_load = Arc::new(AtomicU32::new(0));
+    if let Some(handle) = &cluster_handle {
+        sap_server::cluster::spawn_load_reporter(handle.clone(), model_load.clone());
+    }
     let live_transcriber: Option<Arc<dyn Transcriber>> = if model_runtime.is_some() {
         None
     } else {
@@ -288,6 +358,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             internal_token.clone(),
         )
     };
+    let live_transcriber: Option<Arc<dyn Transcriber>> = live_transcriber.map(|transcriber| {
+        Arc::new(sap_server::cluster::LoadTrackingTranscriber::new(
+            transcriber,
+            model_load.clone(),
+        )) as Arc<dyn Transcriber>
+    });
     let correction_transcriber: Option<Arc<dyn Transcriber>> = config
         .asr_primary_url
         .clone()
@@ -297,7 +373,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Some(token) => client.with_token(token),
                 None => client,
             };
-            Arc::new(client) as Arc<dyn Transcriber>
+            Arc::new(sap_server::cluster::LoadTrackingTranscriber::new(
+                Arc::new(client) as Arc<dyn Transcriber>,
+                model_load.clone(),
+            )) as Arc<dyn Transcriber>
         })
         .or_else(|| live_transcriber.clone());
     let tts = (config.tts_primary_url.is_some() || config.tts_fallback_url.is_some()).then(|| {
@@ -366,6 +445,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             embedder: embedder.clone(),
             live_transcriber: live_transcriber.clone(),
             pipeline: model_runtime.clone(),
+            cluster: cluster_handle.clone(),
             tts: tts.clone(),
             agent: agent.clone(),
             acoustic_wake: acoustic_wake.clone(),
@@ -445,6 +525,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 None => Arc::from(chunked),
             }
         };
+        let transcriber: Arc<dyn Transcriber> = Arc::new(
+            sap_server::cluster::LoadTrackingTranscriber::new(transcriber, model_load.clone()),
+        );
         let webhook_store = store.clone();
         let webhook_shutdown = shutdown.clone();
         drain_tasks.spawn(async move {
@@ -524,6 +607,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let grace = config.shutdown_timeout;
     let deadline = shutdown.begin(grace);
     tracing::info!(?grace, "shutdown signal received; draining");
+    if let Some(handle) = cluster_handle.clone() {
+        drain_tasks.spawn(async move {
+            if let Err(error) = handle.shutdown().await {
+                tracing::warn!(%error, "cluster shutdown failed");
+            }
+        });
+    }
     let hard_deadline = deadline + std::time::Duration::from_secs(5);
     while !drain_tasks.is_empty() {
         tokio::select! {

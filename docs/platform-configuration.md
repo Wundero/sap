@@ -51,6 +51,21 @@ primary_url = "http://vllm-qwen3-tts:8000" # optional
 fallback_url = "http://torch-chatterbox:8001" # optional
 default_voice = "default"
 
+# Optional: iroh clustering. Single-node deployments omit this table entirely.
+[cluster]
+# enabled = true # implied when any cluster setting is present; default false
+topic = "sap"
+seeds = ["<peer-endpoint-id>@10.0.0.11:4000"] # or just "<peer-endpoint-id>"
+# discovery_dns = ["_sap-cluster.example.internal"] # DNS TXT platform discovery
+# allowed_peers = ["<peer-endpoint-id>"] # explicit allowlist
+# secret = "shared-join-secret" # or SAP_CLUSTER_SECRET; needed with dynamic joins
+# key = "<hex or base32 iroh secret key>" # stable node identity; generated if absent
+relay = "default" # or "disabled" for private networks
+# bind = "0.0.0.0:0"
+# heartbeat_ms = 2000
+# discovery_interval_ms = 30000
+# peer_timeout_ms = 10000
+
 [live]
 # Live streaming models are configured separately from worker final-pass models.
 fallback_url = "ws://onnx-parakeet:8084/stream" # multilingual streaming fallback
@@ -101,6 +116,19 @@ region = "us-east-1"
   backend stage compatibility. See [model-registry.md](model-registry.md) for the manifest
   schema, pipeline example, sub-stage diarization and reload/new-session semantics. Legacy
   `[worker]` ASR and diarization URL fields still work when `[pipeline]` is omitted.
+- `[cluster]` is optional. With no cluster configuration the server runs standalone
+  and never creates an iroh endpoint. Enabling clustering requires
+  `allowed_peers`/`SAP_CLUSTER_ALLOWED_PEERS` or `secret`/`SAP_CLUSTER_SECRET` so
+  unknown peers are rejected. DNS TXT discovery records contain `node_id` or
+  `node_id@addr` entries (comma-separated). `SAP_CLUSTER_ENABLED`,
+  `SAP_CLUSTER_TOPIC`, `SAP_CLUSTER_SEEDS`, `SAP_CLUSTER_DISCOVERY_DNS`,
+  `SAP_CLUSTER_ALLOWED_PEERS`, `SAP_CLUSTER_SECRET`, `SAP_CLUSTER_KEY`,
+  `SAP_CLUSTER_RELAY`, `SAP_CLUSTER_BIND`, `SAP_CLUSTER_HEARTBEAT_MS`,
+  `SAP_CLUSTER_DISCOVERY_INTERVAL_MS`, and `SAP_CLUSTER_PEER_TIMEOUT_MS` override the
+  matching file values. Nodes advertise hardware, loaded models, and request load and
+  compute deterministic placement locally; gossip carries only placement/load, never
+  jobs or sessions, and weights still download directly from S3. See
+  [clustering.md](clustering.md).
 - `SAP_CONFIG` selects the file. Without a file, the default is one local destination
   named `local` rooted at `SAP_AUDIO_DIR` (default `./data/audio`).
 - `SAP_DEFAULT_DESTINATION` overrides `audio.default_destination` and requires that the

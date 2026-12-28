@@ -49,6 +49,12 @@ struct Vote {
     start_ms: u64,
     end_ms: u64,
     estimated: bool,
+    glue_to_previous: bool,
+}
+
+struct TokenizedWord {
+    word: Word,
+    glue_to_previous: bool,
 }
 
 struct Slot {
@@ -122,6 +128,27 @@ impl Slot {
                     .max_by(|a, b| compare_votes(a, b))
             })
             .unwrap_or(representative);
+        let support_weight = self
+            .votes
+            .iter()
+            .filter(|vote| vote.normalized == normalized)
+            .map(|vote| vote.weight)
+            .sum::<f32>();
+        let glued_weight = self
+            .votes
+            .iter()
+            .filter(|vote| vote.normalized == normalized && vote.glue_to_previous)
+            .map(|vote| vote.weight)
+            .sum::<f32>();
+        let glue_to_previous = match (glued_weight * 2.0).partial_cmp(&support_weight) {
+            Some(std::cmp::Ordering::Greater) => true,
+            Some(std::cmp::Ordering::Less) => false,
+            _ => !representative
+                .text
+                .chars()
+                .find(|character| character.is_alphanumeric())
+                .is_some_and(is_space_separated_script),
+        };
         Vote {
             text: representative.text.clone(),
             normalized,
@@ -130,6 +157,7 @@ impl Slot {
             start_ms: timing.start_ms,
             end_ms: timing.end_ms,
             estimated: timing.estimated,
+            glue_to_previous,
         }
     }
 }
@@ -193,7 +221,7 @@ pub fn rover_vote_hypotheses(
             (Some(detected), Some(target)) => detected == target,
             (None, Some(target)) => hypothesis
                 .supported_languages
-                .is_some_and(|supported| language_supported(supported, target)),
+                .is_none_or(|supported| language_supported(supported, target)),
             (Some(_), None) => false,
             (None, None) => true,
         }
@@ -224,7 +252,10 @@ pub fn rover_vote_hypotheses(
         .collect();
     for hypothesis in inputs {
         let incoming = tokenized_words(&hypothesis.transcript);
-        let normalized: Vec<String> = incoming.iter().map(|word| normalize(&word.text)).collect();
+        let normalized: Vec<String> = incoming
+            .iter()
+            .map(|word| normalize(&word.word.text))
+            .collect();
         let alignment = align(&slots, &normalized);
         let mut merged = Vec::with_capacity(slots.len().max(incoming.len()));
         let mut existing = 0_usize;
@@ -258,21 +289,32 @@ pub fn rover_vote_hypotheses(
         }
         slots = merged;
     }
-    let mut unit_words: Vec<Word> = slots
+    let (mut unit_words, glues): (Vec<Word>, Vec<bool>) = slots
         .iter()
         .map(|slot| {
             let winner = slot.winner();
-            Word {
-                start_ms: winner.start_ms,
-                end_ms: winner.end_ms,
-                text: winner.text.trim().to_owned(),
-                confidence: Some(winner.confidence),
-                estimated: winner.estimated,
-            }
+            (
+                Word {
+                    start_ms: winner.start_ms,
+                    end_ms: winner.end_ms,
+                    text: winner.text.trim().to_owned(),
+                    confidence: Some(winner.confidence),
+                    estimated: winner.estimated,
+                },
+                winner.glue_to_previous,
+            )
         })
-        .collect();
+        .unzip();
     place_estimated_words(&mut unit_words, timeline_end);
     enforce_monotonic_times(&mut unit_words);
+    let unit_words = unit_words
+        .into_iter()
+        .zip(glues)
+        .map(|(word, glue_to_previous)| TokenizedWord {
+            word,
+            glue_to_previous,
+        })
+        .collect();
     let words_out = group_words(unit_words);
     let text = words_out
         .iter()
@@ -366,15 +408,16 @@ fn empty_slot() -> Slot {
     Slot { votes: Vec::new() }
 }
 
-fn vote_from_word(word: &Word, weight: f32) -> Vote {
+fn vote_from_word(token: &TokenizedWord, weight: f32) -> Vote {
     Vote {
-        text: word.text.clone(),
-        normalized: normalize(&word.text),
+        text: token.word.text.clone(),
+        normalized: normalize(&token.word.text),
         weight,
-        confidence: word.confidence.unwrap_or(1.0),
-        start_ms: word.start_ms,
-        end_ms: word.end_ms,
-        estimated: word.estimated,
+        confidence: token.word.confidence.unwrap_or(1.0),
+        start_ms: token.word.start_ms,
+        end_ms: token.word.end_ms,
+        estimated: token.word.estimated,
+        glue_to_previous: token.glue_to_previous,
     }
 }
 
@@ -443,39 +486,47 @@ fn normalize(text: &str) -> String {
         .collect()
 }
 
-fn tokenized_words(transcript: &Transcript) -> Vec<Word> {
+fn tokenized_words(transcript: &Transcript) -> Vec<TokenizedWord> {
     words(transcript)
         .into_iter()
         .flat_map(|word| split_word(&word))
         .collect()
 }
 
-fn split_word(word: &Word) -> Vec<Word> {
+fn split_word(word: &Word) -> Vec<TokenizedWord> {
     if !word.text.chars().any(is_unspaced_char) {
-        return vec![word.clone()];
+        return vec![TokenizedWord {
+            word: word.clone(),
+            glue_to_previous: false,
+        }];
     }
-    let mut parts: Vec<String> = Vec::new();
+    let mut parts: Vec<(String, bool)> = Vec::new();
+    let mut pending_space = false;
     for character in word.text.chars() {
-        let Some(last) = parts.last_mut() else {
-            parts.push(character.to_string());
+        let Some((last, _)) = parts.last_mut() else {
+            parts.push((character.to_string(), false));
+            pending_space = character.is_whitespace();
             continue;
         };
         let last_alphanumeric = last.chars().find(|value| value.is_alphanumeric());
         let last_is_unspaced = last_alphanumeric.is_some_and(is_unspaced_char);
-        if is_unspaced_char(character) {
-            if last_alphanumeric.is_some() {
-                parts.push(character.to_string());
-            } else {
-                last.push(character);
-            }
+        let split = if is_unspaced_char(character) {
+            last_alphanumeric.is_some()
         } else if character.is_alphanumeric() {
-            if last_alphanumeric.is_some() && !last_is_unspaced {
-                last.push(character);
-            } else {
-                parts.push(character.to_string());
-            }
+            !(last_alphanumeric.is_some() && !last_is_unspaced)
+        } else {
+            false
+        };
+        if split {
+            parts.push((character.to_string(), !pending_space));
+            pending_space = false;
         } else {
             last.push(character);
+            if character.is_whitespace() {
+                pending_space = true;
+            } else if last_alphanumeric.is_none() {
+                pending_space = false;
+            }
         }
     }
     let count = parts.len();
@@ -484,7 +535,7 @@ fn split_word(word: &Word) -> Vec<Word> {
     parts
         .into_iter()
         .enumerate()
-        .map(|(index, text)| {
+        .map(|(index, (text, glue_to_previous))| {
             let offset = u64::try_from(index).unwrap_or(u64::MAX);
             let start_ms = word
                 .start_ms
@@ -495,18 +546,21 @@ fn split_word(word: &Word) -> Vec<Word> {
                 word.start_ms
                     .saturating_add(span.saturating_mul(offset.saturating_add(1)) / total)
             };
-            Word {
-                start_ms,
-                end_ms: end_ms.max(start_ms),
-                text,
-                confidence: word.confidence,
-                estimated: word.estimated,
+            TokenizedWord {
+                word: Word {
+                    start_ms,
+                    end_ms: end_ms.max(start_ms),
+                    text,
+                    confidence: word.confidence,
+                    estimated: word.estimated,
+                },
+                glue_to_previous,
             }
         })
         .collect()
 }
 
-fn group_words(units: Vec<Word>) -> Vec<Word> {
+fn group_words(units: Vec<TokenizedWord>) -> Vec<Word> {
     struct Group {
         start_ms: u64,
         end_ms: u64,
@@ -518,27 +572,27 @@ fn group_words(units: Vec<Word>) -> Vec<Word> {
 
     let mut groups: Vec<Group> = Vec::new();
     for unit in units {
-        let text = unit.text.trim();
+        let text = unit.word.text.trim();
         if text.is_empty() {
             continue;
         }
         if let Some(group) = groups.last_mut()
-            && joins_without_space(&group.text, text)
+            && joins_without_space(&group.text, text, unit.glue_to_previous)
         {
             group.text.push_str(text);
-            group.end_ms = group.end_ms.max(unit.end_ms);
-            group.confidence += unit.confidence.unwrap_or(1.0);
+            group.end_ms = group.end_ms.max(unit.word.end_ms);
+            group.confidence += unit.word.confidence.unwrap_or(1.0);
             group.count += 1.0;
-            group.estimated &= unit.estimated;
+            group.estimated &= unit.word.estimated;
             continue;
         }
         groups.push(Group {
-            start_ms: unit.start_ms,
-            end_ms: unit.end_ms,
+            start_ms: unit.word.start_ms,
+            end_ms: unit.word.end_ms,
             text: text.to_owned(),
-            confidence: unit.confidence.unwrap_or(1.0),
+            confidence: unit.word.confidence.unwrap_or(1.0),
             count: 1.0,
-            estimated: unit.estimated,
+            estimated: unit.word.estimated,
         });
     }
     groups
@@ -553,7 +607,10 @@ fn group_words(units: Vec<Word>) -> Vec<Word> {
         .collect()
 }
 
-fn joins_without_space(previous: &str, current: &str) -> bool {
+fn joins_without_space(previous: &str, current: &str, glue_to_previous: bool) -> bool {
+    if glue_to_previous {
+        return true;
+    }
     let previous_char = previous
         .chars()
         .rev()
@@ -561,12 +618,26 @@ fn joins_without_space(previous: &str, current: &str) -> bool {
     let current_char = current
         .chars()
         .find(|character| character.is_alphanumeric());
+    let joins_without_space =
+        |character: char| is_unspaced_char(character) && !is_space_separated_script(character);
     match (previous_char, current_char) {
-        (Some(previous), Some(current)) => is_unspaced_char(previous) && is_unspaced_char(current),
-        (Some(previous), None) => is_unspaced_char(previous),
-        (None, Some(current)) => is_unspaced_char(current),
+        (Some(previous), Some(current)) => {
+            joins_without_space(previous) && joins_without_space(current)
+        }
+        (Some(previous), None) => joins_without_space(previous),
+        (None, Some(current)) => joins_without_space(current),
         (None, None) => false,
     }
+}
+
+fn is_space_separated_script(character: char) -> bool {
+    matches!(
+        character,
+        '\u{0E00}'..='\u{0EFF}' // Thai and Lao
+            | '\u{0F00}'..='\u{0FFF}' // Tibetan
+            | '\u{1000}'..='\u{109F}' // Myanmar
+            | '\u{1780}'..='\u{17FF}' // Khmer
+    )
 }
 
 fn is_unspaced_char(character: char) -> bool {
@@ -1035,6 +1106,52 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(merged.utterances[0].text, "hello extra");
+    }
+
+    #[test]
+    fn mixed_cjk_and_latin_text_has_no_artificial_spaces() {
+        let merged = rover_vote(vec![
+            hypothesis_with_language(&["我用iPhone手机"], 1.0, Some("zh")),
+            hypothesis_with_language(&["我用iPhone手机"], 0.8, Some("zh")),
+        ])
+        .unwrap();
+        assert_eq!(merged.utterances[0].text, "我用iPhone手机");
+
+        let merged = rover_vote(vec![
+            hypothesis_with_language(&["你好hello世界"], 1.0, Some("zh")),
+            hypothesis_with_language(&["你好hello世界"], 0.8, Some("zh")),
+        ])
+        .unwrap();
+        assert_eq!(merged.utterances[0].text, "你好hello世界");
+    }
+
+    #[test]
+    fn spaced_thai_and_lao_text_keeps_word_separators() {
+        let merged = rover_vote(vec![
+            hypothesis_with_language(&["ฉัน", "รัก", "เธอ"], 1.0, Some("th")),
+            hypothesis_with_language(&["ฉัน", "รัก", "เธอ"], 0.8, Some("th")),
+        ])
+        .unwrap();
+        assert_eq!(merged.utterances[0].text, "ฉัน รัก เธอ");
+
+        let merged = rover_vote(vec![
+            hypothesis_with_language(&["ສະບາຍດີ", "ຄົນ"], 1.0, Some("lo")),
+            hypothesis_with_language(&["ສະບາຍດີ", "ຄົນ"], 0.8, Some("lo")),
+        ])
+        .unwrap();
+        assert_eq!(merged.utterances[0].text, "ສະບາຍດີ ຄົນ");
+    }
+
+    #[test]
+    fn unrestricted_wrapper_keeps_missing_language_votes() {
+        let merged = rover_vote(vec![
+            hypothesis_with_language(&["bonjour", "monde"], 2.0, None),
+            hypothesis_with_language(&["bonjour"], 0.5, Some("  ")),
+            hypothesis_with_language(&["bonjour"], 0.5, Some("fr")),
+        ])
+        .unwrap();
+        assert_eq!(merged.language.as_deref(), Some("fr"));
+        assert_eq!(merged.utterances[0].text, "bonjour monde");
     }
 
     #[test]

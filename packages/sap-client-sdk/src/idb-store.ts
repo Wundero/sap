@@ -30,85 +30,107 @@ interface SessionRecord {
 export class IndexedDbStore implements OPFSStore {
   private db: IDBDatabase | null = null;
   private sessionId: string | null = null;
+  private queue: Promise<void> = Promise.resolve();
 
-  public async init(sessionId: string): Promise<void> {
-    this.db = await openDatabase();
-    this.sessionId = sessionId;
-    const existing = await readRecord(this.db, sessionId);
-    if (existing === undefined) {
-      await writeRecord(this.db, {
-        sessionId,
-        state: createInitialStoreState(),
-        frames: new Map(),
-      });
-    }
-  }
-
-  public async appendChunk(frame: ArrayBuffer, key?: number): Promise<void> {
-    const record = await this.requireRecord();
-    const seq = new DataView(frame).getUint32(0);
-    const channel = key === undefined ? 0 : Math.floor(key / 4294967296);
-    const storeKey = key ?? seq;
-    record.frames.set(storeKey, frame);
-    record.state.pendingChunks.push({
-      seq,
-      offset: 0,
-      length: frame.byteLength,
-      key: key === undefined ? undefined : storeKey,
-      channel: channel === 0 ? undefined : channel,
-    });
-    await this.writeRecord(record);
-  }
-
-  public async getUnackedChunks(): Promise<ArrayBuffer[]> {
-    const record = await this.requireRecord();
-    const result: ArrayBuffer[] = [];
-    for (const pending of record.state.pendingChunks) {
-      if (pending.seq <= highestAckedForChannel(record.state, pendingChannel(pending))) continue;
-      const frame = record.frames.get(pendingKey(pending));
-      if (frame === undefined) {
-        throw new Error(`frame for seq ${pending.seq} missing from store`);
-      }
-      result.push(frame);
-    }
-    return result;
-  }
-
-  public async pruneChunks(watermark: number, channel = 0): Promise<void> {
-    const record = await this.requireRecord();
-    if (channel === 0) {
-      record.state.highestAckedSequence = watermark - 1;
-    } else {
-      record.state.highestAckedByChannel = {
-        ...record.state.highestAckedByChannel,
-        [String(channel)]: watermark - 1,
-      };
-    }
-    for (const pending of record.state.pendingChunks) {
-      if (pendingChannel(pending) === channel && pending.seq < watermark) {
-        record.frames.delete(pendingKey(pending));
-      }
-    }
-    record.state.pendingChunks = record.state.pendingChunks.filter(
-      (p) => pendingChannel(p) !== channel || p.seq >= watermark,
+  private enqueue<T>(operation: () => Promise<T>): Promise<T> {
+    const next = this.queue.then(operation);
+    this.queue = next.then(
+      () => undefined,
+      () => undefined,
     );
-    await this.writeRecord(record);
+    return next;
   }
 
-  public async getState(): Promise<StoreState> {
-    return cloneStoreState((await this.requireRecord()).state);
+  public init(sessionId: string): Promise<void> {
+    return this.enqueue(async () => {
+      this.db = await openDatabase();
+      this.sessionId = sessionId;
+      const existing = await readRecord(this.db, sessionId);
+      if (existing === undefined) {
+        await writeRecord(this.db, {
+          sessionId,
+          state: createInitialStoreState(),
+          frames: new Map(),
+        });
+      }
+    });
   }
 
-  public async updateState(partial: Partial<StoreState>): Promise<void> {
-    const record = await this.requireRecord();
-    record.state = { ...record.state, ...partial };
-    await this.writeRecord(record);
+  public appendChunk(frame: ArrayBuffer, key?: number): Promise<void> {
+    return this.enqueue(async () => {
+      const record = await this.requireRecord();
+      const seq = new DataView(frame).getUint32(0);
+      const channel = key === undefined ? 0 : Math.floor(key / 4294967296);
+      const storeKey = key ?? seq;
+      record.frames.set(storeKey, frame);
+      record.state.pendingChunks.push({
+        seq,
+        offset: 0,
+        length: frame.byteLength,
+        key: key === undefined ? undefined : storeKey,
+        channel: channel === 0 ? undefined : channel,
+      });
+      await this.writeRecord(record);
+    });
   }
 
-  public async deleteSession(): Promise<void> {
-    const { db, sessionId } = this.requireSession();
-    await deleteRecord(db, sessionId);
-    this.sessionId = null;
+  public getUnackedChunks(): Promise<ArrayBuffer[]> {
+    return this.enqueue(async () => {
+      const record = await this.requireRecord();
+      const result: ArrayBuffer[] = [];
+      for (const pending of record.state.pendingChunks) {
+        if (pending.seq <= highestAckedForChannel(record.state, pendingChannel(pending))) continue;
+        const frame = record.frames.get(pendingKey(pending));
+        if (frame === undefined) {
+          throw new Error(`frame for seq ${pending.seq} missing from store`);
+        }
+        result.push(frame);
+      }
+      return result;
+    });
+  }
+
+  public pruneChunks(watermark: number, channel = 0): Promise<void> {
+    return this.enqueue(async () => {
+      const record = await this.requireRecord();
+      if (channel === 0) {
+        record.state.highestAckedSequence = watermark - 1;
+      } else {
+        record.state.highestAckedByChannel = {
+          ...record.state.highestAckedByChannel,
+          [String(channel)]: watermark - 1,
+        };
+      }
+      for (const pending of record.state.pendingChunks) {
+        if (pendingChannel(pending) === channel && pending.seq < watermark) {
+          record.frames.delete(pendingKey(pending));
+        }
+      }
+      record.state.pendingChunks = record.state.pendingChunks.filter(
+        (p) => pendingChannel(p) !== channel || p.seq >= watermark,
+      );
+      await this.writeRecord(record);
+    });
+  }
+
+  public getState(): Promise<StoreState> {
+    return this.enqueue(async () => cloneStoreState((await this.requireRecord()).state));
+  }
+
+  public updateState(partial: Partial<StoreState>): Promise<void> {
+    return this.enqueue(async () => {
+      const record = await this.requireRecord();
+      record.state = { ...record.state, ...partial };
+      await this.writeRecord(record);
+    });
+  }
+
+  public deleteSession(): Promise<void> {
+    return this.enqueue(async () => {
+      const { db, sessionId } = this.requireSession();
+      await deleteRecord(db, sessionId);
+      this.sessionId = null;
+    });
   }
 
   private async requireRecord(): Promise<SessionRecord> {

@@ -11,7 +11,7 @@ Build the image from the repository root:
 docker build -f services/sap/Dockerfile -t sap-server .
 ```
 
-The image is built with `cargo-chef` and runs on Debian `bookworm-slim` as the non-root
+The image is built with `cargo-chef` and runs on Debian `trixie-slim` as the non-root
 `sap` user (UID/GID `10001`). It includes `ffmpeg` for live/recorded audio decoding,
 `curl` for health checks, and a writable `/var/lib/sap/audio` directory. The default
 image health check probes `GET /health` only when `SAP_ROLES` includes `api`; worker-only
@@ -28,8 +28,11 @@ The same binary and image select roles with `SAP_ROLES`:
 
 All other configuration uses the same environment variables and `SAP_CONFIG` TOML file
 documented in [platform-configuration.md](platform-configuration.md). For a bootstrap
-run outside the default entrypoint, pass the subcommand after the image or service name:
-`docker run --rm sap-server bootstrap-sysadmin`.
+run outside the default entrypoint, pass the subcommand after the image or service name
+and supply `DATABASE_URL` plus `SAP_BOOTSTRAP_CONFIRM=1`; for example, from a standalone
+container using the host-mapped Compose Postgres:
+`docker run --rm --network host -e SAP_BOOTSTRAP_CONFIRM=1 -e DATABASE_URL=postgres://sap:sap@localhost:5432/sap sap-server bootstrap-sysadmin`.
+The Compose bootstrap flow below sets both variables automatically.
 
 ## Compose stack
 
@@ -61,6 +64,22 @@ releases. Compose publishes model ports on `127.0.0.1` only; keep them on a trus
 network and, when setting `SAP_INTERNAL_TOKEN`, use the same value for `sap-server` and
 every model service.
 
+Model endpoint environment variables are loaded from `docker/env/` files that match the
+enabled profiles. Empty or unset model URLs disable that integration, so a partial profile
+never points `sap-server` at containers that were not started:
+
+| File | Model endpoints |
+|---|---|
+| `docker/env/full.env` | All ASR, diarization/embedding, and TTS services |
+| `docker/env/asr.env` | CPU and GPU ASR services |
+| `docker/env/diarization.env` | Diarization and embedding service |
+| `docker/env/tts.env` | GPU TTS and fallback services |
+| `docker/env/gpu.env` | GPU ASR and TTS services |
+
+When combining profiles, pass every matching file (for example, add
+`--env-file docker/env/diarization.env` to enable diarization and speaker matching on a
+GPU-only stack).
+
 Start the core stack (Postgres, SeaweedFS, and the API):
 
 ```bash
@@ -71,21 +90,25 @@ Start the full stack including all model services:
 
 ```bash
 docker compose -f docker/platform-compose.yml \
+  --env-file docker/env/full.env \
   --profile asr --profile diarization --profile tts up -d --build
 ```
 
 Start only the GPU model services alongside the API:
 
 ```bash
-docker compose -f docker/platform-compose.yml --profile gpu up -d --build
+docker compose -f docker/platform-compose.yml \
+  --env-file docker/env/gpu.env --profile gpu up -d --build
 ```
 
 The default `SAP_ROLES=api` keeps the core stack startable before a worker credential
-exists. After creating a worker key as shown below, enable the worker role with:
+exists. After creating a worker key as shown below, enable the worker role with the same
+model profile and env-file arguments as the stack you started; for the full stack:
 
 ```bash
 SAP_ROLES=api,worker SAP_WORKER_KEY="$WORKER_KEY" \
-  docker compose -f docker/platform-compose.yml up -d sap-server
+  docker compose -f docker/platform-compose.yml --env-file docker/env/full.env \
+  --profile asr --profile diarization --profile tts up -d sap-server
 ```
 
 ## Local run on the RTX 4090 machine
@@ -107,6 +130,7 @@ each via Compose device reservations:
 scripts/fetch-models.sh
 # Follow the printed huggingface-cli commands for qwen3-tts-1.7b and chatterbox-multilingual-v3.
 docker compose -f docker/platform-compose.yml \
+  --env-file docker/env/full.env \
   --profile asr --profile diarization --profile tts up -d --build
 ```
 
@@ -124,13 +148,20 @@ curl -fsS http://localhost:8087/health   # torch-chatterbox
 ```
 
 `vllm-qwen3-asr` loads its model during startup; TTS models load lazily on the first
-request. If VRAM is tight, start only the profiles you need, for example
-`--profile asr --profile diarization` for transcription without TTS. Use `docker compose
--f docker/platform-compose.yml logs -f sap-server` to inspect server logs. The Compose
-worker configuration points at the in-network service names (`onnx-whisper:8080`,
-`onnx-parakeet:8080`, `vllm-qwen3-asr:8000`, `onnx-diarization:8080`,
-`vllm-qwen3-tts:8000`, `torch-chatterbox:8000`), while the host-side test and eval tools
-use the published `127.0.0.1` ports above.
+request. If VRAM is tight, start only the profiles you need; for transcription without
+TTS (including diarization and speaker matching):
+
+```bash
+docker compose -f docker/platform-compose.yml \
+  --env-file docker/env/asr.env --env-file docker/env/diarization.env \
+  --profile asr --profile diarization up -d --build
+```
+
+Use `docker compose -f docker/platform-compose.yml logs -f sap-server` to inspect server
+logs. The `docker/env/*.env` files point at the in-network service names
+(`onnx-whisper:8080`, `onnx-parakeet:8080`, `vllm-qwen3-asr:8000`,
+`onnx-diarization:8080`, `vllm-qwen3-tts:8000`, `torch-chatterbox:8000`), while the
+host-side test and eval tools use the published `127.0.0.1` ports above.
 
 ## First-time credential setup
 

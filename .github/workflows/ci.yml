@@ -172,7 +172,15 @@ jobs:
         with:
           persist-credentials: false
       - name: Validate Compose config
-        run: docker compose -f docker/platform-compose.yml config --quiet
+        run: |
+          docker compose -f docker/platform-compose.yml config --quiet
+          docker compose -f docker/platform-compose.yml \
+            --env-file docker/env/full.env \
+            --profile asr --profile diarization --profile tts config --quiet
+          docker compose -f docker/platform-compose.yml \
+            --env-file docker/env/gpu.env --profile gpu config --quiet
+          docker compose -f docker/platform-compose.yml \
+            --env-file docker/env/asr.env --profile asr config --quiet
       - name: Build sap-server image
         run: docker build -f services/sap/Dockerfile -t sap-server:ci .
       - name: Verify non-root user and ffmpeg

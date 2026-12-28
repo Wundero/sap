@@ -213,15 +213,9 @@ impl Config {
         if !api && !worker {
             return Err("roles must include api and/or worker".into());
         }
-        let embedding_url = std::env::var("SAP_EMBEDDING_URL")
-            .ok()
-            .or(file.embedding.url);
-        let tts_primary_url = std::env::var("SAP_TTS_PRIMARY_URL")
-            .ok()
-            .or(file.tts.primary_url);
-        let tts_fallback_url = std::env::var("SAP_TTS_FALLBACK_URL")
-            .ok()
-            .or(file.tts.fallback_url);
+        let embedding_url = env_nonempty("SAP_EMBEDDING_URL").or(file.embedding.url);
+        let tts_primary_url = env_nonempty("SAP_TTS_PRIMARY_URL").or(file.tts.primary_url);
+        let tts_fallback_url = env_nonempty("SAP_TTS_FALLBACK_URL").or(file.tts.fallback_url);
         let tts_default_voice = std::env::var("SAP_TTS_DEFAULT_VOICE")
             .ok()
             .or(file.tts.default_voice)
@@ -271,13 +265,10 @@ impl Config {
         if worker_concurrency == 0 {
             return Err("worker concurrency must be at least 1".into());
         }
-        let asr_url = std::env::var("SAP_ASR_URL").ok().or(file.worker.asr_url);
-        let asr_primary_url = std::env::var("SAP_ASR_PRIMARY_URL")
-            .ok()
-            .or(file.worker.asr_primary_url);
-        let asr_tertiary_url = std::env::var("SAP_ASR_TERTIARY_URL")
-            .ok()
-            .or(file.worker.asr_tertiary_url);
+        let asr_url = env_nonempty("SAP_ASR_URL").or(file.worker.asr_url);
+        let asr_primary_url = env_nonempty("SAP_ASR_PRIMARY_URL").or(file.worker.asr_primary_url);
+        let asr_tertiary_url =
+            env_nonempty("SAP_ASR_TERTIARY_URL").or(file.worker.asr_tertiary_url);
         let asr_primary_weight = env_parse("SAP_ASR_PRIMARY_WEIGHT")?
             .or(file.worker.asr_primary_weight)
             .unwrap_or(1.0);
@@ -290,9 +281,7 @@ impl Config {
         let asr_window_ms = env_parse("SAP_ASR_WINDOW_MS")?
             .or(file.worker.asr_window_ms)
             .unwrap_or(30_000);
-        let diarization_url = std::env::var("SAP_DIARIZATION_URL")
-            .ok()
-            .or(file.worker.diarization_url);
+        let diarization_url = env_nonempty("SAP_DIARIZATION_URL").or(file.worker.diarization_url);
         if worker && asr_url.is_none() && asr_primary_url.is_none() && asr_tertiary_url.is_none() {
             return Err(
                 "worker role requires at least one of SAP_ASR_URL, SAP_ASR_PRIMARY_URL, or SAP_ASR_TERTIARY_URL"
@@ -337,6 +326,14 @@ impl Config {
             log_format,
         })
     }
+}
+
+fn env_nonempty(name: &str) -> Option<String> {
+    nonempty(std::env::var(name).ok())
+}
+
+fn nonempty(value: Option<String>) -> Option<String> {
+    value.filter(|value| !value.is_empty())
 }
 
 fn env_parse<T: std::str::FromStr>(name: &str) -> Result<Option<T>, String> {
@@ -439,6 +436,16 @@ fn build_stores(audio: AudioConfig) -> Result<AudioStoreRegistry, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_model_urls_are_treated_as_unset() {
+        assert_eq!(nonempty(Some(String::new())), None);
+        assert_eq!(nonempty(None), None);
+        assert_eq!(
+            nonempty(Some("http://model:8080".into())).as_deref(),
+            Some("http://model:8080")
+        );
+    }
 
     #[test]
     fn parses_named_destinations_and_default() {

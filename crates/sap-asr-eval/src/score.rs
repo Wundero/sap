@@ -26,7 +26,7 @@ impl Counts {
     /// Word error rate, or `None` when there are no reference words.
     #[must_use]
     pub fn wer(&self) -> Option<f64> {
-        (self.ref_words > 0).then(|| self.errors as f64 / self.ref_words as f64)
+        (self.ref_words > 0).then_some(self.errors as f64 / self.ref_words as f64)
     }
 }
 
@@ -193,8 +193,13 @@ mod tests {
                 .map(|(language, text)| Segment {
                     language: (*language).into(),
                     text: (*text).into(),
+                    speaker: None,
+                    start_ms: None,
+                    end_ms: None,
+                    words: None,
                 })
                 .collect(),
+            file: None,
         }
     }
 

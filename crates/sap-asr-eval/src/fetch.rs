@@ -6,7 +6,7 @@ use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 
-use crate::manifest::{Access, Corpus};
+use crate::manifest::{Access, Corpus, Item};
 
 /// Outcome of checking a corpus data directory.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -19,6 +19,12 @@ pub struct FetchSummary {
     pub missing_restricted: usize,
 }
 
+enum FileOutcome {
+    Downloaded,
+    Verified,
+    MissingRestricted,
+}
+
 /// Downloads missing public media and verifies every present file.
 #[tracing::instrument(skip_all, level = "debug", fields(items = corpus.items.len()))]
 pub async fn fetch_corpus(
@@ -28,26 +34,65 @@ pub async fn fetch_corpus(
     let data_dir = data_dir.as_ref();
     let mut summary = FetchSummary::default();
     for item in &corpus.items {
-        let destination = data_dir.join(&item.audio.path);
-        if destination.exists() {
-            verify_file(&destination, &item.audio.sha256).await?;
-            summary.verified += 1;
-            continue;
+        let mut files: Vec<(String, &str, Option<&str>, &str)> = Vec::new();
+        files.push((
+            item.audio.path.clone(),
+            "media",
+            item.audio.url.as_deref(),
+            item.audio.sha256.as_str(),
+        ));
+        for variant in item.audio.variants.values() {
+            files.push((
+                variant.path.clone(),
+                "variant",
+                variant.url.as_deref(),
+                variant.sha256.as_str(),
+            ));
         }
-        let Some(url) = &item.audio.url else {
-            if item.access == Access::Restricted {
-                summary.missing_restricted += 1;
-                continue;
+        if let Some(reference) = &item.reference.file {
+            files.push((
+                reference.path.clone(),
+                "reference",
+                reference.url.as_deref(),
+                reference.sha256.as_str(),
+            ));
+        }
+        for (relative, kind, url, sha256) in files {
+            match ensure_file(item, kind, relative, url, sha256, data_dir).await? {
+                FileOutcome::Downloaded => summary.downloaded += 1,
+                FileOutcome::Verified => summary.verified += 1,
+                FileOutcome::MissingRestricted => summary.missing_restricted += 1,
             }
-            return Err(FetchError::MissingSource {
-                id: item.id.clone(),
-                path: destination,
-            });
-        };
-        download(&item.id, url, &destination, &item.audio.sha256).await?;
-        summary.downloaded += 1;
+        }
     }
     Ok(summary)
+}
+
+async fn ensure_file(
+    item: &Item,
+    kind: &str,
+    relative: String,
+    url: Option<&str>,
+    sha256: &str,
+    data_dir: &Path,
+) -> Result<FileOutcome, FetchError> {
+    let destination = data_dir.join(&relative);
+    if destination.exists() {
+        verify_file(&destination, sha256).await?;
+        return Ok(FileOutcome::Verified);
+    }
+    let Some(url) = url else {
+        if item.access == Access::Restricted {
+            return Ok(FileOutcome::MissingRestricted);
+        }
+        return Err(FetchError::MissingSource {
+            id: item.id.clone(),
+            kind: kind.to_owned(),
+            path: destination,
+        });
+    };
+    download(&item.id, url, &destination, sha256).await?;
+    Ok(FileOutcome::Downloaded)
 }
 
 #[tracing::instrument(level = "debug", skip_all, fields(id, url))]
@@ -112,7 +157,7 @@ async fn write_download(
     Ok(())
 }
 
-fn digest_hex(digest: &[u8]) -> String {
+pub(crate) fn digest_hex(digest: &[u8]) -> String {
     use std::fmt::Write as _;
 
     let mut encoded = String::with_capacity(digest.len() * 2);
@@ -160,11 +205,13 @@ pub enum FetchError {
     Io(#[from] std::io::Error),
     /// A public recording has neither media nor a download location.
     #[error(
-        "item {id:?} is missing {path:?}; run its acquisition recipe or add a direct source URL"
+        "item {id:?} is missing {kind} {path:?}; run its acquisition recipe or add a direct source URL"
     )]
     MissingSource {
         /// Item identifier.
         id: String,
+        /// File kind such as `media` or `reference`.
+        kind: String,
         /// Expected local path.
         path: PathBuf,
     },
@@ -192,8 +239,12 @@ pub enum FetchError {
 mod tests {
     use super::*;
     use crate::manifest::{
-        AudioSource, Item, License, Origin, Reference, ReferenceKind, Segment, Split,
+        AudioSource, Item, License, Origin, Reference, ReferenceFile, ReferenceKind, Segment,
+        Split, Tags,
     };
+    use std::collections::BTreeMap;
+    use tokio::io::AsyncReadExt;
+    use tokio::net::TcpListener;
 
     fn item(access: Access) -> Item {
         Item {
@@ -203,10 +254,15 @@ mod tests {
             split: Split::Test,
             access,
             origin: Origin::Natural,
+            source_id: None,
+            allowed_uses: None,
+            speaker_count: None,
+            tags: Tags::default(),
             audio: AudioSource {
                 path: "audio/one.wav".into(),
                 url: None,
                 sha256: "a".repeat(64),
+                variants: BTreeMap::new(),
             },
             source: None,
             license: License {
@@ -219,7 +275,12 @@ mod tests {
                 segments: vec![Segment {
                     language: "en".into(),
                     text: "hello".into(),
+                    speaker: None,
+                    start_ms: None,
+                    end_ms: None,
+                    words: None,
                 }],
+                file: None,
             },
         }
     }
@@ -230,8 +291,10 @@ mod tests {
         let corpus = Corpus {
             schema: 1,
             version: "v1".into(),
+            sources: BTreeMap::new(),
             items: vec![item(Access::Restricted)],
             coverage: None,
+            subsets: BTreeMap::new(),
         };
         let summary = fetch_corpus(&corpus, directory.path()).await.unwrap();
         assert_eq!(summary.missing_restricted, 1);
@@ -248,8 +311,10 @@ mod tests {
         let corpus = Corpus {
             schema: 1,
             version: "v1".into(),
+            sources: BTreeMap::new(),
             items: vec![item],
             coverage: None,
+            subsets: BTreeMap::new(),
         };
         let summary = fetch_corpus(&corpus, directory.path()).await.unwrap();
         assert_eq!(summary.verified, 1);
@@ -259,5 +324,57 @@ mod tests {
             fetch_corpus(&corpus, directory.path()).await,
             Err(FetchError::Checksum { .. })
         ));
+    }
+
+    #[tokio::test]
+    async fn fetchable_reference_text_is_downloaded_with_audio() {
+        let directory = tempfile::tempdir().unwrap();
+        let audio_path = directory.path().join("audio/one.wav");
+        std::fs::create_dir_all(audio_path.parent().unwrap()).unwrap();
+        std::fs::write(&audio_path, b"audio").unwrap();
+
+        let reference_body = br#"{"segments":[{"language":"en","text":"fetched"}]}"#;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 1024];
+            let _ = stream.read(&mut request).await;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                reference_body.len()
+            );
+            stream.write_all(response.as_bytes()).await.unwrap();
+            stream.write_all(reference_body).await.unwrap();
+        });
+
+        let mut item = item(Access::Public);
+        item.audio.sha256 = digest_hex(&Sha256::digest(b"audio"));
+        item.license.url = "https://example.test/terms".into();
+        item.license.attribution = "Example".into();
+        item.source = Some(crate::manifest::Provenance {
+            description: "test".into(),
+            url: "https://example.test/source".into(),
+        });
+        item.reference.segments.clear();
+        item.reference.file = Some(ReferenceFile {
+            path: "references/one.json".into(),
+            url: Some(format!("http://{address}/one.json")),
+            sha256: digest_hex(&Sha256::digest(reference_body)),
+        });
+        let corpus = Corpus {
+            schema: 1,
+            version: "v1".into(),
+            sources: BTreeMap::new(),
+            items: vec![item],
+            coverage: None,
+            subsets: BTreeMap::new(),
+        };
+        let summary = fetch_corpus(&corpus, directory.path()).await.unwrap();
+        assert_eq!(summary.verified, 1);
+        assert_eq!(summary.downloaded, 1);
+        let resolved = corpus.resolve_references(directory.path()).unwrap();
+        assert_eq!(resolved.items[0].reference.segments[0].text, "fetched");
+        server.await.unwrap();
     }
 }

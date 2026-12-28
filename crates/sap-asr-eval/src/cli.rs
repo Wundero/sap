@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::fetch::fetch_corpus;
-use crate::manifest::{Corpus, Split};
+use crate::manifest::{Corpus, ItemFilter, Split};
 use crate::report::report_split;
 use crate::runner::{RunRecord, RunnerConfig, rescore_with_config, run_corpus};
 
@@ -13,11 +13,14 @@ Usage:
   sap-asr-eval validate --corpus <manifest.json>
   sap-asr-eval fetch    --corpus <manifest.json> --data-dir <directory>
   sap-asr-eval run      --corpus <manifest.json> --data-dir <directory> \
---models <models.json> --output <run.json>
+--models <models.json> --output <run.json> [filters]
   sap-asr-eval report   --corpus <manifest.json> --run <run.json> \
-[--baseline <run.json>] [--models <models.json>] [--split test|dev|all] \
-[--tolerance <fraction>] [--json]
-  sap-asr-eval rescore  --run <run.json> --models <models.json> --output <run.json>";
+[--data-dir <directory>] [--baseline <run.json>] [--models <models.json>] \
+[--split test|dev|all] [--tolerance <fraction>] [--json] [filters]
+  sap-asr-eval rescore  --run <run.json> --models <models.json> --output <run.json>
+Filters:
+  --language <tag> --length <label> --speaker-count <n> --noise <label>
+  --format <label> --subset <name> --quick";
 
 /// Runs one CLI command and returns text to print on success.
 #[tracing::instrument(level = "debug", skip_all, fields(command = args.first().map(String::as_str)))]
@@ -100,13 +103,51 @@ async fn fetch_command(args: &[String]) -> Result<String, String> {
     ))
 }
 
+const FILTER_VALUE_OPTIONS: &[&str] = &[
+    "--language",
+    "--length",
+    "--speaker-count",
+    "--noise",
+    "--format",
+    "--subset",
+];
+
+fn parse_filter(parsed: &Parsed) -> Result<ItemFilter, String> {
+    let subset = match (
+        parsed.optional("--subset"),
+        parsed.flags.contains("--quick"),
+    ) {
+        (Some(_), true) => return Err("--quick and --subset cannot be combined".into()),
+        (Some(name), false) => Some(name.to_owned()),
+        (None, true) => Some("quick".into()),
+        (None, false) => None,
+    };
+    Ok(ItemFilter {
+        language: parsed.optional("--language").map(str::to_owned),
+        length: parsed.optional("--length").map(str::to_owned),
+        speaker_count: parsed
+            .optional("--speaker-count")
+            .map(|value| {
+                value
+                    .parse::<u32>()
+                    .map_err(|error| format!("invalid --speaker-count {value:?}: {error}"))
+            })
+            .transpose()?,
+        noise: parsed.optional("--noise").map(str::to_owned),
+        format: parsed.optional("--format").map(str::to_owned),
+        subset,
+        extra: BTreeMap::new(),
+    })
+}
+
 async fn run_command(args: &[String]) -> Result<String, String> {
-    let parsed = parse(
-        args,
-        &["--corpus", "--data-dir", "--models", "--output"],
-        &[],
-    )?;
+    let mut value_options = vec!["--corpus", "--data-dir", "--models", "--output"];
+    value_options.extend_from_slice(FILTER_VALUE_OPTIONS);
+    let parsed = parse(args, &value_options, &["--quick"])?;
     let corpus = Corpus::load(parsed.required("--corpus")?).map_err(|error| error.to_string())?;
+    let corpus = corpus
+        .filtered(&parse_filter(&parsed)?)
+        .map_err(|error| error.to_string())?;
     let config =
         RunnerConfig::load(parsed.required("--models")?).map_err(|error| error.to_string())?;
     let record = run_corpus(&corpus, parsed.required("--data-dir")?, &config)
@@ -142,19 +183,37 @@ fn rescore_command(args: &[String]) -> Result<String, String> {
 }
 
 fn report_command(args: &[String]) -> Result<String, String> {
-    let parsed = parse(
-        args,
-        &[
-            "--corpus",
-            "--run",
-            "--baseline",
-            "--models",
-            "--split",
-            "--tolerance",
-        ],
-        &["--json"],
-    )?;
-    let corpus = Corpus::load(parsed.required("--corpus")?).map_err(|error| error.to_string())?;
+    let mut value_options = vec![
+        "--corpus",
+        "--data-dir",
+        "--run",
+        "--baseline",
+        "--models",
+        "--split",
+        "--tolerance",
+    ];
+    value_options.extend_from_slice(FILTER_VALUE_OPTIONS);
+    let parsed = parse(args, &value_options, &["--json", "--quick"])?;
+    let mut corpus =
+        Corpus::load(parsed.required("--corpus")?).map_err(|error| error.to_string())?;
+    if let Some(data_dir) = parsed.optional("--data-dir") {
+        corpus = corpus
+            .resolve_references(data_dir)
+            .map_err(|error| error.to_string())?;
+    }
+    if let Some(item) = corpus
+        .items
+        .iter()
+        .find(|item| item.reference.file.is_some() && !item.reference.has_inline_text())
+    {
+        return Err(format!(
+            "item {:?} has an external reference file; pass --data-dir to load it",
+            item.id
+        ));
+    }
+    corpus = corpus
+        .filtered(&parse_filter(&parsed)?)
+        .map_err(|error| error.to_string())?;
     let mut run: RunRecord = read_json(parsed.required("--run")?)?;
     if let Some(models) = parsed.optional("--models") {
         let config = RunnerConfig::load(models).map_err(|error| error.to_string())?;
@@ -223,7 +282,7 @@ mod tests {
     use super::*;
     use crate::capture::{CapturedTranscript, SystemResult};
     use crate::manifest::{
-        Access, AudioSource, Item, License, Origin, Reference, ReferenceKind, Segment, Split,
+        Access, AudioSource, Item, License, Origin, Reference, ReferenceKind, Segment, Split, Tags,
     };
     use crate::runner::{ModelConfig, ModelKind, ModelSpec};
 
@@ -231,6 +290,7 @@ mod tests {
         Corpus {
             schema: 1,
             version: "v1".into(),
+            sources: BTreeMap::new(),
             items: vec![Item {
                 id: "one".into(),
                 domain: "meetings".into(),
@@ -238,10 +298,15 @@ mod tests {
                 split: Split::Test,
                 access: Access::Restricted,
                 origin: Origin::Natural,
+                source_id: None,
+                allowed_uses: None,
+                speaker_count: None,
+                tags: Tags::default(),
                 audio: AudioSource {
                     path: "audio/one.wav".into(),
                     url: None,
                     sha256: "a".repeat(64),
+                    variants: BTreeMap::new(),
                 },
                 source: None,
                 license: License {
@@ -254,10 +319,16 @@ mod tests {
                     segments: vec![Segment {
                         language: "en".into(),
                         text: "hello world".into(),
+                        speaker: None,
+                        start_ms: None,
+                        end_ms: None,
+                        words: None,
                     }],
+                    file: None,
                 },
             }],
             coverage: None,
+            subsets: BTreeMap::new(),
         }
     }
 
@@ -401,6 +472,85 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn filters_and_quick_subset_select_corpus_items() {
+        let directory = tempfile::tempdir().unwrap();
+        let corpus_path = directory.path().join("corpus.json");
+        let run_path = directory.path().join("run.json");
+        let mut corpus = corpus();
+        corpus.subsets.insert("quick".into(), vec!["one".into()]);
+        corpus.items[0].speaker_count = Some(1);
+        std::fs::write(&corpus_path, serde_json::to_vec(&corpus).unwrap()).unwrap();
+        std::fs::write(&run_path, serde_json::to_vec(&run_record()).unwrap()).unwrap();
+
+        let rendered = execute(&[
+            "report".into(),
+            "--corpus".into(),
+            corpus_path.display().to_string(),
+            "--run".into(),
+            run_path.display().to_string(),
+            "--quick".into(),
+            "--language".into(),
+            "en".into(),
+            "--speaker-count".into(),
+            "1".into(),
+        ])
+        .await
+        .unwrap();
+        assert!(rendered.contains("meetings/en: 0.00%"));
+
+        assert!(
+            execute(&[
+                "report".into(),
+                "--corpus".into(),
+                corpus_path.display().to_string(),
+                "--run".into(),
+                run_path.display().to_string(),
+                "--subset".into(),
+                "missing".into(),
+            ])
+            .await
+            .is_err()
+        );
+        assert!(
+            execute(&[
+                "validate".into(),
+                "--corpus".into(),
+                corpus_path.display().to_string(),
+                "--quick".into(),
+            ])
+            .await
+            .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn report_rejects_external_references_without_data_dir() {
+        let directory = tempfile::tempdir().unwrap();
+        let corpus_path = directory.path().join("corpus.json");
+        let run_path = directory.path().join("run.json");
+        let mut external = corpus();
+        external.items[0].reference.segments.clear();
+        external.items[0].reference.file = Some(crate::manifest::ReferenceFile {
+            path: "references/one.json".into(),
+            url: None,
+            sha256: "a".repeat(64),
+        });
+        std::fs::write(&corpus_path, serde_json::to_vec(&external).unwrap()).unwrap();
+        std::fs::write(&run_path, serde_json::to_vec(&run_record()).unwrap()).unwrap();
+
+        let error = execute(&[
+            "report".into(),
+            "--corpus".into(),
+            corpus_path.display().to_string(),
+            "--run".into(),
+            run_path.display().to_string(),
+        ])
+        .await
+        .unwrap_err();
+        assert!(error.contains("--data-dir"), "{error}");
     }
 
     #[tokio::test]

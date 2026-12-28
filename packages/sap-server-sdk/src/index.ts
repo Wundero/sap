@@ -23,7 +23,6 @@ import {
 import type {
   AddedSpeakerSample,
   BinaryBody,
-  ChannelSpeakers,
   ChunkAck,
   Conversation,
   CreateConversationInput,

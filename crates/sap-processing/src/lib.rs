@@ -2093,12 +2093,14 @@ mod tests {
                     end_ms: 500,
                     text: "hello".into(),
                     confidence: None,
+                    estimated: false,
                 },
                 Word {
                     start_ms: 500,
                     end_ms: 1000,
                     text: "world".into(),
                     confidence: None,
+                    estimated: false,
                 },
             ],
         }];

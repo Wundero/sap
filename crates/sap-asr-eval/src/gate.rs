@@ -265,59 +265,54 @@ pub fn evaluate_gate(
         .systems
         .iter()
         .find(|system| system.name == current_name);
-    let candidate_diarization = if candidate_system_report.is_none() {
-        candidate_report
-            .diarization
-            .iter()
-            .find(|system| system.name == candidate_name)
-    } else {
-        None
-    };
-    let current_diarization = if current_system_report.is_none() {
-        current_report
-            .diarization
-            .iter()
-            .find(|system| system.name == current_name)
-    } else {
-        None
-    };
-    let missing_items = candidate_system_report.map_or_else(
-        || candidate_diarization.map_or(0, |system| system.missing_items),
-        |system| system.missing_items,
-    ) + current_system_report.map_or_else(
-        || current_diarization.map_or(0, |system| system.missing_items),
-        |system| system.missing_items,
-    );
-
+    let candidate_diarization_name =
+        select_diarization_system(candidate, &candidate_name, "candidate")?;
+    let current_diarization_name = select_diarization_system(current, &current_name, "current")?;
+    let candidate_diarization = candidate_diarization_name
+        .as_deref()
+        .and_then(|name| candidate_report.diarization.iter().find(|s| s.name == name));
+    let current_diarization = current_diarization_name
+        .as_deref()
+        .and_then(|name| current_report.diarization.iter().find(|s| s.name == name));
     let candidate_wer = candidate_system_report.and_then(overall_wer);
     let current_wer = current_system_report.and_then(overall_wer);
     let candidate_recall = overall_clinical_recall(&corpus, candidate, &candidate_name, split);
     let current_recall = overall_clinical_recall(&corpus, current, &current_name, split);
-    let candidate_der = overall_diarization_error_rate(
+    let (candidate_der, candidate_diarization_missing) = overall_diarization_error_rate(
         &corpus,
         candidate,
-        candidate_system.and_then(|name| candidate.diarization.contains_key(name).then_some(name)),
+        candidate_diarization_name.as_deref(),
         split,
-        "candidate",
     )?;
-    let current_der = overall_diarization_error_rate(
+    let (current_der, current_diarization_missing) = overall_diarization_error_rate(
         &corpus,
         current,
-        current_system.and_then(|name| current.diarization.contains_key(name).then_some(name)),
+        current_diarization_name.as_deref(),
         split,
-        "current",
     )?;
+    let missing_items = candidate_system_report.map_or(0, |system| system.missing_items)
+        + current_system_report.map_or(0, |system| system.missing_items)
+        + candidate_diarization
+            .map_or(0, |system| system.missing_items)
+            .max(candidate_diarization_missing)
+        + current_diarization
+            .map_or(0, |system| system.missing_items)
+            .max(current_diarization_missing);
     let candidate_latency = candidate_system_report.and_then(p95_latency).or_else(|| {
-        candidate_diarization.and_then(|system| {
-            let performance = system.performance.as_ref()?;
-            performance.p95_latency_ms.or(performance.mean_latency_ms)
-        })
+        candidate_diarization
+            .filter(|_| candidate_system_report.is_none())
+            .and_then(|system| {
+                let performance = system.performance.as_ref()?;
+                performance.p95_latency_ms.or(performance.mean_latency_ms)
+            })
     });
     let current_latency = current_system_report.and_then(p95_latency).or_else(|| {
-        current_diarization.and_then(|system| {
-            let performance = system.performance.as_ref()?;
-            performance.p95_latency_ms.or(performance.mean_latency_ms)
-        })
+        current_diarization
+            .filter(|_| current_system_report.is_none())
+            .and_then(|system| {
+                let performance = system.performance.as_ref()?;
+                performance.p95_latency_ms.or(performance.mean_latency_ms)
+            })
     });
 
     let mut metrics = Vec::new();
@@ -493,35 +488,41 @@ fn overall_clinical_recall(
     found.then_some((recalled, entities))
 }
 
-fn overall_diarization_error_rate(
-    corpus: &Corpus,
+fn select_diarization_system(
     run: &RunRecord,
-    requested_system: Option<&str>,
-    split: Option<Split>,
+    selected: &str,
     label: &str,
-) -> Result<Option<f64>, GateError> {
+) -> Result<Option<String>, GateError> {
     if run.diarization.is_empty() {
         return Ok(None);
     }
-    let system_name = if let Some(name) = requested_system {
-        name.to_owned()
-    } else if run.diarization.len() == 1 {
-        run.diarization
-            .keys()
-            .next()
-            .expect("one diarization system")
-            .clone()
-    } else {
-        return Err(GateError::AmbiguousDiarization {
-            label: label.to_owned(),
-            systems: run.diarization.keys().cloned().collect(),
-        });
+    if run.diarization.contains_key(selected) {
+        return Ok(Some(selected.to_owned()));
+    }
+    if run.diarization.len() == 1 {
+        return Ok(run.diarization.keys().next().cloned());
+    }
+    Err(GateError::AmbiguousDiarization {
+        label: label.to_owned(),
+        systems: run.diarization.keys().cloned().collect(),
+    })
+}
+
+fn overall_diarization_error_rate(
+    corpus: &Corpus,
+    run: &RunRecord,
+    system_name: Option<&str>,
+    split: Option<Split>,
+) -> Result<(Option<f64>, usize), GateError> {
+    let Some(system_name) = system_name else {
+        return Ok((None, 0));
     };
-    let Some(results) = run.diarization.get(&system_name) else {
-        return Ok(None);
+    let Some(results) = run.diarization.get(system_name) else {
+        return Ok((None, 0));
     };
     let mut errors = 0_u64;
     let mut reference_ms = 0_u64;
+    let mut missing = 0_usize;
     let mut found = false;
     for item in &corpus.items {
         if split.is_some_and(|split| item.split != split)
@@ -530,6 +531,7 @@ fn overall_diarization_error_rate(
             continue;
         }
         let Some(result) = results.get(&item.id).filter(|result| result.is_usable()) else {
+            missing += 1;
             continue;
         };
         let Some(metrics) = diarization_error_rate(&item.reference, &result.turns) else {
@@ -540,9 +542,9 @@ fn overall_diarization_error_rate(
         errors += metrics.miss_ms + metrics.false_alarm_ms + metrics.confusion_ms;
     }
     if !found || reference_ms == 0 {
-        return Ok(None);
+        return Ok((None, missing));
     }
-    Ok(Some(errors as f64 / reference_ms as f64))
+    Ok((Some(errors as f64 / reference_ms as f64), missing))
 }
 
 fn check_slot(
@@ -951,6 +953,84 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(error, GateError::MissingCommit { .. }));
+    }
+
+    #[test]
+    fn fails_when_selected_asr_run_has_missing_diarization_item() {
+        let (_dir, golden) = golden();
+        let current = run(
+            &golden,
+            "current",
+            "chest pain and fever",
+            "hello world",
+            800,
+            perfect_turns(),
+        );
+        let mut candidate = run(
+            &golden,
+            "candidate",
+            "chest pain and fever",
+            "hello world",
+            850,
+            perfect_turns(),
+        );
+        candidate
+            .diarization
+            .get_mut("diarizer")
+            .unwrap()
+            .remove("misc-1");
+        let report = evaluate_gate(
+            &golden,
+            &candidate,
+            &current,
+            &thresholds(),
+            Some(Split::Test),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(!report.passed);
+        assert_eq!(report.missing_items, 1);
+        assert!(
+            report
+                .failures
+                .iter()
+                .any(|failure| failure.contains("missing"))
+        );
+
+        let mut failed = run(
+            &golden,
+            "candidate",
+            "chest pain and fever",
+            "hello world",
+            850,
+            perfect_turns(),
+        );
+        failed
+            .diarization
+            .get_mut("diarizer")
+            .unwrap()
+            .get_mut("misc-1")
+            .unwrap()
+            .error = Some("diarizer failed".into());
+        let report = evaluate_gate(
+            &golden,
+            &failed,
+            &current,
+            &thresholds(),
+            Some(Split::Test),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(!report.passed);
+        assert_eq!(report.missing_items, 1);
+        assert!(
+            report
+                .failures
+                .iter()
+                .any(|failure| failure.contains("missing"))
+        );
     }
 
     #[test]

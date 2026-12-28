@@ -63,6 +63,9 @@ pub enum StoreError {
     /// The caller supplied an invalid value.
     #[error("validation error: {0}")]
     Validation(String),
+    /// Publishing a lifecycle manifest file failed.
+    #[error("{0}")]
+    Lifecycle(String),
     /// The resource does not exist in the caller's scope.
     #[error("resource not found: {0}")]
     NotFound(String),

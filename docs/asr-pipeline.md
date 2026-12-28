@@ -51,26 +51,31 @@ guidance are patient data and are never logged.
 
 `find_replace` rules run on the final reconciled transcript text after model
 votes are merged. Matching is literal, case-insensitive, and longest-first, and each
-rule supports alternate spellings through `keys`. A `replace: true` rule rewrites
+rule supports alternate spellings through `keys`. Rules are limited to 128 entries,
+128 characters per key or alternate spelling, 128 alternate spellings per entry,
+512 characters per value, and 2048 characters total. A `replace: true` rule rewrites
 the text and its word list consistently (merged multi-word replacements span the
-first word's start time through the last word's end time); `replace: false` leaves
-text and words untouched. Every match is reported in the utterance `keyterms[]`
-with final-text character offsets, `value`, and `replaced`, whether or not it was
-rewritten.
+first word's start time through the last word's end time; if source words cannot be
+aligned with the utterance text, the word list is cleared so published words stay
+consistent); `replace: false` leaves text and words untouched. Every match is reported
+in the utterance `keyterms[]` with final-text character offsets, `value`, and
+`replaced`, whether or not it was rewritten.
 
 `mode` selects a static premade bundle (`pharmaceutical` or `legal`) of prompt,
 keyterms, and find/replace rules. When a request also supplies its own fields, the
 request prompt fully replaces the mode prompt, keyterms are merged with exact-match
 deduplication (mode entries first), and request find/replace entries override a
 mode entry with the same `key` in place while other mode entries pass through.
-Unknown modes are rejected at request validation.
+Unknown modes are rejected by generic validation errors that do not echo the supplied value,
+and merged mode fields are validated against the same keyterm and find/replace limits.
 
 ## Voting
 
 The transcriber runs configured models concurrently. Successful hypotheses are aligned at
 the word level using normalized alphanumeric text and weighted Levenshtein alignment.
 Each aligned slot sums model weights per word variant; the highest-weight variant wins,
-with confidence breaking ties. A word proposed by any model is retained so consensus stays
+with confidence breaking ties. Consensus language is chosen the same way: reported
+languages are tallied by model weight instead of taking the first non-empty model. A word proposed by any model is retained so consensus stays
 inclusion-biased. A failed model attempt is omitted while remaining successes still
 produce a transcript; all models failing fails the work attempt.
 
@@ -84,8 +89,22 @@ back to confidence 1.0. Confidence breaks equal-weight voting ties; model weight
 the primary ranking signal because confidence calibration differs between model families.
 
 The shared processing pipeline decodes encoded input once to 16 kHz mono WAV and shares it
-with ASR and optional diarization; workers decode once more only when speaker matching is
-configured, then reuse that WAV for ASR, diarization, and speaker embedding clips.
+with ASR and optional diarization; workers decode once when speaker matching is configured
+and reuse that borrowed canonical WAV for ASR, diarization, and speaker embedding clips.
+Long recordings still hold one full decoded WAV in memory plus a transient request/clip
+copy (~2x decoded size, ~700 MB for 3 hours at 16 kHz mono PCM16).
+
+## Resumable stages
+
+Workers persist intermediate stage results in Postgres keyed by job, stage, and window
+index, together with the audio metadata, effective policy, and model identities that
+produced them. Each completed bounded ASR window is saved before the next window starts,
+so a retry skips windows that already have a matching saved result and resumes from the
+first missing one. Completed diarization turns are saved too, so retries of diarization or
+speaker matching do not call ASR again. Saved results whose audio, policy, or model
+identity differs are ignored and replaced. Saves are fenced by the work item lease token,
+so a worker that lost its lease cannot overwrite newer results. Intermediate stage rows are
+deleted with their job under the normal retention policy.
 
 ## Evaluation
 

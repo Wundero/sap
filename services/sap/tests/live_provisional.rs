@@ -33,6 +33,35 @@ impl Transcriber for FakeLiveTranscriber {
                 words: Vec::new(),
                 keyterms: Vec::new(),
             }],
+            warnings: vec!["live model does not support keyterm biasing; keyterms ignored".into()],
+        })
+    }
+}
+
+struct CapturingLiveTranscriber {
+    seen: Arc<std::sync::Mutex<Option<TranscribePolicy>>>,
+}
+
+#[async_trait]
+impl Transcriber for CapturingLiveTranscriber {
+    async fn transcribe(
+        &self,
+        _audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        *self.seen.lock().unwrap() = Some(policy.clone());
+        Ok(Transcript {
+            status: TranscriptStatus::Final,
+            language: Some("en".into()),
+            utterances: vec![Utterance {
+                id: uuid::Uuid::new_v4(),
+                start_ms: 0,
+                end_ms: 100,
+                text: "live under § 5 cf.".into(),
+                speaker: None,
+                words: Vec::new(),
+                keyterms: Vec::new(),
+            }],
             warnings: Vec::new(),
         })
     }
@@ -66,6 +95,7 @@ async fn server_mode_publishes_provisional_transcript_over_websocket() {
         .await
         .unwrap();
     let app = api::router(api::AppState {
+        shutdown: Default::default(),
         store: store.clone(),
         auth: auth.clone(),
         audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
@@ -108,6 +138,10 @@ async fn server_mode_publishes_provisional_transcript_over_websocket() {
         transcript.as_ref().unwrap()["utterances"][0]["keyterms"][0]["start_index"],
         0
     );
+    assert_eq!(
+        transcript.as_ref().unwrap()["warnings"],
+        json!(["live model does not support keyterm biasing; keyterms ignored"])
+    );
 
     let stored = store
         .get_session_provisional_transcript(sap_server::auth::LOCAL_OWNER, session)
@@ -117,6 +151,101 @@ async fn server_mode_publishes_provisional_transcript_over_websocket() {
     assert_eq!(stored.status, TranscriptStatus::Provisional);
     assert_eq!(stored.utterances[0].keyterms.len(), 1);
     assert_eq!(stored.utterances[0].keyterms[0].key, "live");
+    assert_eq!(
+        stored.warnings,
+        vec!["live model does not support keyterm biasing; keyterms ignored".to_owned()]
+    );
+    server.abort();
+    let _ = tokio::fs::remove_dir_all(root).await;
+}
+
+#[tokio::test]
+async fn live_window_resolves_mode_and_applies_find_replace() {
+    let url = std::env::var("TEST_DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
+    let store = Store::connect(&url).await.unwrap();
+    let auth = sap_server::auth::AuthService::for_local_tests(store.clone())
+        .await
+        .unwrap();
+    let mut db_lock = store.pool().acquire().await.unwrap();
+    sqlx::query("SELECT pg_advisory_lock(424242)")
+        .execute(&mut *db_lock)
+        .await
+        .unwrap();
+    let root = std::env::temp_dir().join(format!("sap-live-mode-test-{}", uuid::Uuid::new_v4()));
+    let local = Arc::new(LocalAudioStore::new(&root));
+    let stores: HashMap<String, Arc<dyn AudioStore>> =
+        HashMap::from([("local".to_owned(), local.clone() as Arc<dyn AudioStore>)]);
+    let session = store
+        .create_session(
+            sap_server::auth::LOCAL_OWNER,
+            "local",
+            DraftMode::Server,
+            "audio/wav",
+            json!({
+                "mode": "legal",
+                "find_replace": [{"key": "§", "value": "Section", "replace": true}]
+            }),
+        )
+        .await
+        .unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(None));
+    let app = api::router(api::AppState {
+        shutdown: Default::default(),
+        store: store.clone(),
+        auth: auth.clone(),
+        audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        embedder: None,
+        live_transcriber: Some(Arc::new(CapturingLiveTranscriber { seen: seen.clone() })),
+        tts: None,
+        agent: None,
+        acoustic_wake: None,
+        models: None,
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (mut socket, _) =
+        tokio_tungstenite::connect_async(format!("ws://{address}/v1/sessions/{session}/stream"))
+            .await
+            .unwrap();
+
+    let frame = sap_server::upload::encode_chunk(0, 0, 0, &wav_bytes());
+    socket.send(Message::binary(frame)).await.unwrap();
+
+    let mut transcript = None;
+    while transcript.is_none() {
+        let message = next_json(&mut socket).await;
+        if message["type"] == "transcript" {
+            transcript = Some(message["transcript"].clone());
+        }
+    }
+    assert_eq!(
+        transcript.as_ref().unwrap()["utterances"][0]["text"],
+        "live under Section 5 cf."
+    );
+    let keyterms = transcript.as_ref().unwrap()["utterances"][0]["keyterms"]
+        .as_array()
+        .unwrap();
+    let section = keyterms.iter().find(|entry| entry["key"] == "§").unwrap();
+    assert_eq!(section["value"], "Section");
+    assert_eq!(section["replaced"], true);
+    let compare = keyterms.iter().find(|entry| entry["key"] == "cf.").unwrap();
+    assert_eq!(compare["value"], "compare");
+    assert_eq!(compare["replaced"], false);
+
+    let captured = seen.lock().unwrap().clone().expect("policy captured");
+    assert_eq!(
+        captured.prompt.as_deref(),
+        Some("Legal domain: transcribe case law and citations precisely.")
+    );
+    assert!(
+        captured.keyterms.as_ref().is_some_and(
+            |terms| terms.contains(&sap_domain::KeytermEntry::Plain("subpoena".into()))
+        )
+    );
+    assert!(captured.mode.is_none());
+
     server.abort();
     let _ = tokio::fs::remove_dir_all(root).await;
 }

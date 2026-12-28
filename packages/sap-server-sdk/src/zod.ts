@@ -33,10 +33,10 @@ export const NewGrantSchema = z.object({
 }).strict();
 
 export const FindReplaceEntrySchema = z.object({
-  key: z.string(),
-  keys: z.array(z.string()).nullable().optional(),
+  key: z.string().max(128),
+  keys: z.array(z.string().max(128)).max(128).nullable().optional(),
   replace: z.boolean().optional(),
-  value: z.string()
+  value: z.string().max(512)
 }).strict();
 
 export const KeytermEntrySchema = z.union([z.string().max(128), z.object({
@@ -46,7 +46,7 @@ export const KeytermEntrySchema = z.union([z.string().max(128), z.object({
 export const TranscribePolicySchema = z.object({
   channel_index: z.number().int().min(0).max(65535).nullable().optional(),
   draft_hints: z.boolean().optional(),
-  find_replace: z.array(FindReplaceEntrySchema).nullable().optional(),
+  find_replace: z.array(FindReplaceEntrySchema).max(128).nullable().optional(),
   keyterms: z.array(KeytermEntrySchema).max(128).nullable().optional(),
   language: z.string().nullable().optional(),
   max_speakers: z.number().int().min(0).nullable().optional(),

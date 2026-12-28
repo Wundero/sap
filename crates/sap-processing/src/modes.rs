@@ -176,7 +176,7 @@ pub(crate) fn validate_mode(mode: Option<&str>) -> Result<(), String> {
         && !sap_domain::PREMADE_MODES.contains(&mode)
     {
         return Err(format!(
-            "unknown mode: {mode} (accepted modes: {})",
+            "unknown mode (accepted modes: {})",
             sap_domain::PREMADE_MODES.join(", ")
         ));
     }

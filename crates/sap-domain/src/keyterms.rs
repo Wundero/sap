@@ -10,13 +10,23 @@ pub const MAX_KEYTERM_CHARS: usize = 128;
 pub const MAX_KEYTERMS_TOTAL_CHARS: usize = 2048;
 /// Maximum characters in a scene-setting prompt.
 pub const MAX_PROMPT_CHARS: usize = 512;
+/// Maximum number of find/replace entries accepted in a processing policy.
+pub const MAX_FIND_REPLACE_ENTRIES: usize = 128;
+/// Maximum characters in one find/replace key or alternate spelling.
+pub const MAX_FIND_REPLACE_KEY_CHARS: usize = 128;
+/// Maximum characters in one find/replace value.
+pub const MAX_FIND_REPLACE_VALUE_CHARS: usize = 512;
+/// Maximum total characters across find/replace keys, alternate spellings, and values.
+pub const MAX_FIND_REPLACE_TOTAL_CHARS: usize = 2048;
+/// Maximum alternate spellings on one find/replace entry.
+pub const MAX_FIND_REPLACE_KEYS: usize = 128;
 
 /// One entry of a `keyterms` list: a plain string or an alternate-spelling group.
 ///
 /// JSON `"CBT"` parses to [`KeytermEntry::Plain`]; JSON `{ "keys": ["CBT", "see BT"] }`
 /// parses to [`KeytermEntry::Group`]. Only these two shapes are accepted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum KeytermEntry {
     /// A single canonical spelling of the keyterm.
     Plain(String),
@@ -153,6 +163,75 @@ pub fn validate_keyterms(keyterms: &[KeytermEntry]) -> Result<(), String> {
     Ok(())
 }
 
+/// Validates find/replace count and text length limits.
+///
+/// Errors never include rule text because policies are patient data.
+///
+/// # Errors
+///
+/// Returns a generic validation message when a limit is exceeded.
+pub fn validate_find_replace(entries: &[FindReplaceEntry]) -> Result<(), String> {
+    if entries.len() > MAX_FIND_REPLACE_ENTRIES {
+        return Err(format!(
+            "find_replace must contain at most {MAX_FIND_REPLACE_ENTRIES} entries"
+        ));
+    }
+    let mut total = 0_usize;
+    for (index, entry) in entries.iter().enumerate() {
+        if entry.key.is_empty()
+            && entry
+                .keys
+                .as_ref()
+                .is_none_or(|keys| keys.iter().all(String::is_empty))
+        {
+            return Err(format!("find_replace[{index}] has no spellings"));
+        }
+        if entry
+            .keys
+            .as_ref()
+            .is_some_and(|keys| keys.len() > MAX_FIND_REPLACE_KEYS)
+        {
+            return Err(format!(
+                "find_replace[{index}] has more than {MAX_FIND_REPLACE_KEYS} alternate spellings"
+            ));
+        }
+        let key_length = entry.key.chars().count();
+        if key_length > MAX_FIND_REPLACE_KEY_CHARS {
+            return Err(format!(
+                "find_replace[{index}] spelling exceeds {MAX_FIND_REPLACE_KEY_CHARS} characters"
+            ));
+        }
+        total += key_length;
+        for spelling in entry.keys.iter().flatten() {
+            let length = spelling.chars().count();
+            if length > MAX_FIND_REPLACE_KEY_CHARS {
+                return Err(format!(
+                    "find_replace[{index}] spelling exceeds {MAX_FIND_REPLACE_KEY_CHARS} characters"
+                ));
+            }
+            total += length;
+            if total > MAX_FIND_REPLACE_TOTAL_CHARS {
+                return Err(format!(
+                    "find_replace total length exceeds {MAX_FIND_REPLACE_TOTAL_CHARS} characters"
+                ));
+            }
+        }
+        let value_length = entry.value.chars().count();
+        if value_length > MAX_FIND_REPLACE_VALUE_CHARS {
+            return Err(format!(
+                "find_replace[{index}] value exceeds {MAX_FIND_REPLACE_VALUE_CHARS} characters"
+            ));
+        }
+        total += value_length;
+        if total > MAX_FIND_REPLACE_TOTAL_CHARS {
+            return Err(format!(
+                "find_replace total length exceeds {MAX_FIND_REPLACE_TOTAL_CHARS} characters"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Validates the prompt character limit.
 ///
 /// Errors never include prompt text because prompts are patient data.
@@ -185,6 +264,10 @@ mod tests {
         assert_eq!(json, r#"{"keys":["CBT","cognitive behavioural therapy"]}"#);
         let back: KeytermEntry = serde_json::from_str(&json).unwrap();
         assert_eq!(back, group);
+        assert!(
+            serde_json::from_str::<KeytermEntry>(r#"{"keys":["CBT"],"extra":true}"#).is_err(),
+            "unknown group fields must be rejected"
+        );
         assert_eq!(back.canonical(), "cognitive behavioural therapy");
         assert_eq!(
             back.variants(),
@@ -236,5 +319,64 @@ mod tests {
         assert!(validate_prompt(Some(&"x".repeat(MAX_PROMPT_CHARS))).is_ok());
         assert!(validate_keyterms(&[]).is_ok());
         assert!(validate_keyterms(&[KeytermEntry::Group { keys: vec![] }]).is_err());
+    }
+
+    #[test]
+    fn find_replace_validation_limits_do_not_echo_patient_data() {
+        let secret = "patient-secret";
+        let entry = |key: String, value: String, keys: Option<Vec<String>>| FindReplaceEntry {
+            key,
+            value,
+            replace: true,
+            keys,
+        };
+        let too_many = vec![entry("x".into(), "y".into(), None); MAX_FIND_REPLACE_ENTRIES + 1];
+        assert!(validate_find_replace(&too_many).is_err());
+
+        let long_key = vec![entry(secret.repeat(20), "value".into(), None)];
+        let error = validate_find_replace(&long_key).unwrap_err();
+        assert!(error.contains("spelling exceeds"));
+        assert!(!error.contains(secret));
+
+        let long_spelling = vec![entry(
+            "key".into(),
+            "value".into(),
+            Some(vec![secret.repeat(20)]),
+        )];
+        let error = validate_find_replace(&long_spelling).unwrap_err();
+        assert!(error.contains("spelling exceeds"));
+        assert!(!error.contains(secret));
+
+        let long_value = vec![entry("key".into(), secret.repeat(60), None)];
+        let error = validate_find_replace(&long_value).unwrap_err();
+        assert!(error.contains("value exceeds"));
+        assert!(!error.contains(secret));
+
+        let too_total = vec![
+            entry(
+                "a".repeat(MAX_FIND_REPLACE_KEY_CHARS),
+                "b".repeat(MAX_FIND_REPLACE_VALUE_CHARS),
+                None,
+            );
+            MAX_FIND_REPLACE_ENTRIES
+        ];
+        let error = validate_find_replace(&too_total).unwrap_err();
+        assert!(error.contains("total length exceeds"));
+
+        let too_many_keys = vec![entry(
+            "key".into(),
+            "value".into(),
+            Some(vec!["x".into(); MAX_FIND_REPLACE_KEYS + 1]),
+        )];
+        assert!(validate_find_replace(&too_many_keys).is_err());
+
+        let empty = vec![entry(
+            String::new(),
+            "value".into(),
+            Some(vec![String::new()]),
+        )];
+        assert!(validate_find_replace(&empty).is_err());
+        assert!(validate_find_replace(&[entry("key".into(), "value".into(), None)]).is_ok());
+        assert!(validate_find_replace(&[]).is_ok());
     }
 }

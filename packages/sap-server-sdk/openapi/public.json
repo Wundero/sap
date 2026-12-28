@@ -743,12 +743,15 @@
         "additionalProperties": false,
         "properties": {
           "key": {
+            "maxLength": 128,
             "type": "string"
           },
           "keys": {
             "items": {
+              "maxLength": 128,
               "type": "string"
             },
+            "maxItems": 128,
             "type": [
               "array",
               "null"
@@ -759,6 +762,7 @@
             "type": "boolean"
           },
           "value": {
+            "maxLength": 512,
             "type": "string"
           }
         },
@@ -1716,7 +1720,7 @@
       },
       "TranscribePolicy": {
         "additionalProperties": true,
-        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total; prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings. Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry.",
+        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry.",
         "properties": {
           "channel_index": {
             "maximum": 65535,
@@ -1734,6 +1738,7 @@
             "items": {
               "$ref": "#/components/schemas/FindReplaceEntry"
             },
+            "maxItems": 128,
             "type": [
               "array",
               "null"
@@ -2286,6 +2291,29 @@
           }
         },
         "summary": "Fetch the public OpenAPI document",
+        "tags": [
+          "system"
+        ]
+      }
+    },
+    "/ready": {
+      "get": {
+        "operationId": "ready",
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Check server readiness",
         "tags": [
           "system"
         ]

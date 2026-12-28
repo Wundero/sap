@@ -40,7 +40,10 @@ export interface TranscribePolicy {
   keyterms?: KeytermEntry[] | null;
   /** Short scene-setting description, up to 512 characters. */
   prompt?: string | null;
-  /** Find/replace rules applied to final transcript text. */
+  /**
+   * Find/replace rules applied to final transcript text: up to 128 rules, 128
+   * characters per key or alternate spelling, 512 per value, 2048 total.
+   */
   find_replace?: FindReplaceEntry[] | null;
   /** Premade mode name: "pharmaceutical" or "legal". */
   mode?: string | null;

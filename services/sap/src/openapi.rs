@@ -16,6 +16,7 @@ use crate::auth::{Action, AuthCaller};
     servers((url = "/")),
     paths(
         crate::api::health,
+        crate::api::ready,
         crate::openapi::public_openapi,
         crate::models::manifest,
         crate::models::serve_file,

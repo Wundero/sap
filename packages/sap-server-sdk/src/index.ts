@@ -56,6 +56,7 @@ import type {
   Session,
   SessionTranscript,
   Speaker,
+  TranscribePolicy,
   TranscriptRevisions,
   TtsStreamInput,
   UploadedAudio,
@@ -265,7 +266,7 @@ export function createSapClient(options: SapClientOptions) {
     },
     async retranscribe(
       id: string,
-      input: { policy?: Record<string, unknown> } = {},
+      input: { policy?: TranscribePolicy } = {},
       request: RequestOptions = {},
     ): Promise<JobIds> {
       const body = retranscribeInput.parse(input);

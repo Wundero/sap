@@ -71,6 +71,8 @@ _LANGUAGE_CODE_BY_NAME = {
 }
 
 INTERNAL_TOKEN = os.environ.get("SAP_INTERNAL_TOKEN") or None
+# Bound free-form context sent to the model; keyterms and prompts are patient data.
+MAX_CONTEXT_CHARS = 4096
 
 app = FastAPI(title="vllm-qwen3-asr")
 
@@ -176,6 +178,7 @@ def language_code(name):
 def extract_request(payload):
     audio_base64 = None
     language = None
+    context_parts = []
     for message in payload.get("messages", []):
         for item in message.get("content", []):
             if item.get("type") == "audio" and item.get("audio"):
@@ -188,14 +191,21 @@ def extract_request(payload):
                     language = language_name(code)
                     if language is None:
                         raise ValueError(f"unsupported language: {code}")
+                elif text.strip() == "Transcribe the audio.":
+                    continue
                 elif audio_base64 is None:
                     language = None
+                else:
+                    # Prompt, keyterm guidance, and untrusted draft hints form
+                    # free-form context; patient data is never logged.
+                    context_parts.append(text)
     if not audio_base64:
         raise ValueError("no audio content found")
-    return audio_base64, language
+    context = "\n".join(context_parts)[:MAX_CONTEXT_CHARS]
+    return audio_base64, language, context
 
 
-def transcribe(audio_base64, language):
+def transcribe(audio_base64, language, context=""):
     import torch
 
     samples, rate = decode_audio(audio_base64)
@@ -206,7 +216,7 @@ def transcribe(audio_base64, language):
     inputs = processor.apply_transcription_request(
         audio=samples,
         language=language,
-        prompt="",
+        prompt=context,
         return_tensors="pt",
     )
     inputs = inputs.to(model.device).to(model.dtype)
@@ -253,14 +263,15 @@ async def chat_completions(request: Request):
         raise HTTPException(status_code=503, detail="Model not loaded")
     try:
         payload = await request.json()
-        audio_base64, language = extract_request(payload)
+        audio_base64, language, context = extract_request(payload)
         text, detected_language, logprobs = await asyncio.to_thread(
-            transcribe, audio_base64, language
+            transcribe, audio_base64, language, context
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except Exception as error:
-        logger.exception("transcription failed")
+        # Do not log exception text: prompt/context values are patient data.
+        logger.error("transcription failed (%s)", type(error).__name__)
         raise HTTPException(status_code=500, detail=str(error)) from error
 
     return {

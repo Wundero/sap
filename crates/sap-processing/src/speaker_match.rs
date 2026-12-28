@@ -252,7 +252,9 @@ mod tests {
                     name: None,
                 }),
                 words: Vec::new(),
+                keyterms: Vec::new(),
             }],
+            warnings: Vec::new(),
         };
         let candidates = vec![SpeakerCandidate {
             external_id: "customer-1".into(),
@@ -328,7 +330,9 @@ mod tests {
                     name: None,
                 }),
                 words: Vec::new(),
+                keyterms: Vec::new(),
             }],
+            warnings: Vec::new(),
         };
         let candidates = vec![SpeakerCandidate {
             external_id: "customer-1".into(),

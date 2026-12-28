@@ -3,6 +3,8 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::KeytermMatch;
+
 /// Whether a transcript is still a live estimate or an authoritative result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -79,6 +81,10 @@ pub struct Utterance {
     pub speaker: Option<Speaker>,
     /// Words belonging to this unit.
     pub words: Vec<Word>,
+    /// Keyterm matches detected in this unit's text.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schema(required = false)]
+    pub keyterms: Vec<KeytermMatch>,
 }
 
 /// A complete transcript for an audio object or session.
@@ -92,4 +98,8 @@ pub struct Transcript {
     pub language: Option<String>,
     /// Ordered spoken units.
     pub utterances: Vec<Utterance>,
+    /// Non-fatal processing notes, such as models that ignored biasing options.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schema(required = false)]
+    pub warnings: Vec<String>,
 }

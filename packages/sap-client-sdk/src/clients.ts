@@ -1,6 +1,7 @@
 /** Small REST clients for async jobs and speaker snippets. */
 
 import type { components } from "./api-types";
+import type { TranscribePolicy } from "./recordings";
 import { SdkRequestError, type SdkTransport } from "./transport";
 
 type Schemas = components["schemas"];
@@ -101,7 +102,7 @@ export class AsyncJobsClient {
 
   public createJob(
     audioId: string,
-    policy: Record<string, unknown> = {},
+    policy: TranscribePolicy = {},
   ): Promise<Schemas["CreatedJob"]> {
     return this.transport.json<Schemas["CreatedJob"]>("/v1/jobs", {
       method: "POST",

@@ -860,6 +860,7 @@ sha256 = "{checksum}"
                 status: sap_domain::TranscriptStatus::Final,
                 language: None,
                 utterances: Vec::new(),
+                warnings: Vec::new(),
             })
         }
     }
@@ -1116,6 +1117,7 @@ clustering = { model = "native-cluster" }
                 status: sap_domain::TranscriptStatus::Final,
                 language: None,
                 utterances: Vec::new(),
+                warnings: Vec::new(),
             })
         }
     }
@@ -1205,7 +1207,11 @@ asr = [
         assert_eq!(*calls.lock().unwrap(), vec!["first".to_owned()]);
 
         calls.lock().unwrap().clear();
-        let wav = crate::pcm16k_to_wav(&[0; 160]).unwrap();
+        let samples: Vec<i16> = sap_audio::io::generate_speech_like(16_000, 1.0)
+            .into_iter()
+            .map(|sample| (sample * 32767.0) as i16)
+            .collect();
+        let wav = crate::pcm16k_to_wav(&samples).unwrap();
         let _ = built
             .transcriber
             .transcribe(

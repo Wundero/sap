@@ -1,6 +1,7 @@
 //! Corpus validation, word-error scoring, and ASR pipeline evaluation.
 
 pub mod capture;
+pub mod checks;
 pub mod cli;
 pub mod fetch;
 pub mod live;

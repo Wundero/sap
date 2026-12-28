@@ -30,6 +30,8 @@ pub(crate) struct CreateSession {
     media_type: String,
     #[serde(default)]
     policy: Value,
+    #[serde(default)]
+    rolling_correction: Option<Value>,
 }
 
 fn default_draft_mode() -> DraftMode {
@@ -76,11 +78,8 @@ pub(crate) async fn create_session(
     {
         return Err(ApiError::Forbidden);
     }
-    let policy = if request.policy.is_null() {
-        json!({})
-    } else {
-        request.policy
-    };
+    let policy = crate::rolling::normalize_policy(request.policy, request.rolling_correction)
+        .map_err(ApiError::BadRequest)?;
     let Some(key) = key else {
         let reservation = crate::quotas::Reservation::create(
             &state,
@@ -200,6 +199,7 @@ pub(crate) async fn get_session(
         "draft_mode": record.draft_mode,
         "status": record.status,
         "final_job_id": record.final_job_id,
+        "rolling_correction": record.policy.get("rolling_correction"),
     })))
 }
 
@@ -305,7 +305,12 @@ struct LiveTrack {
 }
 
 impl LiveTrack {
-    fn apply_events(&mut self, events: Vec<sap_processing::StreamEvent>, end_ms: u64) {
+    fn apply_events(
+        &mut self,
+        events: Vec<sap_processing::StreamEvent>,
+        end_ms: u64,
+    ) -> Vec<sap_domain::Utterance> {
+        let mut completed = Vec::new();
         for event in events {
             match event {
                 sap_processing::StreamEvent::Partial { text } => {
@@ -322,11 +327,13 @@ impl LiveTrack {
                         && let Some(utterance) = self.transcript.utterances.get_mut(index)
                     {
                         utterance.end_ms = utterance.end_ms.max(end_ms);
+                        completed.push(utterance.clone());
                     }
                     self.next_utterance_start_ms = end_ms;
                 }
             }
         }
+        completed
     }
 
     fn set_utterance_text(&mut self, text: String, end_ms: u64) {
@@ -612,6 +619,7 @@ impl LiveSession {
             .clone()
             .or_else(|| track.transcript.language.clone())
             .or_else(|| crate::lid::detect(&track.transcript_text()));
+        let mut new_utterances = Vec::new();
         if streaming {
             if track.session.is_none() {
                 match transcriber.open_stream(language.as_deref()).await {
@@ -641,7 +649,7 @@ impl LiveSession {
                     return Err(error.to_string());
                 }
             };
-            track.apply_events(events, end_ms);
+            new_utterances = track.apply_events(events, end_ms);
             if track.transcript.language.is_none() {
                 track.transcript.language = language;
             }
@@ -674,6 +682,7 @@ impl LiveSession {
                     word.start_ms += base_ms;
                     word.end_ms += base_ms;
                 }
+                new_utterances.push(utterance.clone());
                 track.transcript.utterances.push(utterance);
             }
             if track.transcript.language.is_none() {
@@ -696,6 +705,14 @@ impl LiveSession {
             )
             .await
             .map_err(|error| error.to_string())?;
+        if sap_domain::RollingCorrectionConfig::from_policy(&self.record.policy).enabled
+            && let Err(error) = state
+                .store
+                .record_live_turns(self.owner, self.record.id, &new_utterances)
+                .await
+        {
+            tracing::warn!(%error, "rolling correction trigger failed");
+        }
         Ok(Some(LiveUpdate {
             stream_id,
             channel_index,
@@ -715,8 +732,6 @@ fn remaining_samples(samples: &[i16], processed_samples: u64) -> &[i16] {
         &samples[skip..]
     } else {
         &[]
-    }
-}
 
 pub(crate) async fn validate_draft(
     state: &AppState,

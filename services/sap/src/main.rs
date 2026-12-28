@@ -178,6 +178,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         config.asr_tertiary_url.clone(),
         internal_token.clone(),
     );
+    let correction_transcriber: Option<Arc<dyn Transcriber>> = config
+        .asr_primary_url
+        .clone()
+        .map(|url| {
+            let client = PrimaryHttpTranscriber::new(url);
+            let client = match &internal_token {
+                Some(token) => client.with_token(token),
+                None => client,
+            };
+            Arc::new(client) as Arc<dyn Transcriber>
+        })
+        .or_else(|| live_transcriber.clone());
     let tts = (config.tts_primary_url.is_some() || config.tts_fallback_url.is_some()).then(|| {
         Arc::new(
             TtsService::new(
@@ -353,6 +365,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
                 .await;
             });
+        }
+        if let Some(correction_transcriber) = correction_transcriber {
+            let slots = config.rolling_correction_concurrency;
+            for index in 0..slots {
+                let store = store.clone();
+                let audio_stores = config.audio_stores.clone();
+                let transcriber = correction_transcriber.clone();
+                let worker_id = format!("{}-rolling-{index}", config.worker_id);
+                tokio::spawn(async move {
+                    sap_server::correction::run(store, audio_stores, transcriber, worker_id).await;
+                });
+            }
         }
     }
 

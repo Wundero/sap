@@ -254,7 +254,24 @@ fn schemas() -> Value {
                                 "destination": {"type": "string"},
                                 "draft_mode": {"type": "string", "enum": ["server", "client"]},
                                 "media_type": {"type": "string"},
-                                "policy": {"type": "object", "additionalProperties": true}
+                                "policy": {"type": "object", "additionalProperties": true},
+                                "rolling_correction": {
+                                    "anyOf": [
+                                        {"$ref": "#/components/schemas/RollingCorrectionConfig"},
+                                        {"type": "null"}
+                                    ]
+                                }
+                            }
+                        },
+                        "RollingCorrectionConfig": {
+                            "type": "object",
+                            "required": ["enabled"],
+                            "additionalProperties": false,
+                            "properties": {
+                                "enabled": {"type": "boolean"},
+                                "mode": {"type": "string", "enum": ["window_lifetime", "turn_count"]},
+                                "window_lifetime_seconds": {"type": ["integer", "null"], "minimum": 15, "maximum": 900, "default": 30},
+                                "turn_count": {"type": ["integer", "null"], "minimum": 5, "maximum": 50}
                             }
                         },
                         "CreatedSession": {
@@ -470,12 +487,14 @@ fn schemas() -> Value {
                             },
                             "TranscriptWord": {
                                 "type": "object",
-                                "required": ["start_ms", "end_ms", "text", "confidence"],
+                                "required": ["start_ms", "end_ms", "text", "confidence", "estimated"],
                                 "properties": {
+                                    "id": {"type": ["string", "null"], "format": "uuid"},
                                     "start_ms": {"type": "integer"},
                                     "end_ms": {"type": "integer"},
                                     "text": {"type": "string"},
-                                    "confidence": {"type": ["number", "null"]}
+                                    "confidence": {"type": ["number", "null"]},
+                                    "estimated": {"type": "boolean"}
                                 }
                             },
                             "TranscriptUtterance": {
@@ -507,6 +526,50 @@ fn schemas() -> Value {
                                     "utterances": {
                                         "type": "array",
                                         "items": {"$ref": "#/components/schemas/TranscriptUtterance"}
+                                    }
+                                }
+                            },
+                            "CorrectionSpan": {
+                                "type": "object",
+                                "required": [
+                                    "utterance_id",
+                                    "from_word_index",
+                                    "to_word_index",
+                                    "from_ms",
+                                    "to_ms",
+                                    "text",
+                                    "kind"
+                                ],
+                                "properties": {
+                                    "utterance_id": {"type": "string", "format": "uuid"},
+                                    "from_word_id": {"type": ["string", "null"], "format": "uuid"},
+                                    "to_word_id": {"type": ["string", "null"], "format": "uuid"},
+                                    "from_word_index": {"type": "integer"},
+                                    "to_word_index": {"type": "integer"},
+                                    "from_ms": {"type": "integer"},
+                                    "to_ms": {"type": "integer"},
+                                    "old_text": {"type": "string"},
+                                    "text": {"type": "string"},
+                                    "kind": {"type": "string", "enum": ["replace", "insert", "delete"]}
+                                }
+                            },
+                            "CorrectionEvent": {
+                                "type": "object",
+                                "required": ["window_id", "session_id", "window", "spans"],
+                                "properties": {
+                                    "window_id": {"type": "string", "format": "uuid"},
+                                    "session_id": {"type": "string", "format": "uuid"},
+                                    "window": {
+                                        "type": "object",
+                                        "required": ["start_ms", "end_ms"],
+                                        "properties": {
+                                            "start_ms": {"type": "integer"},
+                                            "end_ms": {"type": "integer"}
+                                        }
+                                    },
+                                    "spans": {
+                                        "type": "array",
+                                        "items": {"$ref": "#/components/schemas/CorrectionSpan"}
                                     }
                                 }
                             },
@@ -562,6 +625,12 @@ fn schemas() -> Value {
                                     "destination": {"type": "string"},
                                     "media_type": {"type": "string"},
                                     "policy": {"type": "object", "additionalProperties": true},
+                                    "rolling_correction": {
+                                        "anyOf": [
+                                            {"$ref": "#/components/schemas/RollingCorrectionConfig"},
+                                            {"type": "null"}
+                                        ]
+                                    },
                                     "draft_mode": {"type": "string", "enum": ["server", "client"]},
                                     "expected_size_bytes": {"type": ["integer", "null"], "minimum": 0},
                                     "checksum_sha256": {
@@ -1067,7 +1136,17 @@ fn schemas() -> Value {
             },
             "ModelDescriptor": {
                 "type": "object",
-                "required": ["id", "name", "version", "languages", "detects_language", "memory_bytes", "files"],
+                "required": [
+                    "id",
+                    "name",
+                    "version",
+                    "languages",
+                    "detects_language",
+                    "memory_bytes",
+                    "license",
+                    "attribution",
+                    "files",
+                ],
                 "properties": {
                     "id": {"type": "string"},
                     "name": {"type": "string"},
@@ -1075,6 +1154,8 @@ fn schemas() -> Value {
                     "languages": {"type": "array", "items": {"type": "string"}},
                     "detects_language": {"type": "boolean"},
                     "memory_bytes": {"type": ["integer", "null"]},
+                    "license": {"type": ["string", "null"]},
+                    "attribution": {"type": ["string", "null"]},
                     "files": {
                         "type": "array",
                         "items": {"$ref": "#/components/schemas/ModelFileDescriptor"}

@@ -76,6 +76,8 @@ test.describe("OPFS durability (Chromium)", () => {
         store.appendChunk(frame(2)),
         store.pruneChunks(2),
       ]);
+      // A late stale ack must not move the watermark backwards.
+      await store.pruneChunks(1);
       const state = await store.getState();
       const unacked = await store.getUnackedChunks();
       store.dispose?.();

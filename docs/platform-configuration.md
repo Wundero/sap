@@ -133,6 +133,9 @@ region = "us-east-1"
   streaming TTS.
 - `SAP_ASR_PRIMARY_URL`, `SAP_ASR_TERTIARY_URL`, `SAP_ASR_PRIMARY_WEIGHT`,
   `SAP_ASR_TERTIARY_WEIGHT`, and `SAP_ASR_SECONDARY_WEIGHT` configure multi-model ROVER.
+  ROVER only merges hypotheses in the consensus detected language and skips or ignores
+  models whose declared supported languages exclude it (Qwen3-ASR: 30 languages,
+  Parakeet-TDT: 25 European languages, Whisper large-v3: 99 languages).
 - `SAP_WAKE_BACKEND=text|acoustic` and `SAP_WAKE_MODEL_PATH` configure wake detection.
 - `SAP_ASR_WINDOW_MS` bounds worker model request windows; model weights tune ROVER.
 - `SAP_WEIGHT_CACHE_DIR` overrides `models.cache_dir` for verified server model weight

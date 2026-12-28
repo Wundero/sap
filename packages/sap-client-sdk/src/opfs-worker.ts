@@ -172,16 +172,18 @@ async function getUnackedChunks(): Promise<ArrayBuffer[]> {
  */
 async function pruneChunks(watermark: number, channel = 0): Promise<void> {
   const current = requireSession();
+  const previous = highestAckedForChannel(current.state, channel);
+  const acked = Math.max(previous, watermark - 1);
   if (channel === 0) {
-    current.state.highestAckedSequence = watermark - 1;
+    current.state.highestAckedSequence = acked;
   } else {
     current.state.highestAckedByChannel = {
       ...current.state.highestAckedByChannel,
-      [String(channel)]: watermark - 1,
+      [String(channel)]: acked,
     };
   }
   current.state.pendingChunks = current.state.pendingChunks.filter(
-    (p) => pendingChannel(p) !== channel || p.seq >= watermark,
+    (p) => pendingChannel(p) !== channel || p.seq > acked,
   );
   await persistState();
 }

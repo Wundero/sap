@@ -44,6 +44,23 @@ cargo test -p sap-cluster
 The local smoke test binds `127.0.0.1` with relay disabled; real multi-host relay/NAT and
 DNS discovery verification require a real multi-node deployment.
 
+## Long-session end-to-end test
+
+The local long-session scenario is ignored by default and does not run in CI. It sends a
+generated one-hour, two-speaker WebM/Opus session through upload, assembly, chunked ASR,
+diarization and speaker matching using fake engines behind the real ONNX service HTTP
+handlers, and checks the diarization 512 MiB body limit and audio formats without a GPU.
+
+```bash
+TEST_DATABASE_URL=postgres://sap:sap@localhost:5432/sap_test \
+  cargo test -p sap-e2e --test long_session hour_long_two_speaker_webm_through_fake_models -- --ignored
+```
+
+It requires `ffmpeg` with `libopus`, a disposable Postgres database, and the sherpa-onnx
+shared libraries (`SHERPA_ONNX_LIB_DIR`/`LD_LIBRARY_PATH`). See
+[long-session-e2e.md](long-session-e2e.md) for the fake and RTX 4090 real-weight
+procedures and the #58 integration point.
+
 ## Python model services
 
 The Python model services use `uv` with per-service lockfiles and virtual environments.

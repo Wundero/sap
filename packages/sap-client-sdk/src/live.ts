@@ -59,7 +59,7 @@ export class LiveRecordingController {
     transcript: null,
     error: null,
   };
-  private pendingCorrections: CorrectionEvent[] = [];
+  private corrections = new Map<string, CorrectionEvent>();
   private recorder: ReliableAudioRecorderType | null = null;
   private stream: MediaStream | null = null;
   private ownsStream = false;
@@ -122,7 +122,7 @@ export class LiveRecordingController {
       lastEvent: null,
       transcript: null,
     });
-    this.pendingCorrections = [];
+    this.corrections = new Map();
     this.localMode = localRequested ? "local" : "disabled";
 
     try {
@@ -378,19 +378,18 @@ export class LiveRecordingController {
 
   private setTranscript(transcript: Transcript): void {
     let next = transcript;
-    for (const correction of this.pendingCorrections) {
+    for (const correction of this.corrections.values()) {
       next = applyCorrection(next, correction);
     }
-    this.pendingCorrections = [];
     this.update({ transcript: next });
   }
 
   private applyCorrection(correction: CorrectionEvent): void {
+    const key = correction.window_id ?? JSON.stringify(correction);
+    if (this.corrections.has(key)) return;
+    this.corrections.set(key, correction);
     const current = this.state.transcript;
-    if (current === null) {
-      this.pendingCorrections.push(correction);
-      return;
-    }
+    if (current === null) return;
     this.update({ transcript: applyCorrection(current, correction) });
   }
 

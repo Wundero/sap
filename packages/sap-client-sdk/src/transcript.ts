@@ -77,17 +77,62 @@ function joinText(words: TranscriptWord[]): string {
     .join(" ");
 }
 
-function replacementWords(span: CorrectionSpan, original: TranscriptWord[]): TranscriptWord[] {
+function replacementWords(
+  span: CorrectionSpan,
+  original: TranscriptWord[],
+  fromIndex: number,
+): TranscriptWord[] {
   const tokens = span.text.trim().split(/\s+/).filter((token) => token.length > 0);
-  const fromMs = span.from_ms ?? original[span.from_word_index]?.start_ms ?? 0;
+  const fromMs = span.from_ms ?? original[fromIndex]?.start_ms ?? 0;
   const toMs = span.to_ms ?? fromMs;
-  return tokens.map((token, index) => ({
+  return tokens.map((token) => ({
     id: newWordId(),
     start_ms: fromMs,
     end_ms: Math.max(fromMs, toMs),
     text: token,
     confidence: null,
   }));
+}
+
+interface ResolvedSpan {
+  span: CorrectionSpan;
+  from: number;
+  to: number;
+  order: number;
+}
+
+/**
+ * Resolves a span against the pre-correction word snapshot.
+ *
+ * Stable word IDs win when they match; indices are only a fallback so all spans in
+ * one event can be interpreted against the same original transcript.
+ */
+function resolveSpan(span: CorrectionSpan, original: TranscriptWord[], order: number): ResolvedSpan | null {
+  if (span.kind === "insert") {
+    const index = span.from_word_index;
+    if (!Number.isInteger(index) || index < 0 || index > original.length) return null;
+    return { span, from: index, to: index, order };
+  }
+  let from = span.from_word_index;
+  let to = span.to_word_index;
+  if (span.from_word_id) {
+    const found = original.findIndex((word) => word.id === span.from_word_id);
+    if (found >= 0) from = found;
+  }
+  if (span.to_word_id) {
+    const found = original.findIndex((word) => word.id === span.to_word_id);
+    if (found >= 0) to = found + 1;
+  }
+  if (
+    !Number.isInteger(from) ||
+    !Number.isInteger(to) ||
+    from < 0 ||
+    to < from ||
+    to > original.length
+  ) {
+    return null;
+  }
+  return { span, from, to, order };
 }
 
 /**
@@ -104,35 +149,41 @@ export function applyCorrection(transcript: Transcript, event: CorrectionEvent):
     ...utterance,
     words: Array.isArray(utterance.words) ? utterance.words.map((word) => ({ ...word })) : undefined,
   }));
-  for (const span of event.spans ?? []) {
-    const utterance = utterances.find((entry) => entry.id === span.utterance_id);
-    if (utterance === undefined) continue;
+  const spans = event.spans ?? [];
+  for (const utterance of utterances) {
+    const matching = spans.filter((span) => span.utterance_id === utterance.id);
+    if (matching.length === 0) continue;
     const hasRealWords = Array.isArray(utterance.words) && utterance.words.length > 0;
-    const words = wordsOf(utterance);
-    let from = span.from_word_index;
-    let to = span.to_word_index;
-    if (!Number.isInteger(from) || !Number.isInteger(to)) continue;
-    if (from < 0 || to < from || to > words.length) {
-      if (span.from_word_id) {
-        const foundFrom = words.findIndex((word) => word.id === span.from_word_id);
-        if (foundFrom >= 0) from = foundFrom;
+    const original = wordsOf(utterance);
+    const resolved = matching
+      .map((span, order) => resolveSpan(span, original, order))
+      .filter((resolved): resolved is ResolvedSpan => resolved !== null)
+      .sort((left, right) => {
+        if (left.from !== right.from) return left.from - right.from;
+        if (left.span.kind === "insert" && right.span.kind !== "insert") return -1;
+        if (right.span.kind === "insert" && left.span.kind !== "insert") return 1;
+        return left.order - right.order;
+      });
+    if (resolved.length === 0) continue;
+    const nextWords: TranscriptWord[] = [];
+    let cursor = 0;
+    for (const entry of resolved) {
+      if (entry.from < cursor) continue;
+      while (cursor < entry.from) {
+        nextWords.push(original[cursor]);
+        cursor += 1;
       }
-      if (span.to_word_id) {
-        const foundTo = words.findIndex((word) => word.id === span.to_word_id);
-        if (foundTo >= 0) to = foundTo + 1;
+      if (entry.span.kind !== "delete") {
+        nextWords.push(...replacementWords(entry.span, original, entry.from));
       }
+      if (entry.span.kind !== "insert") cursor = entry.to;
     }
-    if (from < 0 || to < from || to > words.length) continue;
-    if (span.kind === "delete") {
-      words.splice(from, Math.max(0, to - from));
-    } else if (span.kind === "insert") {
-      words.splice(from, 0, ...replacementWords(span, words));
-    } else {
-      const replacement = replacementWords(span, words);
-      words.splice(from, Math.max(0, to - from), ...replacement);
+    while (cursor < original.length) {
+      nextWords.push(original[cursor]);
+      cursor += 1;
     }
-    utterance.text = joinText(words);
-    if (hasRealWords) utterance.words = words;
+    utterance.text = joinText(nextWords);
+    if (hasRealWords) utterance.words = nextWords;
   }
   return { ...transcript, utterances };
 }

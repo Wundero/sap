@@ -452,6 +452,29 @@ describe("generated Zod contracts", () => {
     });
     expect(result.exitCode).toBe(0);
   });
+
+  test("transcript schema requires model provenance", () => {
+    const base = {
+      status: "final",
+      language: "en",
+      utterances: [],
+    };
+    expect(generatedZod.TranscriptSchema.safeParse(base).success).toBe(false);
+    const parsed = generatedZod.TranscriptSchema.safeParse({
+      ...base,
+      model_provenance: [
+        {
+          model: "qwen3-asr",
+          version: "1.7b",
+          purpose: "asr",
+          status: "failed",
+          error: "timeout",
+          manifest_id: null,
+        },
+      ],
+    });
+    expect(parsed.success).toBe(true);
+  });
 });
 
 const WRAPPER_EXCLUSIONS: Record<string, string> = {

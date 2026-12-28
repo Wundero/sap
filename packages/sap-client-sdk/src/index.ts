@@ -62,6 +62,9 @@ export type {
   FindReplaceEntry,
   KeytermEntry,
   KeytermMatch,
+  ModelProvenance,
+  ModelPurpose,
+  ModelStatus,
   TranscribePolicy,
   RecordingEvent,
   RecordingList,
@@ -75,6 +78,7 @@ export type {
   RecordingUploadState,
   RecordingUploaderOptions,
   RecordingsClientOptions,
+  TranscriptSpeaker,
 } from "./recordings";
 export {
   encodeUploadFrame,

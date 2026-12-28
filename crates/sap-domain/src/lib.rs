@@ -29,7 +29,10 @@ pub use speakers::{
     MAX_CHANNEL_SPEAKERS, MAX_SPEAKER_ID_BYTES, MAX_SPEAKER_IDS, MAX_SPEAKER_LABEL_CHARS,
     MAX_SPEAKER_LABELS, validate_candidate_names, validate_speaker_ids, validate_speaker_labels,
 };
-pub use transcript::{Speaker, Transcript, TranscriptStatus, Utterance, Word};
+pub use transcript::{
+    ModelProvenance, ModelPurpose, ModelStatus, Speaker, Transcript, TranscriptStatus, Utterance,
+    Word,
+};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;

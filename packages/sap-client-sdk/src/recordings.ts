@@ -16,10 +16,13 @@ import {
   type Transcript,
 } from "./transcript";
 
+export type { ModelProvenance, ModelPurpose, ModelStatus } from "./transcript";
+
 import type { components } from "./api-types";
 
 type Schemas = components["schemas"];
 
+export type TranscriptSpeaker = Schemas["TranscriptSpeaker"];
 export type KeytermEntry = Schemas["KeytermEntry"];
 export type KeytermMatch = Schemas["KeytermMatch"];
 export type FindReplaceEntry = Schemas["FindReplaceEntry"];

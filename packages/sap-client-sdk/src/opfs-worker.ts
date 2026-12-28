@@ -65,20 +65,24 @@ let chunksHandle: FileSystemSyncAccessHandle | null = null;
 let state: StoreState | null = null;
 let sessionId: string | null = null;
 
+let requestQueue: Promise<void> = Promise.resolve();
+
 self.onmessage = (event: MessageEvent) => {
   const request: unknown = event.data;
   if (!isWorkerRequest(request)) {
     self.postMessage({ id: -1, ok: false, error: "invalid worker request" } satisfies WorkerResponse);
     return;
   }
-  void handleRequest(request).then(
-    (result) => {
+  // Serialize mutations: concurrent appendChunk/pruneChunks would otherwise
+  // persist stale state and drop pending frames.
+  requestQueue = requestQueue.then(async () => {
+    try {
+      const result = await handleRequest(request);
       self.postMessage({ id: request.id, ok: true, result } satisfies WorkerResponse);
-    },
-    (error: unknown) => {
+    } catch (error: unknown) {
       self.postMessage({ id: request.id, ok: false, error: errorMessage(error) } satisfies WorkerResponse);
-    },
-  );
+    }
+  });
 };
 
 async function handleRequest(request: WorkerRequest): Promise<unknown> {

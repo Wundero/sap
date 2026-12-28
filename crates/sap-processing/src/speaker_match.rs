@@ -89,6 +89,55 @@ pub async fn match_speakers(
             .await?;
         cluster_embeddings.insert(speaker_id, embedding);
     }
+    let resolved = match_speaker_embeddings_with_labels(
+        transcript,
+        &cluster_embeddings,
+        candidates,
+        threshold,
+        speaker_labels,
+    );
+    let (status, error) = if cluster_embeddings.is_empty() {
+        (
+            ModelStatus::Skipped,
+            Some("no speaker audio to embed".into()),
+        )
+    } else {
+        (ModelStatus::Succeeded, None)
+    };
+    merge_model_provenance(
+        &mut transcript.model_provenance,
+        [model.provenance(ModelPurpose::Embedding, status, error)],
+    );
+    Ok(resolved)
+}
+
+/// Labels transcript utterances from precomputed diarization speaker embeddings.
+///
+/// This is the reusable-embedding path for backends that already return a
+/// centroid per speaker. `cluster_embeddings` maps diarization speaker labels to
+/// embeddings; speakers without an embedding or above `threshold` stay unmatched.
+pub fn match_speaker_embeddings(
+    transcript: &mut Transcript,
+    cluster_embeddings: &HashMap<String, Vec<f32>>,
+    candidates: &[SpeakerCandidate],
+    threshold: f32,
+) -> Vec<ResolvedSpeaker> {
+    match_speaker_embeddings_with_labels(
+        transcript,
+        cluster_embeddings,
+        candidates,
+        threshold,
+        None,
+    )
+}
+
+fn match_speaker_embeddings_with_labels(
+    transcript: &mut Transcript,
+    cluster_embeddings: &HashMap<String, Vec<f32>>,
+    candidates: &[SpeakerCandidate],
+    threshold: f32,
+    speaker_labels: Option<&HashMap<String, String>>,
+) -> Vec<ResolvedSpeaker> {
     let mut resolved = Vec::new();
     let mut seen = HashSet::new();
     for utterance in &mut transcript.utterances {
@@ -114,19 +163,7 @@ pub async fn match_speakers(
             }
         }
     }
-    let (status, error) = if cluster_embeddings.is_empty() {
-        (
-            ModelStatus::Skipped,
-            Some("no speaker audio to embed".into()),
-        )
-    } else {
-        (ModelStatus::Succeeded, None)
-    };
-    merge_model_provenance(
-        &mut transcript.model_provenance,
-        [model.provenance(ModelPurpose::Embedding, status, error)],
-    );
-    Ok(resolved)
+    resolved
 }
 
 /// Computes cosine similarity, treating zero vectors as no similarity.
@@ -486,6 +523,49 @@ mod tests {
         )
         .await
         .unwrap();
+        let speaker = transcript.utterances[0].speaker.as_ref().unwrap();
+        assert_eq!(speaker.external_id.as_deref(), Some("customer-1"));
+        assert_eq!(speaker.name.as_deref(), Some("Alex"));
+    }
+
+    #[test]
+    fn precomputed_embeddings_match_without_reembedding_audio() {
+        let mut transcript = Transcript {
+            status: sap_domain::TranscriptStatus::Final,
+            language: None,
+            utterances: vec![Utterance {
+                id: uuid::Uuid::new_v4(),
+                start_ms: 0,
+                end_ms: 1000,
+                text: "hello".into(),
+                speaker: Some(sap_domain::Speaker {
+                    id: "speaker_00".into(),
+                    external_id: None,
+                    name: None,
+                }),
+                words: Vec::new(),
+                agreement_score: None,
+                flagged_for_review: false,
+                contested_spans: Vec::new(),
+                keyterms: Vec::new(),
+            }],
+            model_provenance: Vec::new(),
+            warnings: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
+        };
+        let candidates = vec![SpeakerCandidate {
+            external_id: "customer-1".into(),
+            display_name: Some("Alex".into()),
+            candidate_names: Vec::new(),
+            embeddings: vec![vec![1.0, 0.0]],
+        }];
+        let embeddings = HashMap::from([("speaker_00".to_owned(), vec![1.0, 0.0])]);
+        match_speaker_embeddings(
+            &mut transcript,
+            &embeddings,
+            &candidates,
+            DEFAULT_MATCH_THRESHOLD,
+        );
         let speaker = transcript.utterances[0].speaker.as_ref().unwrap();
         assert_eq!(speaker.external_id.as_deref(), Some("customer-1"));
         assert_eq!(speaker.name.as_deref(), Some("Alex"));

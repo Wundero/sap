@@ -187,6 +187,7 @@ impl diarization::Diarizer for FakeDiarizer {
     async fn diarize(
         &self,
         samples: &[f32],
+        _sample_rate: u32,
         _min_speakers: Option<u32>,
         _max_speakers: Option<u32>,
     ) -> Result<Vec<diarization::DiarizationTurn>, String> {

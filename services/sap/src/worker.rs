@@ -1194,7 +1194,13 @@ mod tests {
             size_bytes: 1,
         };
         store
-            .add_speaker_sample(crate::auth::LOCAL_OWNER, speaker_id, &sample, &[1.0, 0.0])
+            .add_speaker_sample(
+                crate::auth::LOCAL_OWNER,
+                speaker_id,
+                &sample,
+                &[1.0, 0.0],
+                "unspecified",
+            )
             .await
             .unwrap();
 
@@ -2018,6 +2024,7 @@ mod tests {
                 speaker_id,
                 &sample_audio,
                 &[1.0, 0.0],
+                "unspecified",
             )
             .await
             .unwrap();

@@ -20,6 +20,8 @@ use std::io::Cursor;
 use std::sync::Arc;
 
 use crate::clustering::{cluster_constrained, unique_speaker_count};
+use sap_processing::diarization::DiarizationBackend;
+use sap_processing::{AudioInput, DiarizationTurn as BackendTurn, TranscribePolicy};
 
 /// Maximum accepted audio request body size, large enough for a 3-hour
 /// 16 kHz mono PCM16 WAV recording (~346 MB).
@@ -175,6 +177,7 @@ pub trait Diarizer: Send + Sync {
     async fn diarize(
         &self,
         samples: &[f32],
+        sample_rate: u32,
         min_speakers: Option<u32>,
         max_speakers: Option<u32>,
     ) -> Result<Vec<DiarizationTurn>, String>;
@@ -233,6 +236,7 @@ impl Diarizer for SherpaDiarizer {
     async fn diarize(
         &self,
         samples: &[f32],
+        _sample_rate: u32,
         min_speakers: Option<u32>,
         max_speakers: Option<u32>,
     ) -> Result<Vec<DiarizationTurn>, String> {
@@ -254,6 +258,106 @@ impl Diarizer for SherpaDiarizer {
     }
 }
 
+/// Adapts a pluggable backend to the service diarizer interface.
+pub struct BackendDiarizer {
+    backend: Arc<dyn DiarizationBackend>,
+}
+
+impl BackendDiarizer {
+    /// Wraps a diarization backend.
+    #[must_use]
+    pub fn new(backend: Arc<dyn DiarizationBackend>) -> Self {
+        Self { backend }
+    }
+}
+
+#[async_trait]
+impl Diarizer for BackendDiarizer {
+    async fn diarize(
+        &self,
+        samples: &[f32],
+        sample_rate: u32,
+        min_speakers: Option<u32>,
+        max_speakers: Option<u32>,
+    ) -> Result<Vec<DiarizationTurn>, String> {
+        let wav = encode_wav(samples, sample_rate)?;
+        let policy = TranscribePolicy {
+            min_speakers,
+            max_speakers,
+            ..TranscribePolicy::default()
+        };
+        let output = self
+            .backend
+            .diarize(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &policy,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        Ok(output.turns.into_iter().map(turn_to_service).collect())
+    }
+}
+
+/// Adapts a pluggable backend to the service embedding interface.
+pub struct BackendSpeakerEmbedder {
+    backend: Arc<dyn DiarizationBackend>,
+}
+
+impl BackendSpeakerEmbedder {
+    /// Wraps a diarization backend.
+    #[must_use]
+    pub fn new(backend: Arc<dyn DiarizationBackend>) -> Self {
+        Self { backend }
+    }
+}
+
+#[async_trait]
+impl SpeakerEmbedder for BackendSpeakerEmbedder {
+    async fn embed(&self, samples: &[f32], sample_rate: u32) -> Result<Vec<f32>, String> {
+        let wav = encode_wav(samples, sample_rate)?;
+        self.backend
+            .embed(AudioInput {
+                bytes: &wav,
+                media_type: "audio/wav",
+            })
+            .await
+            .map_err(|error| error.to_string())
+    }
+}
+
+fn turn_to_service(turn: BackendTurn) -> DiarizationTurn {
+    DiarizationTurn {
+        start: turn.start_ms as f64 / 1000.0,
+        end: turn.end_ms as f64 / 1000.0,
+        speaker: turn.speaker,
+    }
+}
+
+fn encode_wav(samples: &[f32], sample_rate: u32) -> Result<Vec<u8>, String> {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut bytes = Vec::new();
+    let mut writer = hound::WavWriter::new(Cursor::new(&mut bytes), spec)
+        .map_err(|error| format!("cannot encode wav: {error}"))?;
+    for sample in samples {
+        let value = (sample.clamp(-1.0, 1.0) * 32767.0) as i16;
+        writer
+            .write_sample(value)
+            .map_err(|error| format!("cannot encode wav: {error}"))?;
+    }
+    writer
+        .finalize()
+        .map_err(|error| format!("cannot encode wav: {error}"))?;
+    Ok(bytes)
+}
+
 /// Mock diarizer that returns fixed turns for testing.
 #[derive(Debug, Clone, Default)]
 pub struct MockDiarizer;
@@ -263,6 +367,7 @@ impl Diarizer for MockDiarizer {
     async fn diarize(
         &self,
         _samples: &[f32],
+        _sample_rate: u32,
         _min_speakers: Option<u32>,
         _max_speakers: Option<u32>,
     ) -> Result<Vec<DiarizationTurn>, String> {
@@ -379,10 +484,11 @@ pub async fn diarize(
         .and_then(|v| v.parse::<u32>().ok());
 
     let samples = decode_audio_16k(&body).await?;
+    let sample_rate = 16_000;
 
     let turns = state
         .diarizer
-        .diarize(&samples, min_speakers, max_speakers)
+        .diarize(&samples, sample_rate, min_speakers, max_speakers)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
@@ -489,6 +595,7 @@ mod tests {
             async fn diarize(
                 &self,
                 samples: &[f32],
+                _sample_rate: u32,
                 _min_speakers: Option<u32>,
                 _max_speakers: Option<u32>,
             ) -> Result<Vec<DiarizationTurn>, String> {
@@ -581,6 +688,7 @@ mod tests {
         async fn diarize(
             &self,
             _samples: &[f32],
+            _sample_rate: u32,
             min_speakers: Option<u32>,
             max_speakers: Option<u32>,
         ) -> Result<Vec<DiarizationTurn>, String> {

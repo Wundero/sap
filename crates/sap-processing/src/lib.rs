@@ -1,6 +1,7 @@
 //! Shared speech processing operations used by live and asynchronous callers.
 
 mod correction;
+pub mod diarization;
 pub mod filler;
 pub mod find_replace;
 pub mod keyterms;
@@ -65,7 +66,7 @@ pub use weights::{ModelCache, S3WeightConfig, S3WeightSource, WeightSource};
 
 pub use speaker_match::{
     DEFAULT_MATCH_THRESHOLD, MAX_EMBED_CLIP_SECONDS, SpeakerCandidate, cosine_similarity,
-    match_speakers,
+    match_speaker_embeddings, match_speakers,
 };
 
 use std::collections::HashMap;
@@ -1302,6 +1303,11 @@ pub trait Embedder: Send + Sync {
     fn model(&self) -> ModelInfo {
         ModelInfo::unknown()
     }
+
+    /// Identifier of the embedding model used for stored speaker samples.
+    fn model_id(&self) -> &str {
+        "unspecified"
+    }
 }
 
 /// HTTP client for a speaker embedding service exposing `POST /embed`.
@@ -1310,6 +1316,7 @@ pub struct HttpEmbedder {
     base_url: String,
     token: Option<String>,
     model: ModelInfo,
+    model_id: String,
 }
 
 impl HttpEmbedder {
@@ -1321,6 +1328,7 @@ impl HttpEmbedder {
             base_url: base_url.into().trim_end_matches('/').to_owned(),
             token: None,
             model: ModelInfo::new("3dspeaker-embedding", "eres2net-base"),
+            model_id: "http-default".to_owned(),
         }
     }
 
@@ -1342,6 +1350,13 @@ impl HttpEmbedder {
     #[must_use]
     pub fn with_manifest_id(mut self, manifest_id: impl Into<String>) -> Self {
         self.model = self.model.with_manifest_id(manifest_id);
+        self
+    }
+
+    /// Records the embedding model identifier stored with speaker samples.
+    #[must_use]
+    pub fn with_model_id(mut self, model_id: impl Into<String>) -> Self {
+        self.model_id = model_id.into();
         self
     }
 }
@@ -1379,6 +1394,10 @@ impl Embedder for HttpEmbedder {
 
     fn model(&self) -> ModelInfo {
         self.model.clone()
+    }
+
+    fn model_id(&self) -> &str {
+        &self.model_id
     }
 }
 

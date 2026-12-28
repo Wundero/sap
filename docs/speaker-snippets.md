@@ -39,8 +39,12 @@ Samples are limited to 10 MiB. The server stores the audio in the audio destinat
 the configured embedding service (`SAP_EMBEDDING_URL` or `embedding.url`), and records the
 embedding and audio metadata in Postgres. The embedding service contract is
 `POST /embed` with raw audio bytes and an `audio/*` content type, returning
-`{"embedding": [ ... ]}`. The diarization service now exposes this endpoint using its
-3D-Speaker model. Without a configured embedding service sample creation returns `503`.
+`{"embedding": [ ... ]}`. The diarization service exposes this endpoint using its
+configured backend (3D-Speaker or speakrs WeSpeaker). Without a configured embedding
+service sample creation returns `503`. Each sample records the embedding model id; when
+the configured model id changes, the server re-embeds stale samples from their retained
+audio (migration `0028_speaker_embedding_model.sql`). See
+[diarization-backends.md](diarization-backends.md).
 
 Delete one sample or the entire speaker:
 

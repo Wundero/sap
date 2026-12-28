@@ -72,6 +72,49 @@ else
     echo "3D-Speaker embedding already present at $EMB_DIR/model.onnx"
 fi
 
+# 4b. speakrs diarization model bundle (pinned revision)
+SPEAKRS_DIR="$MODELS_DIR/speakrs"
+SPEAKRS_REVISION="67f963b6a1d94fcd4678948237b3cc8bd69bf1d8"
+SPEAKRS_FILES=(
+    plda_lda.npy plda_tr.npy plda_mu.npy plda_psi.npy
+    plda_mean1.npy plda_mean2.npy
+    wespeaker-voxceleb-resnet34.min_num_samples.txt
+    segmentation-3.0.safetensors
+    wespeaker-multimask-tail.safetensors
+)
+speakrs_complete() {
+    local file
+    for file in "${SPEAKRS_FILES[@]}"; do
+        [ -s "$SPEAKRS_DIR/$file" ] || return 1
+    done
+}
+if ! speakrs_complete; then
+    echo "Downloading speakrs diarization models..."
+    TMP="$(mktemp -d "$MODELS_DIR/.speakrs.XXXXXX")"
+    download_ok=1
+    for file in "${SPEAKRS_FILES[@]}"; do
+        if ! curl -fSL --retry 3 -o "$TMP/$file" \
+            "https://huggingface.co/avencera/speakrs-models/resolve/$SPEAKRS_REVISION/$file"; then
+            download_ok=0
+            break
+        fi
+        if [ ! -s "$TMP/$file" ]; then
+            download_ok=0
+            break
+        fi
+    done
+    if [ "$download_ok" -ne 1 ]; then
+        rm -rf "$TMP"
+        echo "ERROR: speakrs model download failed; existing directory left untouched" >&2
+        exit 1
+    fi
+    rm -rf "$SPEAKRS_DIR"
+    mv "$TMP" "$SPEAKRS_DIR"
+    echo "speakrs models → $SPEAKRS_DIR"
+else
+    echo "speakrs models already present at $SPEAKRS_DIR"
+fi
+
 # --- Live (streaming) model services ---
 
 # 5. FunASR-MLT-Nano (asr-live-fallback) — use Paraformer streaming model as fallback
@@ -196,6 +239,7 @@ for dir in \
     "$PARAKEET_DIR" \
     "$SEG_DIR" \
     "$EMB_DIR" \
+    "$SPEAKRS_DIR" \
     "$FUNASR_DIR" \
     "$ZIPF_DIR" \
     "$VAD_DIR" \

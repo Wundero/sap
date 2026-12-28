@@ -113,6 +113,19 @@ pub struct SpeakerSampleRecord {
     pub audio: AudioObject,
     /// Embedding computed from the sample audio.
     pub embedding: Vec<f32>,
+    /// Identifier of the embedding model that produced `embedding`.
+    pub embedding_model: String,
+}
+
+/// A stored speaker sample whose embedding was produced by another model.
+#[derive(Debug, Clone)]
+pub struct StaleSpeakerSample {
+    /// Sample identifier to update.
+    pub sample_id: SpeakerSampleId,
+    /// Retained audio object used to recompute the embedding.
+    pub audio: AudioObject,
+    /// Embedding model currently recorded on the sample.
+    pub embedding_model: String,
 }
 /// A final transcript for one session stream/channel.
 #[derive(Debug, Clone)]
@@ -251,6 +264,20 @@ pub struct JobSnapshot {
 }
 
 /// Handle to the platform's Postgres database.
+fn validate_embedding(embedding: &[f32]) -> Result<Vec<f64>, StoreError> {
+    if embedding.is_empty() || embedding.len() > 4096 {
+        return Err(StoreError::Validation(
+            "embedding must contain between 1 and 4096 values".into(),
+        ));
+    }
+    if embedding.iter().any(|value| !value.is_finite()) {
+        return Err(StoreError::Validation(
+            "embedding must contain finite values".into(),
+        ));
+    }
+    Ok(embedding.iter().map(|value| f64::from(*value)).collect())
+}
+
 #[derive(Clone)]
 pub struct Store {
     pool: PgPool,
@@ -2598,18 +2625,14 @@ impl Store {
         speaker_id: SpeakerId,
         audio: &AudioObject,
         embedding: &[f32],
+        embedding_model: &str,
     ) -> Result<SpeakerSampleId, StoreError> {
-        if embedding.is_empty() || embedding.len() > 4096 {
+        let embedding = validate_embedding(embedding)?;
+        if embedding_model.trim().is_empty() {
             return Err(StoreError::Validation(
-                "embedding must contain between 1 and 4096 values".into(),
+                "embedding model identifier must not be empty".into(),
             ));
         }
-        if embedding.iter().any(|value| !value.is_finite()) {
-            return Err(StoreError::Validation(
-                "embedding must contain finite values".into(),
-            ));
-        }
-        let embedding: Vec<f64> = embedding.iter().map(|value| f64::from(*value)).collect();
         let mut tx = self.pool.begin().await?;
         let owns_speaker = sqlx::query_scalar::<_, bool>(
             "SELECT EXISTS (SELECT 1 FROM speakers \
@@ -2640,13 +2663,14 @@ impl Store {
         let sample_id = SpeakerSampleId::new();
         sqlx::query(
             "INSERT INTO speaker_samples \
-             (id, speaker_id, audio_id, embedding, tenant_id, app_id) \
-             VALUES ($1, $2, $3, $4, $5, $6)",
+             (id, speaker_id, audio_id, embedding, embedding_model, tenant_id, app_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(sample_id.0)
         .bind(speaker_id.0)
         .bind(audio.id.0)
         .bind(&embedding)
+        .bind(embedding_model)
         .bind(owner.tenant_id.0)
         .bind(owner.app_id.0)
         .execute(&mut *tx)
@@ -2662,7 +2686,7 @@ impl Store {
         speaker_id: SpeakerId,
     ) -> Result<Vec<SpeakerSampleRecord>, StoreError> {
         let rows = sqlx::query(
-            "SELECT s.id, s.speaker_id, s.embedding, a.id AS audio_id, \
+            "SELECT s.id, s.speaker_id, s.embedding, s.embedding_model, a.id AS audio_id, \
                     a.destination, a.object_key, a.media_type, a.size_bytes \
              FROM speaker_samples s JOIN audio_objects a ON a.id = s.audio_id \
              WHERE s.speaker_id = $1 AND s.tenant_id = $2 AND s.app_id = $3 \
@@ -2687,9 +2711,68 @@ impl Store {
                         size_bytes: row.try_get("size_bytes")?,
                     },
                     embedding: embedding.into_iter().map(|value| value as f32).collect(),
+                    embedding_model: row.try_get("embedding_model")?,
                 })
             })
             .collect()
+    }
+
+    /// Lists stored samples whose embedding model differs from `current_model`.
+    #[tracing::instrument(level = "debug", skip_all, fields(current_model))]
+    pub async fn list_stale_speaker_samples(
+        &self,
+        current_model: &str,
+    ) -> Result<Vec<StaleSpeakerSample>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT s.id, s.embedding_model, a.id AS audio_id, \
+                    a.destination, a.object_key, a.media_type, a.size_bytes \
+             FROM speaker_samples s JOIN audio_objects a ON a.id = s.audio_id \
+             WHERE s.embedding_model <> $1 \
+             ORDER BY s.created_at",
+        )
+        .bind(current_model)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(StaleSpeakerSample {
+                    sample_id: SpeakerSampleId(row.try_get("id")?),
+                    audio: AudioObject {
+                        id: AudioObjectId(row.try_get("audio_id")?),
+                        destination: row.try_get("destination")?,
+                        object_key: row.try_get("object_key")?,
+                        media_type: row.try_get("media_type")?,
+                        size_bytes: row.try_get("size_bytes")?,
+                    },
+                    embedding_model: row.try_get("embedding_model")?,
+                })
+            })
+            .collect()
+    }
+
+    /// Replaces a sample embedding and records the model that produced it.
+    #[tracing::instrument(level = "debug", skip_all, fields(sample_id = %sample_id, embedding_dim = embedding.len()))]
+    pub async fn update_speaker_sample_embedding(
+        &self,
+        sample_id: SpeakerSampleId,
+        embedding: &[f32],
+        embedding_model: &str,
+    ) -> Result<bool, StoreError> {
+        let embedding = validate_embedding(embedding)?;
+        if embedding_model.trim().is_empty() {
+            return Err(StoreError::Validation(
+                "embedding model identifier must not be empty".into(),
+            ));
+        }
+        let result = sqlx::query(
+            "UPDATE speaker_samples SET embedding = $1, embedding_model = $2 WHERE id = $3",
+        )
+        .bind(&embedding)
+        .bind(embedding_model)
+        .bind(sample_id.0)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
     }
 
     /// Lists every speaker with its sample embeddings for matching.
@@ -3637,6 +3720,54 @@ mod tests {
             tenant_id: sap_domain::TenantId(Uuid::from_u128(1)),
             app_id: sap_domain::AppId(Uuid::from_u128(2)),
         }
+    }
+
+    #[tokio::test]
+    async fn speaker_samples_track_model_and_list_stale_embeddings() {
+        let (_guard, store, _lock) = store().await;
+        let owner = owner();
+        let speaker = store
+            .create_speaker(owner, &format!("s-{}", Uuid::new_v4()), None, &[])
+            .await
+            .unwrap();
+        let audio = AudioObject {
+            id: AudioObjectId::new(),
+            destination: "local".into(),
+            object_key: format!("{}.wav", Uuid::new_v4()),
+            media_type: "audio/wav".into(),
+            size_bytes: 4,
+        };
+        let sample = store
+            .add_speaker_sample(owner, speaker, &audio, &[0.5, 0.25], "legacy-model")
+            .await
+            .unwrap();
+        let stored = store.list_speaker_samples(owner, speaker).await.unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(stored[0].embedding_model, "legacy-model");
+        let stale = store.list_stale_speaker_samples("new-model").await.unwrap();
+        let entry = stale
+            .iter()
+            .find(|entry| entry.sample_id == sample)
+            .expect("stale sample is listed");
+        assert_eq!(entry.embedding_model, "legacy-model");
+        assert_eq!(entry.audio.id, audio.id);
+        assert!(
+            store
+                .update_speaker_sample_embedding(sample, &[1.0, 0.0], "new-model")
+                .await
+                .unwrap()
+        );
+        let updated = store.list_speaker_samples(owner, speaker).await.unwrap();
+        assert_eq!(updated[0].embedding_model, "new-model");
+        assert_eq!(updated[0].embedding, vec![1.0, 0.0]);
+        assert!(
+            store
+                .list_stale_speaker_samples("new-model")
+                .await
+                .unwrap()
+                .iter()
+                .all(|entry| entry.sample_id != sample)
+        );
     }
 
     async fn queued_job(store: &Store) -> JobId {

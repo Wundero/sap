@@ -18,7 +18,7 @@ def _speech_payload(**overrides):
     payload = {
         "model": "qwen3-tts",
         "input": "Hello, world!",
-        "voice": "qwen3-tts-xiaoqi",
+        "voice": "vivian",
         "response_format": "wav",
     }
     payload.update(overrides)

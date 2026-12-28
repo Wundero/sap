@@ -606,6 +606,7 @@ impl E2eSession {
             }
             None => RunRecord {
                 corpus_version: corpus_version.clone(),
+                corpus_commit: None,
                 item_ids: item_ids.clone(),
                 window_ms: runner.window_ms,
                 settings: runner.settings.clone(),

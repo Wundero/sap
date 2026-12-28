@@ -18,9 +18,9 @@ Each record stores:
 - optional session and job ids so records can be looked up by session.
 
 Shadow evaluation models configured in `[pipeline].shadow` are included with purpose
-`shadow`. A live session that observes a changed model snapshot after a manifest
-reload appends a new record for the new snapshot before processing the next audio
-window; background workers do the same when a job resolves a different snapshot.
+`shadow`. Live sessions capture their model snapshot at start, so a manifest reload or
+promotion/rollback affects only new sessions; background workers resolve the snapshot
+for each job. Shadow evaluations run after primary output and never change transcripts.
 
 All values that may contain patient data (caller/user references, hints, speaker ids,
 override reasons, and sensitive keys in parameters) are stored only as HMAC-SHA256

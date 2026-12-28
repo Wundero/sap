@@ -436,10 +436,95 @@ pub enum ManifestError {
 impl Corpus {
     /// Loads and validates a manifest.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, ManifestError> {
+        Self::load_with_commit(path).map(|(corpus, _)| corpus)
+    }
+
+    /// Loads and validates a manifest, returning its content commit digest.
+    ///
+    /// The commit is the SHA-256 of the exact manifest bytes. Saved runs record
+    /// it so evaluation gates can require both sides to use the same immutable
+    /// golden-set commit even if the manifest version is reused accidentally.
+    pub fn load_with_commit(path: impl AsRef<Path>) -> Result<(Self, String), ManifestError> {
         let bytes = std::fs::read(path)?;
+        let commit = sha256_hex(&bytes);
         let corpus: Self = serde_json::from_slice(&bytes)?;
         corpus.validate()?;
-        Ok(corpus)
+        Ok((corpus, commit))
+    }
+
+    /// Validates that this manifest is a golden evaluation set.
+    ///
+    /// Golden sets may contain only permissively licensed or clearly synthetic
+    /// audio. Every item must name its provenance and attribution, must be
+    /// allowed for evaluation, and clinical/therapy items must be synthetic or
+    /// acted rather than real patient recordings.
+    pub fn validate_golden(&self) -> Result<(), ManifestError> {
+        self.validate()?;
+        if self.schema != SCHEMA_VERSION {
+            return Err(invalid(format!(
+                "golden set manifest must use schema {SCHEMA_VERSION}"
+            )));
+        }
+        for item in &self.items {
+            if !self.item_allows(item, AllowedUse::Evaluation) {
+                return Err(invalid(format!(
+                    "golden item {:?} must allow evaluation use",
+                    item.id
+                )));
+            }
+            let synthetic = synthetic_item(item);
+            if !is_permissive_license(&item.license.spdx) {
+                return Err(invalid(format!(
+                    "golden item {:?} must use a permissive license or synthetic audio, got {:?}",
+                    item.id, item.license.spdx
+                )));
+            }
+            if item.license.attribution.trim().is_empty() {
+                return Err(invalid(format!(
+                    "golden item {:?} must include attribution",
+                    item.id
+                )));
+            }
+            if !synthetic && item.license.url.trim().is_empty() {
+                return Err(invalid(format!(
+                    "golden item {:?} must include a license URL",
+                    item.id
+                )));
+            }
+            let source = item.source.as_ref().ok_or_else(|| {
+                invalid(format!(
+                    "golden item {:?} must include a source record",
+                    item.id
+                ))
+            })?;
+            if source.description.trim().is_empty() {
+                return Err(invalid(format!(
+                    "golden item {:?} source description must not be empty",
+                    item.id
+                )));
+            }
+            if !synthetic && source.url.trim().is_empty() && item.audio.url.is_none() {
+                return Err(invalid(format!(
+                    "golden item {:?} must include a source URL",
+                    item.id
+                )));
+            }
+            if matches!(item.domain.as_str(), "therapy" | "clinical" | "medical")
+                && !acted_or_synthetic_item(item)
+            {
+                return Err(invalid(format!(
+                    "golden item {:?} clinical audio must be synthetic or acted, never real patient data",
+                    item.id
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns the manifest content commit digest for this in-memory corpus.
+    pub fn commit_hex(&self) -> Result<String, ManifestError> {
+        let bytes = serde_json::to_vec(self)?;
+        Ok(sha256_hex(&bytes))
     }
 
     /// Loads fetchable reference files into their items.
@@ -902,6 +987,54 @@ fn therapy_source_permitted(tags: &Tags) -> bool {
                 .get(*key)
                 .is_some_and(|values| values.iter().any(|value| ALLOWED.contains(&value.as_str())))
         })
+}
+
+/// Permissive content/data licenses accepted for golden-set audio.
+pub const PERMISSIVE_GOLDEN_LICENSES: &[&str] = &[
+    "CC0-1.0",
+    "CC-BY-3.0",
+    "CC-BY-4.0",
+    "CC-BY-SA-4.0",
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "LicenseRef-synthetic",
+];
+
+/// Returns whether an SPDX identifier is accepted for golden-set audio.
+#[must_use]
+pub fn is_permissive_license(spdx: &str) -> bool {
+    let trimmed = spdx.trim();
+    PERMISSIVE_GOLDEN_LICENSES.contains(&trimmed) || trimmed.starts_with("LicenseRef-synthetic-")
+}
+
+fn synthetic_item(item: &Item) -> bool {
+    item.license.spdx.trim().starts_with("LicenseRef-synthetic")
+        || item
+            .tags
+            .extra
+            .get("synthetic")
+            .is_some_and(|values| !values.is_empty())
+        || acted_or_synthetic_item(item)
+}
+
+fn acted_or_synthetic_item(item: &Item) -> bool {
+    const ALLOWED: &[&str] = &["synthetic", "acted", "acted_mock"];
+    ["recording_source", "audio_origin", "consent"]
+        .iter()
+        .any(|key| {
+            item.tags
+                .extra
+                .get(*key)
+                .is_some_and(|values| values.iter().any(|value| ALLOWED.contains(&value.as_str())))
+        })
+        || item
+            .tags
+            .extra
+            .get("synthetic")
+            .is_some_and(|values| !values.is_empty())
 }
 
 impl ItemFilter {

@@ -2088,6 +2088,7 @@ mod tests {
     fn run(corpus: &Corpus, model: &str, consensus: &str) -> RunRecord {
         RunRecord {
             corpus_version: corpus.version.clone(),
+            corpus_commit: None,
             item_ids: corpus.items.iter().map(|item| item.id.clone()).collect(),
             window_ms: 30_000,
             settings: serde_json::Value::Null,

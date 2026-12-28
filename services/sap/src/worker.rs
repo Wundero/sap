@@ -154,6 +154,7 @@ impl WorkHandler for TranscriptionHandler {
             audio: audio_identity(&audio),
             policy: stage_policy,
         };
+        let mut shadow_payload: Option<(Vec<u8>, String)> = None;
         let outcome: Result<HandlerOutcome, HandlerError> = async {
             let source_url = if self.embedder.is_none() && self.transcriber.supports_source() {
                 audio_store
@@ -291,6 +292,7 @@ impl WorkHandler for TranscriptionHandler {
                         replace_names_in_transcript(&mut transcript, &matched);
                     }
                 }
+                shadow_payload = Some((bytes, audio.media_type.clone()));
                 transcript
             };
             ensure_model_provenance(
@@ -325,6 +327,22 @@ impl WorkHandler for TranscriptionHandler {
         .await;
         if outcome.is_err() {
             let _ = self.store.release_quota(quota_id).await;
+        } else if let (Some(runtime), Some((bytes, media_type))) = (&self.pipeline, shadow_payload)
+            && let Ok(built) = runtime.pipeline_for(&requirements).await
+        {
+            let session_key = session_id
+                .map(|session| session.to_string())
+                .unwrap_or_else(|| claim.job_id.to_string());
+            let selected = crate::model_pipeline::spawn_shadow_evaluation(
+                built,
+                session_key,
+                bytes,
+                media_type,
+                policy.clone(),
+            );
+            if selected > 0 {
+                tracing::debug!(selected, "spawned shadow model evaluations");
+            }
         }
         outcome
     }

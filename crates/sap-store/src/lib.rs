@@ -5,6 +5,7 @@ mod auth;
 mod corrections;
 mod grants;
 mod idempotency;
+mod lifecycle;
 mod quotas;
 mod recordings;
 mod webhooks;
@@ -20,6 +21,7 @@ pub use grants::{
     issue_principal_live_ticket_tx, revoke_resource_grant_tx,
 };
 pub use idempotency::{IdempotentClaim, IdempotentResponse};
+pub use lifecycle::{ModelPromotion, ModelVersionRecord};
 pub use quotas::{QuotaRequest, RateLimitDecision, reserve_quota_in_tx};
 pub use webhooks::{
     ClaimedDelivery, ClaimedVerification, EVENT_TYPES, WebhookDelivery, WebhookEndpoint,
@@ -63,6 +65,9 @@ pub enum StoreError {
     /// The caller supplied an invalid value.
     #[error("validation error: {0}")]
     Validation(String),
+    /// Publishing a lifecycle manifest file failed.
+    #[error("{0}")]
+    Lifecycle(String),
     /// The resource does not exist in the caller's scope.
     #[error("resource not found: {0}")]
     NotFound(String),

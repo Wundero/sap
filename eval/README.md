@@ -288,6 +288,22 @@ See [baselines/README.md](baselines/README.md). The checked-in
 exercises every metric; it is not a real model measurement. The measured RTX 4090
 baseline remains pending until real model services and the acquired corpus are available.
 
+## Golden evaluation gate and shadow mode
+
+`eval/golden/golden-v1.json` is the governed promotion gate set, built from
+permissively licensed FLEURS/AMI audio and acted-mock PriMock57 clinical
+consultations with sources and attribution on every item
+([`eval/golden/README.md`](golden/README.md)). Acquire its external audio with
+`python3 eval/tools/acquire_pilot.py --spec eval/acquisition/golden-v1.json
+--data-dir /srv/sap-eval`. Saved runs record the manifest SHA-256 as
+`corpus_commit`; `sap eval --golden ... --candidate ... --current ...
+--thresholds eval/golden/thresholds.json --data-dir /srv/sap-eval` compares both
+models on the same commit and enforces WER, clinical entity recall, diarization
+error and latency thresholds. See
+[`docs/model-evaluation.md`](../docs/model-evaluation.md) for the gate,
+`[pipeline].shadow` session shares, and `sap models promote|rollback` with
+retired-weight retention.
+
 ### Diarization comparison
 
 To compare the current sherpa-onnx diarization service with the speakrs backend on the

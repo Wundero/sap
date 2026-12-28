@@ -13,9 +13,9 @@ use sap_domain::{
     TranscriptStatus,
 };
 use sap_processing::{
-    AudioInput, ComplianceRequirements, StreamingAudioDecoder, TranscribePolicy, Transcriber,
-    ValidatedPipeline, annotate_keyterms, audio_duration_ms, decode_pcm16k,
-    ensure_model_provenance, merge_model_provenance, pcm16k_to_wav, postprocess_transcript,
+    AudioInput, BuiltPipeline, StreamingAudioDecoder, TranscribePolicy, Transcriber,
+    annotate_keyterms, audio_duration_ms, decode_pcm16k, ensure_model_provenance,
+    merge_model_provenance, pcm16k_to_wav, postprocess_transcript,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -484,8 +484,7 @@ pub(crate) struct LiveSession {
     owner: ResourceOwner,
     record: sap_store::SessionRecord,
     policy: TranscribePolicy,
-    requirements: ComplianceRequirements,
-    current_bindings: Option<ValidatedPipeline>,
+    pipeline: Option<Arc<BuiltPipeline>>,
     transcriber: Option<Arc<dyn Transcriber>>,
     tracks: HashMap<TrackKey, LiveTrack>,
 }
@@ -517,7 +516,7 @@ impl LiveSession {
             .session_user_ref(owner, record.id)
             .await
             .unwrap_or(None);
-        let (transcriber, current_bindings) = match &state.pipeline {
+        let (transcriber, pipeline) = match &state.pipeline {
             Some(runtime) => {
                 let built = runtime
                     .pipeline_for(&requirements)
@@ -536,7 +535,7 @@ impl LiveSession {
                 crate::audit::ensure_audit_current(state, owner, Some(record.id), None, &records)
                     .await
                     .map_err(|error| error.to_string())?;
-                (Some(built.asr.clone()), Some(built.bindings.clone()))
+                (Some(built.asr.clone()), Some(built.clone()))
             }
             None => {
                 let records = crate::audit::plan_session_audit(
@@ -672,8 +671,7 @@ impl LiveSession {
             owner,
             record,
             policy,
-            requirements,
-            current_bindings,
+            pipeline,
             transcriber,
             tracks,
         })
@@ -735,43 +733,10 @@ impl LiveSession {
         stream_id: u16,
         channel_index: u16,
     ) -> Result<Option<LiveUpdate>, String> {
-        if let Some(runtime) = &state.pipeline {
-            let built = runtime
-                .pipeline_for(&self.requirements)
-                .await
-                .map_err(|error| format!("compliance policy: {error}"))?;
-            if self.current_bindings.as_ref() != Some(&built.bindings) {
-                let subject_ref = state
-                    .store
-                    .session_user_ref(self.owner, self.record.id)
-                    .await
-                    .unwrap_or(None);
-                let records = crate::audit::pipeline_audit_records(
-                    &built.bindings,
-                    Some(runtime.window_ms()),
-                    state.compliance.embedder.is_some(),
-                    &self.requirements,
-                    &self.record.policy,
-                    &subject_ref,
-                    Some(self.record.id),
-                    None,
-                );
-                crate::audit::ensure_audit_current(
-                    state,
-                    self.owner,
-                    Some(self.record.id),
-                    None,
-                    &records,
-                )
-                .await
-                .map_err(|error| error.to_string())?;
-                self.transcriber = Some(built.asr.clone());
-                self.current_bindings = Some(built.bindings.clone());
-            }
-        }
         let Some(transcriber) = self.transcriber.clone() else {
             return Ok(None);
         };
+        let pipeline = self.pipeline.clone();
         let Some(track) = self.tracks.get_mut(&(stream_id, channel_index)) else {
             return Ok(None);
         };
@@ -846,13 +811,13 @@ impl LiveSession {
             new_utterances = track.apply_events(events, end_ms);
             annotate_keyterms(&mut track.transcript, self.policy.keyterms.as_deref());
             if track.transcript.language.is_none() {
-                track.transcript.language = language;
+                track.transcript.language = language.clone();
             }
         } else {
             let wav = pcm16k_to_wav(&new_pcm).map_err(|error| error.to_string())?;
             let mut policy = self.policy.clone();
             if policy.language.is_none() {
-                policy.language = language;
+                policy.language = language.clone();
             }
             let mut window = match transcriber
                 .transcribe(
@@ -923,6 +888,20 @@ impl LiveSession {
                 .await
         {
             tracing::warn!(%error, "rolling correction trigger failed");
+        }
+        if let Some(pipeline) = pipeline {
+            let wav = pcm16k_to_wav(&new_pcm).map_err(|error| error.to_string())?;
+            let mut shadow_policy = self.policy.clone();
+            if shadow_policy.language.is_none() {
+                shadow_policy.language = language.clone();
+            }
+            crate::model_pipeline::spawn_shadow_evaluation(
+                pipeline,
+                self.record.id.to_string(),
+                wav,
+                "audio/wav".into(),
+                shadow_policy,
+            );
         }
         Ok(Some(LiveUpdate {
             stream_id,

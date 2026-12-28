@@ -1,0 +1,18 @@
+{
+  "wer": {
+    "max": 0.35,
+    "max_regression": 0.02
+  },
+  "clinical_entity_recall": {
+    "min": 0.8,
+    "max_regression": 0.1
+  },
+  "diarization_error_rate": {
+    "max": 0.3,
+    "max_regression": 0.02
+  },
+  "latency_ms": {
+    "max": 5000,
+    "max_regression": 500
+  }
+}

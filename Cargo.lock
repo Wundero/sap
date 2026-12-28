@@ -4942,6 +4942,7 @@ dependencies = [
  "jsonwebtoken",
  "reqwest",
  "rustls",
+ "sap-asr-eval",
  "sap-audio-store",
  "sap-candle",
  "sap-cluster",

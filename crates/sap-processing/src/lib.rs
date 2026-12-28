@@ -46,8 +46,9 @@ pub use compliance::{
     ModelCompliance,
 };
 pub use pipeline::{
-    AsrSlotSpec, BuiltPipeline, DiarizationSpec, PipelineSpec, SubstageSpec, ValidatedAsrSlot,
-    ValidatedDiarization, ValidatedPipeline, ValidatedSubstage, prepare_pipeline_weights,
+    AsrSlotSpec, BuiltPipeline, BuiltShadowSlot, DiarizationSpec, PipelineSpec, SubstageSpec,
+    ValidatedAsrSlot, ValidatedDiarization, ValidatedPipeline, ValidatedSubstage,
+    prepare_pipeline_weights, selected_for_share,
 };
 pub use registry::{
     BackendKind, Capabilities, CommercialUse, CompliancePolicy, MANIFEST_SCHEMA, ModelBinding,

@@ -43,6 +43,9 @@ pub struct AsrSlotSpec {
     /// Sidecar service URL, required for sidecar backends.
     #[serde(default)]
     pub url: Option<String>,
+    /// Share of sessions shadow models run on, in `0.0..=1.0`; defaults to all.
+    #[serde(default)]
+    pub share: Option<f64>,
 }
 
 const fn default_weight() -> f32 {
@@ -90,6 +93,8 @@ pub struct ValidatedAsrSlot {
     pub weight: f32,
     /// Sidecar service URL, when configured.
     pub url: Option<String>,
+    /// Share of sessions selected for shadow evaluation, in `0.0..=1.0`.
+    pub share: f64,
 }
 
 /// A validated diarization or sub-stage model binding.
@@ -170,12 +175,19 @@ impl ValidatedPipeline {
                     slot.model
                 )));
             }
+            if slot.share.is_some() {
+                return Err(ModelError::InvalidPipeline(format!(
+                    "ASR model '{}' is a primary slot and cannot set shadow share",
+                    slot.model
+                )));
+            }
             let binding = resolve(registry, &slot.model, StageKind::Asr)?;
             backends.validate_stage(&binding, StageKind::Asr, slot.url.as_deref())?;
             asr.push(ValidatedAsrSlot {
                 model: binding,
                 weight: slot.weight,
                 url: slot.url.clone(),
+                share: 1.0,
             });
         }
         let diarization = spec
@@ -191,12 +203,20 @@ impl ValidatedPipeline {
                     slot.model
                 )));
             }
+            let share = slot.share.unwrap_or(1.0);
+            if !share.is_finite() || !(0.0..=1.0).contains(&share) {
+                return Err(ModelError::InvalidPipeline(format!(
+                    "shadow model '{}' share must be between 0.0 and 1.0",
+                    slot.model
+                )));
+            }
             let binding = resolve(registry, &slot.model, StageKind::Asr)?;
             backends.validate_stage(&binding, StageKind::Asr, slot.url.as_deref())?;
             shadow.push(ValidatedAsrSlot {
                 model: binding,
                 weight: slot.weight,
                 url: slot.url.clone(),
+                share,
             });
         }
         Ok(Self {
@@ -354,10 +374,29 @@ impl ValidatedPipeline {
             Some(diarizer) => Arc::new(ProcessingPipeline::new(chunked, Some(diarizer))),
             None => Arc::from(chunked),
         };
+        let mut shadow = Vec::with_capacity(self.shadow.len());
+        for slot in &self.shadow {
+            let factory = bindings_factory(backends, &slot.model, StageKind::Asr)?;
+            let options = BackendOptions {
+                internal_token: internal_token.map(str::to_owned),
+                base_url: slot.url.clone(),
+                weights_path: weights.get(&weight_key(&slot.model)).cloned(),
+            };
+            let stage = factory.build_asr(slot.model.clone(), &options).await?;
+            let inner: Box<dyn Transcriber> = stage;
+            let transcriber: Box<dyn Transcriber> =
+                Box::new(ChunkedTranscriber::new(inner, window_ms));
+            shadow.push(BuiltShadowSlot {
+                model: slot.model.clone(),
+                share: slot.share,
+                transcriber: Arc::from(transcriber),
+            });
+        }
         Ok(BuiltPipeline {
             bindings: self.clone(),
             asr: preview,
             transcriber,
+            shadow,
         })
     }
 }
@@ -412,6 +451,49 @@ pub struct BuiltPipeline {
     pub asr: Arc<dyn Transcriber>,
     /// Full transcription pipeline, including chunking and optional diarization.
     pub transcriber: Arc<dyn Transcriber>,
+    /// Shadow evaluation stages; never part of the primary output.
+    pub shadow: Vec<BuiltShadowSlot>,
+}
+
+/// One built shadow evaluation model.
+pub struct BuiltShadowSlot {
+    /// Immutable model binding.
+    pub model: ModelBinding,
+    /// Share of sessions selected for this shadow model, in `0.0..=1.0`.
+    pub share: f64,
+    /// ASR transcriber used only for shadow evaluation.
+    pub transcriber: Arc<dyn Transcriber>,
+}
+
+impl BuiltPipeline {
+    /// Returns the shadow slots selected for a session.
+    ///
+    /// Selection is deterministic per session and model so retries and
+    /// reconnects stay in the same arm without affecting primary output.
+    #[must_use]
+    pub fn shadow_for_session(&self, session_key: &str) -> Vec<&BuiltShadowSlot> {
+        self.shadow
+            .iter()
+            .filter(|slot| selected_for_share(slot.share, session_key, &slot.model.id))
+            .collect()
+    }
+}
+
+/// Deterministically selects whether a session falls in a shadow model's share.
+#[must_use]
+pub fn selected_for_share(share: f64, session_key: &str, model_id: &str) -> bool {
+    if share <= 0.0 {
+        return false;
+    }
+    if share >= 1.0 {
+        return true;
+    }
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(format!("sap-shadow:{model_id}:{session_key}").as_bytes());
+    let mut bytes = [0_u8; 8];
+    bytes.copy_from_slice(&digest[..8]);
+    let bucket = u64::from_be_bytes(bytes) as f64 / u64::MAX as f64;
+    bucket < share
 }
 
 /// Fetches and verifies cached weights for every unique model in a pipeline.
@@ -747,6 +829,14 @@ sha256 = "{checksum}"
 
         let cases = [
             ("asr = []", "at least one ASR"),
+            (
+                "asr = [{ model = \"asr\", url = \"http://sidecar\", share = 0.5 }]",
+                "cannot set shadow share",
+            ),
+            (
+                "asr = [{ model = \"asr\", url = \"http://sidecar\" }]\nshadow = [{ model = \"asr\", url = \"http://sidecar\", share = 1.5 }]",
+                "share must be between",
+            ),
             ("asr = [{ model = \"missing\" }]", "unknown model 'missing'"),
             (
                 "asr = [{ model = \"diar\" }]",
@@ -1300,5 +1390,54 @@ asr = [
         assert_eq!(second.asr[0].model.version, "1.1.0");
         assert_eq!(second.asr[0].model.checksum, "b".repeat(64));
         let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn shadow_models_build_and_select_sessions_by_configured_share() {
+        let registry = registry(&[
+            ("asr", "sidecar", Some("onnx_asr"), &["asr"]),
+            ("shadow", "native", None, &["asr"]),
+        ]);
+        let mut backends = BackendRegistry::with_sidecar();
+        backends.register(Arc::new(FakeFactory {
+            kind: BackendKind::Native,
+            builds: Arc::new(AtomicUsize::new(0)),
+        }));
+        let source = r#"
+asr = [{ model = "asr", url = "http://127.0.0.1:9" }]
+shadow = [
+  { model = "shadow", share = 0.5 },
+  { model = "shadow", share = 0.0 },
+]
+"#;
+        let validated = ValidatedPipeline::from_toml(source, &registry, &backends).unwrap();
+        let built = validated.build(&backends, None, 30_000).await.unwrap();
+        assert_eq!(built.shadow.len(), 2);
+        let mut selected = 0_usize;
+        let mut skipped = 0_usize;
+        for index in 0..100 {
+            let chosen = built.shadow_for_session(&format!("session-{index}"));
+            assert!(chosen.iter().all(|slot| slot.share > 0.0));
+            if chosen
+                .iter()
+                .any(|slot| (slot.share - 0.5).abs() < f64::EPSILON)
+            {
+                selected += 1;
+            } else {
+                skipped += 1;
+            }
+            let repeat = built.shadow_for_session(&format!("session-{index}"));
+            assert_eq!(
+                chosen.len(),
+                repeat.len(),
+                "selection must be deterministic per session"
+            );
+        }
+        assert!(
+            selected > 0 && skipped > 0,
+            "0.5 share should select some and not others"
+        );
+        assert!(!selected_for_share(0.0, "any", "shadow"));
+        assert!(selected_for_share(1.0, "any", "shadow"));
     }
 }

@@ -1279,6 +1279,7 @@ export interface components {
             url: string;
         };
         ModelAuditRecord: {
+            checksum: string;
             compliance: {
                 allow_foreign_residency: boolean;
                 /** @enum {string} */
@@ -1289,7 +1290,6 @@ export interface components {
             };
             /** Format: date-time */
             created_at: string;
-            checksum: string;
             /** Format: uuid */
             event_id: string;
             /** Format: uuid */
@@ -1378,13 +1378,15 @@ export interface components {
         OpenApiDocument: {
             [key: string]: unknown;
         };
-        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. */
+        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged. */
         Policy: {
             channel_index?: number | null;
             channel_speakers?: components["schemas"]["ChannelSpeakers"][] | null;
             compliance?: components["schemas"]["CompliancePolicy"];
             /** @default false */
             draft_hints?: boolean;
+            /** @default false */
+            filter_filler_words?: boolean;
             find_replace?: components["schemas"]["FindReplaceEntry"][] | null;
             keyterms?: components["schemas"]["KeytermEntry"][] | null;
             language?: string | null;
@@ -1405,13 +1407,15 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
-        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. */
+        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged. */
         PolicyInput: {
             channel_index?: number | null;
             channel_speakers?: components["schemas"]["ChannelSpeakers"][] | null;
             compliance?: components["schemas"]["CompliancePolicyInput"];
             /** @default false */
             draft_hints?: boolean;
+            /** @default false */
+            filter_filler_words?: boolean;
             find_replace?: components["schemas"]["FindReplaceEntry"][] | null;
             keyterms?: components["schemas"]["KeytermEntry"][] | null;
             language?: string | null;
@@ -1660,13 +1664,15 @@ export interface components {
             name: string;
             user_ids?: string[];
         };
-        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. */
+        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged. */
         TranscribePolicy: {
             channel_index?: number | null;
             channel_speakers?: components["schemas"]["ChannelSpeakers"][] | null;
             compliance?: components["schemas"]["CompliancePolicyInput"];
             /** @default false */
             draft_hints?: boolean;
+            /** @default false */
+            filter_filler_words?: boolean;
             find_replace?: components["schemas"]["FindReplaceEntry"][] | null;
             keyterms?: components["schemas"]["KeytermEntry"][] | null;
             language?: string | null;
@@ -2025,7 +2031,6 @@ export interface operations {
                 override?: boolean;
                 override_reason?: string;
                 purpose?: string;
-                /** Format: int64 */
                 limit?: number;
             };
             header?: never;

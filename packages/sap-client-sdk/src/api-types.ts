@@ -72,6 +72,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/audit-records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List model audit records */
+        get: operations["listAuditRecords"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/conversations": {
         parameters: {
             query?: never;
@@ -1261,6 +1278,41 @@ export interface components {
             ticket: string;
             url: string;
         };
+        ModelAuditRecord: {
+            checksum: string;
+            compliance: {
+                allow_foreign_residency: boolean;
+                /** @enum {string} */
+                level: "local" | "private" | "baa" | "open";
+                overridden: boolean;
+                override_reason_hash: string | null;
+                zero_retention: boolean;
+            };
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            event_id: string;
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            job_id: string | null;
+            model_id: string;
+            model_version: string;
+            parameters: {
+                [key: string]: unknown;
+            };
+            prev_hash: string;
+            purpose: string;
+            record_hash: string;
+            /** Format: int64 */
+            seq: number;
+            /** Format: uuid */
+            session_id: string | null;
+            subject_hash: string | null;
+        };
+        ModelAuditRecordList: {
+            records: components["schemas"]["ModelAuditRecord"][];
+        };
         ModelDescriptor: {
             attribution: string | null;
             detects_language: boolean;
@@ -1326,13 +1378,15 @@ export interface components {
         OpenApiDocument: {
             [key: string]: unknown;
         };
-        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. */
+        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged. */
         Policy: {
             channel_index?: number | null;
             channel_speakers?: components["schemas"]["ChannelSpeakers"][] | null;
             compliance?: components["schemas"]["CompliancePolicy"];
             /** @default false */
             draft_hints?: boolean;
+            /** @default false */
+            filter_filler_words?: boolean;
             find_replace?: components["schemas"]["FindReplaceEntry"][] | null;
             keyterms?: components["schemas"]["KeytermEntry"][] | null;
             language?: string | null;
@@ -1353,13 +1407,15 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
-        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. */
+        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged. */
         PolicyInput: {
             channel_index?: number | null;
             channel_speakers?: components["schemas"]["ChannelSpeakers"][] | null;
             compliance?: components["schemas"]["CompliancePolicyInput"];
             /** @default false */
             draft_hints?: boolean;
+            /** @default false */
+            filter_filler_words?: boolean;
             find_replace?: components["schemas"]["FindReplaceEntry"][] | null;
             keyterms?: components["schemas"]["KeytermEntry"][] | null;
             language?: string | null;
@@ -1608,13 +1664,15 @@ export interface components {
             name: string;
             user_ids?: string[];
         };
-        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. */
+        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged. */
         TranscribePolicy: {
             channel_index?: number | null;
             channel_speakers?: components["schemas"]["ChannelSpeakers"][] | null;
             compliance?: components["schemas"]["CompliancePolicyInput"];
             /** @default false */
             draft_hints?: boolean;
+            /** @default false */
+            filter_filler_words?: boolean;
             find_replace?: components["schemas"]["FindReplaceEntry"][] | null;
             keyterms?: components["schemas"]["KeytermEntry"][] | null;
             language?: string | null;
@@ -1939,6 +1997,55 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UploadedAudio"];
+                };
+            };
+            /** @description Invalid request */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication failed */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Permission denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    listAuditRecords: {
+        parameters: {
+            query?: {
+                session_id?: string;
+                model?: string;
+                checksum?: string;
+                override?: boolean;
+                override_reason?: string;
+                purpose?: string;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelAuditRecordList"];
                 };
             };
             /** @description Invalid request */

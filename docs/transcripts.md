@@ -15,7 +15,9 @@ or both, and may reference the audio object it describes.
   with canonical key/value, character offsets into the final utterance text, detection
   confidence, and `replaced`; find/replace rewrites keep utterance text and word
   timestamps consistent, and transcripts may carry `warnings` when a configured model
-  does not support requested biasing.
+  does not support requested biasing. When `filter_filler_words` is enabled, standalone
+  disfluencies are removed after find/replace processing and keyterm/find-replace offsets
+  are remapped into the final text.
 
 A matched speaker's `external_id` and `name` come from the speaker store; request
 `speaker_labels` override the display name, and optional in-transcript replacement rewrites

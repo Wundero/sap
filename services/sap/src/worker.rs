@@ -12,7 +12,7 @@ use sap_domain::{
 use sap_processing::{
     AudioInput, ComplianceData, ComplianceRequirements, DEFAULT_MATCH_THRESHOLD, Embedder,
     ModelCompliance, StageStore, TranscribeError, TranscribePolicy, Transcriber, decode_to_wav,
-    ensure_model_provenance, match_speaker_embeddings, match_speakers, postprocess_with,
+    ensure_model_provenance, match_speaker_embeddings, match_speakers, postprocess_transcript,
     replace_names_in_transcript,
 };
 use sap_store::{Claim, Store};
@@ -298,11 +298,7 @@ impl WorkHandler for TranscriptionHandler {
                 &self.transcriber.models(),
                 ModelPurpose::Asr,
             );
-            postprocess_with(
-                &mut transcript,
-                policy.keyterms.as_deref(),
-                policy.find_replace.as_deref(),
-            );
+            postprocess_transcript(&mut transcript, &policy);
             if !transcript.warnings.is_empty() {
                 tracing::warn!(
                     warnings = %transcript.warnings.join("; "),
@@ -1527,7 +1523,7 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/asr"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "text": "the secretterm report",
+                "text": "um the secretterm report",
                 "language": "en",
                 "tokens": [
                     {"text": "the", "confidence": 0.9, "start": 0.0, "end": 0.2},
@@ -1575,7 +1571,8 @@ mod tests {
                     "language": "en",
                     "prompt": "A board meeting.",
                     "keyterms": ["secretterm", {"keys": ["secretterm", "secret term"]}],
-                    "find_replace": [{"key": "report", "value": "summary", "replace": true}]
+                    "find_replace": [{"key": "report", "value": "summary", "replace": true}],
+                    "filter_filler_words": true
                 }),
             )
             .await

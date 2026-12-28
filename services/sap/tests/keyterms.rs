@@ -83,7 +83,8 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
             {"key": "CBT", "value": "Cognitive Behavioral Therapy", "replace": true, "keys": ["see BT"]},
             {"key": "cf.", "value": "compare", "replace": false}
         ],
-        "mode": "legal"
+        "mode": "legal",
+        "filter_filler_words": true
     });
 
     // Jobs accept the fields through their policy and persist them.
@@ -124,6 +125,10 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
     assert_eq!(snapshot.job.policy["keyterms"], policy["keyterms"]);
     assert_eq!(snapshot.job.policy["find_replace"], policy["find_replace"]);
     assert_eq!(snapshot.job.policy["mode"], policy["mode"]);
+    assert_eq!(
+        snapshot.job.policy["filter_filler_words"],
+        policy["filter_filler_words"]
+    );
 
     // Sessions accept the fields through their policy and persist them.
     let session_response: Value = client
@@ -148,6 +153,10 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
     assert_eq!(session.policy["keyterms"], policy["keyterms"]);
     assert_eq!(session.policy["find_replace"], policy["find_replace"]);
     assert_eq!(session.policy["mode"], policy["mode"]);
+    assert_eq!(
+        session.policy["filter_filler_words"],
+        policy["filter_filler_words"]
+    );
 
     // Recordings accept the fields through their policy and persist them.
     let recording: Value = client
@@ -170,6 +179,10 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
     assert_eq!(recording["policy"]["keyterms"], policy["keyterms"]);
     assert_eq!(recording["policy"]["find_replace"], policy["find_replace"]);
     assert_eq!(recording["policy"]["mode"], policy["mode"]);
+    assert_eq!(
+        recording["policy"]["filter_filler_words"],
+        policy["filter_filler_words"]
+    );
     let recording_id = recording["id"].as_str().unwrap().to_owned();
     let recording_session_id = SessionId(
         recording["session_id"]
@@ -224,6 +237,10 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
         policy["find_replace"]
     );
     assert_eq!(conversation_session.policy["mode"], policy["mode"]);
+    assert_eq!(
+        conversation_session.policy["filter_filler_words"],
+        policy["filter_filler_words"]
+    );
 
     // Closing the upload recording's input session allows retry validation to run.
     store
@@ -246,6 +263,7 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
         "find_replace": vec![json!({"key": "key", "value": "value"}); 129]
     });
     let unknown_mode = json!({"mode": secret_term});
+    let malformed_filter_filler_words = json!({"filter_filler_words": secret_term});
     for invalid in [
         &oversized_prompt,
         &oversized_keyterms,
@@ -255,6 +273,7 @@ async fn jobs_sessions_and_recordings_accept_and_bound_keyterms_and_prompt() {
         &oversized_find_replace_value,
         &oversized_find_replace_entries,
         &unknown_mode,
+        &malformed_filter_filler_words,
     ] {
         let responses = [
             client

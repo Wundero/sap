@@ -16,7 +16,7 @@ pub const MAX_PROMPT_CHARS: usize = 512;
 /// JSON `"CBT"` parses to [`KeytermEntry::Plain`]; JSON `{ "keys": ["CBT", "see BT"] }`
 /// parses to [`KeytermEntry::Group`]. Only these two shapes are accepted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, deny_unknown_fields)]
 pub enum KeytermEntry {
     /// A single canonical spelling of the keyterm.
     Plain(String),
@@ -140,6 +140,10 @@ mod tests {
         assert_eq!(json, r#"{"keys":["CBT","cognitive behavioural therapy"]}"#);
         let back: KeytermEntry = serde_json::from_str(&json).unwrap();
         assert_eq!(back, group);
+        assert!(
+            serde_json::from_str::<KeytermEntry>(r#"{"keys":["CBT"],"extra":true}"#).is_err(),
+            "unknown group fields must be rejected"
+        );
         assert_eq!(back.canonical(), "cognitive behavioural therapy");
         assert_eq!(
             back.variants(),

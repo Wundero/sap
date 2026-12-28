@@ -26,6 +26,9 @@ type Assert<Value extends true> = Value;
 type _OperationIdsMatchApiTypes = Assert<Equal<keyof typeof operations, keyof ApiOperations>>;
 type _ClientIdsMatchApiTypes = Assert<Equal<keyof GeneratedClient, keyof ApiOperations>>;
 type _CreateJobBody = Assert<Equal<RequestBodyFor<"createJob">, components["schemas"]["CreateJob"]>>;
+type _TranscribePolicyDraftHintsOptional = Assert<
+  Equal<components["schemas"]["TranscribePolicy"]["draft_hints"], boolean | undefined>
+>;
 type _CreateJobResponse = Assert<
   Equal<OperationResponse<"createJob">, components["schemas"]["CreatedJob"]>
 >;
@@ -332,6 +335,14 @@ describe("generated Zod contracts", () => {
     expect(
       generatedZod.TranscribePolicySchema.safeParse({ keyterms: [{ keys: [] }] }).success,
     ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({
+        keyterms: [{ keys: ["CBT"], extra: true }],
+      }).success,
+    ).toBe(false);
+    expect(
+      generatedZod.TranscribePolicySchema.safeParse({ keyterms: ["CBT"] }).success,
+    ).toBe(true);
   });
 
   test("generated Zod source is up to date with openapi/public.json", () => {

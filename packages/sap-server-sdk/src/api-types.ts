@@ -1257,11 +1257,11 @@ export interface components {
                 size_bytes: number;
             }[];
         };
-        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total; prompt is limited to 512 characters. */
+        /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. */
         TranscribePolicy: {
             channel_index?: number | null;
             /** @default false */
-            draft_hints: boolean;
+            draft_hints?: boolean;
             keyterms?: components["schemas"]["KeytermEntry"][] | null;
             language?: string | null;
             max_speakers?: number | null;

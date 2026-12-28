@@ -6,6 +6,8 @@ import unittest
 from pathlib import Path
 
 SCRIPT = Path(__file__).with_name("calibrate_qa_threshold.py")
+sys.path.insert(0, str(SCRIPT.parent))
+import calibrate_qa_threshold as calibrate  # noqa: E402
 
 
 class CalibrateQaThresholdTest(unittest.TestCase):
@@ -79,6 +81,14 @@ class CalibrateQaThresholdTest(unittest.TestCase):
             self.assertEqual(report["recommended"]["threshold"], 0.7)
             self.assertAlmostEqual(report["recommended"]["f1"], 2 / 3, places=6)
             self.assertAlmostEqual(report["default"]["f1"], 2 / 3, places=6)
+
+    def test_deletion_charges_preceding_hypothesis_utterance(self):
+        errors = calibrate.align_errors(
+            ["a", "b", "c"],
+            ["a", "c"],
+            [0, 1],
+        )
+        self.assertEqual(errors, {0: 1})
 
     def test_requires_qa_utterances_in_consensus_run(self):
         with tempfile.TemporaryDirectory() as directory:

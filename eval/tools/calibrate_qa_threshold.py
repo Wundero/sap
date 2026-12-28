@@ -124,7 +124,10 @@ def align_errors(reference, hypothesis, hypothesis_utt_ids):
             charge(hypothesis_utt_ids[j - 1])
             j -= 1
         else:
-            charge(hypothesis_utt_ids[j] if j < m else (hypothesis_utt_ids[-1] if hypothesis_utt_ids else None))
+            if j > 0:
+                charge(hypothesis_utt_ids[j - 1])
+            elif hypothesis_utt_ids:
+                charge(hypothesis_utt_ids[0])
             i -= 1
     return errors
 

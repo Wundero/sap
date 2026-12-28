@@ -1477,7 +1477,7 @@ fn build_performance(
         latencies[index.min(latencies.len() - 1)]
     });
     let real_time_factor =
-        (timed_items > 0 && audio_ms > 0).then(|| latency_ms as f64 / audio_ms as f64);
+        (timed_items > 0 && audio_ms > 0).then_some(latency_ms as f64 / audio_ms as f64);
     Some(Performance {
         timed_items,
         audio_ms,

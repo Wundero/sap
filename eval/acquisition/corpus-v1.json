@@ -1732,8 +1732,7 @@
         "speaker_identification"
       ],
       "tags": {
-        "noise": "clean",
-        "length": "medium"
+        "noise": "clean"
       },
       "dataset": "linagora/SUMM-RE",
       "revision": "47cb4ec3437ef5497b6092b8c6d1e0b5b1d86dc0",
@@ -1808,7 +1807,7 @@
   ],
   "composed": [
     {
-      "id": "mixed-en-fr-es-001",
+      "id": "mixed-en-fr-es-v1-001",
       "session": "mixed-v1-001",
       "source_id": "fleurs",
       "item_ids": [
@@ -1869,7 +1868,7 @@
       "fleurs-es-test-01",
       "ami-full-en-test-01",
       "primock57-en-test-01",
-      "mixed-en-fr-es-001"
+      "mixed-en-fr-es-v1-001"
     ]
   }
 }

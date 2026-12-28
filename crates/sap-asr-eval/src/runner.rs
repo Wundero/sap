@@ -647,29 +647,14 @@ pub async fn run_with_transcribers_options(
     let mut on_progress = hooks.on_progress;
 
     let mut captured = Vec::new();
-    let mut weighted = Vec::new();
+    let mut shared_models = Vec::new();
     for (spec, inner) in models {
         let capture = Capture::default();
-        captured.push((spec.name.clone(), capture.clone()));
-        let guarded: Box<dyn Transcriber> = Box::new(LanguageGuard {
-            inner,
-            languages: spec.languages.clone(),
-        });
-        weighted.push((
-            Box::new(RecordingTranscriber::new(guarded, capture)) as Box<dyn Transcriber>,
-            spec.weight,
-        ));
+        captured.push((spec.name.clone(), capture));
+        let inner: Arc<dyn Transcriber> = Arc::from(inner);
+        shared_models.push((spec, inner));
     }
-    let base: Box<dyn Transcriber> = if weighted.len() == 1 {
-        weighted.remove(0).0
-    } else {
-        Box::new(MultiModelTranscriber::new(weighted))
-    };
     let consensus_capture = Capture::default();
-    let transcriber = RecordingTranscriber::new(
-        Box::new(ChunkedTranscriber::new(base, window_ms)),
-        consensus_capture.clone(),
-    );
 
     let mut system_names: Vec<String> = specs.iter().map(|spec| spec.name.clone()).collect();
     if mode == EvaluationMode::Consensus {
@@ -722,6 +707,7 @@ pub async fn run_with_transcribers_options(
             })?;
         let media_type = media_type(&item.audio.path);
         let audio_ms = audio_duration_ms(&bytes, media_type).await.ok();
+        let item_languages = item_languages(item);
         let language = match language_mode {
             LanguageMode::Given => unique_language(item),
             LanguageMode::Auto => None,
@@ -731,6 +717,28 @@ pub async fn run_with_transcribers_options(
             ..TranscribePolicy::default()
         };
         let started = Instant::now();
+        let mut weighted = Vec::new();
+        for ((spec, inner), (_, capture)) in shared_models.iter().zip(&captured) {
+            let guarded: Box<dyn Transcriber> = Box::new(LanguageGuard {
+                inner: Box::new(SharedTranscriber(Arc::clone(inner))),
+                languages: spec.languages.clone(),
+                item_languages: item_languages.clone(),
+            });
+            weighted.push((
+                Box::new(RecordingTranscriber::new(guarded, capture.clone()))
+                    as Box<dyn Transcriber>,
+                spec.weight,
+            ));
+        }
+        let base: Box<dyn Transcriber> = if weighted.len() == 1 {
+            weighted.remove(0).0
+        } else {
+            Box::new(MultiModelTranscriber::new(weighted))
+        };
+        let transcriber = RecordingTranscriber::new(
+            Box::new(ChunkedTranscriber::new(base, window_ms)),
+            consensus_capture.clone(),
+        );
         let _ = transcriber
             .transcribe(
                 AudioInput {
@@ -953,9 +961,48 @@ fn validate_resume(
     Ok(())
 }
 
+struct SharedTranscriber(Arc<dyn Transcriber>);
+
+#[async_trait]
+impl Transcriber for SharedTranscriber {
+    async fn transcribe(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        self.0.transcribe(audio, policy).await
+    }
+
+    async fn transcribe_tracked(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn sap_processing::StageStore>,
+    ) -> Result<Transcript, TranscribeError> {
+        self.0.transcribe_tracked(audio, policy, stages).await
+    }
+
+    fn model_identity(&self) -> serde_json::Value {
+        self.0.model_identity()
+    }
+
+    fn supports_source(&self) -> bool {
+        self.0.supports_source()
+    }
+
+    async fn transcribe_source(
+        &self,
+        url: &str,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        self.0.transcribe_source(url, policy).await
+    }
+}
+
 struct LanguageGuard {
     inner: Box<dyn Transcriber>,
     languages: Option<Vec<String>>,
+    item_languages: Vec<String>,
 }
 
 #[async_trait]
@@ -965,12 +1012,15 @@ impl Transcriber for LanguageGuard {
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
-        if let (Some(languages), Some(language)) = (&self.languages, &policy.language)
-            && !languages
-                .iter()
-                .any(|supported| same_language(supported, language))
-        {
-            return Err(TranscribeError(format!("unsupported language {language}")));
+        if let Some(languages) = &self.languages {
+            for language in self.item_languages.iter().chain(policy.language.iter()) {
+                if !languages
+                    .iter()
+                    .any(|supported| same_language(supported, language))
+                {
+                    return Err(TranscribeError(format!("unsupported language {language}")));
+                }
+            }
         }
         self.inner.transcribe(audio, policy).await
     }
@@ -995,14 +1045,16 @@ pub fn rescore_with_config(
     if let Some(name) = run_names.difference(&config_names).next() {
         return Err(RescoreError::MissingModel((*name).to_owned()));
     }
-    let weights: BTreeMap<&str, f32> = config
+    let replacements: BTreeMap<&str, &ModelConfig> = config
         .models
         .iter()
-        .map(|model| (model.name.as_str(), model.weight))
+        .map(|model| (model.name.as_str(), model))
         .collect();
     let mut rescored = run.clone();
     for spec in &mut rescored.models {
-        spec.weight = weights[spec.name.as_str()];
+        let replacement = replacements[spec.name.as_str()];
+        spec.weight = replacement.weight;
+        spec.languages = replacement.languages.clone();
     }
 
     let item_ids: BTreeSet<String> = run
@@ -1126,14 +1178,19 @@ fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
     }
 }
 
-fn unique_language(item: &crate::manifest::Item) -> Option<String> {
-    let languages: BTreeSet<&str> = item
-        .reference
+fn item_languages(item: &crate::manifest::Item) -> Vec<String> {
+    item.reference
         .segments
         .iter()
-        .map(|segment| segment.language.as_str())
-        .collect();
-    (languages.len() == 1).then(|| languages.into_iter().next().unwrap_or_default().to_owned())
+        .map(|segment| segment.language.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+fn unique_language(item: &crate::manifest::Item) -> Option<String> {
+    let languages = item_languages(item);
+    (languages.len() == 1).then(|| languages[0].clone())
 }
 
 fn media_type(path: &str) -> &'static str {
@@ -1801,7 +1858,13 @@ mod tests {
             stage: ModelStage::Asr,
             mode: EvaluationMode::Consensus,
             language_mode: LanguageMode::Given,
-            models: vec![model_config("first", 1.0), model_config("second", 2.0)],
+            models: vec![
+                ModelConfig {
+                    languages: Some(vec!["en".into()]),
+                    ..model_config("first", 1.0)
+                },
+                model_config("second", 2.0),
+            ],
         };
         let rescored = rescore_with_config(&loaded, &config).unwrap();
         assert_eq!(
@@ -1809,6 +1872,7 @@ mod tests {
             Some("world world")
         );
         assert_eq!(rescored.models[1].weight, 2.0);
+        assert_eq!(rescored.models[0].languages, Some(vec!["en".into()]));
     }
 
     #[tokio::test]
@@ -1874,6 +1938,68 @@ mod tests {
         assert_eq!(
             record.systems["consensus"]["one"].transcript.as_deref(),
             Some("ni hao ni hao")
+        );
+    }
+
+    #[tokio::test]
+    async fn model_unsupported_language_in_mixed_item_is_not_called_or_voted() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("one.wav");
+        write_audio(&path);
+        let mut corpus = corpus();
+        corpus.items[0].reference.segments = vec![
+            crate::manifest::Segment {
+                language: "en".into(),
+                text: "hello".into(),
+                speaker: None,
+                start_ms: None,
+                end_ms: None,
+                words: None,
+            },
+            crate::manifest::Segment {
+                language: "zh".into(),
+                text: "你好".into(),
+                speaker: None,
+                start_ms: None,
+                end_ms: None,
+                words: None,
+            },
+        ];
+        let mut english_only = spec("english_only", 1.0);
+        english_only.languages = Some(vec!["en".into()]);
+        let mut chinese_only = spec("chinese_only", 1.0);
+        chinese_only.languages = Some(vec!["zh".into()]);
+        let models: Vec<(ModelSpec, Box<dyn Transcriber>)> = vec![
+            (english_only, Box::new(Fixed::text("hello"))),
+            (chinese_only, Box::new(Fixed::text("ni hao"))),
+            (
+                spec("multilingual", 1.0),
+                Box::new(Fixed::text("hello ni hao")),
+            ),
+        ];
+        let record = run_with_transcribers(
+            &corpus,
+            directory.path(),
+            1_000,
+            serde_json::Value::Null,
+            models,
+        )
+        .await
+        .unwrap();
+        for (name, missing) in [("english_only", "zh"), ("chinese_only", "en")] {
+            let unsupported = &record.systems[name]["one"];
+            assert!(!unsupported.is_usable());
+            assert!(
+                unsupported
+                    .error
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains(&format!("unsupported language {missing}"))
+            );
+        }
+        assert_eq!(
+            record.systems["consensus"]["one"].transcript.as_deref(),
+            Some("hello ni hao hello ni hao")
         );
     }
 

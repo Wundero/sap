@@ -28,8 +28,17 @@ dev = [
 ]
 
 [tool.uv]
-# Gradio is only used by chatterbox's demo UI and pulls orjson/Pillow pins.
+# Gradio is only used by chatterbox's demo UI and pulls orjson and Pillow<13.
 exclude-dependencies = ["gradio"]
+# Chatterbox pins old exact versions; raise them to fixed compatible releases.
+override-dependencies = [
+    "torch==2.10.0",
+    "torchaudio==2.10.0",
+    "transformers>=5.25.1",
+    "diffusers>=0.38.0",
+    "safetensors>=0.8.0",
+    "onnx>=1.21.0",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

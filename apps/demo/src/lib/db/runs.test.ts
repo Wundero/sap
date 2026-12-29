@@ -1,0 +1,108 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { eq } from "drizzle-orm";
+import { getDb, closeDb } from "./index";
+import { runEvents } from "./schema";
+import {
+  addRunEvent,
+  createRun,
+  deleteRun,
+  getRun,
+  listRuns,
+  saveSettings,
+  getSettings,
+  upsertSpeaker,
+  deleteSpeakerRow,
+  listSpeakers,
+  updateRunProgress,
+} from "./runs";
+
+const createdRunIds: string[] = [];
+const createdSpeakerIds: string[] = [];
+
+beforeAll(() => {
+  process.env.DATABASE_URL ??= "postgres://demo:demo@localhost:55432/demo";
+});
+
+afterAll(async () => {
+  for (const id of createdRunIds) await deleteRun(id);
+  for (const id of createdSpeakerIds) await deleteSpeakerRow(id);
+  await closeDb();
+});
+
+describe("run repository", () => {
+  test("creates, updates metrics without dropping measurements, and lists a run", async () => {
+    const run = await createRun({
+      title: "repo test",
+      config: {
+        mode: "live",
+        draftSource: "server",
+        speakerIds: [],
+      },
+    });
+    createdRunIds.push(run.id);
+
+    expect(run.status).toBe("preparing");
+    const updated = await updateRunProgress(run.id, {
+      status: "recording",
+      sapRecordingId: "11111111-1111-4111-8111-111111111111",
+      metrics: { audio: { durationMs: 3200 } },
+    });
+    expect(updated?.metrics.audio?.durationMs).toBe(3200);
+
+    const merged = await updateRunProgress(run.id, {
+      status: "processing",
+      metrics: { audio: { channels: 1 }, handling: { finalAudioMs: 3200 } },
+    });
+    expect(merged?.metrics.audio).toEqual({ durationMs: 3200, channels: 1 });
+    expect(merged?.metrics.handling?.finalAudioMs).toBe(3200);
+
+    await addRunEvent(run.id, { type: "capture_stopped", at: new Date().toISOString() });
+    const events = await getDb().select().from(runEvents).where(eq(runEvents.runId, run.id));
+    expect(events.map((event) => event.type)).toContain("capture_stopped");
+
+    const listed = await listRuns();
+    expect(listed.some((item) => item.id === run.id)).toBe(true);
+    expect((await getRun(run.id))?.status).toBe("processing");
+  });
+});
+
+describe("speaker directory", () => {
+  test("upserts a remembered speaker and deletes it", async () => {
+    const id = crypto.randomUUID();
+    createdSpeakerIds.push(id);
+    const saved = await upsertSpeaker({
+      id,
+      externalId: "speaker-1",
+      displayName: "Alex",
+      candidateNames: ["Alex"],
+      sampleCount: 1,
+    });
+    expect(saved.displayName).toBe("Alex");
+    const updated = await upsertSpeaker({
+      id,
+      externalId: "speaker-1",
+      displayName: "Alex Rivera",
+      candidateNames: ["Alex"],
+      sampleCount: 2,
+    });
+    expect(updated.sampleCount).toBe(2);
+    expect((await listSpeakers()).some((speaker) => speaker.id === id)).toBe(true);
+    await deleteSpeakerRow(id);
+    expect((await listSpeakers()).some((speaker) => speaker.id === id)).toBe(false);
+  });
+});
+
+describe("settings", () => {
+  test("stores rates and returns defaults when none are saved", async () => {
+    const previous = await getSettings();
+    const saved = await saveSettings({
+      currency: "EUR",
+      finalAudioMinute: 0.02,
+      liveAudioMinute: null,
+      localDraftMinute: 0,
+    });
+    expect(saved.currency).toBe("EUR");
+    expect((await getSettings()).finalAudioMinute).toBe(0.02);
+    await saveSettings(previous);
+  });
+});

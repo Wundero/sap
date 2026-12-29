@@ -98,6 +98,31 @@ async fn api_keys_enforce_scopes_roles_revocation_and_app_isolation() {
     let client = reqwest::Client::new();
     let base = format!("http://{address}");
 
+    let preflight = client
+        .request(reqwest::Method::OPTIONS, format!("{base}/v1/recordings"))
+        .header("Origin", "https://app.example")
+        .header("Access-Control-Request-Method", "POST")
+        .header(
+            "Access-Control-Request-Headers",
+            "authorization,content-type,idempotency-key",
+        )
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(preflight.status(), 200);
+    assert_eq!(preflight.headers()["access-control-allow-origin"], "*");
+    assert_eq!(preflight.headers()["access-control-allow-headers"], "*");
+
+    let cors_get = client
+        .get(format!("{base}/v1/recordings"))
+        .header("Origin", "https://app.example")
+        .bearer_auth(&full_key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cors_get.status(), 200);
+    assert_eq!(cors_get.headers()["access-control-allow-origin"], "*");
+
     let no_auth = client
         .get(format!("{base}/v1/recordings"))
         .send()

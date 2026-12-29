@@ -20,7 +20,8 @@
       }
     ],
     "paths": {
-      "@/*": ["./src/*"]
+      "@/*": ["./src/*"],
+      "@sam-audio/client-sdk": ["../../packages/sap-client-sdk/src/index.ts"]
     }
   },
   "include": [

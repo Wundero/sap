@@ -6,7 +6,7 @@ import { sapEnv } from "@/lib/server/sap";
 export const dynamic = "force-dynamic";
 
 export function GET() {
-  const { browserUrl, apiKey } = sapEnv();
+  const { baseUrl, apiKey } = sapEnv();
   const models = builtInModels()
     .filter((model) =>
       (BROWSER_MODEL_IDS as readonly string[]).includes(model.id),
@@ -19,7 +19,7 @@ export function GET() {
       streaming: model.capabilities.streaming,
     }));
   return NextResponse.json(
-    { sapBaseUrl: browserUrl, sapApiKey: apiKey, models },
+    { sapBaseUrl: baseUrl, sapApiKey: apiKey, models },
     { headers: { "Cache-Control": "no-store" } },
   );
 }

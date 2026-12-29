@@ -1,15 +1,14 @@
 # Recording Workbench implementation findings
 
-## Browser SDK needs a CORS-enabled SAP origin
+## Browser SDK uses SAP's API CORS layer
 
-The workspace client SDK is browser-oriented, but `services/sap` currently emits no CORS
-headers. A Next page on `http://localhost:3000` calling SAP on `http://localhost:8080`
-therefore fails preflight (and model-proxy fetches) even though `/health` works. The demo
-keeps the browser-direct SDK path by adding a stateless Caddy relay in
-`apps/demo/docker-compose.yml` that forwards HTTP and WebSocket traffic and adds CORS
-headers. `SAP_BASE_URL` remains the server-side URL; `SAP_BROWSER_URL` is the browser-side
-URL. Remote deployments either need CORS at the SAP origin or an equivalent HTTPS relay.
-SAP itself was not changed.
+The workspace client SDK is browser-oriented. An earlier version of this demo used a local
+Caddy relay because `services/sap` had no CORS middleware. PR #123 (`feat/api-cors`) wraps
+the API router in `CorsLayer::very_permissive()`, mirroring origins and requested headers so
+credentialed browser SDK requests work cross-origin. This branch is rebased onto that work:
+the demo now uses a single `SAP_BASE_URL` for the Next server and browser, has no relay
+container, and requires the target SAP deployment to include the same CORS layer.
+WebSocket upgrades still rely on SAP's live-ticket origin binding rather than CORS.
 
 ## Optional SDK runtimes are not directly bundle-safe in Next
 

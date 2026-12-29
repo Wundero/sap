@@ -10,18 +10,15 @@ import { reconcileRun, type SapGateway } from "./reconcile";
 
 export interface SapEnv {
   baseUrl: string;
-  browserUrl: string;
   apiKey: string;
 }
 
 export function sapEnv(): SapEnv {
-  const baseUrl = (process.env.SAP_BASE_URL ?? "http://localhost:8080").replace(
-    /\/+$/,
-    "",
-  );
   return {
-    baseUrl,
-    browserUrl: (process.env.SAP_BROWSER_URL ?? baseUrl).replace(/\/+$/, ""),
+    baseUrl: (process.env.SAP_BASE_URL ?? "http://localhost:8080").replace(
+      /\/+$/,
+      "",
+    ),
     apiKey: process.env.SAP_API_KEY ?? "",
   };
 }
@@ -37,7 +34,11 @@ function client() {
 }
 
 export const sapGateway: SapGateway = {
-  async createJob(audioId: string, policy: TranscribePolicy, idempotencyKey?: string) {
+  async createJob(
+    audioId: string,
+    policy: TranscribePolicy,
+    idempotencyKey?: string,
+  ) {
     const created = await client().jobs.create(
       { audio_id: audioId, policy },
       idempotencyKey ? { idempotencyKey } : {},

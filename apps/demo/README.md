@@ -47,35 +47,27 @@ SAP's Postgres on `5432`.
 ```dotenv
 DATABASE_URL=postgres://demo:demo@localhost:55432/demo
 SAP_BASE_URL=http://localhost:8080
-SAP_BROWSER_URL=http://localhost:8090
 SAP_API_KEY=sapk_...
 ```
 
-- `SAP_BASE_URL` is used by the Next server SDK for health, job creation, and
-  reconciliation.
-- `SAP_BROWSER_URL` is given to the browser client SDK. Locally it points at the bundled
-  `cors-proxy` service on `8090`.
+- `SAP_BASE_URL` is used by both the Next server SDK and the browser client SDK. SAP must
+  allow requests from the demo origin; the API CORS layer in `feat/api-cors` provides this
+  for local and cross-origin browser use.
 - `SAP_API_KEY` is an SAP app key with the scopes needed for the tested features
   (`audio:write`, `jobs:read`, `live:use`, `snippets:write`). Leave it empty only when SAP
   runs with `SAP_AUTH_MODE=disabled` on loopback.
 
-### Why the CORS proxy exists
+### Browser access and CORS
 
-SAP currently emits no CORS headers, so a page served from `localhost:3000` cannot call an
-SAP API on `localhost:8080` directly. `apps/demo/docker-compose.yml` adds a small Caddy
-relay on `:8090` that forwards HTTP and WebSocket upgrades to
-`host.docker.internal:8080` and adds CORS headers. It stores nothing and does not change
-SAP. Set `SAP_UPSTREAM` in the Compose environment to point it at another SAP URL.
+The browser talks to SAP directly using `SAP_BASE_URL`, including preflighted
+`Authorization` requests and model-proxy downloads. SAP's API router wraps its routes in
+`CorsLayer::very_permissive()` (PR #123), mirroring the requesting origin and headers, so
+no relay or extra browser-facing URL is needed. WebSocket upgrades are not CORS
+preflighted; SAP's live-ticket origin binding remains their enforcement point.
 
-For a remote SAP:
-
-1. Prefer a deployment that already terminates CORS at the same SAP origin and set
-   `SAP_BROWSER_URL` to it.
-2. Otherwise run the provided relay with `SAP_UPSTREAM=https://sap.example.com` and expose
-   the relay over HTTPS. Do not use it as a public unauthenticated proxy.
-
-The browser needs the SAP key because it calls the client SDK directly. This is safe only
-for a trusted local tool; do not expose this app to other users.
+For a remote SAP, point `SAP_BASE_URL` at an HTTPS deployment that includes the same CORS
+behavior. The browser receives the SAP key because it calls the client SDK directly. This
+is safe only for a trusted local tool; do not expose this app to other users.
 
 ## Local SAP stack
 
@@ -219,7 +211,7 @@ Manual checklist:
 - The browser SDK is imported from workspace source via a TypeScript path alias so it does
   not require a prior package build. The server SDK resolves its workspace source entry.
 - Next sets COOP/COEP (`credentialless`) so Moonshine-style SharedArrayBuffer runtimes can
-  work if enabled later. CORS relays must allow the demo origin.
+  work if enabled later. SAP's API CORS layer must be present on the target deployment.
 - The design and plan live at
   `docs/superpowers/specs/2026-12-28-recording-workbench-design.md` and
   `docs/superpowers/plans/2026-12-28-recording-workbench.md`.

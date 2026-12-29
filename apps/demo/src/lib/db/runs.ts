@@ -1,13 +1,16 @@
-import { asc, desc, eq } from "drizzle-orm";
-import {
-  mergeMetrics,
-  type CostRates,
-  type MetricsPatch,
-  type RunMetrics,
-} from "../analytics";
+import { and, asc, desc, eq, inArray, isNull, lt } from "drizzle-orm";
+import { mergeMetrics, type CostRates, type MetricsPatch } from "../analytics";
 import type { RunConfig, RunStatus } from "../domain";
 import { getDb } from "./index";
-import { runEvents, runs, settings, speakers, type RunEventRow, type RunRow, type SpeakerRow } from "./schema";
+import {
+  runEvents,
+  runs,
+  settings,
+  speakers,
+  type RunEventRow,
+  type RunRow,
+  type SpeakerRow,
+} from "./schema";
 
 export const DEFAULT_COST_RATES: CostRates = {
   currency: "USD",
@@ -52,7 +55,11 @@ export async function createRun(input: CreateRunInput): Promise<RunRow> {
 }
 
 export async function getRun(id: string): Promise<RunRow | undefined> {
-  const [row] = await getDb().select().from(runs).where(eq(runs.id, id)).limit(1);
+  const [row] = await getDb()
+    .select()
+    .from(runs)
+    .where(eq(runs.id, id))
+    .limit(1);
   return row;
 }
 
@@ -69,15 +76,21 @@ export async function updateRunProgress(
 
   const values: Partial<typeof runs.$inferInsert> = { updatedAt: new Date() };
   if (patch.status !== undefined) values.status = patch.status;
-  if (patch.sapRecordingId !== undefined) values.sapRecordingId = patch.sapRecordingId;
+  if (patch.sapRecordingId !== undefined)
+    values.sapRecordingId = patch.sapRecordingId;
   if (patch.sapJobId !== undefined) values.sapJobId = patch.sapJobId;
   if (patch.sapAudioId !== undefined) values.sapAudioId = patch.sapAudioId;
-  if (patch.metrics !== undefined) values.metrics = mergeMetrics(current.metrics, patch.metrics);
+  if (patch.metrics !== undefined)
+    values.metrics = mergeMetrics(current.metrics, patch.metrics);
   if (patch.error !== undefined) values.error = patch.error;
   if (patch.submittedAt !== undefined) values.submittedAt = patch.submittedAt;
   if (patch.completedAt !== undefined) values.completedAt = patch.completedAt;
 
-  const [row] = await getDb().update(runs).set(values).where(eq(runs.id, id)).returning();
+  const [row] = await getDb()
+    .update(runs)
+    .set(values)
+    .where(eq(runs.id, id))
+    .returning();
   return row;
 }
 
@@ -102,8 +115,13 @@ export async function saveReconciledRun(
   if (patch.transcript !== undefined) values.transcript = patch.transcript;
   if (patch.error !== undefined) values.error = patch.error;
   if (patch.completedAt !== undefined) values.completedAt = patch.completedAt;
-  if (patch.metrics !== undefined) values.metrics = mergeMetrics(current.metrics, patch.metrics);
-  const [row] = await getDb().update(runs).set(values).where(eq(runs.id, id)).returning();
+  if (patch.metrics !== undefined)
+    values.metrics = mergeMetrics(current.metrics, patch.metrics);
+  const [row] = await getDb()
+    .update(runs)
+    .set(values)
+    .where(eq(runs.id, id))
+    .returning();
   return row;
 }
 
@@ -113,7 +131,10 @@ export interface NewRunEvent {
   data?: Record<string, unknown>;
 }
 
-export async function addRunEvent(runId: string, event: NewRunEvent): Promise<RunEventRow> {
+export async function addRunEvent(
+  runId: string,
+  event: NewRunEvent,
+): Promise<RunEventRow> {
   const at = event.at === undefined ? new Date() : new Date(event.at);
   const [row] = await getDb()
     .insert(runEvents)
@@ -140,15 +161,69 @@ export async function deleteRun(id: string): Promise<void> {
   await getDb().delete(runs).where(eq(runs.id, id));
 }
 
+/**
+ * A browser-only capture/upload that never reached an SAP job is abandoned once
+ * it has been silent for long enough that no ordinary run could still be active.
+ */
+export async function failStaleRuns(
+  maxAgeMs = 30 * 60 * 1000,
+): Promise<number> {
+  const now = new Date();
+  const cutoff = new Date(now.getTime() - maxAgeMs);
+  const stale = await getDb()
+    .select()
+    .from(runs)
+    .where(
+      and(
+        inArray(runs.status, ["preparing", "recording", "uploading"]),
+        isNull(runs.sapJobId),
+        lt(runs.updatedAt, cutoff),
+      ),
+    );
+  for (const run of stale) {
+    const message =
+      "Browser capture or upload was interrupted before submission";
+    await getDb()
+      .update(runs)
+      .set({
+        status: "failed",
+        error: message,
+        completedAt: now,
+        updatedAt: now,
+      })
+      .where(eq(runs.id, run.id));
+    await addRunEvent(run.id, {
+      type: "failed",
+      at: now,
+      data: { reason: "stale_before_submission" },
+    });
+  }
+  return stale.length;
+}
+
 export async function getSettings(): Promise<CostRates> {
-  const [row] = await getDb().select().from(settings).where(eq(settings.key, COST_RATES_KEY)).limit(1);
+  const [row] = await getDb()
+    .select()
+    .from(settings)
+    .where(eq(settings.key, COST_RATES_KEY))
+    .limit(1);
   if (!row) return { ...DEFAULT_COST_RATES };
   const value = row.value as Partial<CostRates>;
   return {
-    currency: typeof value.currency === "string" && value.currency.length === 3 ? value.currency : "USD",
-    finalAudioMinute: typeof value.finalAudioMinute === "number" ? value.finalAudioMinute : null,
-    liveAudioMinute: typeof value.liveAudioMinute === "number" ? value.liveAudioMinute : null,
-    localDraftMinute: typeof value.localDraftMinute === "number" ? value.localDraftMinute : null,
+    currency:
+      typeof value.currency === "string" && value.currency.length === 3
+        ? value.currency
+        : "USD",
+    finalAudioMinute:
+      typeof value.finalAudioMinute === "number"
+        ? value.finalAudioMinute
+        : null,
+    liveAudioMinute:
+      typeof value.liveAudioMinute === "number" ? value.liveAudioMinute : null,
+    localDraftMinute:
+      typeof value.localDraftMinute === "number"
+        ? value.localDraftMinute
+        : null,
   };
 }
 
@@ -188,7 +263,9 @@ export async function upsertSpeaker(meta: SpeakerMeta): Promise<SpeakerRow> {
         displayName: values.displayName,
         candidateNames: values.candidateNames,
         updatedAt: now,
-        ...(meta.sampleCount !== undefined ? { sampleCount: meta.sampleCount } : {}),
+        ...(meta.sampleCount !== undefined
+          ? { sampleCount: meta.sampleCount }
+          : {}),
       },
     })
     .returning();
@@ -197,14 +274,20 @@ export async function upsertSpeaker(meta: SpeakerMeta): Promise<SpeakerRow> {
 }
 
 export async function listSpeakers(): Promise<SpeakerRow[]> {
-  return getDb().select().from(speakers).orderBy(asc(speakers.displayName), asc(speakers.createdAt));
+  return getDb()
+    .select()
+    .from(speakers)
+    .orderBy(asc(speakers.displayName), asc(speakers.createdAt));
 }
 
 export async function deleteSpeakerRow(id: string): Promise<void> {
   await getDb().delete(speakers).where(eq(speakers.id, id));
 }
 
-export async function updateSpeakerSampleCount(id: string, sampleCount: number): Promise<SpeakerRow | undefined> {
+export async function updateSpeakerSampleCount(
+  id: string,
+  sampleCount: number,
+): Promise<SpeakerRow | undefined> {
   const [row] = await getDb()
     .update(speakers)
     .set({ sampleCount, updatedAt: new Date() })

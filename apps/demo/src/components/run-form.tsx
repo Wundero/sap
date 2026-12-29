@@ -3,22 +3,42 @@
 import { Check, MonitorSmartphone, Server, Upload } from "lucide-react";
 import type { RunConfig, RunMode } from "@/lib/domain";
 import type { ModelInfo, SpeakerDto } from "@/lib/client/types";
-import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 
-const MODES: { id: RunMode; label: string; hint: string; icon: typeof Server }[] = [
-  { id: "live", label: "Live", hint: "Microphone streams now; final runs after stop.", icon: Server },
+const MODES: {
+  id: RunMode;
+  label: string;
+  hint: string;
+  icon: typeof Server;
+}[] = [
+  {
+    id: "live",
+    label: "Live",
+    hint: "Microphone streams now; final runs after stop.",
+    icon: Server,
+  },
   {
     id: "record-upload",
     label: "Record then process",
     hint: "Record a clip, upload reliably, then get the final.",
     icon: MonitorSmartphone,
   },
-  { id: "file-upload", label: "Upload file", hint: "Send an existing audio file as an async job.", icon: Upload },
+  {
+    id: "file-upload",
+    label: "Upload file",
+    hint: "Send an existing audio file as an async job.",
+    icon: Upload,
+  },
 ];
 
 const selectClass =
@@ -56,8 +76,12 @@ export function RunForm({
       onChange({
         ...config,
         mode,
-        draftSource: config.draftSource === "none" ? "server" : config.draftSource,
-        localModelId: config.draftSource === "local" ? config.localModelId ?? models[0]?.id : undefined,
+        draftSource:
+          config.draftSource === "none" ? "server" : config.draftSource,
+        localModelId:
+          config.draftSource === "local"
+            ? (config.localModelId ?? models[0]?.id)
+            : undefined,
       });
       return;
     }
@@ -78,7 +102,8 @@ export function RunForm({
       <CardHeader className="border-b bg-muted/30">
         <CardTitle>Run matrix</CardTitle>
         <CardDescription>
-          Choose the input path and the behaviours to exercise. Each start submits independently.
+          Choose the input path and the behaviours to exercise. Each start
+          submits independently.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-7 pt-6">
@@ -97,15 +122,23 @@ export function RunForm({
                   onClick={() => selectMode(mode.id)}
                   className={cn(
                     "flex items-start gap-3 rounded-xl border px-3 py-3 text-left transition-colors",
-                    active ? "border-primary bg-primary/5 ring-1 ring-primary" : "hover:bg-muted/50",
+                    active
+                      ? "border-primary bg-primary/5 ring-1 ring-primary"
+                      : "hover:bg-muted/50",
                   )}
                 >
                   <Icon className="mt-0.5 size-4 shrink-0" />
                   <span className="min-w-0 flex-1">
-                    <span className="block text-sm font-medium">{mode.label}</span>
-                    <span className="block text-xs text-muted-foreground">{mode.hint}</span>
+                    <span className="block text-sm font-medium">
+                      {mode.label}
+                    </span>
+                    <span className="block text-xs text-muted-foreground">
+                      {mode.hint}
+                    </span>
                   </span>
-                  {active ? <Check className="size-4 shrink-0 text-primary" /> : null}
+                  {active ? (
+                    <Check className="size-4 shrink-0 text-primary" />
+                  ) : null}
                 </button>
               );
             })}
@@ -129,10 +162,18 @@ export function RunForm({
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                onClick={() => onChange({ ...config, draftSource: "server", localModelId: undefined })}
+                onClick={() =>
+                  onChange({
+                    ...config,
+                    draftSource: "server",
+                    localModelId: undefined,
+                  })
+                }
                 className={cn(
                   "rounded-lg border px-3 py-2 text-sm transition-colors",
-                  config.draftSource === "server" ? "border-primary bg-primary/5 font-medium" : "hover:bg-muted/50",
+                  config.draftSource === "server"
+                    ? "border-primary bg-primary/5 font-medium"
+                    : "hover:bg-muted/50",
                 )}
               >
                 Server
@@ -149,7 +190,9 @@ export function RunForm({
                 disabled={models.length === 0}
                 className={cn(
                   "rounded-lg border px-3 py-2 text-sm transition-colors disabled:opacity-50",
-                  config.draftSource === "local" ? "border-primary bg-primary/5 font-medium" : "hover:bg-muted/50",
+                  config.draftSource === "local"
+                    ? "border-primary bg-primary/5 font-medium"
+                    : "hover:bg-muted/50",
                 )}
               >
                 On-device
@@ -162,20 +205,32 @@ export function RunForm({
                   id="local-model"
                   className={selectClass}
                   value={config.localModelId ?? ""}
-                  onChange={(event) => onChange({ ...config, localModelId: event.target.value || undefined })}
+                  onChange={(event) =>
+                    onChange({
+                      ...config,
+                      localModelId: event.target.value || undefined,
+                    })
+                  }
                 >
                   {models.map((model) => (
                     <option key={model.id} value={model.id}>
                       {model.name}
-                      {model.sizeBytes ? ` · ${Math.round(model.sizeBytes / 1_000_000)} MB` : ""}
+                      {model.sizeBytes
+                        ? ` · ${Math.round(model.sizeBytes / 1_000_000)} MB`
+                        : ""}
                     </option>
                   ))}
                 </select>
                 <p className="text-xs text-muted-foreground">
-                  Downloads and loads before capture. SAP is the model proxy; the SDK may fall back to server
-                  transcription if the model fails or lags.
+                  Downloads and loads before capture. SAP is the model proxy;
+                  the SDK may fall back to server transcription if the model
+                  fails or lags.
                 </p>
-                {errors.localModelId ? <p className="text-xs text-destructive">{errors.localModelId}</p> : null}
+                {errors.localModelId ? (
+                  <p className="text-xs text-destructive">
+                    {errors.localModelId}
+                  </p>
+                ) : null}
               </div>
             ) : null}
           </section>
@@ -188,13 +243,19 @@ export function RunForm({
               id="audio-file"
               type="file"
               accept="audio/*,.wav,.webm,.mp3,.m4a,.ogg"
-              onChange={(event) => onFileChange(event.target.files?.[0] ?? null)}
+              onChange={(event) =>
+                onFileChange(event.target.files?.[0] ?? null)
+              }
               className="h-auto py-2 file:mr-3"
             />
             <p className="text-xs text-muted-foreground">
-              {file ? `${file.name} · ${(file.size / 1024 / 1024).toFixed(2)} MiB` : "WAV, WebM/Opus, MP3, M4A or OGG."}
+              {file
+                ? `${file.name} · ${(file.size / 1024 / 1024).toFixed(2)} MiB`
+                : "WAV, WebM/Opus, MP3, M4A or OGG."}
             </p>
-            {errors.file ? <p className="text-xs text-destructive">{errors.file}</p> : null}
+            {errors.file ? (
+              <p className="text-xs text-destructive">{errors.file}</p>
+            ) : null}
           </section>
         ) : null}
 
@@ -202,7 +263,8 @@ export function RunForm({
           <div>
             <h3 className="text-sm font-medium">Final transcript options</h3>
             <p className="text-xs text-muted-foreground">
-              Applied after audio is finalized. Leave blank to use the SAP deployment defaults.
+              Applied after audio is finalized. Leave blank to use the SAP
+              deployment defaults.
             </p>
           </div>
           <div className="grid gap-4 sm:grid-cols-3">
@@ -212,7 +274,12 @@ export function RunForm({
                 id="language"
                 placeholder="auto"
                 value={config.language ?? ""}
-                onChange={(event) => onChange({ ...config, language: event.target.value || undefined })}
+                onChange={(event) =>
+                  onChange({
+                    ...config,
+                    language: event.target.value || undefined,
+                  })
+                }
                 maxLength={32}
               />
             </div>
@@ -226,7 +293,10 @@ export function RunForm({
                 placeholder="default"
                 value={config.minSpeakers ?? ""}
                 onChange={(event) =>
-                  onChange({ ...config, minSpeakers: optionalNumber(event.target.value) })
+                  onChange({
+                    ...config,
+                    minSpeakers: optionalNumber(event.target.value),
+                  })
                 }
               />
             </div>
@@ -240,10 +310,15 @@ export function RunForm({
                 placeholder="default"
                 value={config.maxSpeakers ?? ""}
                 onChange={(event) =>
-                  onChange({ ...config, maxSpeakers: optionalNumber(event.target.value) })
+                  onChange({
+                    ...config,
+                    maxSpeakers: optionalNumber(event.target.value),
+                  })
                 }
               />
-              {errors.maxSpeakers ? <p className="text-xs text-destructive">{errors.maxSpeakers}</p> : null}
+              {errors.maxSpeakers ? (
+                <p className="text-xs text-destructive">{errors.maxSpeakers}</p>
+              ) : null}
             </div>
           </div>
 
@@ -251,7 +326,8 @@ export function RunForm({
             <div>
               <p className="text-sm font-medium">Known-speaker matching</p>
               <p className="text-xs text-muted-foreground">
-                Select enrolled speakers. Unchecked means no speaker filter is sent.
+                Select enrolled speakers. Unchecked means no speaker filter is
+                sent.
               </p>
             </div>
             {speakers.length === 0 ? (
@@ -272,10 +348,16 @@ export function RunForm({
                           {speaker.displayName ?? speaker.externalId}
                         </span>
                         <span className="block text-xs text-muted-foreground">
-                          {speaker.sampleCount} sample{speaker.sampleCount === 1 ? "" : "s"}
+                          {speaker.sampleCount} sample
+                          {speaker.sampleCount === 1 ? "" : "s"}
                         </span>
                       </span>
-                      <Switch checked={selected} onCheckedChange={(checked) => toggleSpeaker(speaker.id, checked)} />
+                      <Switch
+                        checked={selected}
+                        onCheckedChange={(checked) =>
+                          toggleSpeaker(speaker.id, checked)
+                        }
+                      />
                     </label>
                   );
                 })}
@@ -295,7 +377,9 @@ export function RunForm({
                       onChange={(event) =>
                         onChange({
                           ...config,
-                          speakerMatchThreshold: optionalNumber(event.target.value),
+                          speakerMatchThreshold: optionalNumber(
+                            event.target.value,
+                          ),
                         })
                       }
                     />
@@ -303,12 +387,15 @@ export function RunForm({
                 ) : null}
               </div>
             )}
-            {errors.speakerIds ? <p className="text-xs text-destructive">{errors.speakerIds}</p> : null}
+            {errors.speakerIds ? (
+              <p className="text-xs text-destructive">{errors.speakerIds}</p>
+            ) : null}
           </div>
 
           <p className="rounded-lg border border-dashed px-3 py-2 text-xs text-muted-foreground">
-            Diarization and known-speaker labels are produced only by the final pass, when configured in SAP.
-            Timings are always shown. Live provisional text never contains diarization.
+            Diarization and known-speaker labels are produced only by the final
+            pass, when configured in SAP. Timings are always shown. Live
+            provisional text never contains diarization.
           </p>
         </section>
       </CardContent>

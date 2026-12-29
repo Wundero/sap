@@ -1,7 +1,10 @@
 "use client";
 
 import { Badge } from "@/components/ui/badge";
-import type { RichTranscript as Transcript, RichUtterance as TranscriptUtterance } from "@/lib/client/transcript";
+import type {
+  RichTranscript as Transcript,
+  RichUtterance as TranscriptUtterance,
+} from "@/lib/client/transcript";
 import { cn } from "@/lib/utils";
 
 function formatTimestamp(ms: number): string {
@@ -32,7 +35,9 @@ export function speakerLabel(utterance: TranscriptUtterance): string {
   return (
     utterance.speaker.name ||
     utterance.speaker.external_id ||
-    (utterance.speaker.id.startsWith("SPEAKER_") ? utterance.speaker.id : `Speaker ${utterance.speaker.id}`)
+    (utterance.speaker.id.startsWith("SPEAKER_")
+      ? utterance.speaker.id
+      : `Speaker ${utterance.speaker.id}`)
   );
 }
 
@@ -46,7 +51,9 @@ export function TranscriptView({
   className?: string;
 }) {
   if (!transcript || transcript.utterances.length === 0) {
-    return <p className={cn("text-sm text-muted-foreground", className)}>{empty}</p>;
+    return (
+      <p className={cn("text-sm text-muted-foreground", className)}>{empty}</p>
+    );
   }
 
   const provenance = transcript.model_provenance ?? [];
@@ -54,7 +61,9 @@ export function TranscriptView({
     <div className={cn("space-y-5", className)}>
       <div className="flex flex-wrap items-center gap-2">
         <Badge variant="outline">{transcript.status}</Badge>
-        {transcript.language ? <Badge variant="secondary">{transcript.language}</Badge> : null}
+        {transcript.language ? (
+          <Badge variant="secondary">{transcript.language}</Badge>
+        ) : null}
         {provenance.map((model, index) => (
           <Badge
             key={`${model.purpose}-${model.model}-${index}`}
@@ -79,7 +88,10 @@ export function TranscriptView({
           const key = utterance.speaker?.id ?? "unknown";
           const words = utterance.words ?? [];
           return (
-            <li key={utterance.id} className="rounded-xl border bg-card px-4 py-3 shadow-xs">
+            <li
+              key={utterance.id}
+              className="rounded-xl border bg-card px-4 py-3 shadow-xs"
+            >
               <div className="mb-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                 <span
                   className={cn(
@@ -90,11 +102,17 @@ export function TranscriptView({
                   {speakerLabel(utterance)}
                 </span>
                 <span className="font-mono tabular-nums">
-                  {formatTimestamp(utterance.start_ms)} → {formatTimestamp(utterance.end_ms)}
+                  {formatTimestamp(utterance.start_ms)} →{" "}
+                  {formatTimestamp(utterance.end_ms)}
                 </span>
-                {utterance.flagged_for_review ? <Badge variant="destructive">Review</Badge> : null}
-                {utterance.agreement_score !== null && utterance.agreement_score !== undefined ? (
-                  <span>agreement {Math.round(utterance.agreement_score * 100)}%</span>
+                {utterance.flagged_for_review ? (
+                  <Badge variant="destructive">Review</Badge>
+                ) : null}
+                {utterance.agreement_score !== null &&
+                utterance.agreement_score !== undefined ? (
+                  <span>
+                    agreement {Math.round(utterance.agreement_score * 100)}%
+                  </span>
                 ) : null}
               </div>
               <p className="text-sm leading-7">
@@ -103,7 +121,8 @@ export function TranscriptView({
                       <span
                         key={word.id ?? index}
                         title={`${formatTimestamp(word.start_ms)} → ${formatTimestamp(word.end_ms)}${
-                          word.confidence !== null && word.confidence !== undefined
+                          word.confidence !== null &&
+                          word.confidence !== undefined
                             ? ` · confidence ${Math.round(word.confidence * 100)}%`
                             : ""
                         }`}
@@ -122,17 +141,25 @@ export function TranscriptView({
 }
 
 export function TranscriptBundle({ bundle }: { bundle: unknown }) {
-  const typed = bundle as
-    | {
-        parts?: { channel_index: number | null; transcript: Transcript | null; status?: string }[];
-        provisional?: Transcript | null;
-      }
-    | null;
+  const typed = bundle as {
+    parts?: {
+      channel_index: number | null;
+      transcript: Transcript | null;
+      status?: string;
+    }[];
+    provisional?: Transcript | null;
+  } | null;
   const transcripts = (typed?.parts ?? [])
     .map((part) => part.transcript)
-    .filter((transcript): transcript is Transcript => Boolean(transcript?.utterances?.length));
+    .filter((transcript): transcript is Transcript =>
+      Boolean(transcript?.utterances?.length),
+    );
   if (transcripts.length === 0) {
-    return <p className="text-sm text-muted-foreground">No final transcript is stored yet.</p>;
+    return (
+      <p className="text-sm text-muted-foreground">
+        No final transcript is stored yet.
+      </p>
+    );
   }
   return (
     <div className="space-y-6">

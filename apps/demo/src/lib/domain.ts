@@ -20,7 +20,12 @@ export const RUN_STATUSES = [
 ] as const;
 export type RunStatus = (typeof RUN_STATUSES)[number];
 
-export const TERMINAL_STATUSES: readonly RunStatus[] = ["ready", "partial", "failed", "cancelled"];
+export const TERMINAL_STATUSES: readonly RunStatus[] = [
+  "ready",
+  "partial",
+  "failed",
+  "cancelled",
+];
 
 export interface RunConfig {
   mode: RunMode;
@@ -100,10 +105,15 @@ export function validateRunConfig(
       draftSource: value.draftSource,
       ...(value.localModelId ? { localModelId: value.localModelId } : {}),
       ...(value.language ? { language: value.language } : {}),
-      ...(value.minSpeakers !== undefined ? { minSpeakers: value.minSpeakers } : {}),
-      ...(value.maxSpeakers !== undefined ? { maxSpeakers: value.maxSpeakers } : {}),
+      ...(value.minSpeakers !== undefined
+        ? { minSpeakers: value.minSpeakers }
+        : {}),
+      ...(value.maxSpeakers !== undefined
+        ? { maxSpeakers: value.maxSpeakers }
+        : {}),
       speakerIds: [...new Set(value.speakerIds)],
-      ...(value.speakerMatchThreshold !== undefined && value.speakerIds.length > 0
+      ...(value.speakerMatchThreshold !== undefined &&
+      value.speakerIds.length > 0
         ? { speakerMatchThreshold: value.speakerMatchThreshold }
         : {}),
     },
@@ -113,8 +123,10 @@ export function validateRunConfig(
 export function buildPolicy(config: RunConfig): TranscribePolicy {
   const policy: TranscribePolicy = {};
   if (config.language) policy.language = config.language;
-  if (config.minSpeakers !== undefined) policy.min_speakers = config.minSpeakers;
-  if (config.maxSpeakers !== undefined) policy.max_speakers = config.maxSpeakers;
+  if (config.minSpeakers !== undefined)
+    policy.min_speakers = config.minSpeakers;
+  if (config.maxSpeakers !== undefined)
+    policy.max_speakers = config.maxSpeakers;
   if (config.speakerIds.length > 0) {
     policy.speaker_ids = [...config.speakerIds];
     if (config.speakerMatchThreshold !== undefined) {

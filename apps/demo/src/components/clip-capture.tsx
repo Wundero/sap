@@ -29,7 +29,9 @@ export function ClipCapture({
   publicConfig: PublicConfig;
   onCaptureEnd: (runId: string) => void;
 }) {
-  const [phase, setPhase] = useState<"starting" | "recording" | "stopping">("starting");
+  const [phase, setPhase] = useState<"starting" | "recording" | "stopping">(
+    "starting",
+  );
   const [elapsedMs, setElapsedMs] = useState(0);
   const recorderRef = useRef<ClipRecorder | null>(null);
   const startedAtRef = useRef(0);
@@ -55,7 +57,9 @@ export function ClipCapture({
           error: errorText(error),
           event: { type: "failed", data: { message: errorText(error) } },
         }).catch(() => undefined);
-        toast.error("Could not start recording", { description: errorText(error) });
+        toast.error("Could not start recording", {
+          description: errorText(error),
+        });
         onCaptureEnd(run.id);
       }
     })();
@@ -65,7 +69,10 @@ export function ClipCapture({
 
   useEffect(() => {
     if (phase !== "recording") return;
-    const timer = window.setInterval(() => setElapsedMs(Date.now() - startedAtRef.current), 200);
+    const timer = window.setInterval(
+      () => setElapsedMs(Date.now() - startedAtRef.current),
+      200,
+    );
     return () => window.clearInterval(timer);
   }, [phase]);
 
@@ -86,7 +93,8 @@ export function ClipCapture({
       const blob = await recorder.stop();
       const sap = browserSap(publicConfig);
       toast.info("Uploading clip in the background", {
-        description: "You can start another capture now; final processing continues independently.",
+        description:
+          "You can start another capture now; final processing continues independently.",
       });
       void uploadClipRun({ run, config, sap, blob });
     } catch (error) {
@@ -95,7 +103,9 @@ export function ClipCapture({
         error: errorText(error),
         event: { type: "failed", data: { message: errorText(error) } },
       }).catch(() => undefined);
-      toast.error("Could not finish recording", { description: errorText(error) });
+      toast.error("Could not finish recording", {
+        description: errorText(error),
+      });
     } finally {
       onCaptureEnd(run.id);
     }
@@ -106,7 +116,11 @@ export function ClipCapture({
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <Badge variant={phase === "recording" ? "default" : "secondary"}>
-            {phase === "starting" ? "Starting" : phase === "recording" ? "Recording clip" : "Preparing upload"}
+            {phase === "starting"
+              ? "Starting"
+              : phase === "recording"
+                ? "Recording clip"
+                : "Preparing upload"}
           </Badge>
           <span className="font-mono text-sm tabular-nums text-muted-foreground">
             {formatElapsed(elapsedMs)}
@@ -131,12 +145,21 @@ export function ClipCapture({
       </div>
       <div className="flex flex-col items-center gap-3 rounded-2xl border bg-gradient-to-b from-muted/40 to-background px-4 py-7">
         <div className="flex size-10 items-center justify-center rounded-full border bg-background shadow-sm">
-          {phase === "recording" ? <Mic className="size-4" /> : <LoaderCircle className="size-4 animate-spin" />}
+          {phase === "recording" ? (
+            <Mic className="size-4" />
+          ) : (
+            <LoaderCircle className="size-4 animate-spin" />
+          )}
         </div>
-        <AudioVisualizer active={phase === "recording"} bars={7} className="h-24" />
+        <AudioVisualizer
+          active={phase === "recording"}
+          bars={7}
+          className="h-24"
+        />
         <p className="max-w-md text-center text-xs text-muted-foreground">
-          This path records locally first. After you stop, the clip uploads as reliable recording chunks and
-          SAP produces only the final transcript. Upload continues if you start another run.
+          This path records locally first. After you stop, the clip uploads as
+          reliable recording chunks and SAP produces only the final transcript.
+          Upload continues if you start another run.
         </p>
       </div>
     </div>

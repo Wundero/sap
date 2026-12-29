@@ -24,10 +24,15 @@ export type MetricsPatch = {
   [K in keyof RunMetrics]?: Partial<NonNullable<RunMetrics[K]>>;
 };
 
-export function mergeMetrics(current: RunMetrics, patch: MetricsPatch): RunMetrics {
+export function mergeMetrics(
+  current: RunMetrics,
+  patch: MetricsPatch,
+): RunMetrics {
   const next: RunMetrics = { ...current };
   for (const key of Object.keys(patch) as (keyof RunMetrics)[]) {
-    next[key] = { ...(current[key] ?? {}), ...(patch[key] ?? {}) } as never;
+    const group = patch[key];
+    if (!group) continue;
+    next[key] = Object.assign({}, current[key], group) as never;
   }
   return next;
 }
@@ -71,9 +76,24 @@ export function calculateCost(
 ): { items: CostItem[]; total: number | null } {
   const handling = metrics.handling ?? {};
   const definitions = [
-    { key: "final", label: "Final processing", audioMs: handling.finalAudioMs ?? 0, rate: rates.finalAudioMinute },
-    { key: "live", label: "Server live transcription", audioMs: handling.serverLiveAudioMs ?? 0, rate: rates.liveAudioMinute },
-    { key: "local", label: "On-device drafting", audioMs: handling.localDraftAudioMs ?? 0, rate: rates.localDraftMinute },
+    {
+      key: "final",
+      label: "Final processing",
+      audioMs: handling.finalAudioMs ?? 0,
+      rate: rates.finalAudioMinute,
+    },
+    {
+      key: "live",
+      label: "Server live transcription",
+      audioMs: handling.serverLiveAudioMs ?? 0,
+      rate: rates.liveAudioMinute,
+    },
+    {
+      key: "local",
+      label: "On-device drafting",
+      audioMs: handling.localDraftAudioMs ?? 0,
+      rate: rates.localDraftMinute,
+    },
   ] as const;
 
   const items: CostItem[] = definitions.map((definition) => {
@@ -98,6 +118,102 @@ export function calculateCost(
     ? null
     : items.reduce((sum, item) => sum + (item.cost ?? 0), 0);
   return { items, total };
+}
+
+export interface RunTiming {
+  key:
+    | "prepare"
+    | "first_draft"
+    | "stop_to_ready"
+    | "submit_to_ready"
+    | "total";
+  label: string;
+  ms: number;
+}
+
+export function computeRunTimings(
+  run: {
+    createdAt: Date | string;
+    submittedAt?: Date | string | null;
+    completedAt?: Date | string | null;
+  },
+  events: readonly { type: string; at: Date | string }[],
+): RunTiming[] {
+  const parse = (value: Date | string | null | undefined): number | null => {
+    if (value === null || value === undefined) return null;
+    const ms = value instanceof Date ? value.getTime() : Date.parse(value);
+    return Number.isFinite(ms) ? ms : null;
+  };
+  const eventAt = (type: string): number | null => {
+    const matches = events
+      .filter((event) => event.type === type)
+      .map((event) => parse(event.at))
+      .filter((value): value is number => value !== null)
+      .sort((a, b) => a - b);
+    return matches[0] ?? null;
+  };
+
+  const created = parse(run.createdAt);
+  const completed = parse(run.completedAt);
+  const submitted = parse(run.submittedAt);
+  const captureStarted = eventAt("capture_started");
+  const captureStopped = eventAt("capture_stopped");
+  const firstDrafts = [
+    eventAt("first_local_draft"),
+    eventAt("first_server_draft"),
+  ]
+    .filter(
+      (value): value is number =>
+        value !== null && captureStarted !== null && value >= captureStarted,
+    )
+    .sort((a, b) => a - b);
+  const firstDraft = firstDrafts[0];
+
+  const timings: RunTiming[] = [];
+  if (
+    created !== null &&
+    captureStarted !== null &&
+    captureStarted >= created
+  ) {
+    timings.push({
+      key: "prepare",
+      label: "Create → capture",
+      ms: captureStarted - created,
+    });
+  }
+  if (captureStarted !== null && firstDraft !== undefined) {
+    timings.push({
+      key: "first_draft",
+      label: "Capture → first draft",
+      ms: firstDraft - captureStarted,
+    });
+  }
+  if (
+    completed !== null &&
+    captureStopped !== null &&
+    completed >= captureStopped
+  ) {
+    timings.push({
+      key: "stop_to_ready",
+      label: "Stop → final ready",
+      ms: completed - captureStopped,
+    });
+  }
+  if (completed !== null && submitted !== null && completed >= submitted) {
+    timings.push({
+      key: "submit_to_ready",
+      label: "Submit → final ready",
+      ms: completed - submitted,
+    });
+  }
+  if (completed !== null && created !== null && completed >= created) {
+    timings.push({
+      key: "total",
+      label: "Create → final ready",
+      ms: completed - created,
+    });
+  }
+  return timings;
 }
 
 export function formatCurrency(amount: number, currency: string): string {

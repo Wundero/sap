@@ -15,5 +15,28 @@ services:
       timeout: 3s
       retries: 20
 
+  # SAP does not emit CORS headers. This local, stateless relay lets the
+  # browser SDK call SAP directly (including WebSocket upgrades) without
+  # changing SAP itself.
+  cors-proxy:
+    image: caddy:2-alpine
+    command:
+      [
+        "caddy",
+        "run",
+        "--config",
+        "/etc/caddy/Caddyfile",
+        "--adapter",
+        "caddyfile",
+      ]
+    environment:
+      SAP_UPSTREAM: ${SAP_UPSTREAM:-host.docker.internal:8080}
+    ports:
+      - "8090:8090"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+
 volumes:
   demo_pg_data:

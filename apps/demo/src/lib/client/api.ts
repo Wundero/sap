@@ -30,10 +30,18 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     cache: "no-store",
   });
   const body = (await response.json().catch(() => null)) as
-    | (T & { error?: string; errors?: Record<string, string>; details?: unknown })
+    | (T & {
+        error?: string;
+        errors?: Record<string, string>;
+        details?: unknown;
+      })
     | null;
   if (!response.ok) {
-    throw new ApiError(body?.error ?? `Request failed (${response.status})`, response.status, body);
+    throw new ApiError(
+      body?.error ?? `Request failed (${response.status})`,
+      response.status,
+      body,
+    );
   }
   return body as T;
 }
@@ -42,7 +50,6 @@ export interface RunPatch {
   status?: "recording" | "uploading" | "processing" | "failed" | "cancelled";
   sapRecordingId?: string;
   sapJobId?: string;
-  sapAudioId?: string;
   metrics?: MetricsPatch;
   error?: string | null;
   submittedAt?: string;
@@ -52,10 +59,14 @@ export interface RunPatch {
 export const getConfig = () => api<PublicConfig>("/api/config");
 export const getHealth = () => api<HealthDto>("/api/health");
 export const getRuns = () => api<{ runs: RunDto[] }>("/api/runs");
-export const getRun = (id: string) => api<{ run: RunDto; events: RunEventDto[] }>(`/api/runs/${id}`);
+export const getRun = (id: string) =>
+  api<{ run: RunDto; events: RunEventDto[] }>(`/api/runs/${id}`);
 
 export const createRun = (input: { title?: string; config: RunConfig }) =>
-  api<{ run: RunDto }>("/api/runs", { method: "POST", body: JSON.stringify(input) });
+  api<{ run: RunDto }>("/api/runs", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
 
 export const patchRun = (id: string, patch: RunPatch) =>
   api<{ run: RunDto; events: RunEventDto[] }>(`/api/runs/${id}`, {
@@ -74,9 +85,13 @@ export const submitJob = (
 
 export const getRates = () => api<{ rates: CostRates }>("/api/settings");
 export const saveRates = (rates: CostRates) =>
-  api<{ rates: CostRates }>("/api/settings", { method: "PUT", body: JSON.stringify(rates) });
+  api<{ rates: CostRates }>("/api/settings", {
+    method: "PUT",
+    body: JSON.stringify(rates),
+  });
 
-export const getSpeakers = () => api<{ speakers: SpeakerDto[] }>("/api/speakers");
+export const getSpeakers = () =>
+  api<{ speakers: SpeakerDto[] }>("/api/speakers");
 export const rememberSpeaker = (input: {
   id: string;
   externalId: string;

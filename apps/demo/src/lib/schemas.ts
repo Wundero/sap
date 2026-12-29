@@ -35,7 +35,9 @@ export const metricsPatchSchema = z
 
 export const runProgressPatchSchema = z
   .object({
-    status: z.enum(["recording", "uploading", "processing", "failed", "cancelled"]).optional(),
+    status: z
+      .enum(["recording", "uploading", "processing", "failed", "cancelled"])
+      .optional(),
     sapRecordingId: z.uuid().optional(),
     sapJobId: z.uuid().optional(),
     metrics: metricsPatchSchema.optional(),
@@ -79,7 +81,10 @@ export const speakerMetaSchema = z
     id: z.uuid(),
     externalId: z.string().trim().min(1).max(512),
     displayName: z.string().trim().min(1).max(128).nullable().optional(),
-    candidateNames: z.array(z.string().trim().min(1).max(128)).max(128).optional(),
+    candidateNames: z
+      .array(z.string().trim().min(1).max(128))
+      .max(128)
+      .optional(),
     sampleCount: z.number().int().nonnegative().optional(),
   })
   .strict();

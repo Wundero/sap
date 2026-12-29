@@ -9,7 +9,9 @@ export async function GET() {
 }
 
 export async function PUT(request: Request) {
-  const parsed = costRatesSchema.safeParse(await request.json().catch(() => null));
+  const parsed = costRatesSchema.safeParse(
+    await request.json().catch(() => null),
+  );
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid rates", details: parsed.error.flatten() },

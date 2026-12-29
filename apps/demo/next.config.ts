@@ -3,6 +3,10 @@ import type { NextConfig } from "next";
 // COEP credentialless enables SharedArrayBuffer for Moonshine while still allowing
 // authenticated cross-origin SAP requests.
 const nextConfig: NextConfig = {
+  agentRules: false,
+  experimental: {
+    agentUpgrade: false,
+  },
   turbopack: {
     rules: {
       "*.css": {

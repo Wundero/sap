@@ -9,7 +9,9 @@ export async function PATCH(
   context: { params: Promise<{ id: string }> },
 ) {
   const { id } = await context.params;
-  const parsed = speakerPatchSchema.safeParse(await request.json().catch(() => null));
+  const parsed = speakerPatchSchema.safeParse(
+    await request.json().catch(() => null),
+  );
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid speaker update", details: parsed.error.flatten() },
@@ -17,7 +19,8 @@ export async function PATCH(
     );
   }
   const speaker = await updateSpeakerSampleCount(id, parsed.data.sampleCount);
-  if (!speaker) return NextResponse.json({ error: "Speaker not found" }, { status: 404 });
+  if (!speaker)
+    return NextResponse.json({ error: "Speaker not found" }, { status: 404 });
   return NextResponse.json({ speaker });
 }
 

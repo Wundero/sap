@@ -33,12 +33,14 @@
 ### Task 1: Scaffold the Next app and local infrastructure
 
 **Files:**
+
 - Modify: `package.json` (add `apps/*` workspace)
 - Create: `apps/demo/package.json`, `next.config.ts`, `tsconfig.json`, `postcss.config.mjs`, `components.json`, `.env.example`, `.gitignore`
 - Create: `apps/demo/docker-compose.yml`, `apps/demo/README.md` (skeleton)
 - Auto-generate: `apps/demo/src/app/layout.tsx`, `page.tsx`, global styles, shadcn primitives
 
 **Interfaces:**
+
 - Produces package scripts: `dev`, `build`, `start`, `test`, `typecheck`, `lint`, `db:generate`, `db:migrate`.
 - Demo env: `DATABASE_URL`, `SAP_BASE_URL`, `SAP_API_KEY` (empty when SAP auth is disabled).
 
@@ -51,11 +53,13 @@
 ### Task 2: Domain model, feature validation, policy conversion, and cost arithmetic
 
 **Files:**
+
 - Create: `apps/demo/src/lib/domain.ts` (shared types, run modes/statuses, feature config + zod schemas)
 - Create: `apps/demo/src/lib/analytics.ts` (metrics, rates, cost calculation, duration attribution)
 - Test: `apps/demo/src/lib/domain.test.ts`, `apps/demo/src/lib/analytics.test.ts`
 
 **Interfaces:**
+
 - `RunConfig = { mode: "live" | "record-upload" | "file-upload"; draftSource: "server" | "local" | "none"; localModelId?: string; language?: string; minSpeakers?: number; maxSpeakers?: number; speakerIds: string[]; speakerMatchThreshold?: number }`.
 - `RunStatus = "preparing" | "recording" | "uploading" | "queued" | "processing" | "ready" | "partial" | "failed" | "cancelled"`.
 - `validateRunConfig(config, availableSpeakerIds): { ok: true; value: RunConfig } | { ok: false; errors: Record<string, string> }`.
@@ -72,11 +76,13 @@
 ### Task 3: Drizzle schema, migrations, and repositories
 
 **Files:**
+
 - Create: `apps/demo/drizzle.config.ts`, `apps/demo/src/lib/db/schema.ts`, `src/lib/db/index.ts`, `src/lib/db/migrate.ts`, `src/lib/db/runs.ts`
 - Generate: `apps/demo/drizzle/*.sql` + meta
 - Test: `apps/demo/src/lib/db/runs.test.ts` (pure mapping/merge helpers; database integration is exercised by the local setup)
 
 **Interfaces:**
+
 - Tables: `runs`, `run_events`, `speakers`, `settings`.
 - `createRun(input)`, `getRun(id)`, `listRuns()`, `updateRunProgress(id, patch)`, `addRunEvent(id, event)`, `saveReconciledRun(id, snapshot)`, `getSettings()`, `saveSettings(rates)`, `listSpeakers()`, `upsertSpeaker(meta)`, `deleteSpeakerRow(id)`, `updateSpeakerSampleCount(id, count)`.
 - `mergeRunMetrics(current, patch)` deep-merges known metric groups without dropping prior measurements.
@@ -89,12 +95,14 @@
 ### Task 4: SAP gateway and app API routes
 
 **Files:**
+
 - Create: `apps/demo/src/lib/server/sap.ts` (server SDK client, health, create job, read recording + transcript)
 - Create: `apps/demo/src/lib/server/reconcile.ts` (fake-able gateway, map SAP state to run status/events, reconcile active runs)
 - Create: `apps/demo/src/app/api/config/route.ts`, `api/health/route.ts`, `api/runs/route.ts`, `api/runs/[id]/route.ts`, `api/runs/[id]/job/route.ts`, `api/settings/route.ts`, `api/speakers/route.ts`, `api/speakers/[id]/route.ts`
 - Test: `apps/demo/src/lib/server/reconcile.test.ts`
 
 **Interfaces:**
+
 - Server gateway: `{ createJob(audioId, policy); getRecording(id); getTranscript(id); getHealth() }` implemented with `createSapClient`.
 - `reconcileRun(run, gateway, now)` handles missing ids, recording ready/partial/failed, job queued/running/succeeded/failed, terminal idempotency, and gateway errors without erasing saved data.
 - `POST /api/runs` validates config and creates `preparing` run. `GET /api/runs` reconciles active runs (`queued`/`processing`) and returns rows.
@@ -111,6 +119,7 @@
 ### Task 5: Browser SDK plumbing, workbench matrix, and live recording
 
 **Files:**
+
 - Create: `apps/demo/src/lib/client/sap.ts` (fetch config; build `SdkTransport`, `RecordingsClient`, `AsyncJobsClient`, `SpeakersClient`)
 - Create: `apps/demo/src/lib/client/local-model.ts` (proxy asset resolver, load selected built-in model + metrics, wrap provider to time drafts)
 - Create: `apps/demo/src/lib/client/runs.ts` (app API client, run creation/update helpers, active-run polling hook)
@@ -119,6 +128,7 @@
 - Create: `apps/demo/src/components/transcript-view.tsx` (timed utterances, speakers, words, provisional mode)
 
 **Interfaces:**
+
 - Live start flow: create run (`preparing`) → if local model, load with progress and cancel → create `LiveRecordingController` with loader-wrapped provider → record/save SAP recording id/events → stop/finalize → PATCH processing with durations/metrics. Load failure proceeds with server drafts and records the fallback reason.
 - Local drafts collected through the wrapped provider are shown live; server transcript updates replace them after fallback/server mode.
 - Workbench Start is never disabled by earlier processing. Only a currently active microphone capture prevents another capture; file uploads remain available.
@@ -131,12 +141,14 @@
 ### Task 6: Async recording, direct upload, queue views, and run detail
 
 **Files:**
+
 - Create: `apps/demo/src/lib/client/record-clip.ts` (SDK capture into a Blob, duration probe)
 - Create: components/hooks for captured-clip upload and direct file upload
 - Create: `apps/demo/src/app/runs/page.tsx`, `apps/demo/src/app/runs/[id]/page.tsx`, run list/detail components, analytics panel
 - Create: `apps/demo/src/components/analytics-panel.tsx`
 
 **Interfaces:**
+
 - Record then process: SDK capture → `RecordingsClient.create({ source: "upload" })` → `createUploader` → upload/finalize → PATCH processing. It exposes progress and allows another run as soon as capture stops.
 - Direct upload: probe duration → `AsyncJobsClient.uploadAudio` → save ids → `POST /api/runs/[id]/job` → server creates job. No client job creation.
 - Queue/list polling refreshes active runs; run detail polls independently and shows live provisional then reconciled final transcript, event timeline, errors, metrics, and estimate.
@@ -150,11 +162,13 @@
 ### Task 7: Speakers, comparison, settings, and local SAP setup docs
 
 **Files:**
+
 - Create: `apps/demo/src/app/speakers/page.tsx`, `src/app/compare/page.tsx`, `src/app/settings/page.tsx`, their client components, and `src/lib/client/wav.ts` (16 kHz mono WAV capture/encode helpers)
 - Modify: `apps/demo/README.md` and, only if needed, `docker/platform-compose.yml` for model manifest/cache wiring
 - Create: `docs/discoveries/<date>-recording-workbench.md`
 
 **Interfaces:**
+
 - Speakers: create via client SDK, persist directory via `/api/speakers`; record/upload WAV → `addSample` → save count; delete sample/speaker in SAP and directory.
 - Compare: choose completed runs; show differing requested config, outcomes, key metrics, and costs with current rates.
 - Settings: edit currency and three nullable rates; show connection status from `/api/health`.

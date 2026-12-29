@@ -1,11 +1,13 @@
 import {
   LocalModelRegistry,
   createProxyAssetResolver,
+  loadCactusWhistle,
   type LocalModelAssetResolver,
   type LocalTranscriberInstance,
   type LocalTranscriptUpdate,
   type ModelDownloadProgress,
 } from "@sam-audio/client-sdk";
+import { BROWSER_MODEL_IDS } from "@/lib/models";
 import type { PublicConfig } from "./types";
 
 export interface LoadedLocalModel {
@@ -13,6 +15,16 @@ export interface LoadedLocalModel {
   modelName: string;
   instance: LocalTranscriberInstance;
   loadMs: number;
+}
+
+/**
+ * The SDK loader accepts an injected runtime. Resolve it here with a literal
+ * import so the app bundler ships it.
+ */
+async function resolveRuntime(modelId: string): Promise<unknown> {
+  if (modelId === "cactus-whistle")
+    return await import("cactus-needle/browser");
+  return undefined;
 }
 
 export async function loadLocalModel(options: {
@@ -24,7 +36,12 @@ export async function loadLocalModel(options: {
 }): Promise<LoadedLocalModel> {
   const registry = new LocalModelRegistry();
   const model = registry.get(options.modelId);
-  if (!model?.load) throw new Error(`Unknown on-device model '${options.modelId}'`);
+  if (!model) throw new Error(`Unknown on-device model '${options.modelId}'`);
+  if (
+    !BROWSER_MODEL_IDS.includes(model.id as (typeof BROWSER_MODEL_IDS)[number])
+  ) {
+    throw new Error(`Model '${model.id}' is not bundled by this demo`);
+  }
   const assets: LocalModelAssetResolver = createProxyAssetResolver(
     options.config.sapBaseUrl,
     model.id,
@@ -34,13 +51,18 @@ export async function loadLocalModel(options: {
       },
     },
   );
-  const started = performance.now();
-  const instance = await model.load({
-    language: options.language,
-    assets,
+  const loaderOptions = {
     signal: options.signal,
     onDownloadProgress: options.onProgress,
+  };
+
+  const started = performance.now();
+  const runtime = await resolveRuntime(model.id);
+  const instance: LocalTranscriberInstance = await loadCactusWhistle(assets, {
+    ...loaderOptions,
+    runtime,
   });
+
   return {
     modelId: model.id,
     modelName: model.name,

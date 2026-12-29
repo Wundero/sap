@@ -1,0 +1,18 @@
+:8090 {
+	@options method OPTIONS
+	handle @options {
+		header Access-Control-Allow-Origin "*"
+		header Access-Control-Allow-Methods "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+		header Access-Control-Allow-Headers "Authorization, Content-Type, Idempotency-Key"
+		header Access-Control-Max-Age "600"
+		respond "" 204
+	}
+
+	handle {
+		header Access-Control-Allow-Origin "*"
+		header Access-Control-Allow-Methods "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+		header Access-Control-Allow-Headers "Authorization, Content-Type, Idempotency-Key"
+		header Access-Control-Expose-Headers "Content-Range, Content-Length, ETag"
+		reverse_proxy {$SAP_UPSTREAM:host.docker.internal:8080}
+	}
+}

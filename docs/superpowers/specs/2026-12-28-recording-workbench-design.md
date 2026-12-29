@@ -14,6 +14,12 @@ speaker enrolment and matching, observed timings, and coarse configurable cost e
   samples, and live observations. The Next server uses the workspace server SDK to create
   async jobs after uploads, read authoritative recording/job/transcript state, reconcile
   runs, and check health. It does not proxy audio and has no queue worker.
+- SAP has no CORS middleware, so a same-machine browser page on another port cannot call it
+  directly. The local Compose stack includes a stateless Caddy relay on `:8090` that adds
+  CORS headers and forwards HTTP/WebSocket traffic to SAP. `SAP_BASE_URL` is server-facing;
+  `SAP_BROWSER_URL` is browser-facing and defaults to the same value for CORS-enabled
+  remote deployments. The relay stores nothing and preserves the browser-direct SDK path;
+  SAP itself is unchanged.
 - SAP owns audio, processing, and queue concurrency. The demo owns only its run history,
   metrics, speaker directory, settings, and transcript snapshots.
 - No login. The app is a trusted local tool. SAP URL/key come from server environment and
@@ -42,6 +48,10 @@ speaker enrolment and matching, observed timings, and coarse configurable cost e
   compute or a bill.
 - shadcn/ui is the base. Agents UI components are adapted for recording visualisation and
   transcript presentation, without adding LiveKit as a runtime or transport.
+- The app bundles Cactus Whistle for on-device drafts. The SDK's other optional runtimes
+  are hidden in this app because their published browser builds pull Node-only branches
+  (`module`, `worker_threads`) into the Next client build. This keeps the local-model path
+  usable without changing the SDK.
 
 ## Data
 
@@ -67,8 +77,8 @@ cancelled. No app-level retry or resume queue is promised.
 
 - `apps/demo` in the Bun workspace: Next App Router, strict TypeScript, Drizzle ORM with
   generated SQL migrations, `postgres`, zod, Tailwind/shadcn.
-- `apps/demo/docker-compose.yml` starts only the demo Postgres on a non-conflicting port
-  with its own volume. The app runs on the host with Bun.
+- `apps/demo/docker-compose.yml` starts the demo Postgres on a non-conflicting port with its
+  own volume plus the CORS relay described above. The app runs on the host with Bun.
 - SAP runs from the existing `docker/platform-compose.yml` or a remote URL. The README
   documents API, worker, model services, and the model manifest/cache needed for on-device
   drafts. Chromium is the primary browser.

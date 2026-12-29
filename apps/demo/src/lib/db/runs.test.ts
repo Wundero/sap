@@ -1,11 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { eq } from "drizzle-orm";
 import { getDb, closeDb } from "./index";
-import { runEvents } from "./schema";
+import { runEvents, runs } from "./schema";
 import {
   addRunEvent,
   createRun,
   deleteRun,
+  failStaleRuns,
   getRun,
   listRuns,
   saveSettings,
@@ -56,13 +57,50 @@ describe("run repository", () => {
     expect(merged?.metrics.audio).toEqual({ durationMs: 3200, channels: 1 });
     expect(merged?.metrics.handling?.finalAudioMs).toBe(3200);
 
-    await addRunEvent(run.id, { type: "capture_stopped", at: new Date().toISOString() });
-    const events = await getDb().select().from(runEvents).where(eq(runEvents.runId, run.id));
+    await addRunEvent(run.id, {
+      type: "capture_stopped",
+      at: new Date().toISOString(),
+    });
+    const events = await getDb()
+      .select()
+      .from(runEvents)
+      .where(eq(runEvents.runId, run.id));
     expect(events.map((event) => event.type)).toContain("capture_stopped");
 
     const listed = await listRuns();
     expect(listed.some((item) => item.id === run.id)).toBe(true);
     expect((await getRun(run.id))?.status).toBe("processing");
+  });
+});
+
+describe("stale pre-submission runs", () => {
+  test("fails old unsubmitted runs and leaves fresh ones active", async () => {
+    const stale = await createRun({
+      title: "stale upload",
+      config: { mode: "file-upload", draftSource: "none", speakerIds: [] },
+    });
+    const fresh = await createRun({
+      title: "fresh upload",
+      config: { mode: "file-upload", draftSource: "none", speakerIds: [] },
+    });
+    createdRunIds.push(stale.id, fresh.id);
+    await updateRunProgress(stale.id, { status: "uploading" });
+    await getDb()
+      .update(runs)
+      .set({ updatedAt: new Date(Date.now() - 60 * 60 * 1000) })
+      .where(eq(runs.id, stale.id));
+
+    await failStaleRuns();
+
+    const failed = await getRun(stale.id);
+    expect(failed?.status).toBe("failed");
+    expect(failed?.error).toContain("interrupted before submission");
+    expect((await getRun(fresh.id))?.status).toBe("preparing");
+    const events = await getDb()
+      .select()
+      .from(runEvents)
+      .where(eq(runEvents.runId, stale.id));
+    expect(events.some((event) => event.type === "failed")).toBe(true);
   });
 });
 
@@ -86,9 +124,13 @@ describe("speaker directory", () => {
       sampleCount: 2,
     });
     expect(updated.sampleCount).toBe(2);
-    expect((await listSpeakers()).some((speaker) => speaker.id === id)).toBe(true);
+    expect((await listSpeakers()).some((speaker) => speaker.id === id)).toBe(
+      true,
+    );
     await deleteSpeakerRow(id);
-    expect((await listSpeakers()).some((speaker) => speaker.id === id)).toBe(false);
+    expect((await listSpeakers()).some((speaker) => speaker.id === id)).toBe(
+      false,
+    );
   });
 });
 

@@ -18,7 +18,11 @@ import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { splitLiveAudio, type MetricsPatch } from "@/lib/analytics";
 import { patchRun } from "@/lib/client/api";
-import { instrumentProvider, loadLocalModel, type LoadedLocalModel } from "@/lib/client/local-model";
+import {
+  instrumentProvider,
+  loadLocalModel,
+  type LoadedLocalModel,
+} from "@/lib/client/local-model";
 import { errorText } from "@/lib/client/run-flows";
 import { browserSap } from "@/lib/client/sap";
 import type { PublicConfig, RunDto } from "@/lib/client/types";
@@ -46,7 +50,9 @@ export function LiveSession({
   const [phase, setPhase] = useState<Phase>("preparing");
   const [progress, setProgress] = useState<ModelDownloadProgress | null>(null);
   const [localDrafts, setLocalDrafts] = useState<Draft[]>([]);
-  const [serverTranscript, setServerTranscript] = useState<Transcript | null>(null);
+  const [serverTranscript, setServerTranscript] = useState<Transcript | null>(
+    null,
+  );
   const [modeLabel, setModeLabel] = useState<"server" | "local" | "fallback">(
     config.draftSource === "local" ? "local" : "server",
   );
@@ -111,15 +117,22 @@ export function LiveSession({
           provider = instrumentProvider(loaded.instance, collectDraft);
           actualDraftSourceRef.current = "local";
           await report({
-            metrics: { localDraft: { modelId: loaded.modelId, loadMs: loaded.loadMs } },
-            event: { type: "model_ready", data: { modelId: loaded.modelId, loadMs: loaded.loadMs } },
+            metrics: {
+              localDraft: { modelId: loaded.modelId, loadMs: loaded.loadMs },
+            },
+            event: {
+              type: "model_ready",
+              data: { modelId: loaded.modelId, loadMs: loaded.loadMs },
+            },
           });
         } catch (error) {
           if (cancelledRef.current || abort.signal.aborted) return;
           loadFailureRef.current = errorText(error);
           actualDraftSourceRef.current = "server";
           setModeLabel("fallback");
-          setFallbackNote(`On-device model unavailable: ${loadFailureRef.current}. Using server live drafts.`);
+          setFallbackNote(
+            `On-device model unavailable: ${loadFailureRef.current}. Using server live drafts.`,
+          );
           await report({
             metrics: {
               localDraft: {
@@ -128,7 +141,10 @@ export function LiveSession({
                 fallbackAt: new Date().toISOString(),
               },
             },
-            event: { type: "model_failed", data: { message: loadFailureRef.current } },
+            event: {
+              type: "model_failed",
+              data: { message: loadFailureRef.current },
+            },
           });
         }
       }
@@ -176,9 +192,16 @@ export function LiveSession({
             fallbackAtRef.current = new Date().toISOString();
             const reason = state.error ?? "On-device drafting lagged or failed";
             setFallbackNote(reason);
-            toast.warning("Switched to server live drafts", { description: reason });
+            toast.warning("Switched to server live drafts", {
+              description: reason,
+            });
             void report({
-              metrics: { localDraft: { fallbackAt: fallbackAtRef.current, fallbackReason: reason } },
+              metrics: {
+                localDraft: {
+                  fallbackAt: fallbackAtRef.current,
+                  fallbackReason: reason,
+                },
+              },
               event: { type: "fallback", data: { reason } },
             });
           }
@@ -203,7 +226,9 @@ export function LiveSession({
           error: errorText(error),
           event: { type: "failed", data: { message: errorText(error) } },
         });
-        toast.error("Could not start live recording", { description: errorText(error) });
+        toast.error("Could not start live recording", {
+          description: errorText(error),
+        });
         onCaptureEnd(run.id);
       }
     }
@@ -218,14 +243,19 @@ export function LiveSession({
 
   useEffect(() => {
     if (phase !== "recording") return;
-    const timer = window.setInterval(() => setElapsedMs(Date.now() - startAtRef.current), 200);
+    const timer = window.setInterval(
+      () => setElapsedMs(Date.now() - startAtRef.current),
+      200,
+    );
     return () => window.clearInterval(timer);
   }, [phase]);
 
   async function cancelPreparation() {
     cancelledRef.current = true;
     abortRef.current?.abort();
-    await Promise.resolve(modelRef.current?.instance.close?.()).catch(() => undefined);
+    await Promise.resolve(modelRef.current?.instance.close?.()).catch(
+      () => undefined,
+    );
     await patchRun(run.id, {
       status: "cancelled",
       event: { type: "cancelled", data: { stage: "preparing" } },
@@ -243,7 +273,9 @@ export function LiveSession({
     try {
       const snapshot = await controller.stop();
       const fallbackAtIso = fallbackAtRef.current;
-      const fallbackAtMs = fallbackAtIso ? Date.parse(fallbackAtIso) : undefined;
+      const fallbackAtMs = fallbackAtIso
+        ? Date.parse(fallbackAtIso)
+        : undefined;
       const split =
         actualDraftSourceRef.current === "local"
           ? splitLiveAudio("local", startAt, stopAt, fallbackAtMs)
@@ -255,13 +287,19 @@ export function LiveSession({
           ...(config.localModelId ? { modelId: config.localModelId } : {}),
           ...(modelRef.current ? { loadMs: modelRef.current.loadMs } : {}),
           draftCount: draftCountRef.current,
-          ...(lastDraftAtRef.current ? { lastDraftAt: lastDraftAtRef.current } : {}),
+          ...(lastDraftAtRef.current
+            ? { lastDraftAt: lastDraftAtRef.current }
+            : {}),
           ...(fallbackAtIso ? { fallbackAt: fallbackAtIso } : {}),
-          ...(loadFailureRef.current ? { fallbackReason: loadFailureRef.current } : {}),
+          ...(loadFailureRef.current
+            ? { fallbackReason: loadFailureRef.current }
+            : {}),
         },
       };
       const jobId =
-        snapshot.parts?.map((part) => part.job_id).find((id): id is string => Boolean(id)) ?? undefined;
+        snapshot.parts
+          ?.map((part) => part.job_id)
+          .find((id): id is string => Boolean(id)) ?? undefined;
       await patchRun(run.id, {
         status: "processing",
         ...(jobId ? { sapJobId: jobId } : {}),
@@ -282,7 +320,9 @@ export function LiveSession({
         error: errorText(error),
         event: { type: "failed", data: { message: errorText(error) } },
       }).catch(() => undefined);
-      toast.error("Could not finalize live recording", { description: errorText(error) });
+      toast.error("Could not finalize live recording", {
+        description: errorText(error),
+      });
     } finally {
       onCaptureEnd(run.id);
     }
@@ -295,14 +335,22 @@ export function LiveSession({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <Badge variant={phase === "recording" ? "default" : "secondary"}>
-            {phase === "preparing" ? "Preparing" : phase === "recording" ? "Recording" : "Finalizing"}
+            {phase === "preparing"
+              ? "Preparing"
+              : phase === "recording"
+                ? "Recording"
+                : "Finalizing"}
           </Badge>
           <span className="font-mono text-sm tabular-nums text-muted-foreground">
             {phase === "recording" ? formatElapsed(elapsedMs) : "00:00"}
           </span>
         </div>
         {phase === "preparing" ? (
-          <Button variant="outline" size="sm" onClick={() => void cancelPreparation()}>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => void cancelPreparation()}
+          >
             Cancel
           </Button>
         ) : (
@@ -312,7 +360,11 @@ export function LiveSession({
             disabled={phase === "stopping"}
             onClick={() => void stopRecording()}
           >
-            {phase === "stopping" ? <LoaderCircle className="animate-spin" /> : <Square className="fill-current" />}
+            {phase === "stopping" ? (
+              <LoaderCircle className="animate-spin" />
+            ) : (
+              <Square className="fill-current" />
+            )}
             {phase === "stopping" ? "Finalizing" : "Stop recording"}
           </Button>
         )}
@@ -328,7 +380,11 @@ export function LiveSession({
               <Mic className="size-4" />
             )}
           </div>
-          <AudioVisualizer active={phase === "recording"} bars={7} className="h-24" />
+          <AudioVisualizer
+            active={phase === "recording"}
+            bars={7}
+            className="h-24"
+          />
           <p className="text-sm font-medium">
             {phase === "preparing"
               ? "Getting the microphone and model ready"
@@ -350,11 +406,20 @@ export function LiveSession({
         <div className="space-y-1.5">
           <div className="flex justify-between text-xs text-muted-foreground">
             <span>
-              {progress.file} · {progress.filesLoaded}/{progress.filesTotal} files
+              {progress.file} · {progress.filesLoaded}/{progress.filesTotal}{" "}
+              files
             </span>
-            <span>{downloadFraction !== undefined ? `${Math.round(downloadFraction * 100)}%` : "Loading"}</span>
+            <span>
+              {downloadFraction !== undefined
+                ? `${Math.round(downloadFraction * 100)}%`
+                : "Loading"}
+            </span>
           </div>
-          <Progress value={downloadFraction !== undefined ? downloadFraction * 100 : null} />
+          <Progress
+            value={
+              downloadFraction !== undefined ? downloadFraction * 100 : null
+            }
+          />
         </div>
       ) : null}
 
@@ -368,7 +433,9 @@ export function LiveSession({
       {localDrafts.length > 0 && modeLabel === "local" ? (
         <div className="space-y-2">
           <div className="flex items-center gap-2">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">On-device draft</h3>
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              On-device draft
+            </h3>
             <Badge variant="outline">not final</Badge>
           </div>
           <div className="space-y-1.5 rounded-xl border border-dashed bg-muted/20 px-4 py-3">
@@ -383,11 +450,15 @@ export function LiveSession({
 
       {serverTranscript ? (
         <div className="space-y-2">
-          <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Server live transcript</h3>
+          <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+            Server live transcript
+          </h3>
           <TranscriptView transcript={serverTranscript} />
         </div>
       ) : phase === "recording" && modeLabel !== "local" ? (
-        <p className="text-sm text-muted-foreground">Waiting for the first server draft…</p>
+        <p className="text-sm text-muted-foreground">
+          Waiting for the first server draft…
+        </p>
       ) : null}
     </div>
   );

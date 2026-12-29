@@ -1,6 +1,14 @@
 import { describe, expect, test } from "bun:test";
-import type { Job, Recording, RecordingTranscript } from "@sam-audio/server-sdk";
-import { reconcileRun, type ReconcileableRun, type SapGateway } from "./reconcile";
+import type {
+  Job,
+  Recording,
+  RecordingTranscript,
+} from "@sam-audio/server-sdk";
+import {
+  reconcileRun,
+  type ReconcileableRun,
+  type SapGateway,
+} from "./reconcile";
 
 const recording = (overrides: Partial<Recording> = {}): Recording =>
   ({

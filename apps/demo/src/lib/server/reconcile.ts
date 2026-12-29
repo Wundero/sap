@@ -1,4 +1,9 @@
-import type { Job, Recording, RecordingTranscript, TranscribePolicy } from "@sam-audio/server-sdk";
+import type {
+  Job,
+  Recording,
+  RecordingTranscript,
+  TranscribePolicy,
+} from "@sam-audio/server-sdk";
 import { isTerminal, type RunStatus } from "../domain";
 import type { RunEventRow, RunRow } from "../db/schema";
 
@@ -10,7 +15,10 @@ export interface SapGateway {
   getHealth(): Promise<{ ok: boolean; status?: string }>;
 }
 
-export type ReconcileableRun = Pick<RunRow, "id" | "status" | "sapRecordingId" | "sapJobId">;
+export type ReconcileableRun = Pick<
+  RunRow,
+  "id" | "status" | "sapRecordingId" | "sapJobId"
+>;
 
 export interface ReconcileEvent {
   type: string;
@@ -32,7 +40,10 @@ function unchanged(run: ReconcileableRun, error?: string): ReconcileResult {
     changed: false,
     status: run.status,
     ...(error !== undefined ? { error } : {}),
-    events: error === undefined ? [] : [{ type: "sync_error", at: new Date(), data: { message: error } }],
+    events:
+      error === undefined
+        ? []
+        : [{ type: "sync_error", at: new Date(), data: { message: error } }],
   };
 }
 
@@ -49,15 +60,18 @@ export async function reconcileRun(
   gateway: SapGateway,
   now: Date = new Date(),
 ): Promise<ReconcileResult> {
-  if (isTerminal(run.status)) return { changed: false, status: run.status, events: [] };
-  if (!run.sapRecordingId && !run.sapJobId) return { changed: false, status: run.status, events: [] };
+  if (isTerminal(run.status))
+    return { changed: false, status: run.status, events: [] };
+  if (!run.sapRecordingId && !run.sapJobId)
+    return { changed: false, status: run.status, events: [] };
 
   try {
     if (run.sapRecordingId) {
       const recording = await gateway.getRecording(run.sapRecordingId);
       if (recording.status === "ready" || recording.status === "partial") {
         const transcript = await gateway.getTranscript(run.sapRecordingId);
-        const status: RunStatus = recording.status === "ready" ? "ready" : "partial";
+        const status: RunStatus =
+          recording.status === "ready" ? "ready" : "partial";
         return {
           changed: true,
           status,
@@ -76,12 +90,20 @@ export async function reconcileRun(
           events: [{ type: "failed", at: now, data: { source: "recording" } }],
         };
       }
-      const processing: RunStatus = recording.status === "queued" ? "queued" : "processing";
-      if (processing === run.status) return { changed: false, status: run.status, error: null, events: [] };
+      const processing: RunStatus =
+        recording.status === "queued" ? "queued" : "processing";
+      if (processing === run.status)
+        return { changed: false, status: run.status, error: null, events: [] };
       return {
         changed: true,
         status: processing,
-        events: [{ type: "processing_observed", at: now, data: { remoteStatus: recording.status } }],
+        events: [
+          {
+            type: "processing_observed",
+            at: now,
+            data: { remoteStatus: recording.status },
+          },
+        ],
       };
     }
 
@@ -101,15 +123,28 @@ export async function reconcileRun(
         status: "ready",
         error: "SAP job succeeded without a linked recording transcript",
         completedAt: now,
-        events: [{ type: "final_ready", at: now, data: { status: "ready", transcript: false } }],
+        events: [
+          {
+            type: "final_ready",
+            at: now,
+            data: { status: "ready", transcript: false },
+          },
+        ],
       };
     }
     const next: RunStatus = job.status === "running" ? "processing" : "queued";
-    if (next === run.status) return { changed: false, status: run.status, error: null, events: [] };
+    if (next === run.status)
+      return { changed: false, status: run.status, error: null, events: [] };
     return {
       changed: true,
       status: next,
-      events: [{ type: "processing_observed", at: now, data: { remoteStatus: job.status } }],
+      events: [
+        {
+          type: "processing_observed",
+          at: now,
+          data: { remoteStatus: job.status },
+        },
+      ],
     };
   } catch (error) {
     return unchanged(run, errorMessage(error));

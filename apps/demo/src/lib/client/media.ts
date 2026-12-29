@@ -124,13 +124,19 @@ export function encodeWav(samples: Float32Array, sampleRate: number): Blob {
   view.setUint32(40, samples.length * 2, true);
   for (let index = 0; index < samples.length; index++) {
     const sample = Math.max(-1, Math.min(1, samples[index] ?? 0));
-    view.setInt16(44 + index * 2, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+    view.setInt16(
+      44 + index * 2,
+      sample < 0 ? sample * 0x8000 : sample * 0x7fff,
+      true,
+    );
   }
   return new Blob([buffer], { type: "audio/wav" });
 }
 
 /** Read media duration through the browser's metadata parser. */
-export async function probeAudioDuration(blob: Blob): Promise<number | undefined> {
+export async function probeAudioDuration(
+  blob: Blob,
+): Promise<number | undefined> {
   const url = URL.createObjectURL(blob);
   try {
     return await new Promise<number | undefined>((resolve) => {
@@ -142,7 +148,11 @@ export async function probeAudioDuration(blob: Blob): Promise<number | undefined
       };
       audio.preload = "metadata";
       audio.onloadedmetadata = () => {
-        finish(Number.isFinite(audio.duration) ? Math.round(audio.duration * 1000) : undefined);
+        finish(
+          Number.isFinite(audio.duration)
+            ? Math.round(audio.duration * 1000)
+            : undefined,
+        );
       };
       audio.onerror = () => finish(undefined);
       audio.src = url;

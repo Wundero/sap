@@ -2,7 +2,13 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { AudioLines, GitCompareArrows, ListChecks, Settings2, UserRound } from "lucide-react";
+import {
+  AudioLines,
+  GitCompareArrows,
+  ListChecks,
+  Settings2,
+  UserRound,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 
 const links = [
@@ -18,18 +24,24 @@ export function SiteNav() {
   return (
     <header className="sticky top-0 z-30 border-b bg-background/85 backdrop-blur">
       <div className="mx-auto flex h-14 max-w-7xl items-center gap-5 px-4 sm:px-6">
-        <Link href="/" className="flex items-center gap-2 font-semibold tracking-tight">
+        <Link
+          href="/"
+          className="flex items-center gap-2 font-semibold tracking-tight"
+        >
           <span className="flex size-7 items-center justify-center rounded-lg bg-primary text-primary-foreground">
             <AudioLines className="size-4" />
           </span>
           <span>
-            SAP <span className="text-muted-foreground">Recording Workbench</span>
+            SAP{" "}
+            <span className="text-muted-foreground">Recording Workbench</span>
           </span>
         </Link>
         <nav className="ml-auto flex items-center gap-1 overflow-x-auto">
           {links.map((link) => {
             const active =
-              link.href === "/" ? pathname === "/" : pathname.startsWith(link.href);
+              link.href === "/"
+                ? pathname === "/"
+                : pathname.startsWith(link.href);
             const Icon = link.icon;
             return (
               <Link

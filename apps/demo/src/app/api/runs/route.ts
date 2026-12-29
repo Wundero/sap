@@ -1,7 +1,17 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { addRunEvent, createRun, listRuns, listSpeakers } from "@/lib/db/runs";
-import { runConfigSchema, validateRunConfig, type RunConfig } from "@/lib/domain";
+import {
+  addRunEvent,
+  createRun,
+  failStaleRuns,
+  listRuns,
+  listSpeakers,
+} from "@/lib/db/runs";
+import {
+  runConfigSchema,
+  validateRunConfig,
+  type RunConfig,
+} from "@/lib/domain";
 import { isReconcilable, reconcileStoredRun } from "@/lib/server/sap";
 
 export const dynamic = "force-dynamic";
@@ -12,17 +22,22 @@ const createRunSchema = z.object({
 });
 
 export async function GET() {
+  await failStaleRuns();
   const initial = await listRuns();
   const active = initial.filter(isReconcilable);
   if (active.length > 0) {
-    await Promise.all(active.map((run) => reconcileStoredRun(run).catch(() => run)));
+    await Promise.all(
+      active.map((run) => reconcileStoredRun(run).catch(() => run)),
+    );
   }
   const runs = await listRuns();
   return NextResponse.json({ runs });
 }
 
 export async function POST(request: Request) {
-  const parsed = createRunSchema.safeParse(await request.json().catch(() => null));
+  const parsed = createRunSchema.safeParse(
+    await request.json().catch(() => null),
+  );
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid run configuration", details: parsed.error.flatten() },
@@ -36,7 +51,10 @@ export async function POST(request: Request) {
     speakers.map((speaker) => speaker.id),
   );
   if (!validated.ok) {
-    return NextResponse.json({ error: "Invalid run configuration", errors: validated.errors }, { status: 400 });
+    return NextResponse.json(
+      { error: "Invalid run configuration", errors: validated.errors },
+      { status: 400 },
+    );
   }
 
   const run = await createRun({

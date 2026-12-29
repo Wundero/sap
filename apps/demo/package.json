@@ -15,7 +15,6 @@
   },
   "dependencies": {
     "@base-ui/react": "^1.10.0",
-    "@moonshine-ai/moonshine-wasm": "0.1.6",
     "@sam-audio/client-sdk": "workspace:*",
     "@sam-audio/server-sdk": "workspace:*",
     "cactus-needle": "0.3.0",
@@ -25,7 +24,6 @@
     "lucide-react": "catalog:",
     "next": "catalog:",
     "next-themes": "catalog:",
-    "parakeet.js": "1.4.4",
     "postgres": "^3.4.7",
     "react": "catalog:",
     "react-dom": "catalog:",

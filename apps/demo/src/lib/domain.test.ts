@@ -15,7 +15,12 @@ describe("validateRunConfig", () => {
 
   test("rejects local drafts on async modes", () => {
     const result = validateRunConfig(
-      { ...base, mode: "file-upload", draftSource: "local", localModelId: "moonshine-tiny" },
+      {
+        ...base,
+        mode: "file-upload",
+        draftSource: "local",
+        localModelId: "moonshine-tiny",
+      },
       [],
     );
     expect(result.ok).toBe(false);
@@ -23,10 +28,17 @@ describe("validateRunConfig", () => {
   });
 
   test("requires a draft source for live and no draft source for async", () => {
-    expect(validateRunConfig({ ...base, draftSource: "none" }, []).ok).toBe(false);
-    expect(validateRunConfig({ ...base, mode: "live", draftSource: "none" }, []).ok).toBe(false);
+    expect(validateRunConfig({ ...base, draftSource: "none" }, []).ok).toBe(
+      false,
+    );
     expect(
-      validateRunConfig({ ...base, mode: "record-upload", draftSource: "none" }, []).ok,
+      validateRunConfig({ ...base, mode: "live", draftSource: "none" }, []).ok,
+    ).toBe(false);
+    expect(
+      validateRunConfig(
+        { ...base, mode: "record-upload", draftSource: "none" },
+        [],
+      ).ok,
     ).toBe(true);
   });
 
@@ -50,7 +62,12 @@ describe("validateRunConfig", () => {
 
   test("trims text and drops blank optional values", () => {
     const result = validateRunConfig(
-      { ...base, language: " en ", speakerIds: ["known"], speakerMatchThreshold: 0.7 },
+      {
+        ...base,
+        language: " en ",
+        speakerIds: ["known"],
+        speakerMatchThreshold: 0.7,
+      },
       ["known"],
     );
     expect(result.ok).toBe(true);

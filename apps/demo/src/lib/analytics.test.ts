@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { calculateCost, mergeMetrics, splitLiveAudio, type CostRates } from "./analytics";
+import {
+  calculateCost,
+  computeRunTimings,
+  mergeMetrics,
+  splitLiveAudio,
+  type CostRates,
+} from "./analytics";
 
 const free: CostRates = {
   currency: "USD",
@@ -55,7 +61,12 @@ describe("calculateCost", () => {
           localDraftAudioMs: 60_000,
         },
       },
-      { currency: "USD", finalAudioMinute: 0.02, liveAudioMinute: 0.01, localDraftMinute: 0 },
+      {
+        currency: "USD",
+        finalAudioMinute: 0.02,
+        liveAudioMinute: 0.01,
+        localDraftMinute: 0,
+      },
     );
     expect(result.items.map((item) => item.cost)).toEqual([0.04, 0.005, 0]);
     expect(result.total).toBeCloseTo(0.045);
@@ -63,7 +74,13 @@ describe("calculateCost", () => {
 
   test("treats an unset rate on a positive quantity as an incomplete total", () => {
     const result = calculateCost(
-      { handling: { finalAudioMs: 60_000, serverLiveAudioMs: 0, localDraftAudioMs: 0 } },
+      {
+        handling: {
+          finalAudioMs: 60_000,
+          serverLiveAudioMs: 0,
+          localDraftAudioMs: 0,
+        },
+      },
       free,
     );
     expect(result.items[0]?.cost).toBeNull();
@@ -72,7 +89,13 @@ describe("calculateCost", () => {
 
   test("does not require a rate for a zero quantity", () => {
     const result = calculateCost(
-      { handling: { finalAudioMs: 0, serverLiveAudioMs: 0, localDraftAudioMs: 0 } },
+      {
+        handling: {
+          finalAudioMs: 0,
+          serverLiveAudioMs: 0,
+          localDraftAudioMs: 0,
+        },
+      },
       free,
     );
     expect(result.items.every((item) => item.cost === 0)).toBe(true);
@@ -87,6 +110,56 @@ describe("calculateCost", () => {
     expect(result.items[0]?.cost).toBe(0);
     expect(result.items[2]?.cost).toBeNull();
     expect(result.total).toBeNull();
+  });
+});
+
+describe("computeRunTimings", () => {
+  const t = (seconds: number) =>
+    new Date(Date.UTC(2026, 0, 1, 0, 0, seconds)).toISOString();
+
+  test("measures preparation, first draft, and stop-to-ready for live runs", () => {
+    const timings = computeRunTimings(
+      { createdAt: t(0), submittedAt: t(7), completedAt: t(20) },
+      [
+        { type: "capture_started", at: t(3) },
+        { type: "first_local_draft", at: t(4) },
+        { type: "first_server_draft", at: t(5) },
+        { type: "capture_stopped", at: t(7) },
+      ],
+    );
+    expect(timings.map(({ key, ms }) => ({ key, ms }))).toEqual([
+      { key: "prepare", ms: 3000 },
+      { key: "first_draft", ms: 1000 },
+      { key: "stop_to_ready", ms: 13000 },
+      { key: "submit_to_ready", ms: 13000 },
+      { key: "total", ms: 20000 },
+    ]);
+  });
+
+  test("uses server draft latency when no local draft arrives first and ignores draft events before capture", () => {
+    const timings = computeRunTimings(
+      { createdAt: t(0), submittedAt: t(5), completedAt: null },
+      [
+        { type: "first_local_draft", at: t(1) },
+        { type: "capture_started", at: t(2) },
+        { type: "first_server_draft", at: t(4) },
+      ],
+    );
+    expect(timings.map(({ key, ms }) => ({ key, ms }))).toEqual([
+      { key: "prepare", ms: 2000 },
+      { key: "first_draft", ms: 2000 },
+    ]);
+  });
+
+  test("measures upload submission to completion when there is no capture stopped event", () => {
+    const timings = computeRunTimings(
+      { createdAt: t(0), submittedAt: t(5), completedAt: t(15) },
+      [],
+    );
+    expect(timings.map(({ key, ms }) => ({ key, ms }))).toEqual([
+      { key: "submit_to_ready", ms: 10000 },
+      { key: "total", ms: 15000 },
+    ]);
   });
 });
 

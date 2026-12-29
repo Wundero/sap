@@ -8,7 +8,8 @@ let client: ReturnType<typeof postgres> | null = null;
 let database: Database | null = null;
 
 export function databaseUrl(): string {
-  const url = process.env.DATABASE_URL ?? "postgres://demo:demo@localhost:55432/demo";
+  const url =
+    process.env.DATABASE_URL ?? "postgres://demo:demo@localhost:55432/demo";
   return url;
 }
 

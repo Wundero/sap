@@ -17,11 +17,17 @@ export function AudioVisualizer({
   bars?: number;
   className?: string;
 }) {
-  const [levels, setLevels] = useState<number[]>(() => Array.from({ length: bars }, () => 12));
+  const [levels, setLevels] = useState<number[]>(() =>
+    Array.from({ length: bars }, () => 12),
+  );
   const frame = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!active || typeof navigator === "undefined" || !navigator.mediaDevices) {
+    if (
+      !active ||
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices
+    ) {
       setLevels(Array.from({ length: bars }, () => 12));
       return;
     }
@@ -48,14 +54,19 @@ export function AudioVisualizer({
           analyser.getByteFrequencyData(data);
           const next = Array.from({ length: bars }, (_, index) => {
             const start = Math.floor((index / bars) * data.length * 0.55);
-            const end = Math.max(start + 1, Math.floor(((index + 1) / bars) * data.length * 0.55));
+            const end = Math.max(
+              start + 1,
+              Math.floor(((index + 1) / bars) * data.length * 0.55),
+            );
             let sum = 0;
             for (let bin = start; bin < end; bin++) sum += data[bin] ?? 0;
             const average = sum / (end - start) / 255;
             return Math.max(12, Math.min(100, Math.round(average * 150)));
           });
           setLevels((previous) =>
-            previous.map((value, index) => Math.round(value * 0.45 + (next[index] ?? 12) * 0.55)),
+            previous.map((value, index) =>
+              Math.round(value * 0.45 + (next[index] ?? 12) * 0.55),
+            ),
           );
           frame.current = requestAnimationFrame(tick);
         };

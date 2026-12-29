@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import {
   addRunEvent,
+  failStaleRuns,
   getRun,
   getRunEvents,
   updateRunProgress,
@@ -17,8 +18,10 @@ export async function GET(
   context: { params: Promise<{ id: string }> },
 ) {
   const { id } = await context.params;
+  await failStaleRuns();
   let run = await getRun(id);
-  if (!run) return NextResponse.json({ error: "Run not found" }, { status: 404 });
+  if (!run)
+    return NextResponse.json({ error: "Run not found" }, { status: 404 });
   if (isReconcilable(run)) {
     run = await reconcileStoredRun(run).catch(() => run);
   }
@@ -31,9 +34,12 @@ export async function PATCH(
 ) {
   const { id } = await context.params;
   const current = await getRun(id);
-  if (!current) return NextResponse.json({ error: "Run not found" }, { status: 404 });
+  if (!current)
+    return NextResponse.json({ error: "Run not found" }, { status: 404 });
 
-  const parsed = runProgressPatchSchema.safeParse(await request.json().catch(() => null));
+  const parsed = runProgressPatchSchema.safeParse(
+    await request.json().catch(() => null),
+  );
   if (!parsed.success) {
     return NextResponse.json(
       { error: "Invalid run update", details: parsed.error.flatten() },
@@ -41,26 +47,39 @@ export async function PATCH(
     );
   }
   if (isTerminal(current.status)) {
-    return NextResponse.json({ error: "Run is already complete" }, { status: 409 });
+    return NextResponse.json(
+      { error: "Run is already complete" },
+      { status: 409 },
+    );
   }
 
   const patch: RunProgressPatch = {};
   const body = parsed.data;
   if (body.status !== undefined) patch.status = body.status;
-  if (body.sapRecordingId !== undefined) patch.sapRecordingId = body.sapRecordingId;
+  if (body.sapRecordingId !== undefined)
+    patch.sapRecordingId = body.sapRecordingId;
   if (body.sapJobId !== undefined) patch.sapJobId = body.sapJobId;
   if (body.metrics !== undefined) patch.metrics = body.metrics;
   if (body.error !== undefined) patch.error = body.error;
   if (body.submittedAt !== undefined) patch.submittedAt = body.submittedAt;
-  if (body.status === "processing" && current.submittedAt === null && patch.submittedAt === undefined) {
+  if (
+    body.status === "processing" &&
+    current.submittedAt === null &&
+    patch.submittedAt === undefined
+  ) {
     patch.submittedAt = new Date();
   }
 
   const run = await updateRunProgress(id, patch);
-  if (!run) return NextResponse.json({ error: "Run not found" }, { status: 404 });
+  if (!run)
+    return NextResponse.json({ error: "Run not found" }, { status: 404 });
 
   if (body.event) {
-    await addRunEvent(id, { type: body.event.type, at: body.event.at, data: body.event.data });
+    await addRunEvent(id, {
+      type: body.event.type,
+      at: body.event.at,
+      data: body.event.data,
+    });
   } else if (body.status) {
     await addRunEvent(id, { type: `client_${body.status}`, data: {} });
   }

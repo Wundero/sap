@@ -2,7 +2,13 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { ArrowRight, CircleAlert, LoaderCircle, Play, Radio } from "lucide-react";
+import {
+  ArrowRight,
+  CircleAlert,
+  LoaderCircle,
+  Play,
+  Radio,
+} from "lucide-react";
 import { toast } from "sonner";
 import { ClipCapture } from "@/components/clip-capture";
 import { LiveSession } from "@/components/live-session";
@@ -10,7 +16,13 @@ import { RunForm } from "@/components/run-form";
 import { StatusBadge } from "@/components/status-badge";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
 import { createRun, getConfig, getRuns, getSpeakers } from "@/lib/client/api";
 import { errorText, uploadFileRun } from "@/lib/client/run-flows";
 import { browserSap } from "@/lib/client/sap";
@@ -22,7 +34,10 @@ type ActiveCapture =
   | { kind: "clip"; run: RunDto; config: RunConfig };
 
 function timeAgo(iso: string): string {
-  const seconds = Math.max(0, Math.round((Date.now() - new Date(iso).getTime()) / 1000));
+  const seconds = Math.max(
+    0,
+    Math.round((Date.now() - new Date(iso).getTime()) / 1000),
+  );
   if (seconds < 60) return `${seconds}s ago`;
   if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`;
   return `${Math.floor(seconds / 3600)}h ago`;
@@ -56,11 +71,16 @@ export function Workbench() {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [configResult, speakerResult] = await Promise.allSettled([getConfig(), getSpeakers()]);
+      const [configResult, speakerResult] = await Promise.allSettled([
+        getConfig(),
+        getSpeakers(),
+      ]);
       if (cancelled) return;
-      if (configResult.status === "fulfilled") setPublicConfig(configResult.value);
+      if (configResult.status === "fulfilled")
+        setPublicConfig(configResult.value);
       else setConfigError(errorText(configResult.reason));
-      if (speakerResult.status === "fulfilled") setSpeakers(speakerResult.value.speakers);
+      if (speakerResult.status === "fulfilled")
+        setSpeakers(speakerResult.value.speakers);
     })();
     void refreshRuns();
     const timer = window.setInterval(() => void refreshRuns(), 2000);
@@ -86,10 +106,15 @@ export function Workbench() {
       return;
     }
     if ((config.mode === "live" || config.mode === "record-upload") && active) {
-      setErrors({ config: "Stop the current microphone capture before starting another." });
+      setErrors({
+        config: "Stop the current microphone capture before starting another.",
+      });
       return;
     }
-    const validated = validateRunConfig(config, speakers.map((speaker) => speaker.id));
+    const validated = validateRunConfig(
+      config,
+      speakers.map((speaker) => speaker.id),
+    );
     if (!validated.ok) {
       setErrors(validated.errors);
       return;
@@ -97,18 +122,21 @@ export function Workbench() {
 
     setStarting(true);
     try {
-      const { run } = await createRun({ title: title.trim() || undefined, config: validated.value });
+      const { run } = await createRun({
+        title: title.trim() || undefined,
+        config: validated.value,
+      });
       setRuns((previous) => [run, ...previous]);
       if (run.mode === "live") {
         setActive({ kind: "live", run, config: validated.value });
       } else if (run.mode === "record-upload") {
         setActive({ kind: "clip", run, config: validated.value });
       } else if (file) {
-        const chosen = file;
-        setFile(null);
-        void uploadFileRun({ run, config: validated.value, sap: browserSap(publicConfig), file: chosen });
+        // Keep the chosen file so Start can immediately submit the same file again.
+        void uploadFileRun({ run, sap: browserSap(publicConfig), file });
         toast.info("Upload started", {
-          description: "It runs independently. You can configure and start another run now.",
+          description:
+            "It runs independently. You can configure and start another run now.",
         });
         void refreshRuns();
       }
@@ -116,10 +144,12 @@ export function Workbench() {
     } catch (error) {
       const details =
         error && typeof error === "object" && "details" in error
-          ? ((error as { details?: { errors?: Record<string, string> } }).details?.errors ?? {})
+          ? ((error as { details?: { errors?: Record<string, string> } })
+              .details?.errors ?? {})
           : {};
       if (Object.keys(details).length > 0) setErrors(details);
-      else toast.error("Could not create run", { description: errorText(error) });
+      else
+        toast.error("Could not create run", { description: errorText(error) });
     } finally {
       setStarting(false);
     }
@@ -130,8 +160,12 @@ export function Workbench() {
     window.setTimeout(() => void refreshRuns(), 350);
   }
 
-  const captureBlocked = active !== null && (config.mode === "live" || config.mode === "record-upload");
-  const activeRuns = runs.filter((run) => !["ready", "partial", "failed", "cancelled"].includes(run.status));
+  const captureBlocked =
+    active !== null &&
+    (config.mode === "live" || config.mode === "record-upload");
+  const activeRuns = runs.filter(
+    (run) => !["ready", "partial", "failed", "cancelled"].includes(run.status),
+  );
 
   return (
     <div className="grid gap-6 lg:grid-cols-[minmax(0,460px)_minmax(0,1fr)]">
@@ -157,14 +191,20 @@ export function Workbench() {
             <AlertDescription>{configError}</AlertDescription>
           </Alert>
         ) : null}
-        {errors.config ? <p className="text-sm text-destructive">{errors.config}</p> : null}
+        {errors.config ? (
+          <p className="text-sm text-destructive">{errors.config}</p>
+        ) : null}
         <Button
           size="lg"
           className="w-full"
           disabled={starting || !publicConfig || captureBlocked}
           onClick={() => void start()}
         >
-          {starting ? <LoaderCircle className="animate-spin" /> : <Play className="fill-current" />}
+          {starting ? (
+            <LoaderCircle className="animate-spin" />
+          ) : (
+            <Play className="fill-current" />
+          )}
           {captureBlocked
             ? "Capture in progress"
             : starting
@@ -176,7 +216,8 @@ export function Workbench() {
                   : "Start recording a clip"}
         </Button>
         <p className="text-center text-xs text-muted-foreground">
-          Starts return immediately. Submitted runs keep processing while you start the next one.
+          Starts return immediately. Submitted runs keep processing while you
+          start the next one.
         </p>
       </div>
 
@@ -186,7 +227,9 @@ export function Workbench() {
             <div className="flex items-center justify-between gap-3">
               <div>
                 <CardTitle>Capture</CardTitle>
-                <CardDescription>The active microphone session appears here.</CardDescription>
+                <CardDescription>
+                  The active microphone session appears here.
+                </CardDescription>
               </div>
               <Radio className="size-4 text-muted-foreground" />
             </div>
@@ -215,9 +258,12 @@ export function Workbench() {
                 <div className="flex size-10 items-center justify-center rounded-full bg-muted">
                   <Radio className="size-4 text-muted-foreground" />
                 </div>
-                <p className="text-sm font-medium">No microphone capture running</p>
+                <p className="text-sm font-medium">
+                  No microphone capture running
+                </p>
                 <p className="max-w-sm text-xs text-muted-foreground">
-                  Pick an input path and start. Uploads and final processing do not occupy this space.
+                  Pick an input path and start. Uploads and final processing do
+                  not occupy this space.
                 </p>
               </div>
             )}
@@ -235,14 +281,21 @@ export function Workbench() {
                     : "Runs submitted to SAP appear here. Concurrency is controlled by SAP."}
                 </CardDescription>
               </div>
-              <Button variant="ghost" size="sm" render={<Link href="/runs" />}>
+              <Button
+                variant="ghost"
+                size="sm"
+                nativeButton={false}
+                render={<Link href="/runs" />}
+              >
                 All runs <ArrowRight />
               </Button>
             </div>
           </CardHeader>
           <CardContent className="pt-2">
             {runs.length === 0 ? (
-              <p className="px-1 py-6 text-sm text-muted-foreground">Nothing has been started yet.</p>
+              <p className="px-1 py-6 text-sm text-muted-foreground">
+                Nothing has been started yet.
+              </p>
             ) : (
               <ul className="divide-y">
                 {runs.slice(0, 6).map((run) => (
@@ -256,7 +309,8 @@ export function Workbench() {
                           {run.title || "Untitled run"}
                         </p>
                         <p className="text-xs text-muted-foreground">
-                          {run.mode.replace("-", " ")} · {timeAgo(run.createdAt)}
+                          {run.mode.replace("-", " ")} ·{" "}
+                          {timeAgo(run.createdAt)}
                         </p>
                       </div>
                       <StatusBadge status={run.status} />

@@ -857,6 +857,7 @@ class VerificationTest(unittest.TestCase):
             '  xmin = 0 xmax = 1 text = ""\n'
             'intervals [2]:\n'
             '  xmin = 1.0 xmax = 2.5 text = "<UNSURE>Hello</UNSURE> <UNIN/> there"\n'
+            '  xmin = 2.5 xmax = 3.0 text = "<INAUDIBLE_SPEECH/>"\n'
         ).encode()
         segments = acquire_pilot.parse_textgrid(content, "Doctor")
         self.assertEqual(len(segments), 1)

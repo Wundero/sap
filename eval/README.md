@@ -217,11 +217,12 @@ target/debug/sap-asr-eval e2e \
 
 Every selected item is uploaded as a file in bounded chunks with streaming checksum
 verification, so long recordings do not need to fit in one request. `e2e` applies the same
-evaluation allowed-use filter and `--strict` behavior as `run`. Live sessions are
-also covered over the session WebSocket for the selected quick subset (or the first
-selected item when no quick subset applies). A WebM/Opus variant is tested from the
-manifest when present, otherwise the first short item is transcoded to WebM/Opus with
-`ffmpeg`; long corpus specs request generated `webm_opus` variants as well. When a
+evaluation allowed-use filter and `--strict` behavior as `run`. Items with a reference
+`speaker_count` pass that bound to processing policy as `min_speakers`/`max_speakers`.
+Live sessions are also covered over the session WebSocket for the selected quick subset
+(or the first selected item when no quick subset applies). A WebM/Opus variant is tested
+from the manifest when present, otherwise the first short item is transcoded to WebM/Opus
+with `ffmpeg`; long corpus specs request generated `webm_opus` variants as well. When a
 selected item has timed multi-speaker reference turns, the run enrolls each reference
 speaker through `/v1/speakers` and a reference-turn audio sample, transcribes the
 recording with matching restricted to those enrolled speakers, and checks the resolved
@@ -231,15 +232,18 @@ is reported as skipped.
 Results are compared with the reference using allowed margins: word error rate
 (`--max-wer`, default 25%), language, speaker count (`--speaker-count-margin`, default 0),
 speaker turns (`--turn-overlap`, default 0.5) and reference timing (`--timing-margin-ms`,
-default 2000 ms). Structural problems always fail: failed jobs or parts, missing audio,
-empty transcripts, and output times that are out of order or past the audio end. The
-report names every failed recording and the stage that failed; `--json` prints the
-structured report and `--report-output` saves it. The saved `--output` is a standard run
-record, so `report`, `compare`, `rescore`, and `check_local_acceptance.py` work with it
-exactly as with single-model runs (#57). Runs save progress after each item and resume by
-default; pass `--overwrite` to start fresh. Each run uses a unique title, speaker id and
-policy marker, writes temporary variants outside the repository, and deletes every
-created recording, speaker, and temporary file when done.
+default 2000 ms). Speaker-turn and enrolled-speaker coverage are evaluated per reference
+speaker so naturally short turns do not need to align individually. Reference timing
+checks that output utterances overlap reference timing within margin; omitted reference
+segments are word errors rather than timing failures. Structural problems always fail:
+failed jobs or parts, missing audio, empty transcripts, and output times that are out of
+order or past the audio end. The report names every failed recording and the stage that
+failed; `--json` prints the structured report and `--report-output` saves it. The saved
+`--output` is a standard run record, so `report`, `compare`, `rescore`, and
+`check_local_acceptance.py` work with it exactly as with single-model runs (#57). Runs save
+progress after each item and resume by default; pass `--overwrite` to start fresh. Each run
+uses a unique title, speaker id and policy marker, writes temporary variants outside the
+repository, and deletes every created recording, speaker, and temporary file when done.
 
 Expect these runs to fail on long audio or WebM/Opus until #20 and #21 are fixed. The
 full corpus includes the composed long recordings; the #29 long-session scenario runs

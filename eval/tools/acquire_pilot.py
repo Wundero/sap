@@ -1195,8 +1195,7 @@ def parse_textgrid(content, speaker):
         start = float(match.group(1))
         end = float(match.group(2))
         words = match.group(3).replace('\\"', '"')
-        words = re.sub(r"<UNIN[^>]*>", " ", words)
-        words = re.sub(r"</?UNSURE>", "", words)
+        words = re.sub(r"<[^>]*>", " ", words)
         words = re.sub(r"\s+", " ", words).strip()
         if not words:
             continue

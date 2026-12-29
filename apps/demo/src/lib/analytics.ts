@@ -64,8 +64,8 @@ export interface CostRates {
 export interface CostItem {
   key: "final" | "live" | "local";
   label: string;
-  audioMs: number;
-  minutes: number;
+  audioMs: number | null;
+  minutes: number | null;
   ratePerMinute: number | null;
   cost: number | null;
 }
@@ -79,35 +79,38 @@ export function calculateCost(
     {
       key: "final",
       label: "Final processing",
-      audioMs: handling.finalAudioMs ?? 0,
+      audioMs: handling.finalAudioMs,
       rate: rates.finalAudioMinute,
     },
     {
       key: "live",
       label: "Server live transcription",
-      audioMs: handling.serverLiveAudioMs ?? 0,
+      audioMs: handling.serverLiveAudioMs,
       rate: rates.liveAudioMinute,
     },
     {
       key: "local",
       label: "On-device drafting",
-      audioMs: handling.localDraftAudioMs ?? 0,
+      audioMs: handling.localDraftAudioMs,
       rate: rates.localDraftMinute,
     },
   ] as const;
 
   const items: CostItem[] = definitions.map((definition) => {
-    const minutes = definition.audioMs / 60_000;
+    const audioMs = definition.audioMs ?? null;
+    const minutes = audioMs === null ? null : audioMs / 60_000;
     const cost =
-      definition.audioMs === 0
-        ? 0
-        : definition.rate === null
-          ? null
-          : minutes * definition.rate;
+      audioMs === null
+        ? null
+        : audioMs === 0
+          ? 0
+          : definition.rate === null || minutes === null
+            ? null
+            : minutes * definition.rate;
     return {
       key: definition.key,
       label: definition.label,
-      audioMs: definition.audioMs,
+      audioMs,
       minutes,
       ratePerMinute: definition.rate,
       cost,

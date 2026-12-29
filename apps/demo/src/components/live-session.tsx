@@ -17,14 +17,14 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { splitLiveAudio, type MetricsPatch } from "@/lib/analytics";
-import { patchRun } from "@/lib/client/api";
+import { patchRun, startRunHeartbeat } from "@/lib/client/api";
 import {
   instrumentProvider,
   loadLocalModel,
   type LoadedLocalModel,
 } from "@/lib/client/local-model";
 import { errorText } from "@/lib/client/run-flows";
-import { browserSap } from "@/lib/client/sap";
+import { browserSap, type BrowserSap } from "@/lib/client/sap";
 import type { PublicConfig, RunDto } from "@/lib/client/types";
 import { buildPolicy, type RunConfig } from "@/lib/domain";
 
@@ -60,9 +60,14 @@ export function LiveSession({
   const [elapsedMs, setElapsedMs] = useState(0);
 
   const startedRef = useRef(false);
+  const mountedRef = useRef(true);
+  const finalizingRef = useRef(false);
   const controllerRef = useRef<LiveRecordingController | null>(null);
+  const startPromiseRef = useRef<Promise<void> | null>(null);
+  const sapRef = useRef<BrowserSap | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const cancelledRef = useRef(false);
+  const stopHeartbeatRef = useRef<(() => void) | null>(null);
   const startAtRef = useRef(0);
   const fallbackAtRef = useRef<string | undefined>(undefined);
   const actualDraftSourceRef = useRef<"server" | "local">("server");
@@ -73,32 +78,172 @@ export function LiveSession({
   const firstLocalEventRef = useRef(false);
   const firstServerEventRef = useRef(false);
 
-  useEffect(() => {
-    if (startedRef.current) return;
-    startedRef.current = true;
+  function stopHeartbeat() {
+    stopHeartbeatRef.current?.();
+    stopHeartbeatRef.current = null;
+  }
+
+  function report(patch: Parameters<typeof patchRun>[1]) {
+    return patchRun(run.id, patch).catch(() => undefined);
+  }
+
+  function collectDraft(update: LocalTranscriptUpdate) {
+    draftCountRef.current += 1;
+    lastDraftAtRef.current = new Date().toISOString();
+    const key = update.draftId ?? `${update.startMs}:${update.endMs}`;
+    setLocalDrafts((previous) => {
+      const next = previous.filter((draft) => draft.key !== key);
+      next.push({ ...update, key });
+      return next.sort((a, b) => a.startMs - b.startMs);
+    });
+    if (!firstLocalEventRef.current) {
+      firstLocalEventRef.current = true;
+      void report({ event: { type: "first_local_draft" } });
+    }
+  }
+
+  async function closeLoadedModel() {
+    const loaded = modelRef.current;
+    modelRef.current = null;
+    await Promise.resolve(loaded?.instance.close?.()).catch(() => undefined);
+  }
+
+  /**
+   * Ends this capture attempt exactly once. A recording that reached SAP is
+   * finalized even when the page is left; work SAP already accepted is never
+   * marked failed by a bookkeeping error.
+   */
+  async function finalizeLive({ cancelled }: { cancelled: boolean }) {
+    if (finalizingRef.current) return;
+    finalizingRef.current = true;
+    stopHeartbeat();
+    abortRef.current?.abort();
+
+    if (startPromiseRef.current) {
+      await startPromiseRef.current.catch(() => undefined);
+    }
+    const controller = controllerRef.current;
+    const recordingId = controller?.recordingId ?? null;
+
+    if (!controller || !recordingId) {
+      await closeLoadedModel();
+      await report({
+        status: "cancelled",
+        event: {
+          type: "cancelled",
+          data: { stage: "preparing", ...(cancelled ? {} : { reason: "navigated_away" }) },
+        },
+      });
+      if (mountedRef.current) onCaptureEnd(run.id);
+      return;
+    }
+
+    const sap = sapRef.current ?? browserSap(publicConfig);
+    if (cancelled) {
+      try {
+        await controller.stop();
+      } catch {
+        // The SAP recording is deleted below even if finalizing was interrupted.
+      }
+      await sap.recordings.delete(recordingId).catch(() => undefined);
+      await report({
+        status: "cancelled",
+        sapRecordingId: recordingId,
+        event: { type: "cancelled", data: { stage: "startup" } },
+      });
+      if (mountedRef.current) onCaptureEnd(run.id);
+      return;
+    }
+
+    const stopAt = Date.now();
+    const startAt = startAtRef.current || stopAt;
+    const durationMs = Math.max(0, stopAt - startAt);
+    try {
+      const snapshot = await controller.stop();
+      const fallbackAtIso = fallbackAtRef.current;
+      const fallbackAtMs = fallbackAtIso
+        ? Date.parse(fallbackAtIso)
+        : undefined;
+      const split =
+        actualDraftSourceRef.current === "local"
+          ? splitLiveAudio("local", startAt, stopAt, fallbackAtMs)
+          : splitLiveAudio("server", startAt, stopAt);
+      const metrics: MetricsPatch = {
+        audio: { durationMs, channels: 1, mediaType: "audio/webm" },
+        handling: { finalAudioMs: durationMs, ...split },
+        localDraft: {
+          ...(config.localModelId ? { modelId: config.localModelId } : {}),
+          ...(modelRef.current ? { loadMs: modelRef.current.loadMs } : {}),
+          draftCount: draftCountRef.current,
+          ...(lastDraftAtRef.current
+            ? { lastDraftAt: lastDraftAtRef.current }
+            : {}),
+          ...(fallbackAtIso ? { fallbackAt: fallbackAtIso } : {}),
+          ...(loadFailureRef.current
+            ? { fallbackReason: loadFailureRef.current }
+            : {}),
+        },
+      };
+      const jobId =
+        snapshot.parts
+          ?.map((part) => part.job_id)
+          .find((id): id is string => Boolean(id)) ?? undefined;
+      try {
+        await patchRun(run.id, {
+          status: "processing",
+          sapRecordingId: recordingId,
+          ...(jobId ? { sapJobId: jobId } : {}),
+          submittedAt: new Date().toISOString(),
+          metrics,
+          event: {
+            type: "capture_stopped",
+            data: {
+              durationMs,
+              localDraftAudioMs: split.localDraftAudioMs,
+              serverLiveAudioMs: split.serverLiveAudioMs,
+            },
+          },
+        });
+      } catch (error) {
+        // Finalization succeeded in SAP. Leave the run non-terminal so the
+        // server can reconcile the recording by its stored id.
+        await report({
+          error: errorText(error),
+          event: {
+            type: "bookkeeping_error",
+            data: { message: errorText(error) },
+          },
+        });
+      }
+    } catch (error) {
+      // Do not fail SAP-accepted work. Reconciliation or the stale sweep will
+      // decide if SAP never received a finalized recording.
+      await report({
+        sapRecordingId: recordingId,
+        error: errorText(error),
+        event: {
+          type: "bookkeeping_error",
+          data: { message: errorText(error) },
+        },
+      });
+      if (mountedRef.current) {
+        toast.error("Could not finalize live recording", {
+          description: errorText(error),
+        });
+      }
+    } finally {
+      if (mountedRef.current) onCaptureEnd(run.id);
+    }
+  }
+
+  async function begin() {
+    stopHeartbeatRef.current = startRunHeartbeat(run.id);
     const sap = browserSap(publicConfig);
+    sapRef.current = sap;
     const abort = new AbortController();
     abortRef.current = abort;
 
-    const report = (patch: Parameters<typeof patchRun>[1]) =>
-      patchRun(run.id, patch).catch(() => undefined);
-
-    function collectDraft(update: LocalTranscriptUpdate) {
-      draftCountRef.current += 1;
-      lastDraftAtRef.current = new Date().toISOString();
-      const key = update.draftId ?? `${update.startMs}:${update.endMs}`;
-      setLocalDrafts((previous) => {
-        const next = previous.filter((draft) => draft.key !== key);
-        next.push({ ...update, key });
-        return next.sort((a, b) => a.startMs - b.startMs);
-      });
-      if (!firstLocalEventRef.current) {
-        firstLocalEventRef.current = true;
-        void report({ event: { type: "first_local_draft" } });
-      }
-    }
-
-    async function begin() {
+    try {
       let provider: LocalTranscriberInstance | undefined;
       if (config.draftSource === "local" && config.localModelId) {
         try {
@@ -151,92 +296,121 @@ export function LiveSession({
 
       if (cancelledRef.current) return;
 
-      try {
-        const controller = new LiveRecordingController(sap.recordings, {
-          policy: buildPolicy(config),
-          codec: "opus",
-          timesliceMs: 250,
-          ...(provider
-            ? {
-                draftMode: "client",
-                localTranscription: {
-                  modelId: config.localModelId,
-                  language: config.language,
-                  provider,
-                },
-              }
-            : { draftMode: "server" }),
-        });
-        controllerRef.current = controller;
-
-        controller.subscribe((state) => {
-          if (state.transcript) {
-            setServerTranscript(state.transcript as unknown as Transcript);
-            if (!firstServerEventRef.current) {
-              firstServerEventRef.current = true;
-              void report({ event: { type: "first_server_draft" } });
-            }
-          }
-          setModeLabel(
-            state.localTranscription === "disabled"
-              ? loadFailureRef.current
-                ? "fallback"
-                : "server"
-              : state.localTranscription,
-          );
-          if (
-            state.localTranscription === "fallback" &&
-            actualDraftSourceRef.current === "local" &&
-            fallbackAtRef.current === undefined
-          ) {
-            fallbackAtRef.current = new Date().toISOString();
-            const reason = state.error ?? "On-device drafting lagged or failed";
-            setFallbackNote(reason);
-            toast.warning("Switched to server live drafts", {
-              description: reason,
-            });
-            void report({
-              metrics: {
-                localDraft: {
-                  fallbackAt: fallbackAtRef.current,
-                  fallbackReason: reason,
-                },
+      const controller = new LiveRecordingController(sap.recordings, {
+        policy: buildPolicy(config),
+        codec: "opus",
+        timesliceMs: 250,
+        ...(provider
+          ? {
+              draftMode: "client",
+              localTranscription: {
+                modelId: config.localModelId,
+                language: config.language,
+                provider,
               },
-              event: { type: "fallback", data: { reason } },
-            });
-          }
-        });
+            }
+          : { draftMode: "server" }),
+      });
+      controllerRef.current = controller;
 
-        startAtRef.current = Date.now();
-        await controller.start();
-        if (cancelledRef.current) return;
-        const recordingId = controller.recordingId;
-        if (recordingId) {
-          await report({
-            status: "recording",
-            sapRecordingId: recordingId,
-            event: { type: "capture_started" },
+      controller.subscribe((state) => {
+        if (state.transcript) {
+          setServerTranscript(state.transcript as unknown as Transcript);
+          if (!firstServerEventRef.current) {
+            firstServerEventRef.current = true;
+            void report({ event: { type: "first_server_draft" } });
+          }
+        }
+        setModeLabel(
+          state.localTranscription === "disabled"
+            ? loadFailureRef.current
+              ? "fallback"
+              : "server"
+            : state.localTranscription,
+        );
+        if (
+          state.localTranscription === "fallback" &&
+          actualDraftSourceRef.current === "local" &&
+          fallbackAtRef.current === undefined
+        ) {
+          fallbackAtRef.current = new Date().toISOString();
+          const reason = state.error ?? "On-device drafting lagged or failed";
+          setFallbackNote(reason);
+          toast.warning("Switched to server live drafts", {
+            description: reason,
+          });
+          void report({
+            metrics: {
+              localDraft: {
+                fallbackAt: fallbackAtRef.current,
+                fallbackReason: reason,
+              },
+            },
+            event: { type: "fallback", data: { reason } },
           });
         }
-        setPhase("recording");
-      } catch (error) {
-        if (cancelledRef.current) return;
+      });
+
+      startAtRef.current = Date.now();
+      const startPromise = controller.start();
+      startPromiseRef.current = startPromise;
+      await startPromise;
+      if (cancelledRef.current) {
+        // Cancel was pressed while the microphone/stream was starting.
+        finalizingRef.current = false;
+        await finalizeLive({ cancelled: true });
+        return;
+      }
+      if (finalizingRef.current) return;
+      const recordingId = controller.recordingId;
+      if (recordingId) {
         await report({
-          status: "failed",
-          error: errorText(error),
-          event: { type: "failed", data: { message: errorText(error) } },
+          status: "recording",
+          sapRecordingId: recordingId,
+          event: { type: "capture_started" },
         });
+      }
+      if (mountedRef.current) setPhase("recording");
+    } catch (error) {
+      if (cancelledRef.current) {
+        finalizingRef.current = false;
+        await finalizeLive({ cancelled: true });
+        return;
+      }
+      const recordingId = controllerRef.current?.recordingId;
+      if (recordingId) {
+        await sap.recordings.delete(recordingId).catch(() => undefined);
+      }
+      stopHeartbeat();
+      finalizingRef.current = true;
+      await report({
+        status: "failed",
+        error: errorText(error),
+        event: { type: "failed", data: { message: errorText(error) } },
+      });
+      if (mountedRef.current) {
         toast.error("Could not start live recording", {
           description: errorText(error),
         });
         onCaptureEnd(run.id);
       }
     }
+  }
 
-    void begin();
-    return () => {
-      abortRef.current = null;
+  useEffect(() => {
+    mountedRef.current = true;
+    const cleanup = () => {
+      mountedRef.current = false;
+      // Defer so React Strict Mode's immediate remount does not stop a capture.
+      window.setTimeout(() => {
+        if (mountedRef.current) return;
+        void finalizeLive({ cancelled: false });
+      }, 0);
     };
+    if (startedRef.current) return cleanup;
+    startedRef.current = true;
+    void begin();
+    return cleanup;
     // The run id identifies this capture attempt; config is snapshotted for the run.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -250,82 +424,18 @@ export function LiveSession({
     return () => window.clearInterval(timer);
   }, [phase]);
 
-  async function cancelPreparation() {
+  function cancelPreparation() {
     cancelledRef.current = true;
     abortRef.current?.abort();
-    await Promise.resolve(modelRef.current?.instance.close?.()).catch(
-      () => undefined,
-    );
-    await patchRun(run.id, {
-      status: "cancelled",
-      event: { type: "cancelled", data: { stage: "preparing" } },
-    }).catch(() => undefined);
-    onCaptureEnd(run.id);
+    // If the controller exists, begin() is still awaiting start(); it will see
+    // the cancellation and run finalizeLive. Otherwise finalize immediately.
+    if (!controllerRef.current) void finalizeLive({ cancelled: true });
   }
 
   async function stopRecording() {
-    const controller = controllerRef.current;
-    if (!controller) return;
+    if (phase !== "recording") return;
     setPhase("stopping");
-    const stopAt = Date.now();
-    const startAt = startAtRef.current;
-    const durationMs = Math.max(0, stopAt - startAt);
-    try {
-      const snapshot = await controller.stop();
-      const fallbackAtIso = fallbackAtRef.current;
-      const fallbackAtMs = fallbackAtIso
-        ? Date.parse(fallbackAtIso)
-        : undefined;
-      const split =
-        actualDraftSourceRef.current === "local"
-          ? splitLiveAudio("local", startAt, stopAt, fallbackAtMs)
-          : splitLiveAudio("server", startAt, stopAt);
-      const metrics: MetricsPatch = {
-        audio: { durationMs, channels: 1, mediaType: "audio/webm" },
-        handling: { finalAudioMs: durationMs, ...split },
-        localDraft: {
-          ...(config.localModelId ? { modelId: config.localModelId } : {}),
-          ...(modelRef.current ? { loadMs: modelRef.current.loadMs } : {}),
-          draftCount: draftCountRef.current,
-          ...(lastDraftAtRef.current
-            ? { lastDraftAt: lastDraftAtRef.current }
-            : {}),
-          ...(fallbackAtIso ? { fallbackAt: fallbackAtIso } : {}),
-          ...(loadFailureRef.current
-            ? { fallbackReason: loadFailureRef.current }
-            : {}),
-        },
-      };
-      const jobId =
-        snapshot.parts
-          ?.map((part) => part.job_id)
-          .find((id): id is string => Boolean(id)) ?? undefined;
-      await patchRun(run.id, {
-        status: "processing",
-        ...(jobId ? { sapJobId: jobId } : {}),
-        submittedAt: new Date().toISOString(),
-        metrics,
-        event: {
-          type: "capture_stopped",
-          data: {
-            durationMs,
-            localDraftAudioMs: split.localDraftAudioMs,
-            serverLiveAudioMs: split.serverLiveAudioMs,
-          },
-        },
-      });
-    } catch (error) {
-      await patchRun(run.id, {
-        status: "failed",
-        error: errorText(error),
-        event: { type: "failed", data: { message: errorText(error) } },
-      }).catch(() => undefined);
-      toast.error("Could not finalize live recording", {
-        description: errorText(error),
-      });
-    } finally {
-      onCaptureEnd(run.id);
-    }
+    await finalizeLive({ cancelled: false });
   }
 
   const downloadFraction = progress?.fraction;

@@ -36,6 +36,21 @@ place. Selecting the same file again then produced no change event, so the next 
 failed validation. The workbench keeps the selected file after submission, which fixes
 the same-file case and makes repeated runs convenient.
 
+## Settled work must outlive the page and bookkeeping errors
+
+Review found lifecycle traps worth preserving in the design. Active capture/upload now
+heartbeats the run so the 30-minute stale sweep cannot fail it mid-session. Runs left in
+`recording`/`uploading` with a SAP recording id stay reconcilable, and SAP state is read
+before the stale sweep, covering the window where SAP finalized but the client PATCH was
+lost. Browser failures after SAP accepted or finalized work no longer mark the run failed;
+the server refuses client `failed`/`cancelled` transitions for queued/processing runs or
+runs with a job id. Live capture finalizes on navigation away, while clip capture cancels
+before submission. React Strict Mode's simulated unmount exposed a subtle bug in that
+cleanup: the second effect setup returned early without registering cleanup, so the real
+unmount leaked the microphone. Both effects now always return the same cleanup function
+and defer the unmount action one tick to distinguish Strict Mode remounts from real
+unmounts.
+
 ## Verified and unverified
 
 Verified with the demo Postgres: schema migrations, repositories, configuration

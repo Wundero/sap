@@ -8,7 +8,7 @@ import { isTerminal, type RunStatus } from "../domain";
 import type { RunEventRow, RunRow } from "../db/schema";
 
 export interface SapGateway {
-  createJob(audioId: string, policy: TranscribePolicy): Promise<{ id: string }>;
+  createJob(audioId: string, policy: TranscribePolicy, idempotencyKey?: string): Promise<{ id: string }>;
   getRecording(id: string): Promise<Recording>;
   getTranscript(id: string): Promise<RecordingTranscript>;
   getJob(id: string): Promise<Job>;
@@ -89,6 +89,16 @@ export async function reconcileRun(
           completedAt: now,
           events: [{ type: "failed", at: now, data: { source: "recording" } }],
         };
+      }
+      // An active browser capture/upload can be reconciled without advancing it.
+      if (recording.status === "recording" && run.status === "recording") {
+        return { changed: false, status: run.status, error: null, events: [] };
+      }
+      if (recording.status === "uploading" && run.status === "uploading") {
+        return { changed: false, status: run.status, error: null, events: [] };
+      }
+      if (run.status === "processing" && recording.status !== "queued") {
+        return { changed: false, status: run.status, error: null, events: [] };
       }
       const processing: RunStatus =
         recording.status === "queued" ? "queued" : "processing";

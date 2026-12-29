@@ -4,22 +4,49 @@ import {
   mimeTypeForCodec,
 } from "@sam-audio/client-sdk";
 
+export const CAPTURE_CANCELLED = "Capture cancelled";
+
 export class ClipRecorder {
   private stream: MediaStream | null = null;
   private capture: AudioCapture | null = null;
   private chunks: Blob[] = [];
+  private cancelled = false;
 
   async start(): Promise<void> {
     if (this.capture) return;
-    this.stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    this.cancelled = false;
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (this.cancelled) {
+      stream.getTracks().forEach((track) => track.stop());
+      throw new Error(CAPTURE_CANCELLED);
+    }
+    this.stream = stream;
     this.chunks = [];
     const capture = new AudioCapture(
-      this.stream,
+      stream,
       (chunk) => this.chunks.push(chunk),
       { timesliceMs: 250, mimeType: mimeTypeForCodec("opus") },
     );
     this.capture = capture;
-    await capture.start();
+    try {
+      await capture.start();
+    } catch (error) {
+      if (this.capture === capture) this.capture = null;
+      stream.getTracks().forEach((track) => track.stop());
+      if (this.stream === stream) this.stream = null;
+      throw error;
+    }
+    if (this.cancelled) {
+      try {
+        await capture.stop();
+      } catch {
+        // Capture was cancelled while MediaRecorder was starting.
+      }
+      stream.getTracks().forEach((track) => track.stop());
+      if (this.capture === capture) this.capture = null;
+      if (this.stream === stream) this.stream = null;
+      throw new Error(CAPTURE_CANCELLED);
+    }
   }
 
   get mimeType(): string {
@@ -30,15 +57,19 @@ export class ClipRecorder {
     const capture = this.capture;
     if (!capture) throw new Error("Capture has not started");
     this.capture = null;
-    const finalChunks = await capture.stop();
-    this.stream?.getTracks().forEach((track) => track.stop());
-    this.stream = null;
-    return new Blob([...this.chunks, ...finalChunks], {
-      type: capture.mimeType || this.chunks[0]?.type || "audio/webm",
-    });
+    try {
+      const finalChunks = await capture.stop();
+      return new Blob([...this.chunks, ...finalChunks], {
+        type: capture.mimeType || this.chunks[0]?.type || "audio/webm",
+      });
+    } finally {
+      this.stream?.getTracks().forEach((track) => track.stop());
+      this.stream = null;
+    }
   }
 
   async cancel(): Promise<void> {
+    this.cancelled = true;
     try {
       if (this.capture) await this.capture.stop();
     } catch {
@@ -67,7 +98,14 @@ export class WavRecorder {
       { frameMs: 100 },
     );
     this.capture = capture;
-    await capture.start();
+    try {
+      await capture.start();
+    } catch (error) {
+      this.capture = null;
+      this.stream?.getTracks().forEach((track) => track.stop());
+      this.stream = null;
+      throw error;
+    }
   }
 
   async stop(): Promise<Blob> {

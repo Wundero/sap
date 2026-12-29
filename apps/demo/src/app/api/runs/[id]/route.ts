@@ -18,13 +18,14 @@ export async function GET(
   context: { params: Promise<{ id: string }> },
 ) {
   const { id } = await context.params;
-  await failStaleRuns();
   let run = await getRun(id);
   if (!run)
     return NextResponse.json({ error: "Run not found" }, { status: 404 });
   if (isReconcilable(run)) {
     run = await reconcileStoredRun(run).catch(() => run);
   }
+  await failStaleRuns();
+  run = (await getRun(id)) ?? run;
   return NextResponse.json({ run, events: await getRunEvents(id) });
 }
 
@@ -53,8 +54,25 @@ export async function PATCH(
     );
   }
 
-  const patch: RunProgressPatch = {};
   const body = parsed.data;
+  const acceptedBySap =
+    current.sapJobId !== null ||
+    current.status === "queued" ||
+    current.status === "processing";
+  if (
+    acceptedBySap &&
+    (body.status === "failed" || body.status === "cancelled")
+  ) {
+    return NextResponse.json(
+      {
+        error:
+          "SAP already accepted this work; it cannot be failed or cancelled from the browser",
+      },
+      { status: 409 },
+    );
+  }
+
+  const patch: RunProgressPatch = {};
   if (body.status !== undefined) patch.status = body.status;
   if (body.sapRecordingId !== undefined)
     patch.sapRecordingId = body.sapRecordingId;
@@ -68,6 +86,12 @@ export async function PATCH(
     patch.submittedAt === undefined
   ) {
     patch.submittedAt = new Date();
+  }
+  if (
+    (body.status === "failed" || body.status === "cancelled") &&
+    current.completedAt === null
+  ) {
+    patch.completedAt = new Date();
   }
 
   const run = await updateRunProgress(id, patch);

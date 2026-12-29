@@ -137,9 +137,11 @@ Pick an input path, configure the final options, and start:
   the SAP job using the server SDK. You can launch several uploads at once.
 
 Only one microphone capture can run at a time. Earlier final processing never blocks a new
-run. Closing the tab stops any capture or upload in progress; already-submitted jobs
-continue in SAP. A run that never reached an SAP job and has had no browser update for 30
-minutes is shown as failed because its capture/upload was interrupted.
+run. Closing the tab stops any capture or upload in progress; leaving the Workbench page
+for another in-app page finalizes an active live capture and discards a clip before it was
+uploaded. Already-submitted jobs continue in SAP. Active captures and uploads heartbeat
+the run; one that never reached an SAP job and has had no browser update for 30 minutes is
+shown as failed because its capture/upload was interrupted.
 
 ### Runs and run detail
 

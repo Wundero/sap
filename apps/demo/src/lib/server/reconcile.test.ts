@@ -127,6 +127,38 @@ describe("reconcileRun", () => {
     expect(result.changed).toBe(false);
   });
 
+  test("does not advance a live recording while SAP still reports recording", async () => {
+    const result = await reconcileRun(
+      run({ status: "recording" }),
+      gateway({ getRecording: async () => recording({ status: "recording" }) }),
+    );
+    expect(result.changed).toBe(false);
+    expect(result.status).toBe("recording");
+  });
+
+  test("does not advance an active upload while SAP still reports uploading", async () => {
+    const result = await reconcileRun(
+      run({ status: "uploading" }),
+      gateway({ getRecording: async () => recording({ status: "uploading" }) }),
+    );
+    expect(result.changed).toBe(false);
+    expect(result.status).toBe("uploading");
+  });
+
+  test("reconciles a final transcript left in recording state after a lost PATCH", async () => {
+    const final = transcript("ready");
+    const result = await reconcileRun(
+      run({ status: "uploading" }),
+      gateway({
+        getRecording: async () => recording({ status: "ready" }),
+        getTranscript: async () => final,
+      }),
+    );
+    expect(result.status).toBe("ready");
+    expect(result.transcript).toBe(final);
+    expect(result.changed).toBe(true);
+  });
+
   test("preserves the run when SAP is unavailable", async () => {
     const result = await reconcileRun(
       run(),

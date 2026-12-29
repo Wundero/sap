@@ -102,6 +102,12 @@ describe("calculateCost", () => {
     expect(result.total).toBe(0);
   });
 
+  test("treats a missing measurement as a gap rather than zero", () => {
+    const result = calculateCost({}, { currency: "USD", finalAudioMinute: 0.02, liveAudioMinute: 0.01, localDraftMinute: 0 });
+    expect(result.items.map((item) => item.cost)).toEqual([null, null, null]);
+    expect(result.total).toBeNull();
+  });
+
   test("explicit zero is priced and distinct from null", () => {
     const result = calculateCost(
       { handling: { finalAudioMs: 60_000, localDraftAudioMs: 30_000 } },

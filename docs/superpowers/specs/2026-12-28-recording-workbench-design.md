@@ -67,11 +67,16 @@ the UI usable when it is not.
 ## Lifecycle
 
 Starting creates a run and its feature snapshot. Capture/upload/submission happens in the
-browser. Once SAP accepts the work, the run is independent of that tab. Closing the page
-stops only in-progress capture/upload. Reopening reconciles unfinished runs from stored SAP
-ids. Reconciliation runs on run API requests and while a page polls active runs. Completion
-times are coarse observed polling times. Interrupted pre-submission work is failed or
-cancelled. No app-level retry or resume queue is promised.
+browser. Active captures and uploads heartbeat the run so a long session is not mistaken
+for abandoned work. Once SAP accepts the work, the run is independent of that tab, and a
+lost bookkeeping response never marks accepted work failed; the server reconciles runs that
+still carry a SAP recording id even if their local status is still recording/uploading.
+Closing the page stops only in-progress capture/upload; leaving a live page finalizes an
+active live capture instead of abandoning it, and leaving a clip capture cancels it.
+Reopening reconciles unfinished runs from stored SAP ids. Reconciliation runs on run API
+requests and while a page polls active runs, before the stale sweep. Completion times are
+coarse observed polling times. Interrupted pre-submission work is failed or cancelled. No
+app-level retry or resume queue is promised.
 
 ## Packaging
 

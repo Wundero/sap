@@ -6,8 +6,8 @@ import { toast } from "sonner";
 import { AudioVisualizer } from "@/components/audio-visualizer";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { patchRun } from "@/lib/client/api";
-import { ClipRecorder } from "@/lib/client/media";
+import { patchRun, startRunHeartbeat } from "@/lib/client/api";
+import { CAPTURE_CANCELLED, ClipRecorder } from "@/lib/client/media";
 import { errorText, uploadClipRun } from "@/lib/client/run-flows";
 import { browserSap } from "@/lib/client/sap";
 import type { PublicConfig, RunDto } from "@/lib/client/types";
@@ -36,15 +36,52 @@ export function ClipCapture({
   const recorderRef = useRef<ClipRecorder | null>(null);
   const startedAtRef = useRef(0);
   const startedRef = useRef(false);
+  const mountedRef = useRef(true);
+  const finishingRef = useRef(false);
+  const cancelledRef = useRef(false);
+  const stopHeartbeatRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
-    if (startedRef.current) return;
+    mountedRef.current = true;
+    const cleanup = () => {
+      mountedRef.current = false;
+      window.setTimeout(() => {
+        if (mountedRef.current || finishingRef.current) return;
+        const active = recorderRef.current;
+        if (!active) return;
+        // Navigating away abandons this pre-submission capture.
+        finishingRef.current = true;
+        cancelledRef.current = true;
+        recorderRef.current = null;
+        stopHeartbeatRef.current?.();
+        stopHeartbeatRef.current = null;
+        void active
+          .cancel()
+          .then(() =>
+            patchRun(run.id, {
+              status: "cancelled",
+              event: {
+                type: "cancelled",
+                data: { stage: "recording", reason: "navigated_away" },
+              },
+            }),
+          )
+          .catch(() => undefined);
+      }, 0);
+    };
+
+    if (startedRef.current) return cleanup;
     startedRef.current = true;
+    stopHeartbeatRef.current = startRunHeartbeat(run.id);
     const recorder = new ClipRecorder();
     recorderRef.current = recorder;
     (async () => {
       try {
         await recorder.start();
+        if (cancelledRef.current) {
+          await recorder.cancel();
+          return;
+        }
         startedAtRef.current = Date.now();
         setPhase("recording");
         await patchRun(run.id, {
@@ -52,17 +89,30 @@ export function ClipCapture({
           event: { type: "capture_started" },
         }).catch(() => undefined);
       } catch (error) {
+        if (
+          cancelledRef.current ||
+          errorText(error) === CAPTURE_CANCELLED
+        ) {
+          return;
+        }
+        stopHeartbeatRef.current?.();
+        stopHeartbeatRef.current = null;
+        recorderRef.current = null;
         await patchRun(run.id, {
           status: "failed",
           error: errorText(error),
           event: { type: "failed", data: { message: errorText(error) } },
         }).catch(() => undefined);
-        toast.error("Could not start recording", {
-          description: errorText(error),
-        });
-        onCaptureEnd(run.id);
+        if (mountedRef.current) {
+          toast.error("Could not start recording", {
+            description: errorText(error),
+          });
+          onCaptureEnd(run.id);
+        }
       }
     })();
+
+    return cleanup;
     // Start exactly once for this capture attempt.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -77,37 +127,51 @@ export function ClipCapture({
   }, [phase]);
 
   async function cancel() {
-    await recorderRef.current?.cancel();
+    const recorder = recorderRef.current;
+    if (!recorder || finishingRef.current) return;
+    finishingRef.current = true;
+    cancelledRef.current = true;
+    recorderRef.current = null;
+    stopHeartbeatRef.current?.();
+    stopHeartbeatRef.current = null;
+    await recorder.cancel();
     await patchRun(run.id, {
       status: "cancelled",
       event: { type: "cancelled", data: { stage: "recording" } },
     }).catch(() => undefined);
-    onCaptureEnd(run.id);
+    if (mountedRef.current) onCaptureEnd(run.id);
   }
 
   async function stop() {
     const recorder = recorderRef.current;
-    if (!recorder) return;
+    if (!recorder || finishingRef.current) return;
+    finishingRef.current = true;
+    recorderRef.current = null;
     setPhase("stopping");
     try {
       const blob = await recorder.stop();
+      const durationMs = Date.now() - startedAtRef.current;
       const sap = browserSap(publicConfig);
       toast.info("Uploading clip in the background", {
         description:
           "You can start another capture now; final processing continues independently.",
       });
-      void uploadClipRun({ run, config, sap, blob });
+      void uploadClipRun({ run, config, sap, blob, durationMs });
     } catch (error) {
       await patchRun(run.id, {
         status: "failed",
         error: errorText(error),
         event: { type: "failed", data: { message: errorText(error) } },
       }).catch(() => undefined);
-      toast.error("Could not finish recording", {
-        description: errorText(error),
-      });
+      if (mountedRef.current) {
+        toast.error("Could not finish recording", {
+          description: errorText(error),
+        });
+      }
     } finally {
-      onCaptureEnd(run.id);
+      stopHeartbeatRef.current?.();
+      stopHeartbeatRef.current = null;
+      if (mountedRef.current) onCaptureEnd(run.id);
     }
   }
 

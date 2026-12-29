@@ -163,6 +163,7 @@ export function Workbench() {
   const captureBlocked =
     active !== null &&
     (config.mode === "live" || config.mode === "record-upload");
+  const errorMessages = [...new Set(Object.values(errors).filter(Boolean))];
   const activeRuns = runs.filter(
     (run) => !["ready", "partial", "failed", "cancelled"].includes(run.status),
   );
@@ -191,8 +192,18 @@ export function Workbench() {
             <AlertDescription>{configError}</AlertDescription>
           </Alert>
         ) : null}
-        {errors.config ? (
-          <p className="text-sm text-destructive">{errors.config}</p>
+        {errorMessages.length > 0 ? (
+          <Alert variant="destructive">
+            <CircleAlert />
+            <AlertTitle>Check the configuration</AlertTitle>
+            <AlertDescription>
+              <ul className="list-disc space-y-0.5 pl-4">
+                {errorMessages.map((message) => (
+                  <li key={message}>{message}</li>
+                ))}
+              </ul>
+            </AlertDescription>
+          </Alert>
         ) : null}
         <Button
           size="lg"

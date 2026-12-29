@@ -123,8 +123,9 @@ export function AnalyticsPanel({
                 <Stat
                   label="Fallback"
                   value={
+                    (metrics.handling?.localDraftAudioMs ?? 0) > 0 &&
                     local.fallbackAt
-                      ? "Used"
+                      ? "Mid-run"
                       : local.fallbackReason
                         ? "At load"
                         : "No"
@@ -201,7 +202,7 @@ export function AnalyticsPanel({
                     <tr key={item.key} className="border-b last:border-0">
                       <td className="py-2">{item.label}</td>
                       <td className="py-2 text-right font-mono tabular-nums">
-                        {formatDuration(item.audioMs)}
+                        {formatDuration(item.audioMs ?? undefined)}
                       </td>
                       <td className="py-2 text-right font-mono tabular-nums">
                         {item.ratePerMinute === null ? (

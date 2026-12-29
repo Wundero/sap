@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { ArrowUpRight, GitCompareArrows } from "lucide-react";
 import { StatusBadge } from "@/components/status-badge";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -56,6 +57,7 @@ export default function ComparePage() {
   const [rates, setRates] = useState<CostRates | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     (async () => {
@@ -66,6 +68,8 @@ export default function ComparePage() {
         ]);
         setRuns(runResult.runs.filter((run) => isTerminal(run.status)));
         setRates(rateResult.rates);
+      } catch (caught) {
+        setError(caught instanceof Error ? caught.message : String(caught));
       } finally {
         setLoaded(true);
       }
@@ -225,6 +229,13 @@ export default function ComparePage() {
           history incomparable.
         </p>
       </div>
+
+      {error ? (
+        <Alert variant="destructive">
+          <AlertTitle>Could not load comparison data</AlertTitle>
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      ) : null}
 
       <Card>
         <CardHeader>

@@ -22,7 +22,6 @@ const createRunSchema = z.object({
 });
 
 export async function GET() {
-  await failStaleRuns();
   const initial = await listRuns();
   const active = initial.filter(isReconcilable);
   if (active.length > 0) {
@@ -30,6 +29,8 @@ export async function GET() {
       active.map((run) => reconcileStoredRun(run).catch(() => run)),
     );
   }
+  // Reconcile first so SAP-finalized work is never swept as abandoned.
+  await failStaleRuns();
   const runs = await listRuns();
   return NextResponse.json({ runs });
 }

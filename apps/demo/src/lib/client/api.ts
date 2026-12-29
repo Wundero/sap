@@ -62,6 +62,14 @@ export const getRuns = () => api<{ runs: RunDto[] }>("/api/runs");
 export const getRun = (id: string) =>
   api<{ run: RunDto; events: RunEventDto[] }>(`/api/runs/${id}`);
 
+/** Keep an active browser capture/upload from being swept as abandoned. */
+export function startRunHeartbeat(id: string, intervalMs = 15_000): () => void {
+  const timer = window.setInterval(() => {
+    void patchRun(id, {}).catch(() => undefined);
+  }, intervalMs);
+  return () => window.clearInterval(timer);
+}
+
 export const createRun = (input: { title?: string; config: RunConfig }) =>
   api<{ run: RunDto }>("/api/runs", {
     method: "POST",

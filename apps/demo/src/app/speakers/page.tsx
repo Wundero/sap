@@ -48,6 +48,7 @@ export default function SpeakersPage() {
   const [busySample, setBusySample] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const recorderRef = useRef<WavRecorder | null>(null);
+  const recordingSpeakerIdRef = useRef<string | null>(null);
   const timerRef = useRef<number | null>(null);
   const startedAtRef = useRef(0);
   const autoStopRef = useRef<number | null>(null);
@@ -139,14 +140,18 @@ export default function SpeakersPage() {
     }
   }
 
-  async function addSample(blob: Blob, contentType = "audio/wav") {
-    if (!publicConfig || !detail) return;
+  async function addSample(
+    blob: Blob,
+    contentType: string,
+    speakerId: string,
+  ) {
+    if (!publicConfig) return;
     setBusySample(true);
     try {
-      await browserSap(publicConfig).speakers.addSample(detail.id, blob, {
+      await browserSap(publicConfig).speakers.addSample(speakerId, blob, {
         contentType,
       });
-      await selectSpeaker(detail.id);
+      await selectSpeaker(speakerId);
       await refreshList();
       toast.success("Snippet added");
     } catch (caught) {
@@ -166,8 +171,10 @@ export default function SpeakersPage() {
       toast.error("This browser cannot capture microphone audio");
       return;
     }
+    const targetSpeakerId = detail.id;
     const recorder = new WavRecorder();
     recorderRef.current = recorder;
+    recordingSpeakerIdRef.current = targetSpeakerId;
     try {
       await recorder.start();
       startedAtRef.current = Date.now();
@@ -182,6 +189,8 @@ export default function SpeakersPage() {
         SNIPPET_MAX_MS,
       );
     } catch (caught) {
+      recorderRef.current = null;
+      recordingSpeakerIdRef.current = null;
       toast.error("Could not start snippet capture", {
         description: errorText(caught),
       });
@@ -194,13 +203,17 @@ export default function SpeakersPage() {
     timerRef.current = null;
     autoStopRef.current = null;
     setRecording(false);
+    const targetSpeakerId = recordingSpeakerIdRef.current;
     try {
       const blob = await recorderRef.current?.stop();
-      if (blob && blob.size > 44) await addSample(blob, "audio/wav");
+      if (blob && blob.size > 44 && targetSpeakerId) {
+        await addSample(blob, "audio/wav", targetSpeakerId);
+      }
     } catch (caught) {
       toast.error("Could not save snippet", { description: errorText(caught) });
     } finally {
       recorderRef.current = null;
+      recordingSpeakerIdRef.current = null;
     }
   }
 
@@ -213,7 +226,8 @@ export default function SpeakersPage() {
       toast.error("Use a WAV file for snippets");
       return;
     }
-    await addSample(file, "audio/wav");
+    if (!detail) return;
+    await addSample(file, "audio/wav", detail.id);
   }
 
   async function removeSample(sampleId: string) {
@@ -317,7 +331,7 @@ export default function SpeakersPage() {
               </div>
               <Button
                 className="w-full"
-                disabled={creating || !publicConfig}
+                disabled={creating || !publicConfig || recording}
                 onClick={() => void createSpeaker()}
               >
                 {creating ? (
@@ -355,7 +369,8 @@ export default function SpeakersPage() {
                   >
                     <button
                       type="button"
-                      className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-muted/50"
+                      disabled={recording}
+                      className="flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-muted/50 disabled:pointer-events-none disabled:opacity-60"
                       onClick={() => void selectSpeaker(speaker.id)}
                     >
                       <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted">
@@ -375,6 +390,7 @@ export default function SpeakersPage() {
                       variant="ghost"
                       size="icon-sm"
                       aria-label="Delete speaker"
+                      disabled={recording}
                       onClick={() => void removeSpeaker(speaker)}
                     >
                       <Trash2 />
@@ -447,10 +463,11 @@ export default function SpeakersPage() {
                 <div className="flex flex-wrap items-center gap-3">
                   <label
                     htmlFor="wav-upload"
-                    aria-disabled={busySample}
+                    aria-disabled={busySample || recording}
                     className={cn(
                       buttonVariants({ variant: "outline", size: "sm" }),
-                      busySample && "pointer-events-none opacity-50",
+                      (busySample || recording) &&
+                        "pointer-events-none opacity-50",
                     )}
                   >
                     <Upload /> Upload WAV
@@ -460,7 +477,7 @@ export default function SpeakersPage() {
                     type="file"
                     accept=".wav,audio/wav,audio/x-wav"
                     className="sr-only"
-                    disabled={busySample}
+                    disabled={busySample || recording}
                     onChange={(event) => {
                       const chosen = event.target.files?.[0];
                       event.target.value = "";

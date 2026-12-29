@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { ArrowUpRight, Plus } from "lucide-react";
 import { StatusBadge } from "@/components/status-badge";
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -50,10 +51,14 @@ export default function RunsPage() {
   const [runs, setRuns] = useState<RunDto[]>([]);
   const [filter, setFilter] = useState<Filter>("all");
   const [loaded, setLoaded] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
       setRuns((await getRuns()).runs);
+      setError(null);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : String(caught));
     } finally {
       setLoaded(true);
     }
@@ -94,6 +99,13 @@ export default function RunsPage() {
           <Plus /> New run
         </Button>
       </div>
+
+      {error ? (
+        <Alert variant="destructive">
+          <AlertTitle>Could not refresh runs</AlertTitle>
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      ) : null}
 
       <Card>
         <CardHeader className="border-b bg-muted/30">

@@ -175,6 +175,14 @@ export default function RunDetailPage() {
         </Button>
       </div>
 
+      {error ? (
+        <Alert variant="destructive">
+          <AlertTriangle />
+          <AlertTitle>Could not refresh this run</AlertTitle>
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      ) : null}
+
       {run.error ? (
         <Alert variant="destructive">
           <AlertTriangle />

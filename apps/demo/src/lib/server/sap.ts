@@ -37,8 +37,11 @@ function client() {
 }
 
 export const sapGateway: SapGateway = {
-  async createJob(audioId: string, policy: TranscribePolicy) {
-    const created = await client().jobs.create({ audio_id: audioId, policy });
+  async createJob(audioId: string, policy: TranscribePolicy, idempotencyKey?: string) {
+    const created = await client().jobs.create(
+      { audio_id: audioId, policy },
+      idempotencyKey ? { idempotencyKey } : {},
+    );
     return { id: created.id };
   },
   getRecording(id) {
@@ -59,8 +62,15 @@ export const sapGateway: SapGateway = {
   },
 };
 
-export function isReconcilable(run: Pick<RunRow, "status">): boolean {
-  return run.status === "queued" || run.status === "processing";
+export function isReconcilable(
+  run: Pick<RunRow, "status" | "sapRecordingId">,
+): boolean {
+  if (run.status === "queued" || run.status === "processing") return true;
+  // A tab can disappear after SAP finalized but before the client PATCHed processing.
+  return (
+    (run.status === "recording" || run.status === "uploading") &&
+    run.sapRecordingId !== null
+  );
 }
 
 const inFlight = new Map<string, Promise<RunRow>>();

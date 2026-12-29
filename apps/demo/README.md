@@ -186,6 +186,8 @@ talk to SAP. Do not log or expose that endpoint beyond a trusted local machine.
 
 ```bash
 bun run --cwd apps/demo test
+# Database-backed repository and reconciliation tests:
+TEST_DATABASE_URL=postgres://demo:demo@localhost:55432/demo bun run --cwd apps/demo test
 bun run --cwd apps/demo typecheck
 bun run --cwd apps/demo build
 bun run --cwd apps/demo db:migrate
@@ -193,9 +195,10 @@ docker compose -f apps/demo/docker-compose.yml config
 ```
 
 Unit tests cover feature validation, policy conversion, cost arithmetic, timing
-derivation, reconciliation state mapping, and database repositories. Microphone, model
-download, and live SAP flows require a running SAP stack and a real browser; use the
-checklist below.
+derivation, and reconciliation state mapping without infrastructure. Database tests are
+skipped unless `TEST_DATABASE_URL` is set and cover repositories, stale-run handling, and
+concurrent reconciliation. Microphone, model download, and live SAP flows require a
+running SAP stack and a real browser; use the checklist below.
 
 Manual checklist:
 

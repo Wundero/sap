@@ -20,8 +20,11 @@ import {
 const createdRunIds: string[] = [];
 const createdSpeakerIds: string[] = [];
 
+const testDatabaseUrl = process.env.TEST_DATABASE_URL;
+const describeDb = testDatabaseUrl ? describe : describe.skip;
+
 beforeAll(() => {
-  process.env.DATABASE_URL ??= "postgres://demo:demo@localhost:55432/demo";
+  if (testDatabaseUrl) process.env.DATABASE_URL = testDatabaseUrl;
 });
 
 afterAll(async () => {
@@ -30,7 +33,7 @@ afterAll(async () => {
   await closeDb();
 });
 
-describe("run repository", () => {
+describeDb("run repository", () => {
   test("creates, updates metrics without dropping measurements, and lists a run", async () => {
     const run = await createRun({
       title: "repo test",
@@ -73,7 +76,7 @@ describe("run repository", () => {
   });
 });
 
-describe("stale pre-submission runs", () => {
+describeDb("stale pre-submission runs", () => {
   test("fails old unsubmitted runs and leaves fresh ones active", async () => {
     const stale = await createRun({
       title: "stale upload",
@@ -104,7 +107,7 @@ describe("stale pre-submission runs", () => {
   });
 });
 
-describe("speaker directory", () => {
+describeDb("speaker directory", () => {
   test("upserts a remembered speaker and deletes it", async () => {
     const id = crypto.randomUUID();
     createdSpeakerIds.push(id);
@@ -134,7 +137,7 @@ describe("speaker directory", () => {
   });
 });
 
-describe("settings", () => {
+describeDb("settings", () => {
   test("stores rates and returns defaults when none are saved", async () => {
     const previous = await getSettings();
     const saved = await saveSettings({

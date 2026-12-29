@@ -11,14 +11,17 @@ import {
 import type { SapGateway } from "./reconcile";
 import { reconcileStoredRun } from "./sap";
 
+const testDatabaseUrl = process.env.TEST_DATABASE_URL;
+const describeDb = testDatabaseUrl ? describe : describe.skip;
+
 beforeAll(() => {
-  process.env.DATABASE_URL ??= "postgres://demo:demo@localhost:55432/demo";
+  if (testDatabaseUrl) process.env.DATABASE_URL = testDatabaseUrl;
 });
 afterAll(async () => {
   await closeDb();
 });
 
-describe("reconcileStoredRun", () => {
+describeDb("reconcileStoredRun", () => {
   test("concurrent reconciliation writes one final event and clears the sync error", async () => {
     const recordingId = crypto.randomUUID();
     const run = await createRun({

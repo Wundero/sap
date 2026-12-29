@@ -193,7 +193,7 @@ pub fn router_with_inventory(state: AppState) -> (Router, Vec<(&'static str, &'s
             "/docs/assets/swagger-ui-bundle.js",
             get(crate::docs::swagger_bundle),
         )
-        .layer(CorsLayer::permissive())
+        .layer(CorsLayer::very_permissive())
         .with_state(state);
     (router, inventory)
 }

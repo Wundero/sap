@@ -110,18 +110,36 @@ async fn api_keys_enforce_scopes_roles_revocation_and_app_isolation() {
         .await
         .unwrap();
     assert_eq!(preflight.status(), 200);
-    assert_eq!(preflight.headers()["access-control-allow-origin"], "*");
-    assert_eq!(preflight.headers()["access-control-allow-headers"], "*");
+    assert_eq!(
+        preflight.headers()["access-control-allow-origin"],
+        "https://app.example"
+    );
+    assert_eq!(
+        preflight.headers()["access-control-allow-credentials"],
+        "true"
+    );
+    assert_eq!(
+        preflight.headers()["access-control-allow-headers"],
+        "authorization,content-type,idempotency-key"
+    );
 
     let cors_get = client
         .get(format!("{base}/v1/recordings"))
         .header("Origin", "https://app.example")
+        .header("Cookie", "session=test")
         .bearer_auth(&full_key)
         .send()
         .await
         .unwrap();
     assert_eq!(cors_get.status(), 200);
-    assert_eq!(cors_get.headers()["access-control-allow-origin"], "*");
+    assert_eq!(
+        cors_get.headers()["access-control-allow-origin"],
+        "https://app.example"
+    );
+    assert_eq!(
+        cors_get.headers()["access-control-allow-credentials"],
+        "true"
+    );
 
     let no_auth = client
         .get(format!("{base}/v1/recordings"))

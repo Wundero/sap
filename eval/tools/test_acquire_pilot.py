@@ -865,6 +865,50 @@ class VerificationTest(unittest.TestCase):
         self.assertEqual(segments[0]["start_ms"], 1000)
         self.assertEqual(segments[0]["end_ms"], 2500)
 
+    def test_composed_short_item_omits_empty_duration_tag(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data_dir = Path(directory)
+            audio = synthetic_wav(frames=1600, rate=16000)
+            item = {
+                "id": "short",
+                "domain": "meetings",
+                "session": "s1",
+                "split": "test",
+                "source_id": "example",
+                "speaker_count": 1,
+                "tags": {"length": "short", "noise": "clean"},
+                "audio": {"path": "audio/short.wav"},
+                "source": {"description": "synthetic", "url": "https://example.test"},
+                "license": {
+                    "spdx": "CC-BY-4.0",
+                    "url": "https://example.test/terms",
+                    "attribution": "Example",
+                },
+                "reference": {
+                    "kind": "human_verified",
+                    "segments": [{"language": "en", "text": "hello"}],
+                },
+            }
+            source_item = acquire_pilot.write_item(data_dir, audio, item)
+            source = {
+                "id": "example",
+                "allowed_uses": ["evaluation"],
+                "license": item["license"],
+                "url": "https://example.test",
+            }
+            composed = {
+                "id": "mixed",
+                "session": "mixed",
+                "source_id": "example",
+                "item_ids": ["short"],
+                "domain": "mixed",
+                "tags": {"length": "short", "noise": "clean"},
+            }
+            result = acquire_pilot.acquire_composed(
+                composed, [source_item], source, data_dir
+            )
+            self.assertNotIn("duration", result.get("tags", {}).get("extra", {}))
+
     @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is not installed")
     def test_mixes_speaker_tracks(self):
         channels, rate, pcm, audio = acquire_pilot.mix_audio_tracks(

@@ -1834,12 +1834,14 @@ def acquire_composed(spec, source_items, source, data_dir):
         duration_tags.append("over_1h")
     if seconds >= 7200:
         duration_tags.append("over_2h")
-    default_tags = {
-        "length": length_label(seconds),
-        "extra": {"duration": duration_tags},
-    }
+    default_tags = {"length": length_label(seconds)}
+    extra_tags = {}
+    if duration_tags:
+        extra_tags["duration"] = duration_tags
     if spec.get("label_turns"):
-        default_tags["extra"]["speech"] = ["conversation"]
+        extra_tags["speech"] = ["conversation"]
+    if extra_tags:
+        default_tags["extra"] = extra_tags
     tags = merge_tags(default_tags, source.get("tags"), spec.get("tags"))
 
     item_id = spec["id"]
@@ -2201,6 +2203,13 @@ def validate_generated_manifest(manifest, data_dir=None):
             raise RuntimeError(
                 f"item {item_id!r} reference is not human_verified"
             )
+        for key, values in ((item.get("tags") or {}).get("extra") or {}).items():
+            if not key.strip() or not values or any(
+                not str(value).strip() for value in values
+            ):
+                raise RuntimeError(
+                    f"item {item_id!r} has an invalid extra tag {key!r}"
+                )
         segments = _resolved_segments(item, data_dir)
         if not segments:
             raise RuntimeError(f"item {item_id!r} has no reference segments")

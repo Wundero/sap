@@ -17,6 +17,7 @@ use sap_store::Store;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::io::StreamReader;
+use tower_http::cors::CorsLayer;
 use uuid::Uuid;
 
 use crate::auth::{Action, AuthCaller, AuthError, AuthService};
@@ -192,6 +193,7 @@ pub fn router_with_inventory(state: AppState) -> (Router, Vec<(&'static str, &'s
             "/docs/assets/swagger-ui-bundle.js",
             get(crate::docs::swagger_bundle),
         )
+        .layer(CorsLayer::very_permissive())
         .with_state(state);
     (router, inventory)
 }

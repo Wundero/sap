@@ -59,6 +59,13 @@ PORT=8083 onnx-diarization
 `SPEAKRS_MODEL_DIR` bundle is pinned by `scripts/fetch-models.sh` to
 `avencera/speakrs-models` revision `67f963b6a1d94fcd4678948237b3cc8bd69bf1d8`.
 
+For the default sherpa backend, `DIARIZATION_NUM_THREADS` sets the ONNX Runtime thread
+count for both segmentation and speaker embeddings (default: available CPU parallelism;
+must be a positive integer). The service runs sherpa inference on Tokio's blocking pool
+rather than blocking the async runtime. Requests constrained to exactly one speaker
+(`X-Min-Speakers: 1` and `X-Max-Speakers: 1`) return a single full-duration speaker turn
+without loading or running segmentation/embedding models.
+
 ## speakrs behavior
 
 - **Speaker bounds:** `min_speakers` and `max_speakers` from the processing policy are

@@ -30,7 +30,7 @@
 ### Task 1: Durable session audio cache storage and deletion
 
 **Files:**
-- Create: `crates/sap-store/migrations/0036_session_audio_cache.sql`
+- Create: `crates/sap-store/migrations/0037_session_audio_cache.sql`
 - Modify: `crates/sap-store/src/lib.rs` (`SessionAudioCacheSegment`, store methods, `delete_session`, recording deletion selection)
 - Modify: `crates/sap-store/src/recordings.rs` (include cache keys in `RecordingDeletion`)
 - Test: `services/sap/tests/rolling_correction.rs` (or store unit/integration test)

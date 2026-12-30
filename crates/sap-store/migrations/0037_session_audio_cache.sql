@@ -16,6 +16,9 @@ CREATE TABLE session_audio_cache (
 CREATE INDEX session_audio_cache_session
     ON session_audio_cache (session_id, tenant_id, app_id);
 
+CREATE INDEX session_audio_cache_track_end
+    ON session_audio_cache (session_id, stream_id, channel_index, end_sample);
+
 CREATE FUNCTION session_audio_cache_fill_user_ref() RETURNS trigger AS $$
 BEGIN
     IF NEW.user_ref IS NULL THEN

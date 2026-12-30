@@ -1429,7 +1429,7 @@ pub(crate) async fn delete_recording_in_tx(
     let app_id: Uuid = row.try_get("app_id")?;
     let destination: String = sqlx::query_scalar(
         "SELECT destination FROM sessions \
-         WHERE id = $1 AND tenant_id = $2 AND app_id = $3",
+         WHERE id = $1 AND tenant_id = $2 AND app_id = $3 FOR UPDATE",
     )
     .bind(session_id)
     .bind(tenant_id)

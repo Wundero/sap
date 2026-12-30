@@ -7,6 +7,62 @@ use sap_domain::{Speaker, Transcript, TranscriptStatus, Utterance, Word};
 #[cfg(any(test, feature = "engine"))]
 use uuid::Uuid;
 
+/// How a model family can use `transcribe-cpp`'s batch entry point.
+#[cfg(any(test, feature = "engine"))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BatchStrategy {
+    /// The library batches encoder/prefill and decode work.
+    Batched,
+    /// The library batches only the decoder; encoders run per utterance/clip.
+    DecoderOnly,
+    /// No batched path is known; clips run one at a time.
+    SerialFallback,
+}
+
+/// Maps the loaded model architecture string to the batch strategy we rely on.
+///
+/// Uses `Model::arch()` from the loaded model rather than the manifest label.
+#[cfg(any(test, feature = "engine"))]
+pub(crate) fn batch_strategy(architecture: Option<&str>) -> BatchStrategy {
+    match architecture
+        .map(str::trim)
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some(
+            "qwen3_asr"
+            | "qwen3-asr"
+            | "parakeet"
+            | "granite_speech"
+            | "granite"
+            | "granite_speech5_ctc"
+            | "granite_speech_nar"
+            | "voxtral"
+            | "canary"
+            | "canary_qwen"
+            | "moonshine",
+        ) => BatchStrategy::Batched,
+        Some("cohere_asr" | "cohere-asr" | "cohere_v2" | "cohere-v2" | "cohere" | "whisper") => {
+            BatchStrategy::DecoderOnly
+        }
+        Some(_) | None => BatchStrategy::SerialFallback,
+    }
+}
+
+/// Groups clip indexes by identical policy while preserving first-seen order.
+#[cfg(any(test, feature = "engine"))]
+pub(crate) fn batch_groups(policies: &[ClipPolicy]) -> Vec<Vec<usize>> {
+    let mut groups: Vec<(ClipPolicy, Vec<usize>)> = Vec::new();
+    for (index, policy) in policies.iter().enumerate() {
+        if let Some((_, indexes)) = groups.iter_mut().find(|(existing, _)| existing == policy) {
+            indexes.push(index);
+        } else {
+            groups.push((policy.clone(), vec![index]));
+        }
+    }
+    groups.into_iter().map(|(_, indexes)| indexes).collect()
+}
+
 /// One segment row in engine-neutral form, used by pure transcript mapping tests.
 #[cfg(any(test, feature = "engine"))]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -266,14 +322,33 @@ pub(crate) fn map_transcribe_result(
     }
 }
 
+/// Maps a batch of engine-neutral outcomes through the shared single-clip mapping.
+///
+/// Truncated/repetition partials therefore succeed with their warning in batch
+/// mode exactly like single-clip mode instead of failing the job.
+#[cfg(any(test, feature = "engine"))]
+pub(crate) fn map_batch_results(
+    results: Vec<Result<EngineTranscript, EngineError>>,
+    fallback_languages: &[Option<&str>],
+) -> Vec<Result<Transcript, String>> {
+    results
+        .into_iter()
+        .enumerate()
+        .map(|(index, result)| {
+            let fallback = fallback_languages.get(index).copied().flatten();
+            map_transcribe_result(result, fallback)
+        })
+        .collect()
+}
+
 #[cfg(feature = "engine")]
 mod native {
     use std::collections::BTreeMap;
     use std::sync::Mutex;
 
     use super::{
-        EngineError, EngineTranscript, SegmentRow, WordRow, map_transcribe_result, vocabulary,
-        word_confidence,
+        BatchStrategy, EngineError, EngineTranscript, SegmentRow, WordRow, batch_groups,
+        batch_strategy, map_batch_results, map_transcribe_result, vocabulary, word_confidence,
     };
     use crate::child::{CancelHandle, Engine};
     use crate::protocol::{Clip, LoadedModel, ModelSpec};
@@ -282,6 +357,7 @@ mod native {
 
     struct LoadedEngineModel {
         session: Session,
+        strategy: BatchStrategy,
     }
 
     /// `transcribe-cpp` engine. One session per loaded model; `transcribe-cpp`
@@ -395,6 +471,54 @@ mod native {
         }
     }
 
+    fn decode_clip_pcm(clip: &Clip) -> Result<Vec<f32>, String> {
+        if !clip.audio.len().is_multiple_of(4) {
+            return Err("clip PCM byte length is not a multiple of 4".into());
+        }
+        Ok(clip
+            .audio
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|bytes| f32::from_le_bytes(*bytes))
+            .collect())
+    }
+
+    fn run_options(clip: &Clip) -> RunOptions {
+        RunOptions {
+            language: clip.policy.language.clone(),
+            prompt: clip.policy.prompt.clone(),
+            vocabulary: vocabulary(&clip.policy),
+            ..RunOptions::default()
+        }
+    }
+
+    fn engine_error_text(error: &EngineError) -> String {
+        match error {
+            EngineError::Aborted { message, .. }
+            | EngineError::OutputTruncated { message, .. }
+            | EngineError::OutputRepetition { message, .. }
+            | EngineError::InputTooShort(message)
+            | EngineError::Other(message) => message.clone(),
+        }
+    }
+
+    fn transcribe_one(
+        session: &mut Session,
+        model_id: &str,
+        clip: &Clip,
+        pcm: &[f32],
+        cancel: &CancelHandle,
+    ) -> Result<Transcript, String> {
+        session.set_cancel_token(cancel);
+        let outcome = session
+            .run(pcm, &run_options(clip))
+            .map(|result| engine_transcript(&result))
+            .map_err(|error| engine_error(model_id, error));
+        session.clear_cancel_token();
+        map_transcribe_result(outcome, clip.policy.language.as_deref())
+    }
+
     impl Engine for TranscribeCppEngine {
         fn load(&self, spec: &ModelSpec) -> Result<LoadedModel, String> {
             let mut backend = parse_backend(&spec.backend)?;
@@ -447,14 +571,16 @@ mod native {
                     }
                 }),
             };
+            let arch = model.arch();
             let session = model
                 .session()
                 .map_err(|error| format!("open session for '{}': {error}", spec.id))?;
+            let strategy = batch_strategy(Some(&arch));
             let mut models = self
                 .models
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            models.insert(spec.id.clone(), LoadedEngineModel { session });
+            models.insert(spec.id.clone(), LoadedEngineModel { session, strategy });
             drop(models);
             Ok(loaded)
         }
@@ -470,28 +596,14 @@ mod native {
                 .ok_or_else(|| format!("model '{model_id}' is not loaded"))
         }
 
+        #[allow(clippy::significant_drop_tightening)]
         fn transcribe(
             &self,
             model_id: &str,
             clip: &Clip,
             cancel: &CancelHandle,
         ) -> Result<Transcript, String> {
-            if !clip.audio.len().is_multiple_of(4) {
-                return Err("clip PCM byte length is not a multiple of 4".into());
-            }
-            let pcm: Vec<f32> = clip
-                .audio
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|bytes| f32::from_le_bytes(*bytes))
-                .collect();
-            let options = RunOptions {
-                language: clip.policy.language.clone(),
-                prompt: clip.policy.prompt.clone(),
-                vocabulary: vocabulary(&clip.policy),
-                ..RunOptions::default()
-            };
+            let pcm = decode_clip_pcm(clip)?;
             let mut models = self
                 .models
                 .lock()
@@ -499,15 +611,137 @@ mod native {
             let loaded = models
                 .get_mut(model_id)
                 .ok_or_else(|| format!("model '{model_id}' is not loaded"))?;
-            loaded.session.set_cancel_token(cancel);
-            let outcome = loaded
-                .session
-                .run(&pcm, &options)
-                .map(|result| engine_transcript(&result))
-                .map_err(|error| engine_error(model_id, error));
-            loaded.session.clear_cancel_token();
+            transcribe_one(&mut loaded.session, model_id, clip, &pcm, cancel)
+        }
+
+        #[allow(clippy::too_many_lines, clippy::significant_drop_tightening)]
+        fn transcribe_batch(
+            &self,
+            model_id: &str,
+            clips: &[Clip],
+            cancel: &CancelHandle,
+        ) -> Vec<Result<Transcript, String>> {
+            if clips.len() <= 1 {
+                if let Some(clip) = clips.first() {
+                    return vec![self.transcribe(model_id, clip, cancel)];
+                }
+                return Vec::new();
+            }
+            let mut results: Vec<Option<Result<Transcript, String>>> =
+                (0..clips.len()).map(|_| None).collect();
+            let mut pcms = Vec::with_capacity(clips.len());
+            for (index, clip) in clips.iter().enumerate() {
+                match decode_clip_pcm(clip) {
+                    Ok(pcm) => pcms.push(Some(pcm)),
+                    Err(message) => {
+                        results[index] = Some(Err(message));
+                        pcms.push(None);
+                    }
+                }
+            }
+            let policies: Vec<_> = clips.iter().map(|clip| clip.policy.clone()).collect();
+            let groups = batch_groups(&policies);
+            let mut models = self
+                .models
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(loaded) = models.get_mut(model_id) else {
+                return clips
+                    .iter()
+                    .map(|_| Err(format!("model '{model_id}' is not loaded")))
+                    .collect();
+            };
+            let strategy = loaded.strategy;
+            for group in groups {
+                let indexes: Vec<usize> = group
+                    .into_iter()
+                    .filter(|index| pcms.get(*index).is_some_and(Option::is_some))
+                    .collect();
+                if indexes.is_empty() {
+                    continue;
+                }
+                let fallbacks: Vec<Option<&str>> = indexes
+                    .iter()
+                    .map(|index| clips[*index].policy.language.as_deref())
+                    .collect();
+                if strategy == BatchStrategy::SerialFallback || indexes.len() == 1 {
+                    for index in indexes {
+                        let clip = &clips[index];
+                        let pcm = pcms[index].as_deref().unwrap_or(&[]);
+                        results[index] = Some(transcribe_one(
+                            &mut loaded.session,
+                            model_id,
+                            clip,
+                            pcm,
+                            cancel,
+                        ));
+                    }
+                    continue;
+                }
+                let pcm_refs: Vec<&[f32]> = indexes
+                    .iter()
+                    .map(|index| pcms[*index].as_deref().unwrap_or(&[]))
+                    .collect();
+                let options = run_options(&clips[indexes[0]]);
+                loaded.session.set_cancel_token(cancel);
+                let outcome = loaded.session.run_batch(&pcm_refs, &options);
+                loaded.session.clear_cancel_token();
+                match outcome {
+                    Ok(batch_results) => {
+                        let mut batch_iter = batch_results.into_iter();
+                        let mut mapped_outcomes = Vec::with_capacity(indexes.len());
+                        for _ in &indexes {
+                            let outcome = match batch_iter.next() {
+                                Some(Ok(result)) => Ok(engine_transcript(&result)),
+                                Some(Err(error)) => Err(engine_error(model_id, error)),
+                                None => Err(EngineError::Other(format!(
+                                    "transcribe with '{model_id}': batch returned fewer results than clips"
+                                ))),
+                            };
+                            mapped_outcomes.push(outcome);
+                        }
+                        let mapped = map_batch_results(mapped_outcomes, &fallbacks);
+                        for (index, result) in indexes.iter().zip(mapped) {
+                            results[*index] = Some(result);
+                        }
+                    }
+                    Err(error) => {
+                        let mapped_error = engine_error(model_id, error);
+                        let is_oom = sap_processing::is_out_of_memory_error(&engine_error_text(
+                            &mapped_error,
+                        ));
+                        if is_oom || matches!(mapped_error, EngineError::Aborted { .. }) {
+                            let mapped_outcomes =
+                                indexes.iter().map(|_| Err(mapped_error.clone())).collect();
+                            let mapped = map_batch_results(mapped_outcomes, &fallbacks);
+                            for (index, result) in indexes.iter().zip(mapped) {
+                                results[*index] = Some(result);
+                            }
+                        } else {
+                            for index in indexes {
+                                let clip = &clips[index];
+                                let pcm = pcms[index].as_deref().unwrap_or(&[]);
+                                results[index] = Some(transcribe_one(
+                                    &mut loaded.session,
+                                    model_id,
+                                    clip,
+                                    pcm,
+                                    cancel,
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
             drop(models);
-            map_transcribe_result(outcome, clip.policy.language.as_deref())
+            results
+                .into_iter()
+                .map(|result| {
+                    result.unwrap_or_else(|| {
+                        Err(format!("transcribe with '{model_id}': missing clip result"))
+                    })
+                })
+                .collect()
         }
     }
 }
@@ -782,5 +1016,70 @@ mod tests {
         let transcript = map_transcribe_result(Ok(data), None).unwrap();
         assert_eq!(transcript.utterances[0].words[0].confidence, None);
         assert_eq!(transcript.warnings.len(), 0);
+    }
+    #[test]
+    fn batch_strategy_covers_qwen_parakeet_cohere_whisper_and_unknown() {
+        assert_eq!(batch_strategy(Some("qwen3_asr")), BatchStrategy::Batched);
+        assert_eq!(batch_strategy(Some("parakeet")), BatchStrategy::Batched);
+        assert_eq!(
+            batch_strategy(Some("cohere_asr")),
+            BatchStrategy::DecoderOnly
+        );
+        assert_eq!(
+            batch_strategy(Some("cohere_v2")),
+            BatchStrategy::DecoderOnly
+        );
+        assert_eq!(batch_strategy(Some("whisper")), BatchStrategy::DecoderOnly);
+        assert_eq!(
+            batch_strategy(Some("mystery")),
+            BatchStrategy::SerialFallback
+        );
+        assert_eq!(batch_strategy(None), BatchStrategy::SerialFallback);
+    }
+
+    #[test]
+    fn batch_groups_only_identical_policies_and_preserve_indexes() {
+        let base = ClipPolicy {
+            language: Some("en".into()),
+            ..ClipPolicy::default()
+        };
+        let other = ClipPolicy {
+            language: Some("de".into()),
+            ..ClipPolicy::default()
+        };
+        let policies = [base.clone(), other, base.clone(), base];
+        let groups = batch_groups(&policies);
+        assert_eq!(groups, vec![vec![0, 2, 3], vec![1]]);
+    }
+
+    #[test]
+    fn batch_truncated_or_repeated_clip_returns_transcript_and_warning() {
+        let results = map_batch_results(
+            vec![
+                Err(EngineError::OutputTruncated {
+                    message: "truncated".into(),
+                    partial: Some(Box::new(partial_transcript())),
+                }),
+                Err(EngineError::OutputRepetition {
+                    message: "repeated".into(),
+                    partial: Some(Box::new(partial_transcript())),
+                }),
+                Ok(EngineTranscript {
+                    text: "finished".into(),
+                    language: Some("en".into()),
+                    segments: Vec::new(),
+                    words: Vec::new(),
+                }),
+            ],
+            &[Some("fr"), Some("fr"), Some("en")],
+        );
+        assert_eq!(results.len(), 3);
+        let truncated = results[0].as_ref().expect("truncated clip must succeed");
+        assert_eq!(truncated.utterances[0].text, PARTIAL_TEXT);
+        assert_eq!(truncated.warnings, vec!["output_truncated".to_owned()]);
+        let repeated = results[1].as_ref().expect("repeated clip must succeed");
+        assert_eq!(repeated.utterances[0].text, PARTIAL_TEXT);
+        assert_eq!(repeated.warnings, vec!["output_repetition".to_owned()]);
+        assert_eq!(results[2].as_ref().unwrap().utterances[0].text, "finished");
     }
 }

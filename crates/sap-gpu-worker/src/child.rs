@@ -86,6 +86,22 @@ pub trait Engine: Send + Sync {
         clip: &Clip,
         cancel: &CancelHandle,
     ) -> Result<Transcript, String>;
+
+    /// Transcribes a batch of clips in order, isolating per-clip failures.
+    ///
+    /// Implementations may override this to run a batched model path; the
+    /// default runs each clip sequentially with the same cancellation handle.
+    fn transcribe_batch(
+        &self,
+        model: &str,
+        clips: &[Clip],
+        cancel: &CancelHandle,
+    ) -> Vec<Result<Transcript, String>> {
+        clips
+            .iter()
+            .map(|clip| self.transcribe(model, clip, cancel))
+            .collect()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -257,9 +273,10 @@ fn handle_request<E: Engine + ?Sized, W: Write>(
             clips,
         } => {
             let token = cancel.begin(request_id);
-            let clips = clips
-                .iter()
-                .map(|clip| match engine.transcribe(&model, clip, &token) {
+            let clips = engine
+                .transcribe_batch(&model, &clips, &token)
+                .into_iter()
+                .map(|result| match result {
                     Ok(transcript) => ClipResult::Ok { transcript },
                     Err(message) => ClipResult::Error { message },
                 })

@@ -5,6 +5,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::clinical::{clinical_entity_recall, item_entities};
+use crate::keyterms::{KeytermCondition, keyterm_added_summary};
 use crate::manifest::{AllowedUse, AllowedUseError, Corpus, ManifestError, Split};
 use crate::metrics::diarization_error_rate;
 use crate::normalize::normalize;
@@ -43,6 +44,12 @@ pub struct GateThresholds {
     /// Latency p95 slot in milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latency_ms: Option<MetricThreshold>,
+    /// Count of terms added wrongly under the long key-term list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyterm_added_terms: Option<MetricThreshold>,
+    /// Share of clips with terms added wrongly under the long key-term list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyterm_added_clip_share: Option<MetricThreshold>,
 }
 
 impl GateThresholds {
@@ -61,6 +68,8 @@ impl GateThresholds {
             ("clinical_entity_recall", &self.clinical_entity_recall),
             ("diarization_error_rate", &self.diarization_error_rate),
             ("latency_ms", &self.latency_ms),
+            ("keyterm_added_terms", &self.keyterm_added_terms),
+            ("keyterm_added_clip_share", &self.keyterm_added_clip_share),
         ] {
             let Some(slot) = slot else {
                 continue;
@@ -314,6 +323,20 @@ pub fn evaluate_gate(
                 performance.p95_latency_ms.or(performance.mean_latency_ms)
             })
     });
+    let candidate_added = keyterm_added_summary(
+        &corpus,
+        candidate,
+        &candidate_name,
+        split,
+        KeytermCondition::Long,
+    );
+    let current_added = keyterm_added_summary(
+        &corpus,
+        current,
+        &current_name,
+        split,
+        KeytermCondition::Long,
+    );
 
     let mut metrics = Vec::new();
     let mut failures = Vec::new();
@@ -349,6 +372,28 @@ pub fn evaluate_gate(
             candidate_latency,
             current_latency,
             thresholds.latency_ms.as_ref(),
+            false,
+        ),
+        check_slot(
+            "keyterm_added_terms",
+            candidate_added
+                .as_ref()
+                .map(|summary| summary.added_terms as f64),
+            current_added
+                .as_ref()
+                .map(|summary| summary.added_terms as f64),
+            thresholds.keyterm_added_terms.as_ref(),
+            false,
+        ),
+        check_slot(
+            "keyterm_added_clip_share",
+            candidate_added
+                .as_ref()
+                .and_then(|summary| summary.added_clip_share),
+            current_added
+                .as_ref()
+                .and_then(|summary| summary.added_clip_share),
+            thresholds.keyterm_added_clip_share.as_ref(),
             false,
         ),
     ] {
@@ -717,6 +762,8 @@ mod tests {
                 }],
                 file: None,
             },
+
+            keyterms: None,
         }
     }
 
@@ -830,6 +877,9 @@ mod tests {
                     ),
                 ]),
             )]),
+
+            keyterm_policy: crate::keyterms::KeytermEvaluationPolicy::default(),
+            keyterm_results: BTreeMap::new(),
         }
     }
 
@@ -854,6 +904,8 @@ mod tests {
                 max_regression: Some(100.0),
                 ..MetricThreshold::default()
             }),
+            keyterm_added_terms: None,
+            keyterm_added_clip_share: None,
         }
     }
 
@@ -907,7 +959,9 @@ mod tests {
                 "wer",
                 "clinical_entity_recall",
                 "diarization_error_rate",
-                "latency_ms"
+                "latency_ms",
+                "keyterm_added_terms",
+                "keyterm_added_clip_share"
             ]
         );
         assert!(report.metrics.iter().all(|metric| metric.passed));
@@ -1067,9 +1121,123 @@ mod tests {
         .unwrap();
         assert!(!report.passed);
         for metric in &report.metrics {
-            assert!(!metric.passed, "{} should fail", metric.slot);
+            if matches!(
+                metric.slot.as_str(),
+                "wer" | "clinical_entity_recall" | "diarization_error_rate" | "latency_ms"
+            ) {
+                assert!(!metric.passed, "{} should fail", metric.slot);
+            }
         }
         assert!(report.failures.len() >= 4);
+    }
+
+    #[test]
+    fn fails_when_keyterm_added_terms_exceed_threshold_and_when_unmeasured() {
+        let mut corpus = fine_corpus();
+        corpus.items[1].keyterms = Some(crate::manifest::KeytermMetadata {
+            kind: crate::manifest::KeytermKind::Distractor,
+            terms: vec![crate::manifest::KeytermTerm {
+                term: "metformin".into(),
+                alternates: vec![],
+            }],
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let manifest_path = directory.path().join("golden-keyterms.json");
+        std::fs::write(&manifest_path, serde_json::to_vec_pretty(&corpus).unwrap()).unwrap();
+        let golden = GoldenSet::load(&manifest_path).unwrap();
+        let mut current = run(
+            &golden,
+            "current",
+            "chest pain and fever",
+            "hello world",
+            800,
+            perfect_turns(),
+        );
+        let mut candidate = run(
+            &golden,
+            "candidate",
+            "chest pain and fever",
+            "hello world",
+            850,
+            perfect_turns(),
+        );
+        let long_result = |text: &str| SystemResult {
+            transcript: Some(text.into()),
+            error: None,
+            chunks: Vec::new(),
+            latency_ms: Some(900),
+            audio_ms: Some(1_000),
+        };
+        current.keyterm_results.insert(
+            "current".into(),
+            BTreeMap::from([(
+                "misc-1".into(),
+                BTreeMap::from([(KeytermCondition::Long, long_result("hello world"))]),
+            )]),
+        );
+        candidate.keyterm_results.insert(
+            "candidate".into(),
+            BTreeMap::from([(
+                "misc-1".into(),
+                BTreeMap::from([(KeytermCondition::Long, long_result("hello metformin world"))]),
+            )]),
+        );
+        let mut limits = thresholds();
+        limits.keyterm_added_terms = Some(MetricThreshold {
+            max: Some(0.0),
+            ..MetricThreshold::default()
+        });
+        limits.keyterm_added_clip_share = Some(MetricThreshold {
+            max: Some(0.0),
+            ..MetricThreshold::default()
+        });
+        let report = evaluate_gate(
+            &golden,
+            &candidate,
+            &current,
+            &limits,
+            Some(Split::Test),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(!report.passed);
+        for slot in ["keyterm_added_terms", "keyterm_added_clip_share"] {
+            let metric = report
+                .metrics
+                .iter()
+                .find(|metric| metric.slot == slot)
+                .unwrap();
+            assert!(!metric.passed, "{slot}: {}", metric.detail);
+            assert_eq!(metric.candidate, Some(1.0));
+        }
+
+        let unmeasured = run(
+            &golden,
+            "candidate",
+            "chest pain and fever",
+            "hello world",
+            850,
+            perfect_turns(),
+        );
+        let report = evaluate_gate(
+            &golden,
+            &unmeasured,
+            &current,
+            &limits,
+            Some(Split::Test),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(!report.passed);
+        let metric = report
+            .metrics
+            .iter()
+            .find(|metric| metric.slot == "keyterm_added_terms")
+            .unwrap();
+        assert!(!metric.passed);
+        assert!(metric.detail.contains("not measured"));
     }
 
     #[test]

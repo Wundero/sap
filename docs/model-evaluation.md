@@ -58,9 +58,15 @@ requires no missing or failed golden items. Per-slot thresholds cover:
 - `wer`: overall word error rate (`min`, `max`, `max_regression`);
 - `clinical_entity_recall`: recall of clinical entities on clinical/acted items;
 - `diarization_error_rate`: overall diarization error rate from diarization runs;
-- `latency_ms`: p95 latency in milliseconds.
+- `latency_ms`: p95 latency in milliseconds;
+- `keyterm_added_terms`: wrongly added key-term count under the long-list condition;
+- `keyterm_added_clip_share`: share of clips with wrongly added terms under the long-list
+  condition.
 
-The command prints a pass/fail report (or `--json`) and exits non-zero when any slot
+Key-term slots are optional policy configuration; when configured, a missing measurement
+(for example a golden set without key-term items or a run without long-list results)
+fails the slot. The gate still applies the shared evaluation allowed-use check before
+scoring. The command prints a pass/fail report (or `--json`) and exits non-zero when any slot
 fails. Default thresholds are reviewed policy limits, not measurements; do not tune
 them on the test split.
 

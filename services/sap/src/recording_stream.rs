@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::api::{ApiError, AppState};
 use crate::auth::{Action, AuthCaller};
 use crate::recordings::{finalize_recording, snapshot};
-use crate::scheduling::WorkClass;
+use crate::scheduling::{LivePermit, WorkClass};
 use crate::session::{LiveSession, send, validate_draft};
 use crate::upload::{parse_chunk, store_chunk};
 
@@ -28,6 +28,24 @@ pub(crate) struct StreamQuery {
     pub after: Option<i64>,
     #[serde(default)]
     pub ticket: Option<String>,
+}
+
+fn admit_server_live(
+    state: &AppState,
+    source: RecordingSource,
+    draft_mode: DraftMode,
+) -> Result<Option<LivePermit>, ApiError> {
+    if source != RecordingSource::Live || draft_mode != DraftMode::Server {
+        return Ok(None);
+    }
+    if !state.scheduling.live_enabled() {
+        return Err(ApiError::Unavailable(
+            "live transcription is not enabled on this server".into(),
+        ));
+    }
+    Ok(Some(state.scheduling.try_acquire_live().map_err(
+        |error| ApiError::Unavailable(error.to_string()),
+    )?))
 }
 
 #[utoipa::path(
@@ -92,18 +110,8 @@ pub(crate) async fn attach_recording_stream(
     } else {
         crate::compliance::validate_backends(&state, &requirements).await?;
     }
-    let live_permit = if forward_owner.is_none() && record.source == RecordingSource::Live {
-        if !state.scheduling.live_enabled() {
-            return Err(ApiError::Unavailable(
-                "live transcription is not enabled on this server".into(),
-            ));
-        }
-        Some(
-            state
-                .scheduling
-                .try_acquire_live()
-                .map_err(|error| ApiError::Unavailable(error.to_string()))?,
-        )
+    let live_permit = if forward_owner.is_none() {
+        admit_server_live(&state, record.source, session.draft_mode)?
     } else {
         None
     };
@@ -145,7 +153,6 @@ pub(crate) async fn attach_recording_stream(
     Ok(upgrade
         .on_upgrade(move |socket| async move {
             let _reservation = reservation;
-            let _live_permit = live_permit;
             let mut socket = socket;
             serve_stream(
                 &mut socket,
@@ -155,6 +162,7 @@ pub(crate) async fn attach_recording_stream(
                 record,
                 after,
                 expires_at,
+                live_permit,
             )
             .await;
         })
@@ -193,17 +201,7 @@ pub(crate) async fn attach_session_stream(
         crate::compliance::validate_backends(&state, &requirements).await?;
     }
     let live_permit = if forward_owner.is_none() {
-        if !state.scheduling.live_enabled() {
-            return Err(ApiError::Unavailable(
-                "live transcription is not enabled on this server".into(),
-            ));
-        }
-        Some(
-            state
-                .scheduling
-                .try_acquire_live()
-                .map_err(|error| ApiError::Unavailable(error.to_string()))?,
-        )
+        admit_server_live(&state, RecordingSource::Live, session.draft_mode)?
     } else {
         None
     };
@@ -240,7 +238,6 @@ pub(crate) async fn attach_session_stream(
     Ok(upgrade
         .on_upgrade(move |socket| async move {
             let _reservation = reservation;
-            let _live_permit = live_permit;
             let mut socket = socket;
             serve_stream(
                 &mut socket,
@@ -250,6 +247,7 @@ pub(crate) async fn attach_session_stream(
                 record,
                 after,
                 expires_at,
+                live_permit,
             )
             .await;
         })
@@ -284,6 +282,7 @@ pub(crate) async fn attach_events_stream(
         .into_response())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn serve_stream<S: crate::forward::LiveSocket>(
     socket: &mut S,
     state: AppState,
@@ -292,6 +291,7 @@ pub(crate) async fn serve_stream<S: crate::forward::LiveSocket>(
     record: sap_store::RecordingRecord,
     after: i64,
     expires_at: Option<tokio::time::Instant>,
+    live_permit: Option<LivePermit>,
 ) {
     let Some(mut session) = state
         .store
@@ -307,15 +307,16 @@ pub(crate) async fn serve_stream<S: crate::forward::LiveSocket>(
         .await;
         return;
     };
+    let mut live_permit = live_permit;
     let mut live = if record.source == RecordingSource::Live
         && session.draft_mode == DraftMode::Server
-        && state.scheduling.live_enabled()
+        && live_permit.is_some()
     {
         match LiveSession::new(&state, owner, session.clone()).await {
             Ok(live) => Some(live),
             Err(error) => {
                 let _ = send(
-                    &mut socket,
+                    socket,
                     json!({
                         "type": "error",
                         "code": "compliance_denied",
@@ -576,34 +577,61 @@ pub(crate) async fn serve_stream<S: crate::forward::LiveSocket>(
                 Ok(ClientMessage::ServerTranscription) => {
                     if live.is_none()
                         && session.draft_mode == DraftMode::Client
-                        && state.scheduling.live_enabled()
+                        && record.source == RecordingSource::Live
                     {
-                        live = match LiveSession::new(&state, owner, session.clone()).await {
-                            Ok(live) => {
-                                let _ = state
-                                    .store
-                                    .append_session_recording_event(
-                                        owner,
-                                        session.id,
-                                        "transcription_source",
-                                        &json!({"source": "server"}),
+                        if !state.scheduling.live_enabled() {
+                            let _ = send(
+                                socket,
+                                json!({
+                                    "type": "error",
+                                    "code": "live_unavailable",
+                                    "message": "live transcription is not enabled on this server"
+                                }),
+                            )
+                            .await;
+                        } else {
+                            match state.scheduling.try_acquire_live() {
+                                Ok(permit) => {
+                                    match LiveSession::new(&state, owner, session.clone()).await {
+                                        Ok(live_session) => {
+                                            live_permit = Some(permit);
+                                            let _ = state
+                                                .store
+                                                .append_session_recording_event(
+                                                    owner,
+                                                    session.id,
+                                                    "transcription_source",
+                                                    &json!({"source": "server"}),
+                                                )
+                                                .await;
+                                            live = Some(live_session);
+                                        }
+                                        Err(error) => {
+                                            let _ = send(
+                                                socket,
+                                                json!({
+                                                    "type": "error",
+                                                    "code": "compliance_denied",
+                                                    "message": error
+                                                }),
+                                            )
+                                            .await;
+                                        }
+                                    }
+                                }
+                                Err(error) => {
+                                    let _ = send(
+                                        socket,
+                                        json!({
+                                            "type": "error",
+                                            "code": "capacity_full",
+                                            "message": error.to_string()
+                                        }),
                                     )
                                     .await;
-                                Some(live)
+                                }
                             }
-                            Err(error) => {
-                                let _ = send(
-                                    socket,
-                                    json!({
-                                        "type": "error",
-                                        "code": "compliance_denied",
-                                        "message": error
-                                    }),
-                                )
-                                .await;
-                                None
-                            }
-                        };
+                        }
                     }
                     let _ = send(
                         socket,
@@ -632,6 +660,7 @@ pub(crate) async fn serve_stream<S: crate::forward::LiveSocket>(
     if reconnecting {
         crate::session::send_reconnect(socket).await;
     }
+    drop(live_permit);
 }
 
 async fn handle_draft(

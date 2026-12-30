@@ -423,6 +423,96 @@ async fn live_capacity_refuses_new_sessions_clearly_and_releases() {
     let _ = tokio::fs::remove_dir_all(&fixture.root).await;
 }
 
+async fn wait_live_sessions(scheduling: &SchedulingState, expected: usize) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if scheduling.live_active_sessions() == expected {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {expected} active live sessions, got {}",
+            scheduling.live_active_sessions()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn live_websocket_attach_refuses_at_capacity_and_releases_permit() {
+    let fixture = fixture().await;
+    let scheduling = Arc::new(SchedulingState::new(Roles::all(), 1, 64, 30_000));
+    let (base, server) = start_server(app_state(&fixture, scheduling.clone(), true)).await;
+    let first = create_live_session_with_recording(&fixture.store, json!({})).await;
+    let second = create_live_session_with_recording(&fixture.store, json!({})).await;
+    let socket = connect_session(&base, first).await;
+    wait_live_sessions(&scheduling, 1).await;
+    let error = tokio_tungstenite::connect_async(format!("{base}/v1/sessions/{second}/stream"))
+        .await
+        .expect_err("second live attach must be refused");
+    match error {
+        tokio_tungstenite::tungstenite::Error::Http(response) => {
+            assert_eq!(response.status(), reqwest::StatusCode::SERVICE_UNAVAILABLE);
+            let body = response.body().clone().unwrap_or_default();
+            let text = String::from_utf8_lossy(&body);
+            assert!(text.contains("live capacity is full"), "{text}");
+        }
+        other => panic!("unexpected WebSocket attach error: {other}"),
+    }
+    drop(socket);
+    wait_live_sessions(&scheduling, 0).await;
+    let socket = connect_session(&base, second).await;
+    wait_live_sessions(&scheduling, 1).await;
+    drop(socket);
+    wait_live_sessions(&scheduling, 0).await;
+    server.abort();
+    let _ = tokio::fs::remove_dir_all(&fixture.root).await;
+}
+
+#[tokio::test]
+async fn client_draft_connection_does_not_consume_live_permit_until_requested() {
+    let fixture = fixture().await;
+    let scheduling = Arc::new(SchedulingState::new(Roles::all(), 1, 64, 30_000));
+    let (base, server) = start_server(app_state(&fixture, scheduling.clone(), true)).await;
+    let session = fixture
+        .store
+        .create_session(owner(), "local", DraftMode::Client, "audio/wav", json!({}))
+        .await
+        .unwrap();
+    fixture
+        .store
+        .create_recording(owner(), session, RecordingSource::Live, None, None, None)
+        .await
+        .unwrap();
+    let mut socket = connect_session(&base, session).await;
+    assert_eq!(scheduling.live_active_sessions(), 0);
+    socket
+        .send(Message::text(
+            json!({"type": "server_transcription"}).to_string(),
+        ))
+        .await
+        .unwrap();
+    loop {
+        let message = tokio::time::timeout(Duration::from_secs(5), socket.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        if let Message::Text(text) = message {
+            let value: Value = serde_json::from_str(&text).unwrap();
+            if value["type"] == "transcription_source" {
+                assert_eq!(value["source"], "server");
+                break;
+            }
+        }
+    }
+    wait_live_sessions(&scheduling, 1).await;
+    drop(socket);
+    wait_live_sessions(&scheduling, 0).await;
+    server.abort();
+    let _ = tokio::fs::remove_dir_all(&fixture.root).await;
+}
+
 #[tokio::test]
 async fn recordings_complete_while_live_sessions_stream() {
     let fixture = fixture().await;

@@ -677,28 +677,19 @@ impl Config {
             .ok()
             .or(file.wake.model_path);
         let asr_batch = build_asr_batch(&file.worker)?;
-        let worker_queues = std::env::var("SAP_WORKER_QUEUES")
+        let legacy_worker_queues = std::env::var("SAP_WORKER_QUEUES")
             .ok()
-            .map(|value| value.split(',').map(str::trim).map(str::to_owned).collect())
-            .or(file.worker.queues.clone())
+            .map(|value| split_queue_list(&value))
+            .or(file.worker.queues.clone());
+        let worker_queues = legacy_worker_queues
+            .clone()
             .unwrap_or_else(|| vec!["default".into()]);
-        let recordings_queues = std::env::var("SAP_RECORDINGS_QUEUES")
+        let explicit_recordings_queues = std::env::var("SAP_RECORDINGS_QUEUES")
             .ok()
-            .map(|value| value.split(',').map(str::trim).map(str::to_owned).collect())
-            .or(file.recordings.queues)
-            .or_else(|| {
-                std::env::var("SAP_WORKER_QUEUES")
-                    .ok()
-                    .map(|value| value.split(',').map(str::trim).map(str::to_owned).collect())
-            })
-            .or(file.worker.queues)
-            .unwrap_or_else(|| {
-                vec![
-                    sap_domain::QUEUE_RECORDINGS.to_owned(),
-                    sap_domain::QUEUE_LIVE_FINAL.to_owned(),
-                    "default".to_owned(),
-                ]
-            });
+            .map(|value| split_queue_list(&value))
+            .or(file.recordings.queues);
+        let recordings_queues =
+            resolve_recordings_queues(explicit_recordings_queues, legacy_worker_queues);
         validate_queues(&recordings_queues)?;
         let retention_seconds = env_parse("SAP_RETENTION_SECONDS")?
             .or(file.retention.seconds)
@@ -1174,14 +1165,45 @@ fn build_cluster_config(file: ClusterFileConfig) -> Result<Option<ClusterConfig>
     }))
 }
 
+fn split_queue_list(value: &str) -> Vec<String> {
+    value.split(',').map(str::trim).map(str::to_owned).collect()
+}
+
+fn resolve_recordings_queues(
+    explicit: Option<Vec<String>>,
+    legacy: Option<Vec<String>>,
+) -> Vec<String> {
+    if let Some(queues) = explicit {
+        return queues;
+    }
+    let Some(mut queues) = legacy else {
+        return vec![
+            sap_domain::QUEUE_RECORDINGS.to_owned(),
+            sap_domain::QUEUE_LIVE_FINAL.to_owned(),
+            "default".to_owned(),
+        ];
+    };
+    for standard in [sap_domain::QUEUE_RECORDINGS, sap_domain::QUEUE_LIVE_FINAL] {
+        if !queues.iter().any(|queue| queue == standard) {
+            queues.push(standard.to_owned());
+        }
+    }
+    queues
+}
+
 fn validate_queues(queues: &[String]) -> Result<(), String> {
     if queues.is_empty() {
         return Err("recordings queues must not be empty".into());
     }
     for queue in queues {
-        if queue.trim().is_empty() || queue.len() > 64 || queue.chars().any(char::is_whitespace) {
+        if queue.is_empty()
+            || queue.len() > 64
+            || !queue
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        {
             return Err(format!(
-                "invalid queue name {queue:?}: must be 1-64 non-whitespace characters"
+                "invalid queue name {queue:?}: must be 1-64 characters from letters, digits, '.', '_', or '-'"
             ));
         }
     }
@@ -2499,6 +2521,24 @@ asr = [{ model = "asr", url = "http://sidecar:9000" }]
             let error = build_asr_batch(&bad).unwrap_err();
             assert!(error.contains(needle), "{error}");
         }
+    }
+
+    #[test]
+    fn legacy_worker_queues_expand_to_include_recordings_and_live_final() {
+        let explicit =
+            resolve_recordings_queues(Some(vec!["premium".into()]), Some(vec!["old".into()]));
+        assert_eq!(explicit, vec!["premium"]);
+        let expanded =
+            resolve_recordings_queues(None, Some(vec!["default".into(), "premium".into()]));
+        assert_eq!(
+            expanded,
+            vec!["default", "premium", "recordings", "live-final"]
+        );
+        let defaults = resolve_recordings_queues(None, None);
+        assert_eq!(defaults, vec!["recordings", "live-final", "default"]);
+        validate_queues(&expanded).unwrap();
+        assert!(validate_queues(&["bad queue".into()]).is_err());
+        assert!(validate_queues(&["bad\"quote".into()]).is_err());
     }
 
     #[test]

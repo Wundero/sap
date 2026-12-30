@@ -51,7 +51,12 @@ impl Roles {
             }
             seen = true;
             match role.as_str() {
-                "api" => parsed.api = true,
+                // Legacy `api` included live processing; use `api-only` to split it out.
+                "api" => {
+                    parsed.api = true;
+                    parsed.live = true;
+                }
+                "api-only" | "api_only" => parsed.api = true,
                 "live" => parsed.live = true,
                 "correction" => parsed.correction = true,
                 "recordings" => parsed.recordings = true,
@@ -64,7 +69,7 @@ impl Roles {
         }
         if !seen {
             return Err(
-                "roles must include at least one of api, live, correction, recordings, or worker"
+                "roles must include at least one of api, api-only, live, correction, recordings, or worker"
                     .into(),
             );
         }

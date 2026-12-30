@@ -74,6 +74,13 @@ pub(crate) fn metrics_text_from_source(source: Option<&dyn GpuHealthSource>) -> 
     })
 }
 
+fn escape_label(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+}
+
 /// Builds a lightweight health server for worker/GPU roles.
 pub fn router(pipeline: Option<Arc<ModelPipelineRuntime>>, shutdown: Shutdown) -> Router {
     router_with_source(
@@ -171,6 +178,7 @@ async fn metrics_body_from(
             Ok(depths) => {
                 for (queue, depth) in depths {
                     use std::fmt::Write as _;
+                    let queue = escape_label(&queue);
                     let _ = writeln!(body, "sap_work_pending{{queue=\"{queue}\"}} {depth}");
                 }
             }
@@ -180,6 +188,7 @@ async fn metrics_body_from(
             Ok(depths) => {
                 for (queue, depth) in depths {
                     use std::fmt::Write as _;
+                    let queue = escape_label(&queue);
                     let _ = writeln!(body, "sap_work_outstanding{{queue=\"{queue}\"}} {depth}");
                 }
             }

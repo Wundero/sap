@@ -1276,9 +1276,14 @@ pub async fn create_session_transcription_jobs_tx(
         .get("queue")
         .and_then(Value::as_str)
         .map_or_else(|| default_queue.to_owned(), str::to_owned);
-    if queue.trim().is_empty() || queue.len() > 64 || queue.chars().any(char::is_whitespace) {
+    if queue.is_empty()
+        || queue.len() > 64
+        || !queue
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
         return Err(StoreError::Validation(
-            "queue must be 1-64 non-whitespace characters".into(),
+            "queue must be 1-64 characters from letters, digits, '.', '_', or '-'".into(),
         ));
     }
     let priority = policy

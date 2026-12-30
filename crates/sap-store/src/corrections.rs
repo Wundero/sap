@@ -163,8 +163,12 @@ impl Store {
                     Some(max) => {
                         let active: i64 = sqlx::query_scalar(
                             "SELECT count(*) FROM correction_windows \
-                             WHERE status IN ('pending', 'leased')",
+                             WHERE tenant_id = $1 AND app_id = $2 \
+                               AND (status = 'pending' OR (status = 'leased' \
+                                 AND (lease_expires_at >= now() OR attempts < max_attempts)))",
                         )
+                        .bind(owner.tenant_id.0)
+                        .bind(owner.app_id.0)
                         .fetch_one(&mut *tx)
                         .await?;
                         i64::try_from(max).is_ok_and(|max| active >= max)
@@ -221,6 +225,17 @@ impl Store {
         lease: Duration,
     ) -> Result<Option<CorrectionWindowRecord>, StoreError> {
         let lease_ms = i64::try_from(lease.as_millis()).unwrap_or(i64::MAX);
+        let mut tx = self.pool.begin().await?;
+        sqlx::query(
+            "UPDATE correction_windows \
+             SET status = 'failed', \
+                 last_error = COALESCE(last_error, 'correction attempts exhausted'), \
+                 lease_owner = NULL, lease_expires_at = NULL, updated_at = now() \
+             WHERE status = 'leased' AND lease_expires_at < now() \
+               AND attempts >= max_attempts",
+        )
+        .execute(&mut *tx)
+        .await?;
         let row = sqlx::query(
             "UPDATE correction_windows \
              SET status = 'leased', lease_owner = $1, \
@@ -241,8 +256,9 @@ impl Store {
         )
         .bind(worker_id)
         .bind(lease_ms)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?;
+        tx.commit().await?;
         let Some(row) = row else {
             return Ok(None);
         };
@@ -404,8 +420,11 @@ impl Store {
     /// Counts pending and currently leased correction windows for metrics and scaling.
     pub async fn correction_window_counts(&self) -> Result<CorrectionWindowCounts, StoreError> {
         let row = sqlx::query(
-            "SELECT count(*) FILTER (WHERE status = 'pending') AS pending, \
-                    count(*) FILTER (WHERE status = 'leased') AS running \
+            "SELECT count(*) FILTER (WHERE status = 'pending' \
+                    OR (status = 'leased' AND lease_expires_at < now() \
+                        AND attempts < max_attempts)) AS pending, \
+                    count(*) FILTER (WHERE status = 'leased' \
+                        AND lease_expires_at >= now()) AS running \
              FROM correction_windows",
         )
         .fetch_one(&self.pool)

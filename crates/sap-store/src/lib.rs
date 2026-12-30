@@ -719,12 +719,29 @@ impl Store {
     pub async fn work_queue_depths(
         &self,
     ) -> Result<std::collections::BTreeMap<String, i64>, StoreError> {
-        let rows = sqlx::query(
+        self.work_queue_counts("status = 'pending'").await
+    }
+
+    /// Counts pending and leased work items per queue so scaling never drops active work.
+    pub async fn work_queue_outstanding_depths(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, i64>, StoreError> {
+        self.work_queue_counts("status IN ('pending', 'leased')")
+            .await
+    }
+
+    async fn work_queue_counts(
+        &self,
+        filter: &str,
+    ) -> Result<std::collections::BTreeMap<String, i64>, StoreError> {
+        let sql = if filter.contains("leased") {
             "SELECT queue, count(*) AS depth FROM work_items \
-             WHERE status = 'pending' GROUP BY queue ORDER BY queue",
-        )
-        .fetch_all(&self.pool)
-        .await?;
+             WHERE status IN ('pending', 'leased') GROUP BY queue ORDER BY queue"
+        } else {
+            "SELECT queue, count(*) AS depth FROM work_items \
+             WHERE status = 'pending' GROUP BY queue ORDER BY queue"
+        };
+        let rows = sqlx::query(sql).fetch_all(&self.pool).await?;
         let mut depths = std::collections::BTreeMap::new();
         for row in rows {
             depths.insert(row.try_get("queue")?, row.try_get("depth")?);

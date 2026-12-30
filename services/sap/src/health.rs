@@ -176,6 +176,15 @@ async fn metrics_body_from(
             }
             Err(error) => tracing::warn!(%error, "work queue depth metrics failed"),
         }
+        match store.work_queue_outstanding_depths().await {
+            Ok(depths) => {
+                for (queue, depth) in depths {
+                    use std::fmt::Write as _;
+                    let _ = writeln!(body, "sap_work_outstanding{{queue=\"{queue}\"}} {depth}");
+                }
+            }
+            Err(error) => tracing::warn!(%error, "outstanding work metrics failed"),
+        }
         match store.correction_window_counts().await {
             Ok(counts) => {
                 use std::fmt::Write as _;

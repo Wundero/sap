@@ -9,8 +9,9 @@ use async_trait::async_trait;
 use sap_cluster::ModelKey;
 use sap_processing::{
     AudioInput, BackendRegistry, BuiltPipeline, ComplianceRequirements, DeploymentCompliance,
-    ModelBinding, ModelCache, ModelError, ModelRegistry, TranscribeError, TranscribePolicy,
-    Transcriber, ValidatedPipeline, prepare_pipeline_weights,
+    ModelBinding, ModelCache, ModelError, ModelInfo, ModelRegistry, StageStore, TranscribeError,
+    TranscribePolicy, Transcriber, TranscriptionOutput, ValidatedPipeline,
+    prepare_pipeline_weights,
 };
 use tokio::sync::{Mutex, RwLock};
 
@@ -135,6 +136,12 @@ impl ModelPipelineRuntime {
                 missing.join(", ")
             }
         )))
+    }
+
+    /// Returns the current ready snapshot without awaiting the reload lock.
+    #[must_use]
+    pub fn try_current_snapshot(&self) -> Option<Arc<BuiltPipeline>> {
+        self.current.try_read().ok().and_then(|guard| guard.clone())
     }
 
     /// Returns the deployment default compliance requirements.
@@ -552,13 +559,55 @@ pub async fn load_optional_managed_runtime(
 /// Worker adapter that resolves the current full pipeline snapshot per job.
 pub struct DynamicTranscriber {
     runtime: Arc<ModelPipelineRuntime>,
+    metadata: std::sync::RwLock<Option<(Vec<ModelInfo>, serde_json::Value)>>,
 }
 
 impl DynamicTranscriber {
     /// Creates a transcriber that picks up new pipeline snapshots between jobs.
     #[must_use]
     pub fn new(runtime: Arc<ModelPipelineRuntime>) -> Self {
-        Self { runtime }
+        Self {
+            runtime,
+            metadata: std::sync::RwLock::new(None),
+        }
+    }
+
+    async fn pipeline(
+        &self,
+        policy: &TranscribePolicy,
+    ) -> Result<Arc<BuiltPipeline>, TranscribeError> {
+        let requirements = policy
+            .compliance
+            .unwrap_or_else(|| self.runtime.default_requirements());
+        let pipeline = self
+            .runtime
+            .pipeline_for(&requirements)
+            .await
+            .map_err(|error| TranscribeError::new(format!("compliance policy: {error}")))?;
+        if let Ok(mut metadata) = self.metadata.write() {
+            *metadata = Some((
+                pipeline.transcriber.models(),
+                pipeline.transcriber.model_identity(),
+            ));
+        }
+        Ok(pipeline)
+    }
+
+    fn cached_metadata(&self) -> Option<(Vec<ModelInfo>, serde_json::Value)> {
+        if let Some(metadata) = self
+            .metadata
+            .read()
+            .ok()
+            .and_then(|metadata| metadata.clone())
+        {
+            return Some(metadata);
+        }
+        self.runtime.try_current_snapshot().map(|pipeline| {
+            (
+                pipeline.transcriber.models(),
+                pipeline.transcriber.model_identity(),
+            )
+        })
     }
 }
 
@@ -569,19 +618,70 @@ impl Transcriber for DynamicTranscriber {
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
     ) -> Result<sap_domain::Transcript, TranscribeError> {
-        let requirements = policy
-            .compliance
-            .unwrap_or_else(|| self.runtime.default_requirements());
-        let pipeline = self
-            .runtime
-            .pipeline_for(&requirements)
-            .await
-            .map_err(|error| TranscribeError::new(format!("compliance policy: {error}")))?;
+        let pipeline = self.pipeline(policy).await?;
         pipeline.transcriber.transcribe(audio, policy).await
+    }
+
+    async fn transcribe_tracked(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
+    ) -> Result<sap_domain::Transcript, TranscribeError> {
+        let pipeline = self.pipeline(policy).await?;
+        pipeline
+            .transcriber
+            .transcribe_tracked(audio, policy, stages)
+            .await
+    }
+
+    async fn transcribe_with_boundaries(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
+        speaker_boundaries_ms: &[u64],
+    ) -> Result<sap_domain::Transcript, TranscribeError> {
+        let pipeline = self.pipeline(policy).await?;
+        pipeline
+            .transcriber
+            .transcribe_with_boundaries(audio, policy, stages, speaker_boundaries_ms)
+            .await
+    }
+
+    async fn transcribe_output(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
+    ) -> Result<TranscriptionOutput, TranscribeError> {
+        let pipeline = self.pipeline(policy).await?;
+        pipeline
+            .transcriber
+            .transcribe_output(audio, policy, stages)
+            .await
+    }
+
+    fn model_identity(&self) -> serde_json::Value {
+        self.cached_metadata()
+            .map(|(_, identity)| identity)
+            .unwrap_or_else(|| serde_json::json!({"kind": "dynamic_transcriber"}))
     }
 
     fn supports_source(&self) -> bool {
         self.runtime.supports_source.load(Ordering::Relaxed)
+    }
+
+    fn models(&self) -> Vec<ModelInfo> {
+        self.cached_metadata()
+            .map(|(models, _)| models)
+            .unwrap_or_else(|| vec![ModelInfo::unknown()])
+    }
+
+    fn supported_languages(&self) -> Option<&'static [&'static str]> {
+        self.runtime
+            .try_current_snapshot()
+            .and_then(|pipeline| pipeline.transcriber.supported_languages())
     }
 
     async fn transcribe_source(
@@ -589,15 +689,27 @@ impl Transcriber for DynamicTranscriber {
         url: &str,
         policy: &TranscribePolicy,
     ) -> Result<sap_domain::Transcript, TranscribeError> {
-        let requirements = policy
-            .compliance
-            .unwrap_or_else(|| self.runtime.default_requirements());
+        let pipeline = self.pipeline(policy).await?;
+        pipeline.transcriber.transcribe_source(url, policy).await
+    }
+
+    fn supports_streaming(&self) -> bool {
+        self.runtime
+            .try_current_snapshot()
+            .is_some_and(|pipeline| pipeline.transcriber.supports_streaming())
+    }
+
+    async fn open_stream(
+        &self,
+        language: Option<&str>,
+    ) -> Result<Box<dyn sap_processing::StreamingSession>, TranscribeError> {
+        let requirements = self.runtime.default_requirements();
         let pipeline = self
             .runtime
             .pipeline_for(&requirements)
             .await
             .map_err(|error| TranscribeError::new(format!("compliance policy: {error}")))?;
-        pipeline.transcriber.transcribe_source(url, policy).await
+        pipeline.transcriber.open_stream(language).await
     }
 }
 
@@ -702,6 +814,48 @@ mod tests {
                 .cloned()
                 .ok_or_else(|| ModelError::WeightSource(format!("missing fixture {uri}")))?;
             Ok(Box::new(std::io::Cursor::new(bytes)))
+        }
+    }
+
+    #[derive(Default)]
+    struct MemoryStageStore {
+        entries: std::sync::Mutex<std::collections::HashMap<String, serde_json::Value>>,
+    }
+
+    impl MemoryStageStore {
+        fn len(&self) -> usize {
+            self.entries.lock().unwrap().len()
+        }
+    }
+
+    #[async_trait]
+    impl StageStore for MemoryStageStore {
+        async fn load_stage(
+            &self,
+            stage: &str,
+            stage_index: i64,
+            models: &serde_json::Value,
+        ) -> Result<Option<serde_json::Value>, TranscribeError> {
+            let key = format!(
+                "{stage}:{stage_index}:{}",
+                serde_json::to_string(models).unwrap()
+            );
+            Ok(self.entries.lock().unwrap().get(&key).cloned())
+        }
+
+        async fn save_stage(
+            &self,
+            stage: &str,
+            stage_index: i64,
+            models: &serde_json::Value,
+            result: &serde_json::Value,
+        ) -> Result<(), TranscribeError> {
+            let key = format!(
+                "{stage}:{stage_index}:{}",
+                serde_json::to_string(models).unwrap()
+            );
+            self.entries.lock().unwrap().insert(key, result.clone());
+            Ok(())
         }
     }
 
@@ -1010,8 +1164,12 @@ sha256 = "{checksum}"
         let selected = runtime.pipeline_for(&requirements).await.unwrap();
         assert_eq!(selected.bindings.asr.len(), 1);
         assert_eq!(selected.bindings.asr[0].model.id, "private-asr");
+        let expected_identity = runtime.current().await.transcriber.model_identity();
+        let expected_models = runtime.current().await.transcriber.models();
 
         let transcriber = super::DynamicTranscriber::new(runtime);
+        assert_eq!(transcriber.model_identity(), expected_identity);
+        assert_eq!(transcriber.models(), expected_models);
         let samples: Vec<i16> = (0..16_000)
             .map(|index| {
                 let t = index as f32 / 16_000.0;
@@ -1024,24 +1182,42 @@ sha256 = "{checksum}"
             })
             .collect();
         let wav = pcm16k_to_wav(&samples).unwrap();
-        let transcript = transcriber
-            .transcribe(
-                AudioInput {
-                    bytes: &wav,
-                    media_type: "audio/wav",
-                },
-                &TranscribePolicy {
-                    compliance: Some(requirements),
-                    ..TranscribePolicy::default()
-                },
-            )
-            .await
-            .unwrap();
+        let policy = TranscribePolicy {
+            compliance: Some(requirements),
+            ..TranscribePolicy::default()
+        };
+        let audio = AudioInput {
+            bytes: &wav,
+            media_type: "audio/wav",
+        };
+        let transcript = transcriber.transcribe(audio, &policy).await.unwrap();
         assert_eq!(transcript.utterances[0].text, "private ok");
         assert_eq!(private_mock.received_requests().await.unwrap().len(), 1);
         assert!(
             third_party.received_requests().await.unwrap().is_empty(),
             "a private session must never reach a third-party backend"
+        );
+
+        let stages = MemoryStageStore::default();
+        let output = transcriber
+            .transcribe_output(audio, &policy, Some(&stages))
+            .await
+            .unwrap();
+        assert_eq!(output.transcript.utterances[0].text, "private ok");
+        assert!(
+            stages.len() > 0,
+            "DynamicTranscriber must forward stage saves"
+        );
+        let requests_after_first_segment = private_mock.received_requests().await.unwrap().len();
+        let retry = transcriber
+            .transcribe_tracked(audio, &policy, Some(&stages))
+            .await
+            .unwrap();
+        assert_eq!(retry.utterances[0].text, "private ok");
+        assert_eq!(
+            private_mock.received_requests().await.unwrap().len(),
+            requests_after_first_segment,
+            "saved asr_segment stages must resume through DynamicTranscriber"
         );
         let _ = std::fs::remove_dir_all(directory);
     }

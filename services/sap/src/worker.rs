@@ -2376,7 +2376,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         diarize_fail_at: Option<usize>,
         embedding_model: Option<&'static str>,
     ) -> Arc<dyn Transcriber> {
-        Arc::new(ProcessingPipeline::new(
+        let pipeline = ProcessingPipeline::new(
             Box::new(ChunkedTranscriber::new(
                 Box::new(StageAsr {
                     calls: asr_calls,
@@ -2389,6 +2389,10 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 fail_at: diarize_fail_at,
                 embedding_model,
             })),
+        );
+        Arc::new(crate::cluster::LoadTrackingTranscriber::new(
+            Arc::new(pipeline),
+            Arc::new(std::sync::atomic::AtomicU32::new(0)),
         ))
     }
 

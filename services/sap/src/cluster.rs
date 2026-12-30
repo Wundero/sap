@@ -12,7 +12,8 @@ use sap_cluster::{
     PeerDiscovery, StaticDiscovery, start_cluster,
 };
 use sap_processing::{
-    AudioInput, BackendKind, TranscribeError, TranscribePolicy, Transcriber, ValidatedPipeline,
+    AudioInput, BackendKind, ModelInfo, StageStore, TranscribeError, TranscribePolicy, Transcriber,
+    TranscriptionOutput, ValidatedPipeline,
 };
 
 use crate::config::ClusterConfig;
@@ -327,8 +328,53 @@ impl Transcriber for LoadTrackingTranscriber {
         self.inner.transcribe(audio, policy).await
     }
 
+    async fn transcribe_tracked(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
+    ) -> Result<sap_domain::Transcript, TranscribeError> {
+        let _guard = self.enter();
+        self.inner.transcribe_tracked(audio, policy, stages).await
+    }
+
+    async fn transcribe_with_boundaries(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
+        speaker_boundaries_ms: &[u64],
+    ) -> Result<sap_domain::Transcript, TranscribeError> {
+        let _guard = self.enter();
+        self.inner
+            .transcribe_with_boundaries(audio, policy, stages, speaker_boundaries_ms)
+            .await
+    }
+
+    async fn transcribe_output(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
+    ) -> Result<TranscriptionOutput, TranscribeError> {
+        let _guard = self.enter();
+        self.inner.transcribe_output(audio, policy, stages).await
+    }
+
+    fn model_identity(&self) -> serde_json::Value {
+        self.inner.model_identity()
+    }
+
     fn supports_source(&self) -> bool {
         self.inner.supports_source()
+    }
+
+    fn models(&self) -> Vec<ModelInfo> {
+        self.inner.models()
+    }
+
+    fn supported_languages(&self) -> Option<&'static [&'static str]> {
+        self.inner.supported_languages()
     }
 
     async fn transcribe_source(
@@ -338,6 +384,18 @@ impl Transcriber for LoadTrackingTranscriber {
     ) -> Result<sap_domain::Transcript, TranscribeError> {
         let _guard = self.enter();
         self.inner.transcribe_source(url, policy).await
+    }
+
+    fn supports_streaming(&self) -> bool {
+        self.inner.supports_streaming()
+    }
+
+    async fn open_stream(
+        &self,
+        language: Option<&str>,
+    ) -> Result<Box<dyn sap_processing::StreamingSession>, TranscribeError> {
+        let _guard = self.enter();
+        self.inner.open_stream(language).await
     }
 }
 
@@ -532,5 +590,179 @@ size_bytes = 1048576
         let unknown = BTreeMap::from([("missing".to_owned(), ModelPolicy::fixed(2))]);
         let error = apply_model_copies(&mut desired, &unknown).unwrap_err();
         assert!(error.to_string().contains("unknown model"));
+    }
+    struct ForwardingProbe {
+        calls: Arc<std::sync::Mutex<Vec<&'static str>>>,
+    }
+
+    impl ForwardingProbe {
+        fn record(&self, name: &'static str) {
+            self.calls.lock().unwrap().push(name);
+        }
+
+        fn transcript(&self) -> sap_domain::Transcript {
+            sap_domain::Transcript {
+                status: sap_domain::TranscriptStatus::Final,
+                language: None,
+                utterances: Vec::new(),
+                model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
+                warnings: Vec::new(),
+                languages: Vec::new(),
+            }
+        }
+    }
+
+    #[async_trait]
+    impl Transcriber for ForwardingProbe {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<sap_domain::Transcript, TranscribeError> {
+            self.record("transcribe");
+            Ok(self.transcript())
+        }
+
+        async fn transcribe_tracked(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+            _stages: Option<&dyn StageStore>,
+        ) -> Result<sap_domain::Transcript, TranscribeError> {
+            self.record("transcribe_tracked");
+            Ok(self.transcript())
+        }
+
+        async fn transcribe_with_boundaries(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+            _stages: Option<&dyn StageStore>,
+            _speaker_boundaries_ms: &[u64],
+        ) -> Result<sap_domain::Transcript, TranscribeError> {
+            self.record("transcribe_with_boundaries");
+            Ok(self.transcript())
+        }
+
+        async fn transcribe_output(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+            _stages: Option<&dyn StageStore>,
+        ) -> Result<TranscriptionOutput, TranscribeError> {
+            self.record("transcribe_output");
+            Ok(TranscriptionOutput {
+                transcript: self.transcript(),
+                speaker_embeddings: Vec::new(),
+                embedding_model_id: None,
+            })
+        }
+
+        fn model_identity(&self) -> serde_json::Value {
+            self.record("model_identity");
+            serde_json::json!({"kind": "probe"})
+        }
+
+        fn supports_source(&self) -> bool {
+            self.record("supports_source");
+            true
+        }
+
+        fn models(&self) -> Vec<ModelInfo> {
+            self.record("models");
+            vec![ModelInfo::new("probe", "1")]
+        }
+
+        fn supported_languages(&self) -> Option<&'static [&'static str]> {
+            self.record("supported_languages");
+            Some(&["en"])
+        }
+
+        async fn transcribe_source(
+            &self,
+            _url: &str,
+            _policy: &TranscribePolicy,
+        ) -> Result<sap_domain::Transcript, TranscribeError> {
+            self.record("transcribe_source");
+            Ok(self.transcript())
+        }
+
+        fn supports_streaming(&self) -> bool {
+            self.record("supports_streaming");
+            true
+        }
+
+        async fn open_stream(
+            &self,
+            _language: Option<&str>,
+        ) -> Result<Box<dyn sap_processing::StreamingSession>, TranscribeError> {
+            self.record("open_stream");
+            Err(TranscribeError::new("probe stream error"))
+        }
+    }
+
+    #[tokio::test]
+    async fn load_tracking_forwards_every_transcriber_method() {
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let active = Arc::new(AtomicU32::new(0));
+        let tracking = LoadTrackingTranscriber::new(
+            Arc::new(ForwardingProbe {
+                calls: calls.clone(),
+            }),
+            active.clone(),
+        );
+        let audio = AudioInput {
+            bytes: b"audio",
+            media_type: "audio/wav",
+        };
+        let policy = TranscribePolicy::default();
+        tracking.transcribe(audio, &policy).await.unwrap();
+        tracking
+            .transcribe_tracked(audio, &policy, None)
+            .await
+            .unwrap();
+        tracking
+            .transcribe_with_boundaries(audio, &policy, None, &[500])
+            .await
+            .unwrap();
+        tracking
+            .transcribe_output(audio, &policy, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            tracking.model_identity(),
+            serde_json::json!({"kind": "probe"})
+        );
+        assert_eq!(tracking.models(), vec![ModelInfo::new("probe", "1")]);
+        assert_eq!(tracking.supported_languages(), Some(&["en"][..]));
+        assert!(tracking.supports_source());
+        tracking
+            .transcribe_source("https://example.test/a", &policy)
+            .await
+            .unwrap();
+        assert!(tracking.supports_streaming());
+        let error = match tracking.open_stream(Some("en")).await {
+            Ok(_) => panic!("probe stream must fail"),
+            Err(error) => error,
+        };
+        assert_eq!(error.to_string(), "probe stream error");
+        let recorded = calls.lock().unwrap().clone();
+        for method in [
+            "transcribe",
+            "transcribe_tracked",
+            "transcribe_with_boundaries",
+            "transcribe_output",
+            "model_identity",
+            "supports_source",
+            "models",
+            "supported_languages",
+            "transcribe_source",
+            "supports_streaming",
+            "open_stream",
+        ] {
+            assert!(recorded.contains(&method), "missing forward for {method}");
+        }
+        assert_eq!(active.load(Ordering::Relaxed), 0);
     }
 }

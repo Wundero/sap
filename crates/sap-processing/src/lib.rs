@@ -6774,6 +6774,59 @@ mod tests {
         assert!(list_only.has_expected_languages());
     }
 
+    #[test]
+    fn ignored_biasing_warnings_never_echo_terms_and_are_not_duplicated() {
+        let secret_term = "secret-keyterm";
+        let secret_prompt = "secret prompt";
+        let policy = TranscribePolicy {
+            keyterms: Some(vec![KeytermEntry::Plain(secret_term.into())]),
+            prompt: Some(secret_prompt.into()),
+            ..TranscribePolicy::default()
+        };
+        let mut transcript = Transcript {
+            language_evidence: None,
+            status: TranscriptStatus::Final,
+            language: Some("en".into()),
+            utterances: Vec::new(),
+            model_provenance: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
+        };
+        append_keyterm_and_prompt_ignored_warnings(&mut transcript, "live streaming", &policy);
+        append_keyterm_and_prompt_ignored_warnings(&mut transcript, "live streaming", &policy);
+        assert_eq!(
+            transcript.warnings,
+            vec![
+                "live streaming does not support keyterm biasing; keyterms ignored".to_owned(),
+                "live streaming does not support prompts; prompt ignored".to_owned(),
+            ]
+        );
+        for warning in &transcript.warnings {
+            assert!(!warning.contains(secret_term));
+            assert!(!warning.contains(secret_prompt));
+        }
+        assert_eq!(
+            keyterm_ignored_warning(
+                "model",
+                &TranscribePolicy {
+                    keyterms: None,
+                    ..TranscribePolicy::default()
+                }
+            ),
+            None
+        );
+        assert_eq!(
+            prompt_ignored_warning(
+                "model",
+                &TranscribePolicy {
+                    prompt: Some("   ".into()),
+                    ..TranscribePolicy::default()
+                }
+            ),
+            None
+        );
+    }
+
     #[tokio::test]
     async fn primary_client_sends_prompt_and_keyterm_guidance() {
         let server = MockServer::start().await;

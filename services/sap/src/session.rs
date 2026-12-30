@@ -1233,6 +1233,11 @@ impl LiveSession {
             {
                 track.transcript.warnings.push(warning);
             }
+            sap_processing::append_keyterm_and_prompt_ignored_warnings(
+                &mut track.transcript,
+                "live streaming",
+                &self.policy,
+            );
             if track.session.is_none() {
                 match transcriber.open_stream(language.as_deref()).await {
                     Ok(session) => {

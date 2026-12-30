@@ -189,8 +189,10 @@ curl -fsS http://localhost:8086/health   # vllm-qwen3-tts
 curl -fsS http://localhost:8087/health   # torch-chatterbox
 ```
 
-`vllm-qwen3-asr` loads its model during startup; TTS models load lazily on the first
-request. If VRAM is tight, start only the profiles you need; for transcription without
+`vllm-qwen3-asr` loads its ASR model during startup and lazily loads the pinned
+Qwen3-ForcedAligner-0.6B checkpoint on the first `/v1/align` request (mounted from
+`docker/models/qwen3-forced-aligner-0.6b`; fetch with `scripts/fetch-models.sh`); TTS
+models load lazily on the first request. If VRAM is tight, start only the profiles you need; for transcription without
 TTS (including diarization and speaker matching):
 
 ```bash

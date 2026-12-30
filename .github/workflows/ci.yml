@@ -47,6 +47,8 @@ jobs:
           install -m 0755 "/tmp/cargo-deny-${version}-${target}/cargo-deny" /usr/local/bin/cargo-deny
       - name: Check licenses
         run: cargo deny check licenses
+      - name: Check third-party notices are current
+        run: python3 scripts/generate_third_party_notices.py --check
 
   platform:
     name: Platform (test + lint)
@@ -217,10 +219,12 @@ jobs:
             --env-file docker/env/asr.env --profile asr config --quiet
       - name: Build sap-server image
         run: docker build -f services/sap/Dockerfile -t sap-server:ci .
-      - name: Verify non-root user and ffmpeg
+      - name: Verify non-root user, ffmpeg, and license notices
         run: |
           test "$(docker run --rm --entrypoint id sap-server:ci -u)" != "0"
           docker run --rm --entrypoint ffmpeg sap-server:ci -version
+          docker run --rm --entrypoint cat sap-server:ci /usr/share/doc/sap/THIRD_PARTY_NOTICES.md \
+            | grep -q 'crates.io/crates/symphonia/0.6.1'
       - name: Start sap-server and check health endpoint
         run: |
           docker run -d --name sap-server-ci --network host \

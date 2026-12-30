@@ -49,6 +49,7 @@ WORKDIR /app
 COPY --from=builder /app/sherpa-onnx-lib /app/sherpa-onnx-lib
 ENV LD_LIBRARY_PATH=/app/sherpa-onnx-lib/lib
 COPY --from=builder /app/target/release/onnx-diarization /usr/local/bin/onnx-diarization
+COPY --from=builder /app/THIRD_PARTY_NOTICES.md /app/LICENSE-MIT /app/LICENSE-APACHE /usr/share/doc/sap/
 
 ENV SEGMENTATION_MODEL_PATH=/models/pyannote-segmentation
 ENV EMBEDDING_MODEL_PATH=/models/3dspeaker-embedding

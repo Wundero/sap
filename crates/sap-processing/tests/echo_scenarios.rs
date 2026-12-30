@@ -53,6 +53,23 @@ fn speech(pcm: &mut [i16], start_ms: usize, end_ms: usize, amplitude: f32, seed:
     }
 }
 
+/// Independent quiet speech with an irregular syllable envelope unrelated to remote.
+fn independent_speech(pcm: &mut [i16], start_ms: usize, end_ms: usize, amplitude: f32) {
+    let start = start_ms * SAMPLE_RATE / 1000;
+    let end = end_ms * SAMPLE_RATE / 1000;
+    let mut state = 0x1234_5678_u32;
+    let mut envelope = 0.2_f32;
+    for (offset, sample) in pcm[start..end].iter_mut().enumerate() {
+        if offset % 800 == 0 {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            envelope = 0.15 + ((state >> 8) % 1000) as f32 / 1000.0 * 0.85;
+        }
+        let t = offset as f32 / SAMPLE_RATE as f32;
+        let carrier = (t * 210.0 * std::f32::consts::TAU).sin();
+        *sample = (amplitude * envelope * carrier * f32::from(i16::MAX)) as i16;
+    }
+}
+
 /// Creates local PCM that is a delayed, attenuated copy of remote PCM.
 fn echo_of(remote: &[i16], delay_ms: usize, gain: f32) -> Vec<i16> {
     let delay = delay_ms * SAMPLE_RATE / 1000;
@@ -120,6 +137,53 @@ fn short_simultaneous_reply() -> (Transcript, Transcript, Vec<i16>, Vec<i16>) {
     let mut local_pcm = samples(1_200);
     speech(&mut remote_pcm, 500, 800, 0.6, 0.0);
     speech(&mut local_pcm, 500, 800, 0.75, 2.2);
+    (local, remote, local_pcm, remote_pcm)
+}
+
+fn quiet_independent_speech() -> (Transcript, Transcript, Vec<i16>, Vec<i16>) {
+    let remote = transcript(vec![utterance(
+        15,
+        "please confirm the schedule",
+        500,
+        1500,
+    )]);
+    let local = transcript(vec![utterance(
+        16,
+        "please confirm the schedule",
+        500,
+        1500,
+    )]);
+    let mut remote_pcm = samples(2_000);
+    let mut local_pcm = samples(2_000);
+    speech(&mut remote_pcm, 500, 1500, 0.8, 0.0);
+    independent_speech(&mut local_pcm, 500, 1500, 0.2);
+    (local, remote, local_pcm, remote_pcm)
+}
+
+fn short_echo_window() -> (Transcript, Transcript, Vec<i16>, Vec<i16>) {
+    let remote = transcript(vec![utterance(17, "hey", 500, 580)]);
+    let local = transcript(vec![utterance(18, "hey", 600, 680)]);
+    let mut remote_pcm = samples(1_000);
+    speech(&mut remote_pcm, 500, 580, 0.65, 0.0);
+    let local_pcm = echo_of(&remote_pcm, 100, 0.25);
+    (local, remote, local_pcm, remote_pcm)
+}
+
+fn echo_starting_at_zero() -> (Transcript, Transcript, Vec<i16>, Vec<i16>) {
+    let remote = transcript(vec![utterance(19, "good morning everyone", 500, 1500)]);
+    let local = transcript(vec![utterance(20, "good morning everyone", 0, 1800)]);
+    let mut remote_pcm = samples(2_200);
+    speech(&mut remote_pcm, 500, 1500, 0.6, 0.0);
+    let local_pcm = echo_of(&remote_pcm, 200, 0.25);
+    (local, remote, local_pcm, remote_pcm)
+}
+
+fn below_silence_floor_echo() -> (Transcript, Transcript, Vec<i16>, Vec<i16>) {
+    let remote = transcript(vec![utterance(21, "are you there", 500, 1500)]);
+    let local = transcript(vec![utterance(22, "are you there", 600, 1600)]);
+    let mut remote_pcm = samples(2_000);
+    speech(&mut remote_pcm, 500, 1500, 0.6, 0.0);
+    let local_pcm = echo_of(&remote_pcm, 100, 0.0005);
     (local, remote, local_pcm, remote_pcm)
 }
 
@@ -194,6 +258,39 @@ fn headphones_keep_matching_words() {
 }
 
 #[test]
+fn quiet_independent_speech_same_words_is_kept_by_audio_residual() {
+    let config = EchoConfig {
+        max_level_db: 0.0,
+        min_text_similarity: 0.0,
+        ..EchoConfig::default()
+    };
+    let result = run(quiet_independent_speech(), &config);
+    assert!(
+        result.utterances[0].echo.is_none(),
+        "quiet independent speech must not pass the residual/correlation gate: {:?}",
+        result.utterances[0].echo
+    );
+}
+
+#[test]
+fn short_or_truncated_echo_window_is_kept() {
+    let result = run(short_echo_window(), &EchoConfig::default());
+    assert!(result.utterances[0].echo.is_none());
+}
+
+#[test]
+fn echo_starting_at_zero_with_unsearchable_delay_is_kept() {
+    let result = run(echo_starting_at_zero(), &EchoConfig::default());
+    assert!(result.utterances[0].echo.is_none());
+}
+
+#[test]
+fn echo_below_silence_floor_is_kept() {
+    let result = run(below_silence_floor_echo(), &EchoConfig::default());
+    assert!(result.utterances[0].echo.is_none());
+}
+
+#[test]
 fn both_people_talking_at_once_keeps_words() {
     let result = run(overlapping_speech(), &EchoConfig::default());
     assert!(result.utterances[0].echo.is_none());
@@ -247,6 +344,14 @@ fn config_rejects_non_conservative_or_out_of_range_values() {
     assert!(
         EchoConfig {
             min_text_similarity: -0.1,
+            ..EchoConfig::default()
+        }
+        .validate()
+        .is_err()
+    );
+    assert!(
+        EchoConfig {
+            min_envelope_correlation: 1.1,
             ..EchoConfig::default()
         }
         .validate()

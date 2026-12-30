@@ -391,6 +391,7 @@ struct WorkerConfig {
     echo_max_delay_ms: Option<u64>,
     echo_max_level_db: Option<f32>,
     echo_max_residual_ratio: Option<f32>,
+    echo_min_envelope_correlation: Option<f32>,
     echo_min_text_similarity: Option<f32>,
     echo_text_window_ms: Option<u64>,
     diarization_url: Option<String>,
@@ -556,6 +557,9 @@ impl Config {
             max_residual_ratio: env_parse("SAP_ECHO_MAX_RESIDUAL_RATIO")?
                 .or(file.worker.echo_max_residual_ratio)
                 .unwrap_or(echo_defaults.max_residual_ratio),
+            min_envelope_correlation: env_parse("SAP_ECHO_MIN_ENVELOPE_CORRELATION")?
+                .or(file.worker.echo_min_envelope_correlation)
+                .unwrap_or(echo_defaults.min_envelope_correlation),
             min_text_similarity: env_parse("SAP_ECHO_MIN_TEXT_SIMILARITY")?
                 .or(file.worker.echo_min_text_similarity)
                 .unwrap_or(echo_defaults.min_text_similarity),
@@ -1742,6 +1746,7 @@ sha256 = "{}"
             echo_max_delay_ms = 300
             echo_max_level_db = -12.0
             echo_max_residual_ratio = 0.2
+            echo_min_envelope_correlation = 0.75
             echo_min_text_similarity = 0.85
             echo_text_window_ms = 800
             "#,
@@ -1750,6 +1755,7 @@ sha256 = "{}"
         assert_eq!(config.worker.echo_max_delay_ms, Some(300));
         assert_eq!(config.worker.echo_max_level_db, Some(-12.0));
         assert_eq!(config.worker.echo_max_residual_ratio, Some(0.2));
+        assert_eq!(config.worker.echo_min_envelope_correlation, Some(0.75));
         assert_eq!(config.worker.echo_min_text_similarity, Some(0.85));
         assert_eq!(config.worker.echo_text_window_ms, Some(800));
     }

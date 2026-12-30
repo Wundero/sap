@@ -9,6 +9,9 @@ const FRAME_SAMPLES: usize = SAMPLE_RATE * FRAME_MS / 1000;
 const MAX_DELAY_MS_CAP: u64 = 5_000;
 const MAX_TEXT_WINDOW_MS_CAP: u64 = 10_000;
 const SILENCE_DBFS: f32 = -60.0;
+const MIN_ALIGNED_MS: u64 = 100;
+const MIN_ALIGNED_FRAMES: usize = (MIN_ALIGNED_MS as usize).div_ceil(FRAME_MS);
+const ENVELOPE_FLOOR: f64 = 1e-5;
 
 /// Conservative thresholds for deciding that a local utterance is speaker echo.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -19,6 +22,8 @@ pub struct EchoConfig {
     pub max_level_db: f32,
     /// Maximum fraction of local envelope energy not explained by delayed remote audio.
     pub max_residual_ratio: f32,
+    /// Minimum centered log-envelope correlation between local and delayed remote audio.
+    pub min_envelope_correlation: f32,
     /// Minimum token similarity between local text and overlapping remote text.
     pub min_text_similarity: f32,
     /// Allowed timing slack when matching text to the aligned remote track, in milliseconds.
@@ -31,6 +36,7 @@ impl Default for EchoConfig {
             max_delay_ms: 500,
             max_level_db: -10.0,
             max_residual_ratio: 0.25,
+            min_envelope_correlation: 0.7,
             min_text_similarity: 0.8,
             text_window_ms: 1_000,
         }
@@ -54,6 +60,11 @@ impl EchoConfig {
         }
         if !self.max_residual_ratio.is_finite() || !(0.0..=1.0).contains(&self.max_residual_ratio) {
             return Err("echo_max_residual_ratio must be between 0 and 1".into());
+        }
+        if !self.min_envelope_correlation.is_finite()
+            || !(0.0..=1.0).contains(&self.min_envelope_correlation)
+        {
+            return Err("echo_min_envelope_correlation must be between 0 and 1".into());
         }
         if !self.min_text_similarity.is_finite() || !(0.0..=1.0).contains(&self.min_text_similarity)
         {
@@ -80,6 +91,9 @@ pub struct EchoReport {
 /// Marks local utterances as echo only when audio and text evidence both agree.
 ///
 /// Existing marks are cleared first so a rerun starts from the current transcripts.
+/// Utterances shorter than 100 ms or truncated by the decoded remote track are kept.
+/// Delay search only considers offsets that fit inside the utterance window, so an
+/// utterance timestamped at `t = 0` can only match at zero delay and is kept when unsure.
 pub fn mark_echo_utterances(
     local: &mut Transcript,
     remote: &Transcript,
@@ -106,7 +120,10 @@ pub fn mark_echo_utterances(
         ) else {
             continue;
         };
-        if fit.residual_ratio > config.max_residual_ratio || fit.level_db > config.max_level_db {
+        if fit.residual_ratio > config.max_residual_ratio
+            || fit.level_db > config.max_level_db
+            || fit.envelope_correlation < config.min_envelope_correlation
+        {
             continue;
         }
         let text_similarity = remote_text_similarity(
@@ -146,15 +163,17 @@ struct AudioFit {
     delay_ms: i64,
     level_db: f32,
     residual_ratio: f32,
+    envelope_correlation: f32,
 }
 
 fn frame_rms(pcm: &[i16]) -> Vec<f32> {
+    let scale = f64::from(i16::MAX);
     pcm.chunks(FRAME_SAMPLES)
         .map(|chunk| {
             let sum: f64 = chunk
                 .iter()
                 .map(|sample| {
-                    let value = f64::from(*sample);
+                    let value = f64::from(*sample) / scale;
                     value * value
                 })
                 .sum();
@@ -174,11 +193,11 @@ fn best_fit(
     max_delay_frames: usize,
 ) -> Option<AudioFit> {
     let local_end = local_end.min(local.len());
-    if local_start >= local_end {
+    if local_start >= local_end || local_end - local_start < MIN_ALIGNED_FRAMES {
         return None;
     }
     let min_energy = (10.0_f32.powf(SILENCE_DBFS / 20.0)).powi(2);
-    let mut best: Option<(AudioFit, f32)> = None;
+    let mut best: Option<(AudioFit, f64)> = None;
     for delay_frames in 0..=max_delay_frames {
         if delay_frames > local_start {
             break;
@@ -186,7 +205,7 @@ fn best_fit(
         let remote_start = local_start - delay_frames;
         let available = remote.len().saturating_sub(remote_start);
         let length = (local_end - local_start).min(available);
-        if length == 0 {
+        if length < MIN_ALIGNED_FRAMES {
             continue;
         }
         let local_slice = &local[local_start..local_start + length];
@@ -209,6 +228,8 @@ fn best_fit(
         }
         let residual_ratio = (1.0 - (dot * dot) / (remote_energy * local_energy)).max(0.0);
         let level_db = 10.0 * (local_energy / remote_energy).log10();
+        let envelope_correlation = centered_log_correlation(local_slice, remote_slice);
+        let score = residual_ratio + (1.0 - envelope_correlation);
         #[allow(clippy::cast_possible_truncation)]
         let delay_ms = (delay_frames * FRAME_MS) as i64;
         #[allow(clippy::cast_possible_truncation)]
@@ -216,16 +237,44 @@ fn best_fit(
             delay_ms,
             level_db: level_db as f32,
             residual_ratio: residual_ratio as f32,
+            envelope_correlation: envelope_correlation as f32,
         };
         let replace = best
             .as_ref()
-            .is_none_or(|(_, best_residual)| residual_ratio < f64::from(*best_residual) - 1e-9);
+            .is_none_or(|(_, best_score)| score < *best_score - 1e-9);
         if replace {
-            let residual = residual_ratio as f32;
-            best = Some((fit, residual));
+            best = Some((fit, score));
         }
     }
     best.map(|(fit, _)| fit)
+}
+
+fn centered_log_correlation(local: &[f32], remote: &[f32]) -> f64 {
+    let local_logs: Vec<f64> = local
+        .iter()
+        .map(|value| (f64::from(*value) + ENVELOPE_FLOOR).ln())
+        .collect();
+    let remote_logs: Vec<f64> = remote
+        .iter()
+        .map(|value| (f64::from(*value) + ENVELOPE_FLOOR).ln())
+        .collect();
+    let count = f64::from(u32::try_from(local_logs.len()).unwrap_or(u32::MAX));
+    let local_mean = local_logs.iter().sum::<f64>() / count;
+    let remote_mean = remote_logs.iter().sum::<f64>() / count;
+    let mut covariance = 0.0;
+    let mut local_variance = 0.0;
+    let mut remote_variance = 0.0;
+    for (local_value, remote_value) in local_logs.iter().zip(&remote_logs) {
+        let local_delta = local_value - local_mean;
+        let remote_delta = remote_value - remote_mean;
+        covariance += local_delta * remote_delta;
+        local_variance += local_delta * local_delta;
+        remote_variance += remote_delta * remote_delta;
+    }
+    if local_variance <= 1e-4 || remote_variance <= 1e-4 {
+        return 0.0;
+    }
+    (covariance / (local_variance * remote_variance).sqrt()).clamp(-1.0, 1.0)
 }
 
 fn tokens(text: &str) -> Vec<String> {

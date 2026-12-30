@@ -20,7 +20,8 @@ Usage:
   sap-asr-eval run      --corpus <manifest.json> --data-dir <directory> \
 --models <models.json> --output <run.json> [--model <name>] \
 [--mode consensus|single] [--task asr|diarization] [--language-mode given|auto] \
-[--hardware <description>] [--overwrite] [--strict] [filters]
+[--hardware <description>] [--accept-alternate-spellings] \
+[--keyterm-long-list-size <n>] [--overwrite] [--strict] [filters]
   sap-asr-eval e2e      --corpus <manifest.json> --data-dir <directory> \
 --models <models.json> --output <run.json> --server-url <url> --database-url <url> \
 [--api-key <token>] [--report-output <e2e-report.json>] \
@@ -30,6 +31,7 @@ Usage:
 [--max-wer <fraction>] [--speaker-count-margin <n>] [--timing-margin-ms <ms>] \
 [--turn-overlap <fraction>] [--speaker-threshold <fraction>] \
 [--poll-interval-ms <ms>] [--timeout-seconds <s>] [--chunk-bytes <n>] \
+[--accept-alternate-spellings] [--keyterm-long-list-size <n>] \
 [--no-live] [--no-webm] [--no-speaker-match] [--json] [--overwrite] [--strict] [filters]
   sap-asr-eval report   --corpus <manifest.json> --run <run.json> \
 [--data-dir <directory>] [--baseline <run.json>] [--models <models.json>] \
@@ -256,12 +258,18 @@ async fn run_command(args: &[String]) -> Result<String, String> {
         "--task",
         "--language-mode",
         "--hardware",
+        "--keyterm-long-list-size",
     ];
     value_options.extend_from_slice(FILTER_VALUE_OPTIONS);
     let parsed = parse(
         args,
         &value_options,
-        &["--quick", "--overwrite", "--strict"],
+        &[
+            "--quick",
+            "--accept-alternate-spellings",
+            "--overwrite",
+            "--strict",
+        ],
     )?;
     let (corpus, corpus_commit) = Corpus::load_with_commit(parsed.required("--corpus")?)
         .map_err(|error| error.to_string())?;
@@ -282,6 +290,7 @@ async fn run_command(args: &[String]) -> Result<String, String> {
     if let Some(language_mode) = parsed.optional("--language-mode") {
         config.language_mode = parse_language_mode(language_mode)?;
     }
+    apply_keyterm_cli(&mut config, &parsed)?;
     if let Some(model) = parsed.optional("--model") {
         let selected = config
             .models
@@ -366,6 +375,16 @@ fn validate_resume_commit(
     }
 }
 
+fn apply_keyterm_cli(config: &mut RunnerConfig, parsed: &Parsed) -> Result<(), String> {
+    if parsed.has_flag("--accept-alternate-spellings") {
+        config.keyterms.accept_alternate_spellings = true;
+    }
+    if let Some(size) = parse_number::<usize>(parsed, "--keyterm-long-list-size")? {
+        config.keyterms.long_list_size = size;
+    }
+    Ok(())
+}
+
 fn parse_number<T: std::str::FromStr>(parsed: &Parsed, name: &str) -> Result<Option<T>, String> {
     parsed
         .optional(name)
@@ -403,6 +422,7 @@ async fn e2e_command(args: &[String]) -> Result<String, String> {
         "--poll-interval-ms",
         "--timeout-seconds",
         "--chunk-bytes",
+        "--keyterm-long-list-size",
     ];
     value_options.extend_from_slice(FILTER_VALUE_OPTIONS);
     let parsed = parse(
@@ -410,6 +430,7 @@ async fn e2e_command(args: &[String]) -> Result<String, String> {
         &value_options,
         &[
             "--quick",
+            "--accept-alternate-spellings",
             "--overwrite",
             "--json",
             "--strict",
@@ -434,6 +455,7 @@ async fn e2e_command(args: &[String]) -> Result<String, String> {
     if let Some(language_mode) = parsed.optional("--language-mode") {
         config.language_mode = parse_language_mode(language_mode)?;
     }
+    apply_keyterm_cli(&mut config, &parsed)?;
     if let Some(model) = parsed.optional("--model") {
         let selected = config
             .models
@@ -867,6 +889,8 @@ mod tests {
                     }],
                     file: None,
                 },
+
+                keyterms: None,
             }],
             coverage: None,
             subsets: BTreeMap::new(),
@@ -917,6 +941,9 @@ mod tests {
             )]),
             e2e_failed_items: BTreeSet::new(),
             diarization: BTreeMap::new(),
+
+            keyterm_policy: crate::keyterms::KeytermEvaluationPolicy::default(),
+            keyterm_results: BTreeMap::new(),
         }
     }
 
@@ -969,6 +996,8 @@ mod tests {
                     manifest: None,
                 },
             ],
+
+            keyterms: crate::keyterms::KeytermEvaluationPolicy::default(),
         }
     }
 
@@ -1021,6 +1050,9 @@ mod tests {
             ]),
             e2e_failed_items: BTreeSet::new(),
             diarization: BTreeMap::new(),
+
+            keyterm_policy: crate::keyterms::KeytermEvaluationPolicy::default(),
+            keyterm_results: BTreeMap::new(),
         }
     }
 

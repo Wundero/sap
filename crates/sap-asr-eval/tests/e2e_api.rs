@@ -583,6 +583,8 @@ fn make_corpus(directory: &std::path::Path) -> Corpus {
                 ],
                 file: None,
             },
+
+            keyterms: None,
         }],
         coverage: None,
         subsets: BTreeMap::from([("quick".into(), vec!["one".into()])]),
@@ -605,6 +607,8 @@ fn runner(server: &str) -> RunnerConfig {
             languages: None,
             manifest: None,
         }],
+
+        keyterms: sap_asr_eval::keyterms::KeytermEvaluationPolicy::default(),
     }
 }
 
@@ -1151,4 +1155,66 @@ async fn e2e_resume_reruns_items_that_failed_quality_checks() {
     .unwrap();
     assert_eq!(passed.report.failures(), Vec::new());
     assert!(!passed.run.e2e_failed_items.contains("one"));
+}
+
+#[tokio::test]
+async fn e2e_runs_keyterm_conditions_and_resumes_them() {
+    let state = FakeState::new();
+    let server = spawn_server(Arc::clone(&state)).await;
+    let database = spawn_postgres_probe().await;
+    let directory = tempfile::tempdir().unwrap();
+    let mut corpus = make_corpus(directory.path());
+    corpus.items[0].keyterms = Some(sap_asr_eval::manifest::KeytermMetadata {
+        kind: sap_asr_eval::manifest::KeytermKind::Term,
+        terms: vec![sap_asr_eval::manifest::KeytermTerm {
+            term: "hello".into(),
+            alternates: vec![],
+        }],
+    });
+    let outcome = run_e2e(
+        &corpus,
+        directory.path(),
+        &runner(&server),
+        &upload_only_config(&server, &database),
+        None,
+        |_| Ok(()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(outcome.report.failures(), Vec::new());
+    assert_eq!(outcome.report.recordings.len(), 3);
+    let transports: Vec<&str> = outcome
+        .report
+        .recordings
+        .iter()
+        .map(|recording| recording.transport.as_str())
+        .collect();
+    assert!(transports.contains(&"upload"), "{transports:?}");
+    assert!(transports.contains(&"upload_keyterm_own"), "{transports:?}");
+    assert!(
+        transports.contains(&"upload_keyterm_long"),
+        "{transports:?}"
+    );
+    let conditions = &outcome.run.keyterm_results["consensus"]["one"];
+    assert!(conditions.contains_key(&sap_asr_eval::keyterms::KeytermCondition::Own));
+    assert!(conditions.contains_key(&sap_asr_eval::keyterms::KeytermCondition::Long));
+    let report = sap_asr_eval::report::report(&corpus, &outcome.run, None, 0.0).unwrap();
+    assert!(!report.keyterms.is_empty());
+    assert!(report.render_text().contains("Key terms:"));
+    assert_eq!(state.recordings.lock().unwrap().len(), 0);
+    assert_eq!(state.deleted_recordings.lock().unwrap().len(), 3);
+
+    let chunks = *state.upload_chunks.lock().unwrap();
+    let resumed = run_e2e(
+        &corpus,
+        directory.path(),
+        &runner(&server),
+        &upload_only_config(&server, &database),
+        Some(outcome.run),
+        |_| Ok(()),
+    )
+    .await
+    .unwrap();
+    assert!(resumed.report.recordings.is_empty());
+    assert_eq!(*state.upload_chunks.lock().unwrap(), chunks);
 }

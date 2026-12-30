@@ -22,6 +22,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 use crate::capture::{DiarizationResult, RecordedTurn, SystemResult};
 use crate::checks::CheckOutcome;
+use crate::keyterms::{KeytermCondition, keyterm_entries};
 use crate::manifest::{AllowedUse, Corpus, ExcludedItems, Item, ReferenceKind, Segment};
 use crate::normalize::same_language;
 use crate::runner::{
@@ -539,6 +540,8 @@ struct AttemptSuccess {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Transport {
     Upload,
+    UploadKeytermOwn,
+    UploadKeytermLong,
     Live,
     UploadVariant,
     SpeakerMatch,
@@ -548,6 +551,8 @@ impl Transport {
     fn as_str(self) -> &'static str {
         match self {
             Self::Upload => "upload",
+            Self::UploadKeytermOwn => "upload_keyterm_own",
+            Self::UploadKeytermLong => "upload_keyterm_long",
             Self::Live => "live",
             Self::UploadVariant => "upload_variant",
             Self::SpeakerMatch => "speaker_match",
@@ -591,12 +596,16 @@ impl E2eSession {
                 for items in record.diarization.values_mut() {
                     items.retain(|item_id, _| item_id_set.contains(item_id.as_str()));
                 }
+                for items in record.keyterm_results.values_mut() {
+                    items.retain(|item_id, _| item_id_set.contains(item_id.as_str()));
+                }
                 record
                     .allowed_uses
                     .retain(|item_id, _| item_id_set.contains(item_id.as_str()));
                 record.allowed_uses.extend(recorded_uses);
                 record.excluded_by_allowed_uses.clear();
                 record.excluded_by_allowed_uses.extend(excluded.clone());
+                record.keyterm_policy = runner.keyterms.clone();
                 if runner.stage == ModelStage::Asr {
                     record.systems.entry(system.clone()).or_default();
                 } else {
@@ -629,6 +638,8 @@ impl E2eSession {
                 } else {
                     BTreeMap::new()
                 },
+                keyterm_policy: runner.keyterms.clone(),
+                keyterm_results: BTreeMap::new(),
             },
         };
         let run_id = uuid::Uuid::new_v4().simple().to_string();
@@ -666,23 +677,51 @@ impl E2eSession {
     {
         let skip_asr = runner.stage == ModelStage::Diarization;
         for item in &corpus.items {
-            if self.item_finished(&item.id) {
-                continue;
+            let conditions: Vec<KeytermCondition> = if !skip_asr && item.keyterms.is_some() {
+                vec![
+                    KeytermCondition::None,
+                    KeytermCondition::Own,
+                    KeytermCondition::Long,
+                ]
+            } else {
+                vec![KeytermCondition::None]
+            };
+            for condition in conditions {
+                if self.condition_finished(&item.id, condition) {
+                    continue;
+                }
+                let (label, transport) = match condition {
+                    KeytermCondition::None => (format!("{} [upload]", item.id), Transport::Upload),
+                    KeytermCondition::Own => (
+                        format!("{} [upload:own]", item.id),
+                        Transport::UploadKeytermOwn,
+                    ),
+                    KeytermCondition::Long => (
+                        format!("{} [upload:long]", item.id),
+                        Transport::UploadKeytermLong,
+                    ),
+                };
+                let mut policy = policy_for(item, runner.language_mode);
+                if let Some(entries) = keyterm_entries(item, condition, corpus, &runner.keyterms)
+                    && let Ok(value) = serde_json::to_value(entries)
+                    && let Some(object) = policy.as_object_mut()
+                {
+                    object.insert("keyterms".into(), value);
+                }
+                let result = self
+                    .upload_attempt(
+                        &label,
+                        &data_dir.join(&item.audio.path),
+                        &media_type_for(&item.audio.path, None),
+                        policy,
+                    )
+                    .await;
+                let (report, success) =
+                    self.build_report(&label, item, transport, result, skip_asr, condition);
+                self.save_item_result(item, &report, success.as_ref(), runner.stage, condition);
+                self.report.recordings.push(report);
+                on_progress(&self.record)?;
             }
-            let label = format!("{} [upload]", item.id);
-            let result = self
-                .upload_attempt(
-                    &label,
-                    &data_dir.join(&item.audio.path),
-                    &media_type_for(&item.audio.path, None),
-                    policy_for(item, runner.language_mode),
-                )
-                .await;
-            let (report, success) =
-                self.build_report(&label, item, Transport::Upload, result, skip_asr);
-            self.save_item_result(item, &report, success.as_ref(), runner.stage);
-            self.report.recordings.push(report);
-            on_progress(&self.record)?;
         }
 
         self.run_live_scenarios(corpus, data_dir, runner).await?;
@@ -691,23 +730,24 @@ impl E2eSession {
         Ok(())
     }
 
-    fn item_finished(&self, item_id: &str) -> bool {
+    fn condition_finished(&self, item_id: &str, condition: KeytermCondition) -> bool {
         if self.record.e2e_failed_items.contains(item_id) {
             return false;
         }
         match self.record.stage {
             ModelStage::Asr => self
                 .record
-                .systems
-                .get(&self.system)
-                .and_then(|items| items.get(item_id))
+                .keyterm_result(&self.system, item_id, condition)
                 .is_some_and(SystemResult::is_usable),
-            ModelStage::Diarization => self
-                .record
-                .diarization
-                .get(&self.system)
-                .and_then(|items| items.get(item_id))
-                .is_some_and(DiarizationResult::is_usable),
+            ModelStage::Diarization => {
+                condition == KeytermCondition::None
+                    && self
+                        .record
+                        .diarization
+                        .get(&self.system)
+                        .and_then(|items| items.get(item_id))
+                        .is_some_and(DiarizationResult::is_usable)
+            }
         }
     }
 
@@ -717,6 +757,7 @@ impl E2eSession {
         report: &RecordingReport,
         success: Option<&AttemptSuccess>,
         stage: ModelStage,
+        condition: KeytermCondition,
     ) {
         let failure = report
             .failures
@@ -746,11 +787,24 @@ impl E2eSession {
                     latency_ms: wall_ms,
                     audio_ms,
                 };
-                self.record
-                    .systems
-                    .entry(self.system.clone())
-                    .or_default()
-                    .insert(item.id.clone(), result);
+                match condition {
+                    KeytermCondition::None => {
+                        self.record
+                            .systems
+                            .entry(self.system.clone())
+                            .or_default()
+                            .insert(item.id.clone(), result);
+                    }
+                    KeytermCondition::Own | KeytermCondition::Long => {
+                        self.record
+                            .keyterm_results
+                            .entry(self.system.clone())
+                            .or_default()
+                            .entry(item.id.clone())
+                            .or_default()
+                            .insert(condition, result);
+                    }
+                }
             }
             ModelStage::Diarization => {
                 let turns = success
@@ -788,6 +842,7 @@ impl E2eSession {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_report(
         &self,
         label: &str,
@@ -795,6 +850,7 @@ impl E2eSession {
         transport: Transport,
         result: Result<AttemptSuccess, AttemptFailure>,
         skip_asr: bool,
+        condition: KeytermCondition,
     ) -> (RecordingReport, Option<AttemptSuccess>) {
         match result {
             Err(failure) => (
@@ -810,12 +866,20 @@ impl E2eSession {
                 None,
             ),
             Ok(success) => {
+                let margins = if condition == KeytermCondition::None {
+                    self.config.margins.clone()
+                } else {
+                    E2eMargins {
+                        max_wer: f64::MAX,
+                        ..self.config.margins.clone()
+                    }
+                };
                 let evaluation = evaluate_transcript(
                     item,
                     &success.transcript,
                     &success.text,
                     success.audio_ms,
-                    &self.config.margins,
+                    &margins,
                     skip_asr,
                 );
                 let outcome = if evaluation.failures.is_empty() {
@@ -982,7 +1046,14 @@ impl E2eSession {
             let result = self
                 .live_attempt(&label, &path, &media_type, item, runner.language_mode)
                 .await;
-            let (report, _) = self.build_report(&label, item, Transport::Live, result, skip_asr);
+            let (report, _) = self.build_report(
+                &label,
+                item,
+                Transport::Live,
+                result,
+                skip_asr,
+                KeytermCondition::None,
+            );
             self.report.recordings.push(report);
         }
         Ok(())
@@ -1235,8 +1306,14 @@ impl E2eSession {
                 policy_for(item, runner.language_mode),
             )
             .await;
-        let (report, _) =
-            self.build_report(&label, item, Transport::UploadVariant, result, skip_asr);
+        let (report, _) = self.build_report(
+            &label,
+            item,
+            Transport::UploadVariant,
+            result,
+            skip_asr,
+            KeytermCondition::None,
+        );
         self.report.recordings.push(report);
         Ok(())
     }
@@ -1451,8 +1528,14 @@ impl E2eSession {
             .upload_attempt(&label, &path, &media_type, policy)
             .await;
         let skip_asr = runner.stage == ModelStage::Diarization;
-        let (mut report, success) =
-            self.build_report(&label, item, Transport::SpeakerMatch, result, skip_asr);
+        let (mut report, success) = self.build_report(
+            &label,
+            item,
+            Transport::SpeakerMatch,
+            result,
+            skip_asr,
+            KeytermCondition::None,
+        );
         if let Some(success) = &success
             && let Err(detail) =
                 check_enrolled_speakers(item, &success.transcript, &mapping, &self.config.margins)
@@ -1552,6 +1635,9 @@ fn validate_resume(
     }
     if existing.models != specs {
         return mismatch("models differ");
+    }
+    if existing.keyterm_policy != runner.keyterms {
+        return mismatch("key-term settings differ");
     }
     Ok(())
 }
@@ -2790,6 +2876,8 @@ mod tests {
                 segments,
                 file: None,
             },
+
+            keyterms: None,
         }
     }
 

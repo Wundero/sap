@@ -20,6 +20,7 @@ use crate::capture::{
     Capture, CapturedTranscript, DiarizationResult, RecordedTurn, RecordingTranscriber,
     SystemResult,
 };
+use crate::keyterms::{KeytermCondition, KeytermEvaluationPolicy, keyterm_entries};
 use crate::manifest::{
     AllowedUse, AllowedUseError, Corpus, ExcludedItems, RecordedUses, allows_use, filter_items,
 };
@@ -159,6 +160,9 @@ pub struct RunnerConfig {
     /// Given or auto-detected language policy.
     #[serde(default)]
     pub language_mode: LanguageMode,
+    /// Key-term evaluation policy and long-list size.
+    #[serde(default, skip_serializing_if = "KeytermEvaluationPolicy::is_default")]
+    pub keyterms: KeytermEvaluationPolicy,
     /// Models and their voting weights.
     pub models: Vec<ModelConfig>,
 }
@@ -264,6 +268,7 @@ impl RunnerConfig {
                 }
             }
         }
+        self.keyterms.validate().map_err(RunConfigError::Invalid)?;
         Ok(())
     }
 }
@@ -327,6 +332,9 @@ pub struct RunRecord {
     /// Given or auto-detected language policy.
     #[serde(default)]
     pub language_mode: LanguageMode,
+    /// Key-term policy used for key-term conditions.
+    #[serde(default)]
+    pub keyterm_policy: KeytermEvaluationPolicy,
     /// Hardware description recorded by the operator, for baseline provenance.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hardware: Option<String>,
@@ -349,6 +357,10 @@ pub struct RunRecord {
     /// Diarization results by model label and item id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub diarization: BTreeMap<String, BTreeMap<String, DiarizationResult>>,
+    /// Key-term own/long condition results by system, item, and condition.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub keyterm_results:
+        BTreeMap<String, BTreeMap<String, BTreeMap<KeytermCondition, SystemResult>>>,
 }
 
 impl RunRecord {
@@ -364,6 +376,29 @@ impl RunRecord {
                 .map(|recorded| recorded.allowed_uses.as_slice()),
             purpose,
         )
+    }
+
+    /// Returns the saved result for a key-term condition.
+    ///
+    /// The no-term condition reuses the normal `systems` results.
+    #[must_use]
+    pub fn keyterm_result(
+        &self,
+        system: &str,
+        item_id: &str,
+        condition: KeytermCondition,
+    ) -> Option<&SystemResult> {
+        match condition {
+            KeytermCondition::None => self
+                .systems
+                .get(system)
+                .and_then(|items| items.get(item_id)),
+            KeytermCondition::Own | KeytermCondition::Long => self
+                .keyterm_results
+                .get(system)
+                .and_then(|items| items.get(item_id))
+                .and_then(|conditions| conditions.get(&condition)),
+        }
     }
 
     /// Returns a copy with only items permitted for a purpose.
@@ -392,6 +427,9 @@ impl RunRecord {
             items.retain(|item_id, _| kept.contains(item_id.as_str()));
         }
         for items in filtered.diarization.values_mut() {
+            items.retain(|item_id, _| kept.contains(item_id.as_str()));
+        }
+        for items in filtered.keyterm_results.values_mut() {
             items.retain(|item_id, _| kept.contains(item_id.as_str()));
         }
         filtered
@@ -520,6 +558,8 @@ pub struct RunOptions<'a> {
     pub existing: Option<RunRecord>,
     /// Progress and measurement hooks.
     pub hooks: RunHooks<'a>,
+    /// Key-term evaluation policy.
+    pub keyterms: KeytermEvaluationPolicy,
 }
 
 impl Default for RunOptions<'_> {
@@ -529,6 +569,7 @@ impl Default for RunOptions<'_> {
             language_mode: LanguageMode::Given,
             existing: None,
             hooks: RunHooks::default(),
+            keyterms: KeytermEvaluationPolicy::default(),
         }
     }
 }
@@ -674,6 +715,7 @@ pub async fn run_corpus_resumable(
         language_mode: config.language_mode,
         existing,
         hooks,
+        keyterms: config.keyterms.clone(),
     };
     match config.stage {
         ModelStage::Asr => {
@@ -763,6 +805,7 @@ pub async fn run_with_transcribers_options(
             window_ms,
             &settings,
             &specs,
+            &options.keyterms,
         )?;
         validate_resume_commit(existing, options.hooks.corpus_commit.as_deref())?;
     }
@@ -772,6 +815,7 @@ pub async fn run_with_transcribers_options(
         language_mode,
         existing,
         hooks,
+        keyterms,
     } = options;
     let mut on_progress = hooks.on_progress;
     let corpus_commit = hooks.corpus_commit;
@@ -801,6 +845,9 @@ pub async fn run_with_transcribers_options(
             for items in existing.diarization.values_mut() {
                 items.retain(|item_id, _| item_ids.contains(item_id.as_str()));
             }
+            for items in existing.keyterm_results.values_mut() {
+                items.retain(|item_id, _| item_ids.contains(item_id.as_str()));
+            }
             existing
                 .allowed_uses
                 .retain(|item_id, _| item_ids.contains(item_id.as_str()));
@@ -810,6 +857,7 @@ pub async fn run_with_transcribers_options(
                 existing.excluded_by_allowed_uses.push(excluded);
             }
             existing.corpus_commit = corpus_commit;
+            existing.keyterm_policy = keyterms.clone();
             existing
         }
         None => RunRecord {
@@ -832,6 +880,8 @@ pub async fn run_with_transcribers_options(
                 .collect(),
             e2e_failed_items: BTreeSet::new(),
             diarization: BTreeMap::new(),
+            keyterm_policy: keyterms.clone(),
+            keyterm_results: BTreeMap::new(),
         },
     };
     for name in &system_names {
@@ -839,20 +889,23 @@ pub async fn run_with_transcribers_options(
     }
 
     for item in &corpus.items {
+        let conditions: Vec<KeytermCondition> = if item.keyterms.is_some() {
+            vec![
+                KeytermCondition::None,
+                KeytermCondition::Own,
+                KeytermCondition::Long,
+            ]
+        } else {
+            vec![KeytermCondition::None]
+        };
         let finished = system_names.iter().all(|name| {
-            record
-                .systems
-                .get(name)
-                .is_some_and(|systems| systems.contains_key(&item.id))
+            conditions
+                .iter()
+                .all(|condition| record.keyterm_result(name, &item.id, *condition).is_some())
         });
         if finished {
             continue;
         }
-        for (_, capture) in &captured {
-            capture.clear();
-        }
-        consensus_capture.clear();
-
         let path = data_dir.join(&item.audio.path);
         let bytes = tokio::fs::read(&path)
             .await
@@ -868,73 +921,85 @@ pub async fn run_with_transcribers_options(
             LanguageMode::Given => unique_language(item),
             LanguageMode::Auto => None,
         };
-        let policy = TranscribePolicy {
-            language,
-            ..TranscribePolicy::default()
-        };
-        let started = Instant::now();
-        let mut weighted = Vec::new();
-        for ((spec, inner), (_, capture)) in shared_models.iter().zip(&captured) {
-            let guarded: Box<dyn Transcriber> = Box::new(LanguageGuard {
-                inner: Box::new(SharedTranscriber(Arc::clone(inner))),
-                languages: spec.languages.clone(),
-                item_languages: item_languages.clone(),
-            });
-            weighted.push((
-                Box::new(RecordingTranscriber::new(guarded, capture.clone()))
-                    as Box<dyn Transcriber>,
-                spec.weight,
-            ));
-        }
-        let base: Box<dyn Transcriber> = if weighted.len() == 1 {
-            weighted.remove(0).0
-        } else {
-            Box::new(MultiModelTranscriber::new(weighted))
-        };
-        let transcriber = RecordingTranscriber::new(
-            Box::new(ChunkedTranscriber::new(base, window_ms)),
-            consensus_capture.clone(),
-        );
-        let _ = transcriber
-            .transcribe(
-                AudioInput {
-                    bytes: &bytes,
-                    media_type,
-                },
-                &policy,
-            )
-            .await;
-        let wall_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let consensus_result = consensus_capture.result();
-
-        for (name, capture) in &captured {
-            let mut result = capture.result();
-            result.audio_ms = audio_ms;
-            if mode == EvaluationMode::Single {
-                result.latency_ms = Some(wall_ms);
-                if result.error.is_none() && result.transcript.is_none() {
-                    result.error = consensus_result.error.clone();
-                }
+        for condition in conditions {
+            if record
+                .keyterm_result(
+                    system_names.first().map_or("consensus", String::as_str),
+                    &item.id,
+                    condition,
+                )
+                .is_some()
+                && system_names
+                    .iter()
+                    .all(|name| record.keyterm_result(name, &item.id, condition).is_some())
+            {
+                continue;
             }
-            record
-                .systems
-                .get_mut(name)
-                .expect("model system exists")
-                .insert(item.id.clone(), result);
-        }
-        if mode == EvaluationMode::Consensus {
-            let mut result = consensus_result;
-            result.latency_ms = Some(wall_ms);
-            result.audio_ms = audio_ms;
-            record
-                .systems
-                .get_mut("consensus")
-                .expect("consensus system exists")
-                .insert(item.id.clone(), result);
-        }
-        update_peak(&mut record, monitor.current());
-        if let Some(callback) = on_progress.as_mut() {
-            callback(&record).map_err(RunError::Progress)?;
+            for (_, capture) in &captured {
+                capture.clear();
+            }
+            consensus_capture.clear();
+            let policy = TranscribePolicy {
+                language: language.clone(),
+                keyterms: keyterm_entries(item, condition, &corpus, &keyterms),
+                ..TranscribePolicy::default()
+            };
+            let started = Instant::now();
+            let mut weighted = Vec::new();
+            for ((spec, inner), (_, capture)) in shared_models.iter().zip(&captured) {
+                let guarded: Box<dyn Transcriber> = Box::new(LanguageGuard {
+                    inner: Box::new(SharedTranscriber(Arc::clone(inner))),
+                    languages: spec.languages.clone(),
+                    item_languages: item_languages.clone(),
+                });
+                weighted.push((
+                    Box::new(RecordingTranscriber::new(guarded, capture.clone()))
+                        as Box<dyn Transcriber>,
+                    spec.weight,
+                ));
+            }
+            let base: Box<dyn Transcriber> = if weighted.len() == 1 {
+                weighted.remove(0).0
+            } else {
+                Box::new(MultiModelTranscriber::new(weighted))
+            };
+            let transcriber = RecordingTranscriber::new(
+                Box::new(ChunkedTranscriber::new(base, window_ms)),
+                consensus_capture.clone(),
+            );
+            let _ = transcriber
+                .transcribe(
+                    AudioInput {
+                        bytes: &bytes,
+                        media_type,
+                    },
+                    &policy,
+                )
+                .await;
+            let wall_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let consensus_result = consensus_capture.result();
+
+            for (name, capture) in &captured {
+                let mut result = capture.result();
+                result.audio_ms = audio_ms;
+                if mode == EvaluationMode::Single {
+                    result.latency_ms = Some(wall_ms);
+                    if result.error.is_none() && result.transcript.is_none() {
+                        result.error = consensus_result.error.clone();
+                    }
+                }
+                store_keyterm_result(&mut record, name, &item.id, condition, result);
+            }
+            if mode == EvaluationMode::Consensus {
+                let mut result = consensus_result;
+                result.latency_ms = Some(wall_ms);
+                result.audio_ms = audio_ms;
+                store_keyterm_result(&mut record, "consensus", &item.id, condition, result);
+            }
+            update_peak(&mut record, monitor.current());
+            if let Some(callback) = on_progress.as_mut() {
+                callback(&record).map_err(RunError::Progress)?;
+            }
         }
     }
 
@@ -976,6 +1041,7 @@ pub async fn run_diarization_with_diarizers(
             window_ms,
             &settings,
             &specs,
+            &options.keyterms,
         )?;
         validate_resume_commit(existing, options.hooks.corpus_commit.as_deref())?;
     }
@@ -985,6 +1051,7 @@ pub async fn run_diarization_with_diarizers(
         language_mode,
         existing,
         hooks,
+        keyterms,
     } = options;
     let mut on_progress = hooks.on_progress;
     let corpus_commit = hooks.corpus_commit;
@@ -1000,6 +1067,9 @@ pub async fn run_diarization_with_diarizers(
             for items in existing.diarization.values_mut() {
                 items.retain(|item_id, _| item_ids.contains(item_id.as_str()));
             }
+            for items in existing.keyterm_results.values_mut() {
+                items.retain(|item_id, _| item_ids.contains(item_id.as_str()));
+            }
             existing
                 .allowed_uses
                 .retain(|item_id, _| item_ids.contains(item_id.as_str()));
@@ -1009,6 +1079,7 @@ pub async fn run_diarization_with_diarizers(
                 existing.excluded_by_allowed_uses.push(excluded);
             }
             existing.corpus_commit = corpus_commit;
+            existing.keyterm_policy = keyterms.clone();
             existing
         }
         None => RunRecord {
@@ -1031,6 +1102,8 @@ pub async fn run_diarization_with_diarizers(
                 .iter()
                 .map(|spec| (spec.name.clone(), BTreeMap::new()))
                 .collect(),
+            keyterm_policy: keyterms.clone(),
+            keyterm_results: BTreeMap::new(),
         },
     };
     for spec in &specs {
@@ -1119,6 +1192,7 @@ fn validate_resume(
     window_ms: u64,
     settings: &serde_json::Value,
     specs: &[ModelSpec],
+    keyterms: &KeytermEvaluationPolicy,
 ) -> Result<(), RunError> {
     let mismatch = |detail: &str| Err(RunError::ResumeMismatch(detail.to_owned()));
     if existing.corpus_version != corpus_version {
@@ -1145,7 +1219,37 @@ fn validate_resume(
     if existing.models != specs {
         return mismatch("saved run has different models");
     }
+    if existing.keyterm_policy != *keyterms {
+        return mismatch("saved run uses different key-term settings");
+    }
     Ok(())
+}
+
+fn store_keyterm_result(
+    record: &mut RunRecord,
+    system: &str,
+    item_id: &str,
+    condition: KeytermCondition,
+    result: SystemResult,
+) {
+    match condition {
+        KeytermCondition::None => {
+            record
+                .systems
+                .get_mut(system)
+                .expect("model system exists")
+                .insert(item_id.to_owned(), result);
+        }
+        KeytermCondition::Own | KeytermCondition::Long => {
+            record
+                .keyterm_results
+                .entry(system.to_owned())
+                .or_default()
+                .entry(item_id.to_owned())
+                .or_default()
+                .insert(condition, result);
+        }
+    }
 }
 
 fn validate_resume_commit(
@@ -1585,8 +1689,8 @@ mod tests {
 
     use super::*;
     use crate::manifest::{
-        Access, AudioSource, Item, License, Origin, Reference, ReferenceKind, Segment, Source,
-        Split, Tags,
+        Access, AudioSource, Item, KeytermKind, KeytermMetadata, KeytermTerm, License, Origin,
+        Reference, ReferenceKind, Segment, Source, Split, Tags,
     };
 
     struct Fixed {
@@ -1756,6 +1860,8 @@ mod tests {
                     }],
                     file: None,
                 },
+
+                keyterms: None,
             }],
             coverage: None,
             subsets: BTreeMap::new(),
@@ -1935,6 +2041,8 @@ mod tests {
                     on_progress: None,
                     corpus_commit: None,
                 },
+
+                keyterms: KeytermEvaluationPolicy::default(),
             },
         )
         .await
@@ -1978,6 +2086,8 @@ mod tests {
                 language_mode: LanguageMode::Given,
                 existing: None,
                 hooks: RunHooks::default(),
+
+                keyterms: KeytermEvaluationPolicy::default(),
             },
         )
         .await
@@ -2028,6 +2138,8 @@ mod tests {
                     on_progress: Some(&mut progress),
                     corpus_commit: Some("commit-one".into()),
                 },
+
+                keyterms: KeytermEvaluationPolicy::default(),
             },
         )
         .await
@@ -2053,6 +2165,8 @@ mod tests {
                     corpus_commit: Some("commit-one".into()),
                     ..RunHooks::default()
                 },
+
+                keyterms: KeytermEvaluationPolicy::default(),
             },
         )
         .await
@@ -2076,6 +2190,8 @@ mod tests {
                     corpus_commit: Some("commit-two".into()),
                     ..RunHooks::default()
                 },
+
+                keyterms: KeytermEvaluationPolicy::default(),
             },
         )
         .await
@@ -2098,6 +2214,8 @@ mod tests {
                     corpus_commit: Some("commit-one".into()),
                     ..RunHooks::default()
                 },
+
+                keyterms: KeytermEvaluationPolicy::default(),
             },
         )
         .await
@@ -2210,6 +2328,8 @@ mod tests {
                     on_progress: Some(&mut progress),
                     corpus_commit: None,
                 },
+
+                keyterms: KeytermEvaluationPolicy::default(),
             },
         )
         .await
@@ -2229,6 +2349,8 @@ mod tests {
                 language_mode: LanguageMode::Given,
                 existing: Some(partial),
                 hooks: RunHooks::default(),
+
+                keyterms: KeytermEvaluationPolicy::default(),
             },
         )
         .await
@@ -2357,6 +2479,8 @@ mod tests {
                 },
                 model_config("second", 2.0),
             ],
+
+            keyterms: crate::keyterms::KeytermEvaluationPolicy::default(),
         };
         let rescored = rescore_with_config(&loaded, &config).unwrap();
         assert_eq!(
@@ -2470,6 +2594,8 @@ mod tests {
             mode: EvaluationMode::Consensus,
             language_mode: LanguageMode::Given,
             models: vec![model_config("first", 1.0), model_config("second", 2.0)],
+
+            keyterms: crate::keyterms::KeytermEvaluationPolicy::default(),
         };
 
         let (rescored, excluded) = rescore_with_config_strict(&record, &config, false).unwrap();
@@ -2572,6 +2698,8 @@ mod tests {
             mode: EvaluationMode::Consensus,
             language_mode: LanguageMode::Given,
             models: vec![model_config("first", 1.0), model_config("second", 1.0)],
+
+            keyterms: crate::keyterms::KeytermEvaluationPolicy::default(),
         };
         let (rescored, _) = rescore_with_config_strict(&record, &config, false).unwrap();
         assert_eq!(
@@ -2783,6 +2911,9 @@ mod tests {
             systems: BTreeMap::new(),
             e2e_failed_items: BTreeSet::new(),
             diarization: BTreeMap::new(),
+
+            keyterm_policy: crate::keyterms::KeytermEvaluationPolicy::default(),
+            keyterm_results: BTreeMap::new(),
         };
         for (name, language, text) in [("qwen", "zh", "你好"), ("parakeet", "en", "hello")] {
             run.systems.insert(
@@ -2821,6 +2952,8 @@ mod tests {
                     ..model_config("parakeet", 1.0)
                 },
             ],
+
+            keyterms: crate::keyterms::KeytermEvaluationPolicy::default(),
         };
         let rescored = rescore_with_config(&run, &config).unwrap();
         assert_eq!(
@@ -2873,6 +3006,9 @@ mod tests {
             excluded_by_allowed_uses: Vec::new(),
             e2e_failed_items: BTreeSet::new(),
             diarization: BTreeMap::new(),
+
+            keyterm_policy: crate::keyterms::KeytermEvaluationPolicy::default(),
+            keyterm_results: BTreeMap::new(),
         };
         let config = RunnerConfig {
             window_ms: 1_000,
@@ -2881,6 +3017,8 @@ mod tests {
             mode: EvaluationMode::Consensus,
             language_mode: LanguageMode::Given,
             models: vec![model_config("legacy", 1.0)],
+
+            keyterms: crate::keyterms::KeytermEvaluationPolicy::default(),
         };
         let rescored = rescore_with_config(&run, &config).unwrap();
         assert_eq!(
@@ -2906,6 +3044,8 @@ mod tests {
                 languages: None,
                 manifest: None,
             }],
+
+            keyterms: crate::keyterms::KeytermEvaluationPolicy::default(),
         };
         base.validate().unwrap();
 
@@ -3017,6 +3157,8 @@ mod tests {
                 languages: None,
                 manifest: Some("models/new.toml".into()),
             }],
+
+            keyterms: crate::keyterms::KeytermEvaluationPolicy::default(),
         };
         let record = run_corpus_resumable(
             &corpus(),
@@ -3032,6 +3174,166 @@ mod tests {
             record.systems["new-model"]["one"].transcript.as_deref(),
             Some("hello")
         );
+    }
+
+    struct PolicyRecorder {
+        seen: Arc<std::sync::Mutex<Vec<Option<Vec<String>>>>>,
+    }
+
+    #[async_trait]
+    impl Transcriber for PolicyRecorder {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            policy: &TranscribePolicy,
+        ) -> Result<Transcript, TranscribeError> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(policy.keyterms.as_ref().map(|entries| {
+                    entries
+                        .iter()
+                        .flat_map(sap_domain::KeytermEntry::variants)
+                        .collect()
+                }));
+            Ok(Transcript {
+                status: TranscriptStatus::Final,
+                language: policy.language.clone(),
+                utterances: vec![Utterance {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: 900,
+                    text: "take metformin".into(),
+                    speaker: None,
+                    words: vec![
+                        Word {
+                            id: uuid::Uuid::new_v4(),
+                            start_ms: 0,
+                            end_ms: 300,
+                            text: "take".into(),
+                            confidence: Some(1.0),
+                            estimated: false,
+                        },
+                        Word {
+                            id: uuid::Uuid::new_v4(),
+                            start_ms: 300,
+                            end_ms: 900,
+                            text: "metformin".into(),
+                            confidence: Some(1.0),
+                            estimated: false,
+                        },
+                    ],
+                    agreement_score: None,
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
+                }],
+                model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
+                warnings: Vec::new(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn keyterm_items_run_none_own_and_long_conditions_and_resume() {
+        let directory = tempfile::tempdir().unwrap();
+        write_audio(&directory.path().join("one.wav"));
+        let mut corpus = corpus();
+        corpus.items[0].reference.segments[0].text = "take metformin".into();
+        corpus.items[0].keyterms = Some(KeytermMetadata {
+            kind: KeytermKind::Term,
+            terms: vec![KeytermTerm {
+                term: "metformin".into(),
+                alternates: vec!["metformine".into()],
+            }],
+        });
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let options = RunOptions {
+            mode: EvaluationMode::Single,
+            keyterms: KeytermEvaluationPolicy {
+                accept_alternate_spellings: true,
+                long_list_size: 128,
+            },
+            ..RunOptions::default()
+        };
+        let record = run_with_transcribers_options(
+            &corpus,
+            directory.path(),
+            30_000,
+            serde_json::Value::Null,
+            vec![(
+                spec("one", 1.0),
+                Box::new(PolicyRecorder {
+                    seen: Arc::clone(&seen),
+                }),
+            )],
+            options,
+        )
+        .await
+        .unwrap();
+        let calls = seen.lock().unwrap().clone();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[0], None);
+        assert_eq!(
+            calls[1],
+            Some(vec!["metformin".to_owned(), "metformine".to_owned()])
+        );
+        let long = calls[2].as_ref().unwrap();
+        assert_eq!(
+            long.len(),
+            129,
+            "own group has two spellings plus 127 fillers"
+        );
+        assert_eq!(long[0], "metformin");
+        assert_eq!(long[1], "metformine");
+        assert!(record.systems["one"].contains_key("one"));
+        assert!(record.keyterm_results["one"]["one"].contains_key(&KeytermCondition::Own));
+        assert!(record.keyterm_results["one"]["one"].contains_key(&KeytermCondition::Long));
+        assert!(record.keyterm_policy.accept_alternate_spellings);
+        assert_eq!(
+            record
+                .keyterm_result("one", "one", KeytermCondition::Own)
+                .unwrap()
+                .transcript
+                .as_deref(),
+            Some("take metformin")
+        );
+        assert_eq!(
+            record
+                .keyterm_result("one", "one", KeytermCondition::Long)
+                .unwrap()
+                .transcript
+                .as_deref(),
+            Some("take metformin")
+        );
+
+        let resumed_seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let resumed = run_with_transcribers_options(
+            &corpus,
+            directory.path(),
+            30_000,
+            serde_json::Value::Null,
+            vec![(
+                spec("one", 1.0),
+                Box::new(PolicyRecorder {
+                    seen: Arc::clone(&resumed_seen),
+                }),
+            )],
+            RunOptions {
+                mode: EvaluationMode::Single,
+                existing: Some(record.clone()),
+                keyterms: KeytermEvaluationPolicy {
+                    accept_alternate_spellings: true,
+                    long_list_size: 128,
+                },
+                ..RunOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(resumed_seen.lock().unwrap().is_empty());
+        assert_eq!(resumed.keyterm_results, record.keyterm_results);
     }
 
     #[test]
@@ -3062,6 +3364,8 @@ mod tests {
         assert_eq!(record.models[0].manifest, None);
         assert_eq!(record.peak_gpu_memory_mb, None);
         assert!(record.diarization.is_empty());
+        assert_eq!(record.keyterm_policy, KeytermEvaluationPolicy::default());
+        assert!(record.keyterm_results.is_empty());
         assert_eq!(record.systems["consensus"]["one"].latency_ms, None);
         assert!(record.allowed_uses.is_empty());
         assert!(!record.item_allows("one", AllowedUse::Tuning));

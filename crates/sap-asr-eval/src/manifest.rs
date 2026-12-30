@@ -206,6 +206,38 @@ pub struct Item {
     pub license: License,
     /// Language-labelled reference turns.
     pub reference: Reference,
+    /// Optional key-term evaluation metadata.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyterms: Option<KeytermMetadata>,
+}
+
+/// Whether a key-term item speaks its terms or is a distractor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeytermKind {
+    /// The reference speaks the declared terms.
+    Term,
+    /// The reference does not speak the declared terms.
+    Distractor,
+}
+
+/// One expected key term and its optional alternate spellings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeytermTerm {
+    /// Canonical spelling expected for a spoken term.
+    pub term: String,
+    /// Alternate spellings accepted only when evaluation policy permits them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternates: Vec<String>,
+}
+
+/// Key-term metadata for one corpus item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeytermMetadata {
+    /// Term-containing clip or distractor.
+    pub kind: KeytermKind,
+    /// Terms spoken (term clips) or hinted but not spoken (distractors).
+    pub terms: Vec<KeytermTerm>,
 }
 
 /// Corpus split role.
@@ -960,6 +992,9 @@ impl Item {
             validate_segment_timing(&self.id, segment)?;
         }
         validate_tags(&self.id, &self.tags)?;
+        if let Some(keyterms) = &self.keyterms {
+            validate_keyterms_metadata(&self.id, keyterms)?;
+        }
         if matches!(self.domain.as_str(), "therapy" | "clinical" | "medical")
             && !therapy_source_permitted(&self.tags)
         {
@@ -1112,6 +1147,57 @@ fn validate_segment_timing(id: &str, segment: &Segment) -> Result<(), ManifestEr
                 )));
             }
         }
+    }
+    Ok(())
+}
+
+fn validate_keyterms_metadata(id: &str, keyterms: &KeytermMetadata) -> Result<(), ManifestError> {
+    if keyterms.terms.is_empty() {
+        return Err(invalid(format!(
+            "item {id:?} keyterms.terms must not be empty"
+        )));
+    }
+    let mut seen = BTreeSet::new();
+    for entry in &keyterms.terms {
+        if entry.term.trim().is_empty() {
+            return Err(invalid(format!("item {id:?} has an empty keyterm")));
+        }
+        if entry.term.chars().count() > sap_domain::MAX_KEYTERM_CHARS {
+            return Err(invalid(format!(
+                "item {id:?} keyterm exceeds character limit"
+            )));
+        }
+        let normalized = entry.term.trim().to_ascii_lowercase();
+        if !seen.insert(normalized) {
+            return Err(invalid(format!("item {id:?} repeats a keyterm")));
+        }
+        let mut alternates = BTreeSet::new();
+        for alternate in &entry.alternates {
+            if alternate.trim().is_empty() {
+                return Err(invalid(format!(
+                    "item {id:?} has an empty alternate keyterm spelling"
+                )));
+            }
+            if alternate.chars().count() > sap_domain::MAX_KEYTERM_CHARS {
+                return Err(invalid(format!(
+                    "item {id:?} alternate keyterm spelling exceeds character limit"
+                )));
+            }
+            let normalized = alternate.trim().to_ascii_lowercase();
+            if normalized == entry.term.trim().to_ascii_lowercase() {
+                return Err(invalid(format!(
+                    "item {id:?} repeats a keyterm as its alternate spelling"
+                )));
+            }
+            if !alternates.insert(normalized) {
+                return Err(invalid(format!(
+                    "item {id:?} repeats an alternate keyterm spelling"
+                )));
+            }
+        }
+    }
+    if keyterms.terms.len() > sap_domain::MAX_KEYTERMS {
+        return Err(invalid(format!("item {id:?} has too many keyterms")));
     }
     Ok(())
 }
@@ -1275,6 +1361,8 @@ mod tests {
                 }],
                 file: None,
             },
+
+            keyterms: None,
         }
     }
 
@@ -1799,6 +1887,95 @@ mod tests {
         let mut mismatch = corpus;
         mismatch.items[0].reference.file.as_mut().unwrap().sha256 = "0".repeat(64);
         assert!(mismatch.resolve_references(directory.path()).is_err());
+    }
+
+    #[test]
+    fn checked_in_keyterm_manifest_validates_with_all_three_languages() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../eval/corpus/keyterms-v1.json");
+        let corpus = Corpus::load(&path).unwrap();
+        assert_eq!(corpus.version, "keyterms-v1");
+        let mut languages = BTreeSet::new();
+        let mut kinds = BTreeSet::new();
+        let mut noises = BTreeSet::new();
+        for item in &corpus.items {
+            for segment in &item.reference.segments {
+                languages.insert(segment.language.clone());
+            }
+            let metadata = item.keyterms.as_ref().unwrap();
+            kinds.insert(metadata.kind);
+            if let Some(noise) = &item.tags.noise {
+                noises.insert(noise.clone());
+            }
+            assert!(corpus.item_allows(item, AllowedUse::Evaluation));
+        }
+        assert_eq!(
+            languages.into_iter().collect::<Vec<_>>(),
+            vec!["en".to_owned(), "es".to_owned(), "fr".to_owned()]
+        );
+        assert!(kinds.contains(&KeytermKind::Term));
+        assert!(kinds.contains(&KeytermKind::Distractor));
+        assert!(noises.contains("clean"));
+        assert!(noises.contains("noisy"));
+        assert!(noises.contains("silence"));
+    }
+
+    #[test]
+    fn keyterm_metadata_validates_terms_alternates_and_kind() {
+        let mut term = item();
+        term.reference.segments[0].text = "take metformin".into();
+        term.keyterms = Some(KeytermMetadata {
+            kind: KeytermKind::Term,
+            terms: vec![KeytermTerm {
+                term: "metformin".into(),
+                alternates: vec!["metformine".into()],
+            }],
+        });
+        corpus(vec![term.clone()]).validate().unwrap();
+
+        let mut distractor = item();
+        distractor.keyterms = Some(KeytermMetadata {
+            kind: KeytermKind::Distractor,
+            terms: vec![KeytermTerm {
+                term: "metformin".into(),
+                alternates: Vec::new(),
+            }],
+        });
+        corpus(vec![distractor]).validate().unwrap();
+
+        let mut empty = term.clone();
+        empty.keyterms = Some(KeytermMetadata {
+            kind: KeytermKind::Term,
+            terms: Vec::new(),
+        });
+        assert!(corpus(vec![empty]).validate().is_err());
+
+        let mut empty_term = term.clone();
+        empty_term.keyterms.as_mut().unwrap().terms[0].term = " ".into();
+        assert!(corpus(vec![empty_term]).validate().is_err());
+
+        let mut repeated = term.clone();
+        repeated.keyterms.as_mut().unwrap().terms.push(KeytermTerm {
+            term: "METFORMIN".into(),
+            alternates: Vec::new(),
+        });
+        assert!(corpus(vec![repeated]).validate().is_err());
+
+        let mut repeated_alternate = term.clone();
+        repeated_alternate.keyterms.as_mut().unwrap().terms[0]
+            .alternates
+            .push("Metformin".into());
+        assert!(corpus(vec![repeated_alternate]).validate().is_err());
+
+        let mut empty_alternate = term.clone();
+        empty_alternate.keyterms.as_mut().unwrap().terms[0]
+            .alternates
+            .push(" ".into());
+        assert!(corpus(vec![empty_alternate]).validate().is_err());
+
+        let mut too_long = term;
+        too_long.keyterms.as_mut().unwrap().terms[0].term = "a".repeat(129);
+        assert!(corpus(vec![too_long]).validate().is_err());
     }
 
     #[test]

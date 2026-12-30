@@ -43,6 +43,14 @@ grep -q 'pre-install,pre-upgrade' "$TMP/default.yaml" \
   || fail "migration job missing pre-install/pre-upgrade hook"
 [ "$(grep -c 'nvidia.com/gpu: 1' "$TMP/default.yaml")" -ge 6 ] \
   || fail "expected GPU resource requests/limits for GPU model services"
+[ "$(grep -c 'kubernetes.io/arch: arm64' "$TMP/default.yaml")" -eq 6 ] \
+  || fail "expected CPU workloads to default to arm64 (API, worker, migration, 3 CPU models)"
+[ "$(grep -c 'kubernetes.io/arch: amd64' "$TMP/default.yaml")" -eq 3 ] \
+  || fail "expected GPU model services to default to amd64"
+[ "$(grep -c 'kubernetes.io/arch: arm64' "$TMP/eks.yaml")" -eq 6 ] \
+  || fail "expected EKS example CPU workloads to keep arm64 placement"
+[ "$(grep -c 'kubernetes.io/arch: amd64' "$TMP/eks.yaml")" -eq 3 ] \
+  || fail "expected EKS example GPU model services to keep amd64 placement"
 [ "$(grep -c 'type: ClusterIP' "$TMP/default.yaml")" -ge 7 ] \
   || fail "expected ClusterIP services for API and model services"
 if grep -q 'type: LoadBalancer' "$TMP/default.yaml"; then

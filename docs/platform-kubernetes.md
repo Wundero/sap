@@ -154,17 +154,29 @@ stays `/health`; `shutdown.timeoutSeconds` (default 25) matches the server drain
 and `terminationGracePeriodSeconds` defaults to 45 to cover drain plus release work.
 Worker pods have no HTTP listener and therefore no HTTP probes; they drain on SIGTERM.
 
-## GPU scheduling and Karpenter on EKS
+## CPU and GPU scheduling with Karpenter on EKS
 
-GPU model services (`vllm-qwen3-asr`, `vllm-qwen3-tts`, `torch-chatterbox`) request
-`nvidia.com/gpu` in both requests and limits (`gpu.enabled: true`, `gpu.count: 1`) and
-tolerate the common `nvidia.com/gpu:NoSchedule` taint. They also support
-`nodeSelector`, `affinity`, `topologySpreadConstraints`, `runtimeClassName`, and
-`priorityClassName`. The GPU values intentionally leave `nodeSelector` empty so
-Karpenter can provision a GPU node in response to the resource request.
+The chart defaults CPU workloads to ARM/Graviton and GPU model services to x86:
+
+- `api`, `worker`, the migration hook, and the CPU model services (`onnx-whisper`,
+  `onnx-parakeet`, `onnx-diarization`) set
+  `nodeSelector: {kubernetes.io/arch: arm64}`.
+- GPU model services (`vllm-qwen3-asr`, `vllm-qwen3-tts`, `torch-chatterbox`) set
+  `nodeSelector: {kubernetes.io/arch: amd64}`. They also request `nvidia.com/gpu` in
+  both requests and limits (`gpu.enabled: true`, `gpu.count: 1`) and tolerate the common
+  `nvidia.com/gpu:NoSchedule` taint. They support `nodeSelector`, `affinity`,
+  `topologySpreadConstraints`, `runtimeClassName`, and `priorityClassName`.
+
+All selectors are overridable per component; on an x86-only cluster set the CPU
+components' `nodeSelector` to `kubernetes.io/arch: amd64` (or `nodeSelector: null` to
+remove the chart default). CPU images are multi-arch, so CPU workloads can move to arm64
+nodes without rebuilding; GPU images remain amd64-only. CPU services log a `CPU detected`
+line with the architecture, CPU model, and detected features at startup, which is useful
+when Fargate tasks receive different Graviton generations.
 
 Install the NVIDIA device plugin (or NVIDIA GPU Operator) on EKS and use the
-Karpenter AL2023 NVIDIA-compatible AMIs. Example Karpenter v1 resources:
+Karpenter AL2023 NVIDIA-compatible AMIs. Example Karpenter v1 resources for the x86 GPU
+pool and an ARM CPU pool:
 
 ```yaml
 apiVersion: karpenter.k8s.aws/v1
@@ -220,14 +232,40 @@ spec:
         - key: karpenter.k8s.aws/instance-family
           operator: In
           values: ["g5", "g6", "g6e", "p5"]
+---
+apiVersion: karpenter.sh/v1
+kind: NodePool
+metadata:
+  name: sap-cpu
+spec:
+  disruption:
+    consolidationPolicy: WhenEmptyOrUnderutilized
+    consolidateAfter: 1m
+  template:
+    spec:
+      nodeClassRef:
+        group: karpenter.k8s.aws
+        kind: EC2NodeClass
+        name: sap-cpu
+      requirements:
+        - key: kubernetes.io/arch
+          operator: In
+          values: ["arm64"]
+        - key: karpenter.k8s.aws/instance-family
+          operator: In
+          values: ["c8g", "c9g", "m8g", "r8g"]
+        - key: karpenter.sh/capacity-type
+          operator: In
+          values: ["on-demand", "spot"]
 ```
 
-Adjust subnet/security-group discovery tags, IAM role, AMI family, and instance
-families for your account. Add a matching CPU NodePool for the API, worker, and CPU
-model pods. GPU pods tolerate the taint by default; if your NodePool uses a different
-taint, set `tolerations` on each GPU model service. Model images do not bake weights
-in; mount a shared `modelServiceDefaults.volumes`/`volumeMounts` PVC (EFS or an
-initialized EBS volume) at `/models`, with the same layout as `docker/models`:
+Define a matching `sap-cpu` `EC2NodeClass` like `sap-gpu` (use a standard AL2023 AMI,
+not an NVIDIA one). Adjust subnet/security-group discovery tags, IAM role, AMI family,
+and instance families for your account. GPU pods tolerate the taint by default; if your
+NodePool uses a different taint, set `tolerations` on each GPU model service. Model
+images do not bake weights in; mount a shared
+`modelServiceDefaults.volumes`/`volumeMounts` PVC (EFS or an initialized EBS volume) at
+`/models`, with the same layout as `docker/models`:
 
 ```yaml
 modelServiceDefaults:

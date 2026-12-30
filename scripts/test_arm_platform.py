@@ -168,5 +168,54 @@ class WorkflowTests(unittest.TestCase):
             self.assertIn(image, gpu)
 
 
+class ChartAndDocsTests(unittest.TestCase):
+    def test_chart_defaults_place_cpu_on_arm_and_gpu_on_x86(self):
+        values = (ROOT / "charts" / "sap" / "values.yaml").read_text()
+        self.assertIn("kubernetes.io/arch: arm64", values)
+        self.assertIn("kubernetes.io/arch: amd64", values)
+        migration = (
+            ROOT / "charts" / "sap" / "templates" / "job-migrate.yaml"
+        ).read_text()
+        self.assertIn("nodeSelector", migration)
+
+    def test_architecture_table_lists_every_image(self):
+        deployment = (ROOT / "docs" / "platform-deployment.md").read_text()
+        lines = deployment.splitlines()
+        for image in CPU_IMAGES:
+            matches = [line for line in lines if f"`{image}`" in line and "|" in line]
+            self.assertTrue(
+                any("linux/amd64" in line and "linux/arm64" in line for line in matches),
+                f"{image} is missing an amd64/arm64 table row",
+            )
+        for image in GPU_IMAGES:
+            matches = [line for line in lines if f"`{image}`" in line and "|" in line]
+            self.assertTrue(
+                any("linux/amd64" in line and "linux/arm64" not in line for line in matches),
+                f"{image} is missing an amd64-only table row",
+            )
+
+    def test_ecs_placement_uses_arm64_for_cpu_and_x86_64_for_gpu(self):
+        path = ROOT / "docs" / "platform-ecs.md"
+        self.assertTrue(path.exists(), "ECS placement guide is missing")
+        text = path.read_text()
+        self.assertIn("runtimePlatform", text)
+        self.assertIn("ARM64", text)
+        self.assertIn("X86_64", text)
+        for image in CPU_IMAGES:
+            self.assertIn(image, text)
+        for image in GPU_IMAGES:
+            self.assertIn(image, text)
+
+    def test_kubernetes_docs_describe_cpu_and_gpu_arch_placement(self):
+        kubernetes = (ROOT / "docs" / "platform-kubernetes.md").read_text()
+        self.assertIn("kubernetes.io/arch: arm64", kubernetes)
+        self.assertIn("kubernetes.io/arch: amd64", kubernetes)
+
+    def test_releasing_docs_describe_image_publishing(self):
+        releasing = (ROOT / "docs" / "releasing.md").read_text()
+        self.assertIn("images.yml", releasing)
+        self.assertIn("multi-arch", releasing.lower())
+
+
 if __name__ == "__main__":
     unittest.main()

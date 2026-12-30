@@ -32,9 +32,9 @@ pub use speakers::{
     MAX_SPEAKER_LABELS, validate_candidate_names, validate_speaker_ids, validate_speaker_labels,
 };
 pub use transcript::{
-    ContestedSpan, EchoInfo, FlagReason, InventedTextRemovals, LanguageSource, ModelProvenance,
-    ModelPurpose, ModelStatus, Speaker, SpeechDisagreementRange, Transcript, TranscriptStatus,
-    Utterance, Word,
+    ContestedSpan, EchoInfo, FlagReason, InventedTextRemovals, LanguageEvidence, LanguageSource,
+    ModelProvenance, ModelPurpose, ModelStatus, Speaker, SpeechDisagreementRange, Transcript,
+    TranscriptStatus, Utterance, Word,
 };
 
 use serde::{Deserialize, Serialize};

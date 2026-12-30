@@ -50,6 +50,88 @@ fn format_is_valid(raw: &str) -> bool {
             .all(|character| character.is_ascii_alphanumeric() || matches!(character, '-' | '_'))
 }
 
+/// How a model family applies an expected-languages list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExpectedLanguagesMode {
+    /// The model restricts its own language choice to the list (Whisper, Qwen3, Cohere 2).
+    Pick,
+    /// The model blocks output letters from writing systems the listed languages do not use
+    /// (Parakeet and Granite Speech 5 CTC).
+    Script,
+    /// The model ignores expected languages.
+    Unsupported,
+}
+
+/// Model-family support for expected languages and its initial review threshold.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ExpectedLanguagesSupport {
+    /// How the family applies the list.
+    pub mode: ExpectedLanguagesMode,
+    /// Allowed-mass score below which the result is flagged for review.
+    ///
+    /// These are the upstream fork defaults, not own-corpus tuned thresholds.
+    pub review_threshold: f32,
+}
+
+/// Default initial review threshold for Whisper and script-only families.
+pub const DEFAULT_EXPECTED_LANGUAGES_REVIEW_THRESHOLD: f32 = 0.7;
+
+/// Initial review threshold for Qwen3-ASR and Cohere 2.
+pub const PICK_EXPECTED_LANGUAGES_REVIEW_THRESHOLD: f32 = 0.9;
+
+/// Maps a model architecture to its expected-languages support.
+#[must_use]
+pub fn expected_languages_support(architecture: Option<&str>) -> ExpectedLanguagesSupport {
+    let normalized = architecture.unwrap_or_default().trim().to_ascii_lowercase();
+    let mut support = ExpectedLanguagesSupport {
+        mode: ExpectedLanguagesMode::Unsupported,
+        review_threshold: DEFAULT_EXPECTED_LANGUAGES_REVIEW_THRESHOLD,
+    };
+    match normalized.as_str() {
+        "whisper" => support.mode = ExpectedLanguagesMode::Pick,
+        "qwen3_asr" | "qwen3-asr" | "cohere_asr" | "cohere-asr" | "cohere_v2" | "cohere-v2"
+        | "cohere" => {
+            support.mode = ExpectedLanguagesMode::Pick;
+            support.review_threshold = PICK_EXPECTED_LANGUAGES_REVIEW_THRESHOLD;
+        }
+        "parakeet" | "granite_speech5_ctc" | "granite_speech_5_ctc" => {
+            support.mode = ExpectedLanguagesMode::Script;
+        }
+        _ => {}
+    }
+    support
+}
+
+/// Merges language evidence into an optional accumulator, keeping the worst score and any flag.
+pub fn merge_language_evidence(
+    target: &mut Option<sap_domain::LanguageEvidence>,
+    source: Option<sap_domain::LanguageEvidence>,
+) {
+    let Some(source) = source else {
+        return;
+    };
+    *target = Some(match target.take() {
+        Some(existing) => existing.merge(source),
+        None => source,
+    });
+}
+
+/// Feeds a low expected-language score into the existing review flag.
+///
+/// #135's richer per-utterance reason/confidence fields are not on this branch; when
+/// they land, map `LanguageEvidence::low_score` to its uncertain-language reason.
+pub fn apply_language_review_flag(transcript: &mut sap_domain::Transcript) {
+    if transcript
+        .language_evidence
+        .as_ref()
+        .is_some_and(|evidence| evidence.low_score)
+    {
+        for utterance in &mut transcript.utterances {
+            utterance.flagged_for_review = true;
+        }
+    }
+}
+
 /// Validates an optional `expected_languages` list.
 ///
 /// # Errors
@@ -91,4 +173,122 @@ pub fn validate_expected_languages(languages: Option<&[String]>) -> Result<(), S
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merges_evidence_and_flags_low_score_utterances() {
+        use sap_domain::{LanguageEvidence, Transcript, TranscriptStatus, Utterance};
+
+        let mut transcript = Transcript {
+            language_evidence: None,
+            status: TranscriptStatus::Final,
+            language: Some("en".into()),
+            languages: Vec::new(),
+            utterances: vec![Utterance {
+                id: uuid::Uuid::new_v4(),
+                start_ms: 0,
+                end_ms: 100,
+                text: "hello".into(),
+                speaker: None,
+                words: Vec::new(),
+                agreement_score: None,
+                confidence_score: None,
+                flagged_for_review: false,
+                flag_reasons: Vec::new(),
+                contested_spans: Vec::new(),
+                keyterms: Vec::new(),
+                echo: None,
+                language: None,
+                language_confidence: None,
+                language_source: None,
+            }],
+            model_provenance: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
+            invented_text_removed: Default::default(),
+        };
+        merge_language_evidence(
+            &mut transcript.language_evidence,
+            Some(LanguageEvidence {
+                allowed_mass: Some(0.95),
+                fallback_used: false,
+                low_score: false,
+            }),
+        );
+        merge_language_evidence(
+            &mut transcript.language_evidence,
+            Some(LanguageEvidence {
+                allowed_mass: Some(0.4),
+                fallback_used: true,
+                low_score: true,
+            }),
+        );
+        let evidence = transcript.language_evidence.as_ref().unwrap();
+        assert_eq!(evidence.allowed_mass, Some(0.4));
+        assert!(evidence.fallback_used);
+        assert!(evidence.low_score);
+        apply_language_review_flag(&mut transcript);
+        assert!(transcript.utterances[0].flagged_for_review);
+
+        let mut clean = transcript.clone();
+        clean.language_evidence = Some(LanguageEvidence {
+            allowed_mass: Some(0.95),
+            fallback_used: false,
+            low_score: false,
+        });
+        clean.utterances[0].flagged_for_review = false;
+        apply_language_review_flag(&mut clean);
+        assert!(!clean.utterances[0].flagged_for_review);
+    }
+
+    #[test]
+    fn support_map_matches_model_families() {
+        assert_eq!(
+            expected_languages_support(Some("whisper")).mode,
+            ExpectedLanguagesMode::Pick
+        );
+        assert_eq!(
+            expected_languages_support(Some("qwen3_asr")).mode,
+            ExpectedLanguagesMode::Pick
+        );
+        assert_eq!(
+            expected_languages_support(Some("cohere_v2")).mode,
+            ExpectedLanguagesMode::Pick
+        );
+        assert_eq!(
+            expected_languages_support(Some("parakeet")).mode,
+            ExpectedLanguagesMode::Script
+        );
+        assert_eq!(
+            expected_languages_support(Some("granite_speech5_ctc")).mode,
+            ExpectedLanguagesMode::Script
+        );
+        assert_eq!(
+            expected_languages_support(Some("canary")).mode,
+            ExpectedLanguagesMode::Unsupported
+        );
+        assert_eq!(
+            expected_languages_support(None).mode,
+            ExpectedLanguagesMode::Unsupported
+        );
+        assert_eq!(
+            expected_languages_support(Some("whisper")).review_threshold,
+            0.7
+        );
+        assert_eq!(
+            expected_languages_support(Some("qwen3_asr")).review_threshold,
+            0.9
+        );
+        assert_eq!(
+            expected_languages_support(Some("cohere_v2")).review_threshold,
+            0.9
+        );
+    }
 }

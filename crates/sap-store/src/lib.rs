@@ -5474,6 +5474,7 @@ mod tests {
                     skipped_audio_ms: 0,
                     speech_disagreements: Vec::new(),
                     second_check_model_ms: None,
+                    language_evidence: None,
                     status: sap_domain::TranscriptStatus::Final,
                     language: Some("en".into()),
                     utterances: Vec::new(),
@@ -5535,6 +5536,7 @@ mod tests {
                     skipped_audio_ms: 0,
                     speech_disagreements: Vec::new(),
                     second_check_model_ms: None,
+                    language_evidence: None,
                     status: sap_domain::TranscriptStatus::Final,
                     language: Some("new".into()),
                     utterances: Vec::new(),
@@ -5827,6 +5829,7 @@ mod tests {
                     skipped_audio_ms: 0,
                     speech_disagreements: Vec::new(),
                     second_check_model_ms: None,
+                    language_evidence: None,
                     status: sap_domain::TranscriptStatus::Final,
                     language: Some("en".into()),
                     utterances: Vec::new(),
@@ -6106,6 +6109,7 @@ mod tests {
 
     fn final_transcript(language: &str) -> Transcript {
         Transcript {
+            language_evidence: None,
             status: sap_domain::TranscriptStatus::Final,
             language: Some(language.into()),
             utterances: Vec::new(),
@@ -6315,6 +6319,7 @@ mod tests {
 
     fn voiced_transcript(utterances: Vec<sap_domain::Utterance>) -> Transcript {
         Transcript {
+            language_evidence: None,
             status: sap_domain::TranscriptStatus::Final,
             language: Some("en".into()),
             utterances,

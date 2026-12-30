@@ -4067,6 +4067,7 @@ asr = [
                 .iter()
                 .map(|_| {
                     Ok(sap_domain::Transcript {
+                        language_evidence: None,
                         status: sap_domain::TranscriptStatus::Final,
                         language: Some("en".into()),
                         languages: Vec::new(),
@@ -4092,6 +4093,7 @@ asr = [
             assert!(stages.is_some());
             self.tracked_calls.fetch_add(1, Ordering::SeqCst);
             Ok(sap_domain::Transcript {
+                language_evidence: None,
                 status: sap_domain::TranscriptStatus::Final,
                 language: Some("en".into()),
                 languages: Vec::new(),
@@ -4116,6 +4118,7 @@ asr = [
             self.output_calls.fetch_add(1, Ordering::SeqCst);
             Ok(sap_processing::TranscriptionOutput {
                 transcript: sap_domain::Transcript {
+                    language_evidence: None,
                     status: sap_domain::TranscriptStatus::Final,
                     language: Some("en".into()),
                     languages: Vec::new(),

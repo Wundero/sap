@@ -246,6 +246,7 @@ pub(crate) fn build_transcript(
         }
     }
     Transcript {
+        language_evidence: None,
         status: TranscriptStatus::Final,
         language: language.or_else(|| fallback_language.map(str::to_owned)),
         languages: Vec::new(),

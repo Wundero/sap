@@ -527,6 +527,7 @@ mod tests {
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
+                language_evidence: None,
                 status: sap_domain::TranscriptStatus::Final,
                 language: None,
                 utterances: Vec::new(),
@@ -564,6 +565,7 @@ mod tests {
                 .iter()
                 .map(|_| {
                     Ok(sap_domain::Transcript {
+                        language_evidence: None,
                         status: sap_domain::TranscriptStatus::Final,
                         language: Some("en".into()),
                         languages: Vec::new(),
@@ -589,6 +591,7 @@ mod tests {
             assert!(stages.is_some(), "tracked stage store must be forwarded");
             self.tracked_calls.fetch_add(1, Ordering::SeqCst);
             Ok(sap_domain::Transcript {
+                language_evidence: None,
                 status: sap_domain::TranscriptStatus::Final,
                 language: Some("en".into()),
                 languages: Vec::new(),
@@ -613,6 +616,7 @@ mod tests {
             self.output_calls.fetch_add(1, Ordering::SeqCst);
             Ok(sap_processing::TranscriptionOutput {
                 transcript: sap_domain::Transcript {
+                    language_evidence: None,
                     status: sap_domain::TranscriptStatus::Final,
                     language: Some("en".into()),
                     languages: Vec::new(),
@@ -926,6 +930,7 @@ size_bytes = 1048576
 
         fn transcript(&self) -> sap_domain::Transcript {
             sap_domain::Transcript {
+                language_evidence: None,
                 invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),

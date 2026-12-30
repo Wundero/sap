@@ -16,6 +16,7 @@ pub(crate) fn transcript_from_pieces(
     Transcript {
         status: TranscriptStatus::Final,
         language: Some(language.to_owned()),
+        language_evidence: None,
         utterances,
         model_provenance: Vec::new(),
         skipped_speaker_ids: Vec::new(),

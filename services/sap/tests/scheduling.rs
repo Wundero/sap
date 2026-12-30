@@ -97,6 +97,7 @@ impl Transcriber for StaticTranscriber {
             release.acquire().await.unwrap().forget();
         }
         Ok(Transcript {
+            language_evidence: None,
             status: TranscriptStatus::Final,
             language: Some("en".into()),
             languages: Vec::new(),

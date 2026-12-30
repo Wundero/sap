@@ -143,6 +143,7 @@ use crate::auth::{Action, AuthCaller};
         crate::wire::SessionTranscript,
         crate::wire::SessionTranscriptEntry,
         crate::wire::SpeakerRecord,
+        sap_domain::LanguageEvidence,
         sap_domain::ModelProvenance,
         sap_domain::ModelPurpose,
         sap_domain::ModelStatus,

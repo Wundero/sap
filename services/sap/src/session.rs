@@ -987,6 +987,7 @@ impl LiveSession {
                     skipped_audio_ms: 0,
                     speech_disagreements: Vec::new(),
                     second_check_model_ms: None,
+                    language_evidence: None,
                     status: TranscriptStatus::Provisional,
                     language: None,
                     utterances: Vec::new(),
@@ -1137,6 +1138,7 @@ impl LiveSession {
                         skipped_audio_ms: 0,
                         speech_disagreements: Vec::new(),
                         second_check_model_ms: None,
+                        language_evidence: None,
                         status: TranscriptStatus::Provisional,
                         language: None,
                         utterances: Vec::new(),
@@ -1653,6 +1655,7 @@ mod tests {
             pending_pcm: Vec::new(),
             processed_samples: 0,
             transcript: Transcript {
+                language_evidence: None,
                 status: TranscriptStatus::Provisional,
                 language: None,
                 languages: Vec::new(),
@@ -1773,6 +1776,7 @@ mod tests {
 
     fn empty_transcript() -> Transcript {
         Transcript {
+            language_evidence: None,
             invented_text_removed: Default::default(),
             status: TranscriptStatus::Provisional,
             language: None,
@@ -1849,6 +1853,7 @@ mod tests {
             pending_pcm: Vec::new(),
             processed_samples: 0,
             transcript: Transcript {
+                language_evidence: None,
                 invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),

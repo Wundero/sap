@@ -1240,6 +1240,7 @@ sha256 = "{checksum}"
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
+                language_evidence: None,
                 status: sap_domain::TranscriptStatus::Final,
                 language: None,
                 utterances: Vec::new(),
@@ -1504,6 +1505,7 @@ clustering = { model = "native-cluster" }
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
+                language_evidence: None,
                 status: sap_domain::TranscriptStatus::Final,
                 language: None,
                 utterances: Vec::new(),
@@ -1580,6 +1582,7 @@ clustering = { model = "native-cluster" }
         ) -> Result<sap_domain::Transcript, TranscribeError> {
             if !self.emit {
                 return Ok(sap_domain::Transcript {
+                    language_evidence: None,
                     invented_text_removed: Default::default(),
                     skipped_audio_ms: 0,
                     speech_disagreements: Vec::new(),
@@ -1594,6 +1597,7 @@ clustering = { model = "native-cluster" }
                 });
             }
             Ok(sap_domain::Transcript {
+                language_evidence: None,
                 invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
@@ -1808,6 +1812,7 @@ asr = [
             _policy: &TranscribePolicy,
         ) -> Result<sap_domain::Transcript, TranscribeError> {
             Ok(sap_domain::Transcript {
+                language_evidence: None,
                 invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),

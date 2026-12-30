@@ -399,6 +399,7 @@ async fn reconnect_past_old_cap_keeps_absolute_offset() {
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
+                language_evidence: None,
                 status: TranscriptStatus::Provisional,
                 language: None,
                 utterances: vec![Utterance {
@@ -451,6 +452,7 @@ async fn track_publish_supersedes_legacy_null_track_row() {
         skipped_audio_ms: 0,
         speech_disagreements: Vec::new(),
         second_check_model_ms: None,
+        language_evidence: None,
         status: TranscriptStatus::Provisional,
         language: None,
         utterances: vec![Utterance {
@@ -485,6 +487,7 @@ async fn track_publish_supersedes_legacy_null_track_row() {
         skipped_audio_ms: 0,
         speech_disagreements: Vec::new(),
         second_check_model_ms: None,
+        language_evidence: None,
         status: TranscriptStatus::Provisional,
         language: Some("en".into()),
         utterances: vec![Utterance {

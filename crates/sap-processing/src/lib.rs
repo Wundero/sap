@@ -27,8 +27,10 @@ pub use aligner::{
 pub use correction::diff_fast_vs_accurate;
 pub use echo::{EchoConfig, EchoReport, mark_echo_utterances};
 pub use expected_languages::{
+    DEFAULT_EXPECTED_LANGUAGES_REVIEW_THRESHOLD, ExpectedLanguagesMode, ExpectedLanguagesSupport,
     KNOWN_LANGUAGE_CODES, MAX_EXPECTED_LANGUAGES, MAX_LANGUAGE_CODE_CHARS,
-    validate_expected_languages,
+    PICK_EXPECTED_LANGUAGES_REVIEW_THRESHOLD, apply_language_review_flag,
+    expected_languages_support, merge_language_evidence, validate_expected_languages,
 };
 pub use filler::{CROSS_LINGUAL_DEFAULT, FillerDeletion, filler_words, remove_fillers};
 pub use find_replace::{apply_find_replace, process_text};
@@ -458,6 +460,12 @@ pub fn validate_policy_json(policy: &serde_json::Value) -> Result<(), String> {
         serde_json::from_value(processing).map_err(|_| "invalid processing policy".to_owned())?;
     parsed.validate()
 }
+fn expected_languages_ignored_warning(model: &str, policy: &TranscribePolicy) -> Option<String> {
+    policy
+        .has_expected_languages()
+        .then(|| format!("{model} does not support expected_languages; expected_languages ignored"))
+}
+
 fn unsupported_biasing_warnings(model: &str, policy: &TranscribePolicy) -> Vec<String> {
     let mut warnings = Vec::new();
     if policy.has_keyterms() {
@@ -467,6 +475,9 @@ fn unsupported_biasing_warnings(model: &str, policy: &TranscribePolicy) -> Vec<S
     }
     if policy.has_prompt() {
         warnings.push(format!("{model} does not support prompts; prompt ignored"));
+    }
+    if let Some(warning) = expected_languages_ignored_warning(model, policy) {
+        warnings.push(warning);
     }
     warnings
 }
@@ -1325,11 +1336,13 @@ impl<'a> SegmentRunner<'a> {
         }
         let mut utterances = Vec::new();
         let mut language = None;
+        let mut language_evidence = None;
         let mut provenance = Vec::new();
         let mut warnings = Vec::new();
         for (_, mut part) in self.parts {
             ensure_model_provenance(&mut part, &self.inner_models, ModelPurpose::Asr);
             merge_model_provenance(&mut provenance, part.model_provenance);
+            merge_language_evidence(&mut language_evidence, part.language_evidence.take());
             if language.is_none() {
                 language = part.language.take();
             }
@@ -1337,6 +1350,7 @@ impl<'a> SegmentRunner<'a> {
             utterances.extend(part.utterances);
         }
         let mut transcript = Transcript {
+            language_evidence,
             status: TranscriptStatus::Final,
             language,
             languages: Vec::new(),
@@ -1349,6 +1363,7 @@ impl<'a> SegmentRunner<'a> {
             second_check_model_ms: None,
             invented_text_removed: Default::default(),
         };
+        apply_language_review_flag(&mut transcript);
         if transcript.model_provenance.is_empty() {
             let skipped = self.inner_models.into_iter().map(|model| {
                 model.provenance(
@@ -1902,6 +1917,7 @@ impl ChunkedTranscriber {
             invented_text_removed.add(chunk.transcript.invented_text_removed);
         }
         let mut transcript = Transcript {
+            language_evidence: None,
             invented_text_removed,
             status: TranscriptStatus::Final,
             language: None,
@@ -4892,6 +4908,7 @@ impl Transcriber for PrimaryHttpTranscriber {
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
+            language_evidence: None,
             status: TranscriptStatus::Final,
             language,
             utterances: vec![Utterance {
@@ -4918,10 +4935,14 @@ impl Transcriber for PrimaryHttpTranscriber {
                 None,
             )],
             skipped_speaker_ids: Vec::new(),
-            warnings: if truncated {
-                vec!["primary ASR output truncated at max_tokens".into()]
-            } else {
-                Vec::new()
+            warnings: {
+                let mut warnings = if truncated {
+                    vec!["primary ASR output truncated at max_tokens".into()]
+                } else {
+                    Vec::new()
+                };
+                warnings.extend(expected_languages_ignored_warning("primary ASR", policy));
+                warnings
             },
             languages: Vec::new(),
         };
@@ -5196,6 +5217,7 @@ impl Transcriber for SecondaryHttpTranscriber {
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
+            language_evidence: None,
             status: TranscriptStatus::Final,
             language: language.clone(),
             utterances: vec![Utterance {
@@ -5274,6 +5296,7 @@ impl Transcriber for SecondaryHttpTranscriber {
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
+            language_evidence: None,
             status: TranscriptStatus::Final,
             language: language.clone(),
             utterances: vec![Utterance {
@@ -5664,6 +5687,7 @@ mod tests {
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
+                language_evidence: None,
                 status: TranscriptStatus::Final,
                 language: Some("en".into()),
                 utterances: vec![Utterance {
@@ -6626,6 +6650,20 @@ mod tests {
         };
         assert_eq!(precedence.effective_expected_languages(), None);
         assert!(!precedence.has_expected_languages());
+        assert_eq!(
+            expected_languages_ignored_warning("test", &precedence),
+            None
+        );
+        assert!(
+            expected_languages_ignored_warning(
+                "test",
+                &TranscribePolicy {
+                    expected_languages: Some(vec!["en".into()]),
+                    ..TranscribePolicy::default()
+                }
+            )
+            .is_some_and(|warning| warning.contains("does not support expected_languages"))
+        );
         let list_only = TranscribePolicy {
             expected_languages: Some(vec!["en".into(), "es".into()]),
             ..TranscribePolicy::default()
@@ -6745,6 +6783,7 @@ mod tests {
                 &TranscribePolicy {
                     prompt: Some("scene".into()),
                     keyterms: Some(vec![KeytermEntry::Plain("alpha".into())]),
+                    expected_languages: Some(vec!["en".into(), "es".into()]),
                     ..Default::default()
                 },
             )
@@ -6755,6 +6794,8 @@ mod tests {
             vec![
                 "secondary ASR does not support keyterm biasing; keyterms ignored".to_owned(),
                 "secondary ASR does not support prompts; prompt ignored".to_owned(),
+                "secondary ASR does not support expected_languages; expected_languages ignored"
+                    .to_owned(),
             ]
         );
         let requests = server.received_requests().await.unwrap();
@@ -7010,6 +7051,7 @@ mod tests {
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
+                language_evidence: None,
                 status: TranscriptStatus::Final,
                 language: Some("en".into()),
                 utterances: vec![Utterance {
@@ -7231,6 +7273,7 @@ mod tests {
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
+                language_evidence: None,
                 status: TranscriptStatus::Final,
                 language: Some("en".into()),
                 utterances: vec![Utterance {
@@ -7387,6 +7430,7 @@ mod tests {
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
+                language_evidence: None,
                 status: TranscriptStatus::Final,
                 language: Some("en".into()),
                 utterances: vec![Utterance {
@@ -7597,6 +7641,7 @@ mod tests {
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
+                language_evidence: None,
                 status: TranscriptStatus::Final,
                 language: self.language.map(str::to_owned),
                 utterances: vec![Utterance {
@@ -8170,6 +8215,7 @@ mod tests {
             _policy: &TranscribePolicy,
         ) -> Result<Transcript, TranscribeError> {
             Ok(Transcript {
+                language_evidence: None,
                 invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
@@ -8462,6 +8508,7 @@ mod tests {
             let language = self.languages.get(call).copied().flatten();
             let language = language.map(str::to_owned);
             Ok(Transcript {
+                language_evidence: None,
                 invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
@@ -8703,6 +8750,7 @@ mod tests {
     async fn old_asr_window_results_are_not_reused() {
         let stages = MemoryStageStore::default();
         let old = Transcript {
+            language_evidence: None,
             invented_text_removed: Default::default(),
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
@@ -8825,6 +8873,7 @@ mod tests {
             let language = self.languages.get(call).copied().flatten();
             let language = language.map(str::to_owned);
             Ok(Transcript {
+                language_evidence: None,
                 invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
@@ -9246,6 +9295,7 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(" ");
             Ok(Transcript {
+                language_evidence: None,
                 invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
@@ -9639,6 +9689,7 @@ mod tests {
             start_ms,
             end_ms,
             transcript: Transcript {
+                language_evidence: None,
                 invented_text_removed: if start_ms == 1_000 {
                     sap_domain::InventedTextRemovals {
                         prompt_echo: 1,
@@ -9794,6 +9845,7 @@ mod tests {
                         ));
                     }
                     Ok(Transcript {
+                        language_evidence: None,
                         status: TranscriptStatus::Final,
                         language: policy.language.clone(),
                         utterances: vec![Utterance {
@@ -10209,6 +10261,7 @@ mod tests {
                     }
                     let token = format!("seg{marker}");
                     Ok(Transcript {
+                        language_evidence: None,
                         status: TranscriptStatus::Final,
                         language: Some("en".into()),
                         utterances: vec![Utterance {
@@ -10277,6 +10330,7 @@ mod tests {
                     let (marker, _) = wav_marker_and_samples(clip.bytes);
                     let token = format!("seg{marker}");
                     Ok(Transcript {
+                        language_evidence: None,
                         status: TranscriptStatus::Final,
                         language: policy.language.clone(),
                         utterances: vec![Utterance {

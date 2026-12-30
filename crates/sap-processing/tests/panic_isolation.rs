@@ -25,6 +25,7 @@ impl Transcriber for PanicOnce {
         Ok(Transcript {
             status: TranscriptStatus::Final,
             language: Some("en".into()),
+            language_evidence: None,
             utterances: Vec::new(),
             model_provenance: Vec::new(),
             skipped_speaker_ids: Vec::new(),

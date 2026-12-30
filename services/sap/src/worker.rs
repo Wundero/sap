@@ -965,6 +965,7 @@ mod tests {
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
+                language_evidence: None,
                 status: sap_domain::TranscriptStatus::Final,
                 language: Some("en".into()),
                 utterances: vec![sap_domain::Utterance {
@@ -1007,6 +1008,7 @@ mod tests {
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
+                language_evidence: None,
                 status: sap_domain::TranscriptStatus::Final,
                 language: Some("en".into()),
                 utterances: vec![sap_domain::Utterance {
@@ -1613,6 +1615,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
+                language_evidence: None,
                 status: sap_domain::TranscriptStatus::Final,
                 language: Some("en".into()),
                 utterances: vec![sap_domain::Utterance {
@@ -2547,6 +2550,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
+                language_evidence: None,
                 status: sap_domain::TranscriptStatus::Final,
                 language: Some("en".into()),
                 utterances: vec![sap_domain::Utterance {
@@ -3397,6 +3401,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             name: Some("Local".into()),
         };
         let local_transcript = sap_domain::Transcript {
+            language_evidence: None,
             status: sap_domain::TranscriptStatus::Final,
             language: Some("en".into()),
             utterances: vec![
@@ -3413,6 +3418,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             invented_text_removed: Default::default(),
         };
         let remote_transcript = sap_domain::Transcript {
+            language_evidence: None,
             status: sap_domain::TranscriptStatus::Final,
             language: Some("en".into()),
             utterances: vec![echo_utterance(
@@ -3628,6 +3634,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             _policy: &TranscribePolicy,
         ) -> Result<sap_domain::Transcript, sap_processing::TranscribeError> {
             Ok(sap_domain::Transcript {
+                language_evidence: None,
                 invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
@@ -3840,6 +3847,7 @@ mod hint_tests {
             ],
         };
         let mut transcript = sap_domain::Transcript {
+            language_evidence: None,
             invented_text_removed: Default::default(),
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),

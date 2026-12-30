@@ -342,6 +342,7 @@ mod tests {
                 return Err("stale cancel token".into());
             }
             Ok(Transcript {
+                language_evidence: None,
                 status: sap_domain::TranscriptStatus::Final,
                 language: clip.policy.language.clone(),
                 languages: Vec::new(),

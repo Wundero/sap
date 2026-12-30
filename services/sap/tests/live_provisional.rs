@@ -26,6 +26,7 @@ impl Transcriber for FakeLiveTranscriber {
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
+            language_evidence: None,
             status: TranscriptStatus::Final,
             language: Some("en".into()),
             utterances: vec![Utterance {
@@ -70,6 +71,7 @@ impl Transcriber for FixedLiveTranscriber {
         _policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
         Ok(Transcript {
+            language_evidence: None,
             invented_text_removed: Default::default(),
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
@@ -123,6 +125,7 @@ impl Transcriber for CapturingLiveTranscriber {
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
+            language_evidence: None,
             status: TranscriptStatus::Final,
             language: Some("en".into()),
             utterances: vec![Utterance {

@@ -163,9 +163,12 @@ SAP_WORKER_KEY="$WORKER_KEY" SAP_GPU_CONFIG=./docker/gpu-worker.toml \
   --env-file docker/env/gpu.env --profile gpu --profile gpu-worker up -d --build
 ```
 
-Jobs using the GPU pipeline are submitted to the `gpu` queue
-(`POST /v1/jobs` with `"queue": "gpu"`); the worker's `SAP_WORKER_QUEUES` defaults to
-`gpu` in both Compose and Helm.
+Jobs using the GPU pipeline may still be submitted to the `gpu` queue
+(`POST /v1/jobs` with `"queue": "gpu"`). Helm's `gpuWorker.queues` defaults to
+`gpu,recordings,live-final`; legacy queue overrides (Compose `SAP_WORKER_QUEUES` or
+`worker.queues`/`gpuWorker.queues`) are expanded with `recordings` and `live-final` so new
+recordings and final-pass jobs are still claimed. The worker role defaults to
+`recordings,live-final,default`.
 
 The default `SAP_ROLES=api,live` keeps the core stack startable before a worker credential
 exists while live transcription stays enabled. After creating a worker key as shown below, enable the worker role with the same

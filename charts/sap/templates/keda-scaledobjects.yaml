@@ -3,13 +3,13 @@
 {{- $workerQuery := "" }}
 {{- range $index, $queue := $workerQueues }}
 {{- if $index }}{{ $workerQuery = printf "%s + " $workerQuery }}{{ end }}
-{{- $workerQuery = printf "%smax(sap_work_outstanding{queue=\"%s\"})" $workerQuery $queue }}
+{{- $workerQuery = printf "%s(max(sap_work_outstanding{queue=\"%s\"}) or vector(0))" $workerQuery $queue }}
 {{- end }}
 {{- $gpuQueues := include "sap.gpuWorkerQueuesCsv" . | splitList "," }}
 {{- $gpuQuery := "" }}
 {{- range $index, $queue := $gpuQueues }}
 {{- if $index }}{{ $gpuQuery = printf "%s + " $gpuQuery }}{{ end }}
-{{- $gpuQuery = printf "%smax(sap_work_outstanding{queue=\"%s\"})" $gpuQuery $queue }}
+{{- $gpuQuery = printf "%s(max(sap_work_outstanding{queue=\"%s\"}) or vector(0))" $gpuQuery $queue }}
 {{- end }}
 {{- $correctionQuery := "(max(sap_correction_pending) or vector(0)) + (max(sap_correction_running) or vector(0))" }}
 {{- $workerHasCorrection := not .Values.correction.enabled }}

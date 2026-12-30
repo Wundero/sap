@@ -35,12 +35,12 @@ windows, and late windows (age over `SAP_CORRECTION_MAX_AGE_MS`, or a final tran
 already exists) are skipped before calling the model. Expired leases that exhausted
 `max_attempts` are marked `failed` and excluded from pending/running counts before the
 next claim, so they cannot poison capacity or scaling. Recording backlog therefore cannot
-make corrections wait in the same queue. Recordings workers claim `live-final` before
-`recordings` because priority is compared first within their queue set, but claim order
-ages waiting items: each priority point is worth one second of wait time (capped at 60s),
-so a continuous stream of priority-2 live-final work cannot starve priority-0 recordings
-forever. Queue names are restricted to letters, digits, `.`, `_`, and `-`, and metric
-labels are escaped.
+make corrections wait in the same queue. Recordings workers claim fresh `live-final`
+work before fresh `recordings` work, but claim order lets aging dominate the entire
+priority range: the score is `priority*2000 + wait_ms*(3-priority)`, so lower-priority
+work ages faster, priority-0 catches a waiting priority-2 job after about 2 seconds, and
+a sustained aged priority-2 backlog cannot starve priority-0. Queue names are restricted
+to letters, digits, `.`, `_`, and `-`, and metric labels are escaped.
 
 Scheduling metrics are exposed on `/metrics` for API, live, correction, and recordings
 roles: `sap_work_waiting_seconds_{sum,count}{class}`, `sap_work_running{class}`,

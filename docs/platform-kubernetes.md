@@ -122,9 +122,12 @@ gpuWorker:
 
 The ScaledObjects scale `live` on `sum(sap_live_active_sessions)`, `correction` on
 `(max(sap_correction_pending) or vector(0)) + (max(sap_correction_running) or vector(0))`,
-and `worker`/`gpuWorker` on a sum of per-queue `max(sap_work_outstanding{queue="..."})`
-terms generated from the configured effective queues (legacy `worker.queues` /
-`gpuWorker.queues` are expanded with `recordings`/`live-final`). Queue and correction
+and `worker`/`gpuWorker` on a sum of per-queue
+`(max(sap_work_outstanding{queue="..."}) or vector(0))` terms generated from the
+configured effective queues (legacy `worker.queues` / `gpuWorker.queues` are expanded
+with `recordings`/`live-final`; defaults are `recordings,live-final,default` for the
+worker and `gpu,recordings,live-final` for the GPU worker). Each term falls back to zero
+independently so a queue with no series does not zero the whole sum. Queue and correction
 gauges read shared Postgres state and are exposed by every `/metrics` endpoint, so `max`
 avoids multiplying them across scraped pods; `or vector(0)` handles scale-from-zero when
 no pod exists. When the worker (or GPU worker) also runs correction, its ScaledObject

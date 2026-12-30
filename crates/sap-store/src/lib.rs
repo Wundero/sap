@@ -803,9 +803,10 @@ impl Store {
                  WHERE ((status = 'pending' AND available_at <= now()) \
                      OR (status = 'leased' AND lease_expires_at <= now())) \
                    AND attempts < max_attempts AND kind = ANY($1) AND queue = ANY($4) \
-                 ORDER BY (priority::bigint * 1000 + LEAST(60000, GREATEST(0, \
-                     (EXTRACT(EPOCH FROM (now() - available_at)) * 1000)::bigint))) DESC, \
-                     priority DESC, available_at, created_at \
+                 ORDER BY (priority::bigint * 2000 + GREATEST(0, \
+                     (EXTRACT(EPOCH FROM (now() - available_at)) * 1000)::bigint) \
+                     * (3 - priority::bigint)) DESC, \
+                     available_at, created_at, id, priority DESC \
                  FOR UPDATE SKIP LOCKED LIMIT 1 \
              ) \
              UPDATE work_items w \
@@ -4526,6 +4527,56 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(second.queue, "live-final");
+    }
+
+    #[tokio::test]
+    async fn aged_priority_zero_beats_sustained_aged_priority_two_backlog() {
+        let (_guard, store, _db_lock) = store().await;
+        let audio = AudioObject {
+            id: AudioObjectId::new(),
+            destination: "local".into(),
+            object_key: format!("{}.wav", Uuid::new_v4()),
+            media_type: "audio/wav".into(),
+            size_bytes: 4,
+        };
+        store.create_audio(owner(), &audio).await.unwrap();
+        let aged_recording = store
+            .create_job_in(owner(), audio.id, serde_json::json!({}), "recordings", 0)
+            .await
+            .unwrap();
+        let mut aged_live = Vec::new();
+        for _ in 0..5 {
+            aged_live.push(
+                store
+                    .create_job_in(owner(), audio.id, serde_json::json!({}), "live-final", 2)
+                    .await
+                    .unwrap(),
+            );
+        }
+        sqlx::query(
+            "UPDATE work_items SET available_at = now() - interval '120 seconds', \
+             created_at = now() - interval '120 seconds' WHERE job_id = ANY($1)",
+        )
+        .bind(
+            std::iter::once(aged_recording.0)
+                .chain(aged_live.iter().map(|job| job.0))
+                .collect::<Vec<_>>(),
+        )
+        .execute(store.pool())
+        .await
+        .unwrap();
+        let queues = vec!["recordings".to_owned(), "live-final".to_owned()];
+        let claimed = store
+            .claim_from(
+                "worker",
+                &[WorkKind::Transcribe],
+                &queues,
+                Duration::from_secs(30),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(claimed.job_id, aged_recording);
     }
 
     fn test_utterance(index: u64) -> sap_domain::Utterance {

@@ -83,12 +83,12 @@ grep -q 'sap_work_outstanding' "$TMP/roles.yaml" || fail "recordings queue scali
 grep -q 'sap_correction_pending' "$TMP/roles.yaml" || fail "correction scaling signal missing"
 grep -q 'sap_live_active_sessions' "$TMP/roles.yaml" || fail "live scaling signal missing"
 grep -q 'name: sap_live_active_sessions' "$TMP/roles.yaml" || fail "live HPA custom metric missing"
-grep -q 'max(sap_work_outstanding{queue="premium"})' "$TMP/roles.yaml" \
-  || fail "KEDA query must derive configured queue names"
-grep -q 'max(sap_work_outstanding{queue="recordings"})' "$TMP/roles.yaml" \
-  || fail "KEDA query must include recordings queue"
-grep -q 'max(sap_work_outstanding{queue="live-final"})' "$TMP/roles.yaml" \
-  || fail "KEDA query must include live-final queue"
+grep -q '(max(sap_work_outstanding{queue="premium"}) or vector(0))' "$TMP/roles.yaml" \
+  || fail "KEDA query must derive configured queue names with absent-series fallback"
+grep -q '(max(sap_work_outstanding{queue="recordings"}) or vector(0))' "$TMP/roles.yaml" \
+  || fail "KEDA query must include recordings queue with absent-series fallback"
+grep -q '(max(sap_work_outstanding{queue="live-final"}) or vector(0))' "$TMP/roles.yaml" \
+  || fail "KEDA query must include live-final queue with absent-series fallback"
 if grep -q 'sum(sap_work_outstanding' "$TMP/roles.yaml"; then
   fail "KEDA queue query must not sum global DB gauges across pods"
 fi
@@ -103,7 +103,7 @@ grep -q 'value: "0"' "$TMP/zero-limits.yaml" \
 "$HELM" template sap "$CHART" -f "$CHART/examples/eks-values.yaml" --set keda.enabled=true --set keda.prometheusAddress=http://prometheus:9090 --set gpuWorker.roles=recordings\\,correction > "$TMP/gpu-keda.yaml"
 grep -q 'metricName: sap_gpu_correction_windows' "$TMP/gpu-keda.yaml" \
   || fail "gpuWorker ScaledObject must include correction trigger for recording+correction roles"
-grep -q 'max(sap_work_outstanding{queue="gpu"})' "$TMP/gpu-keda.yaml" \
+grep -q '(max(sap_work_outstanding{queue="gpu"}) or vector(0))' "$TMP/gpu-keda.yaml" \
   || fail "gpuWorker KEDA query must derive configured queues"
 "$HELM" template sap "$CHART" --set worker.queues[0]=premium > "$TMP/worker-queues.yaml"
 grep -q 'value: "premium,recordings,live-final"' "$TMP/worker-queues.yaml" \

@@ -307,6 +307,8 @@ pub async fn start_cluster(options: ClusterOptions) -> Result<ClusterHandle, Clu
                 load: options.load,
                 desired_models: options.desired_models.clone(),
                 draining: false,
+                free_slots: Default::default(),
+                zone: None,
             },
             options.admission.clone(),
             duration_ms(options.peer_timeout),

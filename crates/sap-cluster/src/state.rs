@@ -1,13 +1,16 @@
 //! Gossip-carried cluster state: advertisements, membership, and admission.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 use std::path::Path;
 
 use hmac::{Hmac, KeyInit, Mac};
 use iroh::{SecretKey, Signature};
-use serde::{Deserialize, Serialize};
+use serde::de::{self, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::Sha256;
 
+use crate::capacity::FreeCapacity;
 use crate::error::ClusterError;
 use crate::id::{ModelKey, NodeId};
 
@@ -156,6 +159,158 @@ fn detect_gpus() -> Vec<GpuDevice> {
     gpus
 }
 
+/// Maximum number of replicas a model may run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplicaCount {
+    /// A fixed maximum number of copies.
+    Fixed(u32),
+    /// One copy on every capable healthy node; intended for live models.
+    AllCapable,
+}
+
+impl Default for ReplicaCount {
+    fn default() -> Self {
+        Self::Fixed(1)
+    }
+}
+
+impl ReplicaCount {
+    /// Returns the maximum number of copies out of `eligible` capable nodes.
+    #[must_use]
+    pub const fn limit(self, eligible: usize) -> usize {
+        match self {
+            Self::Fixed(count) => {
+                if count as usize > eligible {
+                    eligible
+                } else {
+                    count as usize
+                }
+            }
+            Self::AllCapable => eligible,
+        }
+    }
+
+    /// Combines two replica maximums by taking the larger one.
+    #[must_use]
+    pub const fn max(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::AllCapable, _) | (_, Self::AllCapable) => Self::AllCapable,
+            (Self::Fixed(left), Self::Fixed(right)) => {
+                Self::Fixed(if left > right { left } else { right })
+            }
+        }
+    }
+}
+
+impl Serialize for ReplicaCount {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Fixed(count) => serializer.serialize_u32(*count),
+            Self::AllCapable => serializer.serialize_str("all"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ReplicaCount {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ReplicaCountVisitor;
+
+        impl Visitor<'_> for ReplicaCountVisitor {
+            type Value = ReplicaCount;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a copy count or \"all\" for every capable node")
+            }
+
+            fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> {
+                let count =
+                    u32::try_from(value).map_err(|_| E::custom("replica count exceeds u32"))?;
+                Ok(ReplicaCount::Fixed(count))
+            }
+
+            fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> {
+                let count = u32::try_from(value)
+                    .map_err(|_| E::custom("replica count must be a non-negative u32"))?;
+                Ok(ReplicaCount::Fixed(count))
+            }
+
+            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                match value {
+                    "all" | "all_capable" | "every_capable" | "every_capable_node"
+                    | "all_nodes" => Ok(ReplicaCount::AllCapable),
+                    other => Err(E::custom(format!(
+                        "unknown replica count '{other}'; expected a number or \"all\""
+                    ))),
+                }
+            }
+        }
+
+        deserializer.deserialize_any(ReplicaCountVisitor)
+    }
+}
+
+const fn default_min_copies() -> u32 {
+    1
+}
+
+/// Minimum and maximum copy counts for one model version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelPolicy {
+    /// Fewest copies placement should keep.
+    #[serde(default = "default_min_copies")]
+    pub min_copies: u32,
+    /// Most copies placement may keep.
+    #[serde(default)]
+    pub max_copies: ReplicaCount,
+}
+
+impl Default for ModelPolicy {
+    fn default() -> Self {
+        Self {
+            min_copies: 1,
+            max_copies: ReplicaCount::Fixed(1),
+        }
+    }
+}
+
+impl ModelPolicy {
+    /// Creates a policy with fixed minimum and maximum copy counts.
+    #[must_use]
+    pub const fn fixed(copies: u32) -> Self {
+        Self {
+            min_copies: copies,
+            max_copies: ReplicaCount::Fixed(copies),
+        }
+    }
+
+    /// Creates a policy with an explicit minimum and maximum.
+    #[must_use]
+    pub const fn new(min_copies: u32, max_copies: ReplicaCount) -> Self {
+        Self {
+            min_copies,
+            max_copies,
+        }
+    }
+
+    /// Creates a policy that places one copy on every capable healthy node.
+    #[must_use]
+    pub const fn all_capable() -> Self {
+        Self {
+            min_copies: 1,
+            max_copies: ReplicaCount::AllCapable,
+        }
+    }
+
+    /// Combines policies advertised by different nodes, keeping the strongest guarantees.
+    #[must_use]
+    pub fn merge(self, other: Self) -> Self {
+        Self {
+            min_copies: self.min_copies.max(other.min_copies),
+            max_copies: self.max_copies.max(other.max_copies),
+        }
+    }
+}
+
 /// Resource requirements for placing one model version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ModelRequirements {
@@ -163,6 +318,9 @@ pub struct ModelRequirements {
     pub memory_mb: u64,
     /// Minimum accelerator memory in MiB; zero means CPU-capable.
     pub gpu_memory_mb: u64,
+    /// Replica copy bounds for this model.
+    #[serde(default)]
+    pub policy: ModelPolicy,
 }
 
 impl ModelRequirements {
@@ -171,6 +329,13 @@ impl ModelRequirements {
     pub fn fits(&self, hardware: &Hardware) -> bool {
         hardware.memory_mb >= self.memory_mb
             && (self.gpu_memory_mb == 0 || hardware.max_gpu_memory_mb() >= self.gpu_memory_mb)
+    }
+
+    /// Merges requirements advertised by another node, keeping the stricter values.
+    pub fn merge(&mut self, incoming: &Self) {
+        self.memory_mb = self.memory_mb.max(incoming.memory_mb);
+        self.gpu_memory_mb = self.gpu_memory_mb.max(incoming.gpu_memory_mb);
+        self.policy = self.policy.merge(incoming.policy);
     }
 }
 
@@ -210,6 +375,12 @@ pub struct NodeAdvertisement {
     /// Whether the node is draining and should not receive new placements or sessions.
     #[serde(default)]
     pub draining: bool,
+    /// Free work slots per model and kind of work.
+    #[serde(default)]
+    pub free_slots: FreeCapacity,
+    /// Availability zone used to spread replicas when known.
+    #[serde(default)]
+    pub zone: Option<String>,
 }
 
 /// Gossip messages exchanged by cluster nodes.
@@ -693,6 +864,22 @@ impl ClusterState {
             .is_some_and(|advertisement| !advertisement.draining)
     }
 
+    /// Returns the loaded model set advertised by a node, including draining peers.
+    #[must_use]
+    pub fn loaded_models(&self, node: &NodeId) -> Option<&BTreeSet<ModelKey>> {
+        if node == &self.local {
+            return Some(&self.local_advertisement.loaded_models);
+        }
+        let record = self.peers.get(node)?;
+        if record.left {
+            return None;
+        }
+        record
+            .advertisement
+            .as_ref()
+            .map(|advertisement| &advertisement.loaded_models)
+    }
+
     /// Returns all known node ids, including draining peers.
     #[must_use]
     pub fn known_nodes(&self) -> Vec<NodeId> {
@@ -725,10 +912,7 @@ fn merge_requirements(
     for (model, requirements) in incoming {
         target
             .entry(model.clone())
-            .and_modify(|existing| {
-                existing.memory_mb = existing.memory_mb.max(requirements.memory_mb);
-                existing.gpu_memory_mb = existing.gpu_memory_mb.max(requirements.gpu_memory_mb);
-            })
+            .and_modify(|existing| existing.merge(requirements))
             .or_insert(*requirements);
     }
 }
@@ -757,6 +941,8 @@ mod tests {
             load: NodeLoad::default(),
             desired_models: BTreeMap::new(),
             draining: false,
+            free_slots: Default::default(),
+            zone: None,
         }
     }
 
@@ -954,6 +1140,7 @@ mod tests {
             ModelRequirements {
                 memory_mb: 4_096,
                 gpu_memory_mb: 8_192,
+                policy: ModelPolicy::default(),
             }
             .fits(&hardware)
         );
@@ -961,6 +1148,7 @@ mod tests {
             !ModelRequirements {
                 memory_mb: 4_096,
                 gpu_memory_mb: 24_576,
+                policy: ModelPolicy::default(),
             }
             .fits(&hardware)
         );
@@ -968,6 +1156,7 @@ mod tests {
             !ModelRequirements {
                 memory_mb: 16_384,
                 gpu_memory_mb: 0,
+                policy: ModelPolicy::default(),
             }
             .fits(&hardware)
         );

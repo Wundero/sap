@@ -8,8 +8,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use sap_cluster::{
     AdmissionPolicy, ClusterError, ClusterHandle, ClusterOptions, ClusterRelayMode, Hardware,
-    LocalUpdate, ModelHost, ModelKey, ModelRequirements, NodeId, NodeLoad, PeerDiscovery, PeerSeed,
-    StaticDiscovery, start_cluster,
+    LocalUpdate, ModelHost, ModelKey, ModelPolicy, ModelRequirements, NodeId, NodeLoad,
+    PeerDiscovery, PeerSeed, StaticDiscovery, start_cluster,
 };
 use sap_processing::{
     AudioInput, BackendKind, TranscribeError, TranscribePolicy, Transcriber, ValidatedPipeline,
@@ -194,6 +194,7 @@ fn model_requirements(pipeline: &ValidatedPipeline) -> BTreeMap<ModelKey, ModelR
             ModelRequirements {
                 memory_mb,
                 gpu_memory_mb,
+                policy: ModelPolicy::default(),
             },
         );
     }
@@ -387,6 +388,7 @@ size_bytes = 1048576
             Some(&ModelRequirements {
                 memory_mb: 130,
                 gpu_memory_mb: 0,
+                policy: ModelPolicy::default(),
             })
         );
         assert_eq!(pipeline_models(&pipeline).len(), 1);
@@ -436,6 +438,7 @@ size_bytes = 1048576
             Some(&ModelRequirements {
                 memory_mb: 4096,
                 gpu_memory_mb: 8192,
+                policy: ModelPolicy::default(),
             })
         );
     }

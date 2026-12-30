@@ -164,7 +164,7 @@ mod tests {
     use super::*;
     use crate::placement::compute_placement;
     use crate::state::{
-        AdmissionPolicy, ClusterEnvelope, ClusterMessage, Hardware, ModelRequirements,
+        AdmissionPolicy, ClusterEnvelope, ClusterMessage, Hardware, ModelPolicy, ModelRequirements,
         NodeAdvertisement, NodeLoad,
     };
     use iroh::SecretKey;
@@ -189,6 +189,8 @@ mod tests {
             load: NodeLoad::default(),
             desired_models: Default::default(),
             draining: false,
+            free_slots: Default::default(),
+            zone: None,
         }
     }
 
@@ -321,6 +323,7 @@ mod tests {
                 ModelRequirements {
                     memory_mb: 256,
                     gpu_memory_mb: 0,
+                    policy: ModelPolicy::default(),
                 },
             ),
             (
@@ -328,6 +331,7 @@ mod tests {
                 ModelRequirements {
                     memory_mb: 256,
                     gpu_memory_mb: 0,
+                    policy: ModelPolicy::default(),
                 },
             ),
         ]);

@@ -5,6 +5,7 @@
 //! and transcripts remain in Postgres, and model weights continue to be fetched directly
 //! from S3 by every node.
 
+mod capacity;
 mod error;
 mod id;
 mod placement;
@@ -12,6 +13,7 @@ mod runtime;
 mod session;
 mod state;
 
+pub use capacity::{FreeCapacity, WorkKind};
 pub use error::ClusterError;
 pub use id::{ModelKey, NodeId, PeerSeed, node_identity};
 pub use placement::{
@@ -24,5 +26,5 @@ pub use runtime::{
 pub use session::{SessionRoute, SessionRouter};
 pub use state::{
     AdmissionPolicy, ClusterEnvelope, ClusterMessage, ClusterState, GpuDevice, Hardware,
-    ModelRequirements, NodeAdvertisement, NodeLoad, ReceiveOutcome,
+    ModelPolicy, ModelRequirements, NodeAdvertisement, NodeLoad, ReceiveOutcome, ReplicaCount,
 };

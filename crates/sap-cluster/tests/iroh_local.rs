@@ -5,7 +5,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use sap_cluster::{
     AdmissionPolicy, ClusterError, ClusterOptions, ClusterRelayMode, Hardware, LocalUpdate,
-    ModelHost, ModelKey, ModelRequirements, PeerDiscovery, StaticDiscovery, start_cluster,
+    ModelHost, ModelKey, ModelPolicy, ModelRequirements, PeerDiscovery, StaticDiscovery,
+    start_cluster,
 };
 
 struct RecordingHost {
@@ -109,6 +110,7 @@ async fn iroh_nodes_join_rebalance_reject_unknown_peers_and_recover_on_leave() {
             ModelRequirements {
                 memory_mb: 256,
                 gpu_memory_mb: 0,
+                policy: ModelPolicy::default(),
             },
         ),
         (
@@ -116,6 +118,7 @@ async fn iroh_nodes_join_rebalance_reject_unknown_peers_and_recover_on_leave() {
             ModelRequirements {
                 memory_mb: 256,
                 gpu_memory_mb: 0,
+                policy: ModelPolicy::default(),
             },
         ),
     ]);
@@ -219,6 +222,7 @@ async fn draining_node_keeps_models_loaded_until_shutdown_and_peer_takes_over() 
         ModelRequirements {
             memory_mb: 256,
             gpu_memory_mb: 0,
+            policy: ModelPolicy::default(),
         },
     )]);
     let host_one_models = Arc::new(Mutex::new(BTreeSet::new()));
@@ -323,6 +327,7 @@ async fn model_finishing_load_after_drain_stays_loaded() {
         ModelRequirements {
             memory_mb: 256,
             gpu_memory_mb: 0,
+            policy: ModelPolicy::default(),
         },
     )]);
     let started = Arc::new(tokio::sync::Notify::new());
@@ -382,6 +387,7 @@ async fn slow_model_load_does_not_block_heartbeats_timeout_or_shutdown() {
         ModelRequirements {
             memory_mb: 256,
             gpu_memory_mb: 0,
+            policy: ModelPolicy::default(),
         },
     )]);
     let mut slow = options(

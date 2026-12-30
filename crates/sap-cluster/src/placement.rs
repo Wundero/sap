@@ -114,6 +114,18 @@ pub fn compute_placement(
         return PlacementPlan::default();
     }
     let nodes = state.healthy_nodes(now_ms);
+    let pipelines: BTreeSet<BTreeSet<ModelKey>> = nodes
+        .iter()
+        .map(|advertisement| advertisement.desired_models.keys().cloned().collect())
+        .collect();
+    if pipelines.len() > 1 {
+        return PlacementPlan {
+            placements: requests
+                .keys()
+                .map(|model| (model.clone(), Placement::default()))
+                .collect(),
+        };
+    }
     let group = ModelRequirements {
         memory_mb: requests
             .values()
@@ -468,6 +480,44 @@ mod tests {
         for model in requests().keys() {
             assert_eq!(plan.primary(model), Some(primary));
         }
+    }
+
+    #[test]
+    fn mixed_pipeline_identity_or_versions_refuse_placement() {
+        let asr_one = ModelKey::new("asr", "1");
+        let asr_two = ModelKey::new("asr", "2");
+        let requirements = ModelRequirements {
+            memory_mb: 512,
+            gpu_memory_mb: 0,
+        };
+        let mut local = node("a", 8_192, 0);
+        local.desired_models.insert(asr_one.clone(), requirements);
+        let mut view = state(local);
+        let second_key = iroh::SecretKey::from_bytes(&[1; 32]);
+        let mut second = node("b", 8_192, 0);
+        second.id = NodeId::from_endpoint_id(second_key.public());
+        second.desired_models.insert(asr_two.clone(), requirements);
+        let envelope = crate::state::ClusterEnvelope::seal(
+            &second_key,
+            1,
+            1,
+            crate::state::ClusterMessage::Advertisement(second),
+            Some(b"secret"),
+        )
+        .unwrap();
+        view.receive(envelope, 100).unwrap();
+        let requested = BTreeMap::from([
+            (asr_one.clone(), requirements),
+            (asr_two.clone(), requirements),
+        ]);
+        let plan = compute_placement(&view, 100, &requested);
+        assert_eq!(
+            plan.unplaced_models().len(),
+            requested.len(),
+            "mixed pipeline versions must not be placed or retried as one pipeline"
+        );
+        assert!(plan.primary(&asr_one).is_none());
+        assert!(plan.primary(&asr_two).is_none());
     }
 
     #[test]

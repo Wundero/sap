@@ -170,6 +170,19 @@ impl ModelPipelineRuntime {
         self.loaded.read().await.clone()
     }
 
+    /// Returns whether the configured pipeline is fully loaded and ready to run.
+    pub async fn is_ready(&self) -> bool {
+        let required = {
+            let pipeline = self.pipeline.read().await;
+            pipeline_model_keys(&pipeline)
+        };
+        if self.current.read().await.is_none() {
+            return false;
+        }
+        let loaded = self.loaded.read().await;
+        required.is_subset(&loaded)
+    }
+
     /// Fetches and loads one model version, rebuilding the pipeline when complete.
     pub async fn load_model(&self, key: &ModelKey) -> Result<(), ModelError> {
         let _guard = self.operations.lock().await;
@@ -1319,12 +1332,15 @@ sha256 = "{checksum}"
             managed: true,
         };
         let key = ModelKey::new("asr", "1.0.0");
+        assert!(!runtime.is_ready().await);
         assert!(runtime.current_snapshot().await.is_err());
         runtime.load_model(&key).await.unwrap();
         assert_eq!(runtime.loaded_models().await, BTreeSet::from([key.clone()]));
+        assert!(runtime.is_ready().await);
         assert!(runtime.current_snapshot().await.is_ok());
         runtime.unload_model(&key).await.unwrap();
         assert!(runtime.loaded_models().await.is_empty());
+        assert!(!runtime.is_ready().await);
         assert!(runtime.current_snapshot().await.is_err());
         let _ = std::fs::remove_dir_all(directory);
     }

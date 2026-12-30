@@ -39,6 +39,14 @@ pub enum HandlerOutcome {
 #[async_trait]
 #[allow(clippy::double_must_use)]
 pub trait WorkHandler: Send + Sync {
+    /// Returns whether this handler can currently run claimed work.
+    ///
+    /// When false the worker loop skips claiming so work is not consumed by a node
+    /// that cannot execute it.
+    async fn ready(&self) -> bool {
+        true
+    }
+
     /// Runs one claimed operation and reports whether completion is already recorded.
     async fn handle(&self, claim: &Claim) -> Result<HandlerOutcome, HandlerError>;
 }
@@ -127,6 +135,10 @@ async fn run_once_until<H: WorkHandler>(
     options: &WorkerOptions,
     mut shutdown: Option<&mut watch::Receiver<Option<Instant>>>,
 ) -> Result<bool, WorkerError> {
+    if !handler.ready().await {
+        tracing::trace!(worker_id = %options.worker_id, "work handler is not ready; skipping claim");
+        return Ok(false);
+    }
     let queues = if options.queues.is_empty() {
         vec!["default".to_owned()]
     } else {

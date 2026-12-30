@@ -144,14 +144,19 @@ evidence (an utterance flagged `uncertain_speech_detection` or a second-check-on
 segment); ordinary real speech such as "Thank you." is never removed by this filter.
 Whisper backends (Candle native and `onnx-whisper`) trim near-silent leading and trailing
 edges below `-60 dBFS` before transcription, keeping about 0.5 s around speech, and return
-an empty transcript for all-silent input.
+an empty transcript for all-silent input. Trimming preserves the original timeline offset
+in segment/word/token times and original audio duration. Edge trimming is model-side
+audio preprocessing and stays enabled independently of `filter_invented_text`, which
+controls output-text filtering and second-check filtering.
 
 Removed text is removed with the shared text-edit engine so remaining words, timestamps,
 contested spans, and keyterm offsets stay aligned. Each removal flags the utterance with
 `prompt_echo` or `subtitle_credit` (and `flagged_for_review: true`), increments transcript
-`invented_text_removed` counts, and updates the model audit record parameters with
-`invented_text_removed` counts/reason keys only; logs contain counts and reasons, never
-transcript text. Recordings, live non-streaming and streaming provisional transcripts, and
+`invented_text_removed` counts, and updates ASR model audit record parameters with the
+effective `filter_invented_text` flag plus `invented_text_removed` counts/reason keys only;
+logs contain counts and reasons, never transcript text. ROVER deduplicates counts per
+field by maximum across hypotheses and unions removal flags across matched contributing
+hypotheses. Recordings, live non-streaming and streaming provisional transcripts, and
 rolling-correction re-transcriptions apply the same filters. The global config switch
 `filter_invented_text` (TOML `[worker]` or `SAP_FILTER_INVENTED_TEXT`, default `true`)
 turns all filters off, including second-check filtering.

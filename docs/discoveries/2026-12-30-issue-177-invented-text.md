@@ -18,18 +18,38 @@
   Norwegian "thanks for watching" entries are marked `requires_no_speech_evidence`; they
   are removed only for second-check-only segments or utterances already flagged
   `uncertain_speech_detection`.
-- **Whisper edge trimming.** Shared `sap-audio::io::trim_near_silent_edges` trims 20 ms
-  RMS frames below `-60 dBFS` to 0.5 s margins around speech and returns empty slice for
-  all-silent input. Candle native Whisper and `onnx-whisper` both trim before inference.
+- **Whisper edge trimming.** Shared `sap-audio::io::trim_near_silent_edges_with_offset`
+  trims 20 ms RMS frames below `-60 dBFS` to 0.5 s margins around speech, returns empty
+  samples with original duration for all-silent input, and reports the leading trim offset.
+  Candle native Whisper and `onnx-whisper` add that offset to segment/word/token times
+  while preserving original duration; `onnx-whisper` skips the engine for all-silent input.
+  Edge trimming is model-side audio preprocessing and stays enabled independently of
+  `filter_invented_text` (documented decision).
 - **Alignment and flags.** Credit deletion uses the shared text-edit engine; surviving
   words, word times, contested spans, and keyterm offsets stay aligned (keyterms inside
   removed text are dropped). Prompt echo clears the utterance text/words/keyterms and keeps
   a flagged empty tombstone with its original time range. Removed utterances get
   `prompt_echo` or `subtitle_credit` and `flagged_for_review: true`; transcript totals are
   in `invented_text_removed` (`prompt_echo`, `subtitle_credit`).
-- **Never silent, never text in logs.** Logs emit only counts and reason fields. When
-  removals occur, worker and live session audit records append a new parameter object
-  `invented_text_removed` with counts and reason keys (no transcript text).
+- **Never silent, never text in logs.** Logs emit only counts and reason fields. Audit
+  records include the effective `filter_invented_text` flag on ASR records; when removals
+  occur, worker and live session audit records update ASR parameters with
+  `invented_text_removed` counts and reason keys (never transcript text). Live audits use
+  session-wide totals across tracks, not last-track/reconnect cumulative values.
+- **Live streaming turn outputs are filtered before cloning.** Filtering happens before
+  `new_utterances` completed-turn clones are returned to rolling correction/fast
+  utterances, so prompt echoes and credits cannot leak into correction windows.
+- **Real-sentence credits gated.** Chinese viewer-thanks/completion lines (`谢谢观看`,
+  `未完待续`, etc.) and Russian `Продолжение следует` now require no-speech evidence,
+  alongside Turkish/Norwegian thank-you-for-watching entries; same tests keep real speech
+  ending in those phrases.
+- **Filter identity is data-derived.** `filter_identity_version` hashes the embedded credit
+  data plus prompt-echo rule version so credit-list edits invalidate saved ASR stages.
+- **ROVER deduplicates counts/flags.** Counts take the maximum per field across hypotheses
+  (no double count for one removed segment); removal flags are unioned across matched
+  contributing hypotheses and documented.
+- **Tombstone ordering preserved.** `finalize_segment` flushes merged real parts around
+  flagged empty prompt-echo tombstones instead of appending all tombstones at the end.
 - **Config off switch.** `filter_invented_text` (TOML `[worker]` or
   `SAP_FILTER_INVENTED_TEXT`, default `true`) disables model wrappers, `ChunkedTranscriber`,
   worker/session defensive filters, and corrections. Model identity includes the filter
@@ -54,9 +74,11 @@ corpus audio were used.
 
 - Unit/integration coverage: prompt echo shapes; single spoken keyterm kept; real "Thank
   you." kept; trailing credit removed with aligned words/times/keyterms; mid-sentence credit
-  kept; real-sentence credit gated by no-speech evidence; Chinese/Unicode credits; config
-  off switch; Whisper trim; recording worker + audit counts without text; ROVER/review flag
-  preservation; live streaming/non-streaming; rolling correction filtering.
+  kept; real-sentence Turkish/Norwegian/Chinese/Russian credit gating; config off switch;
+  Whisper trim offset/timestamps and all-silent consistency; recording worker + ASR-scoped
+  audit counts/filter flag without text; ROVER/review counts dedupe and flag preservation;
+  live streaming completed-turn filter; non-streaming live; rolling correction filtering;
+  tombstone chronological order.
 - `cargo test -p sap-domain -p sap-processing -p sap-audio`, targeted `sap-server` unit and
   DB tests (`sap_test_177`), SDK generation/tests/typecheck/lint, fmt and clippy on touched
   packages.

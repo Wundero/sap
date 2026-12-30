@@ -116,6 +116,8 @@ pub enum FlagReason {
     UnknownWordConfidence,
     /// The model stopped early (for example at the token limit).
     TruncatedOutput,
+    /// Speech was kept only by the loudness second check after earshot found none.
+    UncertainSpeechDetection,
 }
 
 /// How an utterance's language was determined.
@@ -231,6 +233,16 @@ pub struct ModelProvenance {
     pub manifest_id: Option<String>,
 }
 
+/// A range where earshot and the loudness second check disagreed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[schema(as = TranscriptSpeechDisagreement)]
+pub struct SpeechDisagreementRange {
+    /// Start offset in milliseconds from the start of the audio object.
+    pub start_ms: u64,
+    /// End offset in milliseconds from the start of the audio object.
+    pub end_ms: u64,
+}
+
 /// A complete transcript for an audio object or session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct Transcript {
@@ -257,6 +269,17 @@ pub struct Transcript {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schema(required = false)]
     pub warnings: Vec<String>,
+    /// Audio time in milliseconds not covered by speech sent to ASR.
+    #[serde(default)]
+    pub skipped_audio_ms: u64,
+    /// Ranges where earshot heard nothing but the loudness second check found speech.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schema(required = false)]
+    pub speech_disagreements: Vec<SpeechDisagreementRange>,
+    /// Extra model time spent transcribing audio kept only by the second check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(required = false)]
+    pub second_check_model_ms: Option<u64>,
 }
 
 impl Transcript {
@@ -397,6 +420,62 @@ mod tests {
     }
 
     #[test]
+    fn legacy_transcript_without_speech_check_fields_deserializes() {
+        let transcript = Transcript {
+            status: TranscriptStatus::Final,
+            language: Some("en".into()),
+            languages: Vec::new(),
+            utterances: Vec::new(),
+            model_provenance: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
+        };
+        let value = serde_json::to_value(&transcript).unwrap();
+        assert_eq!(value["skipped_audio_ms"], 0);
+        assert!(value.get("speech_disagreements").is_none());
+        assert!(value.get("second_check_model_ms").is_none());
+        let legacy: Transcript = serde_json::from_value(serde_json::json!({
+            "status": "final",
+            "language": "en",
+            "utterances": []
+        }))
+        .unwrap();
+        assert_eq!(legacy.skipped_audio_ms, 0);
+        assert!(legacy.speech_disagreements.is_empty());
+        assert_eq!(legacy.second_check_model_ms, None);
+    }
+
+    #[test]
+    fn speech_check_fields_round_trip() {
+        let transcript = Transcript {
+            status: TranscriptStatus::Final,
+            language: Some("en".into()),
+            languages: Vec::new(),
+            utterances: Vec::new(),
+            model_provenance: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
+            skipped_audio_ms: 1_250,
+            speech_disagreements: vec![SpeechDisagreementRange {
+                start_ms: 1_000,
+                end_ms: 1_500,
+            }],
+            second_check_model_ms: Some(42),
+        };
+        let value = serde_json::to_value(&transcript).unwrap();
+        assert_eq!(value["skipped_audio_ms"], 1_250);
+        assert_eq!(value["speech_disagreements"][0]["start_ms"], 1_000);
+        assert_eq!(value["second_check_model_ms"], 42);
+        assert_eq!(
+            serde_json::from_value::<Transcript>(value).unwrap(),
+            transcript
+        );
+    }
+
+    #[test]
     fn legacy_transcript_without_review_confidence_fields_deserializes() {
         let transcript: Transcript = serde_json::from_value(serde_json::json!({
             "status": "final",
@@ -425,6 +504,10 @@ mod tests {
             (FlagReason::ImplausibleTextLength, "implausible_text_length"),
             (FlagReason::UnknownWordConfidence, "unknown_word_confidence"),
             (FlagReason::TruncatedOutput, "truncated_output"),
+            (
+                FlagReason::UncertainSpeechDetection,
+                "uncertain_speech_detection",
+            ),
         ] {
             assert_eq!(serde_json::to_value(reason).unwrap(), expected);
             assert_eq!(
@@ -482,6 +565,9 @@ mod tests {
             echo: None,
         };
         let mut transcript = Transcript {
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
             status: TranscriptStatus::Final,
             language: Some("en".into()),
             languages: Vec::new(),
@@ -499,6 +585,9 @@ mod tests {
         assert_eq!(transcript.languages, vec!["fr".to_owned(), "en".to_owned()]);
 
         let mut tie = Transcript {
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
             status: TranscriptStatus::Final,
             language: Some("fr".into()),
             languages: Vec::new(),
@@ -518,6 +607,9 @@ mod tests {
     #[test]
     fn model_provenance_round_trips() {
         let transcript = Transcript {
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
             status: TranscriptStatus::Provisional,
             language: Some("en".into()),
             languages: Vec::new(),

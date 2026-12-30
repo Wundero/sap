@@ -152,8 +152,10 @@ Remote requests use their own iroh ALPN (`/sap/remote/1`) and one bidirectional 
 stream per request, separate from the gossip topic and ALPN. After the request header and
 admission proof are exchanged, the receiver returns `Accepted`, `Refused`, or `Failed`
 before input is consumed. Accepted requests then exchange bounded length-prefixed frames:
-client input chunks/end and server output chunks/completion or failure. No audio or
-transcript bytes are ever placed in gossip advertisements or gossip messages.
+client input chunks/end and server output chunks/completion or failure. The shared full
+frame limit (`REMOTE_MAX_FRAME_BYTES`) and per-request header/chunk limits return a
+structured `PayloadTooLarge` failure rather than silently closing the connection. No
+audio or transcript bytes are ever placed in gossip advertisements or gossip messages.
 
 Nodes learn known direct addresses of gossip neighbors when they become neighbors, so a
 node that joined through a seed can also be dialed for remote execution; initial and
@@ -169,15 +171,28 @@ remains step 4.
   checked with the request's effective requirements and the executor node id. Denied
   requests return `ComplianceDenied` and are not executed or audited.
 - **Capacity and backpressure:** accepted requests acquire a `CapacityTracker` lease for
-  every required model and work kind plus a global in-flight permit. `RemoteLimits`
-  enforces maximum header/chunk/input/output sizes, bounded internal channels (slow
-  consumers backpressure the handler and sender), request/live execution timeouts, a
-  dedup cache size/TTL, and maximum concurrent requests. Refusals return `NodeFull` or
-  `Overloaded` without consuming a slot.
-- **Idempotency:** every request has a caller-chosen `request_id`. Completed results and
-  failures are cached by receiver for the TTL and concurrent duplicates wait for the
-  single in-progress execution and receive the same result. A refusal before execution
-  does not poison the id for retry.
+  every required model and work kind plus a global in-flight permit, both released as
+  soon as execution finishes (before audit and final event delivery, which are bounded).
+  `RemoteLimits` enforces maximum header/chunk/input sizes, batch total output size,
+  cached-bytes budget, bounded internal channels (slow consumers backpressure the handler
+  and sender), a total batch timeout, a reset-on-activity idle timeout for live streams,
+  audit/finalize timeouts, handshake timeout, maximum concurrent requests and protocol
+  connections, and dedup size/TTL. Refusals return `NodeFull` or `Overloaded` without
+  consuming a slot. Dropping a client execution stream cancels the receiver's handler and
+  releases capacity; connection resets cancel the same way.
+- **Live streams:** live requests do not cap or buffer total output (only per-chunk limits
+  and bounded channels apply), and their idle timer resets on input/output activity.
+  Live output is not retained for replay: a completed live request id caches only its
+  completion/audit metadata. The client `RemoteExecution::recv` streams chunks without
+  retaining them; only `collect` buffers up to the client output limit.
+- **Idempotency:** every request has a caller-chosen `request_id`, scoped by the
+  authenticated requester node id and bound to a canonical header hash. Reusing the id
+  with a different requester is independent; reusing it with a different header is
+  refused as `RequestConflict`. Completed non-live results and failures are cached for
+  the TTL within a total cached-byte budget (oldest entries evicted, outputs larger than
+  the budget are not cached); concurrent duplicates wait for the single in-progress
+  execution and receive the same result. A refusal before execution does not poison the
+  id for retry.
 - **Audit attribution:** the receiver records a `RemoteAuditRecord` naming requester,
   executing `executor` node, request id, step/work kind, models, compliance
   requirements, and success/failure through `RemoteAuditSink`. The completion returned
@@ -188,15 +203,16 @@ remains step 4.
 `RemoteClient` executes a request locally when the local advertisement is not draining,
 holds every required model, and the local service accepts the slot. Otherwise it uses
 `route_work` to order healthy assigned hosts by advertised free slots for that model/work
-kind, skips the local node, and tries remote candidates in order. Retryable refusals
-(`NodeFull`, `Overloaded`, `ComplianceDenied`) and pre-input connection timeouts try the
-next candidate with the same request id; `AllNodesFull` is returned when all candidates
-are full. Buffered requests are replayed per attempt; live streams keep their input and
-retry only while the receiver refused or timed out before accepting, because input
-already consumed by an accepted stream is not replayed. Cross-node dedup is per receiver,
-so a buffered retry to a different node after an accepted attempt timed out relies on
-downstream durable idempotency and should be treated as at-least-once (documented
-limitation until postgres-backed execution dedup for #146/#147).
+kind, skips the local node, and tries remote candidates in order. The configured timeout
+is an overall deadline across local execution, candidate opens/retries, and buffered
+collection. Only pre-input failures are retried with the same request id: retryable
+refusals (`NodeFull`, `Overloaded`, `ComplianceDenied`) and transport/open errors or
+open timeouts; `AllNodesFull` is returned when all candidates are full. A receiver
+failure or timeout after acceptance (including a cached `RemoteOpen::Failed`) is returned
+without trying another candidate, so accepted work and audit entries are not duplicated.
+Live streams keep their input and retry only while the receiver refused or the open
+failed/timed out before accepting, because input already consumed by an accepted stream
+is not replayed.
 
 ### Integration points and deferred wiring
 
@@ -296,15 +312,22 @@ Implemented tests cover:
 - DNS TXT entry parsing skips malformed entries without discarding valid peers,
   incarnation replay rejection, dynamic runtime model load/unload, and config validation;
 - remote execution mocked-transport tests for request/response, audit executor node
-  attribution, compliance denial, sequential and concurrent duplicate request ids,
-  refusal retry without poisoning ids, admission allowlist/secret proof rejection,
-  input/output/in-flight limits, slow-consumer backpressure, local preference and
-  fallback, timeout retry, all-full reporting, stream refusal input preservation, live
-  chunk streaming, and server execution timeout;
+  attribution, compliance denial, requester-scoped dedup and header-conflict rejection,
+  cached requester preservation, cache byte budget/eviction, sequential and concurrent
+  duplicate request ids, refusal retry without poisoning ids, transport/open failover,
+  overall retry deadline, no retry after post-accept/cached failure, admission
+  allowlist/secret proof rejection, input/output/in-flight limits, slow-consumer
+  backpressure, live idle-timeout reset/expiry, live output above batch output limit and
+  non-retaining client recv, slow-audit capacity release, dropped execution cancellation,
+  local preference/fallback, timeout retry, all-full reporting, stream refusal input
+  preservation, work-kind/model validation, and server execution timeout;
 - local iroh remote-execution tests for routed request/response with compliance/audit
-  executor attribution, chunk-by-chunk live streaming before input end, wrong/missing
-  shared-secret rejection and valid-proof acceptance, and oversized-input failure over
-  the encrypted remote connection.
+  executor attribution, chunked live streaming with idle reset and output above the batch
+  cap, wrong/missing shared-secret rejection and valid-proof acceptance, allowlist and
+  full/overloaded refusal frames, header/full-frame boundary structured limits, duplicate
+  request replay/header conflict, handshake timeout and connection cap, dropped-stream
+  cancellation/capacity release, and oversized-input failure over the encrypted remote
+  connection.
 
 Not verified here (requires real multi-node deployment): NAT relay fallback across
 networks, DNS TXT platform discovery against a real DNS server, clock/heartbeat behavior

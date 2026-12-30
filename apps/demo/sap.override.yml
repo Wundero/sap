@@ -1,0 +1,12 @@
+# Merge with docker/platform-compose.yml to let SAP serve on-device model assets.
+services:
+  sap-server:
+    environment:
+      SAP_MODEL_MANIFEST: /app/on-device-models.json
+      SAP_MODEL_CACHE_DIR: /var/cache/sap-models
+    volumes:
+      - ../config/on-device-models.json:/app/on-device-models.json:ro
+      - demo_sap_model_cache:/var/cache/sap-models
+
+volumes:
+  demo_sap_model_cache:

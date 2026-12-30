@@ -87,6 +87,7 @@ services:
       dockerfile: services/onnx-diarization/Dockerfile
     environment:
       SAP_INTERNAL_TOKEN: ${SAP_INTERNAL_TOKEN:-}
+      DIARIZATION_NUM_THREADS: ${DIARIZATION_NUM_THREADS:-}
     ports:
       - "127.0.0.1:8082:8080"
     volumes:

@@ -4961,6 +4961,7 @@ dependencies = [
  "tokio-tungstenite 0.30.0",
  "tokio-util",
  "toml",
+ "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
  "url",

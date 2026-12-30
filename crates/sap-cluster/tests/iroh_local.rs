@@ -25,6 +25,27 @@ impl ModelHost for PendingHost {
     }
 }
 
+struct GatedHost {
+    started: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+    loaded: Arc<Mutex<BTreeSet<ModelKey>>>,
+}
+
+#[async_trait]
+impl ModelHost for GatedHost {
+    async fn load(&self, model: &ModelKey) -> Result<(), ClusterError> {
+        self.started.notify_one();
+        self.release.notified().await;
+        self.loaded.lock().unwrap().insert(model.clone());
+        Ok(())
+    }
+
+    async fn unload(&self, model: &ModelKey) -> Result<(), ClusterError> {
+        self.loaded.lock().unwrap().remove(model);
+        Ok(())
+    }
+}
+
 #[async_trait]
 impl ModelHost for RecordingHost {
     async fn load(&self, model: &ModelKey) -> Result<(), ClusterError> {
@@ -292,6 +313,66 @@ async fn draining_node_keeps_models_loaded_until_shutdown_and_peer_takes_over() 
     holder.shutdown().await.unwrap();
     assert!(peer_host.lock().unwrap().contains(&model));
     peer.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn model_finishing_load_after_drain_stays_loaded() {
+    let model = ModelKey::new("asr", "1");
+    let desired = BTreeMap::from([(
+        model.clone(),
+        ModelRequirements {
+            memory_mb: 256,
+            gpu_memory_mb: 0,
+        },
+    )]);
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let loaded = Arc::new(Mutex::new(BTreeSet::new()));
+    let host = Arc::new(GatedHost {
+        started: started.clone(),
+        release: release.clone(),
+        loaded: loaded.clone(),
+    });
+    let node = start_cluster(options("cluster-secret", Vec::new(), desired, host))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), started.notified())
+        .await
+        .expect("model load did not start");
+    node.update_local(LocalUpdate {
+        draining: Some(true),
+        ..LocalUpdate::default()
+    })
+    .await
+    .unwrap();
+    assert!(
+        wait_for(Duration::from_secs(5), || {
+            node.state().local_advertisement().draining
+        })
+        .await,
+        "draining state was not advertised"
+    );
+    release.notify_one();
+    assert!(
+        wait_for(Duration::from_secs(5), || {
+            node.state()
+                .local_advertisement()
+                .loaded_models
+                .contains(&model)
+        })
+        .await,
+        "model load did not finish after draining started"
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        node.state()
+            .local_advertisement()
+            .loaded_models
+            .contains(&model),
+        "a draining node unloaded a model that finished loading after drain began"
+    );
+    assert!(loaded.lock().unwrap().contains(&model));
+    node.shutdown().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

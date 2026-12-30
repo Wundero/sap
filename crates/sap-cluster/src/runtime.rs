@@ -616,11 +616,16 @@ async fn run_reconciler(
     loop {
         let mut failed = false;
         loop {
-            let loaded = read_lock(&state)
-                .local_advertisement()
-                .loaded_models
-                .clone();
+            let (loaded, draining) = {
+                let state = read_lock(&state);
+                let advertisement = state.local_advertisement();
+                (advertisement.loaded_models.clone(), advertisement.draining)
+            };
             if loaded == desired {
+                break;
+            }
+            if draining {
+                // Draining nodes never unload and must not start new loads.
                 break;
             }
             let unload = loaded.difference(&desired).next().cloned();

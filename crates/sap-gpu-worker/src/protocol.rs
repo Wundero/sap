@@ -443,7 +443,10 @@ mod tests {
             "hints": ["draft"]
         }))
         .unwrap();
-        assert!(legacy.sounds_like.is_empty());
+        assert_eq!(
+            legacy.sounds_like,
+            Vec::<sap_processing::KeytermSoundsLike>::new()
+        );
     }
 
     #[test]

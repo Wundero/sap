@@ -186,6 +186,7 @@ fn plural(count: usize, singular: &str, plural: &str) -> String {
 
 /// Builds the model-safe vocabulary, sounds-like map, prompt, and warnings for one clip.
 #[cfg(any(test, feature = "engine"))]
+#[allow(clippy::too_many_lines)]
 pub(crate) fn plan_biasing(
     policy: &ClipPolicy,
     model_id: &str,
@@ -1038,10 +1039,8 @@ mod native {
                         }
                         let mut mapped =
                             map_batch_results(mapped_outcomes, &fallbacks, expected, model_id);
-                        for result in &mut mapped {
-                            if let Ok(transcript) = result {
-                                append_biasing_warnings(transcript, &plan.warnings);
-                            }
+                        for transcript in mapped.iter_mut().flatten() {
+                            append_biasing_warnings(transcript, &plan.warnings);
                         }
                         for (index, result) in indexes.iter().zip(mapped) {
                             results[*index] = Some(result);
@@ -1195,8 +1194,8 @@ mod tests {
             ..ClipPolicy::default()
         };
         let plan = plan_biasing(&policy, "cohere_v2", &cohere_support());
-        assert!(plan.vocabulary.is_empty());
-        assert!(plan.sounds_like.is_empty());
+        assert_eq!(plan.vocabulary, Vec::<String>::new());
+        assert_eq!(plan.sounds_like, Vec::<(usize, String)>::new());
         assert_eq!(plan.prompt, None);
         assert_eq!(
             plan.warnings,
@@ -1224,9 +1223,9 @@ mod tests {
         };
         let plan = plan_biasing(&policy, "qwen3_asr", &qwen_support());
         assert_eq!(plan.vocabulary, vec!["CBT", "draft"]);
-        assert!(plan.sounds_like.is_empty());
+        assert_eq!(plan.sounds_like, Vec::<(usize, String)>::new());
         assert_eq!(plan.prompt.as_deref(), Some("context"));
-        assert!(plan.warnings.is_empty());
+        assert_eq!(plan.warnings, Vec::<String>::new());
     }
 
     #[test]
@@ -1293,10 +1292,10 @@ mod tests {
         };
         for support in [parakeet_support(), qwen_support(), cohere_support()] {
             let plan = plan_biasing(&policy, "model", &support);
-            assert!(plan.vocabulary.is_empty());
-            assert!(plan.sounds_like.is_empty());
+            assert_eq!(plan.vocabulary, Vec::<String>::new());
+            assert_eq!(plan.sounds_like, Vec::<(usize, String)>::new());
             assert_eq!(plan.prompt, None);
-            assert!(plan.warnings.is_empty());
+            assert_eq!(plan.warnings, Vec::<String>::new());
         }
         let prompt_only = ClipPolicy {
             prompt: Some("scene".into()),
@@ -1304,7 +1303,7 @@ mod tests {
         };
         let plan = plan_biasing(&prompt_only, "qwen3_asr", &qwen_support());
         assert_eq!(plan.prompt.as_deref(), Some("scene"));
-        assert!(plan.warnings.is_empty());
+        assert_eq!(plan.warnings, Vec::<String>::new());
     }
 
     #[test]

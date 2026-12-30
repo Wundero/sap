@@ -178,6 +178,13 @@ pub fn build_review_report(
             manifest: corpus.version.clone(),
         });
     }
+    if let Some(item) = corpus
+        .items
+        .iter()
+        .find(|item| item.reference.file.is_some() && !item.reference.has_inline_text())
+    {
+        return Err(ReviewReportError::UnresolvedReference(item.id.clone()));
+    }
     let purpose = if thresholds.is_some() {
         if split != Some(Split::Dev) {
             return Err(ReviewReportError::TuningRequiresDev);
@@ -186,11 +193,11 @@ pub fn build_review_report(
     } else {
         AllowedUse::Evaluation
     };
-    let (corpus, corpus_excluded) = corpus.filter_allowed(purpose, strict)?;
-    let (run, run_excluded) = run.filter_allowed(purpose, strict)?;
+    let (filtered_corpus, corpus_excluded) = corpus.filter_allowed(purpose, strict)?;
+    let (corpus, run_excluded) = run.filter_corpus_for_use(&filtered_corpus, purpose, strict)?;
     let mut excluded: Vec<ExcludedItems> = corpus_excluded.into_iter().collect();
     excluded.extend(run_excluded);
-    let system_name = select_system(&run)?;
+    let system_name = select_system(run)?;
     let system = &run.systems[&system_name];
     let mut samples = Vec::new();
     for item in &corpus.items {
@@ -252,6 +259,9 @@ pub enum ReviewReportError {
     /// Allowed-use filtering failed.
     #[error(transparent)]
     AllowedUse(#[from] AllowedUseError),
+    /// A reference still points at an external file because --data-dir was omitted.
+    #[error("item {0:?} has an external reference file; pass --data-dir to load it")]
+    UnresolvedReference(String),
     /// Run has no single obvious system.
     #[error("run has systems {0:?}; expected consensus or exactly one model system")]
     AmbiguousSystem(Vec<String>),
@@ -735,6 +745,77 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err, ReviewReportError::TuningRequiresDev);
+    }
+
+    #[test]
+    fn external_reference_files_require_data_dir() {
+        let mut test_corpus = corpus(Split::Dev, vec![AllowedUse::Evaluation]);
+        test_corpus.items[0].reference.segments.clear();
+        test_corpus.items[0].reference.file = Some(crate::manifest::ReferenceFile {
+            path: "references/item-1.json".into(),
+            url: None,
+            sha256: "00".repeat(32),
+        });
+        let test_run = run(vec![AllowedUse::Evaluation]);
+        let err = build_review_report(&test_corpus, &test_run, Some(Split::Dev), None, false)
+            .unwrap_err();
+        assert_eq!(err, ReviewReportError::UnresolvedReference("item-1".into()));
+        assert!(err.to_string().contains("--data-dir"));
+    }
+
+    #[test]
+    fn allowed_use_exclusions_are_not_double_counted() {
+        let mut test_corpus = corpus(Split::Dev, vec![AllowedUse::Evaluation]);
+        test_corpus.items[0].allowed_uses = Some(Vec::new());
+        let mut second = test_corpus.items[0].clone();
+        second.id = "item-2".into();
+        second.allowed_uses = Some(vec![AllowedUse::Evaluation]);
+        test_corpus.items.push(second);
+
+        let mut test_run = run(vec![AllowedUse::Evaluation]);
+        test_run.allowed_uses.insert(
+            "item-1".into(),
+            RecordedUses {
+                source_id: None,
+                allowed_uses: Vec::new(),
+            },
+        );
+        let second_result = test_run.systems["qwen3"]["item-1"].clone();
+        test_run.systems.get_mut("qwen3").unwrap().insert(
+            "item-2".into(),
+            SystemResult {
+                chunks: vec![CapturedTranscript {
+                    index: 0,
+                    language: Some("en".into()),
+                    text: "wrong world".into(),
+                    words: Vec::new(),
+                    qa_utterances: vec![CapturedUtterance {
+                        text: "wrong world".into(),
+                        agreement_score: None,
+                        confidence_score: Some(0.9),
+                        flagged_for_review: false,
+                        flag_reasons: Vec::new(),
+                        language: Some("en".into()),
+                    }],
+                }],
+                ..second_result
+            },
+        );
+        test_run.allowed_uses.insert(
+            "item-2".into(),
+            RecordedUses {
+                source_id: None,
+                allowed_uses: vec![AllowedUse::Evaluation],
+            },
+        );
+        let report =
+            build_review_report(&test_corpus, &test_run, Some(Split::Dev), None, false).unwrap();
+        let excluded_items: usize = report
+            .excluded_by_allowed_uses
+            .iter()
+            .map(|entry| entry.items)
+            .sum();
+        assert_eq!(excluded_items, 1);
     }
 
     #[test]

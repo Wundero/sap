@@ -2157,6 +2157,87 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
+    struct LowConfidence;
+
+    #[async_trait]
+    impl Transcriber for LowConfidence {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<Transcript, TranscribeError> {
+            Ok(Transcript {
+                status: TranscriptStatus::Final,
+                language: Some("en".into()),
+                utterances: vec![Utterance {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: 1_000,
+                    text: "hello".into(),
+                    speaker: None,
+                    words: vec![Word {
+                        id: uuid::Uuid::new_v4(),
+                        start_ms: 0,
+                        end_ms: 1_000,
+                        text: "hello".into(),
+                        confidence: Some(0.2),
+                        estimated: false,
+                    }],
+                    agreement_score: None,
+                    confidence_score: None,
+                    flag_reasons: Vec::new(),
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
+                    language: Some("en".into()),
+                    language_confidence: Some(1.0),
+                    language_source: Some(sap_domain::LanguageSource::Detected),
+                }],
+                model_provenance: vec![sap_domain::ModelProvenance {
+                    model: "qwen3-asr".into(),
+                    version: "1.7b".into(),
+                    purpose: sap_domain::ModelPurpose::Asr,
+                    status: sap_domain::ModelStatus::Succeeded,
+                    error: None,
+                    manifest_id: None,
+                }],
+                skipped_speaker_ids: Vec::new(),
+                warnings: Vec::new(),
+                languages: vec!["en".into()],
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn single_model_run_captures_confidence_review_metadata() {
+        let directory = tempfile::tempdir().unwrap();
+        write_audio(&directory.path().join("one.wav"));
+        let models: Vec<(ModelSpec, Box<dyn Transcriber>)> =
+            vec![(spec("only", 1.0), Box::new(LowConfidence))];
+        let record = run_with_transcribers_options(
+            &corpus(),
+            directory.path(),
+            30_000,
+            serde_json::Value::Null,
+            models,
+            RunOptions {
+                mode: EvaluationMode::Single,
+                ..RunOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+        let qa = &record.systems["only"]["one"].chunks[0].qa_utterances;
+        assert_eq!(qa.len(), 1);
+        assert!((qa[0].confidence_score.unwrap() - 0.2).abs() < 1e-6);
+        assert!(qa[0].flagged_for_review);
+        assert_eq!(
+            qa[0].flag_reasons,
+            vec![sap_domain::FlagReason::LowWordConfidence]
+        );
+        assert_eq!(qa[0].language.as_deref(), Some("en"));
+    }
+
     #[tokio::test]
     async fn given_language_mode_passes_reference_language() {
         let directory = tempfile::tempdir().unwrap();

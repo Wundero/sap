@@ -930,10 +930,10 @@ pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::capture::{CapturedTranscript, SystemResult};
+    use crate::capture::{CapturedTranscript, CapturedUtterance, SystemResult};
     use crate::manifest::{
-        Access, AudioSource, Item, License, Origin, RecordedUses, Reference, ReferenceKind,
-        Segment, Source, Split, Tags,
+        Access, AudioSource, Item, License, Origin, RecordedUses, Reference, ReferenceFile,
+        ReferenceKind, Segment, Source, Split, Tags,
     };
     use crate::runner::{ModelConfig, ModelKind, ModelSpec};
     use wiremock::matchers::{header, method, path};
@@ -1194,6 +1194,121 @@ mod tests {
             items.insert("two".into(), result);
         }
         run
+    }
+
+    fn review_run(corpus: &Corpus) -> RunRecord {
+        let allowed_uses = corpus.recorded_uses();
+        let systems = corpus
+            .items
+            .iter()
+            .map(|item| {
+                (
+                    item.id.clone(),
+                    SystemResult {
+                        transcript: Some("hello world".into()),
+                        error: None,
+                        chunks: vec![CapturedTranscript {
+                            index: 0,
+                            language: Some("en".into()),
+                            text: "hello world".into(),
+                            words: Vec::new(),
+                            qa_utterances: vec![CapturedUtterance {
+                                text: "hello world".into(),
+                                agreement_score: None,
+                                confidence_score: Some(0.9),
+                                flagged_for_review: false,
+                                flag_reasons: Vec::new(),
+                                language: Some("en".into()),
+                            }],
+                        }],
+                        latency_ms: None,
+                        audio_ms: None,
+                    },
+                )
+            })
+            .collect();
+        RunRecord {
+            corpus_version: corpus.version.clone(),
+            corpus_commit: None,
+            item_ids: corpus.items.iter().map(|item| item.id.clone()).collect(),
+            window_ms: 30_000,
+            settings: serde_json::Value::Null,
+            stage: ModelStage::Asr,
+            mode: EvaluationMode::Single,
+            language_mode: LanguageMode::Given,
+            hardware: None,
+            peak_gpu_memory_mb: None,
+            models: Vec::new(),
+            allowed_uses,
+            excluded_by_allowed_uses: Vec::new(),
+            systems: BTreeMap::from([("qwen3".into(), systems)]),
+            e2e_failed_items: BTreeSet::new(),
+            diarization: BTreeMap::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn review_report_cli_rejects_unresolved_external_reference() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut corpus = corpus();
+        corpus.items[0].split = Split::Dev;
+        corpus.items[0].reference.segments.clear();
+        corpus.items[0].reference.file = Some(ReferenceFile {
+            path: "references/one.json".into(),
+            url: None,
+            sha256: "b".repeat(64),
+        });
+        let run = review_run(&corpus);
+        let corpus_path = directory.path().join("corpus.json");
+        let run_path = directory.path().join("run.json");
+        std::fs::write(&corpus_path, serde_json::to_vec(&corpus).unwrap()).unwrap();
+        std::fs::write(&run_path, serde_json::to_vec(&run).unwrap()).unwrap();
+        let error = execute(&[
+            "review-report".into(),
+            "--corpus".into(),
+            corpus_path.display().to_string(),
+            "--run".into(),
+            run_path.display().to_string(),
+            "--split".into(),
+            "dev".into(),
+        ])
+        .await
+        .unwrap_err();
+        assert!(error.contains("--data-dir"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn review_report_cli_enforces_strict_and_reports_exclusions() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut corpus = tuning_corpus_with_eval_only_item();
+        for item in &mut corpus.items {
+            item.split = Split::Dev;
+        }
+        let run = review_run(&corpus);
+        let corpus_path = directory.path().join("corpus.json");
+        let run_path = directory.path().join("run.json");
+        std::fs::write(&corpus_path, serde_json::to_vec(&corpus).unwrap()).unwrap();
+        std::fs::write(&run_path, serde_json::to_vec(&run).unwrap()).unwrap();
+
+        let base = [
+            "review-report".to_owned(),
+            "--corpus".into(),
+            corpus_path.display().to_string(),
+            "--run".into(),
+            run_path.display().to_string(),
+            "--split".into(),
+            "dev".into(),
+            "--thresholds".into(),
+            "0.5,0.7".into(),
+        ];
+        let mut strict = base.to_vec();
+        strict.push("--strict".into());
+        let error = execute(&strict).await.unwrap_err();
+        assert!(error.contains("strict allowed-use check failed"), "{error}");
+
+        let rendered = execute(&base).await.unwrap();
+        assert!(rendered.contains("Filtered data:"), "{rendered}");
+        assert!(rendered.contains("threshold"), "{rendered}");
     }
 
     #[tokio::test]

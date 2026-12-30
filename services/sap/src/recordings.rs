@@ -93,6 +93,13 @@ pub(crate) async fn create_recording(
         RecordingSource::Upload => Action::AudioWrite,
         RecordingSource::Live => Action::LiveUse,
     })?;
+    if request.source == RecordingSource::Live
+        && state.scheduling.live_enabled()
+        && !state.scheduling.live_available()
+    {
+        state.scheduling.record_live_capacity_refusal();
+        return Err(ApiError::Unavailable("live capacity is full".into()));
+    }
     if request.source == RecordingSource::Upload && request.expected_size_bytes.is_none() {
         return Err(ApiError::BadRequest(
             "upload recordings must declare expected_size_bytes".into(),

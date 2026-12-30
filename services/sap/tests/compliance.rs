@@ -95,6 +95,7 @@ fn router(store: Store, root: &std::path::Path, compliance: RuntimeCompliance) -
         acoustic_wake: None,
         models: None,
         compliance,
+        scheduling: Default::default(),
         audit: Default::default(),
         shutdown: Default::default(),
     })

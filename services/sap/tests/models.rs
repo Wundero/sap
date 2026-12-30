@@ -69,6 +69,7 @@ async fn model_proxy_downloads_verifies_caches_and_serves_ranges() {
         acoustic_wake: None,
         models: Some(Arc::new(models)),
         compliance: Default::default(),
+        scheduling: Default::default(),
         audit: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

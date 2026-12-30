@@ -72,6 +72,10 @@ pub(crate) async fn create_session(
 ) -> Result<Response, ApiError> {
     caller.require(Action::LiveUse)?;
     let owner = caller.owner()?;
+    if state.scheduling.live_enabled() && !state.scheduling.live_available() {
+        state.scheduling.record_live_capacity_refusal();
+        return Err(ApiError::Unavailable("live capacity is full".into()));
+    }
     let key = crate::idempotency::key(&headers)
         .map_err(|message| ApiError::BadRequest(message.into()))?;
     let fingerprint = crate::idempotency::fingerprint(&body);
@@ -1162,13 +1166,33 @@ impl LiveSession {
                 ),
             }
         }
-        if sap_domain::RollingCorrectionConfig::from_policy(&self.record.policy).enabled
-            && let Err(error) = state
+        if sap_domain::RollingCorrectionConfig::from_policy(&self.record.policy).enabled {
+            match state
                 .store
-                .record_live_turns(self.owner, self.record.id, &new_utterances)
+                .record_live_turns_limited(
+                    self.owner,
+                    self.record.id,
+                    &new_utterances,
+                    state.scheduling.correction_pending_limit(),
+                )
                 .await
-        {
-            tracing::warn!(%error, "rolling correction trigger failed");
+            {
+                Ok(outcome) => {
+                    for _ in 0..outcome.skipped {
+                        state
+                            .scheduling
+                            .metrics
+                            .record_skip(crate::scheduling::WorkClass::Correction, "capacity");
+                    }
+                    if outcome.skipped > 0 {
+                        tracing::warn!(
+                            skipped = outcome.skipped,
+                            "rolling correction capacity full; skipped windows"
+                        );
+                    }
+                }
+                Err(error) => tracing::warn!(%error, "rolling correction trigger failed"),
+            }
         }
         if let Some(pipeline) = pipeline {
             let wav = pcm16k_to_wav(&new_pcm).map_err(|error| error.to_string())?;

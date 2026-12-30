@@ -17,6 +17,7 @@ use uuid::Uuid;
 use crate::api::{ApiError, AppState};
 use crate::auth::{Action, AuthCaller};
 use crate::recordings::{finalize_recording, snapshot};
+use crate::scheduling::WorkClass;
 use crate::session::{LiveSession, send, validate_draft};
 use crate::upload::{parse_chunk, store_chunk};
 
@@ -91,6 +92,21 @@ pub(crate) async fn attach_recording_stream(
     } else {
         crate::compliance::validate_backends(&state, &requirements).await?;
     }
+    let live_permit = if forward_owner.is_none() && record.source == RecordingSource::Live {
+        if !state.scheduling.live_enabled() {
+            return Err(ApiError::Unavailable(
+                "live transcription is not enabled on this server".into(),
+            ));
+        }
+        Some(
+            state
+                .scheduling
+                .try_acquire_live()
+                .map_err(|error| ApiError::Unavailable(error.to_string()))?,
+        )
+    } else {
+        None
+    };
     let expires_at = caller
         .grant()
         .map(|grant| tokio::time::Instant::now() + grant.expires_in);
@@ -129,6 +145,7 @@ pub(crate) async fn attach_recording_stream(
     Ok(upgrade
         .on_upgrade(move |socket| async move {
             let _reservation = reservation;
+            let _live_permit = live_permit;
             let mut socket = socket;
             serve_stream(
                 &mut socket,
@@ -175,6 +192,21 @@ pub(crate) async fn attach_session_stream(
     } else {
         crate::compliance::validate_backends(&state, &requirements).await?;
     }
+    let live_permit = if forward_owner.is_none() {
+        if !state.scheduling.live_enabled() {
+            return Err(ApiError::Unavailable(
+                "live transcription is not enabled on this server".into(),
+            ));
+        }
+        Some(
+            state
+                .scheduling
+                .try_acquire_live()
+                .map_err(|error| ApiError::Unavailable(error.to_string()))?,
+        )
+    } else {
+        None
+    };
     let reservation = crate::quotas::Reservation::create(
         &state,
         owner,
@@ -208,6 +240,7 @@ pub(crate) async fn attach_session_stream(
     Ok(upgrade
         .on_upgrade(move |socket| async move {
             let _reservation = reservation;
+            let _live_permit = live_permit;
             let mut socket = socket;
             serve_stream(
                 &mut socket,
@@ -274,27 +307,29 @@ pub(crate) async fn serve_stream<S: crate::forward::LiveSocket>(
         .await;
         return;
     };
-    let mut live =
-        if record.source == RecordingSource::Live && session.draft_mode == DraftMode::Server {
-            match LiveSession::new(&state, owner, session.clone()).await {
-                Ok(live) => Some(live),
-                Err(error) => {
-                    let _ = send(
-                        socket,
-                        json!({
-                            "type": "error",
-                            "code": "compliance_denied",
-                            "message": error,
-                            "fatal": true
-                        }),
-                    )
-                    .await;
-                    return;
-                }
+    let mut live = if record.source == RecordingSource::Live
+        && session.draft_mode == DraftMode::Server
+        && state.scheduling.live_enabled()
+    {
+        match LiveSession::new(&state, owner, session.clone()).await {
+            Ok(live) => Some(live),
+            Err(error) => {
+                let _ = send(
+                    &mut socket,
+                    json!({
+                        "type": "error",
+                        "code": "compliance_denied",
+                        "message": error,
+                        "fatal": true
+                    }),
+                )
+                .await;
+                return;
             }
-        } else {
-            None
-        };
+        }
+    } else {
+        None
+    };
     let mut last_live: HashMap<(u16, u16), Instant> = HashMap::new();
     let mut cursor = after;
     if let Ok(events) = state
@@ -389,6 +424,7 @@ pub(crate) async fn serve_stream<S: crate::forward::LiveSocket>(
         };
         match message {
             Message::Binary(bytes) => {
+                let received = Instant::now();
                 if session.status != SessionStatus::Open {
                     let _ = send(
                         socket,
@@ -437,6 +473,11 @@ pub(crate) async fn serve_stream<S: crate::forward::LiveSocket>(
                                 instant.elapsed() >= Duration::from_millis(500)
                             });
                         if due && let Some(live) = &mut live {
+                            state
+                                .scheduling
+                                .metrics
+                                .record_wait(WorkClass::Live, received.elapsed());
+                            let _run = state.scheduling.metrics.start_run(WorkClass::Live);
                             match live
                                 .publish_track(&state, parsed.stream_id, parsed.channel_index)
                                 .await
@@ -533,7 +574,10 @@ pub(crate) async fn serve_stream<S: crate::forward::LiveSocket>(
                     }
                 }
                 Ok(ClientMessage::ServerTranscription) => {
-                    if live.is_none() && session.draft_mode == DraftMode::Client {
+                    if live.is_none()
+                        && session.draft_mode == DraftMode::Client
+                        && state.scheduling.live_enabled()
+                    {
                         live = match LiveSession::new(&state, owner, session.clone()).await {
                             Ok(live) => {
                                 let _ = state

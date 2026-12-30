@@ -13,6 +13,8 @@ use sap_processing::{
 };
 use sap_store::{CorrectionWindowRecord, Store};
 
+use crate::scheduling::{SchedulingState, WorkClass};
+
 /// Re-transcription timeout for one correction window.
 const CORRECTION_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -38,12 +40,51 @@ impl CorrectionHandler {
         worker_id: &str,
         lease: Duration,
     ) -> Result<bool, sap_store::StoreError> {
+        let scheduling = SchedulingState::default();
+        self.process_next_with(worker_id, lease, &scheduling).await
+    }
+
+    /// Claims and processes one window with the configured role limits and metrics.
+    #[tracing::instrument(skip_all, level = "debug", fields(worker_id = %worker_id))]
+    pub async fn process_next_with(
+        &self,
+        worker_id: &str,
+        lease: Duration,
+        scheduling: &SchedulingState,
+    ) -> Result<bool, sap_store::StoreError> {
         let Some(window) = self.store.claim_correction_window(worker_id, lease).await? else {
             return Ok(false);
         };
         let window_id = window.id;
-        let owner = window.owner;
-        let session_id = window.session_id;
+        let age = Duration::from_millis(u64::try_from(window.age_ms.max(0)).unwrap_or(0));
+        scheduling.metrics.record_wait(WorkClass::Correction, age);
+        if scheduling
+            .correction_age_limit()
+            .is_some_and(|max_age| age > max_age)
+        {
+            tracing::info!(window_id = %window_id, "rolling correction skipped: too late");
+            self.store
+                .skip_correction_window(window_id, worker_id, "too late to be useful")
+                .await?;
+            scheduling
+                .metrics
+                .record_skip(WorkClass::Correction, "too_late");
+            return Ok(true);
+        }
+        if self
+            .store
+            .session_has_final_transcript(window.owner, window.session_id)
+            .await?
+        {
+            self.store
+                .skip_correction_window(window_id, worker_id, "final transcript exists")
+                .await?;
+            scheduling
+                .metrics
+                .record_skip(WorkClass::Correction, "final_exists");
+            return Ok(true);
+        }
+        let _run = scheduling.metrics.start_run(WorkClass::Correction);
         match self.process_window(&window).await {
             Ok(event) => {
                 self.store
@@ -55,9 +96,11 @@ impl CorrectionHandler {
                 self.store
                     .fail_correction_window(window_id, worker_id, &error)
                     .await?;
+                scheduling
+                    .metrics
+                    .record_skip(WorkClass::Correction, "failed");
             }
         }
-        let _ = (owner, session_id);
         Ok(true)
     }
 
@@ -235,22 +278,57 @@ pub async fn run(
     worker_id: String,
     filter_invented_text: bool,
 ) {
+    let scheduling = Arc::new(SchedulingState::default());
+    run_scheduled(
+        store,
+        audio_stores,
+        transcriber,
+        worker_id,
+        scheduling,
+        crate::shutdown::Shutdown::new(),
+        filter_invented_text,
+    )
+    .await;
+}
+
+/// Runs a correction worker slot with configured limits, metrics, and graceful shutdown.
+pub async fn run_scheduled(
+    store: Store,
+    audio_stores: AudioStoreRegistry,
+    transcriber: Arc<dyn Transcriber>,
+    worker_id: String,
+    scheduling: Arc<SchedulingState>,
+    shutdown: crate::shutdown::Shutdown,
+    filter_invented_text: bool,
+) {
     let handler = CorrectionHandler {
         store,
         audio_stores,
         transcriber,
         filter_invented_text,
     };
+    let mut drain = shutdown.subscribe();
     loop {
+        if shutdown.is_draining() {
+            return;
+        }
         match handler
-            .process_next(&worker_id, Duration::from_secs(60))
+            .process_next_with(&worker_id, Duration::from_secs(60), &scheduling)
             .await
         {
             Ok(true) => {}
-            Ok(false) => tokio::time::sleep(Duration::from_millis(250)).await,
+            Ok(false) => {
+                tokio::select! {
+                    () = tokio::time::sleep(Duration::from_millis(250)) => {}
+                    () = crate::shutdown::wait_for_drain(&mut drain) => return,
+                }
+            }
             Err(error) => {
                 tracing::error!(%error, "rolling correction worker iteration failed");
-                tokio::time::sleep(Duration::from_secs(1)).await;
+                tokio::select! {
+                    () = tokio::time::sleep(Duration::from_secs(1)) => {}
+                    () = crate::shutdown::wait_for_drain(&mut drain) => return,
+                }
             }
         }
     }

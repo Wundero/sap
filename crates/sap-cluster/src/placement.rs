@@ -98,72 +98,59 @@ impl RebalancePlan {
 
 /// Computes deterministic placement for the requested models over healthy nodes.
 ///
-/// Every node derives the same plan from the same advertised view. Models are
-/// assigned greedily by least assigned-model count, then advertised load, then node
-/// id; capability requirements filter nodes first. Because assignment is recomputed
-/// from scratch without depending on previously loaded models, concurrent nodes
-/// converge on the same plan instead of racing.
+/// Until remote model execution exists, a session or recording needs every model of
+/// its pipeline on one node, so all requested models are placed together as one unit
+/// on a node that can hold their aggregate requirements. A node already holding
+/// models from the pipeline is preferred so load or membership changes do not move
+/// loaded models; remaining ties use the node id. Advertised load does not influence
+/// placement.
 #[must_use]
 pub fn compute_placement(
     state: &ClusterState,
     now_ms: u64,
     requests: &BTreeMap<ModelKey, ModelRequirements>,
 ) -> PlacementPlan {
-    let nodes = state.healthy_nodes(now_ms);
-    #[derive(Default)]
-    struct Usage {
-        models: usize,
-        memory_mb: u64,
-        gpu_memory_mb: u64,
+    if requests.is_empty() {
+        return PlacementPlan::default();
     }
-    let mut usage: BTreeMap<NodeId, Usage> = nodes
+    let nodes = state.healthy_nodes(now_ms);
+    let group = ModelRequirements {
+        memory_mb: requests
+            .values()
+            .fold(0, |total, model| total.saturating_add(model.memory_mb)),
+        gpu_memory_mb: requests
+            .values()
+            .fold(0, |total, model| total.saturating_add(model.gpu_memory_mb)),
+    };
+    let mut eligible: Vec<&crate::state::NodeAdvertisement> = nodes
         .iter()
-        .map(|advertisement| (advertisement.id.clone(), Usage::default()))
+        .copied()
+        .filter(|advertisement| group.fits(&advertisement.hardware))
         .collect();
-    let mut placements = BTreeMap::new();
-    for (model, requirements) in requests {
-        let mut eligible: Vec<&crate::state::NodeAdvertisement> = nodes
-            .iter()
-            .copied()
-            .filter(|advertisement| {
-                if !requirements.fits(&advertisement.hardware) {
-                    return false;
-                }
-                let used = usage.get(&advertisement.id);
-                let used_memory = used.map_or(0, |usage| usage.memory_mb);
-                let used_gpu = used.map_or(0, |usage| usage.gpu_memory_mb);
-                used_memory.saturating_add(requirements.memory_mb)
-                    <= advertisement.hardware.memory_mb
-                    && (requirements.gpu_memory_mb == 0
-                        || used_gpu.saturating_add(requirements.gpu_memory_mb)
-                            <= advertisement.hardware.max_gpu_memory_mb())
-            })
-            .collect();
-        eligible.sort_by(|left, right| {
-            let left_key = (
-                usage.get(&left.id).map_or(0, |usage| usage.models),
-                left.load.total(),
-                &left.id,
-            );
-            let right_key = (
-                usage.get(&right.id).map_or(0, |usage| usage.models),
-                right.load.total(),
-                &right.id,
-            );
-            left_key.cmp(&right_key)
-        });
-        let Some(primary) = eligible.first() else {
-            placements.insert(model.clone(), Placement::default());
-            continue;
+    eligible.sort_by(|left, right| {
+        let left_loaded = requests
+            .keys()
+            .filter(|model| left.loaded_models.contains(*model))
+            .count();
+        let right_loaded = requests
+            .keys()
+            .filter(|model| right.loaded_models.contains(*model))
+            .count();
+        right_loaded
+            .cmp(&left_loaded)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    let Some(primary) = eligible.first() else {
+        return PlacementPlan {
+            placements: requests
+                .keys()
+                .map(|model| (model.clone(), Placement::default()))
+                .collect(),
         };
-        let primary_id = primary.id.clone();
-        if let Some(usage) = usage.get_mut(&primary_id) {
-            usage.models += 1;
-            usage.memory_mb = usage.memory_mb.saturating_add(requirements.memory_mb);
-            usage.gpu_memory_mb = usage
-                .gpu_memory_mb
-                .saturating_add(requirements.gpu_memory_mb);
-        }
+    };
+    let primary_id = primary.id.clone();
+    let mut placements = BTreeMap::new();
+    for model in requests.keys() {
         let mut fallbacks = eligible[1..].to_vec();
         fallbacks.sort_by(|left, right| {
             rendezvous_score(model, &right.id)
@@ -171,7 +158,7 @@ pub fn compute_placement(
                 .then_with(|| left.id.cmp(&right.id))
         });
         let mut order = Vec::with_capacity(eligible.len());
-        order.push(primary_id);
+        order.push(primary_id.clone());
         order.extend(fallbacks.into_iter().map(|node| node.id.clone()));
         placements.insert(model.clone(), Placement::new(order));
     }
@@ -293,7 +280,44 @@ mod tests {
     }
 
     #[test]
-    fn joining_node_rebalances_models_and_old_node_unloads() {
+    fn two_model_pipeline_is_colocated_on_one_node() {
+        let mut view = state(node("a", 8_192, 8_192));
+        let second_key = iroh::SecretKey::from_bytes(&[1; 32]);
+        let mut second = node("b", 8_192, 8_192);
+        second.id = NodeId::from_endpoint_id(second_key.public());
+        let envelope = crate::state::ClusterEnvelope::seal(
+            &second_key,
+            1,
+            1,
+            crate::state::ClusterMessage::Advertisement(second),
+            Some(b"secret"),
+        )
+        .unwrap();
+        view.receive(envelope, 100).unwrap();
+        let two_models = BTreeMap::from([
+            (
+                ModelKey::new("asr", "1"),
+                ModelRequirements {
+                    memory_mb: 1_024,
+                    gpu_memory_mb: 0,
+                },
+            ),
+            (
+                ModelKey::new("tts", "1"),
+                ModelRequirements {
+                    memory_mb: 1_024,
+                    gpu_memory_mb: 0,
+                },
+            ),
+        ]);
+        let plan = compute_placement(&view, 100, &two_models);
+        let asr = plan.primary(&ModelKey::new("asr", "1")).unwrap();
+        let tts = plan.primary(&ModelKey::new("tts", "1")).unwrap();
+        assert_eq!(asr, tts, "both pipeline models must share one primary node");
+    }
+
+    #[test]
+    fn joining_node_does_not_move_loaded_pipeline() {
         let single = state(node("a", 8_192, 8_192));
         let plan = compute_placement(&single, 100, &requests());
         let local_plan = rebalance_for_local(&single, &plan);
@@ -301,6 +325,9 @@ mod tests {
         assert!(local_plan.unload.is_empty());
 
         let mut joined = single.clone();
+        joined.update_local(|ad| {
+            ad.loaded_models = requests().keys().cloned().collect();
+        });
         let second_key = iroh::SecretKey::from_bytes(&[1; 32]);
         let mut second = node("b", 8_192, 8_192);
         second.id = NodeId::from_endpoint_id(second_key.public());
@@ -314,26 +341,83 @@ mod tests {
         .unwrap();
         joined.receive(envelope, 100).unwrap();
         let plan = compute_placement(&joined, 100, &requests());
-        for model in requests().keys() {
-            assert!(plan.primary(model).is_some());
-        }
-        let a_models = plan.desired_for(joined.local_node());
-        let b_id = NodeId::from_endpoint_id(second_key.public());
-        let b_models = plan.desired_for(&b_id);
-        assert!(!a_models.is_empty() && !b_models.is_empty());
-        assert_eq!(a_models.len() + b_models.len(), 3);
-        assert_eq!(a_models.intersection(&b_models).count(), 0);
-
-        // Simulate node A having loaded all three before B joined.
-        joined.update_local(|ad| {
-            ad.loaded_models = requests().keys().cloned().collect();
-        });
-        let rebalance = rebalance_for_local(&joined, &plan);
         assert_eq!(
-            rebalance.unload.iter().cloned().collect::<BTreeSet<_>>(),
-            b_models
+            plan.desired_for(joined.local_node()),
+            requests().keys().cloned().collect::<BTreeSet<_>>()
         );
-        assert!(rebalance.load.is_empty());
+        let b_id = NodeId::from_endpoint_id(second_key.public());
+        assert!(plan.desired_for(&b_id).is_empty());
+        assert_eq!(
+            rebalance_for_local(&joined, &plan),
+            RebalancePlan::default()
+        );
+
+        joined.update_local(|ad| ad.draining = true);
+        let drained = compute_placement(&joined, 100, &requests());
+        assert!(drained.desired_for(joined.local_node()).is_empty());
+        assert_eq!(
+            drained.desired_for(&b_id),
+            requests().keys().cloned().collect::<BTreeSet<_>>()
+        );
+    }
+
+    #[test]
+    fn load_changes_do_not_move_models() {
+        let mut view = state(node("a", 8_192, 0));
+        let second_key = iroh::SecretKey::from_bytes(&[1; 32]);
+        let mut second = node("b", 8_192, 0);
+        second.id = NodeId::from_endpoint_id(second_key.public());
+        let second_id = second.id.clone();
+        let envelope = crate::state::ClusterEnvelope::seal(
+            &second_key,
+            1,
+            1,
+            crate::state::ClusterMessage::Advertisement(second.clone()),
+            Some(b"secret"),
+        )
+        .unwrap();
+        view.receive(envelope, 100).unwrap();
+        let two_models = BTreeMap::from([
+            (
+                ModelKey::new("asr", "1"),
+                ModelRequirements {
+                    memory_mb: 1_024,
+                    gpu_memory_mb: 0,
+                },
+            ),
+            (
+                ModelKey::new("tts", "1"),
+                ModelRequirements {
+                    memory_mb: 1_024,
+                    gpu_memory_mb: 0,
+                },
+            ),
+        ]);
+        let plan = compute_placement(&view, 100, &two_models);
+        let primary = plan.primary(&ModelKey::new("asr", "1")).unwrap().clone();
+        let busy = NodeLoad {
+            active_requests: 100,
+            queued_requests: 25,
+        };
+        if primary == *view.local_node() {
+            view.update_local(|ad| ad.load = busy);
+        } else {
+            assert_eq!(primary, second_id);
+            let mut updated = second;
+            updated.load = busy;
+            let envelope = crate::state::ClusterEnvelope::seal(
+                &second_key,
+                1,
+                2,
+                crate::state::ClusterMessage::Advertisement(updated),
+                Some(b"secret"),
+            )
+            .unwrap();
+            view.receive(envelope, 110).unwrap();
+        }
+        let after = compute_placement(&view, 120, &two_models);
+        assert_eq!(after, plan, "high load must not move a model");
+        assert!(rebalance_for_local(&view, &after).unload.is_empty());
     }
 
     #[test]
@@ -369,15 +453,21 @@ mod tests {
 
     #[test]
     fn placement_accounts_for_aggregate_model_memory() {
-        let view = state(node("small", 2_048, 0));
-        let plan = compute_placement(&view, 100, &requests());
-        let placed = plan
-            .placements
-            .values()
-            .filter(|placement| placement.primary().is_some())
-            .count();
-        assert_eq!(placed, 2);
-        assert_eq!(plan.unplaced_models().len(), 1);
+        let small = state(node("small", 2_048, 4_096));
+        let plan = compute_placement(&small, 100, &requests());
+        assert_eq!(
+            plan.unplaced_models().len(),
+            requests().len(),
+            "a pipeline that does not fit wholly must not be placed partially"
+        );
+
+        let large = state(node("large", 4_096, 4_096));
+        let plan = compute_placement(&large, 100, &requests());
+        assert!(plan.unplaced_models().is_empty());
+        let primary = plan.primary(&ModelKey::new("asr", "1")).unwrap();
+        for model in requests().keys() {
+            assert_eq!(plan.primary(model), Some(primary));
+        }
     }
 
     #[test]

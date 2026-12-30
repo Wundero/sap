@@ -57,16 +57,19 @@ type _CreateJobArgsRequired = Assert<
   Equal<OperationArgs<"createJob">, [request: OperationRequest<"createJob">]>
 >;
 type _TranscriptUtteranceLanguage = Assert<
-  Equal<components["schemas"]["TranscriptUtterance"]["language"], string | null>
+  Equal<
+    components["schemas"]["TranscriptUtterance"]["language"],
+    string | null | undefined
+  >
 >;
 type _TranscriptUtteranceLanguageSource = Assert<
   Equal<
     components["schemas"]["TranscriptUtterance"]["language_source"],
-    components["schemas"]["LanguageSource"] | null
+    components["schemas"]["LanguageSource"] | null | undefined
   >
 >;
 type _TranscriptLanguages = Assert<
-  Equal<components["schemas"]["Transcript"]["languages"], string[]>
+  Equal<components["schemas"]["Transcript"]["languages"], string[] | undefined>
 >;
 
 interface SnapshotParameter {
@@ -491,6 +494,34 @@ describe("generated Zod contracts", () => {
       ],
     });
     expect(parsed.success).toBe(true);
+  });
+
+  test("transcript schema accepts legacy transcripts without language metadata", () => {
+    const legacy = {
+      status: "final",
+      language: "en",
+      model_provenance: [],
+      utterances: [
+        {
+          id: "11111111-1111-4111-8111-111111111111",
+          start_ms: 0,
+          end_ms: 1000,
+          text: "hello",
+          speaker: null,
+          words: [],
+          agreement_score: null,
+          flagged_for_review: false,
+          contested_spans: [],
+        },
+      ],
+    };
+    const parsed = generatedZod.TranscriptSchema.safeParse(legacy);
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.languages).toBeUndefined();
+      expect(parsed.data.utterances[0]?.language).toBeUndefined();
+      expect(parsed.data.utterances[0]?.language_source).toBeUndefined();
+    }
   });
 
   test("transcript schema carries utterance language metadata", () => {

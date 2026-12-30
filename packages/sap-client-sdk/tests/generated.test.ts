@@ -65,3 +65,47 @@ test("generated API types match the server SDK copy", () => {
   const clientTypes = readFileSync(`${sdkRoot}/src/api-types.ts`, "utf8");
   expect(clientTypes).toBe(serverTypes);
 });
+test("TranscriptSchema parses legacy and language-tagged transcripts", () => {
+  const base = {
+    status: "final",
+    language: "en",
+    model_provenance: [],
+    utterances: [
+      {
+        id: "11111111-1111-4111-8111-111111111111",
+        start_ms: 0,
+        end_ms: 1000,
+        text: "hello",
+        speaker: null,
+        words: [],
+        agreement_score: null,
+        flagged_for_review: false,
+        contested_spans: [],
+      },
+    ],
+  };
+  const legacy = generatedZod.TranscriptSchema.safeParse(base);
+  expect(legacy.success).toBe(true);
+  if (legacy.success) {
+    expect(legacy.data.languages).toBeUndefined();
+    expect(legacy.data.utterances[0]?.language).toBeUndefined();
+  }
+  const modern = generatedZod.TranscriptSchema.safeParse({
+    ...base,
+    languages: ["en", "fr"],
+    utterances: [
+      {
+        ...base.utterances[0],
+        language: "fr",
+        language_confidence: 0.9,
+        language_source: "inherited",
+      },
+    ],
+  });
+  expect(modern.success).toBe(true);
+  if (modern.success) {
+    expect(modern.data.languages).toEqual(["en", "fr"]);
+    expect(modern.data.utterances[0]?.language_source).toBe("inherited");
+  }
+});
+

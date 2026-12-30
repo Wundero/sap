@@ -1758,7 +1758,7 @@ export interface components {
             /** @description Language spoken for the most time. */
             language: string | null;
             /** @description Every language found, ordered by spoken time descending. */
-            languages: string[];
+            languages?: string[];
             /** @description Models that produced, failed, or were skipped for this result. */
             model_provenance: components["schemas"]["ModelProvenance"][];
             /** @description Speaker or user identifiers whose reference snippets were missing or undecodable. */
@@ -1873,14 +1873,14 @@ export interface components {
             /** @description Keyterm matches detected in this unit's text. */
             keyterms?: components["schemas"]["KeytermMatch"][];
             /** @description Detected, inherited, or caller-given language for this unit. */
-            language: string | null;
+            language?: string | null;
             /**
              * Format: double
              * @description Confidence of `language` in `[0.0, 1.0]`, or `None` when unknown.
              */
-            language_confidence: number | null;
+            language_confidence?: number | null;
             /** @description How `language` was determined. */
-            language_source: null | components["schemas"]["LanguageSource"];
+            language_source?: null | components["schemas"]["LanguageSource"];
             speaker: null | components["schemas"]["TranscriptSpeaker"];
             /**
              * Format: int64

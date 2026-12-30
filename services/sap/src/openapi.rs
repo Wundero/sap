@@ -649,13 +649,7 @@ mod tests {
         let transcript = &schemas["Transcript"];
         assert_required(
             transcript,
-            &[
-                "status",
-                "language",
-                "languages",
-                "utterances",
-                "model_provenance",
-            ],
+            &["status", "language", "utterances", "model_provenance"],
         );
         assert_eq!(
             transcript["properties"]["languages"]["items"]["type"],
@@ -692,17 +686,11 @@ mod tests {
         let utterance = &schemas["TranscriptUtterance"];
         assert_required(
             utterance,
-            &[
-                "id",
-                "start_ms",
-                "end_ms",
-                "text",
-                "speaker",
-                "words",
-                "language",
-                "language_confidence",
-                "language_source",
-            ],
+            &["id", "start_ms", "end_ms", "text", "speaker", "words"],
+        );
+        assert_eq!(
+            utterance["properties"]["language_confidence"]["format"],
+            "double"
         );
         assert_eq!(
             utterance["properties"]["language_source"]["oneOf"][1]["$ref"],

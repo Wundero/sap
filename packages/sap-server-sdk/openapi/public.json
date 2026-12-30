@@ -3115,7 +3115,6 @@
         "required": [
           "status",
           "language",
-          "languages",
           "utterances",
           "model_provenance"
         ],
@@ -3420,10 +3419,7 @@
           "words",
           "agreement_score",
           "flagged_for_review",
-          "contested_spans",
-          "language",
-          "language_confidence",
-          "language_source"
+          "contested_spans"
         ],
         "type": "object"
       },

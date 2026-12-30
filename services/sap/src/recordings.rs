@@ -177,7 +177,14 @@ pub(crate) async fn create_recording(
         };
         let session_id = match state
             .store
-            .create_session(owner, &destination, draft_mode, &media_type, policy)
+            .create_session_with_relationships(
+                owner,
+                &destination,
+                draft_mode,
+                &media_type,
+                policy,
+                &[],
+            )
             .await
         {
             Ok(session_id) => session_id,
@@ -295,6 +302,7 @@ pub(crate) async fn create_recording(
                     draft_mode,
                     &media_type,
                     policy.clone(),
+                    &[],
                 )
                 .await?;
                 sap_store::append_model_audit_tx(tx, owner, &audit_records, &sinks).await?;

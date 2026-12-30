@@ -1,9 +1,10 @@
 //! Recording identity, listing, deletion, and durable event queries.
 
-use super::{SessionChunk, Store, StoreError};
+use super::{Claim, SessionChunk, Store, StoreError};
 use sap_domain::{
-    AudioObject, AudioObjectId, DraftAnnotation, RecordingId, RecordingSource, ResourceOwner,
-    SessionId, Transcript,
+    AudioObject, AudioObjectId, DraftAnnotation, JobId, RecordingId, RecordingSource,
+    ResourceOwner, SessionId, TrackRef, TrackRelationship, Transcript, TranscriptId, WorkId,
+    WorkKind,
 };
 use serde_json::Value;
 use sqlx::{Postgres, Row, Transaction};
@@ -540,6 +541,180 @@ impl Store {
         Ok(progress_from_chunks(&chunks))
     }
 
+    /// Returns the current final transcript for one session track.
+    pub async fn get_session_track_final_transcript(
+        &self,
+        owner: ResourceOwner,
+        session_id: SessionId,
+        track: TrackRef,
+    ) -> Result<Option<(TranscriptId, Transcript)>, StoreError> {
+        let row = sqlx::query(
+            "SELECT t.id, t.content FROM session_jobs sj \
+             JOIN jobs j ON j.id = sj.job_id \
+             JOIN transcripts t ON t.job_id = j.id AND t.status = 'final' \
+             WHERE sj.session_id = $1 AND sj.stream_id = $2 AND sj.channel_index = $3 \
+               AND sj.tenant_id = $4 AND sj.app_id = $5 AND j.status = 'succeeded' \
+               AND t.tenant_id = $4 AND t.app_id = $5 \
+             ORDER BY t.created_at DESC, t.id DESC LIMIT 1",
+        )
+        .bind(session_id.0)
+        .bind(i32::from(track.stream_id))
+        .bind(i32::from(track.channel_index))
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(|row| {
+            let id: Uuid = row.try_get("id")?;
+            let content: Value = row.try_get("content")?;
+            let transcript: Transcript = serde_json::from_value(content)
+                .map_err(|error| StoreError::InvalidData(format!("invalid transcript: {error}")))?;
+            Ok((TranscriptId(id), transcript))
+        })
+        .transpose()
+    }
+
+    /// Returns the assembled audio object for one session track.
+    pub async fn session_track_audio(
+        &self,
+        owner: ResourceOwner,
+        session_id: SessionId,
+        track: TrackRef,
+    ) -> Result<Option<AudioObject>, StoreError> {
+        let row = sqlx::query(
+            "SELECT a.id, a.destination, a.object_key, a.media_type, a.size_bytes \
+             FROM session_jobs sj \
+             JOIN jobs j ON j.id = sj.job_id \
+             JOIN audio_objects a ON a.id = j.audio_id \
+             WHERE sj.session_id = $1 AND sj.stream_id = $2 AND sj.channel_index = $3 \
+               AND sj.tenant_id = $4 AND sj.app_id = $5 \
+               AND a.tenant_id = $4 AND a.app_id = $5",
+        )
+        .bind(session_id.0)
+        .bind(i32::from(track.stream_id))
+        .bind(i32::from(track.channel_index))
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .fetch_optional(&self.pool)
+        .await?;
+        row.map(|row| {
+            Ok(AudioObject {
+                id: AudioObjectId(row.try_get("id")?),
+                destination: row.try_get("destination")?,
+                object_key: row.try_get("object_key")?,
+                media_type: row.try_get("media_type")?,
+                size_bytes: row.try_get("size_bytes")?,
+            })
+        })
+        .transpose()
+    }
+
+    /// Applies echo marks to a track's current final transcript and completes the work.
+    pub async fn apply_track_echo(
+        &self,
+        claim: &Claim,
+        track: TrackRef,
+        transcript: &Transcript,
+    ) -> Result<(), StoreError> {
+        let content = serde_json::to_value(transcript)
+            .map_err(|error| StoreError::InvalidData(format!("invalid transcript: {error}")))?;
+        let default_content = serde_json::to_value(transcript.view(false))
+            .map_err(|error| StoreError::InvalidData(format!("invalid transcript: {error}")))?;
+        let mut tx = self.pool.begin().await?;
+        let session_id: Option<Uuid> = sqlx::query_scalar(
+            "SELECT session_id FROM jobs \
+             WHERE id = $1 AND tenant_id = $2 AND app_id = $3",
+        )
+        .bind(claim.job_id.0)
+        .bind(claim.resource_owner.tenant_id.0)
+        .bind(claim.resource_owner.app_id.0)
+        .fetch_optional(&mut *tx)
+        .await?
+        .flatten();
+        let session_id = session_id
+            .ok_or_else(|| StoreError::Validation("track echo job has no session".into()))?;
+        let updated = sqlx::query(
+            "UPDATE transcripts t \
+             SET content = $4, updated_at = now() \
+             FROM session_jobs sj, jobs j \
+             WHERE t.job_id = j.id AND sj.job_id = j.id \
+               AND t.status = 'final' \
+               AND sj.session_id = $1 AND sj.stream_id = $2 AND sj.channel_index = $3 \
+               AND sj.tenant_id = $5 AND sj.app_id = $6 \
+               AND t.tenant_id = $5 AND t.app_id = $6",
+        )
+        .bind(session_id)
+        .bind(i32::from(track.stream_id))
+        .bind(i32::from(track.channel_index))
+        .bind(&content)
+        .bind(claim.resource_owner.tenant_id.0)
+        .bind(claim.resource_owner.app_id.0)
+        .execute(&mut *tx)
+        .await?;
+        if updated.rows_affected() != 1 {
+            return Err(StoreError::Validation(
+                "final transcript not found for track echo".into(),
+            ));
+        }
+        let completed = sqlx::query(
+            "UPDATE work_items \
+             SET status = 'succeeded', result = $1, lease_owner = NULL, \
+                 lease_expires_at = NULL, last_error = NULL, updated_at = now() \
+             WHERE id = $2 AND kind = 'track_echo' AND status = 'leased' \
+               AND lease_owner = $3 AND fencing_token = $4 AND lease_expires_at > now()",
+        )
+        .bind(serde_json::json!({"updated": true}))
+        .bind(claim.work_id.0)
+        .bind(&claim.owner)
+        .bind(claim.fencing_token)
+        .execute(&mut *tx)
+        .await?;
+        if completed.rows_affected() != 1 {
+            return Err(StoreError::LeaseLost);
+        }
+        let succeeded = sqlx::query(
+            "UPDATE jobs SET status = 'succeeded', updated_at = now() \
+             WHERE id = $1 AND NOT EXISTS ( \
+                 SELECT 1 FROM work_items WHERE job_id = $1 \
+                 AND status IN ('pending', 'leased') \
+             ) RETURNING 1",
+        )
+        .bind(claim.job_id.0)
+        .fetch_optional(&mut *tx)
+        .await?
+        .is_some();
+        if succeeded {
+            crate::webhooks::emit_webhook_event_tx(
+                &mut tx,
+                claim.resource_owner,
+                "job.succeeded",
+                serde_json::json!({"job_id": claim.job_id}),
+            )
+            .await?;
+        }
+        sqlx::query(
+            "INSERT INTO recording_events \
+             (recording_id, event_type, payload, tenant_id, app_id) \
+             SELECT r.id, 'transcript', jsonb_build_object( \
+                 'status', 'final', 'transcript', $2::jsonb, \
+                 'stream_id', $3::bigint, 'channel_index', $4::bigint), \
+                 r.tenant_id, r.app_id \
+             FROM recordings r \
+             WHERE r.session_id = $1 AND r.tenant_id = $5 AND r.app_id = $6",
+        )
+        .bind(session_id)
+        .bind(&default_content)
+        .bind(i64::from(track.stream_id))
+        .bind(i64::from(track.channel_index))
+        .bind(claim.resource_owner.tenant_id.0)
+        .bind(claim.resource_owner.app_id.0)
+        .execute(&mut *tx)
+        .await?;
+        super::emit_recording_status_event(&mut tx, claim.job_id.0).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     /// Deletes a recording and its session-owned data, returning store objects to remove.
     pub async fn delete_recording(
         &self,
@@ -599,6 +774,139 @@ impl Store {
             })
             .collect()
     }
+}
+
+/// Schedules an echo post-processing job when both declared tracks are final.
+pub(crate) async fn schedule_track_echo_if_ready_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: ResourceOwner,
+    session_id: SessionId,
+) -> Result<(), StoreError> {
+    let row = sqlx::query(
+        "SELECT s.policy, s.track_relationships, s.user_ref \
+         FROM sessions s JOIN recordings r ON r.session_id = s.id \
+         WHERE s.id = $1 AND s.tenant_id = $2 AND s.app_id = $3 \
+         FOR UPDATE OF s",
+    )
+    .bind(session_id.0)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(row) = row else {
+        return Ok(());
+    };
+    let policy: Value = row.try_get("policy")?;
+    let relationships_value: Value = row.try_get("track_relationships")?;
+    let relationships: Vec<TrackRelationship> = serde_json::from_value(relationships_value)
+        .map_err(|error| {
+            StoreError::InvalidData(format!("invalid track relationships: {error}"))
+        })?;
+    let user_ref: Option<String> = row.try_get("user_ref")?;
+    if relationships.is_empty() {
+        return Ok(());
+    }
+    let queue = policy
+        .get("queue")
+        .and_then(Value::as_str)
+        .unwrap_or("default")
+        .to_owned();
+    let priority = i16::try_from(policy.get("priority").and_then(Value::as_i64).unwrap_or(0))
+        .unwrap_or(0)
+        .clamp(0, 2);
+    for relationship in relationships {
+        let ready: bool = sqlx::query_scalar(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM session_jobs sj \
+                 JOIN jobs j ON j.id = sj.job_id \
+                 JOIN transcripts t ON t.job_id = j.id AND t.status = 'final' \
+                 WHERE sj.session_id = $1 AND sj.stream_id = $2 AND sj.channel_index = $3 \
+                   AND sj.tenant_id = $6 AND sj.app_id = $7 \
+                   AND j.status = 'succeeded' AND t.tenant_id = $6 AND t.app_id = $7 \
+             ) AND EXISTS ( \
+                 SELECT 1 FROM session_jobs sj \
+                 JOIN jobs j ON j.id = sj.job_id \
+                 JOIN transcripts t ON t.job_id = j.id AND t.status = 'final' \
+                 WHERE sj.session_id = $1 AND sj.stream_id = $4 AND sj.channel_index = $5 \
+                   AND sj.tenant_id = $6 AND sj.app_id = $7 \
+                   AND j.status = 'succeeded' AND t.tenant_id = $6 AND t.app_id = $7 \
+             )",
+        )
+        .bind(session_id.0)
+        .bind(i32::from(relationship.local.stream_id))
+        .bind(i32::from(relationship.local.channel_index))
+        .bind(i32::from(relationship.remote.stream_id))
+        .bind(i32::from(relationship.remote.channel_index))
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .fetch_one(&mut **tx)
+        .await?;
+        if !ready {
+            continue;
+        }
+        let relationship_value = serde_json::to_value(relationship)
+            .map_err(|error| StoreError::InvalidData(error.to_string()))?;
+        let active: bool = sqlx::query_scalar(
+            "SELECT EXISTS ( \
+                 SELECT 1 FROM work_items w JOIN jobs j ON j.id = w.job_id \
+                 WHERE j.session_id = $1 AND j.tenant_id = $2 AND j.app_id = $3 \
+                   AND w.kind = 'track_echo' AND w.status IN ('pending', 'leased') \
+                   AND w.input->'relationship' = $4::jsonb \
+             )",
+        )
+        .bind(session_id.0)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .bind(&relationship_value)
+        .fetch_one(&mut **tx)
+        .await?;
+        if active {
+            continue;
+        }
+        let job_id = JobId::new();
+        sqlx::query(
+            "INSERT INTO jobs \
+             (id, session_id, policy, status, queue, priority, tenant_id, app_id, user_ref) \
+             VALUES ($1, $2, $3, 'queued', $4, $5, $6, $7, $8)",
+        )
+        .bind(job_id.0)
+        .bind(session_id.0)
+        .bind(&policy)
+        .bind(&queue)
+        .bind(priority)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .bind(&user_ref)
+        .execute(&mut **tx)
+        .await?;
+        let input = serde_json::json!({
+            "session_id": session_id,
+            "relationship": relationship,
+        });
+        sqlx::query(
+            "INSERT INTO work_items \
+             (id, job_id, kind, input, status, max_attempts, queue, priority, tenant_id, app_id) \
+             VALUES ($1, $2, $3, $4, 'pending', 3, $5, $6, $7, $8)",
+        )
+        .bind(WorkId::new().0)
+        .bind(job_id.0)
+        .bind(WorkKind::TrackEcho.as_str())
+        .bind(&input)
+        .bind(&queue)
+        .bind(priority)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .execute(&mut **tx)
+        .await?;
+        crate::webhooks::emit_webhook_event_tx(
+            tx,
+            owner,
+            "job.created",
+            serde_json::json!({"job_id": job_id, "audio_id": null}),
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// Schedules transcription jobs for a closed session inside an existing transaction.

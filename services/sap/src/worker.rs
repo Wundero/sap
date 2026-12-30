@@ -7,13 +7,14 @@ use std::time::Duration;
 use async_trait::async_trait;
 use sap_audio_store::AudioStoreRegistry;
 use sap_domain::{
-    AudioObject, AudioObjectId, DraftAnnotation, ModelPurpose, SessionId, SessionStatus, WorkKind,
+    AudioObject, AudioObjectId, DraftAnnotation, ModelPurpose, SessionId, SessionStatus,
+    TrackRelationship, WorkKind,
 };
 use sap_processing::{
-    AudioInput, ComplianceData, ComplianceRequirements, DEFAULT_MATCH_THRESHOLD, Embedder,
-    ModelCompliance, StageStore, TranscribeError, TranscribePolicy, Transcriber, decode_to_wav,
-    ensure_model_provenance, match_speaker_embeddings, match_speakers, postprocess_transcript,
-    replace_names_in_transcript,
+    AudioInput, ComplianceData, ComplianceRequirements, DEFAULT_MATCH_THRESHOLD, EchoConfig,
+    Embedder, ModelCompliance, StageStore, TranscribeError, TranscribePolicy, Transcriber,
+    decode_pcm16k, decode_to_wav, ensure_model_provenance, mark_echo_utterances,
+    match_speaker_embeddings, match_speakers, postprocess_transcript, replace_names_in_transcript,
 };
 use sap_store::{Claim, Store};
 use sap_worker::{HandlerError, HandlerOutcome, WorkHandler, WorkerOptions, run_loop};
@@ -488,6 +489,119 @@ pub async fn run(
     let options = WorkerOptions {
         worker_id,
         kinds: vec![WorkKind::Transcribe],
+        lease: Duration::from_secs(60),
+        queues,
+        retry_delay: Duration::from_secs(5),
+    };
+    run_loop(&handler.store, &handler, &options, shutdown.subscribe()).await;
+}
+
+struct TrackEchoHandler {
+    store: Store,
+    audio_stores: AudioStoreRegistry,
+    config: EchoConfig,
+}
+
+#[derive(Deserialize)]
+struct TrackEchoInput {
+    session_id: SessionId,
+    relationship: TrackRelationship,
+}
+
+#[async_trait]
+impl WorkHandler for TrackEchoHandler {
+    async fn handle(&self, claim: &Claim) -> Result<HandlerOutcome, HandlerError> {
+        let owner = claim.resource_owner;
+        let input: TrackEchoInput = serde_json::from_value(claim.input.clone())
+            .map_err(|error| HandlerError::new(format!("invalid track echo input: {error}")))?;
+        let relationship = input.relationship;
+        let (_, mut local_transcript) = self
+            .store
+            .get_session_track_final_transcript(owner, input.session_id, relationship.local)
+            .await
+            .map_err(|error| HandlerError::new(error.to_string()))?
+            .ok_or_else(|| HandlerError::new("local track transcript is not ready"))?;
+        let (_, remote_transcript) = self
+            .store
+            .get_session_track_final_transcript(owner, input.session_id, relationship.remote)
+            .await
+            .map_err(|error| HandlerError::new(error.to_string()))?
+            .ok_or_else(|| HandlerError::new("remote track transcript is not ready"))?;
+        let local_audio = self
+            .store
+            .session_track_audio(owner, input.session_id, relationship.local)
+            .await
+            .map_err(|error| HandlerError::new(error.to_string()))?
+            .ok_or_else(|| HandlerError::new("local track audio is not available"))?;
+        let remote_audio = self
+            .store
+            .session_track_audio(owner, input.session_id, relationship.remote)
+            .await
+            .map_err(|error| HandlerError::new(error.to_string()))?
+            .ok_or_else(|| HandlerError::new("remote track audio is not available"))?;
+        let local_bytes = self.read_audio(&local_audio).await?;
+        let remote_bytes = self.read_audio(&remote_audio).await?;
+        let local_pcm = decode_pcm16k(&local_bytes, &local_audio.media_type)
+            .await
+            .map_err(|error| HandlerError::new(error.to_string()))?;
+        let remote_pcm = decode_pcm16k(&remote_bytes, &remote_audio.media_type)
+            .await
+            .map_err(|error| HandlerError::new(error.to_string()))?;
+        let report = mark_echo_utterances(
+            &mut local_transcript,
+            &remote_transcript,
+            &local_pcm,
+            &remote_pcm,
+            &self.config,
+        );
+        tracing::info!(
+            session_id = %input.session_id,
+            marked_utterances = report.marked_utterances,
+            marked_words = report.marked_words,
+            "track echo post-processing complete"
+        );
+        self.store
+            .apply_track_echo(claim, relationship.local, &local_transcript)
+            .await
+            .map_err(|error| HandlerError::new(error.to_string()))?;
+        Ok(HandlerOutcome::Committed)
+    }
+}
+
+impl TrackEchoHandler {
+    async fn read_audio(&self, audio: &AudioObject) -> Result<Vec<u8>, HandlerError> {
+        let store = self.audio_stores.get(&audio.destination).ok_or_else(|| {
+            HandlerError::new(format!("unknown destination {}", audio.destination))
+        })?;
+        let mut reader = store
+            .get(&audio.object_key)
+            .await
+            .map_err(|error| HandlerError::new(error.to_string()))?;
+        let mut bytes = Vec::new();
+        reader
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(|error| HandlerError::new(error.to_string()))?;
+        Ok(bytes)
+    }
+}
+
+pub async fn run_track_echo(
+    store: Store,
+    audio_stores: AudioStoreRegistry,
+    queues: Vec<String>,
+    worker_id: String,
+    config: EchoConfig,
+    shutdown: crate::shutdown::Shutdown,
+) {
+    let handler = TrackEchoHandler {
+        store: store.clone(),
+        audio_stores,
+        config,
+    };
+    let options = WorkerOptions {
+        worker_id,
+        kinds: vec![WorkKind::TrackEcho],
         lease: Duration::from_secs(60),
         queues,
         retry_delay: Duration::from_secs(5),
@@ -2590,6 +2704,347 @@ mod tests {
         assert_eq!(snapshot.job.status, sap_domain::JobStatus::Succeeded);
         let speaker = &snapshot.result.unwrap()["utterances"][0]["speaker"];
         assert!(speaker["external_id"].is_null());
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
+    fn echo_speech(pcm: &mut [i16], start_ms: usize, end_ms: usize, amplitude: f32, seed: f32) {
+        let start = start_ms * 16;
+        let end = end_ms * 16;
+        for (offset, sample) in pcm[start..end].iter_mut().enumerate() {
+            let t = offset as f32 / 16_000.0;
+            let envelope = 0.35 + 0.65 * ((t * (6.0 + seed) * std::f32::consts::TAU).sin().abs());
+            let carrier = (t * (170.0 + seed * 40.0) * std::f32::consts::TAU).sin();
+            *sample = (amplitude * envelope * carrier * f32::from(i16::MAX)) as i16;
+        }
+    }
+
+    fn echo_utterance(
+        text: &str,
+        start_ms: u64,
+        end_ms: u64,
+        speaker: Option<sap_domain::Speaker>,
+    ) -> sap_domain::Utterance {
+        sap_domain::Utterance {
+            id: uuid::Uuid::new_v4(),
+            start_ms,
+            end_ms,
+            text: text.into(),
+            speaker,
+            words: Vec::new(),
+            agreement_score: None,
+            flagged_for_review: false,
+            contested_spans: Vec::new(),
+            keyterms: Vec::new(),
+            echo: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn track_echo_handler_marks_echo_preserves_speakers_and_usage() {
+        let (_guard, store, _db_lock) = test_store().await;
+        clear_local_quota(&store).await;
+        let root = std::env::temp_dir().join(format!("sap-echo-worker-{}", uuid::Uuid::new_v4()));
+        let local_store = Arc::new(LocalAudioStore::new(&root));
+        let audio_stores = AudioStoreRegistry::new(
+            "local",
+            std::collections::HashMap::from([(
+                "local".to_owned(),
+                local_store.clone() as Arc<dyn sap_audio_store::AudioStore>,
+            )]),
+        )
+        .unwrap();
+        let local_track = sap_domain::TrackRef {
+            stream_id: 0,
+            channel_index: 0,
+        };
+        let remote_track = sap_domain::TrackRef {
+            stream_id: 0,
+            channel_index: 1,
+        };
+        let relationship = sap_domain::TrackRelationship {
+            local: local_track,
+            remote: remote_track,
+        };
+        let owner = crate::auth::LOCAL_OWNER;
+        let session = store
+            .create_session_with_relationships(
+                owner,
+                "local",
+                DraftMode::Server,
+                "audio/wav",
+                serde_json::json!({}),
+                &[relationship],
+            )
+            .await
+            .unwrap();
+        store
+            .create_recording(
+                owner,
+                session,
+                sap_domain::RecordingSource::Upload,
+                None,
+                Some(1),
+                None,
+            )
+            .await
+            .unwrap();
+        sqlx::query("UPDATE sessions SET status = 'closed', closed_at = now() WHERE id = $1")
+            .bind(session.0)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let mut remote_pcm = vec![0_i16; 32_000];
+        echo_speech(&mut remote_pcm, 500, 1500, 0.6, 0.0);
+        let mut local_pcm = vec![0_i16; 32_000];
+        echo_speech(&mut local_pcm, 0, 300, 0.8, 2.9);
+        let delay = 100 * 16;
+        for (index, sample) in remote_pcm.iter().enumerate() {
+            let target_index = index + delay;
+            if target_index < local_pcm.len() {
+                local_pcm[target_index] = (f32::from(*sample) * 0.25) as i16;
+            }
+        }
+        let local_wav = sap_processing::pcm16k_to_wav(&local_pcm).unwrap();
+        let remote_wav = sap_processing::pcm16k_to_wav(&remote_pcm).unwrap();
+        let mut local_audio_id = AudioObjectId::new();
+        let mut remote_audio_id = AudioObjectId::new();
+        for (track, audio_id, bytes) in [
+            (local_track, &mut local_audio_id, local_wav),
+            (remote_track, &mut remote_audio_id, remote_wav),
+        ] {
+            let key = format!("track-{}-{audio_id}.wav", track.channel_index);
+            let mut reader: &[u8] = &bytes;
+            local_store.put(&key, &mut reader).await.unwrap();
+            store
+                .create_audio(
+                    owner,
+                    &AudioObject {
+                        id: *audio_id,
+                        destination: "local".into(),
+                        object_key: key,
+                        media_type: "audio/wav".into(),
+                        size_bytes: i64::try_from(bytes.len()).unwrap(),
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        let local_job = sap_domain::JobId::new();
+        let remote_job = sap_domain::JobId::new();
+        let speaker = sap_domain::Speaker {
+            id: "local-speaker".into(),
+            external_id: Some("local-user".into()),
+            name: Some("Local".into()),
+        };
+        let local_transcript = sap_domain::Transcript {
+            status: sap_domain::TranscriptStatus::Final,
+            language: Some("en".into()),
+            utterances: vec![
+                echo_utterance("own words", 0, 300, Some(speaker.clone())),
+                echo_utterance("hello how are you today", 600, 1600, Some(speaker.clone())),
+            ],
+            model_provenance: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let remote_transcript = sap_domain::Transcript {
+            status: sap_domain::TranscriptStatus::Final,
+            language: Some("en".into()),
+            utterances: vec![echo_utterance(
+                "hello how are you today",
+                500,
+                1500,
+                Some(sap_domain::Speaker {
+                    id: "remote-speaker".into(),
+                    external_id: Some("remote-user".into()),
+                    name: Some("Remote".into()),
+                }),
+            )],
+            model_provenance: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
+        };
+        for (job_id, track, audio_id, transcript) in [
+            (local_job, local_track, local_audio_id, &local_transcript),
+            (
+                remote_job,
+                remote_track,
+                remote_audio_id,
+                &remote_transcript,
+            ),
+        ] {
+            sqlx::query(
+                "INSERT INTO jobs \
+                 (id, session_id, audio_id, policy, status, queue, priority, tenant_id, app_id) \
+                 VALUES ($1, $2, $3, '{}'::jsonb, 'succeeded', 'default', 0, $4, $5)",
+            )
+            .bind(job_id.0)
+            .bind(session.0)
+            .bind(audio_id.0)
+            .bind(owner.tenant_id.0)
+            .bind(owner.app_id.0)
+            .execute(store.pool())
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO session_jobs \
+                 (session_id, stream_id, channel_index, job_id, tenant_id, app_id) \
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+            )
+            .bind(session.0)
+            .bind(i32::from(track.stream_id))
+            .bind(i32::from(track.channel_index))
+            .bind(job_id.0)
+            .bind(owner.tenant_id.0)
+            .bind(owner.app_id.0)
+            .execute(store.pool())
+            .await
+            .unwrap();
+            let content = serde_json::to_value(transcript).unwrap();
+            sqlx::query(
+                "INSERT INTO transcripts \
+                 (id, job_id, session_id, audio_id, status, content, stream_id, channel_index, \
+                  tenant_id, app_id) \
+                 VALUES ($1, $2, $3, $4, 'final', $5, $6, $7, $8, $9)",
+            )
+            .bind(uuid::Uuid::new_v4())
+            .bind(job_id.0)
+            .bind(session.0)
+            .bind(audio_id.0)
+            .bind(&content)
+            .bind(i32::from(track.stream_id))
+            .bind(i32::from(track.channel_index))
+            .bind(owner.tenant_id.0)
+            .bind(owner.app_id.0)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        }
+        let echo_job = sap_domain::JobId::new();
+        sqlx::query(
+            "INSERT INTO jobs \
+             (id, session_id, policy, status, queue, priority, tenant_id, app_id) \
+             VALUES ($1, $2, '{}'::jsonb, 'queued', 'default', 0, $3, $4)",
+        )
+        .bind(echo_job.0)
+        .bind(session.0)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .execute(store.pool())
+        .await
+        .unwrap();
+        let input = serde_json::json!({
+            "session_id": session,
+            "relationship": relationship,
+        });
+        sqlx::query(
+            "INSERT INTO work_items \
+             (id, job_id, kind, input, status, max_attempts, queue, priority, tenant_id, app_id) \
+             VALUES ($1, $2, 'track_echo', $3, 'pending', 3, 'default', 0, $4, $5)",
+        )
+        .bind(sap_domain::WorkId::new().0)
+        .bind(echo_job.0)
+        .bind(&input)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .execute(store.pool())
+        .await
+        .unwrap();
+        let usage_before: i64 = sqlx::query_scalar("SELECT count(*) FROM usage_events")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        let handler = TrackEchoHandler {
+            store: store.clone(),
+            audio_stores,
+            config: sap_processing::EchoConfig::default(),
+        };
+        let options = WorkerOptions {
+            worker_id: "echo-test".into(),
+            kinds: vec![WorkKind::TrackEcho],
+            lease: Duration::from_secs(10),
+            queues: vec!["default".into()],
+            retry_delay: Duration::ZERO,
+        };
+        assert!(run_once(&store, &handler, &options).await.unwrap());
+        let transcripts = store.get_session_transcripts(owner, session).await.unwrap();
+        let local_entry = transcripts
+            .iter()
+            .find(|entry| {
+                entry.stream_id == Some(local_track.stream_id)
+                    && entry.channel_index == Some(local_track.channel_index)
+            })
+            .unwrap();
+        assert_eq!(local_entry.transcript.utterances.len(), 2);
+        let echo = local_entry.transcript.utterances[1]
+            .echo
+            .as_ref()
+            .expect("local echo marked");
+        assert!(echo.reason.contains("remote"));
+        assert_eq!(
+            local_entry.transcript.utterances[1]
+                .speaker
+                .as_ref()
+                .unwrap()
+                .name
+                .as_deref(),
+            Some("Local")
+        );
+        assert!(local_entry.transcript.utterances[0].echo.is_none());
+        let remote_entry = transcripts
+            .iter()
+            .find(|entry| entry.channel_index == Some(remote_track.channel_index))
+            .unwrap();
+        assert!(remote_entry.transcript.utterances[0].echo.is_none());
+        let echo_status: String = sqlx::query_scalar("SELECT status FROM jobs WHERE id = $1")
+            .bind(echo_job.0)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        assert_eq!(echo_status, "succeeded");
+        let usage_after: i64 = sqlx::query_scalar("SELECT count(*) FROM usage_events")
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        assert_eq!(usage_before, usage_after);
+        let events = store
+            .list_recording_events(
+                owner,
+                store
+                    .get_recording_by_session(owner, session)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .id,
+                0,
+                100,
+            )
+            .await
+            .unwrap();
+        let event = events
+            .iter()
+            .rev()
+            .find(|event| {
+                event.event_type == "transcript"
+                    && event.payload["stream_id"] == i64::from(local_track.stream_id)
+            })
+            .unwrap();
+        assert_eq!(
+            event.payload["transcript"]["utterances"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            event.payload["transcript"]["utterances"][0]["text"],
+            "own words"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| event.event_type == "status" && event.payload["status"] == "ready")
+        );
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 }

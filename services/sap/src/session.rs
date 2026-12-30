@@ -123,6 +123,7 @@ pub(crate) async fn create_session(
                 request.draft_mode,
                 &request.media_type,
                 policy,
+                &[],
             )
             .await?;
         for record in &mut audit_records {
@@ -186,6 +187,7 @@ pub(crate) async fn create_session(
                     request.draft_mode,
                     &request.media_type,
                     policy,
+                    &[],
                 )
                 .await?;
                 sap_store::append_model_audit_tx(tx, owner, &audit_records, &sinks).await?;

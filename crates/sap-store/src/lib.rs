@@ -40,8 +40,8 @@ use std::time::Duration;
 use sap_domain::{
     AudioObject, AudioObjectId, ConversationId, ConversationState, DraftAnnotation, DraftMode,
     JobId, JobStatus, RecordingId, RecordingSource, ResourceOwner, SessionId, SessionStatus,
-    SpeakerId, SpeakerSampleId, Transcript, TranscriptId, TurnId, WorkId, WorkKind,
-    derive_recording_status,
+    SpeakerId, SpeakerSampleId, TrackRelationship, Transcript, TranscriptId, TurnId, WorkId,
+    WorkKind, derive_recording_status, validate_track_relationships,
 };
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, Row, Transaction};
@@ -206,6 +206,8 @@ pub struct SessionRecord {
     pub status: SessionStatus,
     /// Assembly/transcription job created on close.
     pub final_job_id: Option<JobId>,
+    /// Caller-declared local/remote track relationships.
+    pub track_relationships: Vec<TrackRelationship>,
 }
 
 /// One stored audio chunk belonging to a session.
@@ -1017,6 +1019,14 @@ impl Store {
         .bind(channel_index)
         .execute(&mut *tx)
         .await?;
+        if let Some(session_id) = job_session {
+            recordings::schedule_track_echo_if_ready_tx(
+                &mut tx,
+                claim.resource_owner,
+                SessionId(session_id),
+            )
+            .await?;
+        }
         emit_recording_status_event(&mut tx, claim.job_id.0).await?;
         if let Some((reservation_id, seconds)) = processed_audio_quota {
             quotas::settle_quota_in_tx(
@@ -1242,6 +1252,28 @@ impl Store {
         media_type: &str,
         policy: Value,
     ) -> Result<SessionId, StoreError> {
+        self.create_session_with_relationships(
+            owner,
+            destination,
+            draft_mode,
+            media_type,
+            policy,
+            &[],
+        )
+        .await
+    }
+
+    /// Creates an open session with caller-declared track relationships.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create_session_with_relationships(
+        &self,
+        owner: ResourceOwner,
+        destination: &str,
+        draft_mode: DraftMode,
+        media_type: &str,
+        policy: Value,
+        track_relationships: &[TrackRelationship],
+    ) -> Result<SessionId, StoreError> {
         let id = SessionId::new();
         let mut tx = self.pool.begin().await?;
         create_session_tx(
@@ -1252,6 +1284,7 @@ impl Store {
             draft_mode,
             media_type,
             policy,
+            track_relationships,
         )
         .await?;
         tx.commit().await?;
@@ -1259,6 +1292,7 @@ impl Store {
     }
 
     /// Creates an open session and its live recording in one transaction.
+    #[allow(clippy::too_many_arguments)]
     pub async fn create_session_with_recording(
         &self,
         owner: ResourceOwner,
@@ -1266,6 +1300,7 @@ impl Store {
         draft_mode: DraftMode,
         media_type: &str,
         policy: Value,
+        track_relationships: &[TrackRelationship],
     ) -> Result<(SessionId, sap_domain::RecordingId), StoreError> {
         let session_id = SessionId::new();
         let recording_id = sap_domain::RecordingId::new();
@@ -1278,6 +1313,7 @@ impl Store {
             draft_mode,
             media_type,
             policy,
+            track_relationships,
         )
         .await?;
         recordings::create_recording_tx(
@@ -1302,7 +1338,8 @@ impl Store {
         id: SessionId,
     ) -> Result<Option<SessionRecord>, StoreError> {
         let row = sqlx::query(
-            "SELECT id, destination, draft_mode, media_type, policy, status, final_job_id \
+            "SELECT id, destination, draft_mode, media_type, policy, status, final_job_id, \
+                    track_relationships \
              FROM sessions WHERE id = $1 AND tenant_id = $2 AND app_id = $3",
         )
         .bind(id.0)
@@ -1339,6 +1376,12 @@ impl Store {
             },
             media_type: row.try_get("media_type")?,
             final_job_id: row.try_get::<Option<Uuid>, _>("final_job_id")?.map(JobId),
+            track_relationships: {
+                let value: Value = row.try_get("track_relationships")?;
+                serde_json::from_value(value).map_err(|error| {
+                    StoreError::InvalidData(format!("invalid track relationships: {error}"))
+                })?
+            },
         }))
     }
 
@@ -2315,6 +2358,7 @@ impl Store {
             DraftMode::Server,
             media_type,
             policy,
+            &[],
         )
         .await?;
         create_conversation_tx(&mut tx, owner, conversation_id, session_id, config).await?;
@@ -3257,7 +3301,19 @@ async fn emit_recording_status_event(
     .bind(session_id)
     .fetch_all(&mut **tx)
     .await?;
-    let mut processing = false;
+    let echo_active: bool = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+            SELECT 1 FROM jobs j JOIN work_items w ON w.job_id = j.id \
+            WHERE j.session_id = $1 AND j.tenant_id = $2 AND j.app_id = $3 \
+              AND w.kind = 'track_echo' AND w.status IN ('pending', 'leased') \
+        )",
+    )
+    .bind(session_id)
+    .bind(tenant_id)
+    .bind(app_id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let mut processing = echo_active;
     let mut part_statuses = Vec::with_capacity(part_rows.len());
     for part in part_rows {
         let has_final: bool = part.try_get("has_final")?;
@@ -3490,6 +3546,7 @@ pub async fn set_session_user_ref_tx(
 }
 
 /// Creates an open session inside an existing transaction.
+#[allow(clippy::too_many_arguments)]
 pub async fn create_session_tx(
     tx: &mut Transaction<'_, Postgres>,
     owner: ResourceOwner,
@@ -3498,11 +3555,16 @@ pub async fn create_session_tx(
     draft_mode: DraftMode,
     media_type: &str,
     policy: Value,
+    track_relationships: &[TrackRelationship],
 ) -> Result<(), StoreError> {
+    validate_track_relationships(track_relationships).map_err(StoreError::Validation)?;
+    let track_relationships = serde_json::to_value(track_relationships)
+        .map_err(|error| StoreError::InvalidData(error.to_string()))?;
     sqlx::query(
         "INSERT INTO sessions \
-         (id, destination, draft_mode, media_type, policy, status, tenant_id, app_id) \
-         VALUES ($1, $2, $3, $4, $5, 'open', $6, $7)",
+         (id, destination, draft_mode, media_type, policy, status, tenant_id, app_id, \
+          track_relationships) \
+         VALUES ($1, $2, $3, $4, $5, 'open', $6, $7, $8)",
     )
     .bind(id.0)
     .bind(destination)
@@ -3511,6 +3573,7 @@ pub async fn create_session_tx(
     .bind(policy)
     .bind(owner.tenant_id.0)
     .bind(owner.app_id.0)
+    .bind(track_relationships)
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -4609,5 +4672,211 @@ mod tests {
         assert!(store.get_job(owner(), job).await.unwrap().is_none());
         assert_eq!(pruned.audio.len(), 1);
         assert!(pruned.chunk_keys.is_empty());
+    }
+
+    async fn assemble_and_transcribe_track(
+        store: &Store,
+        track: (u16, u16),
+        transcript: &Transcript,
+    ) {
+        let assembly = store
+            .claim(
+                "worker",
+                &[WorkKind::AssembleSession],
+                Duration::from_secs(30),
+            )
+            .await
+            .unwrap()
+            .expect("assembly claim");
+        let stream = u16::try_from(assembly.input["stream_id"].as_u64().unwrap()).unwrap();
+        let channel = u16::try_from(assembly.input["channel_index"].as_u64().unwrap()).unwrap();
+        assert_eq!((stream, channel), track);
+        store
+            .complete_assembly(
+                &assembly,
+                &AudioObject {
+                    id: AudioObjectId::new(),
+                    destination: "local".into(),
+                    object_key: format!("{}.wav", Uuid::new_v4()),
+                    media_type: "audio/wav".into(),
+                    size_bytes: 5,
+                },
+            )
+            .await
+            .unwrap();
+        let transcribe = store
+            .claim("worker", &[WorkKind::Transcribe], Duration::from_secs(30))
+            .await
+            .unwrap()
+            .expect("transcribe claim");
+        store
+            .complete_transcription(&transcribe, transcript)
+            .await
+            .unwrap();
+    }
+
+    fn final_transcript(language: &str) -> Transcript {
+        Transcript {
+            status: sap_domain::TranscriptStatus::Final,
+            language: Some(language.into()),
+            utterances: Vec::new(),
+            model_provenance: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn track_echo_schedules_only_after_both_declared_tracks_are_final() {
+        let (_guard, store, _db_lock) = store().await;
+        let local = sap_domain::TrackRef {
+            stream_id: 0,
+            channel_index: 0,
+        };
+        let remote = sap_domain::TrackRef {
+            stream_id: 0,
+            channel_index: 1,
+        };
+        let relationships = vec![sap_domain::TrackRelationship { local, remote }];
+        let session = store
+            .create_session_with_relationships(
+                owner(),
+                "local",
+                DraftMode::Server,
+                "audio/wav",
+                serde_json::json!({}),
+                &relationships,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            store
+                .get_session(owner(), session)
+                .await
+                .unwrap()
+                .unwrap()
+                .track_relationships,
+            relationships
+        );
+        let recording = store
+            .create_recording(
+                owner(),
+                session,
+                RecordingSource::Upload,
+                None,
+                Some(8),
+                None,
+            )
+            .await
+            .unwrap();
+        for (stream, channel) in [(0, 0), (0, 1)] {
+            store
+                .add_session_chunk(owner(), session, stream, channel, 0, "chunk", 4)
+                .await
+                .unwrap();
+        }
+        store.close_session(owner(), session).await.unwrap();
+        assemble_and_transcribe_track(&store, (0, 0), &final_transcript("local")).await;
+        let pending_echo: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM work_items WHERE kind = 'track_echo' AND status = 'pending'",
+        )
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(pending_echo, 0, "one track is not enough");
+        assemble_and_transcribe_track(&store, (0, 1), &final_transcript("remote")).await;
+        let echo_jobs: Vec<(Uuid, Option<Uuid>)> = sqlx::query_as(
+            "SELECT j.id, j.quota_reservation_id FROM work_items w \
+             JOIN jobs j ON j.id = w.job_id \
+             WHERE w.kind = 'track_echo' AND w.status = 'pending'",
+        )
+        .fetch_all(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(echo_jobs.len(), 1);
+        assert!(
+            echo_jobs[0].1.is_none(),
+            "echo post-processing is not billed"
+        );
+        let status: String = sqlx::query_scalar("SELECT status FROM jobs WHERE id = $1")
+            .bind(echo_jobs[0].0)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        assert_eq!(status, "queued");
+        let events = store
+            .list_recording_events(owner(), recording, 0, 100)
+            .await
+            .unwrap();
+        assert!(
+            events
+                .iter()
+                .all(|event| event.payload["status"] != "ready"),
+            "recording stays processing until echo pass completes"
+        );
+
+        // No declaration and single-track declared relationships are both unchanged.
+        for (with_relationship, tracks) in
+            [(false, vec![(0_u16, 0_u16), (0, 1)]), (true, vec![(0, 0)])]
+        {
+            let relationships = if with_relationship {
+                relationships.clone()
+            } else {
+                Vec::new()
+            };
+            let session = store
+                .create_session_with_relationships(
+                    owner(),
+                    "local",
+                    DraftMode::Server,
+                    "audio/wav",
+                    serde_json::json!({}),
+                    &relationships,
+                )
+                .await
+                .unwrap();
+            store
+                .create_recording(
+                    owner(),
+                    session,
+                    RecordingSource::Upload,
+                    None,
+                    Some(8),
+                    None,
+                )
+                .await
+                .unwrap();
+            for (stream, channel) in tracks {
+                store
+                    .add_session_chunk(owner(), session, stream, channel, 0, "chunk", 4)
+                    .await
+                    .unwrap();
+            }
+            store.close_session(owner(), session).await.unwrap();
+            for track in [(0_u16, 0_u16), (0, 1)] {
+                let has_chunk = sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT 1 FROM session_chunks \
+                     WHERE session_id = $1 AND stream_id = $2 AND channel_index = $3)",
+                )
+                .bind(session.0)
+                .bind(i32::from(track.0))
+                .bind(i32::from(track.1))
+                .fetch_one(store.pool())
+                .await
+                .unwrap();
+                if has_chunk {
+                    assemble_and_transcribe_track(&store, track, &final_transcript("t")).await;
+                }
+            }
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM work_items w JOIN jobs j ON j.id = w.job_id \
+                 WHERE j.session_id = $1 AND w.kind = 'track_echo'",
+            )
+            .bind(session.0)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+            assert_eq!(count, 0);
+        }
     }
 }

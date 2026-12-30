@@ -152,6 +152,7 @@ pub(crate) async fn create_session(
             "recording_id": recording_id,
             "stream_url": format!("/v1/recordings/{recording_id}/stream"),
             "session_stream_url": format!("/v1/sessions/{id}/stream"),
+            "track_relationships": request.track_relationships,
         }))
         .into_response());
     };
@@ -214,6 +215,7 @@ pub(crate) async fn create_session(
                     "recording_id": recording_id,
                     "stream_url": format!("/v1/recordings/{recording_id}/stream"),
                     "session_stream_url": format!("/v1/sessions/{id}/stream"),
+                    "track_relationships": track_relationships,
                 }))
                 .map_err(|error| sap_store::StoreError::InvalidData(error.to_string()))?;
                 Ok((StatusCode::OK.as_u16(), body))

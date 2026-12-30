@@ -1001,13 +1001,36 @@
           },
           "stream_url": {
             "type": "string"
+          },
+          "track_relationships": {
+            "items": {
+              "additionalProperties": false,
+              "description": "Caller-declared relationship between a local microphone track and a remote track.",
+              "properties": {
+                "local": {
+                  "$ref": "#/components/schemas/TrackRef",
+                  "description": "Track that may pick up the other person's speaker echo."
+                },
+                "remote": {
+                  "$ref": "#/components/schemas/TrackRef",
+                  "description": "Track providing the clean remote voice."
+                }
+              },
+              "required": [
+                "local",
+                "remote"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           }
         },
         "required": [
           "id",
           "recording_id",
           "stream_url",
-          "session_stream_url"
+          "session_stream_url",
+          "track_relationships"
         ],
         "type": "object"
       },

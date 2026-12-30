@@ -434,6 +434,8 @@ pub(crate) struct CreatedSession {
     pub recording_id: Uuid,
     pub stream_url: String,
     pub session_stream_url: String,
+    #[schema(inline)]
+    pub track_relationships: Vec<TrackRelationship>,
 }
 
 #[derive(Serialize, ToSchema)]

@@ -105,7 +105,7 @@ export interface CreateSessionInput {
   media_type?: string;
   policy?: TranscribePolicy;
   rolling_correction?: RollingCorrectionConfig | null;
-  track_relationships?: TrackRelationship[] | null;
+  track_relationships?: TrackRelationship[];
 }
 
 export interface CreatedSession {
@@ -113,6 +113,7 @@ export interface CreatedSession {
   recording_id: string;
   stream_url: string;
   session_stream_url: string;
+  track_relationships: TrackRelationship[];
 }
 
 export type ComplianceLevel = "local" | "private" | "baa" | "open";
@@ -321,7 +322,7 @@ export interface CreateRecordingInput {
   draft_mode?: "server" | "client";
   expected_size_bytes?: number | null;
   checksum_sha256?: string | null;
-  track_relationships?: TrackRelationship[] | null;
+  track_relationships?: TrackRelationship[];
   grant?: CreateRecordingGrantInput | null;
 }
 

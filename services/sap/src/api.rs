@@ -691,11 +691,17 @@ async fn get_job(
         .get_job(owner, JobId(job_id))
         .await?
         .ok_or_else(|| ApiError::NotFound("job not found".into()))?;
+    let mut result = snapshot.result;
+    if let Some(result) = &mut result
+        && result.get("utterances").is_some()
+    {
+        crate::wire::filter_echo_json(result, false);
+    }
     Ok(Json(json!({
         "id": snapshot.job.id,
         "audio_id": snapshot.job.audio_id,
         "status": snapshot.job.status,
-        "result": snapshot.result,
+        "result": result,
         "error": snapshot.last_error,
     })))
 }

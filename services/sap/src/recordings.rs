@@ -1387,6 +1387,22 @@ pub(crate) async fn snapshot_with_echo(
             "transcript": transcript,
         }));
     }
+    let echo_active: bool = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM jobs j JOIN work_items w ON w.job_id = j.id \
+             WHERE j.session_id = $1 AND j.tenant_id = $2 AND j.app_id = $3 \
+               AND w.kind = 'track_echo' AND w.status IN ('pending', 'leased') \
+         )",
+    )
+    .bind(record.session_id.0)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .fetch_one(state.store.pool())
+    .await
+    .map_err(sap_store::StoreError::Database)?;
+    if echo_active {
+        processing = true;
+    }
     let status = derive_recording_status(input_open, record.source, &part_statuses, processing);
     let provisional = state
         .store

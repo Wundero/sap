@@ -1182,6 +1182,12 @@ export interface components {
             recording_id: string;
             session_stream_url: string;
             stream_url: string;
+            track_relationships: {
+                /** @description Track that may pick up the other person's speaker echo. */
+                local: components["schemas"]["TrackRef"];
+                /** @description Track providing the clean remote voice. */
+                remote: components["schemas"]["TrackRef"];
+            }[];
         };
         CreatedSpeaker: {
             candidate_names: components["schemas"]["CandidateNames"];

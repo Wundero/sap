@@ -396,7 +396,11 @@ export const CreatedSessionSchema = z.object({
   id: z.uuid(),
   recording_id: z.uuid(),
   session_stream_url: z.string(),
-  stream_url: z.string()
+  stream_url: z.string(),
+  track_relationships: z.array(z.object({
+    local: TrackRefSchema,
+    remote: TrackRefSchema
+  }).strict())
 }).loose();
 
 export const CreatedSpeakerSchema = z.object({

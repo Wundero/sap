@@ -994,7 +994,20 @@ impl Store {
             )
             .await?;
         }
-        if transcript.status == sap_domain::TranscriptStatus::Final {
+        let defer_transcript = transcript.status == sap_domain::TranscriptStatus::Final
+            && if let Some(session_id) = job_session {
+                recordings::track_transcript_deferred_for_echo_tx(
+                    &mut tx,
+                    claim.resource_owner,
+                    SessionId(session_id),
+                    stream_id,
+                    channel_index,
+                )
+                .await?
+            } else {
+                false
+            };
+        if transcript.status == sap_domain::TranscriptStatus::Final && !defer_transcript {
             webhooks::emit_webhook_event_tx(
                 &mut tx,
                 claim.resource_owner,
@@ -1003,22 +1016,25 @@ impl Store {
             )
             .await?;
         }
-        sqlx::query(
-            "INSERT INTO recording_events \
-             (recording_id, event_type, payload, tenant_id, app_id) \
-             SELECT r.id, 'transcript', jsonb_build_object( \
-                 'status', $2::text, 'transcript', $3::jsonb, \
-                 'stream_id', $4::bigint, 'channel_index', $5::bigint), r.tenant_id, r.app_id \
-             FROM recordings r JOIN jobs j ON j.session_id = r.session_id \
-             WHERE j.id = $1",
-        )
-        .bind(claim.job_id.0)
-        .bind(transcript.status.as_str())
-        .bind(&content)
-        .bind(stream_id)
-        .bind(channel_index)
-        .execute(&mut *tx)
-        .await?;
+        if transcript.status != sap_domain::TranscriptStatus::Final || !defer_transcript {
+            sqlx::query(
+                "INSERT INTO recording_events \
+                 (recording_id, event_type, payload, tenant_id, app_id) \
+                 SELECT r.id, 'transcript', jsonb_build_object( \
+                     'status', $2::text, 'transcript', $3::jsonb, \
+                     'stream_id', $4::bigint, 'channel_index', $5::bigint), \
+                     r.tenant_id, r.app_id \
+                 FROM recordings r JOIN jobs j ON j.session_id = r.session_id \
+                 WHERE j.id = $1",
+            )
+            .bind(claim.job_id.0)
+            .bind(transcript.status.as_str())
+            .bind(&content)
+            .bind(stream_id)
+            .bind(channel_index)
+            .execute(&mut *tx)
+            .await?;
+        }
         if let Some(session_id) = job_session {
             recordings::schedule_track_echo_if_ready_tx(
                 &mut tx,
@@ -4804,6 +4820,24 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(status, "queued");
+        let stored_audio: Option<Uuid> =
+            sqlx::query_scalar("SELECT audio_id FROM jobs WHERE id = $1")
+                .bind(echo_jobs[0].0)
+                .fetch_one(store.pool())
+                .await
+                .unwrap();
+        let webhook: Value = sqlx::query_scalar(
+            "SELECT data FROM webhook_events WHERE event_type = 'job.created' \
+             AND data->>'job_id' = $1",
+        )
+        .bind(echo_jobs[0].0.to_string())
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            webhook["audio_id"].as_str(),
+            stored_audio.map(|id| id.to_string()).as_deref()
+        );
         let events = store
             .list_recording_events(owner(), recording, 0, 100)
             .await
@@ -4878,5 +4912,330 @@ mod tests {
             .unwrap();
             assert_eq!(count, 0);
         }
+    }
+
+    fn utterance(text: &str, start_ms: u64, end_ms: u64) -> sap_domain::Utterance {
+        sap_domain::Utterance {
+            id: Uuid::new_v4(),
+            start_ms,
+            end_ms,
+            text: text.into(),
+            speaker: None,
+            words: Vec::new(),
+            agreement_score: None,
+            flagged_for_review: false,
+            contested_spans: Vec::new(),
+            keyterms: Vec::new(),
+            echo: None,
+        }
+    }
+
+    fn voiced_transcript(utterances: Vec<sap_domain::Utterance>) -> Transcript {
+        Transcript {
+            status: sap_domain::TranscriptStatus::Final,
+            language: Some("en".into()),
+            utterances,
+            model_provenance: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
+        }
+    }
+
+    async fn echo_job_statuses(store: &Store, session: SessionId) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT w.status FROM work_items w JOIN jobs j ON j.id = w.job_id \
+             WHERE j.session_id = $1 AND w.kind = 'track_echo' ORDER BY w.created_at, w.id",
+        )
+        .bind(session.0)
+        .fetch_all(store.pool())
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn track_echo_retranscription_waits_for_both_current_jobs() {
+        let (_guard, store, _db_lock) = store().await;
+        let local = sap_domain::TrackRef {
+            stream_id: 0,
+            channel_index: 0,
+        };
+        let remote = sap_domain::TrackRef {
+            stream_id: 0,
+            channel_index: 1,
+        };
+        let relationships = vec![sap_domain::TrackRelationship { local, remote }];
+        let session = store
+            .create_session_with_relationships(
+                owner(),
+                "local",
+                DraftMode::Server,
+                "audio/wav",
+                serde_json::json!({}),
+                &relationships,
+            )
+            .await
+            .unwrap();
+        store
+            .create_recording(
+                owner(),
+                session,
+                RecordingSource::Upload,
+                None,
+                Some(8),
+                None,
+            )
+            .await
+            .unwrap();
+        for (stream, channel) in [(0, 0), (0, 1)] {
+            store
+                .add_session_chunk(owner(), session, stream, channel, 0, "chunk", 4)
+                .await
+                .unwrap();
+        }
+        store.close_session(owner(), session).await.unwrap();
+        assemble_and_transcribe_track(&store, (0, 0), &final_transcript("local")).await;
+        assemble_and_transcribe_track(&store, (0, 1), &final_transcript("remote")).await;
+        assert_eq!(
+            echo_job_statuses(&store, session).await,
+            vec!["pending".to_owned()]
+        );
+        let error = store
+            .create_session_transcription_jobs(owner(), session, &serde_json::json!({}))
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("echo post-processing is still running"),
+            "{error}"
+        );
+        sqlx::query(
+            "UPDATE work_items SET status = 'succeeded' \
+             WHERE kind = 'track_echo' AND job_id IN (SELECT id FROM jobs WHERE session_id = $1)",
+        )
+        .bind(session.0)
+        .execute(store.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE jobs SET status = 'succeeded' \
+             WHERE session_id = $1 AND id IN ( \
+                 SELECT job_id FROM work_items WHERE kind = 'track_echo')",
+        )
+        .bind(session.0)
+        .execute(store.pool())
+        .await
+        .unwrap();
+        let jobs = store
+            .create_session_transcription_jobs(owner(), session, &serde_json::json!({}))
+            .await
+            .unwrap();
+        assert_eq!(jobs.len(), 2);
+        assert_eq!(
+            echo_job_statuses(&store, session).await,
+            vec!["succeeded".to_owned()]
+        );
+        let first = store
+            .claim("worker", &[WorkKind::Transcribe], Duration::from_secs(30))
+            .await
+            .unwrap()
+            .unwrap();
+        let first_track = (
+            u16::try_from(first.input["stream_id"].as_u64().unwrap()).unwrap(),
+            u16::try_from(first.input["channel_index"].as_u64().unwrap()).unwrap(),
+        );
+        assert_eq!(first_track, (0, 0));
+        store
+            .complete_transcription(&first, &final_transcript("local-2"))
+            .await
+            .unwrap();
+        assert_eq!(
+            echo_job_statuses(&store, session).await,
+            vec!["succeeded".to_owned()],
+            "one new final track must not schedule echo against the stale other track"
+        );
+        let second = store
+            .claim("worker", &[WorkKind::Transcribe], Duration::from_secs(30))
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .complete_transcription(&second, &final_transcript("remote-2"))
+            .await
+            .unwrap();
+        assert_eq!(
+            echo_job_statuses(&store, session).await,
+            vec!["succeeded".to_owned(), "pending".to_owned()]
+        );
+    }
+
+    #[tokio::test]
+    async fn track_echo_defers_local_event_and_ready_webhook_until_applied() {
+        let (_guard, store, _db_lock) = store().await;
+        let local = sap_domain::TrackRef {
+            stream_id: 0,
+            channel_index: 0,
+        };
+        let remote = sap_domain::TrackRef {
+            stream_id: 0,
+            channel_index: 1,
+        };
+        let relationships = vec![sap_domain::TrackRelationship { local, remote }];
+        let session = store
+            .create_session_with_relationships(
+                owner(),
+                "local",
+                DraftMode::Server,
+                "audio/wav",
+                serde_json::json!({}),
+                &relationships,
+            )
+            .await
+            .unwrap();
+        let recording = store
+            .create_recording(
+                owner(),
+                session,
+                RecordingSource::Upload,
+                None,
+                Some(8),
+                None,
+            )
+            .await
+            .unwrap();
+        for (stream, channel) in [(0, 0), (0, 1)] {
+            store
+                .add_session_chunk(owner(), session, stream, channel, 0, "chunk", 4)
+                .await
+                .unwrap();
+        }
+        store.close_session(owner(), session).await.unwrap();
+        let local_transcript = voiced_transcript(vec![
+            utterance("own words", 0, 300),
+            utterance("echo words", 600, 1600),
+        ]);
+        assemble_and_transcribe_track(&store, (0, 0), &local_transcript).await;
+        let local_job: Uuid = sqlx::query_scalar(
+            "SELECT job_id FROM session_jobs WHERE session_id = $1 AND stream_id = 0 \
+             AND channel_index = 0",
+        )
+        .bind(session.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        let events = store
+            .list_recording_events(owner(), recording, 0, 100)
+            .await
+            .unwrap();
+        assert!(
+            events.iter().all(|event| {
+                !(event.event_type == "transcript"
+                    && event.payload["stream_id"] == 0
+                    && event.payload["channel_index"] == 0)
+            }),
+            "pre-echo local transcript event must be deferred"
+        );
+        let ready: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM webhook_events WHERE event_type = 'transcript.ready' \
+             AND data->>'job_id' = $1",
+        )
+        .bind(local_job.to_string())
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            ready, 0,
+            "transcript.ready must wait for echo post-processing"
+        );
+
+        assemble_and_transcribe_track(&store, (0, 1), &final_transcript("remote")).await;
+        let events = store
+            .list_recording_events(owner(), recording, 0, 100)
+            .await
+            .unwrap();
+        assert!(events.iter().all(|event| {
+            !(event.event_type == "transcript"
+                && event.payload["stream_id"] == 0
+                && event.payload["channel_index"] == 0)
+        }),);
+        let ready: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM webhook_events WHERE event_type = 'transcript.ready' \
+             AND data->>'job_id' = $1",
+        )
+        .bind(local_job.to_string())
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(ready, 0);
+
+        let claim = store
+            .claim("worker", &[WorkKind::TrackEcho], Duration::from_secs(30))
+            .await
+            .unwrap()
+            .unwrap();
+        let (transcript_id, mut transcript) = store
+            .get_session_track_final_transcript(owner(), session, local)
+            .await
+            .unwrap()
+            .unwrap();
+        transcript.utterances[1].echo = Some(sap_domain::EchoInfo {
+            reason: "matches delayed remote track audio and text".into(),
+            delay_ms: 100,
+            level_db: -12.0,
+            residual_ratio: 0.05,
+            text_similarity: 0.95,
+        });
+        store
+            .apply_track_echo(&claim, local, &transcript)
+            .await
+            .unwrap();
+        let events = store
+            .list_recording_events(owner(), recording, 0, 100)
+            .await
+            .unwrap();
+        let local_events: Vec<_> = events
+            .iter()
+            .filter(|event| {
+                event.event_type == "transcript"
+                    && event.payload["stream_id"] == 0
+                    && event.payload["channel_index"] == 0
+            })
+            .collect();
+        assert_eq!(local_events.len(), 1, "only the post-echo event is emitted");
+        let utterances = local_events[0].payload["transcript"]["utterances"]
+            .as_array()
+            .unwrap();
+        assert_eq!(utterances.len(), 1);
+        assert_eq!(utterances[0]["text"], "own words");
+        assert!(utterances[0].get("echo").is_none());
+        let ready: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM webhook_events WHERE event_type = 'transcript.ready' \
+             AND data->>'job_id' = $1 AND data->>'transcript_id' = $2",
+        )
+        .bind(local_job.to_string())
+        .bind(transcript_id.0.to_string())
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            ready, 1,
+            "transcript.ready is emitted once after echo apply"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| event.event_type == "status" && event.payload["status"] == "ready")
+        );
+        assert!(
+            store
+                .get_session_track_final_transcript(owner(), session, local)
+                .await
+                .unwrap()
+                .unwrap()
+                .1
+                .utterances[1]
+                .echo
+                .is_some()
+        );
     }
 }

@@ -641,7 +641,8 @@ impl Store {
                AND t.status = 'final' \
                AND sj.session_id = $1 AND sj.stream_id = $2 AND sj.channel_index = $3 \
                AND sj.tenant_id = $5 AND sj.app_id = $6 \
-               AND t.tenant_id = $5 AND t.app_id = $6",
+               AND t.tenant_id = $5 AND t.app_id = $6 \
+             RETURNING t.id, t.job_id",
         )
         .bind(session_id)
         .bind(i32::from(track.stream_id))
@@ -649,13 +650,13 @@ impl Store {
         .bind(&content)
         .bind(claim.resource_owner.tenant_id.0)
         .bind(claim.resource_owner.app_id.0)
-        .execute(&mut *tx)
-        .await?;
-        if updated.rows_affected() != 1 {
-            return Err(StoreError::Validation(
-                "final transcript not found for track echo".into(),
-            ));
-        }
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| {
+            StoreError::Validation("final transcript not found for track echo".into())
+        })?;
+        let transcript_id: Uuid = updated.try_get("id")?;
+        let transcript_job: Option<Uuid> = updated.try_get("job_id")?;
         let completed = sqlx::query(
             "UPDATE work_items \
              SET status = 'succeeded', result = $1, lease_owner = NULL, \
@@ -710,6 +711,15 @@ impl Store {
         .bind(claim.resource_owner.app_id.0)
         .execute(&mut *tx)
         .await?;
+        if let Some(job_id) = transcript_job {
+            crate::webhooks::emit_webhook_event_tx(
+                &mut tx,
+                claim.resource_owner,
+                "transcript.ready",
+                serde_json::json!({"transcript_id": transcript_id, "job_id": job_id}),
+            )
+            .await?;
+        }
         super::emit_recording_status_event(&mut tx, claim.job_id.0).await?;
         tx.commit().await?;
         Ok(())
@@ -774,6 +784,58 @@ impl Store {
             })
             .collect()
     }
+}
+
+/// Whether a final transcript event/webhook must wait for declared local-track echo.
+pub(crate) async fn track_transcript_deferred_for_echo_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    owner: ResourceOwner,
+    session_id: SessionId,
+    stream_id: Option<i64>,
+    channel_index: Option<i64>,
+) -> Result<bool, StoreError> {
+    let relationships: Option<Value> = sqlx::query_scalar(
+        "SELECT s.track_relationships FROM sessions s \
+         JOIN recordings r ON r.session_id = s.id \
+         WHERE s.id = $1 AND s.tenant_id = $2 AND s.app_id = $3",
+    )
+    .bind(session_id.0)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(relationships) = relationships else {
+        return Ok(false);
+    };
+    let relationships: Vec<TrackRelationship> =
+        serde_json::from_value(relationships).map_err(|error| {
+            StoreError::InvalidData(format!("invalid track relationships: {error}"))
+        })?;
+    let stream = stream_id.unwrap_or(0);
+    let channel = channel_index.unwrap_or(0);
+    for relationship in relationships {
+        if i64::from(relationship.local.stream_id) != stream
+            || i64::from(relationship.local.channel_index) != channel
+        {
+            continue;
+        }
+        let remote_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM session_jobs \
+             WHERE session_id = $1 AND stream_id = $2 AND channel_index = $3 \
+               AND tenant_id = $4 AND app_id = $5)",
+        )
+        .bind(session_id.0)
+        .bind(i32::from(relationship.remote.stream_id))
+        .bind(i32::from(relationship.remote.channel_index))
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .fetch_one(&mut **tx)
+        .await?;
+        if remote_exists {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Schedules an echo post-processing job when both declared tracks are final.
@@ -918,7 +980,7 @@ pub(crate) async fn schedule_track_echo_if_ready_tx(
             tx,
             owner,
             "job.created",
-            serde_json::json!({"job_id": job_id, "audio_id": null}),
+            serde_json::json!({"job_id": job_id, "audio_id": local_audio_id}),
         )
         .await?;
     }
@@ -950,19 +1012,42 @@ pub async fn create_session_transcription_jobs_tx(
             "recording input is still open".into(),
         ));
     }
-    let active: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM jobs WHERE session_id = $1 \
-         AND tenant_id = $2 AND app_id = $3 \
-         AND status IN ('queued', 'running'))",
+    let active_transcription: bool = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM jobs j \
+             WHERE j.session_id = $1 AND j.tenant_id = $2 AND j.app_id = $3 \
+               AND j.status IN ('queued', 'running') \
+               AND EXISTS ( \
+                   SELECT 1 FROM work_items w \
+                   WHERE w.job_id = j.id AND w.kind <> 'track_echo' \
+               ) \
+         )",
     )
     .bind(session_id.0)
     .bind(owner.tenant_id.0)
     .bind(owner.app_id.0)
     .fetch_one(&mut **tx)
     .await?;
-    if active {
+    if active_transcription {
         return Err(StoreError::Validation(
             "recording already has active transcription".into(),
+        ));
+    }
+    let echo_active: bool = sqlx::query_scalar(
+        "SELECT EXISTS ( \
+             SELECT 1 FROM jobs j JOIN work_items w ON w.job_id = j.id \
+             WHERE j.session_id = $1 AND j.tenant_id = $2 AND j.app_id = $3 \
+               AND j.status IN ('queued', 'running') AND w.kind = 'track_echo' \
+         )",
+    )
+    .bind(session_id.0)
+    .bind(owner.tenant_id.0)
+    .bind(owner.app_id.0)
+    .fetch_one(&mut **tx)
+    .await?;
+    if echo_active {
+        return Err(StoreError::Validation(
+            "recording echo post-processing is still running".into(),
         ));
     }
     let rows = sqlx::query(

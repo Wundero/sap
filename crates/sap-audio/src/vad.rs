@@ -136,6 +136,18 @@ impl StreamingVadDetector {
             .then_some(self.speech_start_idx as f64 * FRAME_SECONDS)
     }
 
+    /// End time of the confirmed speech seen so far in the open segment.
+    ///
+    /// Excludes trailing silence frames still waiting for the close hysteresis.
+    #[must_use]
+    pub fn active_speech_end_seconds(&self) -> Option<f64> {
+        self.in_speech.then_some(
+            self.processed_frames
+                .saturating_sub(self.silence_frame_count) as f64
+                * FRAME_SECONDS,
+        )
+    }
+
     /// Earliest buffered time that may begin the next speech segment.
     ///
     /// Includes pending hysteresis frames (`MIN_SPEECH_FRAMES`) and samples

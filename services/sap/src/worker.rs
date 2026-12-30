@@ -2529,7 +2529,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         );
         assert_eq!(
             asr_calls.load(Ordering::SeqCst),
-            4,
+            5,
             "only segments after the failure should be transcribed again"
         );
         assert_eq!(diarize_calls.load(Ordering::SeqCst), 1);
@@ -2546,7 +2546,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             .iter()
             .map(|utterance| utterance["text"].as_str().unwrap())
             .collect();
-        assert_eq!(texts, vec!["window-0", "window-2", "window-3"]);
+        assert_eq!(texts, vec!["window-0", "window-2", "window-3 window-4"]);
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 
@@ -2611,7 +2611,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         );
         assert_eq!(
             asr_calls.load(Ordering::SeqCst),
-            3,
+            4,
             "diarization retry runs ASR once speaker boundaries are available"
         );
         assert_eq!(diarize_calls.load(Ordering::SeqCst), 2);
@@ -2682,7 +2682,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 .await
                 .unwrap()
         );
-        assert_eq!(asr_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(asr_calls.load(Ordering::SeqCst), 4);
         assert_eq!(diarize_calls.load(Ordering::SeqCst), 1);
         assert_eq!(embed_calls.load(Ordering::SeqCst), 1);
 
@@ -2710,7 +2710,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         );
         assert_eq!(
             asr_calls.load(Ordering::SeqCst),
-            3,
+            4,
             "speaker matching retry must not repeat ASR"
         );
         assert_eq!(

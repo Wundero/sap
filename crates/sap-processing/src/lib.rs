@@ -555,7 +555,12 @@ pub(crate) const MIN_DETECTION_CHUNK_MS: u64 = 3_000;
 pub(crate) const MAX_DETECTION_CHUNK_MS: u64 = 10_000;
 /// Maximum silence gap allowed when joining or grouping speech chunks.
 pub(crate) const MAX_SEGMENT_GAP_MS: u64 = 1_000;
-const SEGMENTATION_VERSION: u64 = 2;
+const QUIET_CUT_WINDOW_MS: u64 = 160;
+const QUIET_SEARCH_MS: u64 = 4_000;
+const OVERLAP_MAX_MS: u64 = 2_000;
+const QUIET_RELATIVE_RATIO: f64 = 0.15;
+const QUIET_ABSOLUTE_RMS: f64 = 0.01;
+const SEGMENTATION_VERSION: u64 = 3;
 const ASR_SEGMENT_STAGE: &str = "asr_segment";
 
 const fn samples_to_ms(samples: u64) -> u64 {
@@ -579,12 +584,15 @@ struct DetectionChunk {
 struct ChunkRange {
     start_sample: u64,
     end_sample: u64,
+    pauses: Vec<(u64, u64)>,
 }
 
 /// Streaming speech detector and chunk builder with bounded audio buffering.
 struct SpeechSegmenter {
     vad: StreamingVadDetector,
     max_chunk_samples: u64,
+    min_chunk_samples: u64,
+    overlap_samples: u64,
     max_gap_samples: u64,
     boundaries: Vec<u64>,
     buffer: Vec<i16>,
@@ -597,6 +605,9 @@ struct SpeechSegmenter {
 impl SpeechSegmenter {
     fn new(max_chunk_ms: u64, speaker_boundaries_ms: &[u64]) -> Self {
         let max_chunk_ms = max_chunk_ms.max(1);
+        let max_chunk_samples = ms_to_samples(max_chunk_ms);
+        let min_chunk_samples = ms_to_samples(MIN_DETECTION_CHUNK_MS.min(max_chunk_ms));
+        let overlap_samples = ms_to_samples(OVERLAP_MAX_MS).min(max_chunk_samples / 4);
         let mut boundaries: Vec<u64> = speaker_boundaries_ms
             .iter()
             .map(|boundary| ms_to_samples(*boundary))
@@ -606,7 +617,9 @@ impl SpeechSegmenter {
         boundaries.dedup();
         Self {
             vad: StreamingVadDetector::new(),
-            max_chunk_samples: ms_to_samples(max_chunk_ms),
+            max_chunk_samples,
+            min_chunk_samples,
+            overlap_samples,
             max_gap_samples: ms_to_samples(MAX_SEGMENT_GAP_MS),
             boundaries,
             buffer: Vec::new(),
@@ -633,6 +646,8 @@ impl SpeechSegmenter {
         }
         self.flush_active(&mut out);
         if let Some(current) = &self.current
+            && !self.vad.in_speech()
+            && self.vad.pending_speech_start_seconds().is_none()
             && self.stream_samples.saturating_sub(current.end_sample) >= self.max_gap_samples
         {
             self.emit_current(&mut out);
@@ -695,28 +710,16 @@ impl SpeechSegmenter {
         let Some(active_start) = self.vad.speech_start_seconds() else {
             return;
         };
-        let active_start = seconds_to_sample(active_start).min(self.stream_samples);
-        let mut start = active_start.max(self.active_emitted_until);
-        loop {
-            if start >= self.stream_samples {
-                break;
-            }
-            let cap = start.saturating_add(self.max_chunk_samples);
-            let next_boundary = self
-                .boundaries
-                .get(
-                    self.boundaries
-                        .partition_point(|boundary| *boundary <= start),
-                )
-                .copied();
-            let end = next_boundary.map_or(cap, |boundary| boundary.min(cap));
-            if end <= start || self.stream_samples < end {
-                break;
-            }
-            let break_before = self.is_boundary(start);
-            self.add_piece(start, end, break_before, out);
+        let Some(active_end) = self.vad.active_speech_end_seconds() else {
+            return;
+        };
+        let start = seconds_to_sample(active_start)
+            .min(self.stream_samples)
+            .max(self.active_emitted_until);
+        let end = seconds_to_sample(active_end).min(self.stream_samples);
+        if start < end {
+            self.add_span(start, end, out);
             self.active_emitted_until = end;
-            start = end;
         }
     }
 
@@ -730,57 +733,290 @@ impl SpeechSegmenter {
         if end <= start {
             return;
         }
-        let mut cursor = start;
-        let mut break_before = break_before;
-        while cursor < end {
+        let cursor = start;
+        loop {
             if let Some(current) = &self.current {
                 let gap = cursor.saturating_sub(current.end_sample);
-                let span = current.end_sample.saturating_sub(current.start_sample);
-                let max_end = current.start_sample.saturating_add(self.max_chunk_samples);
-                if !break_before
-                    && gap <= self.max_gap_samples
-                    && span < self.max_chunk_samples
-                    && cursor < max_end
-                {
-                    let new_end = end.min(max_end);
-                    let range_start = current.start_sample;
-                    self.current = Some(ChunkRange {
-                        start_sample: range_start,
-                        end_sample: new_end,
-                    });
-                    if new_end.saturating_sub(range_start) >= self.max_chunk_samples {
-                        self.emit_current(out);
+                if break_before || gap > self.max_gap_samples {
+                    self.emit_current(out);
+                } else {
+                    let start_sample = current.start_sample;
+                    let old_end = current.end_sample;
+                    let prospective = end.saturating_sub(start_sample);
+                    if prospective <= self.max_chunk_samples {
+                        if gap > 0
+                            && let Some(current) = &mut self.current
+                        {
+                            current.pauses.push((old_end, cursor));
+                        }
+                        if let Some(current) = &mut self.current {
+                            current.end_sample = end;
+                        }
+                        if self.current.as_ref().is_some_and(|current| {
+                            current.end_sample.saturating_sub(current.start_sample)
+                                >= self.max_chunk_samples
+                        }) {
+                            self.trim_full_chunk(out);
+                        }
+                        return;
                     }
-                    cursor = new_end;
-                    break_before = false;
-                    continue;
+                    let max_cut = start_sample.saturating_add(self.max_chunk_samples);
+                    if gap > 0 {
+                        let midpoint = old_end.saturating_add(gap / 2).min(max_cut);
+                        let min_left = start_sample.saturating_add(self.min_chunk_samples);
+                        if midpoint >= min_left && midpoint > start_sample {
+                            let pauses: Vec<(u64, u64)> = self
+                                .current
+                                .as_ref()
+                                .map(|current| {
+                                    current
+                                        .pauses
+                                        .iter()
+                                        .copied()
+                                        .filter(|&(pause_start, _)| pause_start > midpoint)
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            self.emit_range(start_sample, midpoint, out);
+                            self.current = Some(ChunkRange {
+                                start_sample: midpoint,
+                                end_sample: end,
+                                pauses,
+                            });
+                            if self.current.as_ref().is_some_and(|current| {
+                                current.end_sample.saturating_sub(current.start_sample)
+                                    >= self.max_chunk_samples
+                            }) {
+                                self.trim_full_chunk(out);
+                            }
+                            return;
+                        }
+                    }
+                    if self.cut_current_at_pause(out, max_cut) {
+                        continue;
+                    }
+                    if gap > 0 {
+                        self.emit_current(out);
+                        continue;
+                    }
+                    if let Some(current) = &mut self.current {
+                        current.end_sample = end;
+                    }
+                    self.trim_full_chunk(out);
+                    return;
                 }
-                self.emit_current(out);
             }
-            let max_end = cursor.saturating_add(self.max_chunk_samples);
-            let piece_end = end.min(max_end);
-            self.current = Some(ChunkRange {
-                start_sample: cursor,
-                end_sample: piece_end,
+            if self.current.is_none() {
+                self.current = Some(ChunkRange {
+                    start_sample: cursor,
+                    end_sample: end,
+                    pauses: Vec::new(),
+                });
+                if self.current.as_ref().is_some_and(|current| {
+                    current.end_sample.saturating_sub(current.start_sample)
+                        >= self.max_chunk_samples
+                }) {
+                    self.trim_full_chunk(out);
+                }
+                return;
+            }
+        }
+    }
+
+    fn cut_current_at_pause(&mut self, out: &mut Vec<DetectionChunk>, max_cut: u64) -> bool {
+        let Some(current) = self.current.as_ref() else {
+            return false;
+        };
+        let min_left = current.start_sample.saturating_add(self.min_chunk_samples);
+        let limit = max_cut.min(current.end_sample);
+        let cut = current
+            .pauses
+            .iter()
+            .rev()
+            .find_map(|&(pause_start, pause_end)| {
+                let midpoint =
+                    pause_start.saturating_add(pause_end.saturating_sub(pause_start) / 2);
+                (midpoint >= min_left && midpoint <= limit).then_some(midpoint)
             });
-            let piece_len = piece_end.saturating_sub(cursor);
-            cursor = piece_end;
-            break_before = false;
-            if piece_len >= self.max_chunk_samples {
-                self.emit_current(out);
+        let Some(cut) = cut else {
+            return false;
+        };
+        let start = current.start_sample;
+        let end = current.end_sample;
+        if cut <= start || cut >= end {
+            return false;
+        }
+        let pauses: Vec<(u64, u64)> = current
+            .pauses
+            .iter()
+            .copied()
+            .filter(|&(pause_start, _)| pause_start > cut)
+            .collect();
+        self.emit_range(start, cut, out);
+        self.current = Some(ChunkRange {
+            start_sample: cut,
+            end_sample: end,
+            pauses,
+        });
+        true
+    }
+
+    fn find_quiet_cut(&self, start: u64, limit: u64) -> Option<u64> {
+        let window = ms_to_samples(QUIET_CUT_WINDOW_MS);
+        if window == 0 {
+            return None;
+        }
+        let available_end = limit.min(self.stream_samples);
+        if available_end <= start.saturating_add(window) {
+            return None;
+        }
+        let min_cut_start = start.saturating_add(self.min_chunk_samples);
+        let search_lo = limit
+            .saturating_sub(ms_to_samples(QUIET_SEARCH_MS))
+            .max(min_cut_start);
+        let window_hi = available_end.saturating_sub(window);
+        if search_lo > window_hi {
+            return None;
+        }
+        let abs_to_index = |sample: u64| -> Option<usize> {
+            if sample < self.buffer_start_sample {
+                return None;
+            }
+            let index = usize::try_from(sample - self.buffer_start_sample).ok()?;
+            (index <= self.buffer.len()).then_some(index)
+        };
+        let range_start = abs_to_index(start)?;
+        let range_end = abs_to_index(available_end)?.min(self.buffer.len());
+        if range_start >= range_end {
+            return None;
+        }
+        let mut prefix = Vec::with_capacity(range_end - range_start + 1);
+        prefix.push(0.0_f64);
+        for sample in &self.buffer[range_start..range_end] {
+            let value = f64::from(*sample) / 32768.0;
+            prefix.push(prefix.last().copied().unwrap_or(0.0) + value * value);
+        }
+        let avg_rms = (prefix[prefix.len() - 1] / (range_end - range_start).max(1) as f64).sqrt();
+        if avg_rms <= 0.0 {
+            return None;
+        }
+        let window_len = usize::try_from(window).ok()?;
+        let step = 16_u64;
+        let mut best: Option<(f64, u64)> = None;
+        let mut window_start = search_lo;
+        while window_start <= window_hi {
+            let Some(begin) = abs_to_index(window_start) else {
+                break;
+            };
+            let local = begin.saturating_sub(range_start);
+            let Some(local_end) = local.checked_add(window_len) else {
+                break;
+            };
+            if local_end >= prefix.len() {
+                break;
+            }
+            let rms = ((prefix[local_end] - prefix[local]) / window as f64).sqrt();
+            if best.is_none_or(|(best_rms, _)| rms < best_rms) {
+                best = Some((rms, window_start));
+            }
+            window_start = window_start.saturating_add(step);
+        }
+        let (min_rms, quiet_start) = best?;
+        let quiet = min_rms <= avg_rms * QUIET_RELATIVE_RATIO || min_rms <= QUIET_ABSOLUTE_RMS;
+        if !quiet {
+            return None;
+        }
+        let cut = quiet_start.saturating_add(window / 2);
+        (cut > start && cut <= limit).then_some(cut)
+    }
+
+    fn trim_full_chunk(&mut self, out: &mut Vec<DetectionChunk>) {
+        loop {
+            let Some(current) = self.current.as_ref() else {
+                return;
+            };
+            let span = current.end_sample.saturating_sub(current.start_sample);
+            if span < self.max_chunk_samples {
+                return;
+            }
+            let start = current.start_sample;
+            let end = current.end_sample;
+            let limit = start.saturating_add(self.max_chunk_samples);
+            if self.cut_current_at_pause(out, limit) {
+                continue;
+            }
+            if let Some(cut) = self.find_quiet_cut(start, limit)
+                && cut > start
+                && cut < end
+            {
+                let pauses: Vec<(u64, u64)> = self
+                    .current
+                    .as_ref()
+                    .map(|current| {
+                        current
+                            .pauses
+                            .iter()
+                            .copied()
+                            .filter(|&(pause_start, _)| pause_start > cut)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.emit_range(start, cut, out);
+                self.current = Some(ChunkRange {
+                    start_sample: cut,
+                    end_sample: end,
+                    pauses,
+                });
+                continue;
+            }
+            let cut = limit.min(end);
+            if cut <= start {
+                return;
+            }
+            let overlap = self.overlap_samples;
+            let remainder_start = cut
+                .saturating_sub(overlap)
+                .max(start.saturating_add(1))
+                .min(end);
+            let pauses: Vec<(u64, u64)> = self
+                .current
+                .as_ref()
+                .map(|current| {
+                    current
+                        .pauses
+                        .iter()
+                        .copied()
+                        .filter(|&(pause_start, _)| pause_start > remainder_start)
+                        .collect()
+                })
+                .unwrap_or_default();
+            self.emit_range(start, cut, out);
+            if end > remainder_start {
+                self.current = Some(ChunkRange {
+                    start_sample: remainder_start,
+                    end_sample: end,
+                    pauses,
+                });
+            } else {
+                self.current = None;
+                return;
             }
         }
     }
 
     fn emit_current(&mut self, out: &mut Vec<DetectionChunk>) {
-        let Some(range) = self.current.take() else {
+        let Some(current) = self.current.take() else {
             return;
         };
-        if range.end_sample <= range.start_sample {
+        self.emit_range(current.start_sample, current.end_sample, out);
+    }
+
+    fn emit_range(&self, start_sample: u64, end_sample: u64, out: &mut Vec<DetectionChunk>) {
+        if end_sample <= start_sample {
             return;
         }
-        let start = range.start_sample.saturating_sub(self.buffer_start_sample);
-        let end = range.end_sample.saturating_sub(self.buffer_start_sample);
+        let start = start_sample.saturating_sub(self.buffer_start_sample);
+        let end = end_sample.saturating_sub(self.buffer_start_sample);
         let start = usize::try_from(start)
             .unwrap_or(usize::MAX)
             .min(self.buffer.len());
@@ -791,8 +1027,8 @@ impl SpeechSegmenter {
             return;
         }
         out.push(DetectionChunk {
-            start_ms: samples_to_ms(range.start_sample),
-            end_ms: samples_to_ms(range.end_sample),
+            start_ms: samples_to_ms(start_sample),
+            end_ms: samples_to_ms(end_sample),
             pcm: self.buffer[start..end].to_vec(),
         });
     }
@@ -872,12 +1108,23 @@ impl ChunkedTranscriber {
         let max_segment_ms = self.window_ms.max(1000);
         let detection_max_ms = MAX_DETECTION_CHUNK_MS.min(max_segment_ms);
         let detection_min_ms = MIN_DETECTION_CHUNK_MS.min(detection_max_ms);
+        let caller_language = policy.language.as_deref().and_then(normalize_language);
+        let segmentation_max_ms = if caller_language.is_some() {
+            max_segment_ms
+        } else {
+            detection_max_ms
+        };
+        // #133 seam: once audio language detection labels these detection chunks,
+        // join adjacent chunks with the same detected language as PCM segments up
+        // to `max_segment_ms` before ASR. Until then, caller-given language skips
+        // detection chunking and segments directly up to `max_segment_ms`, while
+        // auto-language detection transcribes chunks and joins results below.
         let models = json!({
             "asr": self.model_identity(),
             "speaker_boundaries": boundary_identity(speaker_boundaries_ms),
         });
         let mut decoder = StreamingAudioDecoder::new()?;
-        let mut segmenter = SpeechSegmenter::new(detection_max_ms, speaker_boundaries_ms);
+        let mut segmenter = SpeechSegmenter::new(segmentation_max_ms, speaker_boundaries_ms);
         let mut chunks = Vec::new();
         let mut provenance = Vec::new();
         let mut warnings = Vec::new();
@@ -1168,8 +1415,12 @@ fn finalize_segment(
     utterances: &mut Vec<Utterance>,
 ) {
     let mut parts = Vec::new();
-    for index in segment {
+    for (position, index) in segment.iter().enumerate() {
         let assignment = assignments.get(*index).and_then(Clone::clone);
+        let overlap_end = position
+            .checked_sub(1)
+            .map(|previous| chunks[segment[previous]].end_ms)
+            .filter(|end| chunks[*index].start_ms < *end);
         for mut utterance in std::mem::take(&mut chunks[*index].transcript.utterances) {
             match &assignment {
                 Some(assignment) => {
@@ -1183,12 +1434,67 @@ fn finalize_segment(
                     utterance.language_source = None;
                 }
             }
-            parts.push(utterance);
+            if let Some(overlap_end) = overlap_end {
+                trim_overlapping_prefix(&mut utterance, overlap_end);
+            }
+            if !utterance.text.trim().is_empty() || !utterance.words.is_empty() {
+                parts.push(utterance);
+            }
         }
     }
     if let Some(merged) = merge_segment_utterances(parts) {
         utterances.push(merged);
     }
+}
+
+fn trim_overlapping_prefix(utterance: &mut Utterance, previous_end_ms: u64) {
+    if utterance.words.is_empty() {
+        return;
+    }
+    let drop_count = utterance
+        .words
+        .iter()
+        .position(|word| word.end_ms > previous_end_ms)
+        .unwrap_or(utterance.words.len());
+    if drop_count == 0 {
+        return;
+    }
+    utterance.words.drain(..drop_count);
+    for span in &mut utterance.contested_spans {
+        span.start_word = span.start_word.saturating_sub(drop_count);
+        span.end_word = span.end_word.saturating_sub(drop_count);
+    }
+    utterance
+        .contested_spans
+        .retain(|span| span.end_word < utterance.words.len());
+    if utterance.words.is_empty() {
+        utterance.text.clear();
+        utterance.start_ms = utterance.end_ms;
+    } else {
+        utterance.start_ms = utterance.words[0].start_ms;
+        utterance.end_ms = utterance.end_ms.max(
+            utterance
+                .words
+                .last()
+                .map_or(utterance.end_ms, |word| word.end_ms),
+        );
+        utterance.text = text_from_words(&utterance.words);
+    }
+}
+
+fn text_from_words(words: &[Word]) -> String {
+    let mut text = String::new();
+    for word in words {
+        let trimmed = word.text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if !text.is_empty() && !rover::joins_without_space(&text, trimmed, false) {
+            text.push(' ');
+        }
+        text.push_str(trimmed);
+    }
+    text
 }
 
 fn merge_segment_utterances(utterances: Vec<Utterance>) -> Option<Utterance> {
@@ -5191,9 +5497,9 @@ mod tests {
             .transcribe_tracked(audio, &policy, Some(&stages))
             .await
             .unwrap();
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 4);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 5);
         assert_eq!(transcript.utterances.len(), 3);
-        assert_eq!(stages.len(), 3);
+        assert_eq!(stages.len(), 4);
     }
 
     #[tokio::test]
@@ -5326,7 +5632,7 @@ mod tests {
             .transcribe_tracked(audio, &policy, Some(&stages))
             .await
             .unwrap();
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 4);
 
         let other_model = ChunkedTranscriber::new(
             Box::new(CountingTranscriber {
@@ -5342,7 +5648,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             calls.load(std::sync::atomic::Ordering::SeqCst),
-            6,
+            8,
             "changed model identity must not reuse saved windows"
         );
     }
@@ -5400,13 +5706,13 @@ mod tests {
             .transcribe_tracked(audio, &policy, Some(&stages))
             .await
             .unwrap();
-        assert_eq!(asr_calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert_eq!(asr_calls.load(std::sync::atomic::Ordering::SeqCst), 4);
         assert_eq!(diarize_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
         assert_eq!(
             transcript.utterances[0].speaker.as_ref().unwrap().id,
             "speaker_00"
         );
-        assert_eq!(stages.len(), 4);
+        assert_eq!(stages.len(), 5);
     }
     struct StubTranscriber {
         words: Vec<&'static str>,
@@ -5770,6 +6076,10 @@ mod tests {
         one.into_iter().cycle().take(16 * ms).collect()
     }
 
+    fn silence_pcm_ms(ms: usize) -> Vec<i16> {
+        vec![0; 16 * ms]
+    }
+
     struct SegmentLanguageStub {
         calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         languages: Vec<Option<&'static str>>,
@@ -6014,13 +6324,32 @@ mod tests {
             Some(24_000)
         );
         let recorded = recorded.lock().unwrap();
-        assert_eq!(recorded.len(), pcm.len());
+        let mut recorded_offset = 0usize;
+        let mut covered_until = 0u64;
+        let mut stitched = Vec::new();
+        for word in &transcript.utterances[0].words {
+            assert!(
+                word.start_ms <= covered_until,
+                "gap before chunk at {}ms",
+                word.start_ms
+            );
+            let chunk_samples = usize::try_from((word.end_ms - word.start_ms) * 16).unwrap();
+            let chunk = &recorded[recorded_offset..recorded_offset + chunk_samples];
+            recorded_offset += chunk_samples;
+            let skip_samples =
+                usize::try_from(covered_until.saturating_sub(word.start_ms) * 16).unwrap();
+            stitched.extend_from_slice(&chunk[skip_samples..]);
+            covered_until = word.end_ms;
+        }
+        assert_eq!(recorded_offset, recorded.len());
+        assert_eq!(covered_until, 24_000);
+        assert_eq!(stitched.len(), pcm.len());
         assert!(
-            recorded
+            stitched
                 .iter()
                 .zip(&pcm)
                 .all(|(got, want)| (*got as i32 - *want as i32).abs() <= 2),
-            "chunk audio must cover the recording contiguously"
+            "overlapping chunks must cover the recording contiguously"
         );
     }
 
@@ -6073,14 +6402,14 @@ mod tests {
             .transcribe_tracked(audio, &TranscribePolicy::default(), Some(&stages))
             .await
             .unwrap();
-        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 4);
         assert!(
             transcript
                 .utterances
                 .iter()
                 .all(|utterance| !utterance.text.contains("old-window"))
         );
-        assert_eq!(stages.len(), 4);
+        assert_eq!(stages.len(), 5);
     }
 
     #[test]
@@ -6359,7 +6688,17 @@ mod tests {
             assert!(chunk.end_ms - chunk.start_ms <= max_ms);
         }
         for pair in chunks.windows(2) {
-            assert!(pair[0].end_ms <= pair[1].start_ms);
+            assert!(
+                pair[1].start_ms <= pair[0].end_ms,
+                "continuous chunks may overlap but must not gap: {:?}",
+                pair.iter()
+                    .map(|chunk| (chunk.start_ms, chunk.end_ms))
+                    .collect::<Vec<_>>()
+            );
+            assert!(
+                pair[0].end_ms - pair[1].start_ms <= max_ms / 4,
+                "overlap is bounded for small windows"
+            );
         }
     }
 
@@ -6379,6 +6718,254 @@ mod tests {
             .flat_map(|chunk| chunk.pcm.iter().copied())
             .collect();
         assert_eq!(joined, pcm);
+    }
+
+    #[test]
+    fn speech_segmenter_joins_short_pauses_into_three_second_chunks() {
+        let mut pcm = Vec::new();
+        for cycle in 0..5 {
+            pcm.extend(speech_pcm_ms(2_700));
+            pcm.extend(silence_pcm_ms(500));
+            if cycle == 4 {
+                pcm.extend(silence_pcm_ms(1_200));
+            }
+        }
+        let mut segmenter = SpeechSegmenter::new(MAX_DETECTION_CHUNK_MS, &[]);
+        let mut chunks = segmenter.push(&pcm);
+        chunks.extend(segmenter.finish());
+        assert!(
+            chunks.len() >= 2,
+            "expected grouped chunks: {}",
+            chunks.len()
+        );
+        for chunk in &chunks[..chunks.len() - 1] {
+            assert!(
+                chunk.end_ms - chunk.start_ms >= MIN_DETECTION_CHUNK_MS,
+                "non-last chunk too short: {}..{}",
+                chunk.start_ms,
+                chunk.end_ms
+            );
+            let cut_sample = usize::try_from(chunk.end_ms * 16).unwrap();
+            let window = &pcm[cut_sample.saturating_sub(160)..cut_sample.saturating_add(160)];
+            let rms = (window
+                .iter()
+                .map(|sample| {
+                    let value = f64::from(*sample) / 32768.0;
+                    value * value
+                })
+                .sum::<f64>()
+                / window.len().max(1) as f64)
+                .sqrt();
+            assert!(
+                rms < 0.05,
+                "chunk cut at {}ms was inside speech (rms {rms})",
+                chunk.end_ms
+            );
+        }
+    }
+
+    #[test]
+    fn speech_segmenter_cuts_at_quiet_window_before_limit() {
+        let mut pcm = speech_pcm(12);
+        let dip_start = 7_000 * 16;
+        let dip_end = (7_000 + 160) * 16;
+        pcm[dip_start..dip_end].fill(0);
+        let mut segmenter = SpeechSegmenter::new(MAX_DETECTION_CHUNK_MS, &[]);
+        let mut chunks = segmenter.push(&pcm);
+        chunks.extend(segmenter.finish());
+        assert_eq!(chunks.len(), 2);
+        assert!(
+            (7_000..=7_300).contains(&chunks[0].end_ms),
+            "expected cut in quiet window, got {}",
+            chunks[0].end_ms
+        );
+        assert!(chunks[0].end_ms < MAX_DETECTION_CHUNK_MS);
+        assert_eq!(chunks[0].end_ms, chunks[1].start_ms);
+    }
+
+    #[test]
+    fn speech_segmenter_finds_quietest_cut_in_last_few_seconds() {
+        let mut segmenter = SpeechSegmenter::new(MAX_DETECTION_CHUNK_MS, &[]);
+        let samples = usize::try_from(12_000 * 16).unwrap();
+        segmenter.buffer = vec![8_000_i16; samples];
+        segmenter.buffer_start_sample = 0;
+        segmenter.stream_samples = samples as u64;
+        let early_quiet = 2_000 * 16;
+        let late_quiet = 7_000 * 16;
+        let window = usize::try_from(QUIET_CUT_WINDOW_MS * 16).unwrap();
+        segmenter.buffer[early_quiet..early_quiet + window].fill(0);
+        segmenter.buffer[late_quiet..late_quiet + window].fill(0);
+        let cut = segmenter
+            .find_quiet_cut(0, ms_to_samples(MAX_DETECTION_CHUNK_MS))
+            .expect("quiet window near limit");
+        assert!(
+            cut >= ms_to_samples(7_000) && cut <= ms_to_samples(7_200),
+            "expected late quiet cut, got {cut}"
+        );
+        assert_eq!(
+            segmenter.find_quiet_cut(0, ms_to_samples(MAX_DETECTION_CHUNK_MS)),
+            Some(cut)
+        );
+        segmenter.buffer.fill(8_000);
+        assert_eq!(
+            segmenter.find_quiet_cut(0, ms_to_samples(MAX_DETECTION_CHUNK_MS)),
+            None
+        );
+    }
+
+    #[test]
+    fn speech_segmenter_overlap_covers_continuous_audio_without_loss() {
+        let pcm = speech_pcm(24);
+        let mut segmenter = SpeechSegmenter::new(MAX_DETECTION_CHUNK_MS, &[]);
+        let mut chunks = segmenter.push(&pcm);
+        chunks.extend(segmenter.finish());
+        assert!(chunks.len() >= 2);
+        let mut covered_until = chunks[0].start_ms;
+        let mut stitched = Vec::new();
+        for (index, chunk) in chunks.iter().enumerate() {
+            assert!(chunk.end_ms - chunk.start_ms <= MAX_DETECTION_CHUNK_MS);
+            assert!(chunk.start_ms <= covered_until, "gap before chunk {index}");
+            let skip_ms = covered_until.saturating_sub(chunk.start_ms);
+            let skip_samples = usize::try_from(skip_ms * 16).unwrap();
+            assert!(skip_samples <= chunk.pcm.len());
+            stitched.extend_from_slice(&chunk.pcm[skip_samples..]);
+            covered_until = chunk.end_ms;
+        }
+        assert_eq!(covered_until, 24_000);
+        let expected_len = usize::try_from(24_000 * 16).unwrap();
+        assert_eq!(stitched.len(), expected_len);
+        assert!(
+            stitched
+                .iter()
+                .zip(&pcm)
+                .all(|(left, right)| (*left as i32 - *right as i32).abs() <= 2)
+        );
+    }
+
+    struct TimedWordStub {
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl Transcriber for TimedWordStub {
+        async fn transcribe(
+            &self,
+            audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<Transcript, TranscribeError> {
+            let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let samples: Vec<i16> = hound::WavReader::new(Cursor::new(audio.bytes))
+                .unwrap()
+                .samples::<i16>()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            let duration_ms = samples.len() as u64 * 1000 / 16_000;
+            let words: Vec<Word> = (0..duration_ms)
+                .step_by(1_000)
+                .map(|start_ms| Word {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms,
+                    end_ms: (start_ms + 1_000).min(duration_ms),
+                    text: format!("word-{}", start_ms / 1_000),
+                    confidence: Some(1.0),
+                    estimated: false,
+                })
+                .collect();
+            let text = words
+                .iter()
+                .map(|word| word.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            Ok(Transcript {
+                status: TranscriptStatus::Final,
+                language: Some("en".into()),
+                languages: vec!["en".into()],
+                utterances: vec![Utterance {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: duration_ms,
+                    text,
+                    speaker: None,
+                    words,
+                    agreement_score: None,
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
+                    language: None,
+                    language_confidence: None,
+                    language_source: None,
+                }],
+                model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
+                warnings: vec![format!("stub-{call}")],
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn chunked_transcriber_deduplicates_overlapping_words() {
+        let pcm = speech_pcm(12);
+        let wav = pcm16k_to_wav(&pcm).unwrap();
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let transcript = ChunkedTranscriber::new(
+            Box::new(TimedWordStub {
+                calls: calls.clone(),
+            }),
+            30_000,
+        )
+        .transcribe(
+            AudioInput {
+                bytes: &wav,
+                media_type: "audio/wav",
+            },
+            &TranscribePolicy::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(transcript.utterances.len(), 1);
+        let words = &transcript.utterances[0].words;
+        assert_eq!(words.len(), 12, "overlap words must be deduplicated");
+        for (index, word) in words.iter().enumerate() {
+            assert_eq!(word.start_ms, index as u64 * 1_000);
+            assert_eq!(word.end_ms, (index as u64 + 1) * 1_000);
+        }
+    }
+
+    #[tokio::test]
+    async fn caller_language_skips_detection_chunks() {
+        let pcm = speech_pcm(12);
+        let wav = pcm16k_to_wav(&pcm).unwrap();
+        let recorded = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let transcript = ChunkedTranscriber::new(
+            Box::new(SegmentLanguageStub {
+                calls: calls.clone(),
+                languages: vec![Some("en")],
+                recorded,
+                fail_at: None,
+            }),
+            30_000,
+        )
+        .transcribe(
+            AudioInput {
+                bytes: &wav,
+                media_type: "audio/wav",
+            },
+            &TranscribePolicy {
+                language: Some("en".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "caller language should build a single segment up to the configured maximum"
+        );
+        assert_eq!(transcript.utterances.len(), 1);
+        assert_eq!(transcript.utterances[0].end_ms, 12_000);
     }
 
     #[tokio::test]

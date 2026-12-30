@@ -863,14 +863,30 @@ pub(crate) async fn schedule_track_echo_if_ready_tx(
         if active {
             continue;
         }
+        let local_audio_id: Option<Uuid> = sqlx::query_scalar(
+            "SELECT j.audio_id FROM session_jobs sj \
+             JOIN jobs j ON j.id = sj.job_id \
+             WHERE sj.session_id = $1 AND sj.stream_id = $2 AND sj.channel_index = $3 \
+               AND sj.tenant_id = $4 AND sj.app_id = $5",
+        )
+        .bind(session_id.0)
+        .bind(i32::from(relationship.local.stream_id))
+        .bind(i32::from(relationship.local.channel_index))
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .fetch_optional(&mut **tx)
+        .await?
+        .flatten();
         let job_id = JobId::new();
         sqlx::query(
             "INSERT INTO jobs \
-             (id, session_id, policy, status, queue, priority, tenant_id, app_id, user_ref) \
-             VALUES ($1, $2, $3, 'queued', $4, $5, $6, $7, $8)",
+             (id, session_id, audio_id, policy, status, queue, priority, tenant_id, app_id, \
+              user_ref) \
+             VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7, $8, $9)",
         )
         .bind(job_id.0)
         .bind(session_id.0)
+        .bind(local_audio_id)
         .bind(&policy)
         .bind(&queue)
         .bind(priority)

@@ -121,13 +121,16 @@ GET /v1/recordings/{id}?include_echo=true
 The echo pass runs as a separate `track_echo` job after final transcription. Recording
 snapshots, list summaries, and transcript status stay `processing` while that job is queued
 or running. Local-track final transcript events and `transcript.ready` webhooks are deferred
-until the echo pass applies, so event replay and webhook consumers never see a pre-echo full
-transcript; the post-echo event uses the default filtered view. The stage is not billed as
+only while the remote track's current job is viable (not failed); if remote transcription or
+`track_echo` fails terminally, the current stored local transcript is flushed once as a
+default filtered `transcript` event plus `transcript.ready`, even without an echo pass
+running. When echo does apply, event replay and webhook consumers likewise see one post-echo
+filtered transcript event instead of a pre-echo full transcript. The stage is not billed as
 processed audio, does not change speaker matching, and does not create extra transcript
 revisions; the final transcript row is updated in place. Retrying transcription while echo
 post-processing runs returns a clear conflict, and a fresh pass is scheduled only after both
-current track jobs have final transcripts again. Job transcript results filter echo-marked
-utterances by default. Thresholds are manual defaults configurable with `SAP_ECHO_*` /
-`[worker].echo_*` settings (see [platform configuration](platform-configuration.md)). Live
-provisional/streaming echo is deferred; this stage currently applies only to
-post-transcription recordings.
+current track jobs have final transcripts again. `GET /v1/jobs/{id}` transcript results filter
+echo-marked utterances by default. Thresholds are manual defaults configurable with
+`SAP_ECHO_*` / `[worker].echo_*` settings (see
+[platform configuration](platform-configuration.md)). Live provisional/streaming echo is
+deferred; this stage currently applies only to post-transcription recordings.

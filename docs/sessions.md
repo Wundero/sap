@@ -21,11 +21,13 @@ destination, so a connection may be replaced by another API process.
   the server accepts draft annotations.
 - The response includes `id` and the relative `stream_url`.
 
-`GET /v1/sessions/{id}` returns the destination, draft mode, status, final job id, and
-`track_relationships` once the session has been closed with audio.
+`GET /v1/sessions/{id}` returns the destination, draft mode, status, and
+`track_relationships`; it also includes `final_job_id` after the session has been closed
+with audio.
+
 - `POST /v1/sessions` and `POST /v1/recordings` accept an optional `track_relationships`
   array of `{ "local": { "stream_id", "channel_index" }, "remote": { "stream_id",
-  "channel_index" } }` pairs and echo the declared array in their create responses and
+  "channel_index" } }` pairs and echo that declared array in their create responses and
   session/recording snapshots. Declaring a pair enables conservative post-transcription echo
   marking for that local track; see
   [transcripts](transcripts.md#two-track-echo-removal). Omitted or undeclared recordings

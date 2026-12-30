@@ -5876,6 +5876,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn chunked_transcriber_marks_caller_language_source() {
+        let pcm = speech_pcm(4);
+        let wav = pcm16k_to_wav(&pcm).unwrap();
+        let recorded = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stub = SegmentLanguageStub::new(vec![Some("fr")], recorded, None);
+        let transcript = ChunkedTranscriber::new(Box::new(stub), 30_000)
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy {
+                    language: Some("en-US".into()),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(transcript.utterances.len(), 1);
+        assert_eq!(transcript.utterances[0].language.as_deref(), Some("en"));
+        assert_eq!(transcript.utterances[0].language_confidence, Some(1.0));
+        assert_eq!(
+            transcript.utterances[0].language_source,
+            Some(sap_domain::LanguageSource::Caller)
+        );
+        assert_eq!(transcript.language.as_deref(), Some("en"));
+        assert_eq!(transcript.languages, vec!["en".to_owned()]);
+    }
+
+    #[tokio::test]
     async fn chunked_transcriber_single_language_joins_chunks() {
         let pcm = speech_pcm(12);
         let (transcript, _, calls) =

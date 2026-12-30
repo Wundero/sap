@@ -13,6 +13,30 @@ struct RecordingHost {
     loaded: Arc<Mutex<BTreeSet<ModelKey>>>,
 }
 
+struct ExclusiveHost {
+    loaded: Arc<Mutex<BTreeSet<ModelKey>>>,
+    limit: usize,
+}
+
+#[async_trait]
+impl ModelHost for ExclusiveHost {
+    async fn load(&self, model: &ModelKey) -> Result<(), ClusterError> {
+        let mut loaded = self.loaded.lock().unwrap();
+        if loaded.len() >= self.limit {
+            return Err(ClusterError::Runtime(
+                "models cannot coexist in memory".into(),
+            ));
+        }
+        loaded.insert(model.clone());
+        Ok(())
+    }
+
+    async fn unload(&self, model: &ModelKey) -> Result<(), ClusterError> {
+        self.loaded.lock().unwrap().remove(model);
+        Ok(())
+    }
+}
+
 struct PendingHost;
 
 #[async_trait]
@@ -472,6 +496,61 @@ async fn model_finishing_load_after_drain_stays_loaded() {
         "a draining node unloaded a model that finished loading after drain began"
     );
     assert!(loaded.lock().unwrap().contains(&model));
+    node.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn model_set_change_unloads_old_pipeline_before_loading_new() {
+    let old = [ModelKey::new("asr", "1"), ModelKey::new("tts", "1")];
+    let new = [ModelKey::new("asr", "2"), ModelKey::new("tts", "2")];
+    let desired = |models: &[ModelKey; 2]| {
+        models
+            .iter()
+            .cloned()
+            .map(|model| {
+                (
+                    model,
+                    ModelRequirements {
+                        memory_mb: 256,
+                        gpu_memory_mb: 0,
+                        policy: ModelPolicy::default(),
+                    },
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let loaded = Arc::new(Mutex::new(BTreeSet::new()));
+    let host = Arc::new(ExclusiveHost {
+        loaded: loaded.clone(),
+        limit: 2,
+    });
+    let node = start_cluster(options("cluster-secret", Vec::new(), desired(&old), host))
+        .await
+        .unwrap();
+    let old_set: BTreeSet<ModelKey> = old.iter().cloned().collect();
+    let new_set: BTreeSet<ModelKey> = new.iter().cloned().collect();
+    assert!(
+        wait_for(Duration::from_secs(5), || {
+            *loaded.lock().unwrap() == old_set
+        })
+        .await,
+        "old pipeline did not load"
+    );
+    node.update_local(LocalUpdate {
+        desired_models: Some(desired(&new)),
+        ..LocalUpdate::default()
+    })
+    .await
+    .unwrap();
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            let loaded_now = loaded.lock().unwrap();
+            let advertised = node.state().local_advertisement().loaded_models.clone();
+            *loaded_now == new_set && advertised == new_set
+        })
+        .await,
+        "old pipeline was not unloaded before loading the incompatible new set"
+    );
     node.shutdown().await.unwrap();
 }
 

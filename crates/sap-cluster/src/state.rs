@@ -416,23 +416,118 @@ pub struct ClusterEnvelope {
     pub hmac: Option<String>,
     /// Ed25519 signature by the sender's iroh endpoint key.
     pub signature: Signature,
+    /// Wire schema version; absent or 0 is the step-1 signed-body schema.
+    #[serde(default, skip_serializing_if = "is_zero_schema")]
+    pub schema: u32,
+    /// Schema-2 signature covering the full advertisement including new fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signature_v2: Option<Signature>,
 }
 
+const fn is_zero_schema(schema: &u32) -> bool {
+    *schema == 0
+}
+
+const CURRENT_SCHEMA: u32 = 2;
+
+/// Legacy step-1 projections used to verify and produce signatures old peers can check.
 #[derive(Serialize)]
-struct HmacBody<'a> {
+struct LegacyHmacBody<'a> {
     sender: &'a NodeId,
     incarnation: u64,
     generation: u64,
-    message: &'a ClusterMessage,
+    message: &'a LegacyClusterMessage,
 }
 
 #[derive(Serialize)]
-struct SignedBody<'a> {
+struct LegacySignedBody<'a> {
+    sender: &'a NodeId,
+    incarnation: u64,
+    generation: u64,
+    message: &'a LegacyClusterMessage,
+    hmac: &'a Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum LegacyClusterMessage {
+    Advertisement(LegacyNodeAdvertisement),
+    Leave {
+        #[serde(default)]
+        reason: Option<String>,
+    },
+}
+
+#[derive(Serialize)]
+struct LegacyNodeAdvertisement {
+    id: NodeId,
+    hardware: Hardware,
+    loaded_models: BTreeSet<ModelKey>,
+    load: NodeLoad,
+    desired_models: BTreeMap<ModelKey, LegacyModelRequirements>,
+    draining: bool,
+}
+
+#[derive(Serialize)]
+struct LegacyModelRequirements {
+    memory_mb: u64,
+    gpu_memory_mb: u64,
+}
+
+#[derive(Serialize)]
+struct SignedBodyV2<'a> {
+    schema: u32,
     sender: &'a NodeId,
     incarnation: u64,
     generation: u64,
     message: &'a ClusterMessage,
     hmac: &'a Option<String>,
+}
+
+impl LegacyClusterMessage {
+    fn from_message(message: &ClusterMessage) -> Self {
+        match message {
+            ClusterMessage::Advertisement(advertisement) => {
+                Self::Advertisement(LegacyNodeAdvertisement {
+                    id: advertisement.id.clone(),
+                    hardware: advertisement.hardware.clone(),
+                    loaded_models: advertisement.loaded_models.clone(),
+                    load: advertisement.load,
+                    desired_models: advertisement
+                        .desired_models
+                        .iter()
+                        .map(|(model, requirements)| {
+                            (
+                                model.clone(),
+                                LegacyModelRequirements {
+                                    memory_mb: requirements.memory_mb,
+                                    gpu_memory_mb: requirements.gpu_memory_mb,
+                                },
+                            )
+                        })
+                        .collect(),
+                    draining: advertisement.draining,
+                })
+            }
+            ClusterMessage::Leave { reason } => Self::Leave {
+                reason: reason.clone(),
+            },
+        }
+    }
+}
+
+fn message_is_legacy(message: &ClusterMessage) -> bool {
+    match message {
+        ClusterMessage::Advertisement(advertisement) => {
+            advertisement.free_slots.is_empty()
+                && advertisement.zone.is_none()
+                && advertisement
+                    .desired_models
+                    .values()
+                    .all(|requirements| requirements.policy == ModelPolicy::default())
+        }
+        ClusterMessage::Leave { .. } => true,
+    }
 }
 
 impl ClusterEnvelope {
@@ -445,20 +540,25 @@ impl ClusterEnvelope {
         admission_secret: Option<&[u8]>,
     ) -> Result<Self, ClusterError> {
         let sender = NodeId::from_endpoint_id(sender_key.public());
+        let legacy = LegacyClusterMessage::from_message(&message);
+        // The single HMAC field stays on the step-1 body so old peers admit new peers;
+        // schema-2 signatures cover the added fields.
         let hmac = admission_secret
             .map(|secret| {
-                let body = serde_json::to_vec(&HmacBody {
+                let body = serde_json::to_vec(&LegacyHmacBody {
                     sender: &sender,
                     incarnation,
                     generation,
-                    message: &message,
+                    message: &legacy,
                 })
                 .map_err(|error| ClusterError::MalformedMessage(error.to_string()))?;
                 Ok(hex_encode(&hmac_bytes(secret, &body)))
             })
             .transpose()?;
-        let signed = signed_bytes(&sender, incarnation, generation, &message, &hmac)?;
-        let signature = sender_key.sign(&signed);
+        let signed_legacy = legacy_signed_bytes(&sender, incarnation, generation, &legacy, &hmac)?;
+        let signature = sender_key.sign(&signed_legacy);
+        let signed_v2 = signed_bytes_v2(&sender, incarnation, generation, &message, &hmac)?;
+        let signature_v2 = Some(sender_key.sign(&signed_v2));
         Ok(Self {
             sender,
             incarnation,
@@ -466,6 +566,8 @@ impl ClusterEnvelope {
             message,
             hmac,
             signature,
+            schema: CURRENT_SCHEMA,
+            signature_v2,
         })
     }
 
@@ -481,14 +583,32 @@ impl ClusterEnvelope {
     }
 }
 
-fn signed_bytes(
+fn legacy_signed_bytes(
+    sender: &NodeId,
+    incarnation: u64,
+    generation: u64,
+    legacy: &LegacyClusterMessage,
+    hmac: &Option<String>,
+) -> Result<Vec<u8>, ClusterError> {
+    serde_json::to_vec(&LegacySignedBody {
+        sender,
+        incarnation,
+        generation,
+        message: legacy,
+        hmac,
+    })
+    .map_err(|error| ClusterError::MalformedMessage(error.to_string()))
+}
+
+fn signed_bytes_v2(
     sender: &NodeId,
     incarnation: u64,
     generation: u64,
     message: &ClusterMessage,
     hmac: &Option<String>,
 ) -> Result<Vec<u8>, ClusterError> {
-    serde_json::to_vec(&SignedBody {
+    serde_json::to_vec(&SignedBodyV2 {
+        schema: CURRENT_SCHEMA,
         sender,
         incarnation,
         generation,
@@ -496,6 +616,60 @@ fn signed_bytes(
         hmac,
     })
     .map_err(|error| ClusterError::MalformedMessage(error.to_string()))
+}
+
+fn verify_envelope(envelope: &ClusterEnvelope) -> Result<(), ClusterError> {
+    let public_key = envelope.sender.to_endpoint_id()?;
+    let legacy = LegacyClusterMessage::from_message(&envelope.message);
+    match envelope.schema {
+        0 | 1 => {
+            if !message_is_legacy(&envelope.message) {
+                return Err(ClusterError::MalformedMessage(
+                    "legacy cluster envelope contains schema-2 fields".into(),
+                ));
+            }
+            let signed = legacy_signed_bytes(
+                &envelope.sender,
+                envelope.incarnation,
+                envelope.generation,
+                &legacy,
+                &envelope.hmac,
+            )?;
+            public_key
+                .verify(&signed, &envelope.signature)
+                .map_err(|_| ClusterError::InvalidSignature(envelope.sender.clone()))
+        }
+        CURRENT_SCHEMA => {
+            let Some(signature_v2) = &envelope.signature_v2 else {
+                return Err(ClusterError::MalformedMessage(
+                    "schema-2 cluster envelope is missing signature_v2".into(),
+                ));
+            };
+            let signed_v2 = signed_bytes_v2(
+                &envelope.sender,
+                envelope.incarnation,
+                envelope.generation,
+                &envelope.message,
+                &envelope.hmac,
+            )?;
+            public_key
+                .verify(&signed_v2, signature_v2)
+                .map_err(|_| ClusterError::InvalidSignature(envelope.sender.clone()))?;
+            let signed_legacy = legacy_signed_bytes(
+                &envelope.sender,
+                envelope.incarnation,
+                envelope.generation,
+                &legacy,
+                &envelope.hmac,
+            )?;
+            public_key
+                .verify(&signed_legacy, &envelope.signature)
+                .map_err(|_| ClusterError::InvalidSignature(envelope.sender.clone()))
+        }
+        other => Err(ClusterError::MalformedMessage(format!(
+            "unsupported cluster envelope schema {other}"
+        ))),
+    }
 }
 
 fn hmac_bytes(secret: &[u8], body: &[u8]) -> Vec<u8> {
@@ -709,22 +883,13 @@ impl ClusterState {
         now_ms: u64,
     ) -> Result<ReceiveOutcome, ClusterError> {
         let sender = envelope.sender.clone();
-        let public_key = sender.to_endpoint_id()?;
-        let signed = signed_bytes(
-            &sender,
-            envelope.incarnation,
-            envelope.generation,
-            &envelope.message,
-            &envelope.hmac,
-        )?;
-        public_key
-            .verify(&signed, &envelope.signature)
-            .map_err(|_| ClusterError::InvalidSignature(sender.clone()))?;
-        let unsigned = serde_json::to_vec(&HmacBody {
+        verify_envelope(&envelope)?;
+        let legacy = LegacyClusterMessage::from_message(&envelope.message);
+        let unsigned = serde_json::to_vec(&LegacyHmacBody {
             sender: &sender,
             incarnation: envelope.incarnation,
             generation: envelope.generation,
-            message: &envelope.message,
+            message: &legacy,
         })
         .map_err(|error| ClusterError::MalformedMessage(error.to_string()))?;
         self.admission
@@ -864,19 +1029,10 @@ impl ClusterState {
             .is_some_and(|advertisement| !advertisement.draining)
     }
 
-    /// Returns the loaded model set advertised by a node, including draining peers.
+    /// Returns the fresh loaded model set advertised by a node, including draining peers.
     #[must_use]
-    pub fn loaded_models(&self, node: &NodeId) -> Option<&BTreeSet<ModelKey>> {
-        if node == &self.local {
-            return Some(&self.local_advertisement.loaded_models);
-        }
-        let record = self.peers.get(node)?;
-        if record.left {
-            return None;
-        }
-        record
-            .advertisement
-            .as_ref()
+    pub fn loaded_models(&self, node: &NodeId, now_ms: u64) -> Option<&BTreeSet<ModelKey>> {
+        self.advertisement(node, now_ms)
             .map(|advertisement| &advertisement.loaded_models)
     }
 
@@ -1124,6 +1280,232 @@ mod tests {
         let advertisement = state.advertisement(&node_id(2), 400).unwrap();
         assert_eq!(advertisement.hardware.memory_mb, 2048);
         assert!(state.is_healthy(&node_id(2), 400));
+    }
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    struct Step1ModelRequirements {
+        memory_mb: u64,
+        gpu_memory_mb: u64,
+    }
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    struct Step1NodeAdvertisement {
+        id: NodeId,
+        hardware: Hardware,
+        #[serde(default)]
+        loaded_models: BTreeSet<ModelKey>,
+        #[serde(default)]
+        load: NodeLoad,
+        #[serde(default)]
+        desired_models: BTreeMap<ModelKey, Step1ModelRequirements>,
+        #[serde(default)]
+        draining: bool,
+    }
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    #[serde(tag = "type", rename_all = "snake_case")]
+    enum Step1ClusterMessage {
+        Advertisement(Step1NodeAdvertisement),
+        Leave {
+            #[serde(default)]
+            reason: Option<String>,
+        },
+    }
+
+    #[derive(Debug, Clone, Serialize, Deserialize)]
+    struct Step1ClusterEnvelope {
+        sender: NodeId,
+        incarnation: u64,
+        generation: u64,
+        message: Step1ClusterMessage,
+        #[serde(default)]
+        hmac: Option<String>,
+        signature: Signature,
+    }
+
+    #[derive(Serialize)]
+    struct Step1HmacBody<'a> {
+        sender: &'a NodeId,
+        incarnation: u64,
+        generation: u64,
+        message: &'a Step1ClusterMessage,
+    }
+
+    #[derive(Serialize)]
+    struct Step1SignedBody<'a> {
+        sender: &'a NodeId,
+        incarnation: u64,
+        generation: u64,
+        message: &'a Step1ClusterMessage,
+        hmac: &'a Option<String>,
+    }
+
+    fn step1_seal(
+        sender_key: &SecretKey,
+        incarnation: u64,
+        generation: u64,
+        message: Step1ClusterMessage,
+        admission_secret: Option<&[u8]>,
+    ) -> Vec<u8> {
+        let sender = NodeId::from_endpoint_id(sender_key.public());
+        let hmac = admission_secret.map(|secret| {
+            let body = serde_json::to_vec(&Step1HmacBody {
+                sender: &sender,
+                incarnation,
+                generation,
+                message: &message,
+            })
+            .unwrap();
+            hex_encode(&hmac_bytes(secret, &body))
+        });
+        let signed = serde_json::to_vec(&Step1SignedBody {
+            sender: &sender,
+            incarnation,
+            generation,
+            message: &message,
+            hmac: &hmac,
+        })
+        .unwrap();
+        let envelope = Step1ClusterEnvelope {
+            sender,
+            incarnation,
+            generation,
+            message,
+            hmac,
+            signature: sender_key.sign(&signed),
+        };
+        serde_json::to_vec(&envelope).unwrap()
+    }
+
+    fn step1_verify(bytes: &[u8], admission_secret: &[u8]) -> Step1ClusterEnvelope {
+        let envelope: Step1ClusterEnvelope = serde_json::from_slice(bytes).unwrap();
+        let unsigned = serde_json::to_vec(&Step1HmacBody {
+            sender: &envelope.sender,
+            incarnation: envelope.incarnation,
+            generation: envelope.generation,
+            message: &envelope.message,
+        })
+        .unwrap();
+        assert_eq!(
+            envelope.hmac.as_deref(),
+            Some(hex_encode(&hmac_bytes(admission_secret, &unsigned)).as_str())
+        );
+        let signed = serde_json::to_vec(&Step1SignedBody {
+            sender: &envelope.sender,
+            incarnation: envelope.incarnation,
+            generation: envelope.generation,
+            message: &envelope.message,
+            hmac: &envelope.hmac,
+        })
+        .unwrap();
+        envelope
+            .sender
+            .to_endpoint_id()
+            .unwrap()
+            .verify(&signed, &envelope.signature)
+            .expect("step-1 receiver must verify step-2 envelope");
+        envelope
+    }
+
+    #[test]
+    fn step1_and_step2_envelopes_verify_in_both_directions() {
+        let asr = ModelKey::new("asr", "1");
+        let step1_ad = Step1NodeAdvertisement {
+            id: node_id(2),
+            hardware: Hardware {
+                cpu_cores: 4,
+                memory_mb: 2_048,
+                gpus: Vec::new(),
+            },
+            loaded_models: BTreeSet::new(),
+            load: NodeLoad {
+                active_requests: 3,
+                queued_requests: 1,
+            },
+            desired_models: BTreeMap::from([(
+                asr.clone(),
+                Step1ModelRequirements {
+                    memory_mb: 256,
+                    gpu_memory_mb: 0,
+                },
+            )]),
+            draining: false,
+        };
+        let step1_bytes = step1_seal(
+            &key(2),
+            1,
+            1,
+            Step1ClusterMessage::Advertisement(step1_ad),
+            Some(b"secret"),
+        );
+        let mut step2_state = ClusterState::new(
+            advertisement(node_id(1), 1024),
+            AdmissionPolicy::new(Vec::new(), Some("secret".into())).unwrap(),
+            1_000,
+        )
+        .unwrap();
+        let parsed = ClusterEnvelope::from_bytes(&step1_bytes).unwrap();
+        assert_eq!(parsed.schema, 0);
+        assert!(parsed.signature_v2.is_none());
+        assert_eq!(
+            step2_state.receive(parsed, 100).unwrap(),
+            ReceiveOutcome::Joined(node_id(2))
+        );
+        let received = step2_state.advertisement(&node_id(2), 100).unwrap();
+        assert_eq!(received.hardware.memory_mb, 2_048);
+        assert_eq!(received.load.active_requests, 3);
+        assert!(received.free_slots.is_empty());
+        assert_eq!(received.desired_models[&asr].policy, ModelPolicy::default());
+
+        let mut step2_ad = advertisement(node_id(2), 4_096);
+        step2_ad.zone = Some("zone-a".into());
+        step2_ad.loaded_models.insert(asr.clone());
+        step2_ad.free_slots.insert(
+            asr.clone(),
+            BTreeMap::from([(crate::capacity::WorkKind::Live, 3)]),
+        );
+        step2_ad.desired_models.insert(
+            asr.clone(),
+            ModelRequirements {
+                memory_mb: 256,
+                gpu_memory_mb: 0,
+                policy: ModelPolicy::fixed(2),
+            },
+        );
+        let step2_bytes = ClusterEnvelope::seal(
+            &key(2),
+            2,
+            1,
+            ClusterMessage::Advertisement(step2_ad),
+            Some(b"secret"),
+        )
+        .unwrap()
+        .to_bytes()
+        .unwrap();
+        let old_view = step1_verify(&step2_bytes, b"secret");
+        let Step1ClusterMessage::Advertisement(old_ad) = old_view.message else {
+            panic!("expected advertisement");
+        };
+        assert_eq!(old_ad.id, node_id(2));
+        assert_eq!(old_ad.hardware.memory_mb, 4_096);
+        assert_eq!(old_ad.desired_models[&asr].memory_mb, 256);
+
+        let mut step2_view = ClusterState::new(
+            advertisement(node_id(1), 1024),
+            AdmissionPolicy::new(Vec::new(), Some("secret".into())).unwrap(),
+            1_000,
+        )
+        .unwrap();
+        step2_view
+            .receive(ClusterEnvelope::from_bytes(&step2_bytes).unwrap(), 100)
+            .unwrap();
+        let received = step2_view.advertisement(&node_id(2), 100).unwrap();
+        assert_eq!(received.zone.as_deref(), Some("zone-a"));
+        assert_eq!(
+            received.free_slots[&asr][&crate::capacity::WorkKind::Live],
+            3
+        );
+        assert_eq!(received.desired_models[&asr].policy, ModelPolicy::fixed(2));
     }
 
     #[test]

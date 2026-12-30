@@ -662,15 +662,13 @@ async fn run_reconciler(
                 (state.clone(), placement.clone())
             };
             if !state_snapshot.local_advertisement().draining {
-                let rebalance = rebalance_for_local(&state_snapshot, &plan_snapshot);
-                let next = if let Some(model) = rebalance.load.first() {
-                    Some((model.clone(), true))
+                let rebalance = rebalance_for_local(&state_snapshot, &plan_snapshot, unix_ms());
+                // Safe unloads first: can_unload already holds replacements back until the
+                // new pipeline is complete, so old/new versions that cannot coexist can swap.
+                let next = if let Some(model) = rebalance.unload.first() {
+                    Some((model.clone(), false))
                 } else {
-                    rebalance
-                        .unload
-                        .first()
-                        .cloned()
-                        .map(|model| (model, false))
+                    rebalance.load.first().cloned().map(|model| (model, true))
                 };
                 if let Some((model, is_load)) = next {
                     let operation = async {
@@ -785,8 +783,12 @@ fn refresh_placement(hub: &ClusterHub) -> bool {
 
 /// Computes local load/unload actions for a snapshot without applying them.
 #[must_use]
-pub fn local_rebalance_actions(state: &ClusterState, plan: &PlacementPlan) -> RebalancePlan {
-    rebalance_for_local(state, plan)
+pub fn local_rebalance_actions(
+    state: &ClusterState,
+    plan: &PlacementPlan,
+    now_ms: u64,
+) -> RebalancePlan {
+    rebalance_for_local(state, plan, now_ms)
 }
 
 /// Current wall-clock time in milliseconds since the Unix epoch.

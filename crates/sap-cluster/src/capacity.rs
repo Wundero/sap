@@ -1,6 +1,6 @@
 //! Per-model, per-kind work capacity advertised and tracked by cluster nodes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
@@ -116,8 +116,14 @@ impl CapacityTracker {
         kind: WorkKind,
         required_models: &[ModelKey],
     ) -> Result<CapacityLease, CapacityRefused> {
+        let unique_models: Vec<ModelKey> = required_models
+            .iter()
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        for model in required_models {
+        for model in &unique_models {
             let total = state
                 .totals
                 .get(model)
@@ -136,13 +142,13 @@ impl CapacityTracker {
                 });
             }
         }
-        for model in required_models {
+        for model in &unique_models {
             *state.active.entry((model.clone(), kind)).or_default() += 1;
         }
         Ok(CapacityLease {
             tracker: Arc::clone(self),
             kind,
-            models: required_models.to_vec(),
+            models: unique_models,
         })
     }
 }
@@ -226,5 +232,25 @@ mod tests {
             .unwrap_err();
         assert_eq!(refused.model, model("asr"));
         assert_eq!(refused.kind, WorkKind::Live);
+    }
+
+    #[test]
+    fn duplicate_required_models_take_and_release_one_slot() {
+        let tracker = Arc::new(CapacityTracker::new(BTreeMap::from([(
+            model("asr"),
+            BTreeMap::from([(WorkKind::Live, 1)]),
+        )])));
+        let asr = model("asr");
+        let lease = tracker
+            .try_acquire(WorkKind::Live, &[asr.clone(), asr.clone()])
+            .unwrap();
+        assert_eq!(tracker.free_slots()[&asr][&WorkKind::Live], 0);
+        assert!(
+            tracker
+                .try_acquire(WorkKind::Live, std::slice::from_ref(&asr))
+                .is_err()
+        );
+        drop(lease);
+        assert_eq!(tracker.free_slots()[&asr][&WorkKind::Live], 1);
     }
 }

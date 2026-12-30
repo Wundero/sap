@@ -252,7 +252,7 @@ fn select_replicas(
     if existing.len() > target {
         let mut pool = existing;
         while selected.len() < target {
-            let next = pick_spread(&pool, &selected, &by_id);
+            let next = pick_replica(&pool, &selected, &by_id, requests);
             selected.push(next.id.clone());
             pool.retain(|advertisement| advertisement.id != next.id);
         }
@@ -268,7 +268,7 @@ fn select_replicas(
             .filter(|advertisement| !selected.contains(&advertisement.id))
             .collect();
         while selected.len() < target {
-            let next = pick_spread(&pool, &selected, &by_id);
+            let next = pick_replica(&pool, &selected, &by_id, requests);
             selected.push(next.id.clone());
             pool.retain(|advertisement| advertisement.id != next.id);
         }
@@ -277,18 +277,28 @@ fn select_replicas(
     selected
 }
 
-fn pick_spread<'a>(
+fn pick_replica<'a>(
     pool: &[&'a crate::state::NodeAdvertisement],
     selected: &[NodeId],
     by_id: &BTreeMap<&NodeId, &'a crate::state::NodeAdvertisement>,
+    requests: &BTreeMap<ModelKey, ModelRequirements>,
 ) -> &'a crate::state::NodeAdvertisement {
     pool.iter()
         .copied()
         .min_by(|left, right| {
+            let left_loaded = requests
+                .keys()
+                .filter(|model| left.loaded_models.contains(*model))
+                .count();
+            let right_loaded = requests
+                .keys()
+                .filter(|model| right.loaded_models.contains(*model))
+                .count();
             let left_zone = selected_zone_count(left, selected, by_id);
             let right_zone = selected_zone_count(right, selected, by_id);
-            left_zone
-                .cmp(&right_zone)
+            right_loaded
+                .cmp(&left_loaded)
+                .then_with(|| left_zone.cmp(&right_zone))
                 .then_with(|| left.id.cmp(&right.id))
         })
         .expect("replica pool is non-empty while target is not reached")
@@ -313,9 +323,14 @@ fn selected_zone_count(
 ///
 /// A draining node neither loads nor unloads because it keeps its loaded models until
 /// it leaves. When a model is no longer assigned locally, unloading waits until every
-/// planned replacement has loaded it so a new copy exists before the old one disappears.
+/// planned replacement has loaded its whole colocated pipeline so a complete new copy
+/// exists before any part of the old one disappears.
 #[must_use]
-pub fn rebalance_for_local(state: &ClusterState, plan: &PlacementPlan) -> RebalancePlan {
+pub fn rebalance_for_local(
+    state: &ClusterState,
+    plan: &PlacementPlan,
+    now_ms: u64,
+) -> RebalancePlan {
     let local = state.local_node();
     let advertisement = state.local_advertisement();
     if advertisement.draining {
@@ -325,7 +340,7 @@ pub fn rebalance_for_local(state: &ClusterState, plan: &PlacementPlan) -> Rebala
     let desired = plan.desired_for(local);
     let unload = loaded
         .difference(&desired)
-        .filter(|model| can_unload(state, plan, model))
+        .filter(|model| can_unload(state, plan, now_ms, model))
         .cloned()
         .collect();
     RebalancePlan {
@@ -334,17 +349,32 @@ pub fn rebalance_for_local(state: &ClusterState, plan: &PlacementPlan) -> Rebala
     }
 }
 
-fn can_unload(state: &ClusterState, plan: &PlacementPlan, model: &ModelKey) -> bool {
+fn can_unload(state: &ClusterState, plan: &PlacementPlan, now_ms: u64, model: &ModelKey) -> bool {
     let Some(placement) = plan.placement(model) else {
         return true;
     };
     if placement.is_empty() {
         return true;
     }
+    let replacement_nodes: BTreeSet<&NodeId> = placement.nodes.iter().collect();
+    let colocated: Vec<&ModelKey> = plan
+        .placements
+        .iter()
+        .filter(|(_, candidate)| {
+            candidate.nodes.len() == placement.nodes.len()
+                && candidate
+                    .nodes
+                    .iter()
+                    .all(|node| replacement_nodes.contains(node))
+        })
+        .map(|(candidate, _)| candidate)
+        .collect();
     placement.nodes.iter().all(|node| {
-        state
-            .loaded_models(node)
-            .is_some_and(|loaded| loaded.contains(model))
+        state.loaded_models(node, now_ms).is_some_and(|loaded| {
+            colocated
+                .iter()
+                .all(|candidate| loaded.contains(*candidate))
+        })
     })
 }
 
@@ -489,7 +519,7 @@ mod tests {
     fn joining_node_does_not_move_loaded_pipeline() {
         let single = state(node("a", 8_192, 8_192));
         let plan = compute_placement(&single, 100, &requests());
-        let local_plan = rebalance_for_local(&single, &plan);
+        let local_plan = rebalance_for_local(&single, &plan, 100);
         assert_eq!(local_plan.load.len(), 3);
         assert!(local_plan.unload.is_empty());
 
@@ -517,7 +547,7 @@ mod tests {
         let b_id = NodeId::from_endpoint_id(second_key.public());
         assert!(plan.desired_for(&b_id).is_empty());
         assert_eq!(
-            rebalance_for_local(&joined, &plan),
+            rebalance_for_local(&joined, &plan, 100),
             RebalancePlan::default()
         );
 
@@ -588,7 +618,7 @@ mod tests {
         }
         let after = compute_placement(&view, 120, &two_models);
         assert_eq!(after, plan, "high load must not move a model");
-        assert!(rebalance_for_local(&view, &after).unload.is_empty());
+        assert!(rebalance_for_local(&view, &after, 120).unload.is_empty());
     }
 
     #[test]
@@ -941,7 +971,7 @@ mod tests {
             after, before,
             "load or joining nodes must not move replicas"
         );
-        assert!(rebalance_for_local(&view, &after).unload.is_empty());
+        assert!(rebalance_for_local(&view, &after, 120).unload.is_empty());
     }
 
     #[test]
@@ -1010,7 +1040,7 @@ mod tests {
         let plan = compute_placement(&view, 100, &requests);
         assert_eq!(plan.desired_for(&peer_id), BTreeSet::from([model.clone()]));
         assert!(plan.desired_for(&local_id).is_empty());
-        let waiting = rebalance_for_local(&view, &plan);
+        let waiting = rebalance_for_local(&view, &plan, 100);
         assert!(
             waiting.unload.is_empty(),
             "old copy must stay loaded until the replacement loads"
@@ -1019,7 +1049,178 @@ mod tests {
         add_peer(&mut view, 2, "b", None, 8_192, 2, |peer| {
             peer.loaded_models.insert(model.clone());
         });
-        let ready = rebalance_for_local(&view, &plan);
+        let ready = rebalance_for_local(&view, &plan, 100);
         assert_eq!(ready.unload, vec![model]);
+    }
+
+    #[test]
+    fn multi_model_pipeline_unload_waits_for_complete_replacement() {
+        let asr = ModelKey::new("asr", "1");
+        let tts = ModelKey::new("tts", "1");
+        let mut local = node("a", 128, 0);
+        local.loaded_models.extend([asr.clone(), tts.clone()]);
+        let mut view = state(local);
+        let peer_id = add_peer(&mut view, 2, "b", None, 8_192, 1, |peer| {
+            peer.desired_models.extend([
+                (
+                    asr.clone(),
+                    ModelRequirements {
+                        memory_mb: 256,
+                        gpu_memory_mb: 0,
+                        policy: ModelPolicy::default(),
+                    },
+                ),
+                (
+                    tts.clone(),
+                    ModelRequirements {
+                        memory_mb: 256,
+                        gpu_memory_mb: 0,
+                        policy: ModelPolicy::default(),
+                    },
+                ),
+            ]);
+            peer.loaded_models.insert(asr.clone());
+        });
+        let requests = view.desired_models(100);
+        let plan = compute_placement(&view, 100, &requests);
+        assert_eq!(plan.placement(&asr).unwrap().nodes, vec![peer_id.clone()]);
+        assert_eq!(plan.placement(&tts).unwrap().nodes, vec![peer_id.clone()]);
+        let waiting = rebalance_for_local(&view, &plan, 100);
+        assert!(
+            waiting.unload.is_empty(),
+            "partial replacement must not let any pipeline model unload"
+        );
+
+        add_peer(&mut view, 2, "b", None, 8_192, 2, |peer| {
+            peer.loaded_models.extend([asr.clone(), tts.clone()]);
+        });
+        let ready = rebalance_for_local(&view, &plan, 100);
+        assert_eq!(ready.unload, vec![asr, tts]);
+    }
+
+    #[test]
+    fn conflicting_pipeline_policies_converge_without_violating_minimums() {
+        let mut view = state(node("a", 8_192, 0));
+        add_peer(&mut view, 2, "b", None, 8_192, 1, |_| {});
+        add_peer(&mut view, 3, "c", None, 8_192, 1, |_| {});
+        add_peer(&mut view, 4, "d", None, 8_192, 1, |_| {});
+        let a = ModelKey::new("asr", "1");
+        let b = ModelKey::new("tts", "1");
+        let make = |policy| ModelRequirements {
+            memory_mb: 256,
+            gpu_memory_mb: 0,
+            policy,
+        };
+        let requests = BTreeMap::from([
+            (a.clone(), make(ModelPolicy::fixed(2))),
+            (b.clone(), make(ModelPolicy::new(1, ReplicaCount::Fixed(3)))),
+        ]);
+        let plan = compute_placement(&view, 100, &requests);
+        assert_eq!(plan.placement(&a).unwrap().nodes.len(), 2);
+        assert_eq!(
+            plan.placement(&a).unwrap().nodes,
+            plan.placement(&b).unwrap().nodes
+        );
+
+        let conflicting = BTreeMap::from([
+            (a.clone(), make(ModelPolicy::fixed(2))),
+            (b.clone(), make(ModelPolicy::fixed(1))),
+        ]);
+        let plan = compute_placement(&view, 100, &conflicting);
+        assert_eq!(plan.placement(&a).unwrap().nodes.len(), 2);
+        assert_eq!(
+            plan.placement(&a).unwrap().nodes,
+            plan.placement(&b).unwrap().nodes
+        );
+
+        let all = BTreeMap::from([
+            (a.clone(), make(ModelPolicy::all_capable())),
+            (b.clone(), make(ModelPolicy::fixed(2))),
+        ]);
+        let plan = compute_placement(&view, 100, &all);
+        assert_eq!(plan.placement(&a).unwrap().nodes.len(), 2);
+        assert_eq!(
+            plan.placement(&a).unwrap().nodes,
+            plan.placement(&b).unwrap().nodes
+        );
+    }
+
+    #[test]
+    fn trimming_excess_replicas_prefers_more_loaded_models_then_zones() {
+        let asr = ModelKey::new("asr", "1");
+        let tts = ModelKey::new("tts", "1");
+        let mut local = node("a", 8_192, 0);
+        local.zone = Some("zone-a".into());
+        local.loaded_models.extend([asr.clone(), tts.clone()]);
+        let local_id = local.id.clone();
+        let mut view = state(local);
+        let b_id = add_peer(&mut view, 2, "b", Some("zone-a"), 8_192, 1, |peer| {
+            peer.loaded_models.insert(asr.clone());
+        });
+        let c_id = add_peer(&mut view, 3, "c", Some("zone-b"), 8_192, 1, |peer| {
+            peer.loaded_models.insert(tts.clone());
+        });
+        let requests = BTreeMap::from([
+            (
+                asr,
+                ModelRequirements {
+                    memory_mb: 256,
+                    gpu_memory_mb: 0,
+                    policy: ModelPolicy::fixed(2),
+                },
+            ),
+            (
+                tts,
+                ModelRequirements {
+                    memory_mb: 256,
+                    gpu_memory_mb: 0,
+                    policy: ModelPolicy::fixed(2),
+                },
+            ),
+        ]);
+        let plan = compute_placement(&view, 100, &requests);
+        let nodes = plan.primary(&ModelKey::new("asr", "1"));
+        let replicas = plan
+            .placement(&ModelKey::new("asr", "1"))
+            .unwrap()
+            .nodes
+            .clone();
+        assert_eq!(replicas.len(), 2);
+        assert!(replicas.contains(&local_id), "most loaded node must stay");
+        assert!(replicas.contains(&c_id), "zone spread must beat node id");
+        assert!(!replicas.contains(&b_id));
+        assert_eq!(nodes, replicas.first());
+    }
+
+    #[test]
+    fn stale_replacement_loaded_models_are_not_trusted() {
+        let model = ModelKey::new("asr", "1");
+        let mut shrunk = node("a", 128, 0);
+        shrunk.loaded_models.insert(model.clone());
+        let mut view = state(shrunk);
+        let peer_id = add_peer(&mut view, 2, "b", None, 8_192, 1, |peer| {
+            peer.desired_models.insert(
+                model.clone(),
+                ModelRequirements {
+                    memory_mb: 256,
+                    gpu_memory_mb: 0,
+                    policy: ModelPolicy::default(),
+                },
+            );
+            peer.loaded_models.insert(model.clone());
+        });
+        let requests = view.desired_models(100);
+        let plan = compute_placement(&view, 100, &requests);
+        assert_eq!(plan.primary(&model), Some(&peer_id));
+        assert!(
+            rebalance_for_local(&view, &plan, 500)
+                .unload
+                .contains(&model),
+            "fresh replacement load should unblock unload"
+        );
+        assert!(
+            rebalance_for_local(&view, &plan, 2_000).unload.is_empty(),
+            "stale peer advertisement must not unblock unload"
+        );
     }
 }

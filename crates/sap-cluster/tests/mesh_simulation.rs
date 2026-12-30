@@ -314,7 +314,11 @@ fn replicas_spread_across_zones_and_stay_put_across_load_and_joins() {
     });
     let stable = mesh.plan(&live);
     assert_eq!(stable, plan, "load changes must not move replicas");
-    assert!(rebalance_for_local(&mesh.view, &stable).unload.is_empty());
+    assert!(
+        rebalance_for_local(&mesh.view, &stable, mesh.now())
+            .unload
+            .is_empty()
+    );
 
     let (byte, mut newcomer) = pipeline_node(7, Some("zone-d"), &live, policy);
     newcomer.id = id(byte);
@@ -449,12 +453,12 @@ fn fit_loss_loads_replacement_before_unloading() {
     let mut mesh = Mesh::new(vec![(1, local), (2, peer)]);
     let plan = mesh.plan(&live);
     assert_eq!(plan.placement(&live).unwrap().nodes, vec![id(2)]);
-    let waiting = rebalance_for_local(&mesh.view, &plan);
+    let waiting = rebalance_for_local(&mesh.view, &plan, mesh.now());
     assert!(waiting.unload.is_empty());
     mesh.update(&id(2), |ad| {
         ad.loaded_models.insert(live.clone());
     });
-    let ready = rebalance_for_local(&mesh.view, &plan);
+    let ready = rebalance_for_local(&mesh.view, &plan, mesh.now());
     assert_eq!(ready.unload, vec![live]);
 }
 

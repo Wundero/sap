@@ -27,6 +27,9 @@ from pathlib import Path
 USER_AGENT = "sap-asr-eval-pilot/1"
 
 ALLOWED_USES = ("evaluation", "tuning", "training", "speaker_identification")
+MAX_KEYTERMS = 128
+MAX_KEYTERM_CHARS = 128
+MAX_KEYTERMS_TOTAL_CHARS = 2048
 
 # FLEURS dev/test TSV columns. Column 0 is the sentence id shared across
 # languages, not a speaker id; FLEURS does not publish speaker ids.
@@ -2071,7 +2074,8 @@ def acquire_synthetic_keyterms(source, data_dir):
         noise = spec.get("noise", "clean")
         audio_mode = spec.get("audio", "tone")
         local_clip = data_dir / "clips" / f"{item_id}.wav"
-        if local_clip.is_file():
+        placeholder = not local_clip.is_file()
+        if not placeholder:
             audio = local_clip.read_bytes()
             audio_origin_note = f"local reviewed clip clips/{item_id}.wav"
         else:
@@ -2089,6 +2093,8 @@ def acquire_synthetic_keyterms(source, data_dir):
         extra["recording_source"] = ["synthetic"]
         extra.setdefault("speech", ["synthetic_keyterm_script"])
         extra["keyterm_kind"] = [kind]
+        if placeholder:
+            extra["placeholder_audio"] = ["true"]
         tags["extra"] = extra
         item = {
             "id": item_id,
@@ -2109,7 +2115,7 @@ def acquire_synthetic_keyterms(source, data_dir):
             },
             "license": license_info,
             "reference": {
-                "kind": "human_verified",
+                "kind": "model_generated" if placeholder else "human_verified",
                 "segments": [{"language": language, "text": text}],
             },
             "keyterms": {"kind": kind, "terms": terms},
@@ -2149,8 +2155,13 @@ def validate_keyterms_item(item, segments):
     terms = keyterms.get("terms")
     if not isinstance(terms, list) or not terms:
         raise RuntimeError(f"item {item['id']!r} keyterms.terms must not be empty")
+    if len(terms) > MAX_KEYTERMS:
+        raise RuntimeError(
+            f"item {item['id']!r} has more than {MAX_KEYTERMS} keyterms"
+        )
     reference_text = " ".join(segment.get("text", "") for segment in segments)
     seen = set()
+    total_chars = 0
     for entry in terms:
         if isinstance(entry, str):
             term, alternates = entry, []
@@ -2160,6 +2171,9 @@ def validate_keyterms_item(item, segments):
             raise RuntimeError(f"item {item['id']!r} has invalid keyterm entry")
         if not isinstance(term, str) or not term.strip():
             raise RuntimeError(f"item {item['id']!r} has an empty keyterm")
+        if len(term) > MAX_KEYTERM_CHARS:
+            raise RuntimeError(f"item {item['id']!r} keyterm exceeds character limit")
+        total_chars += len(term)
         key = term.strip().lower()
         if key in seen:
             raise RuntimeError(f"item {item['id']!r} repeats keyterm {term!r}")
@@ -2169,6 +2183,28 @@ def validate_keyterms_item(item, segments):
         ):
             raise RuntimeError(
                 f"item {item['id']!r} keyterm alternates must be non-empty strings"
+            )
+        alternate_seen = set()
+        for alternate in alternates:
+            if len(alternate) > MAX_KEYTERM_CHARS:
+                raise RuntimeError(
+                    f"item {item['id']!r} alternate keyterm spelling exceeds character limit"
+                )
+            total_chars += len(alternate)
+            normalized_alternate = alternate.strip().lower()
+            if normalized_alternate == key:
+                raise RuntimeError(
+                    f"item {item['id']!r} repeats a keyterm as its alternate spelling"
+                )
+            if normalized_alternate in alternate_seen:
+                raise RuntimeError(
+                    f"item {item['id']!r} repeats an alternate keyterm spelling"
+                )
+            alternate_seen.add(normalized_alternate)
+        if total_chars > MAX_KEYTERMS_TOTAL_CHARS:
+            raise RuntimeError(
+                f"item {item['id']!r} keyterms total length exceeds "
+                f"{MAX_KEYTERMS_TOTAL_CHARS} characters"
             )
         if kind == "distractor" and (
             _contains_term_sequence(reference_text, term)
@@ -2391,9 +2427,21 @@ def validate_generated_manifest(manifest, data_dir=None):
             )
         session_splits[session] = split
         reference = item.get("reference", {})
-        if reference.get("kind") != "human_verified":
+        placeholder_audio = "placeholder_audio" in (
+            (item.get("tags") or {}).get("extra") or {}
+        )
+        reference_kind = reference.get("kind")
+        if reference_kind not in ("human_verified", "model_generated"):
             raise RuntimeError(
-                f"item {item_id!r} reference is not human_verified"
+                f"item {item_id!r} reference must be human_verified or model_generated"
+            )
+        if placeholder_audio and reference_kind != "model_generated":
+            raise RuntimeError(
+                f"item {item_id!r} placeholder audio must use model_generated reference"
+            )
+        if reference_kind == "model_generated" and not placeholder_audio:
+            raise RuntimeError(
+                f"item {item_id!r} model_generated reference must be placeholder_audio, not human_verified"
             )
         for key, values in ((item.get("tags") or {}).get("extra") or {}).items():
             if not key.strip() or not values or any(

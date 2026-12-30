@@ -59,9 +59,12 @@
               {
                 "term": "CBT",
                 "alternates": [
-                  "see BT",
-                  "Mara Solis"
+                  "see BT"
                 ]
+              },
+              {
+                "term": "Mara Solis",
+                "alternates": []
               }
             ]
           }
@@ -134,9 +137,12 @@
               {
                 "term": "TCC",
                 "alternates": [
-                  "thérapie cognitivo-comportementale",
-                  "Camille Laurent"
+                  "thérapie cognitivo-comportementale"
                 ]
+              },
+              {
+                "term": "Camille Laurent",
+                "alternates": []
               }
             ]
           }
@@ -209,9 +215,12 @@
               {
                 "term": "TCC",
                 "alternates": [
-                  "terapia cognitivo-conductual",
-                  "Lucía Navarro"
+                  "terapia cognitivo-conductual"
                 ]
+              },
+              {
+                "term": "Lucía Navarro",
+                "alternates": []
               }
             ]
           }

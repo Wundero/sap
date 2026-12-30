@@ -32,6 +32,9 @@
           ],
           "keyterm_kind": [
             "term"
+          ],
+          "placeholder_audio": [
+            "true"
           ]
         }
       },
@@ -49,7 +52,7 @@
         "attribution": "SAP synthetic key-term evaluation fixture; no real patient data"
       },
       "reference": {
-        "kind": "human_verified",
+        "kind": "model_generated",
         "segments": [
           {
             "language": "en",
@@ -90,6 +93,9 @@
           ],
           "keyterm_kind": [
             "term"
+          ],
+          "placeholder_audio": [
+            "true"
           ]
         }
       },
@@ -107,7 +113,7 @@
         "attribution": "SAP synthetic key-term evaluation fixture; no real patient data"
       },
       "reference": {
-        "kind": "human_verified",
+        "kind": "model_generated",
         "segments": [
           {
             "language": "en",
@@ -121,9 +127,12 @@
           {
             "term": "CBT",
             "alternates": [
-              "see BT",
-              "Mara Solis"
+              "see BT"
             ]
+          },
+          {
+            "term": "Mara Solis",
+            "alternates": []
           }
         ]
       }
@@ -149,6 +158,9 @@
           ],
           "keyterm_kind": [
             "distractor"
+          ],
+          "placeholder_audio": [
+            "true"
           ]
         }
       },
@@ -166,7 +178,7 @@
         "attribution": "SAP synthetic key-term evaluation fixture; no real patient data"
       },
       "reference": {
-        "kind": "human_verified",
+        "kind": "model_generated",
         "segments": [
           {
             "language": "en",
@@ -205,6 +217,9 @@
           ],
           "keyterm_kind": [
             "distractor"
+          ],
+          "placeholder_audio": [
+            "true"
           ]
         }
       },
@@ -222,7 +237,7 @@
         "attribution": "SAP synthetic key-term evaluation fixture; no real patient data"
       },
       "reference": {
-        "kind": "human_verified",
+        "kind": "model_generated",
         "segments": [
           {
             "language": "en",
@@ -263,6 +278,9 @@
           ],
           "keyterm_kind": [
             "term"
+          ],
+          "placeholder_audio": [
+            "true"
           ]
         }
       },
@@ -280,7 +298,7 @@
         "attribution": "SAP synthetic key-term evaluation fixture; no real patient data"
       },
       "reference": {
-        "kind": "human_verified",
+        "kind": "model_generated",
         "segments": [
           {
             "language": "fr",
@@ -321,6 +339,9 @@
           ],
           "keyterm_kind": [
             "term"
+          ],
+          "placeholder_audio": [
+            "true"
           ]
         }
       },
@@ -338,7 +359,7 @@
         "attribution": "SAP synthetic key-term evaluation fixture; no real patient data"
       },
       "reference": {
-        "kind": "human_verified",
+        "kind": "model_generated",
         "segments": [
           {
             "language": "fr",
@@ -352,9 +373,12 @@
           {
             "term": "TCC",
             "alternates": [
-              "thérapie cognitivo-comportementale",
-              "Camille Laurent"
+              "thérapie cognitivo-comportementale"
             ]
+          },
+          {
+            "term": "Camille Laurent",
+            "alternates": []
           }
         ]
       }
@@ -380,6 +404,9 @@
           ],
           "keyterm_kind": [
             "distractor"
+          ],
+          "placeholder_audio": [
+            "true"
           ]
         }
       },
@@ -397,7 +424,7 @@
         "attribution": "SAP synthetic key-term evaluation fixture; no real patient data"
       },
       "reference": {
-        "kind": "human_verified",
+        "kind": "model_generated",
         "segments": [
           {
             "language": "fr",
@@ -436,6 +463,9 @@
           ],
           "keyterm_kind": [
             "distractor"
+          ],
+          "placeholder_audio": [
+            "true"
           ]
         }
       },
@@ -453,7 +483,7 @@
         "attribution": "SAP synthetic key-term evaluation fixture; no real patient data"
       },
       "reference": {
-        "kind": "human_verified",
+        "kind": "model_generated",
         "segments": [
           {
             "language": "fr",
@@ -494,6 +524,9 @@
           ],
           "keyterm_kind": [
             "term"
+          ],
+          "placeholder_audio": [
+            "true"
           ]
         }
       },
@@ -511,7 +544,7 @@
         "attribution": "SAP synthetic key-term evaluation fixture; no real patient data"
       },
       "reference": {
-        "kind": "human_verified",
+        "kind": "model_generated",
         "segments": [
           {
             "language": "es",
@@ -552,6 +585,9 @@
           ],
           "keyterm_kind": [
             "term"
+          ],
+          "placeholder_audio": [
+            "true"
           ]
         }
       },
@@ -569,7 +605,7 @@
         "attribution": "SAP synthetic key-term evaluation fixture; no real patient data"
       },
       "reference": {
-        "kind": "human_verified",
+        "kind": "model_generated",
         "segments": [
           {
             "language": "es",
@@ -583,9 +619,12 @@
           {
             "term": "TCC",
             "alternates": [
-              "terapia cognitivo-conductual",
-              "Lucía Navarro"
+              "terapia cognitivo-conductual"
             ]
+          },
+          {
+            "term": "Lucía Navarro",
+            "alternates": []
           }
         ]
       }
@@ -611,6 +650,9 @@
           ],
           "keyterm_kind": [
             "distractor"
+          ],
+          "placeholder_audio": [
+            "true"
           ]
         }
       },
@@ -628,7 +670,7 @@
         "attribution": "SAP synthetic key-term evaluation fixture; no real patient data"
       },
       "reference": {
-        "kind": "human_verified",
+        "kind": "model_generated",
         "segments": [
           {
             "language": "es",
@@ -667,6 +709,9 @@
           ],
           "keyterm_kind": [
             "distractor"
+          ],
+          "placeholder_audio": [
+            "true"
           ]
         }
       },
@@ -684,7 +729,7 @@
         "attribution": "SAP synthetic key-term evaluation fixture; no real patient data"
       },
       "reference": {
-        "kind": "human_verified",
+        "kind": "model_generated",
         "segments": [
           {
             "language": "es",

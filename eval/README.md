@@ -428,12 +428,15 @@ python3 eval/tools/acquire_pilot.py \
 ```
 
 The spec uses original synthetic scripts and terms (medicines, therapy abbreviations
-and names), with no real patient names or recordings. The generated audio is small
-deterministic placeholder tone/noise/silence for pipeline wiring, not speech. To measure
-real synthetic or recorded speech, generate clips manually (for example with a local TTS
-or recorded actor), review each transcript and term list, place 16 kHz mono PCM16 WAV
-clips under `<data-dir>/clips/<item-id>.wav`, bump `corpus_version`, and rerun the
-acquisition command to publish a new immutable manifest. Do not download bulk data or
+and expansions, and fictional names), with no real patient names or recordings. The
+generated audio is small deterministic placeholder tone/noise/silence for pipeline
+wiring, not speech; placeholder items are tagged `placeholder_audio` and use
+`reference.kind: model_generated`, so reports and gates treat them as unmeasured rather
+than as human-verified clips. To measure real synthetic or recorded speech, generate
+clips manually (for example with a local TTS or recorded actor), review each transcript
+and term list, place 16 kHz mono PCM16 WAV clips under `<data-dir>/clips/<item-id>.wav`,
+bump `corpus_version`, and rerun the acquisition command to publish a new immutable
+manifest. Do not download bulk data or
 use real patient names. Alternatively, edit the spec's `text`/`keyterms` and add
 `audio: "noise"` or `"silence"` for noise/silence distractors as needed. All corpus
 sources record `allowed_uses`; the synthetic source allows `evaluation`, `tuning`, and
@@ -457,7 +460,11 @@ baseline artifact is pending the RTX 4090 measurement; no synthetic result is pr
 as measured. The evaluation gate accepts optional `keyterm_added_terms` and
 `keyterm_added_clip_share` slots in its thresholds JSON; a configured slot fails a model
 whose long-list wrong additions exceed `max`/`max_regression`, and also fails when the
-metric was not measured on the golden set.
+metric was not measured on the golden set. Key-term reports and the gate count expected
+key-term clips with missing or failed long-list results as missing/unmeasured; partial
+results never shrink the denominator silently. Alternate-spelling hints and scoring
+ignore candidate spellings that are already spoken in the reference or are accepted
+spellings of the clip's own expected terms.
 
 ## Manifest
 

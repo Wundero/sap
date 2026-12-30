@@ -37,6 +37,23 @@ terms and a synthetic EN/FR/ES corpus spec/manifest.
   reviewed. `eval/models.keyterms-qwen.json` is the Qwen baseline hook; the real measured
   baseline remains pending hardware/model availability.
 
+## Review follow-ups (PR #180)
+
+- Added-term counting now ignores accepted spellings that occur in the reference or are
+  accepted spellings of the clip's own expected terms, fixing cross-language
+  metformin/metformine false positives with alternate spellings enabled.
+- Key-term metrics and `keyterm_added_summary` track `missing_items`/`expected_items`;
+  missing long-list results fail configured gate slots and count as gate missing items.
+- E2E records failed conditions per item in `e2e_failed_conditions` so passing Own/Long
+  cannot clear a failed None WER check on resume.
+- Rescore recomputes consensus own/long key-term results from stored per-model chunks.
+- Placeholder clips use `model_generated` references plus `placeholder_audio` tags and
+  are excluded from human-verified key-term metrics/gates until reviewed clips replace
+  them. `keyterms-v1` now has genuine alternate expansions and separate fictional-name
+  terms. Rust and Python validation enforce the shared total-character limit, duplicate
+  rules, and distractor terms absent from references; long lists truncate to the shared
+  total-character limit, and latency pairs by item id.
+
 ## Validation
 
 - `cargo test -p sap-asr-eval` covers keyterm metrics, alternate policy, condition

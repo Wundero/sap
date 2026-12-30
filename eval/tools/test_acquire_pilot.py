@@ -1584,7 +1584,9 @@ class SyntheticKeytermCorpusTest(unittest.TestCase):
             self.assertEqual(first["keyterms"]["terms"][0]["term"], "metformin")
             self.assertEqual(first["keyterms"]["terms"][0]["alternates"], ["metformine"])
             self.assertEqual(first["reference"]["segments"][0]["text"], "Take metformin with food.")
+            self.assertEqual(first["reference"]["kind"], "model_generated")
             self.assertIn("synthetic", first["tags"]["extra"]["recording_source"])
+            self.assertIn("placeholder_audio", first["tags"]["extra"])
             path = data_dir / first["audio"]["path"]
             self.assertTrue(path.is_file())
             params, _ = acquire_pilot.read_wave(path)
@@ -1603,6 +1605,8 @@ class SyntheticKeytermCorpusTest(unittest.TestCase):
             (clips / "kt-en-term-01.wav").write_bytes(wav)
             items = acquire_pilot.acquire_synthetic_keyterms(self.keyterm_source(), data_dir)
             self.assertEqual(items[0]["audio"]["sha256"], acquire_pilot.sha256(wav))
+            self.assertEqual(items[0]["reference"]["kind"], "human_verified")
+            self.assertNotIn("placeholder_audio", items[0]["tags"]["extra"])
 
     def test_generated_manifest_rejects_invalid_keyterms_metadata(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1631,6 +1635,27 @@ class SyntheticKeytermCorpusTest(unittest.TestCase):
             bad_kind["items"][0]["keyterms"]["kind"] = "other"
             with self.assertRaisesRegex(RuntimeError, "kind"):
                 acquire_pilot.validate_generated_manifest(bad_kind, data_dir)
+
+            duplicate_alternate = json.loads(json.dumps(manifest))
+            duplicate_alternate["items"][0]["keyterms"]["terms"][0]["alternates"] = [
+                "metformine",
+                "METFORMINE",
+            ]
+            with self.assertRaisesRegex(RuntimeError, "alternate"):
+                acquire_pilot.validate_generated_manifest(duplicate_alternate, data_dir)
+
+            too_many_chars = json.loads(json.dumps(manifest))
+            too_many_chars["items"][0]["keyterms"]["terms"] = [
+                {"term": f"{index:02}" + "x" * 118, "alternates": []}
+                for index in range(20)
+            ]
+            with self.assertRaisesRegex(RuntimeError, "total length"):
+                acquire_pilot.validate_generated_manifest(too_many_chars, data_dir)
+
+            placeholder_human = json.loads(json.dumps(manifest))
+            placeholder_human["items"][0]["reference"]["kind"] = "human_verified"
+            with self.assertRaisesRegex(RuntimeError, "placeholder"):
+                acquire_pilot.validate_generated_manifest(placeholder_human, data_dir)
 
     def test_keyterms_spec_covers_en_fr_es_terms_distractors_and_noise_silence(self):
         repo = Path(__file__).resolve().parents[2]
@@ -1666,6 +1691,18 @@ class SyntheticKeytermCorpusTest(unittest.TestCase):
         self.assertEqual(manifest["version"], spec["corpus_version"])
         for item in manifest["items"]:
             self.assertNotIn("url", item["audio"])
+            self.assertEqual(item["reference"]["kind"], "model_generated")
+            self.assertIn("placeholder_audio", item["tags"]["extra"])
+        names = {"Mara Solis", "Camille Laurent", "Lucía Navarro"}
+        for item in manifest["items"]:
+            if item["id"].endswith("term-02"):
+                terms = item["keyterms"]["terms"]
+                self.assertTrue(any(entry["term"] in names for entry in terms), item["id"])
+                for entry in terms:
+                    for alternate in entry.get("alternates", []):
+                        self.assertNotIn(alternate, names)
+        # A model_generated placeholder is excluded from metrics until a reviewed clip replaces it.
+        self.assertTrue(all(item["reference"]["kind"] != "human_verified" for item in manifest["items"]))
 
 
 if __name__ == "__main__":

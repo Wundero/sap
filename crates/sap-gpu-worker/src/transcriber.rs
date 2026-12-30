@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use sap_domain::{ModelPurpose, Transcript};
 use sap_processing::{
     AudioInput, ModelInfo, TranscribeError, TranscribePolicy, Transcriber, decode_pcm16k,
-    ensure_model_provenance,
+    ensure_model_provenance, expand_keyterms,
 };
 use serde_json::{Value, json};
 
@@ -26,14 +26,7 @@ pub fn pcm16_to_f32_le(pcm: &[i16]) -> Vec<u8> {
 /// Maps request policy biasing fields to the child protocol.
 #[must_use]
 pub fn clip_policy_for(policy: &TranscribePolicy) -> ClipPolicy {
-    let mut keyterms: Vec<String> = policy
-        .keyterms
-        .as_deref()
-        .unwrap_or_default()
-        .iter()
-        .map(sap_domain::KeytermEntry::canonical)
-        .filter(|term| !term.trim().is_empty())
-        .collect();
+    let mut keyterms = expand_keyterms(policy.keyterms.as_deref()).unwrap_or_default();
     keyterms.extend(policy.hints.iter().cloned());
     ClipPolicy {
         language: policy.language.clone(),
@@ -43,12 +36,24 @@ pub fn clip_policy_for(policy: &TranscribePolicy) -> ClipPolicy {
     }
 }
 
+fn leaked_static_languages(languages: &[String]) -> Option<&'static [&'static str]> {
+    if languages.is_empty() {
+        return None;
+    }
+    let leaked: Vec<&'static str> = languages
+        .iter()
+        .map(|language| &*Box::leak(language.clone().into_boxed_str()))
+        .collect();
+    Some(Box::leak(leaked.into_boxed_slice()))
+}
+
 /// `Transcriber` implementation backed by one model in a shared GPU child.
 pub struct GpuTranscriber {
     supervisor: Arc<GpuSupervisor>,
     model_id: String,
     precision: String,
     info: ModelInfo,
+    supported_languages: Option<&'static [&'static str]>,
 }
 
 impl GpuTranscriber {
@@ -60,6 +65,7 @@ impl GpuTranscriber {
         version: impl Into<String>,
         precision: impl Into<String>,
         manifest_id: Option<String>,
+        languages: &[String],
     ) -> Self {
         let model_id = model_id.into();
         let mut info = ModelInfo::new(model_id.clone(), version);
@@ -71,6 +77,7 @@ impl GpuTranscriber {
             model_id,
             precision: precision.into(),
             info,
+            supported_languages: leaked_static_languages(languages),
         }
     }
 }
@@ -104,6 +111,10 @@ impl Transcriber for GpuTranscriber {
 
     fn models(&self) -> Vec<ModelInfo> {
         vec![self.info.clone()]
+    }
+
+    fn supported_languages(&self) -> Option<&'static [&'static str]> {
+        self.supported_languages
     }
 }
 
@@ -144,7 +155,40 @@ mod tests {
         let clip = clip_policy_for(&policy);
         assert_eq!(clip.language.as_deref(), Some("de"));
         assert_eq!(clip.prompt.as_deref(), Some("visit"));
-        assert_eq!(clip.keyterms, vec!["CBT", "see bee tee", "draft"]);
+        assert_eq!(clip.keyterms, vec!["CBT", "see bee tee", "see", "draft"]);
         assert_eq!(clip.hints.len(), 0);
+    }
+
+    #[test]
+    fn languages_are_propagated_to_supported_languages() {
+        let supervisor = Arc::new(GpuSupervisor::new(
+            crate::supervisor::SupervisorConfig::new(crate::ChildCommand::new(
+                "/bin/false",
+                vec![],
+            )),
+        ));
+        let transcriber = GpuTranscriber::new(
+            supervisor,
+            "m",
+            "1",
+            "bf16",
+            None,
+            &["en".to_owned(), "fr".to_owned()],
+        );
+        assert_eq!(transcriber.supported_languages(), Some(&["en", "fr"][..]));
+        let empty = GpuTranscriber::new(
+            Arc::new(GpuSupervisor::new(
+                crate::supervisor::SupervisorConfig::new(crate::ChildCommand::new(
+                    "/bin/false",
+                    vec![],
+                )),
+            )),
+            "m",
+            "1",
+            "bf16",
+            None,
+            &[],
+        );
+        assert!(empty.supported_languages().is_none());
     }
 }

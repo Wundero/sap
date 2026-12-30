@@ -14,6 +14,8 @@ use sap_gpu_worker::protocol::{Clip, LoadedModel, ModelSpec};
 struct FakeEngine {
     log: PathBuf,
     load_delay: Duration,
+    exit_on_load: bool,
+    omit_model_id: Option<String>,
     loaded: Mutex<BTreeMap<String, LoadedModel>>,
 }
 
@@ -42,6 +44,19 @@ impl Engine for FakeEngine {
             "load {} {} {}",
             spec.id, spec.version, spec.precision
         ));
+        if self.exit_on_load {
+            std::process::exit(19);
+        }
+        if self.omit_model_id.as_deref() == Some(spec.id.as_str()) {
+            let loaded = LoadedModel {
+                id: format!("{}-missing", spec.id),
+                version: spec.version.clone(),
+                precision: spec.precision.clone(),
+                backend: Some("fake".into()),
+                device: Some("fake:0".into()),
+            };
+            return Ok(loaded);
+        }
         if !self.load_delay.is_zero() {
             std::thread::sleep(self.load_delay);
         }
@@ -57,6 +72,15 @@ impl Engine for FakeEngine {
             .unwrap()
             .insert(spec.id.clone(), loaded.clone());
         Ok(loaded)
+    }
+
+    fn unload(&self, model: &str) -> Result<(), String> {
+        self.append(&format!("unload {model}"));
+        if self.loaded.lock().unwrap().remove(model).is_some() {
+            Ok(())
+        } else {
+            Err(format!("model '{model}' is not loaded"))
+        }
     }
 
     fn transcribe(&self, model: &str, clip: &Clip) -> Result<Transcript, String> {
@@ -120,7 +144,7 @@ fn transcript(text: &str, clip: &Clip) -> Transcript {
         status: TranscriptStatus::Final,
         language: clip.policy.language.clone(),
         utterances: vec![Utterance {
-            id: uuid::Uuid::default(),
+            id: uuid::Uuid::new_v4(),
             start_ms: 0,
             end_ms: 1_000,
             text: text.to_owned(),
@@ -137,9 +161,20 @@ fn transcript(text: &str, clip: &Clip) -> Transcript {
     }
 }
 
-fn parse_args() -> (PathBuf, Duration) {
+struct ChildArgs {
+    log: PathBuf,
+    load_delay: Duration,
+    exit_before_ready: bool,
+    exit_on_load: bool,
+    omit_model_id: Option<String>,
+}
+
+fn parse_args() -> ChildArgs {
     let mut log = None;
     let mut load_delay_ms = 0_u64;
+    let mut exit_before_ready = false;
+    let mut exit_on_load = false;
+    let mut omit_model_id = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -150,6 +185,9 @@ fn parse_args() -> (PathBuf, Duration) {
                     .and_then(|value| value.parse().ok())
                     .unwrap_or(0);
             }
+            "--exit-before-ready" => exit_before_ready = true,
+            "--exit-on-load" => exit_on_load = true,
+            "--omit-model-id" => omit_model_id = args.next(),
             other => {
                 eprintln!("unknown sap-gpu-test-child argument: {other}");
                 std::process::exit(2);
@@ -160,21 +198,32 @@ fn parse_args() -> (PathBuf, Duration) {
         eprintln!("--log is required");
         std::process::exit(2);
     };
-    (log, Duration::from_millis(load_delay_ms))
+    ChildArgs {
+        log,
+        load_delay: Duration::from_millis(load_delay_ms),
+        exit_before_ready,
+        exit_on_load,
+        omit_model_id,
+    }
 }
 
 fn main() {
-    let (log, load_delay) = parse_args();
-    if let Some(parent) = Path::new(&log).parent() {
+    let args = parse_args();
+    if let Some(parent) = Path::new(&args.log).parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&log) {
+    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&args.log) {
         let _ = writeln!(file, "start pid={}", std::process::id());
         let _ = file.flush();
     }
+    if args.exit_before_ready {
+        std::process::exit(20);
+    }
     let engine = FakeEngine {
-        log,
-        load_delay,
+        log: args.log,
+        load_delay: args.load_delay,
+        exit_on_load: args.exit_on_load,
+        omit_model_id: args.omit_model_id,
         loaded: Mutex::new(BTreeMap::new()),
     };
     let stdin = std::io::stdin();

@@ -123,6 +123,13 @@ pub enum ChildRequest {
         /// Models to load.
         models: Vec<ModelSpec>,
     },
+    /// Unload one model from the child to release its memory.
+    Unload {
+        /// Request correlation identifier.
+        request_id: u64,
+        /// Model id to release.
+        model: String,
+    },
     /// Transcribe one or more clips with a loaded model.
     Transcribe {
         /// Request correlation identifier.
@@ -157,6 +164,13 @@ pub enum ChildResponse {
         request_id: u64,
         /// Models now loaded by the child.
         models: Vec<LoadedModel>,
+    },
+    /// Successful model unload.
+    Unloaded {
+        /// Request correlation identifier.
+        request_id: u64,
+        /// Model id released by the child.
+        model: String,
     },
     /// Transcription response with one result per requested clip.
     Result {
@@ -208,16 +222,35 @@ pub fn write_frame<W: Write, T: Serialize>(writer: &mut W, value: &T) -> std::io
 pub fn read_frame<R: BufRead, T: serde::de::DeserializeOwned>(
     reader: &mut R,
 ) -> std::io::Result<Option<T>> {
+    read_frame_limited(reader, MAX_FRAME_BYTES)
+}
+
+pub(crate) fn read_frame_limited<R: BufRead, T: serde::de::DeserializeOwned>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<Option<T>> {
     let mut line = Vec::new();
-    let read = reader.read_until(b'\n', &mut line)?;
-    if read == 0 {
-        return Ok(None);
-    }
-    if line.len() > MAX_FRAME_BYTES {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("protocol frame exceeds {MAX_FRAME_BYTES} bytes"),
-        ));
+    loop {
+        let buffer = reader.fill_buf()?;
+        if buffer.is_empty() {
+            if line.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        let newline = buffer.iter().position(|byte| *byte == b'\n');
+        let take = newline.map_or(buffer.len(), |index| index + 1);
+        if line.len().saturating_add(take) > max_bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("protocol frame exceeds {max_bytes} bytes"),
+            ));
+        }
+        line.extend_from_slice(&buffer[..take]);
+        reader.consume(take);
+        if newline.is_some() {
+            break;
+        }
     }
     serde_json::from_slice(line.trim_ascii())
         .map(Some)
@@ -258,18 +291,73 @@ pub async fn read_frame_async<
 >(
     reader: &mut R,
 ) -> std::io::Result<Option<T>> {
+    read_frame_async_limited(reader, MAX_FRAME_BYTES).await
+}
+
+pub(crate) async fn read_frame_async_limited<
+    R: AsyncBufRead + Unpin + Send,
+    T: serde::de::DeserializeOwned + Send,
+>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> std::io::Result<Option<T>> {
     let mut line = Vec::new();
-    let read = reader.read_until(b'\n', &mut line).await?;
-    if read == 0 {
-        return Ok(None);
-    }
-    if line.len() > MAX_FRAME_BYTES {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("protocol frame exceeds {MAX_FRAME_BYTES} bytes"),
-        ));
+    loop {
+        let buffer = reader.fill_buf().await?;
+        if buffer.is_empty() {
+            if line.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        let newline = buffer.iter().position(|byte| *byte == b'\n');
+        let take = newline.map_or(buffer.len(), |index| index + 1);
+        if line.len().saturating_add(take) > max_bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("protocol frame exceeds {max_bytes} bytes"),
+            ));
+        }
+        line.extend_from_slice(&buffer[..take]);
+        reader.consume(take);
+        if newline.is_some() {
+            break;
+        }
     }
     serde_json::from_slice(line.trim_ascii())
         .map(Some)
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn bounded_sync_reader_rejects_oversized_frame_without_unbounded_buffering() {
+        let data = vec![b'x'; 1024];
+        let mut reader = Cursor::new(data);
+        let error = read_frame_limited::<_, ChildRequest>(&mut reader, 16).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("exceeds 16"));
+    }
+
+    #[tokio::test]
+    async fn bounded_async_reader_rejects_oversized_frame_without_unbounded_buffering() {
+        let data = vec![b'x'; 1024];
+        let mut reader = tokio::io::BufReader::new(&data[..]);
+        let error = read_frame_async_limited::<_, ChildRequest>(&mut reader, 16)
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+        assert!(error.to_string().contains("exceeds 16"));
+    }
+
+    #[test]
+    fn frame_round_trip_handles_empty_input_as_eof() {
+        let mut reader = Cursor::new(Vec::<u8>::new());
+        let frame: Option<ChildRequest> = read_frame_limited(&mut reader, 16).unwrap();
+        assert!(frame.is_none());
+    }
 }

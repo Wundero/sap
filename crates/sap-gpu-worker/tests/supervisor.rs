@@ -276,3 +276,182 @@ async fn per_model_isolation_gives_each_model_its_own_child() {
     assert_eq!(log_count(&log, "load second"), 1);
     supervisor.shutdown().await;
 }
+
+#[tokio::test]
+async fn child_exiting_before_ready_is_reported_and_reaped() {
+    let temp = TempDir::new().unwrap();
+    let log = temp.path().join("child.log");
+    let supervisor = GpuSupervisor::new(config(&log, &["--exit-before-ready"]));
+    let error = supervisor.ensure_model(spec()).await.unwrap_err();
+    assert!(error.to_string().contains("exited before Ready"), "{error}");
+    let health = supervisor.health_snapshot();
+    assert_eq!(health.crashes_total, 1);
+    assert_eq!(health.requests_total, 0);
+    assert_eq!(health.failures_total, 0);
+    assert!(!health.healthy || health.consecutive_crashes == 1);
+    assert!(!health.models["asr"].loaded);
+    assert!(
+        health.models["asr"]
+            .last_error
+            .as_deref()
+            .is_some_and(|message| message.contains("exited before Ready"))
+    );
+    let pids = started_pids(&log);
+    assert_eq!(pids.len(), 1);
+    assert!(!Path::new("/proc").join(pids[0].to_string()).exists());
+}
+
+#[tokio::test]
+async fn child_exiting_during_load_is_reported_and_reaped() {
+    let temp = TempDir::new().unwrap();
+    let log = temp.path().join("child.log");
+    let supervisor = GpuSupervisor::new(config(&log, &["--exit-on-load"]));
+    let error = supervisor.ensure_model(spec()).await.unwrap_err();
+    assert!(error.to_string().contains("transport"), "{error}");
+    let health = supervisor.health_snapshot();
+    assert_eq!(health.crashes_total, 1);
+    assert!(!health.models["asr"].loaded);
+    assert!(health.models["asr"].last_error.is_some());
+    let pids = started_pids(&log);
+    assert_eq!(pids.len(), 1);
+    assert!(!Path::new("/proc").join(pids[0].to_string()).exists());
+}
+
+#[tokio::test]
+async fn loaded_response_missing_model_restores_state_and_stops_child() {
+    let temp = TempDir::new().unwrap();
+    let log = temp.path().join("child.log");
+    let supervisor = GpuSupervisor::new(config(&log, &["--omit-model-id", "second"]));
+    supervisor.ensure_model(spec()).await.unwrap();
+    let mut second = spec();
+    second.id = "second".into();
+    second.weights_path = PathBuf::from("/models/second.gguf");
+    let error = supervisor.ensure_model(second).await.unwrap_err();
+    assert!(
+        error.to_string().contains("did not report loaded model"),
+        "{error}"
+    );
+    let health = supervisor.health_snapshot();
+    assert!(!health.models["asr"].loaded);
+    assert!(!health.models["second"].loaded);
+    let pids = started_pids(&log);
+    assert_eq!(pids.len(), 1);
+    assert!(!Path::new("/proc").join(pids[0].to_string()).exists());
+    assert_eq!(supervisor.health_snapshot().crashes_total, 1);
+
+    supervisor.ensure_model(spec()).await.unwrap();
+    assert!(supervisor.health_snapshot().models["asr"].loaded);
+    assert_eq!(log_count(&log, "load asr"), 2);
+    assert_eq!(
+        log_count(&log, "load second"),
+        1,
+        "failed model must be restored out of the child load set"
+    );
+    supervisor.shutdown().await;
+}
+
+#[tokio::test]
+async fn normal_per_clip_error_updates_health_without_crash_or_double_count() {
+    let temp = TempDir::new().unwrap();
+    let log = temp.path().join("child.log");
+    let supervisor = GpuSupervisor::new(config(&log, &[]));
+    supervisor.ensure_model(spec()).await.unwrap();
+    let results = supervisor
+        .transcribe_batch("asr", vec![clip(b"ok"), clip(b"ERROR")])
+        .await
+        .unwrap();
+    assert_eq!(clip_text(results[0].as_ref().unwrap()), "ok");
+    assert_eq!(results[1].as_ref().unwrap_err(), "fake transcribe error");
+    let health = supervisor.health_snapshot();
+    assert!(health.healthy);
+    assert_eq!(health.crashes_total, 0);
+    assert_eq!(health.failures_total, 1);
+    assert_eq!(health.requests_total, 1);
+    assert!(health.models["asr"].loaded);
+    assert_eq!(
+        health.models["asr"].last_error.as_deref(),
+        Some("fake transcribe error")
+    );
+
+    let transcript = supervisor
+        .transcribe("asr", b"after".to_vec(), ClipPolicy::default())
+        .await
+        .unwrap();
+    assert_eq!(clip_text(&transcript), "after");
+    let health = supervisor.health_snapshot();
+    assert_eq!(health.requests_total, 2);
+    assert_eq!(health.failures_total, 1);
+    assert_eq!(health.models["asr"].last_error, None);
+
+    let error = supervisor
+        .transcribe("asr", b"ERROR".to_vec(), ClipPolicy::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, sap_gpu_worker::GpuError::Clip(_)));
+    let health = supervisor.health_snapshot();
+    assert_eq!(health.requests_total, 3);
+    assert_eq!(health.failures_total, 2);
+    assert_eq!(health.crashes_total, 0);
+    assert!(health.models["asr"].loaded);
+    supervisor.shutdown().await;
+}
+
+#[tokio::test]
+async fn unload_releases_shared_and_per_model_children_and_updates_health() {
+    let temp = TempDir::new().unwrap();
+    let log = temp.path().join("child.log");
+    let supervisor = GpuSupervisor::new(config(&log, &[]));
+    supervisor.ensure_model(spec()).await.unwrap();
+    let mut second = spec();
+    second.id = "second".into();
+    second.weights_path = PathBuf::from("/models/second.gguf");
+    supervisor.ensure_model(second.clone()).await.unwrap();
+    assert_eq!(started_pids(&log).len(), 1);
+
+    supervisor.unload_model("asr").await.unwrap();
+    assert_eq!(log_count(&log, "unload asr"), 1);
+    let health = supervisor.health_snapshot();
+    assert!(!health.models["asr"].loaded);
+    assert!(health.models["second"].loaded);
+    assert!(matches!(
+        supervisor
+            .transcribe_batch("asr", vec![clip(b"x")])
+            .await
+            .unwrap_err(),
+        sap_gpu_worker::GpuError::ModelNotLoaded(_)
+    ));
+    let transcript = supervisor
+        .transcribe("second", b"still".to_vec(), ClipPolicy::default())
+        .await
+        .unwrap();
+    assert_eq!(clip_text(&transcript), "still");
+    assert_eq!(started_pids(&log).len(), 1);
+
+    supervisor.unload_model("second").await.unwrap();
+    assert_eq!(log_count(&log, "unload second"), 1);
+    assert!(!supervisor.health_snapshot().models["second"].loaded);
+    let pids = started_pids(&log);
+    assert_eq!(pids.len(), 1);
+    assert!(!Path::new("/proc").join(pids[0].to_string()).exists());
+    supervisor.shutdown().await;
+
+    let temp = TempDir::new().unwrap();
+    let log = temp.path().join("per-model.log");
+    let mut config = config(&log, &[]);
+    config.isolation = IsolationMode::PerModel;
+    let supervisor = GpuSupervisor::new(config);
+    supervisor.ensure_model(spec()).await.unwrap();
+    supervisor.ensure_model(second).await.unwrap();
+    let pids = started_pids(&log);
+    assert_eq!(pids.len(), 2);
+    supervisor.unload_model("asr").await.unwrap();
+    assert!(!supervisor.health_snapshot().models["asr"].loaded);
+    assert!(supervisor.health_snapshot().models["second"].loaded);
+    assert!(!Path::new("/proc").join(pids[0].to_string()).exists());
+    let transcript = supervisor
+        .transcribe("second", b"other".to_vec(), ClipPolicy::default())
+        .await
+        .unwrap();
+    assert_eq!(clip_text(&transcript), "other");
+    supervisor.shutdown().await;
+}

@@ -23,6 +23,13 @@ pub trait Engine: Send + Sync {
     /// stays alive and reports the failure to the parent.
     fn load(&self, spec: &ModelSpec) -> Result<LoadedModel, String>;
 
+    /// Unloads a model, releasing its GPU memory.
+    ///
+    /// # Errors
+    ///
+    /// Returns a plain error message when the model is not loaded or cannot be released.
+    fn unload(&self, model: &str) -> Result<(), String>;
+
     /// Transcribes one clip with a loaded model.
     ///
     /// # Errors
@@ -78,6 +85,16 @@ pub fn run_child_loop<E: Engine + ?Sized, R: BufRead, W: Write>(
                         message,
                     },
                 );
+                write_frame(writer, &response)?;
+            }
+            ChildRequest::Unload { request_id, model } => {
+                let response = match engine.unload(&model) {
+                    Ok(()) => ChildResponse::Unloaded { request_id, model },
+                    Err(message) => ChildResponse::Error {
+                        request_id: Some(request_id),
+                        message,
+                    },
+                };
                 write_frame(writer, &response)?;
             }
             ChildRequest::Transcribe {

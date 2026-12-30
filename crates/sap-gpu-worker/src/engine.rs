@@ -47,7 +47,7 @@ fn timestamp(value: i64) -> u64 {
 #[cfg(any(test, feature = "engine"))]
 fn canonical_word(word: &WordRow) -> Word {
     Word {
-        id: Uuid::default(),
+        id: Uuid::new_v4(),
         start_ms: timestamp(word.start_ms),
         end_ms: timestamp(word.end_ms),
         text: word.text.clone(),
@@ -79,7 +79,7 @@ pub(crate) fn build_transcript(
                 .max()
                 .unwrap_or(start_ms);
             utterances.push(Utterance {
-                id: Uuid::default(),
+                id: Uuid::new_v4(),
                 start_ms,
                 end_ms,
                 text: text.to_owned(),
@@ -104,7 +104,7 @@ pub(crate) fn build_transcript(
                 .map(canonical_word)
                 .collect();
             utterances.push(Utterance {
-                id: Uuid::default(),
+                id: Uuid::new_v4(),
                 start_ms: timestamp(segment.start_ms),
                 end_ms: timestamp(segment.end_ms),
                 text: segment.text.clone(),
@@ -260,6 +260,17 @@ mod native {
             Ok(loaded)
         }
 
+        fn unload(&self, model_id: &str) -> Result<(), String> {
+            let mut models = self
+                .models
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            models
+                .remove(model_id)
+                .map(|_| ())
+                .ok_or_else(|| format!("model '{model_id}' is not loaded"))
+        }
+
         fn transcribe(&self, model_id: &str, clip: &Clip) -> Result<Transcript, String> {
             if clip.audio.len() % 4 != 0 {
                 return Err("clip PCM byte length is not a multiple of 4".into());
@@ -375,6 +386,17 @@ mod tests {
         );
         assert_eq!(transcript.language.as_deref(), Some("fr"));
         assert_eq!(transcript.utterances.len(), 2);
+        let utterance_ids: Vec<_> = transcript.utterances.iter().map(|u| u.id).collect();
+        assert!(utterance_ids.iter().all(|id| !id.is_nil()));
+        assert_ne!(utterance_ids[0], utterance_ids[1]);
+        let word_ids: Vec<_> = transcript
+            .utterances
+            .iter()
+            .flat_map(|utterance| utterance.words.iter().map(|word| word.id))
+            .collect();
+        assert_eq!(word_ids.len(), 2);
+        assert!(word_ids.iter().all(|id| !id.is_nil()));
+        assert_ne!(word_ids[0], word_ids[1]);
         assert_eq!(transcript.utterances[0].start_ms, 0);
         assert_eq!(
             transcript.utterances[0].speaker.as_ref().unwrap().id,
@@ -413,6 +435,17 @@ mod tests {
         assert_eq!(transcript.utterances[0].start_ms, 100);
         assert_eq!(transcript.utterances[0].end_ms, 900);
         assert_eq!(transcript.utterances[0].words.len(), 2);
+        assert!(!transcript.utterances[0].id.is_nil());
+        assert!(
+            transcript.utterances[0]
+                .words
+                .iter()
+                .all(|word| !word.id.is_nil())
+        );
+        assert_ne!(
+            transcript.utterances[0].words[0].id,
+            transcript.utterances[0].words[1].id
+        );
     }
 
     #[test]

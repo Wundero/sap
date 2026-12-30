@@ -452,6 +452,14 @@ impl Transcriber for SharedTranscriber {
         self.0.model_identity()
     }
 
+    fn models(&self) -> Vec<crate::ModelInfo> {
+        self.0.models()
+    }
+
+    fn supported_languages(&self) -> Option<&'static [&'static str]> {
+        self.0.supported_languages()
+    }
+
     async fn transcribe_tracked(
         &self,
         audio: AudioInput<'_>,
@@ -1333,13 +1341,7 @@ clustering = { model = "native-cluster" }
     }
 
     struct ConfidenceAsr {
-        binding: ModelBinding,
-    }
-
-    impl StageIdentity for ConfidenceAsr {
-        fn model_binding(&self) -> &ModelBinding {
-            &self.binding
-        }
+        emit: bool,
     }
 
     #[async_trait]
@@ -1349,7 +1351,7 @@ clustering = { model = "native-cluster" }
             _audio: AudioInput<'_>,
             _policy: &TranscribePolicy,
         ) -> Result<sap_domain::Transcript, TranscribeError> {
-            if self.binding.id != "first" {
+            if !self.emit {
                 return Ok(sap_domain::Transcript {
                     status: sap_domain::TranscriptStatus::Final,
                     language: Some("en".into()),
@@ -1388,8 +1390,8 @@ clustering = { model = "native-cluster" }
                     language_source: Some(sap_domain::LanguageSource::Detected),
                 }],
                 model_provenance: vec![sap_domain::ModelProvenance {
-                    model: self.binding.id.clone(),
-                    version: self.binding.version.clone(),
+                    model: "whisper-large-v3".into(),
+                    version: "placeholder".into(),
                     purpose: sap_domain::ModelPurpose::Asr,
                     status: sap_domain::ModelStatus::Succeeded,
                     error: None,
@@ -1424,7 +1426,11 @@ clustering = { model = "native-cluster" }
             binding: ModelBinding,
             _options: &BackendOptions,
         ) -> Result<Box<dyn AsrStage>, ModelError> {
-            Ok(Box::new(ConfidenceAsr { binding }))
+            let emit = binding.id == "first";
+            Ok(Box::new(crate::BoundAsr::new(
+                binding,
+                Box::new(ConfidenceAsr { emit }),
+            )))
         }
     }
 
@@ -1472,6 +1478,19 @@ asr = [
             .unwrap();
         assert!(transcript.utterances[0].flagged_for_review);
         assert!((transcript.utterances[0].confidence_score.unwrap() - 0.65).abs() < 1e-6);
+        assert!(
+            transcript
+                .model_provenance
+                .iter()
+                .any(|entry| entry.model == "first" && entry.version == "1.0.0")
+        );
+        assert!(
+            built
+                .transcriber
+                .models()
+                .iter()
+                .any(|model| model.model == "first" && model.version == "1.0.0")
+        );
 
         let mut custom = default_config.clone();
         custom.models.insert(

@@ -217,6 +217,58 @@ else
     echo "Qwen3-ASR already present at $QWEN_DIR"
 fi
 
+# --- Qwen3-ForcedAligner-0.6B (vllm-qwen3-asr /v1/align) ---
+# Apache-2.0 weights; pinned Hugging Face revision and SHA-256 of every file.
+QWEN_ALIGNER_DIR="$MODELS_DIR/qwen3-forced-aligner-0.6b"
+QWEN_ALIGNER_REPO="Qwen/Qwen3-ForcedAligner-0.6B-hf"
+QWEN_ALIGNER_REVISION="c07281df297b9905d24a508279258cccf987a064"
+QWEN_ALIGNER_FILES=(
+    chat_template.jinja config.json model.safetensors
+    processor_config.json tokenizer.json tokenizer_config.json
+)
+declare -A QWEN_ALIGNER_SHA256=(
+    [chat_template.jinja]="59b5ae119bda7c00089bba5f49af775791ea67c7aeb7d2b828cddda9463121bf"
+    [config.json]="82ac390b36a8f80c5a0c4e202367debd149e5d8c30abe4cf5eed439101b1c5ce"
+    [model.safetensors]="00568245ceca5af1991d28562a75fe1ddc9bfeb041c27fda66947ea05c47fb86"
+    [processor_config.json]="bc0b230081b44e629dd5b9045b78495615c1831b4b9f4cffe97bd37e82a6156a"
+    [tokenizer.json]="cadfb9cbd9ff8f4e309075ec6a71b063295ff796afb4b5dbc0fd2873fbb301f2"
+    [tokenizer_config.json]="945e980986de2ca7768f3326bfdbb4fbea3406f972b8ae0be233089f2b253c11"
+)
+qwen_aligner_complete() {
+    local file
+    for file in "${QWEN_ALIGNER_FILES[@]}"; do
+        [ -s "$QWEN_ALIGNER_DIR/$file" ] || return 1
+    done
+}
+if ! qwen_aligner_complete; then
+    echo "Downloading Qwen3-ForcedAligner-0.6B from Hugging Face..."
+    TMP="$(mktemp -d "$MODELS_DIR/.qwen3-forced-aligner.XXXXXX")"
+    download_ok=1
+    for file in "${QWEN_ALIGNER_FILES[@]}"; do
+        if ! curl -fSL --retry 3 -o "$TMP/$file" \
+            "https://huggingface.co/$QWEN_ALIGNER_REPO/resolve/$QWEN_ALIGNER_REVISION/$file"; then
+            download_ok=0
+            break
+        fi
+        actual="$(sha256sum "$TMP/$file" | awk '{print $1}')"
+        if [ "$actual" != "${QWEN_ALIGNER_SHA256[$file]}" ]; then
+            echo "ERROR: Qwen3-ForcedAligner checksum mismatch for $file" >&2
+            download_ok=0
+            break
+        fi
+    done
+    if [ "$download_ok" -ne 1 ]; then
+        rm -rf "$TMP"
+        echo "ERROR: Qwen3-ForcedAligner download failed; existing directory left untouched" >&2
+        exit 1
+    fi
+    rm -rf "$QWEN_ALIGNER_DIR"
+    mv "$TMP" "$QWEN_ALIGNER_DIR"
+    echo "Qwen3-ForcedAligner → $QWEN_ALIGNER_DIR"
+else
+    echo "Qwen3-ForcedAligner already present at $QWEN_ALIGNER_DIR"
+fi
+
 # --- TTS model services (Phase 20) ---
 TTS_QWEN_DIR="$MODELS_DIR/qwen3-tts-1.7b"
 echo ""
@@ -256,7 +308,8 @@ for dir in \
     "$ZIPF_DIR" \
     "$VAD_DIR" \
     "$LID_DIR" \
-    "$QWEN_DIR"; do
+    "$QWEN_DIR" \
+    "$QWEN_ALIGNER_DIR"; do
     if [ -d "$dir" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
         file_count=$(find "$dir" -type f | wc -l)
         echo "  OK: $dir ($file_count files)"

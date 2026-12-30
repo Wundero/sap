@@ -902,8 +902,10 @@ shadow = [{ model = "shadow-asr", weight = 0.5, url = "http://127.0.0.1:10" }]
         std::fs::write(&asr_path, manifest_toml("asr", "\"asr\"", "private")).unwrap();
         std::fs::write(
             &aligner_path,
-            manifest_toml("aligner", "\"alignment\"", "private")
-                .replace("protocol = \"onnx_asr\"", "protocol = \"qwen_forced_aligner\""),
+            manifest_toml("aligner", "\"alignment\"", "private").replace(
+                "protocol = \"onnx_asr\"",
+                "protocol = \"qwen_forced_aligner\"",
+            ),
         )
         .unwrap();
         let registry =

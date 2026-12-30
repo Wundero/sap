@@ -4950,6 +4950,7 @@ dependencies = [
  "sap-domain",
  "sap-processing",
  "sap-store",
+ "sap-tinyasr",
  "sap-wake",
  "sap-worker",
  "serde",

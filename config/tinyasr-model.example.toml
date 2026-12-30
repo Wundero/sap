@@ -1,0 +1,40 @@
+# Example model manifest for the in-process tinyasr backend.
+# Package only the configured packs with scripts/fetch_tinyasr_packs.py
+# (TINYASR_PACKS=kk-ky,tr-az scripts/fetch-models.sh), upload the resulting
+# artifact to the configured models S3 bucket, and replace the URI, SHA-256,
+# and desired language list below with the values for that artifact.
+schema = 1
+id = "tinyasr"
+version = "ded454f"
+name = "tinyasr (Apache-2.0 packs)"
+architecture = "tinyasr"
+backend = "native"
+# memory_mb = 512 # roughly 120 MiB per loaded pack plus runtime overhead
+
+[capabilities]
+stages = ["asr"]
+# Only list languages present in the packaged packs. Script variants use
+# BCP 47 tags such as sr-Latn and uz-Cyrl; narrow this list for the routes
+# configured in #134.
+languages = ["kk", "ky", "tr", "az"]
+streaming = true
+word_timestamps = true
+language_detection = false
+source_url = false
+
+[license]
+spdx = "Apache-2.0"
+url = "https://github.com/dkaraush/tinyasr/blob/ded454fb883c967cbb970a866170ada4b7f85fc9/LICENSE"
+attribution = "tinyasr by dkaraush and contributors (Apache-2.0). Models were trained primarily on YODAS v3 (ESPnet, CC BY 3.0). Voice activity detection uses Silero VAD (MIT). The Uzbek model was trained in collaboration with kotib.ai."
+commercial_use = "allowed"
+
+[compliance]
+level = "local"
+zero_retention = true
+foreign_residency = false
+
+[weights]
+uri = "s3://sap-models/tinyasr/ded454f/tinyasr-packs.tar"
+# Replace with the sha256 printed by `scripts/fetch_tinyasr_packs.py --archive`.
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+# size_bytes = 0 # set to the archive byte size when publishing

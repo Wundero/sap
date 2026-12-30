@@ -62,12 +62,10 @@ pub fn postprocess_with_filler(
     if !has_keyterms && !has_find_replace && !filter_filler_words {
         return;
     }
-    let transcript_language = transcript.language.clone();
+    let transcript_language = transcript.language.as_deref();
     for utterance in &mut transcript.utterances {
-        let language = utterance
-            .language
-            .clone()
-            .or_else(|| transcript_language.clone());
+        let language =
+            effective_filler_language(utterance.language.as_deref(), transcript_language);
         process_utterance_with_filler(
             utterance,
             keyterms,
@@ -76,6 +74,25 @@ pub fn postprocess_with_filler(
             language.as_deref(),
         );
     }
+}
+
+fn effective_filler_language(
+    utterance_language: Option<&str>,
+    transcript_language: Option<&str>,
+) -> Option<String> {
+    for raw in [utterance_language, transcript_language]
+        .into_iter()
+        .flatten()
+    {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(normalized) = crate::rover::normalize_language(trimmed) {
+            return Some(normalized);
+        }
+    }
+    None
 }
 
 /// Applies keyterm annotation and find/replace to one utterance.
@@ -657,10 +674,42 @@ mod tests {
             language_confidence: None,
             language_source: None,
         });
+        transcript.utterances.push(Utterance {
+            id: uuid::Uuid::new_v4(),
+            start_ms: 3_000,
+            end_ms: 4_000,
+            text: "um regional".into(),
+            speaker: None,
+            words: Vec::new(),
+            keyterms: Vec::new(),
+            agreement_score: None,
+            flagged_for_review: false,
+            contested_spans: Vec::new(),
+            language: Some("en-US".into()),
+            language_confidence: Some(1.0),
+            language_source: Some(sap_domain::LanguageSource::Detected),
+        });
+        transcript.utterances.push(Utterance {
+            id: uuid::Uuid::new_v4(),
+            start_ms: 4_000,
+            end_ms: 5_000,
+            text: "euh blank".into(),
+            speaker: None,
+            words: Vec::new(),
+            keyterms: Vec::new(),
+            agreement_score: None,
+            flagged_for_review: false,
+            contested_spans: Vec::new(),
+            language: Some("   ".into()),
+            language_confidence: Some(1.0),
+            language_source: Some(sap_domain::LanguageSource::Detected),
+        });
         postprocess_transcript(&mut transcript, &policy);
         assert_eq!(transcript.utterances[0].text, "hello");
         assert_eq!(transcript.utterances[0].keyterms.len(), 1);
         assert_eq!(transcript.utterances[1].text, "bonjour");
         assert_eq!(transcript.utterances[2].text, "fallback");
+        assert_eq!(transcript.utterances[3].text, "regional");
+        assert_eq!(transcript.utterances[4].text, "blank");
     }
 }

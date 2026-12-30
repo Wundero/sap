@@ -24,6 +24,20 @@ use serde::Deserialize;
 use tokio::io::AsyncReadExt;
 use tokio_util::io::StreamReader;
 
+fn ensure_transcriber_provenance(
+    transcript: &mut sap_domain::Transcript,
+    transcriber: &dyn Transcriber,
+) {
+    if transcript
+        .model_provenance
+        .iter()
+        .any(|entry| entry.purpose == ModelPurpose::Asr)
+    {
+        return;
+    }
+    ensure_model_provenance(transcript, &transcriber.models(), ModelPurpose::Asr);
+}
+
 struct TranscriptionHandler {
     store: Store,
     audio_stores: AudioStoreRegistry,
@@ -304,11 +318,7 @@ impl WorkHandler for TranscriptionHandler {
                 shadow_payload = Some((bytes, audio.media_type.clone()));
                 transcript
             };
-            ensure_model_provenance(
-                &mut transcript,
-                &self.transcriber.models(),
-                ModelPurpose::Asr,
-            );
+            ensure_transcriber_provenance(&mut transcript, self.transcriber.as_ref());
             postprocess_transcript(&mut transcript, &policy);
             if !transcript.warnings.is_empty() {
                 tracing::warn!(
@@ -3280,5 +3290,59 @@ mod hint_tests {
             };
             assert!(validate_qa_flag_threshold(&policy).is_err());
         }
+    }
+    struct ModelListTranscriber {
+        models: Vec<sap_processing::ModelInfo>,
+    }
+
+    #[async_trait]
+    impl Transcriber for ModelListTranscriber {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<sap_domain::Transcript, sap_processing::TranscribeError> {
+            Err(sap_processing::TranscribeError::new("not used"))
+        }
+
+        fn models(&self) -> Vec<sap_processing::ModelInfo> {
+            self.models.clone()
+        }
+    }
+
+    #[test]
+    fn transcriber_provenance_is_not_appended_when_pipeline_already_scoped_it() {
+        let transcriber = ModelListTranscriber {
+            models: vec![
+                sap_processing::ModelInfo::new("private-asr", "1"),
+                sap_processing::ModelInfo::new("third-party-asr", "1"),
+            ],
+        };
+        let mut transcript = sap_domain::Transcript {
+            status: sap_domain::TranscriptStatus::Final,
+            language: None,
+            languages: Vec::new(),
+            utterances: Vec::new(),
+            model_provenance: vec![sap_domain::ModelProvenance {
+                model: "private-asr".into(),
+                version: "1".into(),
+                purpose: sap_domain::ModelPurpose::Asr,
+                status: sap_domain::ModelStatus::Succeeded,
+                error: None,
+                manifest_id: None,
+            }],
+            skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
+        };
+        ensure_transcriber_provenance(&mut transcript, &transcriber);
+        assert_eq!(transcript.model_provenance.len(), 1);
+        assert_eq!(transcript.model_provenance[0].model, "private-asr");
+
+        let mut empty = sap_domain::Transcript {
+            model_provenance: Vec::new(),
+            ..transcript
+        };
+        ensure_transcriber_provenance(&mut empty, &transcriber);
+        assert_eq!(empty.model_provenance.len(), 2);
     }
 }

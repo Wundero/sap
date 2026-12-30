@@ -7,10 +7,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use sap_cluster::ModelKey;
+use sap_domain::ModelPurpose;
 use sap_processing::{
     AudioInput, BackendRegistry, BuiltPipeline, ComplianceRequirements, DeploymentCompliance,
     ModelBinding, ModelCache, ModelError, ModelInfo, ModelRegistry, StageStore, TranscribeError,
-    TranscribePolicy, Transcriber, TranscriptionOutput, ValidatedPipeline,
+    TranscribePolicy, Transcriber, TranscriptionOutput, ValidatedPipeline, ensure_model_provenance,
     prepare_pipeline_weights,
 };
 use tokio::sync::{Mutex, RwLock};
@@ -559,17 +560,13 @@ pub async fn load_optional_managed_runtime(
 /// Worker adapter that resolves the current full pipeline snapshot per job.
 pub struct DynamicTranscriber {
     runtime: Arc<ModelPipelineRuntime>,
-    metadata: std::sync::RwLock<Option<(Vec<ModelInfo>, serde_json::Value)>>,
 }
 
 impl DynamicTranscriber {
     /// Creates a transcriber that picks up new pipeline snapshots between jobs.
     #[must_use]
     pub fn new(runtime: Arc<ModelPipelineRuntime>) -> Self {
-        Self {
-            runtime,
-            metadata: std::sync::RwLock::new(None),
-        }
+        Self { runtime }
     }
 
     async fn pipeline(
@@ -579,36 +576,19 @@ impl DynamicTranscriber {
         let requirements = policy
             .compliance
             .unwrap_or_else(|| self.runtime.default_requirements());
-        let pipeline = self
-            .runtime
+        self.runtime
             .pipeline_for(&requirements)
             .await
-            .map_err(|error| TranscribeError::new(format!("compliance policy: {error}")))?;
-        if let Ok(mut metadata) = self.metadata.write() {
-            *metadata = Some((
-                pipeline.transcriber.models(),
-                pipeline.transcriber.model_identity(),
-            ));
-        }
-        Ok(pipeline)
+            .map_err(|error| TranscribeError::new(format!("compliance policy: {error}")))
     }
+}
 
-    fn cached_metadata(&self) -> Option<(Vec<ModelInfo>, serde_json::Value)> {
-        if let Some(metadata) = self
-            .metadata
-            .read()
-            .ok()
-            .and_then(|metadata| metadata.clone())
-        {
-            return Some(metadata);
-        }
-        self.runtime.try_current_snapshot().map(|pipeline| {
-            (
-                pipeline.transcriber.models(),
-                pipeline.transcriber.model_identity(),
-            )
-        })
-    }
+fn ensure_pipeline_provenance(transcript: &mut sap_domain::Transcript, pipeline: &BuiltPipeline) {
+    ensure_model_provenance(
+        transcript,
+        &pipeline.transcriber.models(),
+        ModelPurpose::Asr,
+    );
 }
 
 #[async_trait]
@@ -619,7 +599,9 @@ impl Transcriber for DynamicTranscriber {
         policy: &TranscribePolicy,
     ) -> Result<sap_domain::Transcript, TranscribeError> {
         let pipeline = self.pipeline(policy).await?;
-        pipeline.transcriber.transcribe(audio, policy).await
+        let mut transcript = pipeline.transcriber.transcribe(audio, policy).await?;
+        ensure_pipeline_provenance(&mut transcript, &pipeline);
+        Ok(transcript)
     }
 
     async fn transcribe_tracked(
@@ -629,10 +611,12 @@ impl Transcriber for DynamicTranscriber {
         stages: Option<&dyn StageStore>,
     ) -> Result<sap_domain::Transcript, TranscribeError> {
         let pipeline = self.pipeline(policy).await?;
-        pipeline
+        let mut transcript = pipeline
             .transcriber
             .transcribe_tracked(audio, policy, stages)
-            .await
+            .await?;
+        ensure_pipeline_provenance(&mut transcript, &pipeline);
+        Ok(transcript)
     }
 
     async fn transcribe_with_boundaries(
@@ -643,10 +627,12 @@ impl Transcriber for DynamicTranscriber {
         speaker_boundaries_ms: &[u64],
     ) -> Result<sap_domain::Transcript, TranscribeError> {
         let pipeline = self.pipeline(policy).await?;
-        pipeline
+        let mut transcript = pipeline
             .transcriber
             .transcribe_with_boundaries(audio, policy, stages, speaker_boundaries_ms)
-            .await
+            .await?;
+        ensure_pipeline_provenance(&mut transcript, &pipeline);
+        Ok(transcript)
     }
 
     async fn transcribe_output(
@@ -656,15 +642,18 @@ impl Transcriber for DynamicTranscriber {
         stages: Option<&dyn StageStore>,
     ) -> Result<TranscriptionOutput, TranscribeError> {
         let pipeline = self.pipeline(policy).await?;
-        pipeline
+        let mut output = pipeline
             .transcriber
             .transcribe_output(audio, policy, stages)
-            .await
+            .await?;
+        ensure_pipeline_provenance(&mut output.transcript, &pipeline);
+        Ok(output)
     }
 
     fn model_identity(&self) -> serde_json::Value {
-        self.cached_metadata()
-            .map(|(_, identity)| identity)
+        self.runtime
+            .try_current_snapshot()
+            .map(|pipeline| pipeline.transcriber.model_identity())
             .unwrap_or_else(|| serde_json::json!({"kind": "dynamic_transcriber"}))
     }
 
@@ -673,8 +662,9 @@ impl Transcriber for DynamicTranscriber {
     }
 
     fn models(&self) -> Vec<ModelInfo> {
-        self.cached_metadata()
-            .map(|(models, _)| models)
+        self.runtime
+            .try_current_snapshot()
+            .map(|pipeline| pipeline.transcriber.models())
             .unwrap_or_else(|| vec![ModelInfo::unknown()])
     }
 
@@ -690,7 +680,9 @@ impl Transcriber for DynamicTranscriber {
         policy: &TranscribePolicy,
     ) -> Result<sap_domain::Transcript, TranscribeError> {
         let pipeline = self.pipeline(policy).await?;
-        pipeline.transcriber.transcribe_source(url, policy).await
+        let mut transcript = pipeline.transcriber.transcribe_source(url, policy).await?;
+        ensure_pipeline_provenance(&mut transcript, &pipeline);
+        Ok(transcript)
     }
 
     fn supports_streaming(&self) -> bool {
@@ -1221,6 +1213,229 @@ sha256 = "{checksum}"
         );
         let _ = std::fs::remove_dir_all(directory);
     }
+    #[tokio::test]
+    async fn concurrent_different_compliance_requests_keep_provenance_scoped() {
+        let private_mock = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({
+                        "language": "en",
+                        "choices": [{"message": {"content": "private ok"}, "logprobs": []}]
+                    }))
+                    .set_delay(std::time::Duration::from_millis(120)),
+            )
+            .mount(&private_mock)
+            .await;
+        let third_party = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/asr"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({
+                        "text": "third party ok",
+                        "language": "en",
+                        "tokens": [{
+                            "text": " third party ok",
+                            "confidence": 1.0,
+                            "start": 0.0,
+                            "end": 1.0
+                        }]
+                    }))
+                    .set_delay(std::time::Duration::from_millis(20)),
+            )
+            .mount(&third_party)
+            .await;
+
+        let directory =
+            std::env::temp_dir().join(format!("sap-compliance-race-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let private_path = directory.join("private.toml");
+        let third_path = directory.join("third-party.toml");
+        let private_bytes = b"private weights".to_vec();
+        let third_bytes = b"third party weights".to_vec();
+        let private_uri = "s3://models/private-asr/v1.bin";
+        let third_uri = "s3://models/third-party-asr/v1.bin";
+        std::fs::write(
+            &private_path,
+            manifest_toml_for(
+                "private-asr",
+                "private",
+                true,
+                false,
+                private_uri,
+                &sha256(&private_bytes),
+            )
+            .replace("protocol = \"onnx_asr\"", "protocol = \"qwen_chat\""),
+        )
+        .unwrap();
+        std::fs::write(
+            &third_path,
+            manifest_toml_for(
+                "third-party-asr",
+                "open",
+                false,
+                true,
+                third_uri,
+                &sha256(&third_bytes),
+            ),
+        )
+        .unwrap();
+        let manifests = vec![private_path.clone(), third_path.clone()];
+        let source = Arc::new(StaticSource {
+            objects: BTreeMap::from([
+                (private_uri.to_owned(), private_bytes.clone()),
+                (third_uri.to_owned(), third_bytes.clone()),
+            ]),
+            opens: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let spec: PipelineSpec = toml::from_str(&format!(
+            "asr = [                {{ model = \"private-asr\", url = \"{}\" }},                {{ model = \"third-party-asr\", url = \"{}\" }}            ]",
+            private_mock.uri(),
+            third_party.uri(),
+        ))
+        .unwrap();
+        let registry = ModelRegistry::load_paths(&manifests, CompliancePolicy::default()).unwrap();
+        let backends = Arc::new(BackendRegistry::with_sidecar());
+        let pipeline = ValidatedPipeline::from_spec(&spec, &registry, &backends).unwrap();
+        let config = ModelPipelineConfig {
+            manifests,
+            cache_dir: directory.join("cache"),
+            compliance: CompliancePolicy::default(),
+            spec,
+            pipeline: pipeline.clone(),
+            s3: S3WeightConfig {
+                endpoint: "http://localhost:9000".into(),
+                bucket: "models".into(),
+                region: "us-east-1".into(),
+                access_key_id: "key".into(),
+                secret_access_key: "secret".into(),
+                session_token: None,
+            },
+            window_ms: 30_000,
+        };
+        let cache = Arc::new(ModelCache::new(&config.cache_dir, source));
+        let built = build_snapshot_with_pipeline(&config, &pipeline, &cache, &backends, None)
+            .await
+            .unwrap();
+        let stamp = manifest_stamp(&config.manifests).unwrap();
+        let runtime = Arc::new(ModelPipelineRuntime {
+            config,
+            cache,
+            backends,
+            internal_token: None,
+            current: RwLock::new(Some(Arc::new(built))),
+            permitted: RwLock::new(HashMap::new()),
+            registry: RwLock::new(registry),
+            loaded: RwLock::new(pipeline_model_keys(&pipeline)),
+            pipeline: RwLock::new(pipeline),
+            stamp: RwLock::new(stamp),
+            reload_lock: Mutex::new(()),
+            compliance: DeploymentCompliance::default(),
+            supports_source: AtomicBool::new(false),
+            weights: RwLock::new(BTreeMap::new()),
+            operations: Mutex::new(()),
+            managed: false,
+        });
+        let full_model_count = runtime.current().await.transcriber.models().len();
+        let dynamic = Arc::new(super::DynamicTranscriber::new(runtime));
+        let samples: Vec<i16> = (0..16_000)
+            .map(|index| {
+                let t = index as f32 / 16_000.0;
+                let envelope = 0.5 + 0.5 * (2.0 * std::f32::consts::PI * 4.0 * t).sin();
+                let f0 = 120.0 + 30.0 * (2.0 * std::f32::consts::PI * 3.0 * t).sin();
+                let tone = 0.7 * (2.0 * std::f32::consts::PI * f0 * t).sin()
+                    + 0.3 * (2.0 * std::f32::consts::PI * 2.0 * f0 * t).sin()
+                    + 0.2 * (2.0 * std::f32::consts::PI * 3.0 * f0 * t).sin();
+                ((tone * envelope * 0.6).clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16
+            })
+            .collect();
+        let wav = pcm16k_to_wav(&samples).unwrap();
+        let open_policy = TranscribePolicy {
+            compliance: Some(ComplianceRequirements::for_level(ComplianceLevel::Open)),
+            ..TranscribePolicy::default()
+        };
+        let private_policy = TranscribePolicy {
+            compliance: Some(ComplianceRequirements::for_level(ComplianceLevel::Private)),
+            ..TranscribePolicy::default()
+        };
+
+        // Open resolves first and waits on the slow model; private resolves next.
+        let open_dynamic = dynamic.clone();
+        let open_wav = wav.clone();
+        let open_policy_task = open_policy.clone();
+        let open = tokio::spawn(async move {
+            open_dynamic
+                .transcribe_output(
+                    AudioInput {
+                        bytes: &open_wav,
+                        media_type: "audio/wav",
+                    },
+                    &open_policy_task,
+                    None,
+                )
+                .await
+                .unwrap()
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let private_dynamic = dynamic.clone();
+        let private_wav = wav.clone();
+        let private_policy_task = private_policy.clone();
+        let private = tokio::spawn(async move {
+            private_dynamic
+                .transcribe_output(
+                    AudioInput {
+                        bytes: &private_wav,
+                        media_type: "audio/wav",
+                    },
+                    &private_policy_task,
+                    None,
+                )
+                .await
+                .unwrap()
+        });
+        let open_output = open.await.unwrap();
+        let private_output = private.await.unwrap();
+
+        let open_models: Vec<&str> = open_output
+            .transcript
+            .model_provenance
+            .iter()
+            .filter(|entry| entry.purpose == ModelPurpose::Asr)
+            .map(|entry| entry.model.as_str())
+            .collect();
+        let private_models: Vec<&str> = private_output
+            .transcript
+            .model_provenance
+            .iter()
+            .filter(|entry| entry.purpose == ModelPurpose::Asr)
+            .map(|entry| entry.model.as_str())
+            .collect();
+        assert!(
+            open_models.contains(&"qwen3-asr"),
+            "open models: {open_models:?}"
+        );
+        assert!(
+            open_models.contains(&"whisper-large-v3"),
+            "open models: {open_models:?}"
+        );
+        assert!(
+            private_models.contains(&"qwen3-asr"),
+            "private models: {private_models:?}"
+        );
+        assert!(
+            !private_models.contains(&"whisper-large-v3"),
+            "private job provenance must not receive a model that did not run: {private_models:?}"
+        );
+        assert_eq!(
+            dynamic.models().len(),
+            full_model_count,
+            "models() must not be overwritten by whichever compliance policy resolved last"
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
     struct GatedSource {
         objects: BTreeMap<String, Vec<u8>>,
         block_uri: String,

@@ -108,4 +108,3 @@ test("TranscriptSchema parses legacy and language-tagged transcripts", () => {
     expect(modern.data.utterances[0]?.language_source).toBe("inherited");
   }
 });
-

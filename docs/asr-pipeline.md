@@ -136,7 +136,8 @@ echoed in errors, or included in transcript warnings.
 | Parakeet-TDT / RNN-T on the GPU `transcribe_cpp` fork | supported as audio-checked vocabulary with Parakeet rescoring | unsupported (warns) |
 | Cohere Transcribe 2 and GPU families without `Feature::Vocabulary` / `Feature::ContextPrompt` | unsupported (warns) | supported only when the model advertises `Feature::ContextPrompt` |
 | ONNX Whisper/Parakeet HTTP sidecars and native Candle Whisper | unsupported (warns) | unsupported (warns) |
-| Live streaming | unsupported (warns) | unsupported (warns) |
+| Stateful live streaming (WebSocket) | unsupported (warns) | unsupported (warns) |
+| Windowed live sessions | same as the configured model path above | same as the configured model path above |
 
 The GPU worker probes each loaded model's runtime feature bits rather than trusting
 its manifest label: models that ignore keyterms still append a warning such as
@@ -154,21 +155,30 @@ Parakeet keeps every keyterm spelling in audio-checked vocabulary; a keyterm gro
 alternate spellings are not automatically sounds-like replacements. Sounds-like
 spellings are sent only from `find_replace` rules with `replace: true` whose target
 term is already a keyterm (for example a rule rewriting a mishearing to the term).
+Target matching uses the same Unicode lowercase folding as transcript matching after
+trimming the rule key/value, and returns the actual keyterm spelling; an ambiguous
+spelling mapped to two different keyterms is refused with a count-only warning.
 `replace: false` rules are annotation-only ("warn") and never become Parakeet
 sounds-like replacements, because the fork replaces an exact sounds-like spelling
-without checking the audio. Parakeet's limits are 128 vocabulary terms, 128 UTF-8
-bytes per term or spelling, and 256 sounds-like spellings; the worker truncates longer
-lists in priority order and appends a count-only warning (never the dropped values).
-The fork's 12-piece-per-term tokenizer limit can skip other unencodable terms; native
-transcribe-cpp logging is disabled in the GPU child so its diagnostics cannot leak
-term text.
+without checking the audio. Models that support vocabulary but not the Parakeet
+sounds-like extension ignore those spellings with a count-only warning. Parakeet's
+limits are 128 vocabulary terms, 128 UTF-8 bytes per term or spelling, and 256
+sounds-like spellings; the worker truncates longer lists in priority order and appends
+a count-only warning (never the dropped values). The fork also drops terms longer than
+12 SentencePiece pieces or containing characters the model cannot write; those
+fork-internal drops are currently silent (not counted in the worker warning) because
+native transcribe-cpp logging is disabled in the GPU child so its diagnostics cannot
+leak term text.
 
 Live draft hints (`draft_hints`) are bounded untrusted transcript text and are never
 passed as Parakeet vocabulary. Non-Parakeet GPU models keep their existing hint
-handling. Live streaming cannot apply keyterms or prompts, so it appends the ignored
-warnings alongside `expected_languages`. For #134's router, sessions with keyterms can
+handling. Stateful live streaming (WebSocket) cannot apply keyterms or prompts, so it
+appends the ignored warnings alongside `expected_languages`. Windowed live sessions
+(non-streaming live windows) send the policy to the configured model path and run
+post-processing, so keyterms/prompts apply according to the table above and
+unsupported-model warnings pass through. For #134's router, sessions with keyterms can
 use Qwen3-ASR, GPU-fork Whisper, or GPU-fork Parakeet; Cohere 2, HTTP ONNX sidecars,
-native Candle Whisper, and live streaming ignore them and warn.
+native Candle Whisper, and stateful live streaming ignore them and warn.
 
 `find_replace` rules run on the final reconciled transcript text after model
 votes are merged. Matching is literal, case-insensitive, and longest-first, and each

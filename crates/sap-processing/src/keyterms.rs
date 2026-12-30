@@ -3,7 +3,7 @@
 use sap_domain::{FindReplaceEntry, KeytermEntry, KeytermMatch, Transcript};
 use serde::{Deserialize, Serialize};
 
-use crate::text::{Rule, SpanMatch, process};
+use crate::text::{Rule, SpanMatch, fold, process};
 
 /// Maximum vocabulary terms Parakeet applies from one clip.
 pub const PARAKEET_MAX_TERMS: usize = 128;
@@ -81,27 +81,37 @@ pub fn keyterm_sounds_like(
     find_replace: Option<&[FindReplaceEntry]>,
 ) -> Vec<KeytermSoundsLike> {
     let vocabulary = expand_keyterms(keyterms).unwrap_or_default();
-    let mut sounds_like = Vec::new();
+    let mut sounds_like: Vec<KeytermSoundsLike> = Vec::new();
     for rule in find_replace.unwrap_or(&[]) {
         if !rule.replace {
             continue;
         }
-        let target = if vocabulary.iter().any(|term| term == &rule.value) {
-            rule.value.clone()
-        } else if vocabulary.iter().any(|term| term == &rule.key) {
-            rule.key.clone()
-        } else {
+        let value = rule.value.trim();
+        let key = rule.key.trim();
+        let Some(target) = vocabulary
+            .iter()
+            .find(|term| fold(term) == fold(value))
+            .or_else(|| vocabulary.iter().find(|term| fold(term) == fold(key)))
+        else {
             continue;
         };
+        let target_folded = fold(target);
         for variant in rule.variants() {
-            if variant == target || variant.trim().is_empty() || variant.chars().count() < 2 {
+            let spelling = variant.trim();
+            if spelling.is_empty()
+                || spelling.chars().count() < 2
+                || fold(spelling) == target_folded
+            {
                 continue;
             }
             let entry = KeytermSoundsLike {
                 term: target.clone(),
-                spelling: variant,
+                spelling: spelling.to_owned(),
             };
-            if !sounds_like.contains(&entry) {
+            if !sounds_like
+                .iter()
+                .any(|existing| existing.term == entry.term && existing.spelling == entry.spelling)
+            {
                 sounds_like.push(entry);
             }
         }
@@ -304,17 +314,21 @@ mod tests {
     #[test]
     fn sounds_like_only_comes_from_replace_true_rules_targeting_keyterms() {
         let keyterms = vec![
-            KeytermEntry::Plain("abattoir".into()),
+            KeytermEntry::Plain("Abattoir".into()),
             KeytermEntry::Group {
                 keys: vec!["CBT".into(), "see BT".into()],
             },
         ];
         let rules = vec![
             sap_domain::FindReplaceEntry {
-                key: "abattoir".into(),
-                value: "abattoir".into(),
+                key: " abattoir ".into(),
+                value: " ABATTOIR ".into(),
                 replace: true,
-                keys: Some(vec!["a bat war".into(), "abattoir".into()]),
+                keys: Some(vec![
+                    " A Bat War ".into(),
+                    "abattoir".into(),
+                    "ABATTOIR".into(),
+                ]),
             },
             sap_domain::FindReplaceEntry {
                 key: "CBT".into(),
@@ -329,22 +343,22 @@ mod tests {
                 keys: Some(vec!["other".into()]),
             },
             sap_domain::FindReplaceEntry {
-                key: "see be tee".into(),
-                value: "CBT".into(),
+                key: " cbt ".into(),
+                value: " cbt ".into(),
                 replace: true,
-                keys: None,
+                keys: Some(vec![" See Bee Tee ".into()]),
             },
         ];
         assert_eq!(
             keyterm_sounds_like(Some(&keyterms), Some(&rules)),
             vec![
                 KeytermSoundsLike {
-                    term: "abattoir".into(),
-                    spelling: "a bat war".into(),
+                    term: "Abattoir".into(),
+                    spelling: "A Bat War".into(),
                 },
                 KeytermSoundsLike {
                     term: "CBT".into(),
-                    spelling: "see be tee".into(),
+                    spelling: "See Bee Tee".into(),
                 },
             ]
         );

@@ -1,6 +1,9 @@
 //! Optional `transcribe-cpp` engine hosted inside the GPU child process.
 
 #[cfg(any(test, feature = "engine"))]
+use std::collections::{BTreeMap, BTreeSet};
+
+#[cfg(any(test, feature = "engine"))]
 use crate::protocol::ClipPolicy;
 #[cfg(any(test, feature = "engine"))]
 use sap_domain::{LanguageEvidence, Speaker, Transcript, TranscriptStatus, Utterance, Word};
@@ -184,6 +187,35 @@ fn plural(count: usize, singular: &str, plural: &str) -> String {
     }
 }
 
+#[cfg(any(test, feature = "engine"))]
+fn folded(value: &str) -> String {
+    value.trim().chars().flat_map(char::to_lowercase).collect()
+}
+
+/// Removes policy keyterm, sounds-like, prompt, and hint text from a model error.
+#[cfg(any(test, feature = "engine"))]
+pub(crate) fn sanitize_engine_error_message(message: &str, policy: &ClipPolicy) -> String {
+    let mut secrets: Vec<&str> = Vec::new();
+    secrets.extend(policy.keyterms.iter().map(String::as_str));
+    for entry in &policy.sounds_like {
+        secrets.push(entry.term.as_str());
+        secrets.push(entry.spelling.as_str());
+    }
+    secrets.extend(policy.hints.iter().map(String::as_str));
+    if let Some(prompt) = policy.prompt.as_deref() {
+        secrets.push(prompt);
+    }
+    secrets.sort_unstable_by_key(|secret| std::cmp::Reverse(secret.trim().len()));
+    let mut redacted = message.to_owned();
+    for secret in secrets {
+        let secret = secret.trim();
+        if !secret.is_empty() {
+            redacted = redacted.replace(secret, "[redacted]");
+        }
+    }
+    redacted
+}
+
 /// Builds the model-safe vocabulary, sounds-like map, prompt, and warnings for one clip.
 #[cfg(any(test, feature = "engine"))]
 #[allow(clippy::too_many_lines)]
@@ -255,14 +287,47 @@ pub(crate) fn plan_biasing(
         }
     }
 
-    let mut sounds_like = Vec::new();
+    let mut sounds_like: Vec<(usize, String)> = Vec::new();
+    if support.vocabulary && !support.sounds_like && !policy.sounds_like.is_empty() {
+        let count = policy.sounds_like.len();
+        let noun = plural(count, "spelling", "spellings");
+        warnings.push(format!(
+            "{model_id} does not support sounds-like keyterm spellings; {count} {noun} ignored"
+        ));
+    }
     if support.vocabulary && support.sounds_like {
+        let resolved: Vec<Option<usize>> = policy
+            .sounds_like
+            .iter()
+            .map(|entry| vocabulary.iter().position(|term| term == &entry.term))
+            .collect();
+        let mut owners: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (entry, index) in policy.sounds_like.iter().zip(&resolved) {
+            if let Some(index) = index {
+                let key = folded(&entry.spelling);
+                let indices = owners.entry(key).or_default();
+                if !indices.contains(index) {
+                    indices.push(*index);
+                }
+            }
+        }
+        let ambiguous: BTreeSet<String> = owners
+            .into_iter()
+            .filter(|(_, indices)| indices.len() > 1)
+            .map(|(key, _)| key)
+            .collect();
+        let mut refused_ambiguous = BTreeSet::new();
         let mut dropped = 0_usize;
-        for entry in &policy.sounds_like {
-            let Some(index) = vocabulary.iter().position(|term| term == &entry.term) else {
+        for (entry, index) in policy.sounds_like.iter().zip(resolved) {
+            let Some(index) = index else {
                 dropped += 1;
                 continue;
             };
+            let key = folded(&entry.spelling);
+            if ambiguous.contains(&key) {
+                refused_ambiguous.insert(key);
+                continue;
+            }
             let too_long = support
                 .limits
                 .max_term_bytes
@@ -278,7 +343,7 @@ pub(crate) fn plan_biasing(
             }
             if !sounds_like
                 .iter()
-                .any(|(existing, spelling)| *existing == index && spelling == &entry.spelling)
+                .any(|(existing, spelling)| *existing == index && folded(spelling) == key)
             {
                 sounds_like.push((index, entry.spelling.clone()));
             }
@@ -287,6 +352,12 @@ pub(crate) fn plan_biasing(
             let noun = plural(dropped, "spelling", "spellings");
             warnings.push(format!(
                 "{model_id} sounds-like vocabulary limit dropped {dropped} {noun}"
+            ));
+        }
+        if !refused_ambiguous.is_empty() {
+            warnings.push(format!(
+                "{model_id} ambiguous sounds-like spellings ignored: {}",
+                refused_ambiguous.len()
             ));
         }
     }
@@ -595,10 +666,10 @@ mod native {
         BatchStrategy, BiasingPlan, BiasingSupport, EngineError, EngineTranscript,
         ExpectedLanguagesContext, SegmentRow, WordRow, append_biasing_warnings, batch_groups,
         batch_strategy, expected_languages_for, map_batch_results, map_transcribe_result,
-        plan_biasing, word_confidence,
+        plan_biasing, sanitize_engine_error_message, word_confidence,
     };
     use crate::child::{CancelHandle, Engine};
-    use crate::protocol::{Clip, LoadedModel, ModelSpec};
+    use crate::protocol::{Clip, ClipPolicy, LoadedModel, ModelSpec};
     use sap_domain::Transcript;
     use sap_processing::ExpectedLanguagesMode;
     use transcribe_cpp::{
@@ -703,29 +774,35 @@ mod native {
         }
     }
 
-    fn engine_error(model_id: &str, error: transcribe_cpp::Error) -> EngineError {
+    fn engine_error(
+        model_id: &str,
+        error: transcribe_cpp::Error,
+        policy: &ClipPolicy,
+    ) -> EngineError {
         let prefix = format!("transcribe with '{model_id}': ");
+        let sanitize =
+            |message: String| sanitize_engine_error_message(&format!("{prefix}{message}"), policy);
         match error {
             transcribe_cpp::Error::Aborted { message, partial } => EngineError::Aborted {
-                message: format!("{prefix}{message}"),
+                message: sanitize(message),
                 partial: partial.map(|transcript| Box::new(engine_transcript(&transcript))),
             },
             transcribe_cpp::Error::OutputTruncated { message, partial } => {
                 EngineError::OutputTruncated {
-                    message: format!("{prefix}{message}"),
+                    message: sanitize(message),
                     partial: partial.map(|transcript| Box::new(engine_transcript(&transcript))),
                 }
             }
             transcribe_cpp::Error::OutputRepetition { message, partial } => {
                 EngineError::OutputRepetition {
-                    message: format!("{prefix}{message}"),
+                    message: sanitize(message),
                     partial: partial.map(|transcript| Box::new(engine_transcript(&transcript))),
                 }
             }
             transcribe_cpp::Error::InputTooShort(message) => {
-                EngineError::InputTooShort(format!("{prefix}{message}"))
+                EngineError::InputTooShort(sanitize(message))
             }
-            other => EngineError::Other(format!("{prefix}{other}")),
+            other => EngineError::Other(sanitize(other.to_string())),
         }
     }
 
@@ -789,7 +866,7 @@ mod native {
         let outcome = session
             .run(pcm, &run_options(clip, expected.mode, &plan, &support))
             .map(|result| engine_transcript(&result))
-            .map_err(|error| engine_error(model_id, error));
+            .map_err(|error| engine_error(model_id, error, &clip.policy));
         session.clear_cancel_token();
         let mut transcript =
             map_transcribe_result(outcome, clip.policy.language.as_deref(), expected, model_id)?;
@@ -1018,7 +1095,8 @@ mod native {
                     .iter()
                     .map(|index| pcms[*index].as_deref().unwrap_or(&[]))
                     .collect();
-                let plan = plan_biasing(&clips[indexes[0]].policy, model_id, &biasing);
+                let group_policy = &clips[indexes[0]].policy;
+                let plan = plan_biasing(group_policy, model_id, &biasing);
                 let options = run_options(&clips[indexes[0]], expected_mode, &plan, &biasing);
                 loaded.session.set_cancel_token(cancel);
                 let outcome = loaded.session.run_batch(&pcm_refs, &options);
@@ -1030,7 +1108,9 @@ mod native {
                         for _ in &indexes {
                             let outcome = match batch_iter.next() {
                                 Some(Ok(result)) => Ok(engine_transcript(&result)),
-                                Some(Err(error)) => Err(engine_error(model_id, error)),
+                                Some(Err(error)) => {
+                                    Err(engine_error(model_id, error, group_policy))
+                                }
                                 None => Err(EngineError::Other(format!(
                                     "transcribe with '{model_id}': batch returned fewer results than clips"
                                 ))),
@@ -1047,7 +1127,7 @@ mod native {
                         }
                     }
                     Err(error) => {
-                        let mapped_error = engine_error(model_id, error);
+                        let mapped_error = engine_error(model_id, error, group_policy);
                         let is_oom = sap_processing::is_out_of_memory_error(&engine_error_text(
                             &mapped_error,
                         ));
@@ -1225,7 +1305,108 @@ mod tests {
         assert_eq!(plan.vocabulary, vec!["CBT", "draft"]);
         assert_eq!(plan.sounds_like, Vec::<(usize, String)>::new());
         assert_eq!(plan.prompt.as_deref(), Some("context"));
-        assert_eq!(plan.warnings, Vec::<String>::new());
+        assert_eq!(
+            plan.warnings,
+            vec![
+                "qwen3_asr does not support sounds-like keyterm spellings; 1 spelling ignored"
+                    .to_owned()
+            ]
+        );
+        assert!(!plan.warnings[0].contains("CBT"));
+        assert!(!plan.warnings[0].contains("see BT"));
+    }
+
+    #[test]
+    fn supported_vocabulary_without_sounds_like_warns_and_keeps_terms() {
+        let policy = ClipPolicy {
+            keyterms: vec!["CBT".into()],
+            sounds_like: vec![
+                sap_processing::KeytermSoundsLike {
+                    term: "CBT".into(),
+                    spelling: "see BT".into(),
+                },
+                sap_processing::KeytermSoundsLike {
+                    term: "CBT".into(),
+                    spelling: "see bee tee".into(),
+                },
+            ],
+            ..ClipPolicy::default()
+        };
+        let plan = plan_biasing(&policy, "whisper", &qwen_support());
+        assert_eq!(plan.vocabulary, vec!["CBT"]);
+        assert_eq!(plan.sounds_like, Vec::<(usize, String)>::new());
+        assert_eq!(
+            plan.warnings,
+            vec![
+                "whisper does not support sounds-like keyterm spellings; 2 spellings ignored"
+                    .to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn ambiguous_sounds_like_spellings_are_refused_with_count_warning() {
+        let policy = ClipPolicy {
+            keyterms: vec!["abattoir".into(), "CBT".into()],
+            sounds_like: vec![
+                sap_processing::KeytermSoundsLike {
+                    term: "abattoir".into(),
+                    spelling: "a bat war".into(),
+                },
+                sap_processing::KeytermSoundsLike {
+                    term: "CBT".into(),
+                    spelling: " A BAT WAR ".into(),
+                },
+                sap_processing::KeytermSoundsLike {
+                    term: "CBT".into(),
+                    spelling: "see bee tee".into(),
+                },
+                sap_processing::KeytermSoundsLike {
+                    term: "CBT".into(),
+                    spelling: "see bee tee".into(),
+                },
+            ],
+            ..ClipPolicy::default()
+        };
+        let plan = plan_biasing(&policy, "parakeet", &parakeet_support());
+        assert_eq!(plan.sounds_like, vec![(1, "see bee tee".to_owned())]);
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|warning| warning.contains("ambiguous sounds-like spellings ignored: 1")),
+            "{:?}",
+            plan.warnings
+        );
+        for warning in &plan.warnings {
+            for secret in ["abattoir", "CBT", "a bat war", "A BAT WAR", "see bee tee"] {
+                assert!(!warning.contains(secret), "{warning}");
+            }
+        }
+    }
+
+    #[test]
+    fn engine_errors_redact_policy_text() {
+        let policy = ClipPolicy {
+            keyterms: vec!["SecretTerm".into()],
+            sounds_like: vec![sap_processing::KeytermSoundsLike {
+                term: "SecretTerm".into(),
+                spelling: "Secret sound".into(),
+            }],
+            prompt: Some("Secret prompt".into()),
+            hints: vec!["Secret hint".into()],
+            ..ClipPolicy::default()
+        };
+        let sanitized = sanitize_engine_error_message(
+            "native failure SecretTerm / Secret sound / Secret prompt / Secret hint",
+            &policy,
+        );
+        assert_eq!(
+            sanitized,
+            "native failure [redacted] / [redacted] / [redacted] / [redacted]"
+        );
+        for secret in ["SecretTerm", "Secret sound", "Secret prompt", "Secret hint"] {
+            assert!(!sanitized.contains(secret));
+        }
     }
 
     #[test]

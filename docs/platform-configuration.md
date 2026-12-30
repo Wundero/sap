@@ -402,8 +402,9 @@ audio_snippet_column = "audio"
   accept `prompt` (up to 512 characters) and `keyterms` (plain strings or `{ "keys": [...] }`
   groups, up to 128 entries, 128 characters per spelling, 2048 characters total) for
   vocabulary biasing on Qwen3-ASR, GPU-fork Whisper, and GPU-fork Parakeet; unsupported
-  models (including Cohere 2, ONNX HTTP sidecars, native Candle Whisper, and live
-  streaming) are reported in transcript `warnings`. Parakeet applies terms against the
+  models (including Cohere 2, ONNX HTTP sidecars, native Candle Whisper, and stateful
+  live streaming; windowed live sessions use the configured model path) are reported in
+  transcript `warnings`. Parakeet applies terms against the
   audio and uses sounds-like replacements only from `find_replace` rules with
   `replace: true` that map a spelling to a configured keyterm; `replace: false` rules stay
   annotation-only. Policies also accept `find_replace` rules (`{key, value, replace, keys?}`,

@@ -35,7 +35,8 @@
   manifest labels. Models without vocabulary capability get no vocabulary and a
   `{model} does not support keyterm biasing; keyterms ignored` warning; prompts without
   context-prompt support warn similarly. Shared warning helpers now also cover native
-  Candle Whisper and live streaming (which ignores keyterms/prompts).
+  Candle Whisper and stateful live streaming; windowed live sessions use the configured
+  model path and apply keyterms/prompts according to its capabilities.
 - **No-keyterm parity**: an empty policy produces an empty `BiasingPlan` (no
   vocabulary, no extension, no warnings, no transcript changes); existing expected
   languages/flags/truncation behavior is unchanged.

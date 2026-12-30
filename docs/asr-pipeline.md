@@ -160,29 +160,6 @@ vote. Words with only estimated timings are placed between their neighbouring ti
 (or the audio bounds at the edges), and final word times are clamped to stay monotonic and
 non-overlapping.
 
-## Forced word alignment
-
-When `[pipeline.alignment]` configures an aligner (or legacy
-`SAP_ASR_ALIGNER_URL` / `worker.asr_aligner_url` points at the Qwen service), each ASR slot
-is wrapped with `AlignedTranscriber` before voting and chunking. The wrapper only calls the
-aligner for utterances that contain `estimated: true` words in a language the aligner
-supports, so models with real token times make no alignment requests. The default Qwen3-
-ForcedAligner-0.6B supports `zh`, `en`, `yue`, `fr`, `de`, `it`, `ja`, `ko`, `pt`, `ru`, and
-`es`; Qwen segments in other ASR languages keep `estimated: true` unchanged (no aligner is
-properly implemented for them yet; future adapters plug into the same `Aligner` trait).
-Cohere Nano (#141) is not implemented on this branch and its comparison/per-language choice
-is manual work for that follow-up.
-
-Aligned timings are matched to existing word IDs by normalized text (character-level
-timings combine into one word span), clamped inside the utterance, and made monotonic.
-`align_words: false` in a job, session, or recording policy disables alignment for that
-caller and leaves estimates marked. If the aligner fails, times do not match the transcript,
-or the service is unavailable, transcription still succeeds with the original estimated
-times, a failed `alignment` provenance entry, and a transcript warning. Configured aligners
-are audited like other model stages and excluded for sessions whose compliance requirements
-they do not meet. Storage-source transcription is disabled while alignment is configured
-because alignment needs local audio bytes.
-
 Qwen3 returns generated token log-probabilities, which are converted to per-word confidence.
 Parakeet returns token log-probabilities through sherpa-onnx and converts them per token.
 The sherpa-onnx Whisper decoder does not expose log-probabilities, so Whisper tokens carry
@@ -195,6 +172,34 @@ their placeholder confidences are treated as unknown. ROVER preserves unknown co
 instead of defaulting it to `1.0`. Confidence breaks equal-weight voting ties when known;
 model weights remain the primary ranking signal because confidence calibration differs
 between model families.
+
+## Forced word alignment foundation
+
+The processing crate defines the model-agnostic alignment contract (`Aligner`), a
+language-routing/concurrency-limited `AlignerRouter`, and `AlignedTranscriber`, which wraps
+ASR slots inside `ChunkedTranscriber` before voting and chunk joining. The wrapper only
+calls an aligner when an utterance has `estimated: true` words in a language some configured
+aligner declares; timed models make no alignment requests. Aligned units are matched to
+existing word IDs by normalized text (character-level units combine into a word span),
+clamped inside the utterance, and made monotonic; post-processing applies the same
+normalization after find/replace and filler removal.
+
+`[[pipeline.alignment]]` accepts one or more model manifests with the `alignment` stage and
+routes each utterance to the first slot whose manifest/factory declares the language, so
+per-language or multi-model adapters can be added without redesign. Alignment manifest
+slots participate in checksum verification, compliance filtering (an unpermitted slot is
+dropped and estimated times remain), and model audit records with purpose `alignment`.
+No concrete aligner adapter ships on this branch: Qwen/Cohere aligner support is blocked
+until #141/#146 add alignment-capable shared worker support, so Qwen segments continue to
+carry `estimated: true` today.
+
+`align_words: false` in a job, session, or recording policy disables alignment for that
+caller. Failures or timing/text mismatches keep the original estimated times, add a
+generic sanitized transcript warning (distinguishing partial from total failure), and
+record failed alignment provenance without echoing internal errors or caller text.
+Aligners run under a shared semaphore so future external adapters cannot execute
+unbounded concurrent inference. Storage-source transcription is disabled while an aligner
+is configured because alignment needs local audio bytes.
 
 ## Agreement scores and review flags
 
@@ -276,8 +281,7 @@ domain and language. See [eval/README.md](../eval/README.md) for the manifest an
 
 - ROVER aligns space-delimited text by word and no-space scripts by character; it does not
   do phoneme or lattice voting or use a language model tokenizer.
-- Qwen segments in aligner languages keep estimated timings when the aligner is disabled or
-  fails, and Qwen ASR languages outside the aligner's 11 languages always keep estimates.
-  Timing accuracy against reference times, comparison with ROVER times, and aligner
-  latency/GPU memory are unmeasured here (manual/deferred).
+- Primary-only words and transcripts still carry estimated timings; concrete forced
+  aligner adapters are not implemented on this branch (blocked on #141/#146 shared worker
+  alignment support). No timing-accuracy, latency, or GPU-memory measurements exist here.
 - Model failures are best-effort; there is no per-model circuit breaker yet.

@@ -9,12 +9,6 @@
   bounds compressed bytes rather than decoded PCM/`f32` memory; a 3-hour recording still
   needs roughly 1 GB of service heap, so keep the endpoint bearer-protected.
 - Primary Qwen3 ASR accepts OpenAI-compatible `/v1/chat/completions` with base64 audio.
-- Qwen3-ForcedAligner accepts `POST /v1/align` with
-  `{"audio":"<base64 wav>","language":"es","text":"hola mundo"}` and returns
-  `{"language":"es","words":[{"text":"hola","start_ms":120,"end_ms":340}]}`. Unsupported
-  languages and clips over 300 seconds are rejected with HTTP 400; empty text returns an
-  empty list. The service loads only the pinned local checkpoint (`local_files_only`,
-  no `trust_remote_code`).
 - These remain supported; no existing client breaks.
 
 ## Bounded window protocol

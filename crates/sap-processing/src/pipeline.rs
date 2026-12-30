@@ -12,8 +12,9 @@ use crate::registry::{ModelBinding, ModelError, ModelRegistry, StageKind};
 use crate::stages::{BackendOptions, BackendRegistry, DiarizationPipeline};
 use crate::weights::ModelCache;
 use crate::{
-    AlignedTranscriber, Aligner, AudioInput, ChunkedTranscriber, ConfidenceConfig, Diarizer,
-    MultiModelTranscriber, ProcessingPipeline, TranscribeError, TranscribePolicy, Transcriber,
+    AlignedTranscriber, Aligner, AlignerRouter, AudioInput, ChunkedTranscriber, ConfidenceConfig,
+    Diarizer, MultiModelTranscriber, ProcessingPipeline, TranscribeError, TranscribePolicy,
+    Transcriber,
 };
 
 /// Raw pipeline configuration parsed from TOML.
@@ -29,9 +30,9 @@ pub struct PipelineSpec {
     /// Optional shadow evaluation ASR models recorded and filtered for compliance.
     #[serde(default, alias = "shadow_models")]
     pub shadow: Vec<AsrSlotSpec>,
-    /// Optional forced word alignment stage for estimated timings.
+    /// Optional forced word alignment stages ordered by language routing priority.
     #[serde(default)]
-    pub alignment: Option<SubstageSpec>,
+    pub alignment: Vec<SubstageSpec>,
 }
 
 /// One ASR model entry in pipeline configuration.
@@ -131,8 +132,8 @@ pub struct ValidatedPipeline {
     pub diarization: Option<ValidatedDiarization>,
     /// Validated shadow evaluation models.
     pub shadow: Vec<ValidatedAsrSlot>,
-    /// Validated forced word alignment stage.
-    pub alignment: Option<ValidatedSubstage>,
+    /// Validated forced word alignment stages ordered by language routing priority.
+    pub alignment: Vec<ValidatedSubstage>,
 }
 
 impl PipelineSpec {
@@ -224,17 +225,15 @@ impl ValidatedPipeline {
                 share,
             });
         }
-        let alignment = match &spec.alignment {
-            Some(slot) => {
-                let binding = resolve(registry, &slot.model, StageKind::Alignment)?;
-                backends.validate_stage(&binding, StageKind::Alignment, slot.url.as_deref())?;
-                Some(ValidatedSubstage {
-                    model: binding,
-                    url: slot.url.clone(),
-                })
-            }
-            None => None,
-        };
+        let mut alignment = Vec::with_capacity(spec.alignment.len());
+        for slot in &spec.alignment {
+            let binding = resolve(registry, &slot.model, StageKind::Alignment)?;
+            backends.validate_stage(&binding, StageKind::Alignment, slot.url.as_deref())?;
+            alignment.push(ValidatedSubstage {
+                model: binding,
+                url: slot.url.clone(),
+            });
+        }
         Ok(Self {
             asr,
             diarization,
@@ -281,8 +280,10 @@ impl ValidatedPipeline {
             .collect();
         let alignment = self
             .alignment
-            .clone()
-            .filter(|alignment| requirements.permits(&alignment.model.compliance).is_ok());
+            .iter()
+            .filter(|alignment| requirements.permits(&alignment.model.compliance).is_ok())
+            .cloned()
+            .collect();
         Ok(Self {
             asr,
             diarization,
@@ -328,9 +329,7 @@ impl ValidatedPipeline {
             }
         }
         bindings.extend(self.shadow.iter().map(|slot| &slot.model));
-        if let Some(alignment) = &self.alignment {
-            bindings.push(&alignment.model);
-        }
+        bindings.extend(self.alignment.iter().map(|alignment| &alignment.model));
         bindings
     }
 
@@ -373,19 +372,22 @@ impl ValidatedPipeline {
         confidence: &ConfidenceConfig,
     ) -> Result<BuiltPipeline, ModelError> {
         confidence.validate().map_err(ModelError::InvalidPipeline)?;
-        let aligner: Option<Arc<dyn Aligner>> = match &self.alignment {
-            Some(slot) => {
-                let factory = bindings_factory(backends, &slot.model, StageKind::Alignment)?;
-                let options = BackendOptions {
-                    internal_token: internal_token.map(str::to_owned),
-                    base_url: slot.url.clone(),
-                    weights_path: weights.get(&weight_key(&slot.model)).cloned(),
-                };
-                let stage = factory.build_aligner(slot.model.clone(), &options).await?;
-                let stage: Box<dyn Aligner> = stage;
-                Some(Arc::from(stage))
-            }
-            None => None,
+        let mut aligners: Vec<Arc<dyn Aligner>> = Vec::with_capacity(self.alignment.len());
+        for slot in &self.alignment {
+            let factory = bindings_factory(backends, &slot.model, StageKind::Alignment)?;
+            let options = BackendOptions {
+                internal_token: internal_token.map(str::to_owned),
+                base_url: slot.url.clone(),
+                weights_path: weights.get(&weight_key(&slot.model)).cloned(),
+            };
+            let stage = factory.build_aligner(slot.model.clone(), &options).await?;
+            let stage: Box<dyn Aligner> = stage;
+            aligners.push(Arc::from(stage));
+        }
+        let aligner_router: Option<Arc<AlignerRouter>> = if aligners.is_empty() {
+            None
+        } else {
+            Some(Arc::new(AlignerRouter::new(aligners)))
         };
         let mut asr_models = Vec::with_capacity(self.asr.len());
         for slot in &self.asr {
@@ -397,8 +399,8 @@ impl ValidatedPipeline {
             };
             let stage = factory.build_asr(slot.model.clone(), &options).await?;
             let stage: Box<dyn Transcriber> = stage;
-            let stage: Box<dyn Transcriber> = match &aligner {
-                Some(aligner) => Box::new(AlignedTranscriber::new(stage, aligner.clone())),
+            let stage: Box<dyn Transcriber> = match &aligner_router {
+                Some(router) => Box::new(AlignedTranscriber::with_router(stage, router.clone())),
                 None => stage,
             };
             let transcriber: Arc<dyn Transcriber> = Arc::from(stage);
@@ -899,13 +901,7 @@ sha256 = "{checksum}"
             ),
             ("native-asr", "native", None, &["asr"]),
             ("seg", "native", None, &["segmentation"]),
-            (
-                "aligner",
-                "sidecar",
-                Some("qwen_forced_aligner"),
-                &["alignment"],
-            ),
-            ("wrong-aligner", "sidecar", Some("onnx_asr"), &["alignment"]),
+            ("aligner", "sidecar", Some("onnx_asr"), &["alignment"]),
         ]);
         let backends = BackendRegistry::with_sidecar();
 
@@ -954,12 +950,12 @@ sha256 = "{checksum}"
                 "cannot set both",
             ),
             (
-                "asr = [{ model = \"asr\", url = \"http://sidecar\" }]\n[alignment]\nmodel = \"aligner\"",
+                "asr = [{ model = \"asr\", url = \"http://sidecar\" }]\n[[alignment]]\nmodel = \"aligner\"",
                 "require a service url",
             ),
             (
-                "asr = [{ model = \"asr\", url = \"http://sidecar\" }]\n[alignment]\nmodel = \"wrong-aligner\"\nurl = \"http://aligner\"",
-                "cannot serve the alignment stage",
+                "asr = [{ model = \"asr\", url = \"http://sidecar\" }]\n[[alignment]]\nmodel = \"aligner\"\nurl = \"http://aligner\"",
+                "supports only",
             ),
         ];
         for (source, expected) in cases {
@@ -994,23 +990,23 @@ sha256 = "{checksum}"
             ModelManifest::parse(
                 &manifest_with_compliance("open-aligner", "open", false, true)
                     .replace("stages = [\"asr\"]", "stages = [\"alignment\"]")
-                    .replace(
-                        "protocol = \"onnx_asr\"",
-                        "protocol = \"qwen_forced_aligner\"",
-                    ),
+                    .replace("backend = \"sidecar\"", "backend = \"native\""),
             )
             .unwrap(),
         ];
         let registry =
             ModelRegistry::from_manifests(manifests, CompliancePolicy::default()).unwrap();
-        let backends = BackendRegistry::with_sidecar();
+        let mut backends = BackendRegistry::with_sidecar();
+        backends.register(Arc::new(AlignmentFactory {
+            bindings: Arc::new(std::sync::Mutex::new(Vec::new())),
+        }));
         let pipeline = ValidatedPipeline::from_toml(
-            "asr = [{ model = \"clean\", url = \"http://clean\" }]\n[alignment]\nmodel = \"open-aligner\"\nurl = \"http://aligner\"",
+            "asr = [{ model = \"clean\", url = \"http://clean\" }]\n[[alignment]]\nmodel = \"open-aligner\"",
             &registry,
             &backends,
         )
         .unwrap();
-        assert!(pipeline.alignment.is_some());
+        assert_eq!(pipeline.alignment.len(), 1);
         assert!(
             pipeline
                 .model_bindings()
@@ -1020,12 +1016,12 @@ sha256 = "{checksum}"
         let private = pipeline
             .permit(&ComplianceRequirements::for_level(ComplianceLevel::Private))
             .unwrap();
-        assert!(private.alignment.is_none());
+        assert!(private.alignment.is_empty());
         assert_eq!(private.asr.len(), 1);
         let open = pipeline
             .permit(&ComplianceRequirements::for_level(ComplianceLevel::Open))
             .unwrap();
-        assert!(open.alignment.is_some());
+        assert_eq!(open.alignment.len(), 1);
     }
 
     #[test]
@@ -1736,7 +1732,11 @@ asr = [
         }
 
         fn supported_languages(&self) -> &'static [&'static str] {
-            crate::QWEN3_ALIGNER_LANGUAGES
+            if self.0.id.ends_with("-es") {
+                &["es"]
+            } else {
+                &["en"]
+            }
         }
     }
 
@@ -1785,7 +1785,8 @@ asr = [
     async fn alignment_stage_builds_and_times_estimated_asr_words() {
         let registry = registry(&[
             ("native-asr", "native", None, &["asr"]),
-            ("native-aligner", "native", None, &["alignment"]),
+            ("native-aligner-en", "native", None, &["alignment"]),
+            ("native-aligner-es", "native", None, &["alignment"]),
         ]);
         let bindings = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut backends = BackendRegistry::new();
@@ -1795,27 +1796,35 @@ asr = [
         let source = r#"
 asr = [{ model = "native-asr" }]
 
-[alignment]
-model = "native-aligner"
+[[alignment]]
+model = "native-aligner-en"
+
+[[alignment]]
+model = "native-aligner-es"
 "#;
         let validated = ValidatedPipeline::from_toml(source, &registry, &backends).unwrap();
+        assert_eq!(validated.alignment.len(), 2);
         assert!(
             validated
                 .model_bindings()
                 .iter()
-                .any(|binding| binding.id == "native-aligner")
+                .any(|binding| binding.id == "native-aligner-en")
+        );
+        assert!(
+            validated
+                .model_bindings()
+                .iter()
+                .any(|binding| binding.id == "native-aligner-es")
         );
         let built = validated.build(&backends, None, 30_000).await.unwrap();
-        assert_eq!(
-            bindings
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|binding| binding.id == "native-aligner")
-                .count(),
-            1,
-            "aligner builds once and wraps every ASR slot"
-        );
+        let aligner_builds = bindings
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|binding| binding.id.starts_with("native-aligner"))
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(aligner_builds.len(), 2);
         let samples: Vec<i16> = sap_audio::io::generate_speech_like(16_000, 1.0)
             .into_iter()
             .map(|sample| (sample * 32767.0) as i16)
@@ -1840,7 +1849,7 @@ model = "native-aligner"
                 .model_provenance
                 .iter()
                 .any(|entry| entry.purpose == sap_domain::ModelPurpose::Alignment
-                    && entry.model == "native-aligner")
+                    && entry.model == "native-aligner-en")
         );
     }
 

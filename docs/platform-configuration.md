@@ -89,7 +89,6 @@ en = "ws://asr-live-fast-en:8080/stream"
 asr_url = "http://onnx-whisper:8081" # Whisper, weight 0.8
 asr_primary_url = "http://vllm-qwen3-asr:8000" # Qwen3-ASR, weight 1.0
 asr_tertiary_url = "http://onnx-parakeet:8084" # Parakeet, weight 1.0
-# asr_aligner_url = "http://vllm-qwen3-asr:8000" # optional Qwen3-ForcedAligner /v1/align
 asr_window_ms = 30000
 qa_flag_threshold = 0.7 # default review threshold for agreement/confidence, 0..=1
 echo_max_delay_ms = 500 # max remote-to-local delay searched for echo
@@ -217,14 +216,13 @@ audio_snippet_column = "audio"
   streaming TTS.
 - `SAP_ASR_PRIMARY_URL`, `SAP_ASR_TERTIARY_URL`, `SAP_ASR_PRIMARY_WEIGHT`,
   `SAP_ASR_TERTIARY_WEIGHT`, and `SAP_ASR_SECONDARY_WEIGHT` configure multi-model ROVER.
-  `SAP_ASR_ALIGNER_URL` (or `worker.asr_aligner_url`) enables the legacy Qwen3-ForcedAligner
-  endpoint for estimated word times; manifest-based deployments configure
-  `[pipeline.alignment]` instead (see [model-registry.md](model-registry.md)). Callers can
-  disable alignment per request with `policy.align_words = false`; leaving out the URL or
-  pipeline alignment stage disables it deployment-wide.
   ROVER only merges hypotheses in the consensus detected language and skips or ignores
   models whose declared supported languages exclude it (Qwen3-ASR: 30 languages,
   Parakeet-TDT: 25 European languages, Whisper large-v3: 99 languages).
+  `policy.align_words = false` disables optional forced word alignment per request; there
+  is no legacy aligner URL switch. Manifest-based deployments configure
+  `[[pipeline.alignment]]` (see [model-registry.md](model-registry.md)); concrete aligner
+  adapters remain blocked on #141/#146.
 - `SAP_WAKE_BACKEND=text|acoustic` and `SAP_WAKE_MODEL_PATH` configure wake detection.
 - `SAP_ASR_WINDOW_MS` bounds the maximum transcription segment (default 30000 ms); without a caller language, speech detection chunks are 3–10 seconds and same-language transcript results are merged up to this bound. Model weights tune ROVER.
 - `SAP_QA_FLAG_THRESHOLD` or `worker.qa_flag_threshold` sets the default review threshold

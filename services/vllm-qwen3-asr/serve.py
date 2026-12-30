@@ -17,14 +17,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("qwen3-asr")
 
 MODEL_PATH = os.environ.get("MODEL_PATH", "/models/qwen3-asr-1.7b")
-ALIGNER_MODEL_PATH = os.environ.get(
-    "ALIGNER_MODEL_PATH", "/models/qwen3-forced-aligner-0.6b"
-)
 MAX_NEW_TOKENS = 1024
-MAX_ALIGN_SECONDS = 300
-ALIGNER_LANGUAGES = {
-    "zh", "en", "yue", "fr", "de", "it", "ja", "ko", "pt", "ru", "es"
-}
 # Every language Qwen3-ASR accepts, keyed by ISO code or common alias. The service
 # rejects unknown language hints instead of silently falling back to auto-detection.
 LANGUAGE_CODES = {
@@ -101,9 +94,6 @@ async def require_internal_token(request: Request, call_next):
 model = None
 processor = None
 inference_lock = threading.Lock()
-aligner_model = None
-aligner_processor = None
-aligner_load_lock = threading.Lock()
 
 
 @app.on_event("startup")
@@ -124,120 +114,6 @@ def load_model():
     )
     processor, model = loaded_processor, loaded_model
     logger.info("model loaded")
-
-
-def load_aligner():
-    """Loads the pinned local forced-aligner checkpoint without remote code."""
-    global aligner_model, aligner_processor
-    if aligner_model is not None and aligner_processor is not None:
-        return
-    with aligner_load_lock:
-        if aligner_model is not None and aligner_processor is not None:
-            return
-        import torch
-        from transformers import AutoModelForTokenClassification, AutoProcessor
-
-        device = "cuda:0" if torch.cuda.is_available() else "cpu"
-        dtype = torch.bfloat16 if device.startswith("cuda") else torch.float32
-        logger.info("loading forced aligner %s on %s", ALIGNER_MODEL_PATH, device)
-        loaded_processor = AutoProcessor.from_pretrained(
-            ALIGNER_MODEL_PATH,
-            local_files_only=True,
-            trust_remote_code=False,
-        )
-        loaded_model = AutoModelForTokenClassification.from_pretrained(
-            ALIGNER_MODEL_PATH,
-            dtype=dtype,
-            device_map=device,
-            use_kernels=False,
-            local_files_only=True,
-            trust_remote_code=False,
-        )
-        aligner_processor, aligner_model = loaded_processor, loaded_model
-        logger.info("forced aligner loaded")
-
-
-def aligner_language_code(code):
-    if not isinstance(code, str):
-        return None
-    normalized = code.strip().lower().replace("_", "-")
-    if not normalized:
-        return None
-    base = normalized.split("-")[0]
-    base = {"cmn": "zh"}.get(base, base)
-    return base if base in ALIGNER_LANGUAGES else None
-
-
-def align_words(audio_base64, language, text):
-    code = aligner_language_code(language)
-    if code is None:
-        raise ValueError(f"unsupported aligner language: {language}")
-    if not isinstance(text, str) or not text.strip():
-        return code, []
-    samples, rate = decode_audio(audio_base64)
-    if rate <= 0:
-        raise ValueError("invalid audio sample rate")
-    if len(samples) / rate > MAX_ALIGN_SECONDS:
-        raise ValueError("audio clip exceeds 300 seconds")
-    if rate != 16000:
-        import librosa
-
-        samples = librosa.resample(samples, orig_sr=rate, target_sr=16000)
-    load_aligner()
-    import torch
-
-    name = language_name(code)
-    inputs, word_lists = aligner_processor.prepare_forced_aligner_inputs(
-        audio=samples,
-        transcript=text,
-        language=name,
-    )
-    inputs = inputs.to(aligner_model.device, aligner_model.dtype)
-    with torch.inference_mode():
-        outputs = aligner_model(**inputs)
-    timestamps = aligner_processor.decode_forced_alignment(
-        logits=outputs.logits,
-        input_ids=inputs["input_ids"],
-        word_lists=word_lists,
-        timestamp_token_id=aligner_model.config.timestamp_token_id,
-    )[0]
-    words = []
-    for item in timestamps:
-        start_ms = max(0, round(float(item["start_time"]) * 1000))
-        end_ms = max(start_ms, round(float(item["end_time"]) * 1000))
-        words.append(
-            {
-                "text": str(item.get("text", "")),
-                "start_ms": start_ms,
-                "end_ms": end_ms,
-            }
-        )
-    return code, words
-
-
-@app.post("/v1/align")
-async def align_endpoint(request: Request):
-    try:
-        payload = await request.json()
-        if not isinstance(payload, dict):
-            raise ValueError("invalid alignment request")
-        audio = payload.get("audio")
-        language = payload.get("language")
-        text = payload.get("text")
-        if not isinstance(audio, str) or not audio:
-            raise ValueError("no audio content found")
-        if not isinstance(language, str) or not language:
-            raise ValueError("language is required")
-        if not isinstance(text, str):
-            raise ValueError("text is required")
-        code, words = await asyncio.to_thread(align_words, audio, language, text)
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-    except Exception as error:
-        # Never log or echo transcript/audio content.
-        logger.error("forced alignment failed (%s)", type(error).__name__)
-        raise HTTPException(status_code=500, detail="forced alignment failed") from error
-    return {"language": code, "words": words}
 
 
 @app.get("/health")

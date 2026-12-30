@@ -1,4 +1,8 @@
 //! Cross-model forced word alignment behind a stage contract.
+//!
+//! Concrete alignment-capable model adapters are not included in this build; the
+//! shared worker support for #141/#146 will implement [`Aligner`] behind this
+//! language-routed, concurrency-limited contract.
 
 use std::sync::Arc;
 
@@ -6,14 +10,10 @@ use async_trait::async_trait;
 use sap_domain::{ModelProvenance, ModelPurpose, ModelStatus, Transcript, Utterance, Word};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::Semaphore;
 
 use crate::provenance::{ModelInfo, merge_model_provenance};
 use crate::{AudioInput, TranscribeError, TranscribePolicy, Transcriber, TranscriptionOutput};
-
-/// Language codes supported by Qwen3-ForcedAligner-0.6B.
-pub const QWEN3_ALIGNER_LANGUAGES: &[&str] = &[
-    "zh", "en", "yue", "fr", "de", "it", "ja", "ko", "pt", "ru", "es",
-];
 
 /// One timed word or character unit returned by an aligner.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -27,6 +27,10 @@ pub struct AlignedTiming {
 }
 
 /// Model-agnostic forced alignment contract for transcript text.
+///
+/// An aligner declares the languages it handles through
+/// [`Aligner::supported_languages`] so [`AlignerRouter`] can send each utterance
+/// to the matching model (for example Qwen and Cohere adapters added later).
 #[async_trait]
 #[allow(clippy::double_must_use)]
 pub trait Aligner: Send + Sync {
@@ -51,6 +55,73 @@ pub trait Aligner: Send + Sync {
     /// Stable identity of the aligner configuration.
     fn model_identity(&self) -> Value {
         json!({"kind": std::any::type_name::<Self>()})
+    }
+}
+
+/// Routes utterances to the first configured aligner that supports their language.
+///
+/// Calls are bounded by a shared concurrency permit (default one) so future
+/// external model adapters cannot run unbounded inference concurrently.
+pub struct AlignerRouter {
+    aligners: Vec<Arc<dyn Aligner>>,
+    permits: Arc<Semaphore>,
+}
+
+impl AlignerRouter {
+    /// Creates a router with serialized aligner calls.
+    #[must_use]
+    pub fn new(aligners: Vec<Arc<dyn Aligner>>) -> Self {
+        Self::with_concurrency_limit(aligners, 1)
+    }
+
+    /// Creates a router with at most `max_concurrency` in-flight aligner calls.
+    #[must_use]
+    pub fn with_concurrency_limit(aligners: Vec<Arc<dyn Aligner>>, max_concurrency: usize) -> Self {
+        Self {
+            aligners,
+            permits: Arc::new(Semaphore::new(max_concurrency.max(1))),
+        }
+    }
+
+    /// Returns the configured aligners in routing order.
+    #[must_use]
+    pub fn aligners(&self) -> &[Arc<dyn Aligner>] {
+        &self.aligners
+    }
+
+    /// Returns whether no aligners are configured.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.aligners.is_empty()
+    }
+
+    /// Selects the first aligner whose declared languages include `language`.
+    #[must_use]
+    pub fn route(&self, language: &str) -> Option<&Arc<dyn Aligner>> {
+        let language = crate::rover::normalize_language(language)?;
+        self.aligners.iter().find(|aligner| {
+            crate::rover::language_supported(aligner.supported_languages(), &language)
+        })
+    }
+
+    /// Calls `aligner` under the shared concurrency limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the limiter is closed or the aligner fails.
+    pub async fn call(
+        &self,
+        aligner: &Arc<dyn Aligner>,
+        audio: AudioInput<'_>,
+        language: &str,
+        text: &str,
+    ) -> Result<Vec<AlignedTiming>, TranscribeError> {
+        let _permit = self
+            .permits
+            .acquire()
+            .await
+            .map_err(|_| TranscribeError::new("word alignment limiter is closed"))?;
+        aligner.align(audio, language, text).await
     }
 }
 
@@ -141,14 +212,20 @@ fn normalized_chars(text: &str) -> Vec<char> {
 /// Wraps a transcriber with optional forced alignment of estimated word timings.
 pub struct AlignedTranscriber {
     inner: Box<dyn Transcriber>,
-    aligner: Arc<dyn Aligner>,
+    router: Arc<AlignerRouter>,
 }
 
 impl AlignedTranscriber {
-    /// Creates a transcriber that aligns estimated words before returning results.
+    /// Creates a transcriber that aligns estimated words with one aligner.
     #[must_use]
     pub fn new(inner: Box<dyn Transcriber>, aligner: Arc<dyn Aligner>) -> Self {
-        Self { inner, aligner }
+        Self::with_router(inner, Arc::new(AlignerRouter::new(vec![aligner])))
+    }
+
+    /// Creates a transcriber that routes estimated words through `router`.
+    #[must_use]
+    pub fn with_router(inner: Box<dyn Transcriber>, router: Arc<AlignerRouter>) -> Self {
+        Self { inner, router }
     }
 
     async fn align_transcript(
@@ -157,15 +234,14 @@ impl AlignedTranscriber {
         policy: &TranscribePolicy,
         transcript: &mut Transcript,
     ) {
-        if !policy.align_words {
+        if !policy.align_words || self.router.is_empty() {
             return;
         }
-        let model = self.aligner.model();
-        let supported = self.aligner.supported_languages();
         let transcript_language = transcript.language.clone();
         let policy_language = policy.language.clone();
-        let mut succeeded = false;
-        let mut failure: Option<String> = None;
+        let mut stats: Vec<AlignmentStat> = Vec::new();
+        let mut total_succeeded = 0_usize;
+        let mut total_failed = 0_usize;
         for utterance in &mut transcript.utterances {
             if !utterance.words.iter().any(|word| word.estimated)
                 || utterance.text.trim().is_empty()
@@ -181,48 +257,89 @@ impl AlignedTranscriber {
             else {
                 continue;
             };
-            if !crate::rover::language_supported(supported, &language) {
+            let Some(aligner) = self.router.route(&language) else {
                 continue;
-            }
-            match self.aligner.align(audio, &language, &utterance.text).await {
-                Ok(timings) if apply_alignment(utterance, &timings) => {
-                    succeeded = true;
-                }
-                Ok(_) => {
-                    failure.get_or_insert_with(|| {
-                        "forced alignment did not match transcript text".to_owned()
+            };
+            let model = aligner.model();
+            let stat_index = match stats.iter().position(|stat| stat.model == model) {
+                Some(index) => index,
+                None => {
+                    stats.push(AlignmentStat {
+                        model,
+                        succeeded: 0,
+                        failed: 0,
                     });
+                    stats.len() - 1
                 }
-                Err(error) => {
-                    failure.get_or_insert_with(|| error.to_string());
-                }
+            };
+            let aligned = match self
+                .router
+                .call(aligner, audio, &language, &utterance.text)
+                .await
+            {
+                Ok(timings) => apply_alignment(utterance, &timings),
+                Err(_) => false,
+            };
+            if aligned {
+                stats[stat_index].succeeded += 1;
+                total_succeeded += 1;
+            } else {
+                stats[stat_index].failed += 1;
+                total_failed += 1;
             }
         }
-        if !succeeded && failure.is_none() {
+        if total_succeeded == 0 && total_failed == 0 {
             return;
         }
-        let (status, error) = match failure {
-            Some(error) => (ModelStatus::Failed, Some(error)),
-            None => (ModelStatus::Succeeded, None),
-        };
-        merge_model_provenance(
-            &mut transcript.model_provenance,
-            [ModelProvenance {
-                model: model.model,
-                version: model.version,
-                purpose: ModelPurpose::Alignment,
-                status,
-                error: error.clone(),
-                manifest_id: model.manifest_id,
-            }],
-        );
-        if let Some(error) = error {
-            let warning = format!("word alignment failed; word timings remain estimated: {error}");
-            if !transcript.warnings.contains(&warning) {
-                transcript.warnings.push(warning);
+        for stat in stats {
+            let status = if stat.failed == 0 {
+                ModelStatus::Succeeded
+            } else {
+                ModelStatus::Failed
+            };
+            let error = if stat.failed == 0 {
+                None
+            } else if stat.succeeded > 0 {
+                Some(format!(
+                    "forced alignment failed for {} of {} utterances",
+                    stat.failed,
+                    stat.succeeded + stat.failed
+                ))
+            } else {
+                Some(format!(
+                    "forced alignment failed for {} utterances",
+                    stat.failed
+                ))
+            };
+            merge_model_provenance(
+                &mut transcript.model_provenance,
+                [ModelProvenance {
+                    model: stat.model.model,
+                    version: stat.model.version,
+                    purpose: ModelPurpose::Alignment,
+                    status,
+                    error,
+                    manifest_id: stat.model.manifest_id,
+                }],
+            );
+        }
+        if total_failed > 0 {
+            let warning = if total_succeeded > 0 {
+                "word alignment partially failed; some word timings remain estimated"
+            } else {
+                "word alignment failed; word timings remain estimated"
+            };
+            if !transcript.warnings.iter().any(|entry| entry == warning) {
+                transcript.warnings.push(warning.to_owned());
             }
         }
     }
+}
+
+struct AlignmentStat {
+    model: ModelInfo,
+    succeeded: usize,
+    failed: usize,
 }
 
 #[async_trait]
@@ -291,7 +408,12 @@ impl Transcriber for AlignedTranscriber {
         json!({
             "kind": "aligned_transcriber",
             "inner": self.inner.model_identity(),
-            "aligner": self.aligner.model_identity(),
+            "aligners": self
+                .router
+                .aligners()
+                .iter()
+                .map(|aligner| aligner.model_identity())
+                .collect::<Vec<_>>(),
         })
     }
 
@@ -315,129 +437,19 @@ impl Transcriber for AlignedTranscriber {
     }
 }
 
-/// Client for the Qwen3-ForcedAligner sidecar endpoint.
-pub struct QwenForcedAlignerClient {
-    client: reqwest::Client,
-    base_url: String,
-    token: Option<String>,
-    model: ModelInfo,
-}
-
-impl QwenForcedAlignerClient {
-    /// Creates a client targeting `/v1/align`.
-    #[must_use]
-    pub fn new(base_url: impl Into<String>) -> Self {
-        Self {
-            client: reqwest::Client::new(),
-            base_url: base_url.into().trim_end_matches('/').to_owned(),
-            token: None,
-            model: ModelInfo::new("qwen3-forced-aligner", "0.6b"),
-        }
-    }
-
-    /// Sends `Authorization: Bearer <token>` on requests to the service.
-    #[must_use]
-    pub fn with_token(mut self, token: impl Into<String>) -> Self {
-        self.token = Some(token.into());
-        self
-    }
-
-    /// Overrides the model name and version recorded in transcript provenance.
-    #[must_use]
-    pub fn with_model(mut self, model: impl Into<String>, version: impl Into<String>) -> Self {
-        self.model = ModelInfo::new(model, version);
-        self
-    }
-
-    /// Attaches an optional model manifest identifier to transcript provenance.
-    #[must_use]
-    pub fn with_manifest_id(mut self, manifest_id: impl Into<String>) -> Self {
-        self.model = self.model.with_manifest_id(manifest_id);
-        self
-    }
-}
-
-#[derive(Serialize)]
-struct AlignRequest<'a> {
-    audio: String,
-    language: &'a str,
-    text: &'a str,
-}
-
-#[derive(Deserialize)]
-struct AlignResponse {
-    #[serde(default)]
-    words: Vec<AlignedTiming>,
-}
-
-#[async_trait]
-impl Aligner for QwenForcedAlignerClient {
-    async fn align(
-        &self,
-        audio: AudioInput<'_>,
-        language: &str,
-        text: &str,
-    ) -> Result<Vec<AlignedTiming>, TranscribeError> {
-        use base64::Engine as _;
-
-        let request = AlignRequest {
-            audio: base64::engine::general_purpose::STANDARD.encode(audio.bytes),
-            language,
-            text,
-        };
-        let response = crate::apply_bearer(
-            self.client
-                .post(format!("{}/v1/align", self.base_url))
-                .json(&request),
-            self.token.as_deref(),
-        )
-        .send()
-        .await
-        .map_err(|error| TranscribeError::new(format!("forced aligner request failed: {error}")))?;
-        if !response.status().is_success() {
-            return Err(TranscribeError::new(format!(
-                "forced aligner returned {}",
-                response.status()
-            )));
-        }
-        let parsed: AlignResponse = response.json().await.map_err(|error| {
-            TranscribeError::new(format!("invalid forced aligner response: {error}"))
-        })?;
-        Ok(parsed.words)
-    }
-
-    fn model(&self) -> ModelInfo {
-        self.model.clone()
-    }
-
-    fn supported_languages(&self) -> &'static [&'static str] {
-        QWEN3_ALIGNER_LANGUAGES
-    }
-
-    fn model_identity(&self) -> Value {
-        json!({
-            "kind": "qwen_forced_aligner",
-            "model": self.model.model,
-            "version": self.model.version,
-            "manifest_id": &self.model.manifest_id,
-            "base_url": self.base_url,
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use async_trait::async_trait;
-    use base64::Engine as _;
-    use sap_domain::{ModelPurpose, ModelStatus, Transcript, TranscriptStatus, Utterance, Word};
-    use std::sync::Arc;
+    use sap_domain::{TranscriptStatus, Utterance, Word};
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use wiremock::matchers::{header, method, path};
-    use wiremock::{Mock, MockServer, ResponseTemplate};
+    use std::time::Duration;
 
     use crate::provenance::ModelInfo;
     use crate::{AudioInput, TranscribeError, TranscribePolicy, Transcriber};
+
+    const TEST_LANGUAGES: &[&str] = &["en", "fr", "es"];
 
     fn word(text: &str, start_ms: u64, end_ms: u64, estimated: bool) -> Word {
         Word {
@@ -450,7 +462,7 @@ mod tests {
         }
     }
 
-    fn utterance(text: &str, words: Vec<Word>) -> Utterance {
+    fn utterance_with(text: &str, words: Vec<Word>, language: Option<&str>) -> Utterance {
         Utterance {
             id: uuid::Uuid::new_v4(),
             start_ms: 100,
@@ -464,10 +476,14 @@ mod tests {
             flag_reasons: Vec::new(),
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
-            language: Some("en".into()),
-            language_confidence: Some(1.0),
-            language_source: Some(sap_domain::LanguageSource::Detected),
+            language: language.map(str::to_owned),
+            language_confidence: language.map(|_| 1.0),
+            language_source: language.map(|_| sap_domain::LanguageSource::Detected),
         }
+    }
+
+    fn utterance(text: &str, words: Vec<Word>) -> Utterance {
+        utterance_with(text, words, Some("en"))
     }
 
     fn transcript(utterance: Utterance) -> Transcript {
@@ -596,8 +612,7 @@ mod tests {
     }
 
     struct EstimatedTranscriber {
-        words_estimated: bool,
-        language: Option<String>,
+        utterances: Vec<Utterance>,
         calls: Arc<AtomicUsize>,
     }
 
@@ -609,17 +624,18 @@ mod tests {
             _policy: &TranscribePolicy,
         ) -> Result<Transcript, TranscribeError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            let mut utterance = utterance(
-                "hello world",
-                vec![
-                    word("hello", 0, 250, self.words_estimated),
-                    word(" world", 250, 500, self.words_estimated),
-                ],
+            let mut transcript = transcript(
+                self.utterances
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| utterance("hello world", Vec::new())),
             );
-            utterance.language = self.language.clone();
-            let mut transcript = transcript(utterance);
-            transcript.language = self.language.clone();
-            transcript.languages = self.language.clone().into_iter().collect();
+            transcript.utterances = self.utterances.clone();
+            transcript.language = transcript
+                .utterances
+                .first()
+                .and_then(|utterance| utterance.language.clone());
+            transcript.languages = transcript.language.clone().into_iter().collect();
             Ok(transcript)
         }
 
@@ -629,9 +645,12 @@ mod tests {
     }
 
     struct FakeAligner {
-        timings: Result<Vec<AlignedTiming>, String>,
-        calls: Arc<AtomicUsize>,
+        model_name: &'static str,
         languages: &'static [&'static str],
+        timings: Result<Vec<AlignedTiming>, String>,
+        fail_on_call: Option<usize>,
+        calls: Arc<AtomicUsize>,
+        seen_texts: Arc<Mutex<Vec<String>>>,
     }
 
     #[async_trait]
@@ -640,14 +659,20 @@ mod tests {
             &self,
             _audio: AudioInput<'_>,
             _language: &str,
-            _text: &str,
+            text: &str,
         ) -> Result<Vec<AlignedTiming>, TranscribeError> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
+            let call = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+            self.seen_texts.lock().unwrap().push(text.to_owned());
+            if self.fail_on_call == Some(call) {
+                return Err(TranscribeError::new(
+                    self.timings.clone().err().unwrap_or_default(),
+                ));
+            }
             self.timings.clone().map_err(TranscribeError::new)
         }
 
         fn model(&self) -> ModelInfo {
-            ModelInfo::new("qwen3-forced-aligner", "0.6b").with_manifest_id("aligner-manifest")
+            ModelInfo::new(self.model_name, "1.0").with_manifest_id("aligner-manifest")
         }
 
         fn supported_languages(&self) -> &'static [&'static str] {
@@ -655,7 +680,7 @@ mod tests {
         }
     }
 
-    fn aligned(
+    fn single_aligned(
         words_estimated: bool,
         language: Option<&str>,
         timings: Result<Vec<AlignedTiming>, String>,
@@ -664,14 +689,23 @@ mod tests {
         let inner_calls = Arc::new(AtomicUsize::new(0));
         let aligner_calls = Arc::new(AtomicUsize::new(0));
         let inner = EstimatedTranscriber {
-            words_estimated,
-            language: language.map(str::to_owned),
+            utterances: vec![utterance_with(
+                "hello world",
+                vec![
+                    word("hello", 0, 250, words_estimated),
+                    word(" world", 250, 500, words_estimated),
+                ],
+                language,
+            )],
             calls: inner_calls.clone(),
         };
         let aligner = FakeAligner {
-            timings,
-            calls: aligner_calls.clone(),
+            model_name: "test-aligner",
             languages,
+            timings,
+            fail_on_call: None,
+            calls: aligner_calls.clone(),
+            seen_texts: Arc::new(Mutex::new(Vec::new())),
         };
         (
             AlignedTranscriber::new(Box::new(inner), Arc::new(aligner)),
@@ -701,12 +735,8 @@ mod tests {
             bytes: b"audio",
             media_type: "audio/wav",
         };
-        let (transcriber, _, aligner_calls) = aligned(
-            true,
-            Some("en"),
-            Ok(good_timings()),
-            QWEN3_ALIGNER_LANGUAGES,
-        );
+        let (transcriber, _, aligner_calls) =
+            single_aligned(true, Some("en"), Ok(good_timings()), TEST_LANGUAGES);
         let disabled = transcriber
             .transcribe(
                 audio,
@@ -725,12 +755,8 @@ mod tests {
         );
         assert_eq!(aligner_calls.load(Ordering::SeqCst), 0);
 
-        let (transcriber, inner_calls, aligner_calls) = aligned(
-            true,
-            Some("nl"),
-            Ok(good_timings()),
-            QWEN3_ALIGNER_LANGUAGES,
-        );
+        let (transcriber, inner_calls, aligner_calls) =
+            single_aligned(true, Some("nl"), Ok(good_timings()), TEST_LANGUAGES);
         let unsupported = transcriber
             .transcribe(audio, &TranscribePolicy::default())
             .await
@@ -744,12 +770,8 @@ mod tests {
         assert_eq!(aligner_calls.load(Ordering::SeqCst), 0);
         assert_eq!(inner_calls.load(Ordering::SeqCst), 1);
 
-        let (transcriber, _, aligner_calls) = aligned(
-            true,
-            Some("en"),
-            Ok(good_timings()),
-            QWEN3_ALIGNER_LANGUAGES,
-        );
+        let (transcriber, _, aligner_calls) =
+            single_aligned(true, Some("en"), Ok(good_timings()), TEST_LANGUAGES);
         let aligned_transcript = transcriber
             .transcribe(audio, &TranscribePolicy::default())
             .await
@@ -771,12 +793,8 @@ mod tests {
         assert_eq!(provenance.status, ModelStatus::Succeeded);
         assert_eq!(provenance.manifest_id.as_deref(), Some("aligner-manifest"));
 
-        let (transcriber, _, aligner_calls) = aligned(
-            false,
-            Some("en"),
-            Ok(good_timings()),
-            QWEN3_ALIGNER_LANGUAGES,
-        );
+        let (transcriber, _, aligner_calls) =
+            single_aligned(false, Some("en"), Ok(good_timings()), TEST_LANGUAGES);
         transcriber
             .transcribe(audio, &TranscribePolicy::default())
             .await
@@ -785,12 +803,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn aligned_transcriber_falls_back_with_warning_on_error() {
-        let (transcriber, _, _) = aligned(
+    async fn aligned_transcriber_falls_back_with_generic_warning_on_error() {
+        let (transcriber, _, _) = single_aligned(
             true,
             Some("en"),
-            Err("aligner down".into()),
-            QWEN3_ALIGNER_LANGUAGES,
+            Err("internal aligner error with patient secret".into()),
+            TEST_LANGUAGES,
         );
         let transcript = transcriber
             .transcribe(
@@ -808,14 +826,9 @@ mod tests {
                 .iter()
                 .all(|word| word.estimated)
         );
-        assert!(
-            transcript
-                .warnings
-                .iter()
-                .any(|warning| warning.contains("word alignment failed")
-                    && warning.contains("aligner down")),
-            "{:?}",
-            transcript.warnings
+        assert_eq!(
+            transcript.warnings,
+            vec!["word alignment failed; word timings remain estimated".to_owned()]
         );
         let provenance = transcript
             .model_provenance
@@ -823,12 +836,14 @@ mod tests {
             .find(|entry| entry.purpose == ModelPurpose::Alignment)
             .unwrap();
         assert_eq!(provenance.status, ModelStatus::Failed);
-        assert_eq!(provenance.error.as_deref(), Some("aligner down"));
+        let error = provenance.error.as_deref().unwrap();
+        assert!(error.contains("forced alignment failed for 1 utterances"));
+        assert!(!error.contains("patient"));
     }
 
     #[tokio::test]
     async fn aligned_transcriber_warns_when_timings_do_not_match() {
-        let (transcriber, _, _) = aligned(
+        let (transcriber, _, _) = single_aligned(
             true,
             Some("en"),
             Ok(vec![AlignedTiming {
@@ -836,7 +851,7 @@ mod tests {
                 start_ms: 0,
                 end_ms: 100,
             }]),
-            QWEN3_ALIGNER_LANGUAGES,
+            TEST_LANGUAGES,
         );
         let transcript = transcriber
             .transcribe(
@@ -854,81 +869,190 @@ mod tests {
                 .iter()
                 .all(|word| word.estimated)
         );
-        assert!(
-            transcript
-                .warnings
-                .iter()
-                .any(|warning| warning.contains("word alignment failed"))
+        assert_eq!(
+            transcript.warnings,
+            vec!["word alignment failed; word timings remain estimated".to_owned()]
         );
     }
 
     #[tokio::test]
-    async fn qwen_client_sends_audio_text_language_and_parses_words() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/align"))
-            .and(header("authorization", "Bearer token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "language": "es",
-                "words": [
-                    {"text": "hola", "start_ms": 100, "end_ms": 300},
-                    {"text": "mundo", "start_ms": 300, "end_ms": 600}
-                ]
-            })))
-            .mount(&server)
-            .await;
-        let client = QwenForcedAlignerClient::new(server.uri())
-            .with_token("token")
-            .with_model("aligned", "1.2")
-            .with_manifest_id("manifest");
-        let timings = client
-            .align(
+    async fn aligned_transcriber_reports_partial_failure_accurately() {
+        let inner_calls = Arc::new(AtomicUsize::new(0));
+        let aligner_calls = Arc::new(AtomicUsize::new(0));
+        let inner = EstimatedTranscriber {
+            utterances: vec![
+                utterance("hello world", vec![word("hello world", 0, 500, true)]),
+                utterance("hello world", vec![word("hello world", 0, 500, true)]),
+            ],
+            calls: inner_calls,
+        };
+        let aligner = FakeAligner {
+            model_name: "partial-aligner",
+            languages: TEST_LANGUAGES,
+            timings: Ok(vec![AlignedTiming {
+                text: "hello world".into(),
+                start_ms: 100,
+                end_ms: 400,
+            }]),
+            fail_on_call: Some(2),
+            calls: aligner_calls,
+            seen_texts: Arc::new(Mutex::new(Vec::new())),
+        };
+        let transcriber = AlignedTranscriber::new(Box::new(inner), Arc::new(aligner));
+        let transcript = transcriber
+            .transcribe(
                 AudioInput {
-                    bytes: b"wav",
+                    bytes: b"audio",
                     media_type: "audio/wav",
                 },
-                "es",
-                "hola mundo",
+                &TranscribePolicy::default(),
             )
             .await
             .unwrap();
-        assert_eq!(timings.len(), 2);
-        assert_eq!(timings[0].text, "hola");
-        assert_eq!((timings[1].start_ms, timings[1].end_ms), (300, 600));
-        assert_eq!(client.supported_languages(), QWEN3_ALIGNER_LANGUAGES);
+        assert!(!transcript.utterances[0].words[0].estimated);
+        assert!(transcript.utterances[1].words[0].estimated);
         assert_eq!(
-            client.model(),
-            ModelInfo::new("aligned", "1.2").with_manifest_id("manifest")
+            transcript.warnings,
+            vec!["word alignment partially failed; some word timings remain estimated".to_owned()]
         );
-        let requests = server.received_requests().await.unwrap();
-        let body: serde_json::Value = requests[0].body_json().unwrap();
-        assert_eq!(body["language"], "es");
-        assert_eq!(body["text"], "hola mundo");
+        let provenance = transcript
+            .model_provenance
+            .iter()
+            .find(|entry| entry.purpose == ModelPurpose::Alignment)
+            .unwrap();
+        assert_eq!(provenance.status, ModelStatus::Failed);
         assert_eq!(
-            body["audio"],
-            base64::engine::general_purpose::STANDARD.encode(b"wav")
+            provenance.error.as_deref(),
+            Some("forced alignment failed for 1 of 2 utterances")
         );
     }
 
+    struct RecordingAligner {
+        name: &'static str,
+        languages: &'static [&'static str],
+        seen: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[async_trait]
+    impl Aligner for RecordingAligner {
+        async fn align(
+            &self,
+            _audio: AudioInput<'_>,
+            _language: &str,
+            text: &str,
+        ) -> Result<Vec<AlignedTiming>, TranscribeError> {
+            self.seen.lock().unwrap().push(text.to_owned());
+            Ok(vec![AlignedTiming {
+                text: text.to_owned(),
+                start_ms: 100,
+                end_ms: 400,
+            }])
+        }
+
+        fn model(&self) -> ModelInfo {
+            ModelInfo::new(self.name, "1.0")
+        }
+
+        fn supported_languages(&self) -> &'static [&'static str] {
+            self.languages
+        }
+    }
+
     #[tokio::test]
-    async fn qwen_client_reports_http_failure() {
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .and(path("/v1/align"))
-            .respond_with(ResponseTemplate::new(503))
-            .mount(&server)
-            .await;
-        let error = QwenForcedAlignerClient::new(server.uri())
-            .align(
+    async fn multi_aligner_router_routes_by_language_and_records_each_model() {
+        let english_seen = Arc::new(Mutex::new(Vec::new()));
+        let spanish_seen = Arc::new(Mutex::new(Vec::new()));
+        let router = Arc::new(AlignerRouter::new(vec![
+            Arc::new(RecordingAligner {
+                name: "english-aligner",
+                languages: &["en"],
+                seen: english_seen.clone(),
+            }) as Arc<dyn Aligner>,
+            Arc::new(RecordingAligner {
+                name: "spanish-aligner",
+                languages: &["es", "fr"],
+                seen: spanish_seen.clone(),
+            }) as Arc<dyn Aligner>,
+        ]));
+        let inner = EstimatedTranscriber {
+            utterances: vec![
+                utterance_with("hello", vec![word("hello", 0, 500, true)], Some("en")),
+                utterance_with("hola", vec![word("hola", 0, 500, true)], Some("es")),
+            ],
+            calls: Arc::new(AtomicUsize::new(0)),
+        };
+        let transcriber = AlignedTranscriber::with_router(Box::new(inner), router);
+        let transcript = transcriber
+            .transcribe(
                 AudioInput {
-                    bytes: b"wav",
+                    bytes: b"audio",
                     media_type: "audio/wav",
                 },
-                "en",
-                "hello",
+                &TranscribePolicy::default(),
             )
             .await
-            .unwrap_err();
-        assert!(error.to_string().contains("503"), "{error}");
+            .unwrap();
+        assert!(transcript.utterances.iter().all(|utterance| {
+            utterance
+                .words
+                .iter()
+                .all(|word| !word.estimated && word.start_ms == 100)
+        }));
+        assert_eq!(*english_seen.lock().unwrap(), vec!["hello".to_owned()]);
+        assert_eq!(*spanish_seen.lock().unwrap(), vec!["hola".to_owned()]);
+        let models: Vec<_> = transcript
+            .model_provenance
+            .iter()
+            .filter(|entry| entry.purpose == ModelPurpose::Alignment)
+            .map(|entry| entry.model.as_str())
+            .collect();
+        assert_eq!(models, vec!["english-aligner", "spanish-aligner"]);
+    }
+
+    struct ConcurrencyProbe {
+        active: Arc<AtomicUsize>,
+        max_active: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl Aligner for ConcurrencyProbe {
+        async fn align(
+            &self,
+            _audio: AudioInput<'_>,
+            _language: &str,
+            _text: &str,
+        ) -> Result<Vec<AlignedTiming>, TranscribeError> {
+            let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.max_active.fetch_max(active, Ordering::SeqCst);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            self.active.fetch_sub(1, Ordering::SeqCst);
+            Ok(Vec::new())
+        }
+
+        fn supported_languages(&self) -> &'static [&'static str] {
+            TEST_LANGUAGES
+        }
+    }
+
+    #[tokio::test]
+    async fn aligner_router_serializes_calls_by_default() {
+        let active = Arc::new(AtomicUsize::new(0));
+        let max_active = Arc::new(AtomicUsize::new(0));
+        let aligner: Arc<dyn Aligner> = Arc::new(ConcurrencyProbe {
+            active: active.clone(),
+            max_active: max_active.clone(),
+        });
+        let router = AlignerRouter::new(vec![aligner.clone()]);
+        let audio = AudioInput {
+            bytes: b"audio",
+            media_type: "audio/wav",
+        };
+        let (first, second) = tokio::join!(
+            router.call(&aligner, audio, "en", "one"),
+            router.call(&aligner, audio, "en", "two")
+        );
+        assert!(first.is_ok());
+        assert!(second.is_ok());
+        assert_eq!(max_active.load(Ordering::SeqCst), 1);
     }
 }

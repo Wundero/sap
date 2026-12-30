@@ -20,11 +20,11 @@ or both, and may reference the audio object it describes.
   are remapped into the final text. Word timings stay ordered, non-overlapping, and inside
   each utterance after find/replace, filler removal, and forced alignment.
 - Policies accept `align_words` (boolean, default `true`) to disable optional forced word
-  alignment for callers that do not need word timings. When an aligner is configured and
-  supports the utterance language, estimated words from Qwen (or another estimated-time
-  model) receive real times with `estimated: false`; unsupported languages, disabled
-  alignment, or aligner failures keep `estimated: true`. Aligner failures add a transcript
-  warning and a failed `alignment` provenance entry instead of failing transcription.
+  alignment for callers that do not need word timings. When an alignment-capable backend is
+  configured and supports the utterance language, estimated words receive real times with
+  `estimated: false`; unsupported languages, disabled alignment, or alignment failures keep
+  `estimated: true`. Failures add a generic transcript warning (partial vs total failure)
+  and a failed `alignment` provenance entry instead of failing transcription.
 
 A matched speaker's `external_id` and `name` come from the speaker store; request
 `speaker_labels` override the display name, and optional in-transcript replacement rewrites

@@ -13,8 +13,8 @@ use crate::provenance::ModelInfo;
 use crate::registry::{BackendKind, ModelBinding, ModelError, SidecarProtocol, StageKind};
 use crate::{
     AlignedTiming, Aligner, AudioInput, DiarizationTurn, Diarizer, HttpDiarizer,
-    PrimaryHttpTranscriber, QwenForcedAlignerClient, SecondaryHttpTranscriber, StreamingSession,
-    TranscribeError, TranscribePolicy, Transcriber,
+    PrimaryHttpTranscriber, SecondaryHttpTranscriber, StreamingSession, TranscribeError,
+    TranscribePolicy, Transcriber,
 };
 
 /// Metadata identifying the immutable model behind a stage.
@@ -750,21 +750,6 @@ impl BackendFactory for SidecarBackendFactory {
                     })
                 }
             }
-            StageKind::Alignment => {
-                let protocol = Self::protocol_for(binding, SidecarProtocol::QwenForcedAligner);
-                if protocol == SidecarProtocol::QwenForcedAligner {
-                    Ok(())
-                } else {
-                    Err(ModelError::BackendUnavailable {
-                        backend: BackendKind::Sidecar,
-                        stage: StageKind::Alignment,
-                        id: binding.id.clone(),
-                        message: format!(
-                            "protocol '{protocol}' cannot serve the alignment stage"
-                        ),
-                    })
-                }
-            }
             other => Err(ModelError::BackendUnavailable {
                 backend: BackendKind::Sidecar,
                 stage: other,
@@ -798,39 +783,16 @@ impl BackendFactory for SidecarBackendFactory {
                 };
                 Box::new(client)
             }
-            SidecarProtocol::OnnxDiarization | SidecarProtocol::QwenForcedAligner => {
+            SidecarProtocol::OnnxDiarization => {
                 return Err(ModelError::BackendUnavailable {
                     backend: BackendKind::Sidecar,
                     stage: StageKind::Asr,
                     id: binding.id.clone(),
-                    message: format!("protocol '{protocol}' cannot serve the asr stage"),
+                    message: "protocol 'onnx_diarization' cannot serve the asr stage".into(),
                 });
             }
         };
         Ok(Box::new(BoundAsr::new(binding, inner)))
-    }
-
-    async fn build_aligner(
-        &self,
-        binding: ModelBinding,
-        options: &BackendOptions,
-    ) -> Result<Box<dyn AlignerStage>, ModelError> {
-        let url = Self::require_url(&binding, StageKind::Alignment, options.base_url.as_deref())?;
-        let protocol = Self::protocol_for(&binding, SidecarProtocol::QwenForcedAligner);
-        if protocol != SidecarProtocol::QwenForcedAligner {
-            return Err(ModelError::BackendUnavailable {
-                backend: BackendKind::Sidecar,
-                stage: StageKind::Alignment,
-                id: binding.id.clone(),
-                message: format!("protocol '{protocol}' cannot serve the alignment stage"),
-            });
-        }
-        let client = QwenForcedAlignerClient::new(url);
-        let client = match &options.internal_token {
-            Some(token) => client.with_token(token),
-            None => client,
-        };
-        Ok(Box::new(BoundAligner::new(binding, Box::new(client))))
     }
 
     async fn build_diarization(

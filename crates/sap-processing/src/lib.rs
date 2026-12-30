@@ -18,8 +18,8 @@ mod rover;
 pub mod text;
 
 pub use aligner::{
-    AlignedTiming, AlignedTranscriber, Aligner, QWEN3_ALIGNER_LANGUAGES, QwenForcedAlignerClient,
-    apply_alignment, normalize_word_times,
+    AlignedTiming, AlignedTranscriber, Aligner, AlignerRouter, apply_alignment,
+    normalize_word_times,
 };
 pub use correction::diff_fast_vs_accurate;
 pub use echo::{EchoConfig, EchoReport, mark_echo_utterances};

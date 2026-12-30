@@ -1,5 +1,14 @@
 # Word Timings Aligner Implementation Plan
 
+> **Architecture revision after PR #166 review:** Concrete Qwen Python service work,
+> `/v1/align`, Python weight fetching, Compose/env/legacy `SAP_ASR_ALIGNER_URL` wiring,
+> and the Qwen aligner manifest were removed. #146 removes `services/vllm-qwen3-asr` for a
+> single Rust GPU worker and concrete Qwen/Cohere adapters are blocked on #141/#146 shared
+> worker alignment support. Implemented scope is the model-agnostic Rust foundation:
+> `Aligner`/`AlignerRouter`/`AlignedTranscriber`, alignment stage/provenance/audit,
+> `align_words`, normalized ordering/bounds, failure fallback, and fake-aligner tests.
+> See `docs/discoveries/2026-12-30-issue-136-word-timings.md`.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Keep real word timings for models without token timestamps by adding a model-manifest aligner stage (Qwen3-ForcedAligner default), graceful estimated-time fallback, caller opt-out, and timestamp bounds after text edits.

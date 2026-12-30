@@ -950,10 +950,19 @@ async fn drain_and_leave(
             }
         }
     }
-    if let Some(handle) = cluster
-        && let Err(error) = handle.shutdown().await
-    {
-        tracing::warn!(%error, "cluster shutdown failed");
+    if let Some(handle) = cluster {
+        leave_mesh(handle.shutdown(), hard_deadline).await;
+    }
+}
+
+async fn leave_mesh<F>(shutdown: F, hard_deadline: tokio::time::Instant)
+where
+    F: std::future::Future<Output = Result<(), sap_cluster::ClusterError>>,
+{
+    match tokio::time::timeout_at(hard_deadline, shutdown).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(%error, "cluster shutdown failed"),
+        Err(_) => tracing::warn!("cluster shutdown timed out; leaving mesh forcibly"),
     }
 }
 
@@ -1106,5 +1115,29 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(25)).await;
         }
         node_two.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stalled_cluster_shutdown_respects_deadline() {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(50);
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            leave_mesh(
+                std::future::pending::<Result<(), sap_cluster::ClusterError>>(),
+                deadline,
+            ),
+        )
+        .await
+        .expect("stalled cluster shutdown did not hit the deadline");
+        let past = tokio::time::Instant::now() - std::time::Duration::from_millis(1);
+        tokio::time::timeout(
+            std::time::Duration::from_millis(100),
+            leave_mesh(
+                std::future::pending::<Result<(), sap_cluster::ClusterError>>(),
+                past,
+            ),
+        )
+        .await
+        .expect("expired cluster shutdown deadline was not applied");
     }
 }

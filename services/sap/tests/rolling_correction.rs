@@ -80,6 +80,7 @@ fn utterance(id: Uuid, start_ms: u64, end_ms: u64, words: &[(&str, &str)]) -> Ut
         flagged_for_review: false,
         contested_spans: Vec::new(),
         keyterms: Vec::new(),
+        echo: None,
     }
 }
 
@@ -313,6 +314,7 @@ impl Transcriber for FixedCorrector {
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
+                echo: None,
             }],
             model_provenance: Vec::new(),
             skipped_speaker_ids: Vec::new(),

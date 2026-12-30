@@ -3698,6 +3698,7 @@ fn parse_kind(value: &str) -> Result<WorkKind, StoreError> {
     match value {
         "transcribe" => Ok(WorkKind::Transcribe),
         "assemble_session" => Ok(WorkKind::AssembleSession),
+        "track_echo" => Ok(WorkKind::TrackEcho),
         other => Err(StoreError::InvalidData(format!(
             "unknown work kind: {other}"
         ))),

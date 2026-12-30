@@ -1446,6 +1446,7 @@ fn assign_speakers(utterances: &mut Vec<Utterance>, turns: &[DiarizationTurn]) {
                 flagged_for_review,
                 contested_spans: split_spans,
                 keyterms: Vec::new(),
+                echo: None,
             });
         }
     }
@@ -2373,6 +2374,7 @@ impl Transcriber for PrimaryHttpTranscriber {
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
+                echo: None,
             }],
             model_provenance: vec![self.model.provenance(
                 ModelPurpose::Asr,
@@ -2647,6 +2649,7 @@ impl Transcriber for SecondaryHttpTranscriber {
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
+                echo: None,
             }],
             model_provenance: vec![self.model.provenance(
                 ModelPurpose::Asr,
@@ -2711,6 +2714,7 @@ impl Transcriber for SecondaryHttpTranscriber {
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
+                echo: None,
             }],
             model_provenance: vec![self.model.provenance(
                 ModelPurpose::Asr,
@@ -3090,6 +3094,7 @@ mod tests {
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
+                    echo: None,
                 }],
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
@@ -3308,6 +3313,7 @@ mod tests {
                 },
             ],
             keyterms: Vec::new(),
+            echo: None,
         }];
         assign_speakers(&mut utterances, &turns);
         assert_eq!(utterances.len(), 2);
@@ -3351,6 +3357,7 @@ mod tests {
             flagged_for_review: false,
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
+            echo: None,
         }];
         assign_speakers(&mut utterances, &turns);
         assert_eq!(utterances.len(), 1);
@@ -3401,6 +3408,7 @@ mod tests {
             flagged_for_review: false,
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
+            echo: None,
         }];
         assign_speakers(&mut utterances, &turns);
         assert_eq!(utterances.len(), 2);
@@ -3462,6 +3470,7 @@ mod tests {
                 },
             ],
             keyterms: Vec::new(),
+            echo: None,
         }];
         assign_speakers(&mut utterances, &turns);
         assert_eq!(utterances.len(), 2);
@@ -3551,6 +3560,7 @@ mod tests {
             flagged_for_review: false,
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
+            echo: None,
         }];
         assign_speakers(&mut utterances, &turns);
         assert_eq!(utterances.len(), 2);
@@ -3583,6 +3593,7 @@ mod tests {
             flagged_for_review: false,
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
+            echo: None,
         }];
         assign_speakers(&mut utterances, &turns);
         assert_eq!(utterances[0].speaker.as_ref().unwrap().id, "b");
@@ -4307,6 +4318,7 @@ mod tests {
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
+                    echo: None,
                 }],
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
@@ -4510,6 +4522,7 @@ mod tests {
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
+                    echo: None,
                 }],
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
@@ -4662,6 +4675,7 @@ mod tests {
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
+                    echo: None,
                 }],
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
@@ -4862,6 +4876,7 @@ mod tests {
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
+                    echo: None,
                 }],
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),

@@ -454,6 +454,7 @@ impl LiveTrack {
             flagged_for_review: false,
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
+            echo: None,
         });
         self.utterance = Some(self.transcript.utterances.len() - 1);
     }

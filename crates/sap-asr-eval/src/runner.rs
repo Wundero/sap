@@ -1426,6 +1426,7 @@ fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
             flagged_for_review: false,
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
+            echo: None,
         }]
     };
     Transcript {
@@ -1641,6 +1642,7 @@ mod tests {
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
+                    echo: None,
                 }],
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
@@ -1688,6 +1690,7 @@ mod tests {
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
+                    echo: None,
                 }],
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),

@@ -189,6 +189,7 @@ fn utterance_from_segment(segment: &WhisperSegment) -> Utterance {
         flagged_for_review: false,
         contested_spans: Vec::new(),
         keyterms: Vec::new(),
+        echo: None,
     }
 }
 

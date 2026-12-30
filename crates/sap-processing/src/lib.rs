@@ -472,6 +472,18 @@ pub trait Transcriber: Send + Sync {
         self.transcribe(audio, policy).await
     }
 
+    /// Produces a transcript while splitting speech at diarized speaker boundaries.
+    async fn transcribe_with_boundaries(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
+        speaker_boundaries_ms: &[u64],
+    ) -> Result<Transcript, TranscribeError> {
+        let _ = speaker_boundaries_ms;
+        self.transcribe_tracked(audio, policy, stages).await
+    }
+
     /// Produces a transcript plus reusable diarization speaker embeddings.
     async fn transcribe_output(
         &self,
@@ -993,6 +1005,17 @@ impl Transcriber for ChunkedTranscriber {
         stages: Option<&dyn StageStore>,
     ) -> Result<Transcript, TranscribeError> {
         self.process(audio, policy, stages, &[]).await
+    }
+
+    async fn transcribe_with_boundaries(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
+        speaker_boundaries_ms: &[u64],
+    ) -> Result<Transcript, TranscribeError> {
+        self.process(audio, policy, stages, speaker_boundaries_ms)
+            .await
     }
 
     fn model_identity(&self) -> Value {
@@ -1669,19 +1692,11 @@ impl ProcessingPipeline {
             bytes: wav.as_ref(),
             media_type: "audio/wav",
         };
-        let mut transcript = self
-            .transcriber
-            .transcribe_tracked(decoded, policy, stages)
-            .await?;
-        let mut speaker_embeddings = Vec::new();
-        let mut embedding_model_id = None;
-        ensure_model_provenance(
-            &mut transcript,
-            &self.transcriber.models(),
-            ModelPurpose::Asr,
-        );
+        let mut diarization = None;
+        let mut speaker_boundaries = Vec::new();
         if let Some(diarizer) = &self.diarizer {
             let model = diarizer.model();
+            let embedding_model_id = diarizer.embedding_model_id().map(str::to_owned);
             let models = json!({"diarizer": diarizer.model_identity()});
             let output = if let Some(stages) = stages {
                 match stages.load_stage("diarization", 0, &models).await? {
@@ -1714,13 +1729,28 @@ impl ProcessingPipeline {
             } else {
                 diarizer.diarize_output(decoded, policy).await?
             };
+            speaker_boundaries = speaker_split_boundaries(&output.turns);
+            diarization = Some((model, embedding_model_id, output));
+        }
+        let mut transcript = self
+            .transcriber
+            .transcribe_with_boundaries(decoded, policy, stages, &speaker_boundaries)
+            .await?;
+        ensure_model_provenance(
+            &mut transcript,
+            &self.transcriber.models(),
+            ModelPurpose::Asr,
+        );
+        let mut speaker_embeddings = Vec::new();
+        let mut embedding_model_id = None;
+        if let Some((model, embedding_model, output)) = diarization {
             merge_model_provenance(
                 &mut transcript.model_provenance,
                 [model.provenance(ModelPurpose::Diarization, ModelStatus::Succeeded, None)],
             );
             assign_speakers(&mut transcript.utterances, &output.turns);
             speaker_embeddings = output.speaker_embeddings;
-            embedding_model_id = diarizer.embedding_model_id().map(str::to_owned);
+            embedding_model_id = embedding_model;
         }
         Ok(TranscriptionOutput {
             transcript,
@@ -1728,6 +1758,24 @@ impl ProcessingPipeline {
             embedding_model_id,
         })
     }
+}
+
+fn speaker_split_boundaries(turns: &[DiarizationTurn]) -> Vec<u64> {
+    let mut sorted: Vec<&DiarizationTurn> = turns.iter().collect();
+    sorted.sort_by_key(|turn| (turn.start_ms, turn.end_ms));
+    let mut boundaries = Vec::new();
+    let mut previous_speaker: Option<&str> = None;
+    for turn in sorted {
+        if turn.start_ms > 0
+            && previous_speaker.is_some_and(|previous| previous != turn.speaker.as_str())
+        {
+            boundaries.push(turn.start_ms);
+        }
+        previous_speaker = Some(turn.speaker.as_str());
+    }
+    boundaries.sort_unstable();
+    boundaries.dedup();
+    boundaries
 }
 
 #[async_trait]
@@ -1804,6 +1852,9 @@ fn assign_speakers(utterances: &mut Vec<Utterance>, turns: &[DiarizationTurn]) {
         let agreement_score = utterance.agreement_score;
         let flagged_for_review = utterance.flagged_for_review;
         let contested_spans = utterance.contested_spans.clone();
+        let language = utterance.language.clone();
+        let language_confidence = utterance.language_confidence;
+        let language_source = utterance.language_source;
         if utterance.words.is_empty() {
             if let Some(speaker) = best_speaker(utterance.start_ms, utterance.end_ms, turns) {
                 utterance.speaker = Some(Speaker {
@@ -1885,9 +1936,9 @@ fn assign_speakers(utterances: &mut Vec<Utterance>, turns: &[DiarizationTurn]) {
                 contested_spans: split_spans,
                 keyterms: Vec::new(),
                 echo: None,
-                language: None,
-                language_confidence: None,
-                language_source: None,
+                language: language.clone(),
+                language_confidence,
+                language_source,
             });
         }
     }
@@ -5217,7 +5268,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn diarization_retry_does_not_repeat_asr() {
+    async fn diarization_failure_resumes_before_asr() {
         let stages = MemoryStageStore::default();
         let asr_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let diarize_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -5246,13 +5297,9 @@ mod tests {
             .transcribe_tracked(audio, &policy, Some(&stages))
             .await
             .unwrap_err();
-        assert_eq!(asr_calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert_eq!(asr_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
         assert_eq!(diarize_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert_eq!(
-            stages.len(),
-            3,
-            "ASR windows remain saved after diarization failed"
-        );
+        assert_eq!(stages.len(), 0, "failed diarization saves nothing");
 
         let retry = ProcessingPipeline::new(
             Box::new(ChunkedTranscriber::new(
@@ -5273,11 +5320,7 @@ mod tests {
             .transcribe_tracked(audio, &policy, Some(&stages))
             .await
             .unwrap();
-        assert_eq!(
-            asr_calls.load(std::sync::atomic::Ordering::SeqCst),
-            3,
-            "diarization retry must not repeat ASR"
-        );
+        assert_eq!(asr_calls.load(std::sync::atomic::Ordering::SeqCst), 3);
         assert_eq!(diarize_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
         assert_eq!(
             transcript.utterances[0].speaker.as_ref().unwrap().id,
@@ -5966,4 +6009,195 @@ mod tests {
     }
 
     static ZERO_BLOCK: [i16; 16_000] = [0; 16_000];
+    struct BoundaryAsrStub {
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        chunk_lengths: std::sync::Arc<std::sync::Mutex<Vec<usize>>>,
+        languages: Vec<Option<&'static str>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Transcriber for BoundaryAsrStub {
+        async fn transcribe(
+            &self,
+            audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<Transcript, TranscribeError> {
+            let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let samples: Vec<i16> = hound::WavReader::new(Cursor::new(audio.bytes))
+                .unwrap()
+                .samples::<i16>()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            self.chunk_lengths.lock().unwrap().push(samples.len());
+            let duration_ms = samples.len() as u64 * 1000 / 16_000;
+            let language = self.languages.get(call).copied().flatten();
+            let language = language.map(str::to_owned);
+            Ok(Transcript {
+                status: TranscriptStatus::Final,
+                language: language.clone(),
+                languages: language.clone().into_iter().collect(),
+                utterances: vec![Utterance {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: duration_ms,
+                    text: format!("chunk-{call}"),
+                    speaker: None,
+                    words: Vec::new(),
+                    agreement_score: None,
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
+                    language: None,
+                    language_confidence: None,
+                    language_source: None,
+                }],
+                model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
+                warnings: Vec::new(),
+            })
+        }
+
+        fn model_identity(&self) -> Value {
+            json!({"kind": "boundary-asr-stub"})
+        }
+    }
+
+    struct BoundaryDiarizer;
+
+    #[async_trait::async_trait]
+    impl Diarizer for BoundaryDiarizer {
+        async fn diarize(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<Vec<DiarizationTurn>, TranscribeError> {
+            Ok(vec![
+                DiarizationTurn {
+                    start_ms: 0,
+                    end_ms: 1_000,
+                    speaker: "speaker_0".into(),
+                },
+                DiarizationTurn {
+                    start_ms: 1_000,
+                    end_ms: 3_000,
+                    speaker: "speaker_1".into(),
+                },
+            ])
+        }
+    }
+
+    #[tokio::test]
+    async fn processing_pipeline_splits_chunks_at_speaker_changes() {
+        let pcm = speech_pcm(3);
+        let wav = pcm16k_to_wav(&pcm).unwrap();
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let chunk_lengths = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let pipeline = ProcessingPipeline::new(
+            Box::new(ChunkedTranscriber::new(
+                Box::new(BoundaryAsrStub {
+                    calls: calls.clone(),
+                    chunk_lengths: chunk_lengths.clone(),
+                    languages: vec![Some("en"), Some("en")],
+                }),
+                30_000,
+            )),
+            Some(Box::new(BoundaryDiarizer)),
+        );
+        let transcript = pipeline
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "speaker change must split the speech chunk"
+        );
+        let lengths = chunk_lengths.lock().unwrap().clone();
+        assert_eq!(lengths.len(), 2);
+        assert!(
+            (lengths[0] as i64 - 16_000).abs() <= 512,
+            "first speaker chunk: {}",
+            lengths[0]
+        );
+        assert!(
+            (lengths[1] as i64 - 32_000).abs() <= 512,
+            "second speaker chunk: {}",
+            lengths[1]
+        );
+        assert_eq!(transcript.utterances.len(), 2);
+        assert_eq!(
+            transcript.utterances[0].speaker.as_ref().unwrap().id,
+            "speaker_0"
+        );
+        assert_eq!(
+            transcript.utterances[1].speaker.as_ref().unwrap().id,
+            "speaker_1"
+        );
+    }
+
+    #[test]
+    fn assign_speakers_preserves_utterance_language_fields() {
+        let mut utterances = vec![Utterance {
+            id: uuid::Uuid::new_v4(),
+            start_ms: 0,
+            end_ms: 2_000,
+            text: "hello world".into(),
+            speaker: None,
+            words: vec![
+                Word {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: 900,
+                    text: "hello".into(),
+                    confidence: Some(1.0),
+                    estimated: false,
+                },
+                Word {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 1_100,
+                    end_ms: 2_000,
+                    text: " world".into(),
+                    confidence: Some(1.0),
+                    estimated: false,
+                },
+            ],
+            agreement_score: None,
+            flagged_for_review: false,
+            contested_spans: Vec::new(),
+            keyterms: Vec::new(),
+            language: Some("fr".into()),
+            language_confidence: Some(0.75),
+            language_source: Some(sap_domain::LanguageSource::Detected),
+        }];
+        assign_speakers(
+            &mut utterances,
+            &[
+                DiarizationTurn {
+                    start_ms: 0,
+                    end_ms: 1_000,
+                    speaker: "speaker_0".into(),
+                },
+                DiarizationTurn {
+                    start_ms: 1_000,
+                    end_ms: 2_000,
+                    speaker: "speaker_1".into(),
+                },
+            ],
+        );
+        assert_eq!(utterances.len(), 2);
+        for utterance in &utterances {
+            assert_eq!(utterance.language.as_deref(), Some("fr"));
+            assert_eq!(utterance.language_confidence, Some(0.75));
+            assert_eq!(
+                utterance.language_source,
+                Some(sap_domain::LanguageSource::Detected)
+            );
+        }
+    }
 }

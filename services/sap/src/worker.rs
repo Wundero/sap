@@ -2483,10 +2483,10 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         let options = transcribe_options("stage-asr-a");
         assert!(run_once(&store, &first, &options).await.unwrap());
         assert_eq!(asr_calls.load(Ordering::SeqCst), 2);
-        assert_eq!(diarize_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(diarize_calls.load(Ordering::SeqCst), 1);
         let saved: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM processing_stage_results \
-             WHERE job_id = $1 AND stage = 'asr_window'",
+             WHERE job_id = $1 AND stage = 'asr_segment'",
         )
         .bind(job.0)
         .fetch_one(store.pool())
@@ -2516,7 +2516,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         assert_eq!(
             asr_calls.load(Ordering::SeqCst),
             4,
-            "only windows after the failure should be transcribed again"
+            "only segments after the failure should be transcribed again"
         );
         assert_eq!(diarize_calls.load(Ordering::SeqCst), 1);
         let snapshot = store
@@ -2537,7 +2537,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
     }
 
     #[tokio::test]
-    async fn retry_after_diarization_failure_does_not_repeat_asr() {
+    async fn retry_after_diarization_failure_runs_asr_on_retry() {
         let (_guard, store, _db_lock) = test_store().await;
         let root = std::env::temp_dir().join(format!("sap-stage-dia-{}", uuid::Uuid::new_v4()));
         let local = Arc::new(LocalAudioStore::new(&root));
@@ -2564,7 +2564,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 .await
                 .unwrap()
         );
-        assert_eq!(asr_calls.load(Ordering::SeqCst), 3);
+        assert_eq!(asr_calls.load(Ordering::SeqCst), 0);
         assert_eq!(diarize_calls.load(Ordering::SeqCst), 1);
         let saved: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM processing_stage_results \
@@ -2598,7 +2598,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
         assert_eq!(
             asr_calls.load(Ordering::SeqCst),
             3,
-            "diarization retry must not repeat ASR"
+            "diarization retry runs ASR once speaker boundaries are available"
         );
         assert_eq!(diarize_calls.load(Ordering::SeqCst), 2);
         let snapshot = store

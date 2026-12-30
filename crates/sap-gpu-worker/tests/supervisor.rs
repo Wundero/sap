@@ -1,0 +1,259 @@
+//! Integration tests for GPU child supervision, crash recovery, and batch isolation.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use sap_gpu_worker::{
+    ChildCommand, Clip, ClipPolicy, GpuSupervisor, IsolationMode, ModelSpec, SupervisorConfig,
+};
+use tempfile::TempDir;
+
+fn child_command(log: &Path, extra_args: &[&str]) -> ChildCommand {
+    let mut args = vec!["--log".to_owned(), log.display().to_string()];
+    args.extend(extra_args.iter().map(|arg| (*arg).to_owned()));
+    ChildCommand::new(env!("CARGO_BIN_EXE_sap-gpu-test-child"), args)
+}
+
+fn config(log: &Path, extra_args: &[&str]) -> SupervisorConfig {
+    let mut config = SupervisorConfig::new(child_command(log, extra_args));
+    config.load_timeout = Duration::from_secs(5);
+    config.transcribe_timeout = Duration::from_secs(5);
+    config.max_consecutive_crashes = 10;
+    config.max_clip_crashes = 2;
+    config.restart_backoff = Duration::ZERO;
+    config
+}
+
+fn spec() -> ModelSpec {
+    ModelSpec {
+        id: "asr".into(),
+        version: "1.0.0".into(),
+        precision: "q4_k_m".into(),
+        architecture: Some("qwen3_asr".into()),
+        weights_path: PathBuf::from("/models/asr.gguf"),
+        backend: "fake".into(),
+        device: None,
+        gpu_memory_mb: Some(1024),
+    }
+}
+
+fn clip(bytes: &[u8]) -> Clip {
+    Clip {
+        audio: bytes.to_vec(),
+        policy: ClipPolicy {
+            language: Some("en".into()),
+            ..ClipPolicy::default()
+        },
+    }
+}
+
+fn clip_text(transcript: &sap_domain::Transcript) -> &str {
+    transcript.utterances[0].text.as_str()
+}
+
+fn log_text(log: &Path) -> String {
+    std::fs::read_to_string(log).unwrap_or_default()
+}
+
+fn log_count(log: &Path, needle: &str) -> usize {
+    log_text(log)
+        .lines()
+        .filter(|line| line.contains(needle))
+        .count()
+}
+
+fn started_pids(log: &Path) -> Vec<u32> {
+    log_text(log)
+        .lines()
+        .filter_map(|line| line.strip_prefix("start pid="))
+        .filter_map(|pid| pid.trim().parse().ok())
+        .collect()
+}
+
+#[tokio::test]
+async fn normal_batch_returns_transcripts() {
+    let temp = TempDir::new().unwrap();
+    let log = temp.path().join("child.log");
+    let supervisor = GpuSupervisor::new(config(&log, &[]));
+    supervisor.ensure_model(spec()).await.unwrap();
+    assert!(supervisor.health_snapshot().models["asr"].loaded);
+    let results = supervisor
+        .transcribe_batch("asr", vec![clip(b"one"), clip(b"two")])
+        .await
+        .unwrap();
+    assert_eq!(results.len(), 2);
+    assert_eq!(clip_text(results[0].as_ref().unwrap()), "one");
+    assert_eq!(clip_text(results[1].as_ref().unwrap()), "two");
+    let health = supervisor.health_snapshot();
+    assert!(health.healthy);
+    assert_eq!(health.crashes_total, 0);
+    assert_eq!(health.requests_total, 1);
+    supervisor.shutdown().await;
+}
+
+#[tokio::test]
+async fn child_kill_restarts_and_retries_clip() {
+    let temp = TempDir::new().unwrap();
+    let log = temp.path().join("child.log");
+    let supervisor = GpuSupervisor::new(config(&log, &[]));
+    supervisor.ensure_model(spec()).await.unwrap();
+    let transcript = supervisor
+        .transcribe("asr", b"KILL_ONCE".to_vec(), ClipPolicy::default())
+        .await
+        .unwrap();
+    assert_eq!(clip_text(&transcript), "ok");
+    assert_eq!(log_count(&log, "action kill-once"), 2);
+    let health = supervisor.health_snapshot();
+    assert!(health.healthy);
+    assert_eq!(health.crashes_total, 1);
+    assert_eq!(health.restarts_total, 1);
+    supervisor.shutdown().await;
+}
+
+#[tokio::test]
+async fn batch_crash_retries_clips_individually_and_isolates_bad_clip() {
+    let temp = TempDir::new().unwrap();
+    let log = temp.path().join("child.log");
+    let supervisor = GpuSupervisor::new(config(&log, &[]));
+    supervisor.ensure_model(spec()).await.unwrap();
+    let results = supervisor
+        .transcribe_batch("asr", vec![clip(b"ok"), clip(b"KILL"), clip(b"tail")])
+        .await
+        .unwrap();
+    assert_eq!(clip_text(results[0].as_ref().unwrap()), "ok");
+    let error = results[1].as_ref().unwrap_err();
+    assert!(error.contains("crashed 2 times"), "{error}");
+    assert_eq!(clip_text(results[2].as_ref().unwrap()), "tail");
+    assert_eq!(log_count(&log, "action kill"), 2);
+    let health = supervisor.health_snapshot();
+    assert!(health.healthy);
+    assert_eq!(health.crashes_total, 2);
+    assert_eq!(health.restarts_total, 2);
+    supervisor.shutdown().await;
+}
+
+#[tokio::test]
+async fn clip_crashing_twice_is_failed_and_not_retried_again() {
+    let temp = TempDir::new().unwrap();
+    let log = temp.path().join("child.log");
+    let supervisor = GpuSupervisor::new(config(&log, &[]));
+    supervisor.ensure_model(spec()).await.unwrap();
+    let error = supervisor
+        .transcribe("asr", b"TWICE".to_vec(), ClipPolicy::default())
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("crashed 2 times"), "{error}");
+    assert_eq!(log_count(&log, "action twice"), 2);
+    let transcript = supervisor
+        .transcribe("asr", b"after".to_vec(), ClipPolicy::default())
+        .await
+        .unwrap();
+    assert_eq!(clip_text(&transcript), "after");
+    assert_eq!(
+        log_count(&log, "action twice"),
+        2,
+        "failed clip must not be retried on later work"
+    );
+    supervisor.shutdown().await;
+}
+
+#[tokio::test]
+async fn hung_child_is_killed_and_retried() {
+    let temp = TempDir::new().unwrap();
+    let log = temp.path().join("child.log");
+    let mut config = config(&log, &[]);
+    config.transcribe_timeout = Duration::from_millis(100);
+    let supervisor = GpuSupervisor::new(config);
+    supervisor.ensure_model(spec()).await.unwrap();
+    let transcript = supervisor
+        .transcribe("asr", b"HANG_ONCE".to_vec(), ClipPolicy::default())
+        .await
+        .unwrap();
+    assert_eq!(clip_text(&transcript), "ok");
+    let health = supervisor.health_snapshot();
+    assert_eq!(health.crashes_total, 1);
+    assert_eq!(health.restarts_total, 1);
+    let pids = started_pids(&log);
+    assert_eq!(pids.len(), 2);
+    assert!(
+        !Path::new("/proc").join(pids[0].to_string()).exists(),
+        "hung child must be killed and reaped"
+    );
+    supervisor.shutdown().await;
+}
+
+#[tokio::test]
+async fn repeated_crashes_open_circuit_and_stop_spawning() {
+    let temp = TempDir::new().unwrap();
+    let log = temp.path().join("child.log");
+    let mut config = config(&log, &[]);
+    config.max_consecutive_crashes = 2;
+    let supervisor = GpuSupervisor::new(config);
+    supervisor.ensure_model(spec()).await.unwrap();
+    let results = supervisor
+        .transcribe_batch("asr", vec![clip(b"KILL")])
+        .await
+        .unwrap();
+    assert!(results[0].is_err());
+    let health = supervisor.health_snapshot();
+    assert!(!health.healthy);
+    assert_eq!(health.crashes_total, 2);
+    assert_eq!(health.restarts_total, 1);
+    assert_eq!(started_pids(&log).len(), 2);
+    let error = supervisor
+        .transcribe_batch("asr", vec![clip(b"another")])
+        .await
+        .unwrap_err();
+    assert!(matches!(error, sap_gpu_worker::GpuError::Unhealthy { .. }));
+    assert_eq!(
+        started_pids(&log).len(),
+        2,
+        "no further child may spawn after the circuit opens"
+    );
+    supervisor.shutdown().await;
+}
+
+#[tokio::test]
+async fn restart_time_is_measured_and_crashed_child_is_gone() {
+    let temp = TempDir::new().unwrap();
+    let log = temp.path().join("child.log");
+    let supervisor = GpuSupervisor::new(config(&log, &["--load-delay-ms", "60"]));
+    supervisor.ensure_model(spec()).await.unwrap();
+    assert_eq!(supervisor.health_snapshot().last_restart_seconds, None);
+    let transcript = supervisor
+        .transcribe("asr", b"KILL_ONCE".to_vec(), ClipPolicy::default())
+        .await
+        .unwrap();
+    assert_eq!(clip_text(&transcript), "ok");
+    let health = supervisor.health_snapshot();
+    let restart = health.last_restart_seconds.unwrap();
+    assert!(
+        restart >= 0.05,
+        "restart time {restart} did not include load"
+    );
+    let pids = started_pids(&log);
+    assert_eq!(pids.len(), 2);
+    assert!(
+        !Path::new("/proc").join(pids[0].to_string()).exists(),
+        "crashed child must not remain running"
+    );
+    supervisor.shutdown().await;
+}
+
+#[tokio::test]
+async fn per_model_isolation_gives_each_model_its_own_child() {
+    let temp = TempDir::new().unwrap();
+    let log = temp.path().join("child.log");
+    let mut config = config(&log, &[]);
+    config.isolation = IsolationMode::PerModel;
+    let supervisor = GpuSupervisor::new(config);
+    supervisor.ensure_model(spec()).await.unwrap();
+    let mut second = spec();
+    second.id = "second".into();
+    second.weights_path = PathBuf::from("/models/second.gguf");
+    supervisor.ensure_model(second).await.unwrap();
+    assert_eq!(started_pids(&log).len(), 2);
+    assert_eq!(log_count(&log, "load asr"), 1);
+    assert_eq!(log_count(&log, "load second"), 1);
+    supervisor.shutdown().await;
+}

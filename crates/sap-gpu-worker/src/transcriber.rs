@@ -1,0 +1,150 @@
+//! `Transcriber` adapter that sends PCM to the supervised GPU child.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use sap_domain::{ModelPurpose, Transcript};
+use sap_processing::{
+    AudioInput, ModelInfo, TranscribeError, TranscribePolicy, Transcriber, decode_pcm16k,
+    ensure_model_provenance,
+};
+use serde_json::{Value, json};
+
+use crate::protocol::ClipPolicy;
+use crate::supervisor::GpuSupervisor;
+
+/// Converts signed 16-bit PCM into little-endian f32 bytes for the child protocol.
+#[must_use]
+pub fn pcm16_to_f32_le(pcm: &[i16]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(pcm.len() * 4);
+    for sample in pcm {
+        bytes.extend_from_slice(&(f32::from(*sample) / 32_768.0).to_le_bytes());
+    }
+    bytes
+}
+
+/// Maps request policy biasing fields to the child protocol.
+#[must_use]
+pub fn clip_policy_for(policy: &TranscribePolicy) -> ClipPolicy {
+    let mut keyterms: Vec<String> = policy
+        .keyterms
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .map(sap_domain::KeytermEntry::canonical)
+        .filter(|term| !term.trim().is_empty())
+        .collect();
+    keyterms.extend(policy.hints.iter().cloned());
+    ClipPolicy {
+        language: policy.language.clone(),
+        prompt: policy.prompt.clone(),
+        keyterms,
+        hints: Vec::new(),
+    }
+}
+
+/// `Transcriber` implementation backed by one model in a shared GPU child.
+pub struct GpuTranscriber {
+    supervisor: Arc<GpuSupervisor>,
+    model_id: String,
+    precision: String,
+    info: ModelInfo,
+}
+
+impl GpuTranscriber {
+    /// Creates a transcriber for a loaded model on `supervisor`.
+    #[must_use]
+    pub fn new(
+        supervisor: Arc<GpuSupervisor>,
+        model_id: impl Into<String>,
+        version: impl Into<String>,
+        precision: impl Into<String>,
+        manifest_id: Option<String>,
+    ) -> Self {
+        let model_id = model_id.into();
+        let mut info = ModelInfo::new(model_id.clone(), version);
+        if let Some(manifest_id) = manifest_id {
+            info = info.with_manifest_id(manifest_id);
+        }
+        Self {
+            supervisor,
+            model_id,
+            precision: precision.into(),
+            info,
+        }
+    }
+}
+
+#[async_trait]
+impl Transcriber for GpuTranscriber {
+    async fn transcribe(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        let pcm = decode_pcm16k(audio.bytes, audio.media_type).await?;
+        let bytes = pcm16_to_f32_le(&pcm);
+        let mut transcript = self
+            .supervisor
+            .transcribe(&self.model_id, bytes, clip_policy_for(policy))
+            .await
+            .map_err(|error| TranscribeError::new(error.to_string()))?;
+        ensure_model_provenance(&mut transcript, &self.models(), ModelPurpose::Asr);
+        Ok(transcript)
+    }
+
+    fn model_identity(&self) -> Value {
+        json!({
+            "kind": "transcribe_cpp",
+            "model": self.info.model,
+            "version": self.info.version,
+            "precision": self.precision,
+        })
+    }
+
+    fn models(&self) -> Vec<ModelInfo> {
+        vec![self.info.clone()]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sap_domain::KeytermEntry;
+
+    #[test]
+    fn pcm16_conversion_scales_to_unit_range() {
+        let bytes = pcm16_to_f32_le(&[0, i16::MAX, i16::MIN]);
+        assert_eq!(bytes.len(), 12);
+        let values: Vec<f32> = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|chunk| f32::from_le_bytes(*chunk))
+            .collect();
+        assert_eq!(values[0], 0.0);
+        assert!((values[1] - 0.999_969_5).abs() < 1e-6);
+        assert_eq!(values[2], -1.0);
+    }
+
+    #[test]
+    fn clip_policy_flattens_keyterms_and_hints() {
+        let policy = TranscribePolicy {
+            language: Some("de".into()),
+            prompt: Some("visit".into()),
+            keyterms: Some(vec![
+                KeytermEntry::Plain("CBT".into()),
+                KeytermEntry::Group {
+                    keys: vec!["see".into(), "see bee tee".into()],
+                },
+            ]),
+            hints: vec!["draft".into()],
+            ..TranscribePolicy::default()
+        };
+        let clip = clip_policy_for(&policy);
+        assert_eq!(clip.language.as_deref(), Some("de"));
+        assert_eq!(clip.prompt.as_deref(), Some("visit"));
+        assert_eq!(clip.keyterms, vec!["CBT", "see bee tee", "draft"]);
+        assert_eq!(clip.hints.len(), 0);
+    }
+}

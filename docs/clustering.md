@@ -195,11 +195,11 @@ its S3 model weight configuration; no weights are copied through the mesh.
 Implemented tests cover:
 
 - signed admission, unknown/forged peer rejection, allowlist and shared-secret admission,
-  expiry, leave, and incarnation rejoin;
+  expiry, leave, incarnation rejoin, and step-1/step-2 signature compatibility both ways;
 - hardware filtering, deterministic colocated pipeline placement, aggregate capacity
-  checks, per-model min/max and all-capable replica policies, zone spread, stable
-  placement across load and join changes, load-before-unload on fit loss, and leave/drain
-  reassignment;
+  checks, per-model min/max and all-capable replica policies, conflicting pipeline policy
+  convergence, zone spread, stable placement across load and join changes, replica
+  trimming rank, fresh-peer multi-model load-before-unload, and leave/drain reassignment;
 - two-choice free-slot routing, receiver-full refusal and sender retry, capacity lease
   release, session stickiness, failover on leave/drain/refusal, no-healthy-node error,
   recovery, and multi-model routing that refuses nodes which do not host the model;
@@ -211,7 +211,8 @@ Implemented tests cover:
   takeover after graceful shutdown, and continued heartbeats/timeout/shutdown while a
   model load is pending;
 - server shutdown ordering that keeps cluster presence until drain tasks finish and bounds
-  stalled mesh shutdown by the hard deadline;
+  stalled mesh shutdown by the hard deadline, plus incompatible old/new model-set swapping
+  without requiring old and new pipelines to coexist;
 - worker claiming gated on managed pipeline readiness, mixed-version pipeline placement
   refusal, and stream ownership refusal for session, recording, and conversation streams;
 - DNS TXT entry parsing skips malformed entries without discarding valid peers,

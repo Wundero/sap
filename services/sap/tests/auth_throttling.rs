@@ -47,6 +47,7 @@ async fn failed_auth_is_limited_per_source_across_rotating_credentials_and_ticke
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let state = api::AppState {
+        filter_invented_text: true,
         speech_second_check: Default::default(),
         cluster: None,
         shutdown: Default::default(),

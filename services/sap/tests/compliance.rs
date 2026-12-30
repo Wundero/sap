@@ -80,6 +80,7 @@ fn router(store: Store, root: &std::path::Path, compliance: RuntimeCompliance) -
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     api::router(api::AppState {
+        filter_invented_text: true,
         speech_second_check: Default::default(),
         store: store.clone(),
         auth: AuthService::new(store, AuthMode::Required),

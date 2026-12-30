@@ -5,7 +5,7 @@ use std::time::Duration;
 use axum::Json;
 use axum::extract::{Query, State};
 use hmac::{Hmac, KeyInit, Mac};
-use sap_domain::{JobId, ResourceOwner, SessionId};
+use sap_domain::{InventedTextRemovals, JobId, ResourceOwner, SessionId};
 use sap_processing::{ComplianceRequirements, ModelBinding, ModelCompliance, ValidatedPipeline};
 use sap_store::{AuditQuery, ModelAuditRecord, NewModelAuditRecord, Store, StoreError};
 use serde::Deserialize;
@@ -112,6 +112,47 @@ fn record_for_binding(
         subject_ref: subject_ref.clone(),
         parameters: Value::Object(parameters),
     }
+}
+
+/// Copies audit records with invented-text removal counts and reason keys.
+///
+/// Only reasons and counts are added; no transcript text is recorded.
+#[must_use]
+pub(crate) fn with_invented_text_removals(
+    records: &[NewModelAuditRecord],
+    removals: InventedTextRemovals,
+) -> Vec<NewModelAuditRecord> {
+    if removals.is_empty() {
+        return records.to_vec();
+    }
+    let mut reasons = Vec::new();
+    if removals.prompt_echo > 0 {
+        reasons.push("prompt_echo");
+    }
+    if removals.subtitle_credit > 0 {
+        reasons.push("subtitle_credit");
+    }
+    records
+        .iter()
+        .cloned()
+        .map(|mut record| {
+            let mut parameters =
+                match std::mem::replace(&mut record.parameters, Value::Object(Map::new())) {
+                    Value::Object(map) => map,
+                    _ => Map::new(),
+                };
+            parameters.insert(
+                "invented_text_removed".into(),
+                json!({
+                    "prompt_echo": removals.prompt_echo,
+                    "subtitle_credit": removals.subtitle_credit,
+                    "reasons": reasons,
+                }),
+            );
+            record.parameters = Value::Object(parameters);
+            record
+        })
+        .collect()
 }
 
 /// Builds audit records for every model in a validated pipeline snapshot.
@@ -1005,5 +1046,39 @@ model = "aligner-es"
                 .contains("Credential=AKIDEXAMPLE/20261226/us-east-1/cloudtrail-data/aws4_request")
         );
         assert!(authorization.1.contains("SignedHeaders="));
+    }
+    #[test]
+    fn invented_text_removals_add_counts_and_reasons_without_text() {
+        let records = vec![NewModelAuditRecord {
+            session_id: None,
+            job_id: None,
+            model_id: "asr".into(),
+            model_version: "1.0.0".into(),
+            model_checksum: "a".repeat(64),
+            purpose: "asr".into(),
+            compliance_level: "open".into(),
+            zero_retention: false,
+            allow_foreign_residency: false,
+            compliance_overridden: false,
+            override_reason: None,
+            subject_ref: None,
+            parameters: json!({"language": "en"}),
+        }];
+        let updated = with_invented_text_removals(
+            &records,
+            InventedTextRemovals {
+                prompt_echo: 2,
+                subtitle_credit: 1,
+            },
+        );
+        let removed = &updated[0].parameters["invented_text_removed"];
+        assert_eq!(removed["prompt_echo"], 2);
+        assert_eq!(removed["subtitle_credit"], 1);
+        assert_eq!(
+            removed["reasons"],
+            json!(["prompt_echo", "subtitle_credit"])
+        );
+        assert_eq!(updated[0].parameters["language"], "en");
+        assert!(!updated[0].parameters.to_string().contains("alpha"));
     }
 }

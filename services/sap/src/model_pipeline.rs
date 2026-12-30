@@ -80,13 +80,14 @@ impl ModelPipelineRuntime {
         } else {
             let weights = prepare_pipeline_weights(&pipeline, &cache).await?;
             let built = pipeline
-                .build_with_weights_and_settings(
+                .build_with_weights_and_settings_and_filter(
                     &backends,
                     internal_token.as_deref(),
                     config.window_ms,
                     &weights,
                     &config.confidence,
                     &config.speech_second_check,
+                    config.filter_invented_text,
                 )
                 .await?;
             let supports_source = built.transcriber.supports_source();
@@ -271,13 +272,14 @@ impl ModelPipelineRuntime {
         weights: &BTreeMap<String, PathBuf>,
     ) -> Result<BuiltPipeline, ModelError> {
         pipeline
-            .build_with_weights_and_settings(
+            .build_with_weights_and_settings_and_filter(
                 &self.backends,
                 self.internal_token.as_deref(),
                 self.config.window_ms,
                 weights,
                 &self.config.confidence,
                 &self.config.speech_second_check,
+                self.config.filter_invented_text,
             )
             .await
     }
@@ -491,13 +493,14 @@ async fn build_snapshot_with_pipeline(
 ) -> Result<BuiltPipeline, ModelError> {
     let weights = prepare_pipeline_weights(pipeline, cache).await?;
     pipeline
-        .build_with_weights_and_settings(
+        .build_with_weights_and_settings_and_filter(
             backends,
             internal_token,
             config.window_ms,
             &weights,
             &config.confidence,
             &config.speech_second_check,
+            config.filter_invented_text,
         )
         .await
 }
@@ -959,6 +962,7 @@ sha256 = "{checksum}"
         let backends = Arc::new(BackendRegistry::with_sidecar());
         let pipeline = ValidatedPipeline::from_spec(&spec, &registry, &backends).unwrap();
         let config = ModelPipelineConfig {
+            filter_invented_text: true,
             manifests: vec![manifest_path.clone()],
             cache_dir: directory.join("cache"),
             compliance: CompliancePolicy::default(),
@@ -1127,6 +1131,7 @@ sha256 = "{checksum}"
         let backends = Arc::new(BackendRegistry::with_sidecar());
         let pipeline = ValidatedPipeline::from_spec(&spec, &registry, &backends).unwrap();
         let config = ModelPipelineConfig {
+            filter_invented_text: true,
             manifests,
             cache_dir: directory.join("cache"),
             compliance: CompliancePolicy::default(),
@@ -1315,6 +1320,7 @@ sha256 = "{checksum}"
         let backends = Arc::new(BackendRegistry::with_sidecar());
         let pipeline = ValidatedPipeline::from_spec(&spec, &registry, &backends).unwrap();
         let config = ModelPipelineConfig {
+            filter_invented_text: true,
             manifests,
             cache_dir: directory.join("cache"),
             compliance: CompliancePolicy::default(),
@@ -1544,6 +1550,7 @@ sha256 = "{checksum}"
         let backends = Arc::new(BackendRegistry::with_sidecar());
         let pipeline = ValidatedPipeline::from_spec(&spec, &registry, &backends).unwrap();
         let config = ModelPipelineConfig {
+            filter_invented_text: true,
             manifests,
             cache_dir: directory.join("cache"),
             compliance: CompliancePolicy::default(),
@@ -1640,6 +1647,7 @@ sha256 = "{checksum}"
             ValidatedPipeline::from_spec(&spec, &registry, &BackendRegistry::with_sidecar())
                 .unwrap();
         let config = ModelPipelineConfig {
+            filter_invented_text: true,
             manifests: vec![manifest_path.clone()],
             cache_dir: directory.join("cache"),
             compliance: CompliancePolicy::default(),
@@ -1716,6 +1724,7 @@ sha256 = "{checksum}"
         let backends = Arc::new(BackendRegistry::with_sidecar());
         let pipeline = ValidatedPipeline::from_spec(&spec, &registry, &backends).unwrap();
         let config = ModelPipelineConfig {
+            filter_invented_text: true,
             manifests: vec![manifest_path.clone()],
             cache_dir: directory.join("cache"),
             compliance: CompliancePolicy::default(),

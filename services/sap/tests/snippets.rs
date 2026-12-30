@@ -42,6 +42,7 @@ async fn speaker_sample_api_stores_computes_and_deletes_sample() {
         )]);
     let registry = AudioStoreRegistry::new("local", stores).unwrap();
     let app = api::router(api::AppState {
+        filter_invented_text: true,
         speech_second_check: Default::default(),
         cluster: None,
         shutdown: Default::default(),
@@ -170,6 +171,7 @@ async fn speaker_sample_api_stores_computes_and_deletes_sample() {
     assert!(local.head(&key).await.is_err());
 
     let no_embedder_app = api::router(api::AppState {
+        filter_invented_text: true,
         speech_second_check: Default::default(),
         cluster: None,
         shutdown: Default::default(),

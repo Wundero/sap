@@ -102,6 +102,7 @@ async fn named_sources_are_validated_at_request_time_and_credentials_stay_out_of
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let app_router = api::router(api::AppState {
+        filter_invented_text: true,
         speech_second_check: Default::default(),
         shutdown: Default::default(),
         store: store.clone(),

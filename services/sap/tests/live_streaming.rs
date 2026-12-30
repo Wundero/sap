@@ -103,6 +103,7 @@ async fn setup() -> (
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let state = api::AppState {
+        filter_invented_text: true,
         speech_second_check: Default::default(),
         shutdown: Default::default(),
         store: store.clone(),

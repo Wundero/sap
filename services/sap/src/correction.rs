@@ -24,6 +24,8 @@ pub struct CorrectionHandler {
     pub audio_stores: AudioStoreRegistry,
     /// Higher-accuracy transcription model.
     pub transcriber: Arc<dyn Transcriber>,
+    /// Whether invented model output filters run on accurate transcripts.
+    pub filter_invented_text: bool,
 }
 
 impl CorrectionHandler {
@@ -117,7 +119,7 @@ impl CorrectionHandler {
         let mut policy: TranscribePolicy =
             serde_json::from_value(session.policy.clone()).unwrap_or_default();
         policy.hints.clear();
-        let accurate = tokio::time::timeout(
+        let mut accurate = tokio::time::timeout(
             CORRECTION_TIMEOUT,
             self.transcriber.transcribe(
                 AudioInput {
@@ -130,6 +132,7 @@ impl CorrectionHandler {
         .await
         .map_err(|_| format!("rolling correction timed out after {CORRECTION_TIMEOUT:?}"))?
         .map_err(|error| error.to_string())?;
+        filter_correction_output(&mut accurate, &policy, self.filter_invented_text);
         let fast = Transcript {
             invented_text_removed: Default::default(),
             skipped_audio_ms: 0,
@@ -197,17 +200,26 @@ async fn decode_session_chunks(chunks: &[Vec<u8>], media_type: &str) -> Result<V
     Ok(pcm)
 }
 
+fn filter_correction_output(transcript: &mut Transcript, policy: &TranscribePolicy, enabled: bool) {
+    if enabled {
+        let keyterms = policy.resolved().keyterms;
+        sap_processing::filter_transcript(transcript, keyterms.as_deref(), false);
+    }
+}
+
 /// Runs the rolling-correction worker loop for one worker slot.
 pub async fn run(
     store: Store,
     audio_stores: AudioStoreRegistry,
     transcriber: Arc<dyn Transcriber>,
     worker_id: String,
+    filter_invented_text: bool,
 ) {
     let handler = CorrectionHandler {
         store,
         audio_stores,
         transcriber,
+        filter_invented_text,
     };
     loop {
         match handler
@@ -221,5 +233,61 @@ pub async fn run(
                 tokio::time::sleep(Duration::from_secs(1)).await;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sap_domain::{InventedTextRemovals, TranscriptStatus, Utterance};
+
+    use super::*;
+
+    fn transcript(text: &str) -> Transcript {
+        Transcript {
+            invented_text_removed: InventedTextRemovals::default(),
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
+            status: TranscriptStatus::Provisional,
+            language: Some("en".into()),
+            utterances: vec![Utterance {
+                id: uuid::Uuid::new_v4(),
+                start_ms: 0,
+                end_ms: 1_000,
+                text: text.into(),
+                speaker: None,
+                words: Vec::new(),
+                agreement_score: None,
+                confidence_score: None,
+                flag_reasons: Vec::new(),
+                flagged_for_review: false,
+                contested_spans: Vec::new(),
+                keyterms: Vec::new(),
+                language: None,
+                language_confidence: None,
+                language_source: None,
+            }],
+            model_provenance: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
+            languages: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn correction_filter_strips_credit_and_honors_off_switch() {
+        let policy = TranscribePolicy::default();
+        let mut accurate = transcript("Hello. Subtitles by the Amara.org community");
+        filter_correction_output(&mut accurate, &policy, true);
+        assert_eq!(accurate.utterances[0].text, "Hello.");
+        assert_eq!(accurate.invented_text_removed.subtitle_credit, 1);
+
+        let mut disabled = transcript("Hello. Subtitles by the Amara.org community");
+        filter_correction_output(&mut disabled, &policy, false);
+        assert_eq!(
+            disabled.utterances[0].text,
+            "Hello. Subtitles by the Amara.org community"
+        );
+        assert!(disabled.invented_text_removed.is_empty());
     }
 }

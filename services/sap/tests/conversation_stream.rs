@@ -93,6 +93,7 @@ async fn conversation_ws_wakes_answers_and_streams_audio() {
         .mount(&tts)
         .await;
     let app = api::router(api::AppState {
+        filter_invented_text: true,
         speech_second_check: Default::default(),
         cluster: None,
         shutdown: Default::default(),

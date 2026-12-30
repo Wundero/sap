@@ -120,6 +120,7 @@ async fn shutdown_during_live_session_notifies_reconnect_and_preserves_acked_aud
         .unwrap();
     let shutdown = Shutdown::new();
     let app = api::router(api::AppState {
+        filter_invented_text: true,
         speech_second_check: Default::default(),
         store: store.clone(),
         auth,

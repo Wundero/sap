@@ -179,6 +179,7 @@ async fn server_mode_publishes_provisional_transcript_over_websocket() {
         .await
         .unwrap();
     let app = api::router(api::AppState {
+        filter_invented_text: true,
         speech_second_check: Default::default(),
         cluster: None,
         shutdown: Default::default(),
@@ -293,6 +294,7 @@ async fn live_window_resolves_mode_and_applies_find_replace() {
         .unwrap();
     let seen = Arc::new(std::sync::Mutex::new(None));
     let app = api::router(api::AppState {
+        filter_invented_text: true,
         speech_second_check: Default::default(),
         cluster: None,
         shutdown: Default::default(),
@@ -368,6 +370,7 @@ async fn live_app(
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     api::router(api::AppState {
+        filter_invented_text: true,
         speech_second_check: Default::default(),
         cluster: None,
         shutdown: Default::default(),
@@ -591,4 +594,85 @@ fn noisy_phrase_wav() -> Vec<u8> {
     pcm.extend(noise_samples(400, -30.0, &mut seed));
     pcm.extend(noise_samples(600, -35.0, &mut seed));
     encode_pcm16k_wav(&pcm)
+}
+
+#[tokio::test]
+async fn live_second_check_removes_real_sentence_credit_only_with_no_speech_evidence() {
+    // Noisy audio only heard by the loudness second check supplies the no-speech evidence.
+    let url = std::env::var("TEST_DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
+    let store = Store::connect(&url).await.unwrap();
+    let mut db_lock = store.pool().acquire().await.unwrap();
+    sqlx::query("SELECT pg_advisory_lock(424242)")
+        .execute(&mut *db_lock)
+        .await
+        .unwrap();
+    let auth = sap_server::auth::AuthService::for_local_tests(store.clone())
+        .await
+        .unwrap();
+    let root = std::env::temp_dir().join(format!("sap-live-credit-{}", uuid::Uuid::new_v4()));
+    let session = store
+        .create_session(
+            sap_server::auth::LOCAL_OWNER,
+            "local",
+            DraftMode::Server,
+            "audio/wav",
+            json!({}),
+        )
+        .await
+        .unwrap();
+    let app = live_app(
+        &store,
+        &auth,
+        Arc::new(FixedLiveTranscriber {
+            text: "Toplantı yarına kaldı. İzlediğiniz için teşekkür ederim.",
+        }),
+        &root,
+    )
+    .await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (mut socket, _) =
+        tokio_tungstenite::connect_async(format!("ws://{address}/v1/sessions/{session}/stream"))
+            .await
+            .unwrap();
+    let frame = sap_server::upload::encode_chunk(0, 0, 0, &noisy_phrase_wav());
+    socket.send(Message::binary(frame)).await.unwrap();
+    let mut transcript = None;
+    while transcript.is_none() {
+        let message = next_json(&mut socket).await;
+        if message["type"] == "transcript" {
+            transcript = Some(message["transcript"].clone());
+        }
+    }
+    let transcript = transcript.unwrap();
+    assert_eq!(
+        transcript["utterances"][0]["text"],
+        "Toplantı yarına kaldı."
+    );
+    assert_eq!(transcript["invented_text_removed"]["subtitle_credit"], 1);
+    assert!(
+        transcript["utterances"][0]["flag_reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|reason| reason == "subtitle_credit")
+    );
+    let parameters: serde_json::Value = sqlx::query_scalar(
+        "SELECT parameters FROM model_audit_records WHERE session_id = $1 \
+         AND parameters ? 'invented_text_removed' ORDER BY seq DESC LIMIT 1",
+    )
+    .bind(session.0)
+    .fetch_one(store.pool())
+    .await
+    .unwrap();
+    assert_eq!(parameters["invented_text_removed"]["subtitle_credit"], 1);
+    assert_eq!(
+        parameters["invented_text_removed"]["reasons"],
+        json!(["subtitle_credit"])
+    );
+    assert!(!parameters.to_string().contains("Toplantı"));
+    server.abort();
+    let _ = tokio::fs::remove_dir_all(root).await;
 }

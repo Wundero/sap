@@ -6,7 +6,7 @@ use sap_processing::diarization::{
     SpeakrsDiarizationBackend, SpeakrsOptions,
 };
 use sap_processing::{
-    ChunkedTranscriber, Embedder, HttpDiarizer, HttpEmbedder, ModelCompliance,
+    ChunkedTranscriber, Embedder, FilteredTranscriber, HttpDiarizer, HttpEmbedder, ModelCompliance,
     MultiModelTranscriber, PrimaryHttpTranscriber, ProcessingPipeline, ReviewFlagTranscriber,
     SecondaryHttpTranscriber, TertiaryHttpTranscriber, Transcriber,
 };
@@ -314,6 +314,7 @@ fn build_live_transcriber(
     asr_primary_url: Option<String>,
     asr_tertiary_url: Option<String>,
     internal_token: Option<String>,
+    filter_invented_text: bool,
 ) -> Option<Arc<dyn Transcriber>> {
     if live_models.is_configured() {
         let router =
@@ -327,7 +328,10 @@ fn build_live_transcriber(
                 Some(token) => client.with_token(token),
                 None => client,
             };
-            Arc::new(client) as Arc<dyn Transcriber>
+            Arc::new(FilteredTranscriber::new(
+                Box::new(client),
+                filter_invented_text,
+            )) as Arc<dyn Transcriber>
         })
         .or_else(|| {
             asr_primary_url.map(|url| {
@@ -336,7 +340,10 @@ fn build_live_transcriber(
                     Some(token) => client.with_token(token),
                     None => client,
                 };
-                Arc::new(client) as Arc<dyn Transcriber>
+                Arc::new(FilteredTranscriber::new(
+                    Box::new(client),
+                    filter_invented_text,
+                )) as Arc<dyn Transcriber>
             })
         })
         .or_else(|| {
@@ -346,7 +353,10 @@ fn build_live_transcriber(
                     Some(token) => client.with_token(token),
                     None => client,
                 };
-                Arc::new(client) as Arc<dyn Transcriber>
+                Arc::new(FilteredTranscriber::new(
+                    Box::new(client),
+                    filter_invented_text,
+                )) as Arc<dyn Transcriber>
             })
         })
 }
@@ -632,6 +642,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             config.asr_primary_url.clone(),
             config.asr_tertiary_url.clone(),
             internal_token.clone(),
+            config.filter_invented_text,
         )
     };
     let live_transcriber: Option<Arc<dyn Transcriber>> = live_transcriber.map(|transcriber| {
@@ -735,6 +746,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if config.api {
         let models = sap_server::models::ModelStore::from_env().map(Arc::new);
         let state = api::AppState {
+            filter_invented_text: config.filter_invented_text,
             store: store.clone(),
             auth: auth.clone(),
             audio_stores: config.audio_stores.clone(),
@@ -794,7 +806,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Some(token) => client.with_token(token),
                     None => client,
                 };
-                models.push((Box::new(client), config.asr_primary_weight));
+                models.push((
+                    Box::new(FilteredTranscriber::new(
+                        Box::new(client),
+                        config.filter_invented_text,
+                    )),
+                    config.asr_primary_weight,
+                ));
             }
             if let Some(url) = config.asr_tertiary_url.clone() {
                 let client = TertiaryHttpTranscriber::new(url);
@@ -802,7 +820,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Some(token) => client.with_token(token),
                     None => client,
                 };
-                models.push((Box::new(client), config.asr_tertiary_weight));
+                models.push((
+                    Box::new(FilteredTranscriber::new(
+                        Box::new(client),
+                        config.filter_invented_text,
+                    )),
+                    config.asr_tertiary_weight,
+                ));
             }
             if let Some(url) = config.asr_url.clone() {
                 let client = SecondaryHttpTranscriber::new(url);
@@ -810,7 +834,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Some(token) => client.with_token(token),
                     None => client,
                 };
-                models.push((Box::new(client), config.asr_secondary_weight));
+                models.push((
+                    Box::new(FilteredTranscriber::new(
+                        Box::new(client),
+                        config.filter_invented_text,
+                    )),
+                    config.asr_secondary_weight,
+                ));
             }
             let base: Box<dyn Transcriber> = if models.len() == 1 {
                 models.remove(0).0
@@ -822,7 +852,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             };
             let chunked: Box<dyn Transcriber> = Box::new(
                 ChunkedTranscriber::new(base, config.asr_window_ms)
-                    .with_second_check(config.speech_second_check),
+                    .with_second_check(config.speech_second_check)
+                    .with_invented_text_filter(config.filter_invented_text),
             );
             let pipeline: Box<dyn Transcriber> = match &diarization_backend {
                 Some(backend) => Box::new(ProcessingPipeline::new(
@@ -855,6 +886,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let default_requirements = config.compliance.default_requirements();
         let audit_sinks = config.audit.sink_names();
         let model_runtime_for_worker = model_runtime.clone();
+        let filter_invented_text = config.filter_invented_text;
         for index in 0..config.worker_concurrency {
             let store = store.clone();
             let audio_stores = config.audio_stores.clone();
@@ -871,7 +903,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let worker_runtime = model_runtime_for_worker.clone();
             let worker_sinks = audit_sinks.clone();
             drain_tasks.spawn(async move {
-                worker::run(
+                worker::run_with_filter(
                     store,
                     audio_stores,
                     transcriber,
@@ -885,6 +917,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     worker_runtime,
                     worker_sinks,
                     worker_shutdown,
+                    filter_invented_text,
                 )
                 .await;
             });
@@ -923,7 +956,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let transcriber = correction_transcriber.clone();
                 let worker_id = format!("{}-rolling-{index}", config.worker_id);
                 tokio::spawn(async move {
-                    sap_server::correction::run(store, audio_stores, transcriber, worker_id).await;
+                    sap_server::correction::run(
+                        store,
+                        audio_stores,
+                        transcriber,
+                        worker_id,
+                        filter_invented_text,
+                    )
+                    .await;
                 });
             }
         }
@@ -1028,9 +1068,15 @@ mod tests {
             fallback_url: Some("ws://live/stream".into()),
             fast_languages: Default::default(),
         };
-        let live =
-            build_live_transcriber(&streaming, Some("http://legacy".into()), None, None, None)
-                .expect("streaming transcriber");
+        let live = build_live_transcriber(
+            &streaming,
+            Some("http://legacy".into()),
+            None,
+            None,
+            None,
+            true,
+        )
+        .expect("streaming transcriber");
         assert!(live.supports_streaming());
 
         let legacy = build_live_transcriber(
@@ -1039,6 +1085,7 @@ mod tests {
             Some("http://primary".into()),
             Some("http://tertiary".into()),
             None,
+            true,
         )
         .expect("legacy transcriber");
         assert!(!legacy.supports_streaming());
@@ -1050,6 +1097,7 @@ mod tests {
                 None,
                 None,
                 None,
+                true,
             )
             .is_none()
         );

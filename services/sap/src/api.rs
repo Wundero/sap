@@ -38,6 +38,7 @@ pub struct AppState {
     pub models: Option<Arc<crate::models::ModelStore>>,
     pub compliance: crate::compliance::RuntimeCompliance,
     pub speech_second_check: sap_processing::LoudnessConfig,
+    pub filter_invented_text: bool,
     pub audit: crate::config::AuditConfig,
     pub shutdown: crate::shutdown::Shutdown,
 }

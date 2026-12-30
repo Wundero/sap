@@ -152,6 +152,7 @@ use crate::auth::{Action, AuthCaller};
         sap_domain::EchoInfo,
         sap_domain::ContestedSpan,
         sap_domain::SpeechDisagreementRange,
+        sap_domain::InventedTextRemovals,
         sap_domain::FlagReason,
         sap_domain::LanguageSource,
         sap_domain::Utterance,
@@ -692,6 +693,18 @@ mod tests {
             transcript["properties"]["second_check_model_ms"]["format"],
             "int64"
         );
+        assert_eq!(
+            transcript["properties"]["invented_text_removed"]["$ref"],
+            "#/components/schemas/InventedTextRemovals"
+        );
+        assert_eq!(
+            schemas["InventedTextRemovals"]["properties"]["prompt_echo"]["format"],
+            "int64"
+        );
+        assert_eq!(
+            schemas["InventedTextRemovals"]["properties"]["subtitle_credit"]["format"],
+            "int64"
+        );
         let policy = &schemas["PolicyInput"];
         assert_eq!(
             policy["properties"]["speaker_source"]["$ref"],
@@ -736,7 +749,9 @@ mod tests {
                 "implausible_text_length",
                 "unknown_word_confidence",
                 "truncated_output",
-                "uncertain_speech_detection"
+                "uncertain_speech_detection",
+                "prompt_echo",
+                "subtitle_credit"
             ])
         );
         assert_eq!(

@@ -1598,12 +1598,15 @@ fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
             echo: None,
-            language: None,
-            language_confidence: None,
-            language_source: None,
+            language: chunk.language.clone(),
+            language_confidence: chunk.language.as_ref().map(|_| 1.0),
+            language_source: chunk
+                .language
+                .as_ref()
+                .map(|_| sap_domain::LanguageSource::Detected),
         }]
     };
-    Transcript {
+    let mut transcript = Transcript {
         status: TranscriptStatus::Final,
         language: chunk.language.clone(),
         utterances,
@@ -1611,7 +1614,9 @@ fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
         skipped_speaker_ids: Vec::new(),
         warnings: Vec::new(),
         languages: Vec::new(),
-    }
+    };
+    transcript.update_language_summary();
+    transcript
 }
 
 fn item_languages(item: &crate::manifest::Item) -> Vec<String> {

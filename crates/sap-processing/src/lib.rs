@@ -2806,11 +2806,17 @@ impl Transcriber for PrimaryHttpTranscriber {
             .json()
             .await
             .map_err(|error| TranscribeError::new(format!("invalid primary response: {error}")))?;
-        let language = parsed
-            .language
-            .as_deref()
-            .and_then(response_language)
+        let detected_language = parsed.language.as_deref().and_then(response_language);
+        let language = detected_language
+            .clone()
             .or_else(|| policy.language.clone());
+        let language_source = if detected_language.is_some() {
+            Some(LanguageSource::Detected)
+        } else if language.is_some() {
+            Some(LanguageSource::Caller)
+        } else {
+            None
+        };
         let choice = parsed
             .choices
             .into_iter()
@@ -2852,7 +2858,7 @@ impl Transcriber for PrimaryHttpTranscriber {
             })
             .collect::<Vec<_>>();
         let utterance_end = words.last().map_or(duration_ms, |word| word.end_ms);
-        Ok(Transcript {
+        let mut transcript = Transcript {
             status: TranscriptStatus::Final,
             language,
             utterances: vec![Utterance {
@@ -2867,9 +2873,9 @@ impl Transcriber for PrimaryHttpTranscriber {
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
                 echo: None,
-                language: None,
+                language: detected_language.or_else(|| policy.language.clone()),
                 language_confidence: None,
-                language_source: None,
+                language_source,
             }],
             model_provenance: vec![self.model.provenance(
                 ModelPurpose::Asr,
@@ -2879,7 +2885,14 @@ impl Transcriber for PrimaryHttpTranscriber {
             skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
             languages: Vec::new(),
-        })
+        };
+        if let Some(utterance) = transcript.utterances.first_mut()
+            && utterance.language.is_some()
+        {
+            utterance.language_confidence = Some(1.0);
+        }
+        transcript.update_language_summary();
+        Ok(transcript)
     }
 
     fn models(&self) -> Vec<ModelInfo> {
@@ -3131,9 +3144,10 @@ impl Transcriber for SecondaryHttpTranscriber {
             .or_else(|| words.iter().map(|word| word.end_ms).max())
             .unwrap_or(0);
         let language = response_language(&parsed.language);
-        Ok(Transcript {
+        let language_source = language.as_ref().map(|_| LanguageSource::Detected);
+        let mut transcript = Transcript {
             status: TranscriptStatus::Final,
-            language,
+            language: language.clone(),
             utterances: vec![Utterance {
                 id: uuid::Uuid::new_v4(),
                 start_ms: 0,
@@ -3146,9 +3160,9 @@ impl Transcriber for SecondaryHttpTranscriber {
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
                 echo: None,
-                language: None,
-                language_confidence: None,
-                language_source: None,
+                language: language.clone(),
+                language_confidence: language.as_ref().map(|_| 1.0),
+                language_source,
             }],
             model_provenance: vec![self.model.provenance(
                 ModelPurpose::Asr,
@@ -3158,7 +3172,9 @@ impl Transcriber for SecondaryHttpTranscriber {
             skipped_speaker_ids: Vec::new(),
             warnings: unsupported_biasing_warnings(self.label, policy),
             languages: Vec::new(),
-        })
+        };
+        transcript.update_language_summary();
+        Ok(transcript)
     }
 
     fn models(&self) -> Vec<ModelInfo> {
@@ -3200,9 +3216,10 @@ impl Transcriber for SecondaryHttpTranscriber {
         let words = response_words(&parsed.tokens);
         let end_ms = words.iter().map(|word| word.end_ms).max().unwrap_or(0);
         let language = response_language(&parsed.language);
-        Ok(Transcript {
+        let language_source = language.as_ref().map(|_| LanguageSource::Detected);
+        let mut transcript = Transcript {
             status: TranscriptStatus::Final,
-            language,
+            language: language.clone(),
             utterances: vec![Utterance {
                 id: uuid::Uuid::new_v4(),
                 start_ms: 0,
@@ -3215,9 +3232,9 @@ impl Transcriber for SecondaryHttpTranscriber {
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
                 echo: None,
-                language: None,
-                language_confidence: None,
-                language_source: None,
+                language: language.clone(),
+                language_confidence: language.as_ref().map(|_| 1.0),
+                language_source,
             }],
             model_provenance: vec![self.model.provenance(
                 ModelPurpose::Asr,
@@ -3227,7 +3244,9 @@ impl Transcriber for SecondaryHttpTranscriber {
             skipped_speaker_ids: Vec::new(),
             warnings: unsupported_biasing_warnings(self.label, policy),
             languages: Vec::new(),
-        })
+        };
+        transcript.update_language_summary();
+        Ok(transcript)
     }
 
     fn model_identity(&self) -> Value {
@@ -4226,6 +4245,36 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(transcript.language.as_deref(), Some("fr"));
+    }
+
+    #[tokio::test]
+    async fn primary_client_sets_utterance_language_metadata() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "language": "fr",
+                "choices": [{"message": {"content": "bonjour"}, "logprobs": []}]
+            })))
+            .mount(&server)
+            .await;
+        let transcript = PrimaryHttpTranscriber::new(server.uri())
+            .transcribe(
+                AudioInput {
+                    bytes: b"not wav",
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(transcript.utterances[0].language.as_deref(), Some("fr"));
+        assert_eq!(
+            transcript.utterances[0].language_source,
+            Some(sap_domain::LanguageSource::Detected)
+        );
+        assert_eq!(transcript.utterances[0].language_confidence, Some(1.0));
+        assert_eq!(transcript.languages, vec!["fr".to_owned()]);
     }
 
     #[tokio::test]

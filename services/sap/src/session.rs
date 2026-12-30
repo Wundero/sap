@@ -9,8 +9,8 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use sap_domain::{
-    DraftAnnotation, DraftMode, ModelPurpose, ResourceOwner, SessionId, TrackRelationship,
-    Transcript, TranscriptStatus, validate_track_relationships,
+    DraftAnnotation, DraftMode, LanguageSource, ModelPurpose, ResourceOwner, SessionId,
+    TrackRelationship, Transcript, TranscriptStatus, validate_track_relationships,
 };
 use sap_processing::{
     AudioInput, BuiltPipeline, StreamingAudioDecoder, TranscribePolicy, Transcriber,
@@ -458,6 +458,14 @@ impl LiveTrack {
                 }
                 sap_processing::StreamEvent::Final { text, language } => {
                     self.set_utterance_text(text, end_ms);
+                    if let Some(language) = &language
+                        && let Some(index) = self.utterance
+                        && let Some(utterance) = self.transcript.utterances.get_mut(index)
+                    {
+                        utterance.language = Some(language.clone());
+                        utterance.language_confidence = Some(1.0);
+                        utterance.language_source = Some(LanguageSource::Detected);
+                    }
                     if self.transcript.language.is_none() {
                         self.transcript.language = language;
                     }
@@ -473,6 +481,7 @@ impl LiveTrack {
                 }
             }
         }
+        self.transcript.update_language_summary();
         completed
     }
 
@@ -864,6 +873,7 @@ impl LiveSession {
             if track.transcript.language.is_none() {
                 track.transcript.language = language.clone();
             }
+            track.transcript.update_language_summary();
         } else {
             let wav = pcm16k_to_wav(&new_pcm).map_err(|error| error.to_string())?;
             let mut policy = self.policy.clone();
@@ -910,6 +920,7 @@ impl LiveSession {
             if track.transcript.language.is_none() {
                 track.transcript.language = window.language;
             }
+            track.transcript.update_language_summary();
         }
         ensure_model_provenance(
             &mut track.transcript,
@@ -1037,5 +1048,47 @@ mod tests {
         assert_eq!(samples_to_ms(16_000_005), 1_000_000);
         assert_eq!(samples_to_ms(16_000_010), 1_000_000);
         assert_eq!(samples_to_ms(32_000_000), 2_000_000);
+    }
+    #[test]
+    fn live_stream_final_event_sets_utterance_language_metadata() {
+        let mut track = LiveTrack {
+            spool_path: std::path::PathBuf::new(),
+            spool: None,
+            decoder: None,
+            pending_pcm: Vec::new(),
+            processed_samples: 0,
+            transcript: Transcript {
+                status: TranscriptStatus::Provisional,
+                language: None,
+                utterances: Vec::new(),
+                model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
+                warnings: Vec::new(),
+                languages: Vec::new(),
+            },
+            session: None,
+            utterance: None,
+            next_utterance_start_ms: 0,
+        };
+        let completed = track.apply_events(
+            vec![
+                sap_processing::StreamEvent::Partial { text: "bon".into() },
+                sap_processing::StreamEvent::Final {
+                    text: "bonjour".into(),
+                    language: Some("fr".into()),
+                },
+                sap_processing::StreamEvent::TurnEnd,
+            ],
+            1_000,
+        );
+        assert_eq!(completed.len(), 1);
+        assert_eq!(completed[0].language.as_deref(), Some("fr"));
+        assert_eq!(
+            completed[0].language_source,
+            Some(sap_domain::LanguageSource::Detected)
+        );
+        assert_eq!(completed[0].language_confidence, Some(1.0));
+        assert_eq!(track.transcript.language.as_deref(), Some("fr"));
+        assert_eq!(track.transcript.languages, vec!["fr".to_owned()]);
     }
 }

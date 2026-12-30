@@ -1,7 +1,8 @@
 //! Word-level ROVER voting across multiple ASR hypotheses.
 
 use sap_domain::{
-    ContestedSpan, ModelProvenance, ModelStatus, Transcript, TranscriptStatus, Utterance, Word,
+    ContestedSpan, LanguageSource, ModelProvenance, ModelStatus, Transcript, TranscriptStatus,
+    Utterance, Word,
 };
 
 use crate::qa::{
@@ -250,12 +251,12 @@ pub fn rover_vote_hypotheses_with_threshold(
         }
         return Ok(Transcript {
             status: TranscriptStatus::Final,
-            language: fallback_language,
+            language: fallback_language.clone(),
             utterances: Vec::new(),
             model_provenance: provenance,
             skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
-            languages: Vec::new(),
+            languages: fallback_language.into_iter().collect(),
         });
     }
     let language = weighted_language(&inputs);
@@ -420,9 +421,9 @@ pub fn rover_vote_hypotheses_with_threshold(
     } else {
         (None, false, Vec::new())
     };
-    Ok(Transcript {
+    let mut transcript = Transcript {
         status: TranscriptStatus::Final,
-        language,
+        language: language.clone(),
         utterances: vec![Utterance {
             id: uuid::Uuid::new_v4(),
             start_ms,
@@ -435,15 +436,17 @@ pub fn rover_vote_hypotheses_with_threshold(
             contested_spans,
             keyterms: Vec::new(),
             echo: None,
-            language: None,
-            language_confidence: None,
-            language_source: None,
+            language: language.clone(),
+            language_confidence: language.as_ref().map(|_| 1.0),
+            language_source: language.as_ref().map(|_| LanguageSource::Detected),
         }],
         model_provenance: provenance,
         skipped_speaker_ids: Vec::new(),
         warnings: Vec::new(),
         languages: Vec::new(),
-    })
+    };
+    transcript.update_language_summary();
+    Ok(transcript)
 }
 
 fn normalized_tokens(transcript: &Transcript) -> Vec<String> {
@@ -1070,6 +1073,24 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(merged.language.as_deref(), Some("fr"));
+    }
+
+    #[test]
+    fn language_vote_populates_utterance_language_metadata() {
+        let merged = rover_vote(vec![
+            hypothesis_with_language(&["bonjour"], 1.0, Some("en")),
+            hypothesis_with_language(&["bonjour"], 1.0, Some("fr")),
+            hypothesis_with_language(&["bonjour"], 0.8, Some("fr")),
+        ])
+        .unwrap();
+        assert_eq!(merged.language.as_deref(), Some("fr"));
+        assert_eq!(merged.languages, vec!["fr".to_owned()]);
+        assert_eq!(merged.utterances[0].language.as_deref(), Some("fr"));
+        assert_eq!(
+            merged.utterances[0].language_source,
+            Some(sap_domain::LanguageSource::Detected)
+        );
+        assert_eq!(merged.utterances[0].language_confidence, Some(1.0));
     }
 
     #[test]

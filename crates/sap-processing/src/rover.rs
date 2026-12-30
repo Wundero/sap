@@ -231,6 +231,9 @@ pub fn rover_vote_hypotheses_with_threshold(
 
 /// Merges weighted hypotheses using per-model confidence calibration and an optional
 /// request-level review threshold override.
+///
+/// Invented-text removal counts are deduplicated across hypotheses per field and
+/// removal flags are unioned across matched contributing hypotheses.
 pub fn rover_vote_hypotheses_with_review(
     hypotheses: Vec<WeightedHypothesis>,
     confidence_config: &ConfidenceConfig,
@@ -252,27 +255,17 @@ pub fn rover_vote_hypotheses_with_review(
     let has_words = hypotheses
         .iter()
         .any(|hypothesis| !words(&hypothesis.transcript).is_empty());
+    // Dedupe invented-text counts across merged hypotheses by taking the maximum per field.
     let mut invented = sap_domain::InventedTextRemovals::default();
     for hypothesis in &hypotheses {
-        invented.add(hypothesis.transcript.invented_text_removed);
+        let counts = hypothesis.transcript.invented_text_removed;
+        invented.prompt_echo = invented.prompt_echo.max(counts.prompt_echo);
+        invented.subtitle_credit = invented.subtitle_credit.max(counts.subtitle_credit);
     }
     let mut preserved_reasons: Vec<sap_domain::FlagReason> = Vec::new();
     let mut provenance = Vec::new();
     let mut inputs = Vec::with_capacity(hypotheses.len());
     for hypothesis in hypotheses {
-        if !words(&hypothesis.transcript).is_empty() {
-            for utterance in &hypothesis.transcript.utterances {
-                for reason in &utterance.flag_reasons {
-                    if matches!(
-                        reason,
-                        sap_domain::FlagReason::PromptEcho | sap_domain::FlagReason::SubtitleCredit
-                    ) && !preserved_reasons.contains(reason)
-                    {
-                        preserved_reasons.push(*reason);
-                    }
-                }
-            }
-        }
         if words(&hypothesis.transcript).is_empty() {
             merge_model_provenance(
                 &mut provenance,
@@ -333,6 +326,18 @@ pub fn rover_vote_hypotheses_with_review(
             (None, None) => true,
         };
         if matches {
+            // Flags are unioned across matched contributing hypotheses.
+            for utterance in &hypothesis.transcript.utterances {
+                for reason in &utterance.flag_reasons {
+                    if matches!(
+                        reason,
+                        sap_domain::FlagReason::PromptEcho | sap_domain::FlagReason::SubtitleCredit
+                    ) && !preserved_reasons.contains(reason)
+                    {
+                        preserved_reasons.push(*reason);
+                    }
+                }
+            }
             merge_model_provenance(
                 &mut provenance,
                 hypothesis.transcript.model_provenance.iter().cloned(),
@@ -1992,5 +1997,17 @@ mod tests {
                 .flag_reasons
                 .contains(&sap_domain::FlagReason::SubtitleCredit)
         );
+
+        let (mut first, first_weight) = hypothesis(&["hello"], 1.0);
+        let (mut second, second_weight) = hypothesis(&["hello"], 1.0);
+        let counts = sap_domain::InventedTextRemovals {
+            prompt_echo: 1,
+            subtitle_credit: 2,
+        };
+        first.invented_text_removed = counts;
+        second.invented_text_removed = counts;
+        let merged = rover_vote(vec![(first, first_weight), (second, second_weight)]).unwrap();
+        assert_eq!(merged.invented_text_removed.prompt_echo, 1);
+        assert_eq!(merged.invented_text_removed.subtitle_credit, 2);
     }
 }

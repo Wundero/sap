@@ -4,6 +4,7 @@ use std::sync::OnceLock;
 
 use sap_domain::{FlagReason, InventedTextRemovals, KeytermEntry, Transcript, Utterance};
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 use crate::rewrite::{TextEdit, apply_utterance_edits};
 use crate::{
@@ -11,8 +12,25 @@ use crate::{
     expand_keyterms, modes,
 };
 
-const FILTER_VERSION: u32 = 1;
+const PROMPT_ECHO_RULES_VERSION: u32 = 2;
 const CREDITS_JSON: &str = include_str!("../data/subtitle_credits.json");
+
+/// Stable identity version for invented-output filters.
+///
+/// It includes a hash of the embedded subtitle credit data so changing the data
+/// file invalidates saved ASR segments.
+#[must_use]
+pub fn filter_identity_version() -> &'static str {
+    static VERSION: OnceLock<String> = OnceLock::new();
+    VERSION.get_or_init(|| {
+        let mut hasher = Sha256::new();
+        hasher.update(PROMPT_ECHO_RULES_VERSION.to_le_bytes());
+        hasher.update(CREDITS_JSON.as_bytes());
+        let digest = hasher.finalize();
+        let hash: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        format!("{PROMPT_ECHO_RULES_VERSION}-{hash}")
+    })
+}
 
 const WRAPPER_PREFIXES: &[&str] = &[
     "vocabulary",
@@ -478,7 +496,7 @@ impl Transcriber for FilteredTranscriber {
     fn model_identity(&self) -> serde_json::Value {
         serde_json::json!({
             "kind": "invented_text_filter",
-            "version": FILTER_VERSION,
+            "version": filter_identity_version(),
             "enabled": self.enabled,
             "inner": self.inner.model_identity(),
         })
@@ -755,6 +773,30 @@ mod tests {
             1
         );
         assert_eq!(silent.utterances[0].text, "Møtet er flyttet.");
+
+        for (text, expected) in [
+            ("会议改到明天。谢谢观看。", "会议改到明天。"),
+            (
+                "Встреча перенесена. Продолжение следует...",
+                "Встреча перенесена.",
+            ),
+            ("会议改到明天。未完待续", "会议改到明天。"),
+        ] {
+            let mut heard = make_transcript(vec![utterance(text, &[])]);
+            assert!(
+                filter_transcript(&mut heard, None, false).is_empty(),
+                "{text}"
+            );
+            assert_eq!(heard.utterances[0].text, text);
+
+            let mut silent = make_transcript(vec![utterance(text, &[])]);
+            assert_eq!(
+                filter_transcript(&mut silent, None, true).subtitle_credit,
+                1,
+                "{text}"
+            );
+            assert_eq!(silent.utterances[0].text, expected);
+        }
     }
 
     #[test]
@@ -772,17 +814,28 @@ mod tests {
     }
 
     #[test]
-    fn chinese_subtitle_credit_is_removed_only_at_end() {
-        let mut transcript = make_transcript(vec![utterance("会议改到明天。谢谢观看。", &[])]);
+    fn chinese_subtitle_credit_is_end_only_and_requires_no_speech_for_real_sentence() {
+        let mut heard = make_transcript(vec![utterance("会议改到明天。谢谢观看。", &[])]);
+        assert!(filter_transcript(&mut heard, None, false).is_empty());
+        assert_eq!(heard.utterances[0].text, "会议改到明天。谢谢观看。");
+
+        let mut silent = make_transcript(vec![utterance("会议改到明天。谢谢观看。", &[])]);
         assert_eq!(
-            filter_transcript(&mut transcript, None, false).subtitle_credit,
+            filter_transcript(&mut silent, None, true).subtitle_credit,
             1
         );
-        assert_eq!(transcript.utterances[0].text, "会议改到明天。");
+        assert_eq!(silent.utterances[0].text, "会议改到明天。");
 
         let mut mid = make_transcript(vec![utterance("谢谢观看我们的产品演示。", &[])]);
-        assert!(filter_transcript(&mut mid, None, false).is_empty());
+        assert!(filter_transcript(&mut mid, None, true).is_empty());
         assert_eq!(mid.utterances[0].text, "谢谢观看我们的产品演示。");
+    }
+
+    #[test]
+    fn filter_identity_version_is_derived_from_credit_data() {
+        let version = filter_identity_version();
+        assert!(version.starts_with("2-"));
+        assert_eq!(version.len(), 2 + 64);
     }
 
     struct StubTranscriber {

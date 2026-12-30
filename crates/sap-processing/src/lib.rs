@@ -1439,6 +1439,7 @@ impl Transcriber for ChunkedTranscriber {
             "window_ms": self.window_ms,
             "second_check": loudness_identity(&self.second_check),
             "filter_invented_text": self.filter_invented_text,
+            "filter_version": crate::invented::filter_identity_version(),
         })
     }
 
@@ -1579,7 +1580,7 @@ fn finalize_segment(
     utterances: &mut Vec<Utterance>,
 ) {
     let mut parts = Vec::new();
-    let mut tombstones = Vec::new();
+    let mut ordered = Vec::new();
     for (position, index) in segment.iter().enumerate() {
         let assignment = assignments.get(*index).and_then(Clone::clone);
         let overlap_end = position
@@ -1605,14 +1606,19 @@ fn finalize_segment(
             if !utterance.text.trim().is_empty() || !utterance.words.is_empty() {
                 parts.push(utterance);
             } else if has_invented_text_flag(&utterance) {
-                tombstones.push(utterance);
+                flush_merged_parts(&mut parts, &mut ordered);
+                ordered.push(utterance);
             }
         }
     }
-    if let Some(merged) = merge_segment_utterances(parts) {
-        utterances.push(merged);
+    flush_merged_parts(&mut parts, &mut ordered);
+    utterances.extend(ordered);
+}
+
+fn flush_merged_parts(parts: &mut Vec<Utterance>, ordered: &mut Vec<Utterance>) {
+    if let Some(merged) = merge_segment_utterances(std::mem::take(parts)) {
+        ordered.push(merged);
     }
-    utterances.extend(tombstones);
 }
 
 fn trim_overlapping_prefix(utterance: &mut Utterance, previous_end_ms: u64) {
@@ -8595,5 +8601,77 @@ mod tests {
         assert_eq!(credit.2, "Hello.");
         assert_eq!(credit.3, sap_domain::FlagReason::SubtitleCredit);
         assert_eq!(after.invented_text_removed.subtitle_credit, 1);
+    }
+    #[test]
+    fn finalize_segment_preserves_prompt_echo_tombstone_order() {
+        let make_utterance = |start_ms: u64, end_ms: u64, text: &str, echo: bool| {
+            let mut utterance = Utterance {
+                id: uuid::Uuid::new_v4(),
+                start_ms,
+                end_ms,
+                text: text.into(),
+                speaker: None,
+                words: Vec::new(),
+                agreement_score: None,
+                confidence_score: None,
+                flag_reasons: Vec::new(),
+                flagged_for_review: false,
+                contested_spans: Vec::new(),
+                keyterms: Vec::new(),
+                language: None,
+                language_confidence: None,
+                language_source: None,
+            };
+            if echo {
+                utterance.flagged_for_review = true;
+                utterance
+                    .flag_reasons
+                    .push(sap_domain::FlagReason::PromptEcho);
+            }
+            utterance
+        };
+        let make_chunk = |start_ms: u64, end_ms: u64, utterance: Utterance| ChunkResult {
+            start_ms,
+            end_ms,
+            transcript: Transcript {
+                invented_text_removed: if start_ms == 1_000 {
+                    sap_domain::InventedTextRemovals {
+                        prompt_echo: 1,
+                        subtitle_credit: 0,
+                    }
+                } else {
+                    sap_domain::InventedTextRemovals::default()
+                },
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
+                status: TranscriptStatus::Final,
+                language: Some("en".into()),
+                utterances: vec![utterance],
+                model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
+                warnings: Vec::new(),
+                languages: Vec::new(),
+            },
+        };
+        let mut chunks = vec![
+            make_chunk(0, 1_000, make_utterance(0, 1_000, "before", false)),
+            make_chunk(1_000, 2_000, make_utterance(1_000, 2_000, "", true)),
+            make_chunk(2_000, 3_000, make_utterance(2_000, 3_000, "after", false)),
+        ];
+        let assignments = vec![
+            Some(LanguageAssignment {
+                language: Some("en".into()),
+                confidence: Some(1.0),
+                source: Some(LanguageSource::Detected),
+            });
+            3
+        ];
+        let mut utterances = Vec::new();
+        finalize_segment(&mut chunks, &assignments, &[0, 1, 2], &mut utterances);
+        let texts: Vec<&str> = utterances.iter().map(|u| u.text.as_str()).collect();
+        assert_eq!(texts, vec!["before", "", "after"]);
+        let starts: Vec<u64> = utterances.iter().map(|u| u.start_ms).collect();
+        assert_eq!(starts, vec![0, 1_000, 2_000]);
     }
 }

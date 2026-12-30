@@ -12,12 +12,15 @@
   current loaded set while the local advertisement is draining. The server advertises
   draining before waiting for shutdown tasks and only sends Leave after those tasks
   finish or the hard deadline aborts them.
-- Session ownership routing now also guards live server-draft recording streams and
-  conversation streams, matching session streams. A client that lands on a non-owning
-  node still receives an unavailable response: forwarding a client to the owner needs
-  the later gateway/remote-execution work and is intentionally not implemented here.
+- Session ownership routing now also guards all live recording streams (including
+  client-draft streams that may later switch to server transcription) and conversation
+  streams, matching session streams. A client that lands on a non-owning node still
+  receives an unavailable response: forwarding a client to the owner needs the later
+  gateway/remote-execution work and is intentionally not implemented here.
+- Worker job claiming is gated on managed pipeline readiness, so a node without the
+  loaded pipeline does not claim recording jobs or consume attempts on them. Placement
+  uses the healthy pipeline set and ignores nodes advertising no pipeline, so a draining
+  old-version peer cannot cause its models to be assigned to a healthy new-version node.
 
 Remaining limitations for later steps: multi-copy placement and free-slot routing,
-remote model execution, any-gateway session reachability, worker job routing to a node
-that has the pipeline loaded (a worker node without the pipeline can still claim a job and
-fail until model execution/job routing is added), and DNS auto-join.
+remote model execution, any-gateway session reachability, and DNS auto-join.

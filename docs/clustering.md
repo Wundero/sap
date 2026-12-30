@@ -64,14 +64,16 @@ Each node advertises:
 
 Every node computes the same placement locally from the advertised view: no central
 scheduler and no placement service. Until remote model execution exists, a session or
-recording needs every model of its pipeline on one node, so all requested pipeline models
-are placed together as one unit. Only healthy, non-draining nodes whose aggregate host and
-GPU capacity can hold the whole pipeline are eligible, and nodes advertising different
-pipeline model sets during a mixed-version upgrade are refused placement rather than being
-asked to load foreign models forever. A node already holding models from the pipeline is
-preferred, then the lowest node id; advertised load does not affect placement. Fallback
-nodes are ordered deterministically by rendezvous hash. Models with no capable node remain
-unplaced rather than being assigned to an incapable node.
+recording needs every model of its pipeline on one node, so all models of the healthy
+pipeline are placed together as one unit using the healthy nodes' advertised pipeline
+set; requests from draining peers remain unplaced. Only healthy, non-draining nodes whose
+aggregate host and GPU capacity can hold the whole pipeline are eligible, nodes
+advertising no pipeline are ignored for pipeline identity and hosting, and nodes
+advertising different pipeline model sets during a mixed-version upgrade are refused
+placement rather than being asked to load foreign models forever. A node already holding
+models from the pipeline is preferred, then the lowest node id; advertised load does not
+affect placement. Fallback nodes are ordered deterministically by rendezvous hash. Models
+with no capable node remain unplaced rather than being assigned to an incapable node.
 
 When a node joins, leaves, expires, or drains, nodes recompute the plan. Load changes do
 not move or unload models. `ModelHost` receives load/unload actions for models assigned

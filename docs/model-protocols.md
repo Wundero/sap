@@ -16,15 +16,20 @@
 Workers wrap model transcription in `ChunkedTranscriber` (config
 `worker.asr_window_ms` / `SAP_ASR_WINDOW_MS`, default 30000 ms). It incrementally decodes
 PCM as the input is fed and uses the earshot VAD to find speech, splitting at diarized
-speaker changes when available. Speech is grouped into 3–10 second detection chunks,
-encoded as WAV, and sent to the existing inline model endpoints with bounded requests;
-completion results are saved per `asr_segment` chunk. Neighbouring chunks in the same
-language are then joined into transcription segments of at most `window_ms` (30 seconds by
-default), timestamps are offset to the original recording, and each utterance carries its
-language, confidence, and source. This caps each model request body and avoids buffering
-the full decoded PCM. Workers save each segment result with the audio, policy, and model
-identity (including speaker-boundary hash) so retries resume from the first missing chunk
-and old `asr_window` results are not reused.
+speaker changes when available. Without a caller-supplied language, speech is grouped into
+3–10 second detection chunks, encoded as WAV, and sent to the existing inline model
+endpoints with bounded requests; completion results are saved per `asr_segment` chunk and
+same-language transcript results are merged into utterances up to `window_ms` (30 seconds
+by default). Chunk cuts prefer pauses leaving at least 3 seconds, then the quietest 160 ms
+window near the limit, then a hard limit with about 2 seconds of overlap whose repeated
+words are removed when joining. When the caller supplies `language`, detection chunking is
+skipped and segments are built directly up to the configured maximum before transcription.
+Timestamps are offset to the original recording, and each utterance carries its language,
+confidence, and source. This caps each model request body and avoids buffering the full
+decoded PCM. Workers save each segment result with the audio, policy, and model identity
+(including speaker-boundary hash) so retries resume from the first missing chunk and old
+`asr_window` results are not reused. Issue #133 will add audio language detection over
+detection chunks and join same-language PCM into segments up to the maximum before ASR.
 
 ## Storage-source protocol
 

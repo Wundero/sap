@@ -104,14 +104,21 @@ settings when a field or channel entry is absent).
 ## Speech segments and utterance language
 
 `ChunkedTranscriber` streams decoded 16 kHz mono PCM through `StreamingVadDetector`
-(earshot) into detection chunks without retaining a second copy of the recording. Speech
-regions are split at diarized speaker changes when a diarizer is configured, grouped into
-detection chunks of about 3–10 seconds, and bounded at `SAP_ASR_WINDOW_MS` when that is
-smaller. Each detection chunk is transcribed and saved as an `asr_segment` result before
-joining neighbouring chunks in the same language up to `window_ms` (30 seconds by
-default). Detected chunks shorter than 3 seconds inherit the nearest reliable neighbour's
-language instead of trusting a short-clip guess; a caller-supplied `language` marks every
-utterance with source `caller`.
+(earshot) without retaining a second copy of the recording. Speech regions are split at
+diarized speaker changes when a diarizer is configured. Without a caller-supplied
+language, speech is grouped into detection chunks of about 3–10 seconds; chunk cuts prefer
+the last pause that leaves at least 3 seconds on the left (keeping the remainder), then the
+quietest 160 ms window within the few seconds before the limit, and finally a hard limit
+with about 2 seconds of overlap whose repeated transcript words are removed when results
+are joined. Each detection chunk is transcribed and saved as an `asr_segment` result;
+neighbouring transcript results in the same language are then merged into utterances up to
+`window_ms` (`SAP_ASR_WINDOW_MS`, 30 seconds by default). When the caller supplies
+`language`, detection chunking is skipped and speech is segmented directly up to that
+configured maximum before transcription. Issue #133 adds the seam for audio language
+detection to label detection chunks and join same-language PCM into segments up to the
+maximum before ASR. Detected chunks shorter than 3 seconds inherit the nearest reliable
+neighbour's language instead of trusting a short-clip guess; a caller-supplied `language`
+marks every utterance with source `caller`.
 
 Every utterance carries `language`, `language_confidence`, and `language_source`
 (`detected`, `inherited`, or `caller`). Transcript `language` is the language spoken for

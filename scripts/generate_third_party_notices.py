@@ -83,8 +83,18 @@ def load_metadata(metadata_path: Path | None) -> dict:
         cwd=ROOT,
         capture_output=True,
         text=True,
-        check=True,
+        check=False,
     )
+    if result.returncode != 0:
+        details = "\n".join(
+            part.strip()
+            for part in (result.stderr, result.stdout)
+            if part and part.strip()
+        )
+        message = f"cargo metadata failed with exit status {result.returncode}"
+        if details:
+            message = f"{message}: {details}"
+        raise RuntimeError(message)
     return json.loads(result.stdout)
 
 
@@ -97,7 +107,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         rendered = render_notices(load_metadata(args.metadata))
-    except (ValueError, OSError, json.JSONDecodeError, subprocess.CalledProcessError) as exc:
+    except (ValueError, RuntimeError, OSError, json.JSONDecodeError) as exc:
         print(f"generate_third_party_notices: {exc}", file=sys.stderr)
         return 1
 

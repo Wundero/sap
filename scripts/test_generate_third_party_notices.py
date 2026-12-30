@@ -1,6 +1,7 @@
 """Offline tests for third-party notice generation."""
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -116,6 +117,27 @@ class GenerateThirdPartyNoticesTest(unittest.TestCase):
             stale = self.run_cli(metadata_path, output, "--check")
             self.assertEqual(stale.returncode, 1)
             self.assertIn("out of date", stale.stderr)
+
+    def test_cargo_metadata_failure_includes_stderr(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            cargo = fake_bin / "cargo"
+            cargo.write_text("#!/bin/sh\necho 'metadata exploded' >&2\nexit 1\n", encoding="utf-8")
+            cargo.chmod(0o755)
+            output = root / "notices.md"
+            env = os.environ.copy()
+            env["PATH"] = f"{fake_bin}{os.pathsep}{env['PATH']}"
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), "--output", str(output)],
+                capture_output=True,
+                text=True,
+                check=False,
+                env=env,
+            )
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("metadata exploded", result.stderr)
 
 
 if __name__ == "__main__":

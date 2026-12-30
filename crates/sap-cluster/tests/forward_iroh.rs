@@ -136,7 +136,7 @@ fn header(request_id: &str) -> ForwardRequestHeader {
         app_id: "app-1".into(),
         resource_id: "resource-1".into(),
         after: 7,
-        expires_at_ms: None,
+        expires_at_ms: Some(123_456_789),
         user_ref: Some("user-1".into()),
     }
 }
@@ -647,6 +647,107 @@ async fn forward_handshake_timeout_covers_hanging_handler_acceptance() {
         matches!(error, ClusterError::ForwardUnavailable { .. }),
         "{error:?}"
     );
+    gateway.shutdown().await.unwrap();
+    owner.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forward_front_door_bounds_many_excess_connections() {
+    let owner = start_cluster(options(
+        "cluster-secret",
+        Vec::new(),
+        Some(runtime(
+            EchoForward {
+                seen: Arc::new(Mutex::new(Vec::new())),
+                runs: Arc::new(Mutex::new(0)),
+                refuse: None,
+            },
+            ForwardLimits {
+                max_connections: 1,
+                max_header_bytes: 512,
+                handshake_timeout: Duration::from_secs(1),
+                idle_timeout: Duration::from_secs(5),
+                ..ForwardLimits::default()
+            },
+        )),
+    ))
+    .await
+    .unwrap();
+    let seed = owner.direct_seed().unwrap();
+    let gateway = start_cluster(options("cluster-secret", vec![seed], None))
+        .await
+        .unwrap();
+    let first = gateway
+        .forward_to(&owner.node_id(), header("active"))
+        .await
+        .unwrap();
+
+    let mut tasks = tokio::task::JoinSet::new();
+    for index in 0..64 {
+        let gateway = gateway.clone();
+        let owner_id = owner.node_id();
+        tasks.spawn(async move {
+            gateway
+                .forward_to(&owner_id, header(&format!("excess-{index}")))
+                .await
+        });
+    }
+    let mut overloaded = 0_u32;
+    let mut unavailable = 0_u32;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(result) = tasks.join_next().await {
+            match result.unwrap() {
+                Ok(_) => panic!("excess forward unexpectedly accepted beyond max_connections"),
+                Err(ClusterError::ForwardRefused {
+                    refusal: ForwardRefusal::Overloaded,
+                    ..
+                }) => overloaded += 1,
+                Err(ClusterError::ForwardUnavailable { .. }) => unavailable += 1,
+                Err(other) => panic!("unexpected excess forward error: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("excess connections hung");
+    assert_eq!(overloaded + unavailable, 64);
+    assert!(
+        unavailable > 0,
+        "front door did not close excess connections"
+    );
+    assert!(
+        overloaded > 0,
+        "at least one bounded overflow connection should receive structured Overloaded"
+    );
+
+    let sender = first.sender();
+    sender
+        .send(ForwardFrame::Text("still-active".into()))
+        .await
+        .unwrap();
+    let mut first = first;
+    let reply = tokio::time::timeout(Duration::from_secs(2), first.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply, ForwardFrame::Text("echo:still-active".into()));
+    drop(first);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        match gateway
+            .forward_to(&owner.node_id(), header("after-excess"))
+            .await
+        {
+            Ok(_connection) => break,
+            Err(ClusterError::ForwardRefused {
+                refusal: ForwardRefusal::Overloaded,
+                ..
+            }) if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Err(error) => panic!("normal connection unavailable after excess burst: {error:?}"),
+        }
+    }
     gateway.shutdown().await.unwrap();
     owner.shutdown().await.unwrap();
 }

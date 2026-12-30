@@ -266,11 +266,16 @@ unchanged. Otherwise the gateway opens an encrypted iroh connection with its own
   resources or sessions this node does not own during `accept`, before the gateway
   upgrades the client socket. Refusals return structured `ForwardRefusal` values
   (`Unauthorized`, `InvalidProof`, `InvalidRequest`, `Unavailable`, `Overloaded`) and no
-  frames flow; an exhausted connection limit returns structured `Overloaded` before the
-  connection is closed. The handshake timeout covers request reading, `accept`, and the
-  `Accepted` response. On the owner, the handler re-checks local session ownership and
-  validates backends against the owner's pipeline/compliance settings; the gateway only
-  checks the configured compliance profiles (it need not have the pipeline loaded).
+  frames flow. An exhausted active connection limit returns structured `Overloaded` after
+  a capped pre-admission read; a separate bounded front-door semaphore (two permits per
+  configured connection) bounds all handshake/overflow tasks and closes immediately when
+  exhausted, so unauthenticated peers cannot spawn unbounded read tasks or force large
+  pre-admission allocations (request frames are capped at `max_header_bytes`). The handshake
+  timeout covers request reading, early refusal writes, `accept`, and the `Accepted`
+  response. On the owner, the handler pre-checks resource existence, destination
+  availability, and local session ownership and validates backends against the owner's
+  pipeline/compliance settings; the gateway only checks the configured compliance profiles
+  (it need not have the pipeline loaded).
 - **Bounded streaming:** forwarded WebSocket text/binary/ping/pong/close messages use
   `ForwardLimits` (default header 64 KiB, frame 1 MiB, channel capacity 8, max 64
   connections, 10 s handshake, 300 s idle timeout reset on activity in either direction).
@@ -286,8 +291,9 @@ unchanged. Otherwise the gateway opens an encrypted iroh connection with its own
   conversations. Audio/transcripts never enter gossip; only the frame payloads cross the
   dedicated encrypted connection.
 - **Deferred wiring:** server streaming is wired through `ForwardState`/`SessionForwardHandler`
-  for API and worker-role nodes (worker-only nodes install state so they can own and serve
-  forwarded sessions); new stream kinds only need a new `ForwardKind` and handler arm.
+  for API and worker-role nodes (worker-only nodes install state in `main` so they can own
+  and serve forwarded sessions; this startup branch is code-wired but not process-tested in
+  the integration harness); new stream kinds only need a new `ForwardKind` and handler arm.
   #146/#147 runtime changes are not required for forwarding.
 
 ## Cluster metrics

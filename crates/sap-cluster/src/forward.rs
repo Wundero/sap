@@ -227,6 +227,7 @@ pub struct ForwardService {
     handler: Arc<dyn ForwardHandler>,
     limits: ForwardLimits,
     connections: Arc<Semaphore>,
+    front_door: Arc<Semaphore>,
 }
 
 impl ForwardService {
@@ -245,11 +246,18 @@ impl ForwardService {
             handler,
             limits,
             connections: Arc::new(Semaphore::new(max_connections)),
+            // Bounds pre-handshake/overflow tasks separately from admitted active
+            // connections so excess peers cannot spawn unbounded read tasks.
+            front_door: Arc::new(Semaphore::new(max_connections.saturating_mul(2))),
         }
     }
 
     pub(crate) fn try_connection(&self) -> Option<OwnedSemaphorePermit> {
         self.connections.clone().try_acquire_owned().ok()
+    }
+
+    pub(crate) fn try_front_door(&self) -> Option<OwnedSemaphorePermit> {
+        self.front_door.clone().try_acquire_owned().ok()
     }
 
     /// Returns this node's identifier.

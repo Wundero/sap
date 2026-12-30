@@ -229,6 +229,11 @@ impl ForwardHandler for SessionForwardHandler {
                         .await
                         .map_err(unavailable)?;
                 }
+                if !state.audio_stores.contains(&session.destination) {
+                    return Err(ForwardRefusal::Unavailable {
+                        reason: "recording destination is not configured on this node".into(),
+                    });
+                }
             }
             ForwardKind::ConversationStream => {
                 let conversation = state
@@ -252,6 +257,11 @@ impl ForwardHandler for SessionForwardHandler {
                 crate::session::require_local_cluster_owner(&state, session.id)
                     .await
                     .map_err(unavailable)?;
+                if !state.audio_stores.contains(&session.destination) {
+                    return Err(ForwardRefusal::Unavailable {
+                        reason: "conversation destination is not configured on this node".into(),
+                    });
+                }
             }
         }
         Ok(())

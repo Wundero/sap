@@ -39,9 +39,9 @@ const FRAME_PONG: u8 = 9;
 const FINISH_GRACE: Duration = Duration::from_secs(5);
 
 fn request_frame_limit(limits: &ForwardLimits) -> usize {
-    limits
-        .max_frame_bytes
-        .max(limits.max_header_bytes.saturating_add(1024))
+    // The wire request envelope is admitted against the header bound so unauthenticated
+    // peers cannot force a large pre-admission allocation.
+    limits.max_header_bytes.max(1)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -186,10 +186,31 @@ impl ForwardProtocolHandler {
 
 impl ProtocolHandler for ForwardProtocolHandler {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        let Some(front_door) = self.service.try_front_door() else {
+            connection.close(2_u32.into(), b"overloaded");
+            return Ok(());
+        };
         let permit = self.service.try_connection();
-        serve_connection(self.service.clone(), connection, permit)
+        serve_connection(self.service.clone(), connection, permit, front_door)
             .await
             .map_err(AcceptError::from_err)
+    }
+}
+
+async fn refuse(
+    send: &mut iroh::endpoint::SendStream,
+    connection: &Connection,
+    deadline: tokio::time::Instant,
+    refusal: ForwardRefusal,
+) {
+    if tokio::time::timeout_at(
+        deadline,
+        send_control_and_finish(send, FRAME_REFUSED, &ForwardControl::Refused { refusal }),
+    )
+    .await
+    .is_err()
+    {
+        connection.close(3_u32.into(), b"handshake timeout");
     }
 }
 
@@ -197,6 +218,7 @@ async fn serve_connection(
     service: Arc<ForwardService>,
     connection: Connection,
     permit: Option<OwnedSemaphorePermit>,
+    _front_door: OwnedSemaphorePermit,
 ) -> Result<(), ClusterError> {
     let requester = NodeId::from_endpoint_id(connection.remote_id());
     let limits = service.limits().clone();
@@ -219,13 +241,12 @@ async fn serve_connection(
     {
         Ok(Ok(frame)) => frame,
         Ok(Err(error)) => {
-            send_control_and_finish(
+            refuse(
                 &mut send,
-                FRAME_REFUSED,
-                &ForwardControl::Refused {
-                    refusal: ForwardRefusal::InvalidRequest {
-                        reason: error.to_string(),
-                    },
+                &connection,
+                deadline,
+                ForwardRefusal::InvalidRequest {
+                    reason: error.to_string(),
                 },
             )
             .await;
@@ -240,26 +261,24 @@ async fn serve_connection(
         return Ok(());
     };
     if kind != FRAME_REQUEST {
-        send_control_and_finish(
+        refuse(
             &mut send,
-            FRAME_REFUSED,
-            &ForwardControl::Refused {
-                refusal: ForwardRefusal::InvalidRequest {
-                    reason: format!("expected request frame, got {kind}"),
-                },
+            &connection,
+            deadline,
+            ForwardRefusal::InvalidRequest {
+                reason: format!("expected request frame, got {kind}"),
             },
         )
         .await;
         return Ok(());
     }
     if payload.len() > limits.max_header_bytes {
-        send_control_and_finish(
+        refuse(
             &mut send,
-            FRAME_REFUSED,
-            &ForwardControl::Refused {
-                refusal: ForwardRefusal::InvalidRequest {
-                    reason: format!("forward header exceeds {} bytes", limits.max_header_bytes),
-                },
+            &connection,
+            deadline,
+            ForwardRefusal::InvalidRequest {
+                reason: format!("forward header exceeds {} bytes", limits.max_header_bytes),
             },
         )
         .await;
@@ -268,13 +287,12 @@ async fn serve_connection(
     let wire: WireRequest = match decode_control(&payload) {
         Ok(wire) => wire,
         Err(error) => {
-            send_control_and_finish(
+            refuse(
                 &mut send,
-                FRAME_REFUSED,
-                &ForwardControl::Refused {
-                    refusal: ForwardRefusal::InvalidRequest {
-                        reason: error.to_string(),
-                    },
+                &connection,
+                deadline,
+                ForwardRefusal::InvalidRequest {
+                    reason: error.to_string(),
                 },
             )
             .await;
@@ -287,15 +305,7 @@ async fn serve_connection(
                 Ok(()) => ForwardRefusal::Overloaded,
                 Err(refusal) => refusal,
             };
-        let _ = tokio::time::timeout_at(
-            deadline,
-            send_control_and_finish(
-                &mut send,
-                FRAME_REFUSED,
-                &ForwardControl::Refused { refusal },
-            ),
-        )
-        .await;
+        refuse(&mut send, &connection, deadline, refusal).await;
         return Ok(());
     }
     let accept = tokio::select! {
@@ -315,15 +325,7 @@ async fn serve_connection(
         }
     };
     if let Err(refusal) = accept {
-        let _ = tokio::time::timeout_at(
-            deadline,
-            send_control_and_finish(
-                &mut send,
-                FRAME_REFUSED,
-                &ForwardControl::Refused { refusal },
-            ),
-        )
-        .await;
+        refuse(&mut send, &connection, deadline, refusal).await;
         return Ok(());
     }
     match tokio::time::timeout_at(
@@ -435,8 +437,7 @@ async fn serve_connection(
         sender: ForwardSender::new(out_tx),
         receiver: ForwardReceiver::new(in_rx),
     };
-    let run = handler.run(requester, wire.header, io);
-    tokio::pin!(run);
+    let mut run = Box::pin(handler.run(requester, wire.header, io));
     let closed = connection.closed();
     tokio::pin!(closed);
     let idle = wait_for_idle(activity.clone(), limits.idle_timeout);
@@ -454,6 +455,7 @@ async fn serve_connection(
             connection.close(3_u32.into(), b"idle timeout");
         }
     }
+    drop(run);
     pump_in.abort();
     let _ = tokio::time::timeout(FINISH_GRACE, pump_out).await;
     connection.close(0_u32.into(), b"done");

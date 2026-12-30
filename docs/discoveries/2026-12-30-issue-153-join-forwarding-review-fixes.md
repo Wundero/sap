@@ -12,11 +12,21 @@
   ownership in `ForwardHandler::accept`, so the gateway returns a structured refusal before
   upgrading the client socket.
 - Forward handshake timeout now covers `service.accept` and writing `Accepted`/refusal
-  frames. Connection-limit exhaustion returns a structured `ForwardRefusal::Overloaded` after
-  reading the request (with admission still verified) instead of an unexplained close.
+  frames. Early refusal writes are also bounded by the handshake deadline. Connection-limit
+  exhaustion returns a structured `ForwardRefusal::Overloaded` after reading the request
+  (with admission still verified) instead of an unexplained close.
+- Pre-handshake resource bounds: `ForwardService` now has a separate bounded front-door
+  semaphore (two permits per configured active connection) checked before any per-connection
+  read task; exhaustion closes immediately. Pre-admission request frame reads are capped to
+  `max_header_bytes` instead of the full frame limit. Dropping a forward handler future now
+  releases handler channels before waiting for the writer, so dropped connections release
+  active slots promptly. Added a 64-excess-connection test plus bounded overflow assertion.
 - Session stream forwarding now carries the caller grant's `expires_at` and `user_ref` just
-  like recording/conversation streams. Worker-only cluster nodes install the forwarding
-  `AppState` too, so a worker chosen as session owner can serve forwarded streams.
+  like recording/conversation streams; the server test forwards an already-expired grant and
+  observes `credential_expired`, while the protocol test asserts both header fields round-trip.
+  Worker-only cluster nodes install the forwarding `AppState` in `main` (code-wired; not
+  process-tested in an integration test because spawning the full binary with worker key and
+  clustering is outside the unit/integration harness).
 - Metrics `moves` now compares old/new placement keys, counting node-set changes to/from an
   empty placement and removal from the plan after first-ever placement; load-only plan
   recomputations remain no-ops. `route_and_try` is documented as a stateless retry helper
@@ -25,9 +35,10 @@
   exposes `ClusterHandle::has_peer_address` for verification. Tests cover removed initial
   discovery records clearing remembered addresses.
 
-Verified: `cargo test -p sap-cluster` (52 unit, 6 forward iroh, 8 local iroh, 6 simulation,
+Verified: `cargo test -p sap-cluster` (52 unit, 7 forward iroh, 8 local iroh, 6 simulation,
 31 remote execution, 13 remote iroh), server `--lib` (124) plus `mesh_ownership`,
 `cluster_metrics`, `openapi_routes`, `session_stream`, `recordings`, `conversation_stream`,
 `grants`, and `auth` on the fresh local test DB, and clippy `-D warnings` for both packages.
 Remaining limitations are unchanged (no real public DNS/cloud validation, #146/#147 runtime
-wiring, or live model streaming with loaded backends).
+wiring, or live model streaming with loaded backends; worker-only startup path not
+process-tested).

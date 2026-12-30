@@ -431,6 +431,37 @@ async fn live_streams_forward_from_non_owner_gateway_to_owner() {
         "{refused:?}"
     );
 
+    // A forwarded session stream carries the caller grant's expiry into the owner.
+    let expired_header = ForwardRequestHeader {
+        request_id: "expired-session-grant".into(),
+        kind: ForwardKind::SessionStream,
+        tenant_id: LOCAL_OWNER.tenant_id.to_string(),
+        app_id: LOCAL_OWNER.app_id.to_string(),
+        resource_id: client_session.to_string(),
+        after: 0,
+        expires_at_ms: Some(sap_cluster::unix_ms().saturating_sub(1_000)),
+        user_ref: Some("forwarded-user".into()),
+    };
+    let mut expired_connection = non_owner
+        .forward_to(&owner.node_id(), expired_header)
+        .await
+        .expect("owner should accept the forwarded session stream");
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while let Some(frame) = expired_connection.recv().await {
+            let frame = frame.expect("forwarded frame");
+            if let sap_cluster::ForwardFrame::Text(text) = frame
+                && let Ok(value) = serde_json::from_str::<Value>(&text)
+                && value["type"] == "error"
+            {
+                assert_eq!(value["code"], "credential_expired", "{value}");
+                break;
+            }
+        }
+    })
+    .await
+    .expect("forwarded expiry error not received");
+    drop(expired_connection);
+
     // Closing the client WebSocket right after queued chunk/draft/finalize frames must
     // still flush those frames to the owner and finish the session.
     let flush_session = store

@@ -42,6 +42,16 @@ fn header(request_id: &str) -> RemoteRequestHeader {
     }
 }
 
+fn batch_header(request_id: &str) -> RemoteRequestHeader {
+    RemoteRequestHeader {
+        request_id: request_id.to_owned(),
+        work_kind: WorkKind::Recording,
+        step: StepKind::BatchClips,
+        required_models: vec![model()],
+        compliance: RemoteCompliance::for_level(ComplianceLevel::Private),
+    }
+}
+
 fn ad(byte: u8) -> NodeAdvertisement {
     NodeAdvertisement {
         id: node_id(byte),
@@ -119,6 +129,22 @@ impl AuditLog {
 #[async_trait]
 impl RemoteAuditSink for AuditLog {
     async fn record(&self, record: RemoteAuditRecord) -> Result<(), String> {
+        self.records.lock().unwrap().push(record);
+        Ok(())
+    }
+}
+
+struct GatedAudit {
+    records: Mutex<Vec<RemoteAuditRecord>>,
+    started: Arc<Notify>,
+    release: Arc<Notify>,
+}
+
+#[async_trait]
+impl RemoteAuditSink for GatedAudit {
+    async fn record(&self, record: RemoteAuditRecord) -> Result<(), String> {
+        self.started.notify_one();
+        self.release.notified().await;
         self.records.lock().unwrap().push(record);
         Ok(())
     }
@@ -285,6 +311,7 @@ fn cluster(
 struct MockTransport {
     services: Mutex<BTreeMap<NodeId, Arc<RemoteService>>>,
     hang: Mutex<BTreeSet<NodeId>>,
+    errors: Mutex<BTreeMap<NodeId, String>>,
 }
 
 impl MockTransport {
@@ -297,11 +324,16 @@ impl MockTransport {
                     .collect(),
             ),
             hang: Mutex::new(BTreeSet::new()),
+            errors: Mutex::new(BTreeMap::new()),
         }
     }
 
     fn hang(&self, node: NodeId) {
         self.hang.lock().unwrap().insert(node);
+    }
+
+    fn fail(&self, node: NodeId, message: &str) {
+        self.errors.lock().unwrap().insert(node, message.to_owned());
     }
 }
 
@@ -331,6 +363,9 @@ impl RemoteTransport for MockTransport {
     ) -> Result<RemoteOpen, ClusterError> {
         if self.hang.lock().unwrap().contains(target) {
             std::future::pending::<()>().await;
+        }
+        if let Some(message) = self.errors.lock().unwrap().get(target).cloned() {
+            return Err(ClusterError::Runtime(message));
         }
         let service = self
             .services
@@ -438,7 +473,7 @@ async fn duplicate_request_id_runs_once_and_returns_same_result() {
         AdmissionPolicy::new([node_id(1), node_id(2)], None).unwrap(),
     );
     let client = make_client(mesh, None, transport);
-    let request = header("dup-1");
+    let request = batch_header("dup-1");
     let first = client
         .execute_bytes(request.clone(), Bytes::from_static(b"one"))
         .await
@@ -481,7 +516,7 @@ async fn concurrent_duplicate_request_id_waits_for_single_execution() {
         AdmissionPolicy::new([node_id(1), node_id(2)], None).unwrap(),
     );
     let client = Arc::new(make_client(mesh, None, transport));
-    let request = header("dup-concurrent");
+    let request = batch_header("dup-concurrent");
     let one = {
         let client = client.clone();
         let request = request.clone();
@@ -649,7 +684,7 @@ async fn input_output_and_concurrency_limits_are_enforced() {
         input_service
             .start(
                 node_id(1),
-                header("too-big-input"),
+                batch_header("too-big-input"),
                 None,
                 bytes_stream(b"12345678"),
             )
@@ -677,7 +712,7 @@ async fn input_output_and_concurrency_limits_are_enforced() {
         output_service
             .start(
                 node_id(1),
-                header("too-big-output"),
+                batch_header("too-big-output"),
                 None,
                 bytes_stream(b"12345678"),
             )
@@ -1029,8 +1064,16 @@ async fn client_stream_refusal_preserves_input_and_streams_live_chunks() {
     };
     assert_eq!(second, Bytes::from_static(b"TWO"));
     drop(tx);
-    let completed = execution.collect().await.unwrap();
-    assert_eq!(completed.output, b"ONETWO");
+    let mut output = Vec::from(&first[..]);
+    output.extend_from_slice(&second);
+    let completion = loop {
+        match execution.recv().await.unwrap().unwrap() {
+            RemoteServerEvent::Output(bytes) => output.extend_from_slice(&bytes),
+            RemoteServerEvent::Completed(completion) => break completion,
+        }
+    };
+    assert_eq!(output, b"ONETWO");
+    assert_eq!(completion.executor, node_id(3));
 }
 
 #[tokio::test]
@@ -1070,4 +1113,641 @@ fn request_header_serialization_does_not_contain_audio_or_transcript_fields() {
     );
     // Compile-time check that output sender is usable outside the crate.
     fn _assert_types(_: Pin<Box<dyn Stream<Item = Result<Bytes, ClusterError>> + Send>>) {}
+}
+
+async fn collect_start(
+    start: sap_cluster::RemoteCallStart,
+) -> (Vec<u8>, sap_cluster::RemoteCompletion) {
+    let sap_cluster::RemoteCallStart::Accepted { mut events, .. } = start else {
+        panic!("expected accepted");
+    };
+    let mut output = Vec::new();
+    loop {
+        match events
+            .recv()
+            .await
+            .expect("event stream ended")
+            .expect("event failed")
+        {
+            RemoteServerEvent::Output(bytes) => output.extend_from_slice(&bytes),
+            RemoteServerEvent::Completed(completion) => return (output, completion),
+        }
+    }
+}
+
+async fn wait_until<F>(timeout: Duration, mut condition: F) -> bool
+where
+    F: FnMut() -> bool,
+{
+    let deadline = tokio::time::Instant::now() + timeout;
+    while tokio::time::Instant::now() < deadline {
+        if condition() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    condition()
+}
+
+#[tokio::test]
+async fn dedup_is_scoped_by_requester_and_rejects_header_mismatch() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let audit = Arc::new(AuditLog::default());
+    let admission = AdmissionPolicy::new([node_id(1), node_id(3)], None).unwrap();
+    let service = make_service(
+        2,
+        admission,
+        capacity(3),
+        Arc::new(EchoHandler::new(calls.clone())),
+        local_compliance(),
+        audit.clone(),
+        RemoteLimits::default(),
+    );
+    let request = batch_header("shared-id");
+    let (one, _) = collect_start(
+        service
+            .start(node_id(1), request.clone(), None, bytes_stream(b"one"))
+            .await,
+    )
+    .await;
+    let (three, _) = collect_start(
+        service
+            .start(node_id(3), request.clone(), None, bytes_stream(b"two"))
+            .await,
+    )
+    .await;
+    assert_eq!(one, b"ONE");
+    assert_eq!(three, b"TWO");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let records = audit.records();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].requester, node_id(1));
+    assert_eq!(records[1].requester, node_id(3));
+
+    let mut mismatch = request.clone();
+    mismatch.compliance = RemoteCompliance::for_level(ComplianceLevel::Open);
+    assert!(matches!(
+        service.accept(node_id(1), mismatch, None).await,
+        RemoteAccept::Refused(RemoteRefusal::RequestConflict { .. })
+    ));
+
+    let RemoteAccept::Accepted(cached) = service.accept(node_id(1), request, None).await else {
+        panic!("expected cached accept");
+    };
+    assert_eq!(cached.requester(), &node_id(1));
+    assert_eq!(cached.executor(), &node_id(2));
+}
+
+#[tokio::test]
+async fn dedup_cache_respects_byte_budget_and_evicts_old_outputs() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let admission = AdmissionPolicy::new([node_id(1)], None).unwrap();
+    let service = make_service(
+        2,
+        admission.clone(),
+        capacity(5),
+        Arc::new(EchoHandler::new(calls.clone())),
+        local_compliance(),
+        Arc::new(AuditLog::default()),
+        RemoteLimits {
+            max_output_bytes: 64,
+            max_cached_bytes: 8,
+            max_dedup_entries: 10,
+            ..RemoteLimits::default()
+        },
+    );
+    let large = batch_header("large");
+    let (first, _) = collect_start(
+        service
+            .start(
+                node_id(1),
+                large.clone(),
+                None,
+                bytes_stream(b"1234567890abcdef"),
+            )
+            .await,
+    )
+    .await;
+    let (second, _) = collect_start(
+        service
+            .start(node_id(1), large, None, bytes_stream(b"1234567890abcdef"))
+            .await,
+    )
+    .await;
+    assert_eq!(first, b"1234567890ABCDEF");
+    assert_eq!(second, b"1234567890ABCDEF");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "output larger than the cache byte budget must not be cached"
+    );
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let service = make_service(
+        2,
+        admission,
+        capacity(5),
+        Arc::new(EchoHandler::new(calls.clone())),
+        local_compliance(),
+        Arc::new(AuditLog::default()),
+        RemoteLimits {
+            max_output_bytes: 8,
+            max_cached_bytes: 8,
+            max_dedup_entries: 10,
+            ..RemoteLimits::default()
+        },
+    );
+    for id in ["one", "two", "three"] {
+        collect_start(
+            service
+                .start(node_id(1), batch_header(id), None, bytes_stream(b"1234"))
+                .await,
+        )
+        .await;
+    }
+    collect_start(
+        service
+            .start(node_id(1), batch_header("one"), None, bytes_stream(b"1234"))
+            .await,
+    )
+    .await;
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        4,
+        "oldest cached output should be evicted when the byte budget is exceeded"
+    );
+}
+
+#[tokio::test]
+async fn transport_open_errors_fail_over_for_bytes_and_streams() {
+    let admission = AdmissionPolicy::new([node_id(1), node_id(2), node_id(3)], None).unwrap();
+    let service_two = make_service(
+        2,
+        admission.clone(),
+        capacity(1),
+        Arc::new(EchoHandler::new(Arc::new(AtomicUsize::new(0)))),
+        local_compliance(),
+        Arc::new(AuditLog::default()),
+        RemoteLimits::default(),
+    );
+    let calls = Arc::new(AtomicUsize::new(0));
+    let service_three = make_service(
+        3,
+        admission,
+        capacity(1),
+        Arc::new(EchoHandler::new(calls.clone())),
+        local_compliance(),
+        Arc::new(AuditLog::default()),
+        RemoteLimits::default(),
+    );
+    let transport = Arc::new(MockTransport::new(vec![service_two, service_three]));
+    transport.fail(node_id(2), "connect failed");
+    let mut local_ad = ad(1);
+    local_ad.loaded_models.clear();
+    let mut two_ad = ad(2);
+    two_ad.free_slots = free_slots(9);
+    let mut three_ad = ad(3);
+    three_ad.free_slots = free_slots(1);
+    let mesh = cluster(
+        1,
+        local_ad,
+        vec![(2, two_ad), (3, three_ad)],
+        AdmissionPolicy::new([node_id(1), node_id(2), node_id(3)], None).unwrap(),
+    );
+    let client = make_client(mesh, None, transport);
+    let completed = client
+        .execute_bytes(batch_header("open-error-bytes"), Bytes::from_static(b"x"))
+        .await
+        .unwrap();
+    assert_eq!(completed.node, node_id(3));
+    assert_eq!(completed.output, b"X");
+    let stream = client
+        .execute_stream(batch_header("open-error-stream"), bytes_stream_stream(b"y"))
+        .await
+        .unwrap()
+        .collect()
+        .await
+        .unwrap();
+    assert_eq!(stream.node, node_id(3));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+fn bytes_stream_stream(bytes: &'static [u8]) -> RemoteInputStream {
+    Box::pin(stream::once(async move { Ok(Bytes::from_static(bytes)) }))
+}
+
+#[tokio::test]
+async fn post_acceptance_timeout_and_cached_failure_are_not_retried() {
+    let started = Arc::new(Notify::new());
+    let audit_two = Arc::new(AuditLog::default());
+    let audit_three = Arc::new(AuditLog::default());
+    let service_two = make_service(
+        2,
+        AdmissionPolicy::new([node_id(1)], None).unwrap(),
+        capacity(1),
+        Arc::new(PendingHandler {
+            started: started.clone(),
+        }),
+        local_compliance(),
+        audit_two.clone(),
+        RemoteLimits {
+            request_timeout: Duration::from_millis(50),
+            live_timeout: Duration::from_millis(50),
+            ..RemoteLimits::default()
+        },
+    );
+    let calls_three = Arc::new(AtomicUsize::new(0));
+    let service_three = make_service(
+        3,
+        AdmissionPolicy::new([node_id(1)], None).unwrap(),
+        capacity(1),
+        Arc::new(EchoHandler::new(calls_three.clone())),
+        local_compliance(),
+        audit_three.clone(),
+        RemoteLimits::default(),
+    );
+    let transport = Arc::new(MockTransport::new(vec![service_two, service_three]));
+    let mut local_ad = ad(1);
+    local_ad.loaded_models.clear();
+    let mut two_ad = ad(2);
+    two_ad.free_slots = free_slots(9);
+    let mut three_ad = ad(3);
+    three_ad.free_slots = free_slots(1);
+    let mesh = cluster(
+        1,
+        local_ad,
+        vec![(2, two_ad), (3, three_ad)],
+        AdmissionPolicy::new([node_id(1), node_id(2), node_id(3)], None).unwrap(),
+    );
+    let client = make_client(mesh, None, transport);
+    let request = batch_header("timeout-no-retry");
+    for attempt in 0..2 {
+        let error = client
+            .execute_bytes(request.clone(), Bytes::from_static(b"x"))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                ClusterError::RemoteFailed {
+                    node,
+                    failure: RemoteFailure::Timeout,
+                } if node == &node_id(2)
+            ),
+            "attempt {attempt}: {error:?}"
+        );
+    }
+    assert_eq!(
+        calls_three.load(Ordering::SeqCst),
+        0,
+        "a post-acceptance timeout or cached failure must not run on another candidate"
+    );
+    assert_eq!(audit_two.records().len(), 1);
+    assert!(audit_three.records().is_empty());
+}
+
+#[tokio::test]
+async fn slow_audit_releases_capacity_and_in_flight_permit_first() {
+    let tracker = capacity(1);
+    let audit = Arc::new(GatedAudit {
+        records: Mutex::new(Vec::new()),
+        started: Arc::new(Notify::new()),
+        release: Arc::new(Notify::new()),
+    });
+    let service = make_service(
+        2,
+        AdmissionPolicy::new([node_id(1)], None).unwrap(),
+        tracker.clone(),
+        Arc::new(EchoHandler::new(Arc::new(AtomicUsize::new(0)))),
+        local_compliance(),
+        audit.clone(),
+        RemoteLimits {
+            max_in_flight: 1,
+            ..RemoteLimits::default()
+        },
+    );
+    let first = service
+        .start(
+            node_id(1),
+            batch_header("slow-audit"),
+            None,
+            bytes_stream(b"hi"),
+        )
+        .await;
+    audit.started.notified().await;
+    assert_eq!(
+        tracker.free_slots()[&model()][&WorkKind::Recording],
+        1,
+        "capacity must be released before the audit sink finishes"
+    );
+    let second = service
+        .accept(node_id(1), batch_header("after-audit"), None)
+        .await;
+    assert!(
+        matches!(second, RemoteAccept::Accepted(_)),
+        "in-flight permit must also be released before audit finishes"
+    );
+    drop(second);
+    audit.release.notify_waiters();
+    let (output, _) = collect_start(first).await;
+    assert_eq!(output, b"HI");
+}
+
+#[tokio::test]
+async fn dropping_execution_cancels_handler_and_releases_capacity() {
+    let tracker = capacity(1);
+    let started = Arc::new(Notify::new());
+    let service = make_service(
+        2,
+        AdmissionPolicy::new([node_id(1)], None).unwrap(),
+        tracker.clone(),
+        Arc::new(PendingHandler {
+            started: started.clone(),
+        }),
+        local_compliance(),
+        Arc::new(AuditLog::default()),
+        RemoteLimits {
+            max_in_flight: 1,
+            ..RemoteLimits::default()
+        },
+    );
+    let start = service
+        .start(
+            node_id(1),
+            batch_header("cancel-me"),
+            None,
+            bytes_stream(b"x"),
+        )
+        .await;
+    let sap_cluster::RemoteCallStart::Accepted { events, .. } = start else {
+        panic!("expected accepted");
+    };
+    started.notified().await;
+    assert_eq!(tracker.free_slots()[&model()][&WorkKind::Recording], 0);
+    drop(events);
+    assert!(
+        wait_until(Duration::from_secs(1), || {
+            tracker.free_slots()[&model()][&WorkKind::Recording] == 1
+        })
+        .await,
+        "dropping the event stream did not cancel execution and release capacity"
+    );
+    assert!(matches!(
+        service
+            .accept(node_id(1), batch_header("after-cancel"), None)
+            .await,
+        RemoteAccept::Accepted(_)
+    ));
+}
+
+#[tokio::test]
+async fn live_idle_timeout_resets_on_activity_and_expires_when_idle() {
+    let service = make_service(
+        2,
+        AdmissionPolicy::new([node_id(1)], None).unwrap(),
+        capacity(1),
+        Arc::new(EchoHandler::new(Arc::new(AtomicUsize::new(0)))),
+        local_compliance(),
+        Arc::new(AuditLog::default()),
+        RemoteLimits {
+            live_timeout: Duration::from_millis(100),
+            request_timeout: Duration::from_secs(1),
+            channel_capacity: 16,
+            ..RemoteLimits::default()
+        },
+    );
+    let (tx, rx) = mpsc::channel::<Result<Bytes, ClusterError>>(4);
+    let input: RemoteInputStream = Box::pin(stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    }));
+    let started = tokio::time::Instant::now();
+    let sap_cluster::RemoteCallStart::Accepted { mut events, .. } = service
+        .start(node_id(1), header("live-idle-reset"), None, input)
+        .await
+    else {
+        panic!("expected accepted");
+    };
+    for _ in 0..5 {
+        tx.send(Ok(Bytes::from_static(b"ab"))).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    drop(tx);
+    let mut output = Vec::new();
+    while let Ok(RemoteServerEvent::Output(bytes)) = events.recv().await.unwrap() {
+        output.extend_from_slice(&bytes);
+    }
+    assert!(started.elapsed() > Duration::from_millis(100));
+    assert_eq!(output, b"ABABABABAB");
+
+    let service = make_service(
+        2,
+        AdmissionPolicy::new([node_id(1)], None).unwrap(),
+        capacity(1),
+        Arc::new(EchoHandler::new(Arc::new(AtomicUsize::new(0)))),
+        local_compliance(),
+        Arc::new(AuditLog::default()),
+        RemoteLimits {
+            live_timeout: Duration::from_millis(50),
+            ..RemoteLimits::default()
+        },
+    );
+    let (_tx, rx) = mpsc::channel::<Result<Bytes, ClusterError>>(1);
+    let input: RemoteInputStream = Box::pin(stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    }));
+    let start = service
+        .start(node_id(1), header("live-idle-expire"), None, input)
+        .await;
+    let failure = tokio::time::timeout(Duration::from_secs(1), collect_failure(start))
+        .await
+        .expect("idle timeout did not fire");
+    assert_eq!(failure, RemoteFailure::Timeout);
+}
+
+#[tokio::test]
+async fn live_stream_exceeds_batch_output_limit_without_client_buffering() {
+    let admission = AdmissionPolicy::new([node_id(1), node_id(2)], None).unwrap();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let service = make_service(
+        2,
+        admission.clone(),
+        capacity(1),
+        Arc::new(EchoHandler::new(calls.clone())),
+        local_compliance(),
+        Arc::new(AuditLog::default()),
+        RemoteLimits {
+            max_output_bytes: 4,
+            live_timeout: Duration::from_secs(1),
+            ..RemoteLimits::default()
+        },
+    );
+    let transport = Arc::new(MockTransport::new(vec![service]));
+    let mut local_ad = ad(1);
+    local_ad.loaded_models.clear();
+    let mesh = cluster(1, local_ad, vec![(2, ad(2))], admission);
+    let client = make_client(mesh, None, transport);
+    let (tx, rx) = mpsc::channel::<Result<Bytes, ClusterError>>(4);
+    let input: RemoteInputStream = Box::pin(stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    }));
+    let sender = tokio::spawn(async move {
+        for _ in 0..10 {
+            tx.send(Ok(Bytes::from_static(b"abcd"))).await.unwrap();
+        }
+    });
+    let mut execution = client
+        .execute_stream(header("long-live"), input)
+        .await
+        .unwrap();
+    let mut streamed = Vec::new();
+    for _ in 0..10 {
+        match execution.recv().await.unwrap().unwrap() {
+            RemoteServerEvent::Output(bytes) => streamed.extend_from_slice(&bytes),
+            other => panic!("expected streamed output, got {other:?}"),
+        }
+    }
+    let completed = execution.collect().await.unwrap();
+    assert_eq!(
+        streamed.len(),
+        40,
+        "live output exceeded batch max_output_bytes"
+    );
+    assert!(
+        completed.output.is_empty(),
+        "recv must not retain streamed output for later collect"
+    );
+    assert_eq!(completed.node, node_id(2));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    sender.await.unwrap();
+}
+
+#[tokio::test]
+async fn request_validation_rejects_empty_models_and_invalid_work_kind_mapping() {
+    let service = make_service(
+        2,
+        AdmissionPolicy::new([node_id(1)], None).unwrap(),
+        capacity(2),
+        Arc::new(EchoHandler::new(Arc::new(AtomicUsize::new(0)))),
+        local_compliance(),
+        Arc::new(AuditLog::default()),
+        RemoteLimits::default(),
+    );
+    let mut empty = batch_header("empty-models");
+    empty.required_models.clear();
+    assert!(matches!(
+        service.accept(node_id(1), empty, None).await,
+        RemoteAccept::Refused(RemoteRefusal::InvalidRequest { .. })
+    ));
+    let mut live_batch = header("live-recording");
+    live_batch.work_kind = WorkKind::Recording;
+    assert!(matches!(
+        service.accept(node_id(1), live_batch, None).await,
+        RemoteAccept::Refused(RemoteRefusal::InvalidRequest { .. })
+    ));
+    let mut batch_live = batch_header("batch-live");
+    batch_live.work_kind = WorkKind::Live;
+    assert!(matches!(
+        service.accept(node_id(1), batch_live, None).await,
+        RemoteAccept::Refused(RemoteRefusal::InvalidRequest { .. })
+    ));
+}
+
+#[tokio::test]
+async fn overall_request_deadline_bounds_candidate_retries() {
+    let admission = AdmissionPolicy::new([node_id(1), node_id(2), node_id(3)], None).unwrap();
+    let service_two = make_service(
+        2,
+        admission.clone(),
+        capacity(1),
+        Arc::new(EchoHandler::new(Arc::new(AtomicUsize::new(0)))),
+        local_compliance(),
+        Arc::new(AuditLog::default()),
+        RemoteLimits::default(),
+    );
+    let service_three = make_service(
+        3,
+        admission,
+        capacity(1),
+        Arc::new(EchoHandler::new(Arc::new(AtomicUsize::new(0)))),
+        local_compliance(),
+        Arc::new(AuditLog::default()),
+        RemoteLimits::default(),
+    );
+    let transport = Arc::new(MockTransport::new(vec![service_two, service_three]));
+    transport.hang(node_id(2));
+    transport.hang(node_id(3));
+    let mut local_ad = ad(1);
+    local_ad.loaded_models.clear();
+    let mesh = cluster(
+        1,
+        local_ad,
+        vec![(2, ad(2)), (3, ad(3))],
+        AdmissionPolicy::new([node_id(1), node_id(2), node_id(3)], None).unwrap(),
+    );
+    let client = RemoteClient::new(
+        mesh,
+        None,
+        Some(transport),
+        RemoteClientConfig {
+            request_timeout: Duration::from_millis(120),
+            live_timeout: Duration::from_millis(120),
+            max_output_bytes: 1024,
+        },
+    );
+    let started = tokio::time::Instant::now();
+    let error = client
+        .execute_bytes(batch_header("overall-deadline"), Bytes::from_static(b"x"))
+        .await
+        .unwrap_err();
+    let elapsed = started.elapsed();
+    assert!(matches!(error, ClusterError::RemoteTimeout { .. }));
+    assert!(
+        elapsed < Duration::from_millis(230),
+        "retries exceeded the overall deadline: {elapsed:?}"
+    );
+}
+
+#[tokio::test]
+async fn blocked_final_send_releases_capacity_before_delivery_finishes() {
+    let tracker = capacity(1);
+    let service = make_service(
+        2,
+        AdmissionPolicy::new([node_id(1)], None).unwrap(),
+        tracker.clone(),
+        Arc::new(EchoHandler::new(Arc::new(AtomicUsize::new(0)))),
+        local_compliance(),
+        Arc::new(AuditLog::default()),
+        RemoteLimits {
+            max_in_flight: 1,
+            channel_capacity: 1,
+            ..RemoteLimits::default()
+        },
+    );
+    let first = service
+        .start(
+            node_id(1),
+            batch_header("blocked-final"),
+            None,
+            bytes_stream(b"hi"),
+        )
+        .await;
+    let sap_cluster::RemoteCallStart::Accepted { events, .. } = first else {
+        panic!("expected accepted");
+    };
+    assert!(
+        wait_until(Duration::from_secs(1), || {
+            tracker.free_slots()[&model()][&WorkKind::Recording] == 1
+        })
+        .await,
+        "capacity stayed held while the final event waited for a slow client"
+    );
+    let second = service
+        .accept(node_id(1), batch_header("after-final"), None)
+        .await;
+    assert!(
+        matches!(second, RemoteAccept::Accepted(_)),
+        "in-flight permit stayed held across final event delivery"
+    );
+    drop(second);
+    drop(events);
 }

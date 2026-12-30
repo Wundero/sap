@@ -17,6 +17,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use futures_util::Stream;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, watch};
 
 use crate::capacity::{CapacityLease, CapacityTracker, WorkKind};
@@ -202,6 +203,11 @@ pub enum RemoteRefusal {
         /// Explanation.
         reason: String,
     },
+    /// The same requester reused a request id with a different header.
+    RequestConflict {
+        /// Conflicting request identifier.
+        request_id: String,
+    },
     /// The executing node's backend compliance profile was rejected.
     ComplianceDenied {
         /// Explanation from the compliance gate.
@@ -325,12 +331,34 @@ pub trait RemoteAuditSink: Send + Sync {
 pub type RemoteInputStream =
     Pin<Box<dyn Stream<Item = Result<Bytes, ClusterError>> + Send + 'static>>;
 
+#[derive(Clone, Debug)]
+struct Activity {
+    last: Arc<Mutex<Instant>>,
+}
+
+impl Activity {
+    fn new() -> Self {
+        Self {
+            last: Arc::new(Mutex::new(Instant::now())),
+        }
+    }
+
+    fn touch(&self) {
+        *lock_mutex(&self.last) = Instant::now();
+    }
+
+    fn elapsed(&self) -> Duration {
+        lock_mutex(&self.last).elapsed()
+    }
+}
+
 /// Bounded output writer handed to a step handler.
 pub struct RemoteOutput {
     tx: mpsc::Sender<Bytes>,
-    remaining: u64,
+    remaining: Option<u64>,
     max_output_bytes: u64,
     max_chunk_bytes: usize,
+    activity: Option<Activity>,
 }
 
 impl RemoteOutput {
@@ -347,16 +375,22 @@ impl RemoteOutput {
             });
         }
         let len = u64::try_from(chunk.len()).unwrap_or(u64::MAX);
-        if len > self.remaining {
-            return Err(ClusterError::RemoteLimit {
-                limit: self.max_output_bytes,
-            });
+        if let Some(remaining) = self.remaining.as_mut() {
+            if len > *remaining {
+                return Err(ClusterError::RemoteLimit {
+                    limit: self.max_output_bytes,
+                });
+            }
+            *remaining -= len;
         }
-        self.remaining -= len;
         self.tx
             .send(chunk)
             .await
-            .map_err(|_| ClusterError::Runtime("remote output closed".into()))
+            .map_err(|_| ClusterError::Runtime("remote output closed".into()))?;
+        if let Some(activity) = &self.activity {
+            activity.touch();
+        }
+        Ok(())
     }
 }
 
@@ -385,16 +419,26 @@ pub struct RemoteLimits {
     pub max_chunk_bytes: usize,
     /// Maximum total input bytes per request.
     pub max_input_bytes: u64,
-    /// Maximum total output bytes per request.
+    /// Maximum total output bytes for non-live requests.
     pub max_output_bytes: u64,
+    /// Maximum total retained dedup cache bytes across completed requests.
+    pub max_cached_bytes: usize,
     /// Maximum concurrently accepted requests on one node.
     pub max_in_flight: usize,
+    /// Maximum concurrent protocol connections, including unauthenticated ones.
+    pub max_connections: usize,
     /// Capacity of internal bounded channels.
     pub channel_capacity: usize,
-    /// Execution limit for batch-style steps.
+    /// Total execution limit for batch-style steps.
     pub request_timeout: Duration,
-    /// Execution limit for live streaming steps.
+    /// Idle activity limit for long live streams.
     pub live_timeout: Duration,
+    /// Time allowed to read a request header after opening a connection.
+    pub handshake_timeout: Duration,
+    /// Maximum time to wait for the audit sink after execution releases capacity.
+    pub audit_timeout: Duration,
+    /// Maximum time to deliver the final event to a client after execution.
+    pub finalize_timeout: Duration,
     /// Maximum completed request IDs retained for idempotency.
     pub max_dedup_entries: usize,
     /// How long completed request IDs remain cached.
@@ -408,10 +452,15 @@ impl Default for RemoteLimits {
             max_chunk_bytes: 64 * 1024,
             max_input_bytes: 64 * 1024 * 1024,
             max_output_bytes: 16 * 1024 * 1024,
+            max_cached_bytes: 64 * 1024 * 1024,
             max_in_flight: 8,
+            max_connections: 64,
             channel_capacity: 8,
             request_timeout: Duration::from_secs(30),
             live_timeout: Duration::from_secs(300),
+            handshake_timeout: Duration::from_secs(10),
+            audit_timeout: Duration::from_secs(5),
+            finalize_timeout: Duration::from_secs(5),
             max_dedup_entries: 1_024,
             dedup_ttl: Duration::from_secs(300),
         }
@@ -531,6 +580,12 @@ impl RemoteAccepted {
         &self.executor
     }
 
+    /// Returns the requester that owns this accepted request.
+    #[must_use]
+    pub fn requester(&self) -> &NodeId {
+        &self.requester
+    }
+
     /// Returns the accepted request header.
     #[must_use]
     pub fn header(&self) -> &RemoteRequestHeader {
@@ -599,19 +654,29 @@ pub struct RemoteService {
     limits: RemoteLimits,
     dedup: Arc<Mutex<DedupState>>,
     in_flight: Arc<Semaphore>,
+    connections: Arc<Semaphore>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct DedupKey {
+    requester: NodeId,
+    request_id: String,
 }
 
 struct DedupState {
-    entries: HashMap<String, DedupEntry>,
+    entries: HashMap<DedupKey, DedupEntry>,
+    cached_bytes: usize,
     next_token: u64,
 }
 
 enum DedupEntry {
     InProgress {
         token_id: u64,
+        header_hash: String,
         result: watch::Sender<Option<CachedResult>>,
     },
     Done {
+        header_hash: String,
         cached: CachedResult,
         stored_at: Instant,
     },
@@ -626,9 +691,19 @@ enum CachedResult {
     Failed(RemoteFailure),
 }
 
+impl CachedResult {
+    fn output_bytes(&self) -> usize {
+        match self {
+            Self::Completed { output, .. } => output.iter().map(Bytes::len).sum(),
+            Self::Failed(_) => 0,
+        }
+    }
+}
+
 struct DedupToken {
     state: Arc<Mutex<DedupState>>,
-    request_id: String,
+    key: DedupKey,
+    header_hash: String,
     token_id: u64,
     finished: bool,
 }
@@ -637,21 +712,33 @@ impl DedupToken {
     fn finish(&mut self, cached: CachedResult, limits: &RemoteLimits) {
         self.finished = true;
         let mut state = lock_mutex(&self.state);
-        let sender = match state.entries.get(&self.request_id) {
-            Some(DedupEntry::InProgress { token_id, result }) if *token_id == self.token_id => {
-                result.clone()
-            }
+        let sender = match state.entries.get(&self.key) {
+            Some(DedupEntry::InProgress {
+                token_id,
+                header_hash,
+                result,
+            }) if *token_id == self.token_id && header_hash == &self.header_hash => result.clone(),
             _ => return,
         };
         sender.send_replace(Some(cached.clone()));
-        state.entries.insert(
-            self.request_id.clone(),
-            DedupEntry::Done {
-                cached,
-                stored_at: Instant::now(),
-            },
-        );
-        prune_dedup(&mut state, limits);
+        let bytes = cached.output_bytes();
+        if bytes <= limits.max_cached_bytes {
+            if let Some(DedupEntry::InProgress { result, .. }) = state.entries.remove(&self.key) {
+                drop(result);
+            }
+            state.cached_bytes = state.cached_bytes.saturating_add(bytes);
+            state.entries.insert(
+                self.key.clone(),
+                DedupEntry::Done {
+                    header_hash: self.header_hash.clone(),
+                    cached,
+                    stored_at: Instant::now(),
+                },
+            );
+            prune_dedup(&mut state, limits);
+        } else {
+            state.entries.remove(&self.key);
+        }
     }
 }
 
@@ -661,10 +748,15 @@ impl Drop for DedupToken {
             return;
         }
         let mut state = lock_mutex(&self.state);
-        if let Some(DedupEntry::InProgress { token_id, .. }) = state.entries.get(&self.request_id)
+        if let Some(DedupEntry::InProgress {
+            token_id,
+            header_hash,
+            ..
+        }) = state.entries.get(&self.key)
             && *token_id == self.token_id
+            && header_hash == &self.header_hash
         {
-            state.entries.remove(&self.request_id);
+            state.entries.remove(&self.key);
         }
     }
 }
@@ -673,6 +765,7 @@ enum DedupLookup {
     Cached(CachedResult),
     Wait(watch::Receiver<Option<CachedResult>>),
     Reserved(u64),
+    Conflict,
 }
 
 /// Completion returned to the requester after collecting all output chunks.
@@ -701,6 +794,7 @@ impl RemoteService {
         limits: RemoteLimits,
     ) -> Self {
         let max_in_flight = limits.max_in_flight.max(1);
+        let max_connections = limits.max_connections.max(1);
         Self {
             node_id,
             admission,
@@ -711,10 +805,17 @@ impl RemoteService {
             limits,
             dedup: Arc::new(Mutex::new(DedupState {
                 entries: HashMap::new(),
+                cached_bytes: 0,
                 next_token: 1,
             })),
             in_flight: Arc::new(Semaphore::new(max_in_flight)),
+            connections: Arc::new(Semaphore::new(max_connections)),
         }
+    }
+
+    /// Reserves one protocol connection slot, refusing when too many are open.
+    pub(crate) fn try_connection(&self) -> Option<OwnedSemaphorePermit> {
+        self.connections.clone().try_acquire_owned().ok()
     }
 
     /// Returns this node's identifier.
@@ -755,12 +856,31 @@ impl RemoteService {
             return RemoteAccept::Refused(RemoteRefusal::ComplianceDenied { reason });
         }
 
+        let key = DedupKey {
+            requester: requester.clone(),
+            request_id: header.request_id.clone(),
+        };
+        let header_hash = match header_fingerprint(&header) {
+            Ok(hash) => hash,
+            Err(error) => {
+                return RemoteAccept::Refused(RemoteRefusal::InvalidRequest {
+                    reason: error.to_string(),
+                });
+            }
+        };
         let timeout = self.limits.timeout_for(&header);
         let deadline = tokio::time::Instant::now() + timeout;
         let token_id = loop {
-            match self.reserve_or_lookup(&header.request_id) {
-                DedupLookup::Cached(cached) => return self.accept_cached(cached),
+            match self.reserve_or_lookup(&key, &header_hash) {
+                DedupLookup::Cached(cached) => {
+                    return self.accept_cached(requester.clone(), cached);
+                }
                 DedupLookup::Reserved(token_id) => break token_id,
+                DedupLookup::Conflict => {
+                    return RemoteAccept::Refused(RemoteRefusal::RequestConflict {
+                        request_id: header.request_id.clone(),
+                    });
+                }
                 DedupLookup::Wait(mut rx) => {
                     let waited = tokio::time::timeout_at(deadline, async {
                         loop {
@@ -775,7 +895,9 @@ impl RemoteService {
                     })
                     .await;
                     match waited {
-                        Ok(Some(cached)) => return self.accept_cached(cached),
+                        Ok(Some(cached)) => {
+                            return self.accept_cached(requester.clone(), cached);
+                        }
                         Ok(None) => continue,
                         Err(_) => return RemoteAccept::Failed(RemoteFailure::Timeout),
                     }
@@ -784,17 +906,16 @@ impl RemoteService {
         };
 
         let Ok(permit) = self.in_flight.clone().try_acquire_owned() else {
-            self.abandon_reserved(&header.request_id, token_id);
+            self.abandon_reserved(&key, &header_hash, token_id);
             return RemoteAccept::Refused(RemoteRefusal::Overloaded);
         };
-        let request_id = header.request_id.clone();
         let lease = match self
             .capacity
             .try_acquire(header.work_kind, &header.required_models)
         {
             Ok(lease) => lease,
             Err(refused) => {
-                self.abandon_reserved(&header.request_id, token_id);
+                self.abandon_reserved(&key, &header_hash, token_id);
                 drop(permit);
                 return RemoteAccept::Refused(RemoteRefusal::NodeFull {
                     model: Some(refused.model),
@@ -811,7 +932,8 @@ impl RemoteService {
             permit: Some(permit),
             guard: Some(DedupToken {
                 state: self.dedup.clone(),
-                request_id,
+                key,
+                header_hash,
                 token_id,
                 finished: false,
             }),
@@ -869,75 +991,144 @@ impl RemoteService {
             }
             AcceptedState::Run => {
                 let service = self.clone();
+                let live = is_live_header(&header);
+                let activity = Activity::new();
                 let input = LimitedInput {
                     inner: input,
                     max_chunk_bytes: self.limits.max_chunk_bytes,
                     max_total_bytes: self.limits.max_input_bytes,
                     seen: 0,
                     failed: false,
+                    activity: Some(activity.clone()),
                 };
-                let _input: RemoteInputStream = Box::pin(input);
+                let input: RemoteInputStream = Box::pin(input);
                 tokio::spawn(async move {
-                    let _lease = lease;
-                    let _permit = permit;
+                    let mut lease = lease;
+                    let mut permit = permit;
                     let mut guard = guard;
-                    let timeout = service.limits.timeout_for(&header);
                     let limits = service.limits.clone();
                     let (out_tx, mut out_rx) =
                         mpsc::channel::<Bytes>(limits.channel_capacity.max(1));
                     let output = RemoteOutput {
                         tx: out_tx,
-                        remaining: limits.max_output_bytes,
+                        remaining: if live {
+                            None
+                        } else {
+                            Some(limits.max_output_bytes)
+                        },
                         max_output_bytes: limits.max_output_bytes,
                         max_chunk_bytes: limits.max_chunk_bytes,
+                        activity: Some(activity.clone()),
                     };
+                    let node_id = executor.clone();
+                    let request_id = header.request_id.clone();
+                    let live_idle = live.then_some(limits.live_timeout);
                     let inner = async {
                         type BoxedStepFuture =
                             Pin<Box<dyn Future<Output = Result<(), ClusterError>> + Send>>;
                         let request = header.clone();
                         let handler = service.handler.clone();
                         let mut handler: Option<BoxedStepFuture> = Some(Box::pin(async move {
-                            handler.execute(request, _input, output).await
+                            handler.execute(request, input, output).await
                         }));
                         let mut collected = Vec::new();
                         loop {
+                            let sleep = async {
+                                match live_idle {
+                                    Some(idle) => {
+                                        let elapsed = activity.elapsed();
+                                        let remaining = idle.saturating_sub(elapsed);
+                                        tokio::time::sleep(remaining).await;
+                                    }
+                                    None => std::future::pending::<()>().await,
+                                }
+                            };
+                            tokio::pin!(sleep);
                             if let Some(future) = handler.as_mut() {
                                 tokio::select! {
                                     completed = future.as_mut() => {
                                         handler = None;
+                                        drop(lease.take());
+                                        drop(permit.take());
                                         completed?;
                                     }
                                     chunk = out_rx.recv() => {
                                         if let Some(chunk) = chunk {
-                                            if send_output(&events_tx, &chunk).await.is_err() {
-                                                return Err(ClusterError::Runtime("remote client disconnected".into()));
+                                            send_output(&events_tx, &chunk).await.map_err(|()| {
+                                                ClusterError::Runtime(
+                                                    "remote client disconnected".into(),
+                                                )
+                                            })?;
+                                            if !live {
+                                                collected.push(chunk);
                                             }
-                                            collected.push(chunk);
+                                        }
+                                    }
+                                    () = events_tx.closed() => {
+                                        return Err(ClusterError::Runtime(
+                                            "remote client disconnected".into(),
+                                        ));
+                                    }
+                                    () = &mut sleep, if live_idle.is_some() => {
+                                        if activity.elapsed() >= limits.live_timeout {
+                                            return Err(ClusterError::RemoteTimeout {
+                                                node: node_id.clone(),
+                                                request_id: request_id.clone(),
+                                            });
                                         }
                                     }
                                 }
                             } else {
-                                match out_rx.recv().await {
-                                    Some(chunk) => {
-                                        if send_output(&events_tx, &chunk).await.is_err() {
-                                            return Err(ClusterError::Runtime(
-                                                "remote client disconnected".into(),
-                                            ));
+                                tokio::select! {
+                                    chunk = out_rx.recv() => {
+                                        match chunk {
+                                            Some(chunk) => {
+                                                send_output(&events_tx, &chunk).await.map_err(|()| {
+                                                    ClusterError::Runtime(
+                                                        "remote client disconnected".into(),
+                                                    )
+                                                })?;
+                                                if !live {
+                                                    collected.push(chunk);
+                                                }
+                                            }
+                                            None => break,
                                         }
-                                        collected.push(chunk);
                                     }
-                                    None => break,
+                                    () = events_tx.closed() => {
+                                        return Err(ClusterError::Runtime(
+                                            "remote client disconnected".into(),
+                                        ));
+                                    }
+                                    () = &mut sleep, if live_idle.is_some() => {
+                                        if activity.elapsed() >= limits.live_timeout {
+                                            return Err(ClusterError::RemoteTimeout {
+                                                node: node_id.clone(),
+                                                request_id: request_id.clone(),
+                                            });
+                                        }
+                                    }
                                 }
                             }
                         }
                         Ok::<_, ClusterError>(collected)
                     };
-                    let outcome = tokio::time::timeout(timeout, inner).await;
-                    let (collected, failure) = match outcome {
-                        Ok(Ok(collected)) => (collected, None),
-                        Ok(Err(error)) => (Vec::new(), Some(map_handler_error(error))),
-                        Err(_) => (Vec::new(), Some(RemoteFailure::Timeout)),
+                    let (collected, failure) = if live {
+                        match inner.await {
+                            Ok(collected) => (collected, None),
+                            Err(error) => (Vec::new(), Some(map_handler_error(error))),
+                        }
+                    } else {
+                        match tokio::time::timeout(limits.request_timeout, inner).await {
+                            Ok(Ok(collected)) => (collected, None),
+                            Ok(Err(error)) => (Vec::new(), Some(map_handler_error(error))),
+                            Err(_) => (Vec::new(), Some(RemoteFailure::Timeout)),
+                        }
                     };
+                    // Capacity and in-flight slots cover execution only; audit and final
+                    // delivery are bounded and must not keep other work waiting.
+                    drop(lease.take());
+                    drop(permit.take());
                     let mut audit_record = RemoteAuditRecord {
                         request_id: header.request_id.clone(),
                         requester: requester.clone(),
@@ -949,23 +1140,34 @@ impl RemoteService {
                         succeeded: failure.is_none(),
                         error: failure.as_ref().map(ToString::to_string),
                     };
-                    if let Err(message) = service.audit.record(audit_record.clone()).await {
-                        audit_record.succeeded = false;
-                        audit_record.error = Some(message.clone());
-                        if failure.is_none() {
-                            let failure = RemoteFailure::Audit { message };
-                            if let Some(guard) = guard.as_mut() {
-                                guard.finish(CachedResult::Failed(failure.clone()), &limits);
-                            }
-                            let _ = events_tx.send(Err(failure)).await;
-                            return;
+                    let audit_result = tokio::time::timeout(
+                        limits.audit_timeout,
+                        service.audit.record(audit_record.clone()),
+                    )
+                    .await;
+                    let audit_error = match audit_result {
+                        Ok(Ok(())) => None,
+                        Ok(Err(message)) => Some(message),
+                        Err(_) => Some("audit timed out".into()),
+                    };
+                    let failure = match (failure, audit_error) {
+                        (Some(failure), _) => Some(failure),
+                        (None, Some(message)) => {
+                            audit_record.succeeded = false;
+                            audit_record.error = Some(message.clone());
+                            Some(RemoteFailure::Audit { message })
                         }
-                    }
+                        (None, None) => None,
+                    };
                     if let Some(failure) = failure {
                         if let Some(guard) = guard.as_mut() {
                             guard.finish(CachedResult::Failed(failure.clone()), &limits);
                         }
-                        let _ = events_tx.send(Err(failure)).await;
+                        let _ = tokio::time::timeout(
+                            limits.finalize_timeout,
+                            events_tx.send(Err(failure)),
+                        )
+                        .await;
                     } else {
                         let completion = RemoteCompletion {
                             executor,
@@ -974,15 +1176,17 @@ impl RemoteService {
                         if let Some(guard) = guard.as_mut() {
                             guard.finish(
                                 CachedResult::Completed {
-                                    output: collected,
+                                    output: if live { Vec::new() } else { collected },
                                     completion: completion.clone(),
                                 },
                                 &limits,
                             );
                         }
-                        let _ = events_tx
-                            .send(Ok(RemoteServerEvent::Completed(completion)))
-                            .await;
+                        let _ = tokio::time::timeout(
+                            limits.finalize_timeout,
+                            events_tx.send(Ok(RemoteServerEvent::Completed(completion))),
+                        )
+                        .await;
                     }
                 });
             }
@@ -990,13 +1194,13 @@ impl RemoteService {
         RemoteEventStream { rx: events_rx }
     }
 
-    fn accept_cached(&self, cached: CachedResult) -> RemoteAccept {
+    fn accept_cached(&self, requester: NodeId, cached: CachedResult) -> RemoteAccept {
         match cached {
             CachedResult::Failed(failure) => RemoteAccept::Failed(failure),
             CachedResult::Completed { output, completion } => {
                 RemoteAccept::Accepted(Box::new(RemoteAccepted {
                     executor: self.node_id.clone(),
-                    requester: self.node_id.clone(),
+                    requester,
                     header: RemoteRequestHeader {
                         request_id: completion.audit.request_id.clone(),
                         work_kind: completion.audit.work_kind,
@@ -1013,20 +1217,41 @@ impl RemoteService {
         }
     }
 
-    fn reserve_or_lookup(&self, request_id: &str) -> DedupLookup {
+    fn reserve_or_lookup(&self, key: &DedupKey, header_hash: &str) -> DedupLookup {
         let mut state = lock_mutex(&self.dedup);
         prune_dedup(&mut state, &self.limits);
-        match state.entries.get(request_id) {
-            Some(DedupEntry::Done { cached, .. }) => DedupLookup::Cached(cached.clone()),
-            Some(DedupEntry::InProgress { result, .. }) => DedupLookup::Wait(result.subscribe()),
+        match state.entries.get(key) {
+            Some(DedupEntry::Done {
+                header_hash: existing,
+                cached,
+                ..
+            }) => {
+                if existing == header_hash {
+                    DedupLookup::Cached(cached.clone())
+                } else {
+                    DedupLookup::Conflict
+                }
+            }
+            Some(DedupEntry::InProgress {
+                header_hash: existing,
+                result,
+                ..
+            }) => {
+                if existing == header_hash {
+                    DedupLookup::Wait(result.subscribe())
+                } else {
+                    DedupLookup::Conflict
+                }
+            }
             None => {
                 let token_id = state.next_token;
                 state.next_token = state.next_token.saturating_add(1);
                 let (tx, _rx) = watch::channel(None);
                 state.entries.insert(
-                    request_id.to_owned(),
+                    key.clone(),
                     DedupEntry::InProgress {
                         token_id,
+                        header_hash: header_hash.to_owned(),
                         result: tx,
                     },
                 );
@@ -1035,14 +1260,17 @@ impl RemoteService {
         }
     }
 
-    fn abandon_reserved(&self, request_id: &str, token_id: u64) {
+    fn abandon_reserved(&self, key: &DedupKey, header_hash: &str, token_id: u64) {
         let mut state = lock_mutex(&self.dedup);
         if let Some(DedupEntry::InProgress {
-            token_id: current, ..
-        }) = state.entries.get(request_id)
+            token_id: current,
+            header_hash: existing,
+            ..
+        }) = state.entries.get(key)
             && *current == token_id
+            && existing == header_hash
         {
-            state.entries.remove(request_id);
+            state.entries.remove(key);
         }
     }
 }
@@ -1059,10 +1287,24 @@ async fn send_output(
 fn map_handler_error(error: ClusterError) -> RemoteFailure {
     match error {
         ClusterError::RemoteLimit { limit } => RemoteFailure::PayloadTooLarge { limit },
+        ClusterError::RemoteTimeout { .. } => RemoteFailure::Timeout,
         other => RemoteFailure::Execution {
             message: other.to_string(),
         },
     }
+}
+
+fn is_live_header(header: &RemoteRequestHeader) -> bool {
+    header.step == StepKind::LiveTranscription || header.work_kind == WorkKind::Live
+}
+
+fn header_fingerprint(header: &RemoteRequestHeader) -> Result<String, ClusterError> {
+    let mut canonical = header.clone();
+    canonical.required_models.sort();
+    let bytes = serde_json::to_vec(&canonical)
+        .map_err(|error| ClusterError::MalformedMessage(error.to_string()))?;
+    let digest = Sha256::digest(&bytes);
+    Ok(hex_encode(&digest))
 }
 
 fn lock_mutex<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -1071,14 +1313,23 @@ fn lock_mutex<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 fn prune_dedup(state: &mut DedupState, limits: &RemoteLimits) {
     let now = Instant::now();
-    state.entries.retain(|_, entry| match entry {
-        DedupEntry::Done { stored_at, .. } => {
-            now.saturating_duration_since(*stored_at) <= limits.dedup_ttl
-        }
-        DedupEntry::InProgress { .. } => true,
-    });
+    let expired: Vec<DedupKey> = state
+        .entries
+        .iter()
+        .filter_map(|(key, entry)| match entry {
+            DedupEntry::Done { stored_at, .. }
+                if now.saturating_duration_since(*stored_at) > limits.dedup_ttl =>
+            {
+                Some(key.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    for key in expired {
+        remove_entry(state, &key);
+    }
     let max_entries = limits.max_dedup_entries.max(1);
-    while state.entries.len() > max_entries {
+    while state.entries.len() > max_entries || state.cached_bytes > limits.max_cached_bytes {
         let oldest = state
             .entries
             .iter()
@@ -1091,7 +1342,17 @@ fn prune_dedup(state: &mut DedupState, limits: &RemoteLimits) {
         let Some(oldest) = oldest else {
             break;
         };
-        state.entries.remove(&oldest);
+        remove_entry(state, &oldest);
+    }
+}
+
+fn remove_entry(state: &mut DedupState, key: &DedupKey) {
+    if let Some(entry) = state.entries.remove(key) {
+        let bytes = match &entry {
+            DedupEntry::Done { cached, .. } => cached.output_bytes(),
+            DedupEntry::InProgress { .. } => 0,
+        };
+        state.cached_bytes = state.cached_bytes.saturating_sub(bytes);
     }
 }
 
@@ -1101,6 +1362,7 @@ struct LimitedInput {
     max_total_bytes: u64,
     seen: u64,
     failed: bool,
+    activity: Option<Activity>,
 }
 
 impl Stream for LimitedInput {
@@ -1133,6 +1395,9 @@ impl Stream for LimitedInput {
                     })));
                 }
                 this.seen = this.seen.saturating_add(len);
+                if let Some(activity) = &this.activity {
+                    activity.touch();
+                }
                 Poll::Ready(Some(Ok(chunk)))
             }
         }
@@ -1148,6 +1413,20 @@ fn validate_header(header: &RemoteRequestHeader, limits: &RemoteLimits) -> Resul
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
     if !valid {
         return Err("request_id must be 1-128 safe identifier characters".into());
+    }
+    if header.required_models.is_empty() {
+        return Err("model steps require at least one required model".into());
+    }
+    match header.step {
+        StepKind::LiveTranscription if header.work_kind != WorkKind::Live => {
+            return Err("live transcription requires the live work kind".into());
+        }
+        StepKind::BatchClips | StepKind::Diarization | StepKind::WordTiming
+            if header.work_kind == WorkKind::Live =>
+        {
+            return Err("non-live steps cannot use the live work kind".into());
+        }
+        _ => {}
     }
     let encoded = serde_json::to_vec(header)
         .map_err(|error| format!("request header could not be encoded: {error}"))?;
@@ -1316,14 +1595,17 @@ pub trait RemoteTransport: Send + Sync {
     ) -> Result<RemoteOpen, ClusterError>;
 }
 
-/// Remote execution stream returned by a client; tracks already-read output.
+/// Remote execution stream returned by a client.
+///
+/// Calling [`Self::recv`] yields chunks without retaining them so long live streams
+/// stay memory-bounded; [`Self::collect`] opts into buffering the remaining output up
+/// to the configured client limit.
 pub struct RemoteExecution {
     /// Node executing the request.
     pub node: NodeId,
     /// Whether the request ran on the local node.
     pub local: bool,
     events: RemoteEventStream,
-    output: Vec<u8>,
     max_output_bytes: u64,
 }
 
@@ -1338,39 +1620,41 @@ impl RemoteExecution {
             node,
             local,
             events,
-            output: Vec::new(),
             max_output_bytes,
         }
     }
 
-    /// Receives the next event while recording output for later collection.
+    /// Receives the next event without buffering output chunks.
     pub async fn recv(&mut self) -> Option<Result<RemoteServerEvent, RemoteFailure>> {
-        let event = self.events.recv().await;
-        if let Some(Ok(RemoteServerEvent::Output(bytes))) = &event {
-            if self.output.len().saturating_add(bytes.len()) as u64 > self.max_output_bytes {
-                return Some(Err(RemoteFailure::PayloadTooLarge {
-                    limit: self.max_output_bytes,
-                }));
-            }
-            self.output.extend_from_slice(bytes);
-        }
-        event
+        self.events.recv().await
     }
 
-    /// Drains the stream and returns concatenated output plus completion metadata.
+    /// Drains the stream and returns buffered output plus completion metadata.
     ///
     /// # Errors
     ///
-    /// Returns [`ClusterError::RemoteFailed`] on execution failure or protocol truncation.
+    /// Returns [`ClusterError::RemoteFailed`] on execution failure, output limit,
+    /// or protocol truncation.
     pub async fn collect(mut self) -> Result<RemoteCompleted, ClusterError> {
+        let mut output = Vec::new();
         loop {
             match self.recv().await {
-                Some(Ok(RemoteServerEvent::Output(_))) => {}
+                Some(Ok(RemoteServerEvent::Output(bytes))) => {
+                    if output.len().saturating_add(bytes.len()) as u64 > self.max_output_bytes {
+                        return Err(ClusterError::RemoteFailed {
+                            node: self.node,
+                            failure: RemoteFailure::PayloadTooLarge {
+                                limit: self.max_output_bytes,
+                            },
+                        });
+                    }
+                    output.extend_from_slice(&bytes);
+                }
                 Some(Ok(RemoteServerEvent::Completed(completion))) => {
                     return Ok(RemoteCompleted {
                         node: self.node,
                         local: self.local,
-                        output: self.output,
+                        output,
                         completion,
                     });
                 }
@@ -1399,7 +1683,6 @@ impl fmt::Debug for RemoteExecution {
             .debug_struct("RemoteExecution")
             .field("node", &self.node)
             .field("local", &self.local)
-            .field("output_bytes", &self.output.len())
             .finish_non_exhaustive()
     }
 }
@@ -1446,7 +1729,10 @@ impl RemoteClient {
     }
 
     /// Executes one buffered request, preferring local execution and retrying remote
-    /// candidates on refusal or timeout with the same request ID.
+    /// candidates only on pre-input refusals, open/transport errors, or open timeouts.
+    ///
+    /// The configured timeout is an overall deadline across local work, transport
+    /// opens, retries, and final result collection.
     ///
     /// # Errors
     ///
@@ -1457,11 +1743,12 @@ impl RemoteClient {
         input: Bytes,
     ) -> Result<RemoteCompleted, ClusterError> {
         let timeout = self.config.timeout_for(&header);
+        let deadline = tokio::time::Instant::now() + timeout;
         if let Some(local) = &self.local
             && self.local_can_host(&header)
         {
             let stream = bytes_input(input.clone());
-            let attempt = tokio::time::timeout(timeout, async {
+            let attempt = tokio::time::timeout_at(deadline, async {
                 match local
                     .start(self.node_id(), header.clone(), None, stream)
                     .await
@@ -1485,10 +1772,6 @@ impl RemoteClient {
             match attempt {
                 Ok(Ok(completed)) => return Ok(completed),
                 Ok(Err(ClusterError::RemoteRefused { refusal, .. })) if refusal.is_retryable() => {}
-                Ok(Err(ClusterError::RemoteFailed {
-                    failure: RemoteFailure::Timeout,
-                    ..
-                })) => {}
                 Ok(Err(error)) => return Err(error),
                 Err(_) => {
                     return Err(ClusterError::RemoteTimeout {
@@ -1509,58 +1792,78 @@ impl RemoteClient {
             ));
         };
         let proof = remote_proof(&self.cluster.admission(), &self.node_id(), &header);
+        let total_candidates = candidates.len();
         let mut all_full = true;
         let mut last_error = None;
-        for candidate in candidates {
-            let stream = bytes_input(input.clone());
-            let attempt = tokio::time::timeout(timeout, async {
-                match transport
-                    .open(&self.node_id(), &candidate, header.clone(), proof.clone())
-                    .await?
-                {
-                    RemoteOpen::Refused(refusal) => Err(refusal_error(&candidate, refusal)),
-                    RemoteOpen::Failed(failure) => Err(ClusterError::RemoteFailed {
-                        node: candidate.clone(),
-                        failure,
-                    }),
-                    RemoteOpen::Accepted {
-                        executor,
-                        connection,
-                    } => {
-                        let events = connection.run(stream).await?;
-                        RemoteExecution::new(executor, false, events, self.config.max_output_bytes)
-                            .collect()
-                            .await
-                    }
-                }
-            })
+        for (index, candidate) in candidates.into_iter().enumerate() {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                last_error = Some(ClusterError::RemoteTimeout {
+                    node: candidate,
+                    request_id: header.request_id.clone(),
+                });
+                all_full = false;
+                break;
+            }
+            let budget = remaining / u32::try_from(total_candidates - index).unwrap_or(1).max(1);
+            let opened = tokio::time::timeout(
+                budget,
+                transport.open(&self.node_id(), &candidate, header.clone(), proof.clone()),
+            )
             .await;
-            match attempt {
-                Ok(Ok(completed)) => return Ok(completed),
-                Ok(Err(ClusterError::NodeFull(_))) => {
-                    last_error = Some(ClusterError::NodeFull(candidate));
-                }
-                Ok(Err(ClusterError::RemoteRefused { node, refusal }))
-                    if refusal.is_retryable() =>
-                {
-                    if !matches!(refusal, RemoteRefusal::NodeFull { .. }) {
-                        all_full = false;
-                    }
-                    last_error = Some(ClusterError::RemoteRefused { node, refusal });
-                }
-                Ok(Err(ClusterError::RemoteFailed { node, failure }))
-                    if matches!(failure, RemoteFailure::Timeout) =>
-                {
-                    all_full = false;
-                    last_error = Some(ClusterError::RemoteFailed { node, failure });
-                }
-                Ok(Err(error)) => return Err(error),
+            let open = match opened {
                 Err(_) => {
                     all_full = false;
                     last_error = Some(ClusterError::RemoteTimeout {
                         node: candidate,
                         request_id: header.request_id.clone(),
                     });
+                    continue;
+                }
+                Ok(Err(error)) => {
+                    all_full = false;
+                    last_error = Some(error);
+                    continue;
+                }
+                Ok(Ok(open)) => open,
+            };
+            match open {
+                RemoteOpen::Refused(refusal) => {
+                    if !refusal.is_retryable() {
+                        return Err(refusal_error(&candidate, refusal));
+                    }
+                    if !matches!(refusal, RemoteRefusal::NodeFull { .. }) {
+                        all_full = false;
+                    }
+                    last_error = Some(refusal_error(&candidate, refusal));
+                }
+                RemoteOpen::Failed(failure) => {
+                    // The receiver already saw/executed this request id; retrying another
+                    // candidate could duplicate work and audit entries.
+                    return Err(ClusterError::RemoteFailed {
+                        node: candidate,
+                        failure,
+                    });
+                }
+                RemoteOpen::Accepted {
+                    executor,
+                    connection,
+                } => {
+                    let stream = bytes_input(input.clone());
+                    let attempt = tokio::time::timeout_at(deadline, async {
+                        let events = connection.run(stream).await?;
+                        RemoteExecution::new(executor, false, events, self.config.max_output_bytes)
+                            .collect()
+                            .await
+                    })
+                    .await;
+                    return match attempt {
+                        Ok(result) => result,
+                        Err(_) => Err(ClusterError::RemoteTimeout {
+                            node: candidate,
+                            request_id: header.request_id.clone(),
+                        }),
+                    };
                 }
             }
         }
@@ -1572,23 +1875,28 @@ impl RemoteClient {
     }
 
     /// Executes one streaming request, preferring local execution and retrying remote
-    /// candidates before their input is consumed.
+    /// candidates only while input has not been accepted/consumed.
+    ///
+    /// The configured timeout bounds the local start and remote open handshake/retries;
+    /// once accepted, long live streams are governed by the receiver's idle timeout and
+    /// the caller's own consumption limits.
     ///
     /// # Errors
     ///
-    /// Returns routing, refusal, or connection errors; once input is consumed a timeout
-    /// or failure ends the returned execution stream instead of replaying it.
+    /// Returns routing, refusal, or connection errors; once input is consumed a failure
+    /// ends the returned execution stream instead of replaying it.
     pub async fn execute_stream(
         &self,
         header: RemoteRequestHeader,
         mut input: RemoteInputStream,
     ) -> Result<RemoteExecution, ClusterError> {
         let timeout = self.config.timeout_for(&header);
+        let deadline = tokio::time::Instant::now() + timeout;
         if let Some(local) = &self.local
             && self.local_can_host(&header)
         {
-            let start = tokio::time::timeout(
-                timeout,
+            let start = tokio::time::timeout_at(
+                deadline,
                 local.start(self.node_id(), header.clone(), None, input),
             )
             .await;
@@ -1616,17 +1924,11 @@ impl RemoteClient {
                         return Err(refusal_error(&self.node_id(), refusal));
                     }
                 }
-                Ok(RemoteCallStart::Failed {
-                    failure,
-                    input: returned,
-                }) => {
-                    input = returned;
-                    if !matches!(failure, RemoteFailure::Timeout) {
-                        return Err(ClusterError::RemoteFailed {
-                            node: self.node_id(),
-                            failure,
-                        });
-                    }
+                Ok(RemoteCallStart::Failed { failure, .. }) => {
+                    return Err(ClusterError::RemoteFailed {
+                        node: self.node_id(),
+                        failure,
+                    });
                 }
             }
         }
@@ -1641,11 +1943,22 @@ impl RemoteClient {
             ));
         };
         let proof = remote_proof(&self.cluster.admission(), &self.node_id(), &header);
+        let total_candidates = candidates.len();
         let mut all_full = true;
         let mut last_error = None;
-        for candidate in candidates {
+        for (index, candidate) in candidates.into_iter().enumerate() {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                last_error = Some(ClusterError::RemoteTimeout {
+                    node: candidate,
+                    request_id: header.request_id.clone(),
+                });
+                all_full = false;
+                break;
+            }
+            let budget = remaining / u32::try_from(total_candidates - index).unwrap_or(1).max(1);
             let opened = tokio::time::timeout(
-                timeout,
+                budget,
                 transport.open(&self.node_id(), &candidate, header.clone(), proof.clone()),
             )
             .await;
@@ -1657,7 +1970,10 @@ impl RemoteClient {
                         request_id: header.request_id.clone(),
                     });
                 }
-                Ok(Err(error)) => return Err(error),
+                Ok(Err(error)) => {
+                    all_full = false;
+                    last_error = Some(error);
+                }
                 Ok(Ok(RemoteOpen::Refused(refusal))) => {
                     if !refusal.is_retryable() {
                         return Err(refusal_error(&candidate, refusal));
@@ -1668,14 +1984,7 @@ impl RemoteClient {
                     last_error = Some(refusal_error(&candidate, refusal));
                 }
                 Ok(Ok(RemoteOpen::Failed(failure))) => {
-                    if !matches!(failure, RemoteFailure::Timeout) {
-                        return Err(ClusterError::RemoteFailed {
-                            node: candidate,
-                            failure,
-                        });
-                    }
-                    all_full = false;
-                    last_error = Some(ClusterError::RemoteFailed {
+                    return Err(ClusterError::RemoteFailed {
                         node: candidate,
                         failure,
                     });

@@ -5,9 +5,9 @@
 //! control and data frames after an `Accepted`/`Refused` handshake.
 
 use std::pin::Pin;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -31,6 +31,12 @@ use crate::remote::{
 /// ALPN for the remote model-step execution protocol.
 pub const REMOTE_ALPN: &[u8] = b"/sap/remote/1";
 
+/// Maximum full wire frame payload accepted by either side of the remote protocol.
+///
+/// Header, chunk, and output limits are enforced on top of this framing bound, with
+/// structured `PayloadTooLarge` failures instead of silent connection closes.
+pub const REMOTE_MAX_FRAME_BYTES: usize = 1024 * 1024;
+
 const FRAME_REQUEST: u8 = 1;
 const FRAME_INPUT: u8 = 2;
 const FRAME_INPUT_END: u8 = 3;
@@ -40,9 +46,8 @@ const FRAME_FAILED: u8 = 0x83;
 const FRAME_OUTPUT: u8 = 0x84;
 const FRAME_COMPLETED: u8 = 0x85;
 
-const WIRE_CLIENT_MAX_FRAME: usize = 1024 * 1024;
 const WIRE_CLIENT_CHANNEL: usize = 8;
-const FINISH_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+const FINISH_GRACE: Duration = Duration::from_secs(5);
 
 #[derive(Serialize, Deserialize)]
 struct WireRequest {
@@ -145,6 +150,15 @@ async fn write_control<W: AsyncWrite + Unpin>(
     write_frame(writer, kind, &payload, max_payload).await
 }
 
+async fn send_control_and_finish(send: &mut SendStream, kind: u8, control: &ServerControl) {
+    let _ = write_control(send, kind, control, REMOTE_MAX_FRAME_BYTES).await;
+    finish_stream(send).await;
+}
+
+async fn send_failure_and_finish(send: &mut SendStream, failure: RemoteFailure) {
+    send_control_and_finish(send, FRAME_FAILED, &ServerControl::Failed { failure }).await;
+}
+
 /// Protocol handler registered on the iroh router under [`REMOTE_ALPN`].
 pub(crate) struct RemoteProtocolHandler {
     service: Arc<RemoteService>,
@@ -167,10 +181,19 @@ impl RemoteProtocolHandler {
 
 impl ProtocolHandler for RemoteProtocolHandler {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        let Some(_connection_permit) = self.service.try_connection() else {
+            connection.close(2_u32.into(), b"too many connections");
+            return Ok(());
+        };
         serve_connection(self.service.clone(), connection)
             .await
             .map_err(AcceptError::from_err)
     }
+}
+
+enum PumpOutcome {
+    Complete,
+    Cancelled,
 }
 
 async fn serve_connection(
@@ -178,58 +201,103 @@ async fn serve_connection(
     connection: Connection,
 ) -> Result<(), ClusterError> {
     let requester = NodeId::from_endpoint_id(connection.remote_id());
-    let (mut send, mut recv) = connection
-        .accept_bi()
-        .await
-        .map_err(|error| ClusterError::Runtime(error.to_string()))?;
     let limits = service.limits().clone();
-    let frame = read_frame(&mut recv, limits.max_header_bytes).await?;
+    let deadline = tokio::time::Instant::now() + limits.handshake_timeout;
+    let (mut send, mut recv) = match tokio::time::timeout_at(deadline, connection.accept_bi()).await
+    {
+        Ok(Ok(pair)) => pair,
+        Ok(Err(error)) => {
+            tracing::debug!(%error, "remote protocol accept_bi failed");
+            connection.close(4_u32.into(), b"handshake failed");
+            return Ok(());
+        }
+        Err(_) => {
+            connection.close(3_u32.into(), b"handshake timeout");
+            return Ok(());
+        }
+    };
+    let frame = match tokio::time::timeout_at(
+        deadline,
+        read_frame(&mut recv, REMOTE_MAX_FRAME_BYTES),
+    )
+    .await
+    {
+        Ok(Ok(frame)) => frame,
+        Ok(Err(ClusterError::RemoteLimit { limit })) => {
+            send_failure_and_finish(&mut send, RemoteFailure::PayloadTooLarge { limit }).await;
+            return Ok(());
+        }
+        Ok(Err(error)) => {
+            tracing::debug!(%error, "remote protocol handshake read failed");
+            connection.close(4_u32.into(), b"handshake failed");
+            return Ok(());
+        }
+        Err(_) => {
+            connection.close(3_u32.into(), b"handshake timeout");
+            return Ok(());
+        }
+    };
     let Some((kind, payload)) = frame else {
         return Ok(());
     };
     if kind != FRAME_REQUEST {
-        let refusal = ServerControl::Refused {
-            refusal: RemoteRefusal::InvalidRequest {
-                reason: format!("expected request frame, got {kind}"),
+        send_control_and_finish(
+            &mut send,
+            FRAME_REFUSED,
+            &ServerControl::Refused {
+                refusal: RemoteRefusal::InvalidRequest {
+                    reason: format!("expected request frame, got {kind}"),
+                },
             },
-        };
-        let _ = write_control(&mut send, FRAME_REFUSED, &refusal, limits.max_header_bytes).await;
-        finish_stream(&mut send).await;
+        )
+        .await;
+        return Ok(());
+    }
+    if payload.len() > limits.max_header_bytes {
+        send_failure_and_finish(
+            &mut send,
+            RemoteFailure::PayloadTooLarge {
+                limit: u64::try_from(limits.max_header_bytes).unwrap_or(u64::MAX),
+            },
+        )
+        .await;
         return Ok(());
     }
     let wire: WireRequest = match decode_control(&payload) {
         Ok(wire) => wire,
         Err(error) => {
-            let refusal = ServerControl::Refused {
-                refusal: RemoteRefusal::InvalidRequest {
-                    reason: error.to_string(),
+            send_control_and_finish(
+                &mut send,
+                FRAME_REFUSED,
+                &ServerControl::Refused {
+                    refusal: RemoteRefusal::InvalidRequest {
+                        reason: error.to_string(),
+                    },
                 },
-            };
-            let _ =
-                write_control(&mut send, FRAME_REFUSED, &refusal, limits.max_header_bytes).await;
-            finish_stream(&mut send).await;
+            )
+            .await;
             return Ok(());
         }
     };
     let accepted = match service.accept(requester, wire.header, wire.proof).await {
         crate::remote::RemoteAccept::Refused(refusal) => {
-            let control = ServerControl::Refused { refusal };
-            let _ =
-                write_control(&mut send, FRAME_REFUSED, &control, limits.max_header_bytes).await;
-            finish_stream(&mut send).await;
+            send_control_and_finish(
+                &mut send,
+                FRAME_REFUSED,
+                &ServerControl::Refused { refusal },
+            )
+            .await;
             return Ok(());
         }
         crate::remote::RemoteAccept::Failed(failure) => {
-            let control = ServerControl::Failed { failure };
-            let _ = write_control(&mut send, FRAME_FAILED, &control, limits.max_header_bytes).await;
-            finish_stream(&mut send).await;
+            send_failure_and_finish(&mut send, failure).await;
             return Ok(());
         }
         crate::remote::RemoteAccept::Accepted(accepted) => *accepted,
     };
     let executor = accepted.executor().clone();
     let control = ServerControl::Accepted { executor };
-    write_control(&mut send, FRAME_ACCEPTED, &control, limits.max_header_bytes).await?;
+    write_control(&mut send, FRAME_ACCEPTED, &control, REMOTE_MAX_FRAME_BYTES).await?;
 
     let (input_tx, input_rx) = mpsc::channel(limits.channel_capacity.max(1));
     let input: RemoteInputStream = Box::pin(ChannelInputStream { rx: input_rx });
@@ -238,18 +306,10 @@ async fn serve_connection(
     let pump_limits = limits.clone();
     let pump_input = async move {
         let mut total = 0_u64;
-        loop {
-            match read_frame(
-                &mut recv,
-                pump_limits
-                    .max_header_bytes
-                    .max(pump_limits.max_chunk_bytes),
-            )
-            .await
-            {
-                Ok(None) => break,
+        let outcome = loop {
+            match read_frame(&mut recv, REMOTE_MAX_FRAME_BYTES).await {
+                Ok(None) => break PumpOutcome::Cancelled,
                 Ok(Some((FRAME_INPUT, payload))) => {
-                    let len = u64::try_from(payload.len()).unwrap_or(u64::MAX);
                     if payload.len() > pump_limits.max_chunk_bytes {
                         let _ = input_tx
                             .send(Err(ClusterError::RemoteLimit {
@@ -257,8 +317,9 @@ async fn serve_connection(
                                     .unwrap_or(u64::MAX),
                             }))
                             .await;
-                        break;
+                        break PumpOutcome::Complete;
                     }
+                    let len = u64::try_from(payload.len()).unwrap_or(u64::MAX);
                     total = total.saturating_add(len);
                     if total > pump_limits.max_input_bytes {
                         let _ = input_tx
@@ -266,28 +327,29 @@ async fn serve_connection(
                                 limit: pump_limits.max_input_bytes,
                             }))
                             .await;
-                        break;
+                        break PumpOutcome::Complete;
                     }
                     if input_tx.send(Ok(Bytes::from(payload))).await.is_err() {
-                        break;
+                        break PumpOutcome::Complete;
                     }
                 }
-                Ok(Some((FRAME_INPUT_END, _))) => break,
+                Ok(Some((FRAME_INPUT_END, _))) => break PumpOutcome::Complete,
                 Ok(Some((kind, _))) => {
                     let _ = input_tx
                         .send(Err(ClusterError::MalformedMessage(format!(
                             "unexpected client frame {kind}"
                         ))))
                         .await;
-                    break;
+                    break PumpOutcome::Complete;
                 }
                 Err(error) => {
                     let _ = input_tx.send(Err(error)).await;
-                    break;
+                    break PumpOutcome::Cancelled;
                 }
             }
-        }
+        };
         drop(input_tx);
+        outcome
     };
     let write_limits = limits.clone();
     let write_events = async move {
@@ -304,24 +366,14 @@ async fn serve_connection(
                 }
                 Ok(RemoteServerEvent::Completed(completion)) => {
                     let control = ServerControl::Completed { completion };
-                    write_control(
-                        &mut send,
-                        FRAME_COMPLETED,
-                        &control,
-                        write_limits.max_header_bytes,
-                    )
-                    .await?;
+                    write_control(&mut send, FRAME_COMPLETED, &control, REMOTE_MAX_FRAME_BYTES)
+                        .await?;
                     break;
                 }
                 Err(failure) => {
                     let control = ServerControl::Failed { failure };
-                    write_control(
-                        &mut send,
-                        FRAME_FAILED,
-                        &control,
-                        write_limits.max_header_bytes,
-                    )
-                    .await?;
+                    write_control(&mut send, FRAME_FAILED, &control, REMOTE_MAX_FRAME_BYTES)
+                        .await?;
                     break;
                 }
             }
@@ -329,9 +381,26 @@ async fn serve_connection(
         finish_stream(&mut send).await;
         Ok::<(), ClusterError>(())
     };
-    let ((), write_result) = tokio::join!(pump_input, write_events);
-    if let Err(error) = write_result {
-        tracing::debug!(%error, "remote output writer ended with error");
+    tokio::pin!(pump_input);
+    tokio::pin!(write_events);
+    tokio::select! {
+        outcome = &mut pump_input => {
+            match outcome {
+                PumpOutcome::Complete => {
+                    if let Err(error) = (&mut write_events).await {
+                        tracing::debug!(%error, "remote output writer ended with error");
+                    }
+                }
+                PumpOutcome::Cancelled => {
+                    connection.close(4_u32.into(), b"cancelled");
+                }
+            }
+        }
+        result = &mut write_events => {
+            if let Err(error) = result {
+                tracing::debug!(%error, "remote output writer ended with error");
+            }
+        }
     }
     Ok(())
 }
@@ -377,6 +446,14 @@ impl RemoteTransport for IrohRemoteTransport {
         header: RemoteRequestHeader,
         proof: Option<String>,
     ) -> Result<RemoteOpen, ClusterError> {
+        let wire = WireRequest { header, proof };
+        let payload = serde_json::to_vec(&wire)
+            .map_err(|error| ClusterError::MalformedMessage(error.to_string()))?;
+        if payload.len() > REMOTE_MAX_FRAME_BYTES {
+            return Ok(RemoteOpen::Failed(RemoteFailure::PayloadTooLarge {
+                limit: u64::try_from(REMOTE_MAX_FRAME_BYTES).unwrap_or(u64::MAX),
+            }));
+        }
         let target_id = target.to_endpoint_id()?;
         let connection = self
             .endpoint
@@ -389,11 +466,8 @@ impl RemoteTransport for IrohRemoteTransport {
             .open_bi()
             .await
             .map_err(|error| ClusterError::Runtime(error.to_string()))?;
-        let wire = WireRequest { header, proof };
-        let payload = serde_json::to_vec(&wire)
-            .map_err(|error| ClusterError::MalformedMessage(error.to_string()))?;
-        write_frame(&mut send, FRAME_REQUEST, &payload, WIRE_CLIENT_MAX_FRAME).await?;
-        let Some((kind, payload)) = read_frame(&mut recv, WIRE_CLIENT_MAX_FRAME).await? else {
+        write_frame(&mut send, FRAME_REQUEST, &payload, REMOTE_MAX_FRAME_BYTES).await?;
+        let Some((kind, payload)) = read_frame(&mut recv, REMOTE_MAX_FRAME_BYTES).await? else {
             return Ok(RemoteOpen::Failed(RemoteFailure::Protocol {
                 message: "remote closed connection before responding".into(),
             }));
@@ -449,110 +523,100 @@ impl RemoteAcceptedConnection for IrohAccepted {
         } = *self;
         let (event_tx, event_rx) =
             mpsc::channel::<Result<RemoteServerEvent, RemoteFailure>>(WIRE_CLIENT_CHANNEL);
-        let completed = Arc::new(AtomicBool::new(false));
+        let input_failure: Arc<Mutex<Option<RemoteFailure>>> = Arc::new(Mutex::new(None));
 
-        let input_tx = event_tx.clone();
-        let input_completed = completed.clone();
+        let input_errors = input_failure.clone();
         let input_task = tokio::spawn(async move {
-            let input_tx = input_tx;
             let mut send = send;
             loop {
                 match input.next().await {
                     Some(Ok(bytes)) => {
                         if let Err(error) =
-                            write_frame(&mut send, FRAME_INPUT, &bytes, WIRE_CLIENT_MAX_FRAME).await
+                            write_frame(&mut send, FRAME_INPUT, &bytes, REMOTE_MAX_FRAME_BYTES)
+                                .await
                         {
-                            if !input_completed.load(Ordering::SeqCst) {
-                                let failure = match error {
-                                    ClusterError::RemoteLimit { limit } => {
-                                        RemoteFailure::PayloadTooLarge { limit }
-                                    }
-                                    other => RemoteFailure::Protocol {
-                                        message: other.to_string(),
-                                    },
-                                };
-                                let _ = input_tx.send(Err(failure)).await;
-                            }
+                            let failure = match error {
+                                ClusterError::RemoteLimit { limit } => {
+                                    RemoteFailure::PayloadTooLarge { limit }
+                                }
+                                other => RemoteFailure::Protocol {
+                                    message: other.to_string(),
+                                },
+                            };
+                            *input_errors.lock().unwrap_or_else(PoisonError::into_inner) =
+                                Some(failure);
+                            let _ = send.reset(1_u32.into());
                             return;
                         }
                     }
                     Some(Err(error)) => {
-                        if !input_completed.load(Ordering::SeqCst) {
-                            let _ = input_tx
-                                .send(Err(RemoteFailure::Protocol {
-                                    message: format!("input stream failed: {error}"),
-                                }))
-                                .await;
-                        }
+                        *input_errors.lock().unwrap_or_else(PoisonError::into_inner) =
+                            Some(RemoteFailure::Protocol {
+                                message: format!("input stream failed: {error}"),
+                            });
                         let _ = send.reset(1_u32.into());
                         return;
                     }
-                    None => {
-                        break;
-                    }
+                    None => break,
                 }
             }
-            let _ = write_frame(&mut send, FRAME_INPUT_END, &[], WIRE_CLIENT_MAX_FRAME).await;
+            let _ = write_frame(&mut send, FRAME_INPUT_END, &[], REMOTE_MAX_FRAME_BYTES).await;
             let _ = send.finish();
         });
 
-        let output_completed = completed;
         tokio::spawn(async move {
             let event_tx = event_tx;
             loop {
-                match read_frame(&mut recv, WIRE_CLIENT_MAX_FRAME).await {
+                let frame = tokio::select! {
+                    () = event_tx.closed() => {
+                        input_task.abort();
+                        connection.close(1_u32.into(), b"cancelled");
+                        return;
+                    }
+                    frame = read_frame(&mut recv, REMOTE_MAX_FRAME_BYTES) => frame,
+                };
+                match frame {
                     Ok(Some((FRAME_OUTPUT, payload))) => {
-                        if event_tx
-                            .send(Ok(RemoteServerEvent::Output(Bytes::from(payload))))
-                            .await
-                            .is_err()
-                        {
-                            break;
+                        let send = tokio::select! {
+                            result = event_tx.send(Ok(RemoteServerEvent::Output(Bytes::from(payload)))) => result,
+                            () = event_tx.closed() => {
+                                input_task.abort();
+                                connection.close(1_u32.into(), b"cancelled");
+                                return;
+                            }
+                        };
+                        if send.is_err() {
+                            input_task.abort();
+                            connection.close(1_u32.into(), b"cancelled");
+                            return;
                         }
                     }
                     Ok(Some((FRAME_COMPLETED, payload))) => {
-                        output_completed.store(true, Ordering::SeqCst);
-                        match decode_control::<ServerControl>(&payload) {
+                        let event = match decode_control::<ServerControl>(&payload) {
                             Ok(ServerControl::Completed { completion }) => {
-                                let _ = event_tx
-                                    .send(Ok(RemoteServerEvent::Completed(completion)))
-                                    .await;
+                                Ok(RemoteServerEvent::Completed(completion))
                             }
-                            Ok(_) => {
-                                let _ = event_tx
-                                    .send(Err(RemoteFailure::Protocol {
-                                        message: "invalid completion control".into(),
-                                    }))
-                                    .await;
-                            }
-                            Err(error) => {
-                                let _ = event_tx
-                                    .send(Err(RemoteFailure::Protocol {
-                                        message: error.to_string(),
-                                    }))
-                                    .await;
-                            }
-                        }
+                            Ok(_) => Err(RemoteFailure::Protocol {
+                                message: "invalid completion control".into(),
+                            }),
+                            Err(error) => Err(RemoteFailure::Protocol {
+                                message: error.to_string(),
+                            }),
+                        };
+                        let _ = event_tx.send(event).await;
                         break;
                     }
                     Ok(Some((FRAME_FAILED, payload))) => {
-                        output_completed.store(true, Ordering::SeqCst);
-                        match decode_control::<ServerControl>(&payload) {
-                            Ok(ServerControl::Failed { failure }) => {
-                                let _ = event_tx.send(Err(failure)).await;
-                            }
-                            _ => {
-                                let _ = event_tx
-                                    .send(Err(RemoteFailure::Protocol {
-                                        message: "invalid failure control".into(),
-                                    }))
-                                    .await;
-                            }
-                        }
+                        let event = match decode_control::<ServerControl>(&payload) {
+                            Ok(ServerControl::Failed { failure }) => Err(failure),
+                            _ => Err(RemoteFailure::Protocol {
+                                message: "invalid failure control".into(),
+                            }),
+                        };
+                        let _ = event_tx.send(event).await;
                         break;
                     }
                     Ok(Some((kind, _))) => {
-                        output_completed.store(true, Ordering::SeqCst);
                         let _ = event_tx
                             .send(Err(RemoteFailure::Protocol {
                                 message: format!("unexpected server frame {kind}"),
@@ -560,22 +624,15 @@ impl RemoteAcceptedConnection for IrohAccepted {
                             .await;
                         break;
                     }
-                    Ok(None) => {
-                        output_completed.store(true, Ordering::SeqCst);
-                        let _ = event_tx
-                            .send(Err(RemoteFailure::Protocol {
+                    Ok(None) | Err(_) => {
+                        let failure = input_failure
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .take()
+                            .unwrap_or_else(|| RemoteFailure::Protocol {
                                 message: "remote closed stream before completion".into(),
-                            }))
-                            .await;
-                        break;
-                    }
-                    Err(error) => {
-                        output_completed.store(true, Ordering::SeqCst);
-                        let _ = event_tx
-                            .send(Err(RemoteFailure::Protocol {
-                                message: error.to_string(),
-                            }))
-                            .await;
+                            });
+                        let _ = event_tx.send(Err(failure)).await;
                         break;
                     }
                 }

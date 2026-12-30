@@ -30,7 +30,7 @@ pub use remote::{
     RemoteOutput, RemoteRefusal, RemoteRequestHeader, RemoteServerEvent, RemoteService,
     RemoteTransport, StaticCompliance, StepHandler, StepKind, remote_proof,
 };
-pub use remote_wire::{IrohRemoteTransport, REMOTE_ALPN};
+pub use remote_wire::{IrohRemoteTransport, REMOTE_ALPN, REMOTE_MAX_FRAME_BYTES};
 pub use routing::{RouteChoice, free_slots_for, route_and_try, route_work};
 pub use runtime::{
     ClusterHandle, ClusterOptions, ClusterRelayMode, LocalUpdate, ModelHost, PeerDiscovery,

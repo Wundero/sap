@@ -31,10 +31,21 @@ Bootstrap peers come from:
 
 1. `cluster.seeds` / `SAP_CLUSTER_SEEDS`: entries of `node_id` or
    `node_id@addr[,addr...]`, where `addr` is a socket address or relay URL.
-2. Platform discovery via `cluster.discovery_dns` / `SAP_CLUSTER_DISCOVERY_DNS`: DNS TXT
-   records whose values are comma-separated seed entries in the same format. This covers
-   platform-injected discovery (for example a platform DNS namespace) without adding
-   per-platform adapters to the mesh.
+2. Stable-name discovery via `cluster.discovery_dns` / `SAP_CLUSTER_DISCOVERY_DNS`: each
+   configured name is resolved fresh on every discovery tick through a DNS resolver
+   abstraction (`DiscoveryResolver`; production uses hickory, tests use a fake resolver):
+   - **TXT records** contain comma-separated seed entries. Entries may be `node_id`,
+     `node_id@ip:port`, `node_id@relay-url`, or `node_id@host:port`; hostnames are
+     resolved to A/AAAA addresses so nodes do not need hand-written per-node IPs.
+   - **SRV records** give gateway target hosts and ports. A target host whose first DNS
+     label is a valid iroh endpoint id (`<node_id>.host`) supplies the node id directly;
+     otherwise a TXT record at the target host must contain `node_id` (or
+     `node_id=<endpoint-id>`). Resolved target addresses are combined with the SRV port.
+   - Multiple TXT/SRV records for the same node merge addresses; malformed or unresolvable
+     entries are skipped without discarding valid peers.
+   - Results are not cached in the cluster, so a removed DNS record disappears on the next
+     tick. Left/expired peers also lose their remembered address, dynamic-join marker, and
+     incarnation history, so a node that comes and goes leaves no stale entries behind.
 
 Every gossip envelope contains an `incarnation`, monotonic `generation`, and payload
 signed with the sender's Ed25519 iroh endpoint key. Receivers reject envelopes with an
@@ -46,8 +57,11 @@ either:
   carried in the envelope.
 
 At least one admission mechanism is required when clustering is enabled, so unknown peers
-are rejected by default. Restarted nodes generate a new incarnation and rejoin immediately
-instead of waiting for the previous incarnation to expire.
+are rejected by default. The same policy gates remote model execution and gateway stream
+forwarding with a shared-secret HMAC proof bound to the authenticated iroh requester id and
+request header, so a node without the secret cannot join, ask for work, or forward client
+sessions. Restarted nodes generate a new incarnation and rejoin immediately instead of
+waiting for the previous incarnation to expire.
 
 ## Advertisements and placement
 
@@ -128,14 +142,12 @@ client that prefers the local service before falling back to routed peers.
 The server wires `RuntimeModelHost` to its model pipeline runtime: loaded models are fetched
 and built on demand, unloading drops the pipeline snapshot until its models are assigned
 again, and live entry points (session streams, all live recording streams, and
-conversation streams) route through `ClusterHandle::route_session` so a node only serves
-work whose required models it hosts. Workers gate job claiming on the managed pipeline
-being fully loaded so a node without the pipeline does not claim and fail recording jobs.
-Remote model execution is implemented at the cluster protocol layer; gateway forwarding
-and server model-backend wiring are deferred (see below). A client that connects to a
-non-owning node is still refused for session streams until any-gateway forwarding exists,
-and sessions fail over only when the owner drains or disappears and the client reconnects
-to a healthy eligible host.
+conversation streams) route through `ClusterHandle::route_session`. A client that connects
+to a non-owning gateway is forwarded to the owner over an encrypted node link (see
+[Gateway session forwarding](#gateway-session-forwarding)); it no longer receives a 503.
+Workers gate job claiming on the managed pipeline being fully loaded so a node without the
+pipeline does not claim and fail recording jobs. Remote model execution is implemented at
+the cluster protocol layer and server model-backend wiring is deferred (see below).
 
 
 ## Remote model execution
@@ -158,9 +170,9 @@ structured `PayloadTooLarge` failure rather than silently closing the connection
 audio or transcript bytes are ever placed in gossip advertisements or gossip messages.
 
 Nodes learn known direct addresses of gossip neighbors when they become neighbors, so a
-node that joined through a seed can also be dialed for remote execution; initial and
-dynamic discovery still comes from seeds or platform discovery, and DNS auto-join
-remains step 4.
+node that joined through a seed can also be dialed for remote execution. Initial and
+dynamic discovery come from explicit seeds or stable-name DNS TXT/SRV records as described
+under [Joining and admission](#joining-and-admission).
 
 ### Admission, compliance, capacity, and audit
 
@@ -237,6 +249,51 @@ remote execution is exercised by mock and local iroh tests; the protocol, capaci
 admission, compliance/audit hooks, and client routing are ready for that wiring without
 adding #146/#147 dependencies to `sap-cluster`.
 
+## Gateway session forwarding
+
+Any gateway can accept a session, live recording, or conversation WebSocket and reach the
+session's owning node. Gateway attach handlers authenticate the caller, authorize the
+resource, validate compliance profiles, reserve connection quota, and compute the session
+route. If this node owns the session, the existing in-process WebSocket handler runs
+unchanged. Otherwise the gateway opens an encrypted iroh connection with its own ALPN
+(`/sap/forward/1`) and hands the stream to the owner through bounded frames.
+
+- **Admission and ownership:** the owner checks the authenticated iroh requester id
+  against the cluster allowlist or verifies the shared-secret `sap-forward-v1` HMAC proof
+  bound to the requester and canonical request header, then runs `ForwardHandler::accept`
+  before sending `Accepted`. Refusals return structured `ForwardRefusal` values
+  (`Unauthorized`, `InvalidProof`, `InvalidRequest`, `Unavailable`, `Overloaded`) and no
+  frames flow. On the owner, the handler re-checks local session ownership and validates
+  backends against the owner's pipeline/compliance settings; the gateway only checks the
+  configured compliance profiles (it need not have the pipeline loaded).
+- **Bounded streaming:** forwarded WebSocket text/binary/ping/pong/close messages use
+  `ForwardLimits` (default header 64 KiB, frame 1 MiB, channel capacity 8, max 64
+  connections, 10 s handshake, 300 s idle timeout reset on activity in either direction).
+  Bounded channels apply backpressure to slow clients/owners; oversized headers/frames,
+  idle connections, and excess connections close with an error. Dropping either side closes
+  the encrypted connection and releases its permit.
+- **Header fields:** the header carries a request id, stream kind (session/recording/
+  conversation), owner tenant/app, durable resource id, `after` cursor, optional absolute
+  credential expiry, and optional user reference for quota accounting. Audio/transcripts
+  never enter gossip; only the frame payloads cross the dedicated encrypted connection.
+- **Deferred wiring:** server streaming is wired through `ForwardState`/`SessionForwardHandler`;
+  new stream kinds only need a new `ForwardKind` and handler arm. #146/#147 runtime changes
+  are not required for forwarding.
+
+## Cluster metrics
+
+`ClusterHandle::metrics()` returns a `ClusterMetrics` snapshot keyed by model version, and
+`GET /v1/cluster/metrics` exposes the same JSON (requires a member key with `metrics:read`
+or an admin); a single-node server returns an empty `models` map. Each entry reports:
+
+- `copies`: planned replicas in the current placement plan;
+- `loaded_copies`: copies currently advertised as loaded on fresh nodes;
+- `free_slots`: summed advertised free slots per work kind across healthy nodes;
+- `refused_work`: capacity refusals (`NodeFull`) recorded by session/remote routing, counted
+  per refusal for the affected model;
+- `moves`: placement changes after the model was first placed (replica relocation, removal,
+  or scale-out that changes the assigned node set); load changes do not increment it.
+
 ## Session affinity and recovery
 
 A live session starts on the node chosen by two-choice free-slot routing across healthy
@@ -248,8 +305,10 @@ work stays in Postgres for retry.
 
 Session state is not migrated over the mesh. Connection-local buffering and decoder state
 are discarded on disconnect/failover and rebuilt from Postgres and acknowledged input,
-matching the existing reconnect contract. Durable jobs, sessions, transcripts, and audio
-remain unaffected.
+matching the existing reconnect contract. A client connected to a non-owner gateway is
+forwarded over the encrypted link to the current owner; if the owner drains or fails the
+forward connection closes, the client reconnects, and the gateway routes it to the new
+owner. Durable jobs, sessions, transcripts, and audio remain unaffected.
 
 ## Draining and shutdown
 
@@ -292,8 +351,9 @@ min = 1
 max = 2
 ```
 
-Node B points at Node A's seed (or both discover each other via DNS TXT). Each node keeps
-its S3 model weight configuration; no weights are copied through the mesh.
+Node B points at Node A's seed, or nodes join through a shared stable discovery name
+(`discovery_dns` with TXT/SRV records) without hand-written per-node addresses. Each node
+keeps its S3 model weight configuration; no weights are copied through the mesh.
 
 ## Verification
 
@@ -319,9 +379,18 @@ Implemented tests cover:
   stalled mesh shutdown by the hard deadline, plus incompatible old/new model-set swapping
   without requiring old and new pipelines to coexist;
 - worker claiming gated on managed pipeline readiness, mixed-version pipeline placement
-  refusal, and stream ownership refusal for session, recording, and conversation streams;
-- DNS TXT entry parsing skips malformed entries without discarding valid peers,
-  incarnation replay rejection, dynamic runtime model load/unload, and config validation;
+  refusal, and any-gateway forwarding of session, live recording, and conversation streams
+  through the encrypted iroh link (snapshot/chunk/stop round-trip, connection reuse and
+  cleanup after close);
+- forward protocol tests cover requester attribution, wrong-secret rejection before the
+  handler runs, handler refusals, allowlist acceptance, oversized header/frame limits,
+  connection caps, and idle-timeout slot release; metrics tests cover per-model copies,
+  loaded copies, free slots, refused work (including session routing refusals), and moves
+  without counting initial placement or load changes;
+- stable-name discovery with a fake resolver covers hostname TXT resolution, SRV targets
+  with label/target-TXT node ids, address merging, malformed/unresolvable skipping, and
+  removal of stale records; a local iroh test joins a node using a hostname TXT record
+  without a fixed seed; expiry prunes incarnation history; config validation remains covered;
 - remote execution mocked-transport tests for request/response, audit executor node
   attribution, compliance denial, requester-scoped dedup and header-conflict rejection,
   cached requester preservation, cache byte budget/eviction, sequential and concurrent
@@ -346,6 +415,7 @@ Implemented tests cover:
   remote connection.
 
 Not verified here (requires real multi-node deployment): NAT relay fallback across
-networks, DNS TXT platform discovery against a real DNS server, clock/heartbeat behavior
-under real network partitions, real model-backend remote execution through #146 handlers,
-and cross-node request dedup beyond per-node caches.
+networks, stable-name DNS TXT/SRV discovery against a real DNS server, clock/heartbeat
+behavior under real network partitions, real model-backend remote execution through #146
+handlers, cross-node request dedup beyond per-node caches, real model streaming through
+forwarded connections with loaded backends, and cloud/Fargate/EC2 validation.

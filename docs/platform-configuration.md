@@ -64,7 +64,7 @@ default_voice = "default"
 # enabled = true # implied when any cluster setting is present; default false
 topic = "sap"
 seeds = ["<peer-endpoint-id>@10.0.0.11:4000"] # or just "<peer-endpoint-id>"
-# discovery_dns = ["_sap-cluster.example.internal"] # DNS TXT platform discovery
+# discovery_dns = ["_sap._tcp.cluster.internal"] # stable name: TXT seeds and/or SRV targets
 # allowed_peers = ["<peer-endpoint-id>"] # explicit allowlist
 # secret = "shared-join-secret" # or SAP_CLUSTER_SECRET; needed with dynamic joins
 # key = "<hex or base32 iroh secret key>" # stable node identity; generated if absent
@@ -156,8 +156,11 @@ audio_snippet_column = "audio"
 - `[cluster]` is optional. With no cluster configuration the server runs standalone
   and never creates an iroh endpoint. Enabling clustering requires
   `allowed_peers`/`SAP_CLUSTER_ALLOWED_PEERS` or `secret`/`SAP_CLUSTER_SECRET` so
-  unknown peers are rejected. DNS TXT discovery records contain `node_id` or
-  `node_id@addr` entries (comma-separated). `SAP_CLUSTER_ENABLED`,
+  unknown peers are rejected; the same secret/allowlist gates remote execution and gateway
+  session forwarding. Stable discovery names resolve TXT seed entries (`node_id`,
+  `node_id@host:port`, `node_id@ip:port`, `node_id@relay-url`) and SRV gateway targets
+  (node id from a `<node_id>.host` label or target TXT record); removed records and
+  left/expired nodes disappear without stale addresses. `SAP_CLUSTER_ENABLED`,
   `SAP_CLUSTER_TOPIC`, `SAP_CLUSTER_SEEDS`, `SAP_CLUSTER_DISCOVERY_DNS`,
   `SAP_CLUSTER_ALLOWED_PEERS`, `SAP_CLUSTER_SECRET`, `SAP_CLUSTER_KEY`,
   `SAP_CLUSTER_RELAY`, `SAP_CLUSTER_BIND`, `SAP_CLUSTER_HEARTBEAT_MS`,
@@ -167,7 +170,8 @@ audio_snippet_column = "audio"
   Nodes advertise hardware, loaded models, request load, zone, free slots per model/kind
   and replica policy, and compute deterministic placement and free-slot routing locally;
   gossip carries only placement/load, never jobs or sessions, and weights still download
-  directly from S3. See [clustering.md](clustering.md).
+  directly from S3. `GET /v1/cluster/metrics` (scope `metrics:read`) reports per-model
+  copies, free slots, refused work, and moves. See [clustering.md](clustering.md).
 - `SAP_CONFIG` selects the file. Without a file, the default is one local destination
   named `local` rooted at `SAP_AUDIO_DIR` (default `./data/audio`).
 - `SAP_DEFAULT_DESTINATION` overrides `audio.default_destination` and requires that the

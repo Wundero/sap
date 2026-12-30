@@ -1,5 +1,6 @@
 //! Shared speech processing operations used by live and asynchronous callers.
 
+pub mod aligner;
 mod correction;
 pub mod diarization;
 pub mod echo;
@@ -16,6 +17,10 @@ pub mod rewrite;
 mod rover;
 pub mod text;
 
+pub use aligner::{
+    AlignedTiming, AlignedTranscriber, Aligner, QWEN3_ALIGNER_LANGUAGES, QwenForcedAlignerClient,
+    apply_alignment, normalize_word_times,
+};
 pub use correction::diff_fast_vs_accurate;
 pub use echo::{EchoConfig, EchoReport, mark_echo_utterances};
 pub use filler::{CROSS_LINGUAL_DEFAULT, FillerDeletion, filler_words, remove_fillers};

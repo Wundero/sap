@@ -139,6 +139,11 @@ pub enum ChildRequest {
         /// Clips to transcribe in order.
         clips: Vec<Clip>,
     },
+    /// Request cooperative cancellation of an in-flight transcription.
+    Cancel {
+        /// Correlation identifier of the transcribe request to cancel.
+        request_id: u64,
+    },
     /// Liveness probe.
     Ping {
         /// Request correlation identifier.
@@ -352,6 +357,15 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
         assert!(error.to_string().contains("exceeds 16"));
+    }
+
+    #[test]
+    fn cancel_request_round_trips_with_target_request_id() {
+        let mut buffer = Vec::new();
+        write_frame(&mut buffer, &ChildRequest::Cancel { request_id: 42 }).unwrap();
+        let mut reader = Cursor::new(buffer);
+        let request: Option<ChildRequest> = read_frame(&mut reader).unwrap();
+        assert_eq!(request, Some(ChildRequest::Cancel { request_id: 42 }));
     }
 
     #[test]

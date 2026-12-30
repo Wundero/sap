@@ -16,6 +16,11 @@ use crate::protocol::{
     PROTOCOL_VERSION, read_frame_async, write_frame_async,
 };
 
+/// Short write timeout when sending a cancellation frame to a child.
+const CANCEL_WRITE_TIMEOUT: Duration = Duration::from_millis(100);
+/// Short grace period for a child to respond or exit after cancellation.
+const CANCEL_GRACE: Duration = Duration::from_millis(250);
+
 /// How the supervisor groups models into child processes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -305,7 +310,21 @@ impl ChildProcess {
                 Ok(response)
             }
             Ok(Err(error)) => Err(format!("child transport error: {error}")),
-            Err(_) => Err(format!("child timed out after {} ms", timeout.as_millis())),
+            Err(_) => {
+                let reason = format!("child timed out after {} ms", timeout.as_millis());
+                let cancel = ChildRequest::Cancel { request_id };
+                let _ = tokio::time::timeout(
+                    CANCEL_WRITE_TIMEOUT,
+                    write_frame_async(&mut self.stdin, &cancel),
+                )
+                .await;
+                let _ = tokio::time::timeout(
+                    CANCEL_GRACE,
+                    read_frame_async::<_, ChildResponse>(&mut self.stdout),
+                )
+                .await;
+                Err(reason)
+            }
         }
     }
 }

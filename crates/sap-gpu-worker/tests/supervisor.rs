@@ -205,6 +205,29 @@ async fn hung_child_is_killed_and_retried() {
 }
 
 #[tokio::test]
+async fn timeout_sends_cancel_before_killing_and_retrying_child() {
+    let temp = TempDir::new().unwrap();
+    let log = temp.path().join("child.log");
+    let mut config = config(&log, &[]);
+    config.transcribe_timeout = Duration::from_millis(100);
+    let supervisor = GpuSupervisor::new(config);
+    supervisor.ensure_model(spec()).await.unwrap();
+    let transcript = supervisor
+        .transcribe("asr", b"CANCEL_ONCE".to_vec(), ClipPolicy::default())
+        .await
+        .unwrap();
+    assert_eq!(clip_text(&transcript), "ok");
+    assert_eq!(log_count(&log, "action cancel-once-enter"), 2);
+    assert_eq!(log_count(&log, "action cancel-once-aborted"), 1);
+    assert_eq!(log_count(&log, "action cancel-once-reuse"), 1);
+    assert_eq!(started_pids(&log).len(), 2);
+    let health = supervisor.health_snapshot();
+    assert_eq!(health.crashes_total, 1);
+    assert_eq!(health.restarts_total, 1);
+    supervisor.shutdown().await;
+}
+
+#[tokio::test]
 async fn repeated_crashes_open_circuit_and_stop_spawning() {
     let temp = TempDir::new().unwrap();
     let log = temp.path().join("child.log");

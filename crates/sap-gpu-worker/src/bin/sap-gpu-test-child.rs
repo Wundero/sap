@@ -8,7 +8,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use sap_domain::{Transcript, TranscriptStatus, Utterance};
-use sap_gpu_worker::child::{Engine, run_child_loop};
+use sap_gpu_worker::child::{CancelHandle, Engine, run_child_loop};
 use sap_gpu_worker::protocol::{Clip, LoadedModel, ModelSpec};
 
 struct FakeEngine {
@@ -99,10 +99,44 @@ impl Engine for FakeEngine {
         }
     }
 
-    fn transcribe(&self, model: &str, clip: &Clip) -> Result<Transcript, String> {
+    fn transcribe(
+        &self,
+        model: &str,
+        clip: &Clip,
+        cancel: &CancelHandle,
+    ) -> Result<Transcript, String> {
         if contains_marker(&clip.audio, b"ERROR") {
             self.append("action error");
             return Err("fake transcribe error".into());
+        }
+        if contains_marker(&clip.audio, b"CANCEL_ONCE") {
+            let prior = self.count("action cancel-once-enter");
+            self.append("action cancel-once-enter");
+            if prior == 0 {
+                let deadline = std::time::Instant::now() + Duration::from_secs(5);
+                while !cancel.is_cancelled() && std::time::Instant::now() < deadline {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                if cancel.is_cancelled() {
+                    self.append("action cancel-once-aborted");
+                    return Err("fake transcribe aborted by cancel".into());
+                }
+                return Err("fake transcribe timed out waiting for cancel".into());
+            }
+            self.append("action cancel-once-reuse");
+            return Ok(transcript("ok", clip));
+        }
+        if contains_marker(&clip.audio, b"CANCEL") {
+            self.append("action cancel-enter");
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !cancel.is_cancelled() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if cancel.is_cancelled() {
+                self.append("action cancel-aborted");
+                return Err("fake transcribe aborted by cancel".into());
+            }
+            return Err("fake transcribe timed out waiting for cancel".into());
         }
         if contains_marker(&clip.audio, b"HANG_ONCE") {
             let prior = self.count("action hang-once");
@@ -248,6 +282,7 @@ fn parse_args() -> ChildArgs {
     }
 }
 
+#[allow(clippy::bufreader_stdin)]
 fn main() {
     let args = parse_args();
     if let Some(parent) = Path::new(&args.log).parent() {
@@ -274,7 +309,7 @@ fn main() {
     };
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
-    let mut reader = stdin.lock();
+    let mut reader = std::io::BufReader::new(stdin);
     let mut writer = stdout.lock();
     if args.bad_load_response {
         use sap_gpu_worker::protocol::{

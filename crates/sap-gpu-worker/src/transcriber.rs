@@ -31,6 +31,10 @@ pub fn clip_policy_for(policy: &TranscribePolicy) -> ClipPolicy {
     keyterms.extend(policy.hints.iter().cloned());
     ClipPolicy {
         language: policy.language.clone(),
+        expected_languages: policy
+            .effective_expected_languages()
+            .map(<[String]>::to_vec)
+            .unwrap_or_default(),
         prompt: policy.prompt.clone(),
         keyterms,
         hints: Vec::new(),
@@ -260,6 +264,28 @@ mod tests {
         assert_eq!(clip.prompt.as_deref(), Some("visit"));
         assert_eq!(clip.keyterms, vec!["CBT", "see bee tee", "see", "draft"]);
         assert_eq!(clip.hints.len(), 0);
+        assert!(clip.expected_languages.is_empty());
+    }
+
+    #[test]
+    fn clip_policy_carries_expected_languages_only_without_language_hint() {
+        let with_list = TranscribePolicy {
+            expected_languages: Some(vec!["en".into(), "es".into()]),
+            ..TranscribePolicy::default()
+        };
+        assert_eq!(
+            clip_policy_for(&with_list).expected_languages,
+            vec!["en".to_owned(), "es".to_owned()]
+        );
+
+        let with_language = TranscribePolicy {
+            language: Some("fr".into()),
+            expected_languages: Some(vec!["en".into(), "es".into()]),
+            ..TranscribePolicy::default()
+        };
+        let clip = clip_policy_for(&with_language);
+        assert_eq!(clip.language.as_deref(), Some("fr"));
+        assert!(clip.expected_languages.is_empty());
     }
 
     #[test]

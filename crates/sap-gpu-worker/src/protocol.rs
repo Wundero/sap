@@ -73,6 +73,9 @@ pub struct ClipPolicy {
     /// Requested or expected language.
     #[serde(default)]
     pub language: Option<String>,
+    /// Languages the speaker may use when no single `language` is given.
+    #[serde(default)]
+    pub expected_languages: Vec<String>,
     /// Optional scene-setting prompt.
     #[serde(default)]
     pub prompt: Option<String>,
@@ -82,6 +85,21 @@ pub struct ClipPolicy {
     /// Bounded untrusted draft hints.
     #[serde(default)]
     pub hints: Vec<String>,
+}
+
+impl ClipPolicy {
+    /// Returns the expected language list when no single `language` hint takes precedence.
+    #[must_use]
+    pub fn effective_expected_languages(&self) -> Option<&[String]> {
+        if self
+            .language
+            .as_deref()
+            .is_some_and(|language| !language.trim().is_empty())
+        {
+            return None;
+        }
+        (!self.expected_languages.is_empty()).then_some(self.expected_languages.as_slice())
+    }
 }
 
 /// One audio clip sent to the child.
@@ -366,6 +384,36 @@ mod tests {
         let mut reader = Cursor::new(buffer);
         let request: Option<ChildRequest> = read_frame(&mut reader).unwrap();
         assert_eq!(request, Some(ChildRequest::Cancel { request_id: 42 }));
+    }
+
+    #[test]
+    fn clip_policy_round_trips_expected_languages_and_defaults_legacy_json() {
+        let policy = ClipPolicy {
+            expected_languages: vec!["en".into(), "es".into()],
+            ..ClipPolicy::default()
+        };
+        let value = serde_json::to_value(&policy).unwrap();
+        assert_eq!(value["expected_languages"], serde_json::json!(["en", "es"]));
+        let decoded: ClipPolicy = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded, policy);
+
+        let legacy: ClipPolicy = serde_json::from_value(serde_json::json!({
+            "language": "fr"
+        }))
+        .unwrap();
+        assert!(legacy.expected_languages.is_empty());
+        assert_eq!(legacy.effective_expected_languages(), None);
+
+        let with_language = ClipPolicy {
+            language: Some("fr".into()),
+            expected_languages: vec!["en".into()],
+            ..ClipPolicy::default()
+        };
+        assert_eq!(with_language.effective_expected_languages(), None);
+        assert_eq!(
+            policy.effective_expected_languages(),
+            Some(&["en".to_owned(), "es".to_owned()][..])
+        );
     }
 
     #[test]

@@ -18,10 +18,15 @@ use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot, watch};
 use tracing::{debug, warn};
 
-use crate::capacity::{FreeCapacity, WorkKind};
+use crate::capacity::{CapacityTracker, FreeCapacity, WorkKind};
 use crate::error::ClusterError;
 use crate::id::{ModelKey, NodeId, PeerSeed, node_identity};
 use crate::placement::{PlacementPlan, RebalancePlan, compute_placement, rebalance_for_local};
+use crate::remote::{
+    ComplianceGate, RemoteAuditSink, RemoteClient, RemoteClientConfig, RemoteCluster, RemoteLimits,
+    RemoteService, RemoteTransport, StepHandler,
+};
+use crate::remote_wire::{IrohRemoteTransport, REMOTE_ALPN, RemoteProtocolHandler};
 use crate::routing::{RouteChoice, route_work};
 use crate::session::{SessionRoute, SessionRouter};
 use crate::state::{
@@ -87,6 +92,43 @@ pub trait ModelHost: Send + Sync {
     async fn unload(&self, model: &ModelKey) -> Result<(), ClusterError>;
 }
 
+/// Remote step execution wiring for a cluster node.
+///
+/// The handler is the integration point for #146 model backends; limits are the
+/// integration point for #147 scheduling classes. The server can attach this later
+/// without changing the iroh transport or remote client APIs.
+#[derive(Clone)]
+pub struct RemoteRuntime {
+    /// Local handler that executes steps for remote callers.
+    pub handler: Arc<dyn StepHandler>,
+    /// Compliance gate checked for this executing node.
+    pub compliance: Arc<dyn ComplianceGate>,
+    /// Audit sink that records the executing node.
+    pub audit: Arc<dyn RemoteAuditSink>,
+    /// Optional shared capacity tracker; defaults to one built from initial free slots.
+    pub capacity: Option<Arc<CapacityTracker>>,
+    /// Memory, stream, concurrency, and timeout limits.
+    pub limits: RemoteLimits,
+}
+
+impl RemoteRuntime {
+    /// Creates remote runtime wiring with default limits and no shared capacity tracker.
+    #[must_use]
+    pub fn new(
+        handler: Arc<dyn StepHandler>,
+        compliance: Arc<dyn ComplianceGate>,
+        audit: Arc<dyn RemoteAuditSink>,
+    ) -> Self {
+        Self {
+            handler,
+            compliance,
+            audit,
+            capacity: None,
+            limits: RemoteLimits::default(),
+        }
+    }
+}
+
 /// Configuration for starting an iroh-backed cluster node.
 pub struct ClusterOptions {
     /// Gossip topic name; nodes only exchange state with the same topic.
@@ -125,6 +167,8 @@ pub struct ClusterOptions {
     pub model_host: Option<Arc<dyn ModelHost>>,
     /// Timeout for one model load or unload operation before retrying later.
     pub model_operation_timeout: Duration,
+    /// Optional remote step execution service hosted by this node.
+    pub remote: Option<RemoteRuntime>,
 }
 
 impl ClusterOptions {
@@ -154,6 +198,7 @@ impl ClusterOptions {
             bind_addr: None,
             model_host: None,
             model_operation_timeout: Duration::from_secs(300),
+            remote: None,
         }
     }
 }
@@ -185,9 +230,12 @@ enum RuntimeCommand {
 pub struct ClusterHandle {
     node_id: NodeId,
     endpoint_addr: EndpointAddr,
+    endpoint: Endpoint,
+    admission: AdmissionPolicy,
     state: Arc<RwLock<ClusterState>>,
     placement: Arc<RwLock<PlacementPlan>>,
     sessions: Arc<Mutex<SessionRouter>>,
+    remote_service: Option<Arc<RemoteService>>,
     commands: mpsc::Sender<RuntimeCommand>,
 }
 
@@ -202,6 +250,31 @@ impl ClusterHandle {
     #[must_use]
     pub fn endpoint_addr(&self) -> EndpointAddr {
         self.endpoint_addr.clone()
+    }
+
+    /// Returns the remote execution service hosted by this node, when configured.
+    #[must_use]
+    pub fn remote_service(&self) -> Option<Arc<RemoteService>> {
+        self.remote_service.clone()
+    }
+
+    /// Returns the iroh transport used for remote step requests.
+    #[must_use]
+    pub fn remote_transport(&self) -> Arc<dyn RemoteTransport> {
+        Arc::new(IrohRemoteTransport::new(self.endpoint.clone()))
+    }
+
+    /// Creates a remote client that prefers this node's local service and retains
+    /// its own iroh transport for peer requests.
+    #[must_use]
+    pub fn remote_client(&self, config: RemoteClientConfig) -> RemoteClient {
+        let cluster: Arc<dyn RemoteCluster> = Arc::new(self.clone());
+        RemoteClient::new(
+            cluster,
+            self.remote_service.clone(),
+            Some(self.remote_transport()),
+            config,
+        )
     }
 
     /// Returns a seed string suitable for other nodes on the same direct network.
@@ -320,12 +393,29 @@ pub async fn start_cluster(options: ClusterOptions) -> Result<ClusterHandle, Clu
         .await
         .map_err(|error| ClusterError::Runtime(error.to_string()))?;
     let endpoint_addr = endpoint.addr();
+    let remote_service = options.remote.as_ref().map(|remote| {
+        let capacity = remote
+            .capacity
+            .clone()
+            .unwrap_or_else(|| Arc::new(CapacityTracker::new(options.free_slots.clone())));
+        Arc::new(RemoteService::new(
+            node_id.clone(),
+            options.admission.clone(),
+            capacity,
+            remote.handler.clone(),
+            remote.compliance.clone(),
+            remote.audit.clone(),
+            remote.limits.clone(),
+        ))
+    });
     let gossip = Gossip::builder()
         .max_message_size(GOSSIP_MESSAGE_LIMIT)
         .spawn(endpoint.clone());
-    let router = Router::builder(endpoint.clone())
-        .accept(ALPN, gossip.clone())
-        .spawn();
+    let mut router_builder = Router::builder(endpoint.clone()).accept(ALPN, gossip.clone());
+    if let Some(service) = remote_service.clone() {
+        router_builder = router_builder.accept(REMOTE_ALPN, RemoteProtocolHandler::new(service));
+    }
+    let router = router_builder.spawn();
 
     let hub = ClusterHub {
         node_id: node_id.clone(),
@@ -377,9 +467,12 @@ pub async fn start_cluster(options: ClusterOptions) -> Result<ClusterHandle, Clu
     let handle = ClusterHandle {
         node_id,
         endpoint_addr,
+        endpoint: endpoint.clone(),
+        admission: options.admission.clone(),
         state: hub.state.clone(),
         placement: hub.placement.clone(),
         sessions: Arc::new(Mutex::new(SessionRouter::new())),
+        remote_service,
         commands: commands_tx,
     };
     tokio::spawn(run_cluster(
@@ -506,6 +599,13 @@ async fn run_cluster(
                     }
                     Some(Ok(Event::NeighborUp(peer))) => {
                         debug!(peer = %peer.fmt_short(), "cluster neighbor up");
+                        if let Some(info) = transport.endpoint.remote_info(peer).await {
+                            let addr = EndpointAddr::from_parts(
+                                info.id(),
+                                info.into_addrs().map(|addr| addr.into_addr()),
+                            );
+                            hub.memory_lookup.add_endpoint_info(addr);
+                        }
                         if let Err(error) = broadcast_local(&hub, &transport.sender).await {
                             warn!(%error, "cluster advertisement failed");
                         }
@@ -779,6 +879,24 @@ fn refresh_placement(hub: &ClusterHub) -> bool {
         debug!(?plan, "cluster model placement updated");
     }
     changed
+}
+
+impl RemoteCluster for ClusterHandle {
+    fn node_id(&self) -> NodeId {
+        self.node_id.clone()
+    }
+
+    fn admission(&self) -> AdmissionPolicy {
+        self.admission.clone()
+    }
+
+    fn state(&self) -> ClusterState {
+        self.state()
+    }
+
+    fn placement(&self) -> PlacementPlan {
+        self.placement()
+    }
 }
 
 /// Computes local load/unload actions for a snapshot without applying them.

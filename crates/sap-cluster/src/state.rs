@@ -672,13 +672,13 @@ fn verify_envelope(envelope: &ClusterEnvelope) -> Result<(), ClusterError> {
     }
 }
 
-fn hmac_bytes(secret: &[u8], body: &[u8]) -> Vec<u8> {
+pub(crate) fn hmac_bytes(secret: &[u8], body: &[u8]) -> Vec<u8> {
     let mut mac = HmacSha256::new_from_slice(secret).expect("HMAC accepts keys of any length");
     mac.update(body);
     mac.finalize().into_bytes().to_vec()
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
 
     let mut encoded = String::with_capacity(bytes.len() * 2);
@@ -756,7 +756,7 @@ impl AdmissionPolicy {
     }
 
     /// Validates admission for a sender that has already passed signature verification.
-    fn admit(
+    pub(crate) fn admit(
         &self,
         sender: &NodeId,
         unsigned_body: &[u8],

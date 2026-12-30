@@ -60,8 +60,11 @@ See [docs/platform-testing.md](docs/platform-testing.md) for database and S3 tes
 
 Rust dependencies must pass `cargo deny check licenses` using the allowlist in
 `deny.toml`. Any license not listed there fails CI, including unknown or missing license
-metadata, and the check runs with all features and all target platforms. Workspace
-crates must declare `license = "MIT OR Apache-2.0"`.
+metadata, and the check runs with all features and all target platforms. As project
+policy, workspace crates must declare `license = "MIT OR Apache-2.0"`. The enforced check
+only verifies that each crate declares an allowed license expression, so a workspace
+crate declaring just `MIT` or `Apache-2.0` would still pass; reviewers should catch that
+in review.
 
 `MPL-2.0` is allowed only for the named `symphonia` audio decoder crates (including
 `symphonia-opus`). The exception is scoped per crate so a new MPL-2.0 dependency needs a

@@ -975,11 +975,12 @@ impl RemoteService {
                 let limits = self.limits.clone();
                 tokio::spawn(async move {
                     let _permit = permit;
+                    let deadline = tokio::time::Instant::now() + limits.finalize_timeout;
                     for chunk in output {
                         if !send_bounded_event(
                             &events_tx,
                             Ok(RemoteServerEvent::Output(chunk)),
-                            limits.finalize_timeout,
+                            deadline,
                         )
                         .await
                         {
@@ -989,7 +990,7 @@ impl RemoteService {
                     let _ = send_bounded_event(
                         &events_tx,
                         Ok(RemoteServerEvent::Completed(completion)),
-                        limits.finalize_timeout,
+                        deadline,
                     )
                     .await;
                 });
@@ -1154,6 +1155,13 @@ impl RemoteService {
                     // delivery are bounded and must not keep other work waiting.
                     drop(lease.take());
                     drop(permit.take());
+                    if failure
+                        .as_ref()
+                        .is_some_and(|failure| matches!(failure, RemoteFailure::Cancelled))
+                    {
+                        // Cancellation must not block retries behind the audit timeout.
+                        drop(guard.take());
+                    }
                     let mut audit_record = RemoteAuditRecord {
                         request_id: header.request_id.clone(),
                         requester: requester.clone(),
@@ -1317,10 +1325,12 @@ async fn send_output(
 async fn send_bounded_event(
     tx: &mpsc::Sender<Result<RemoteServerEvent, RemoteFailure>>,
     event: Result<RemoteServerEvent, RemoteFailure>,
-    timeout: Duration,
+    deadline: tokio::time::Instant,
 ) -> bool {
     tokio::select! {
-        result = tokio::time::timeout(timeout, tx.send(event)) => matches!(result, Ok(Ok(()))),
+        result = tokio::time::timeout_at(deadline, tx.send(event)) => {
+            matches!(result, Ok(Ok(())))
+        }
         () = tx.closed() => false,
     }
 }

@@ -1306,3 +1306,220 @@ async fn iroh_remote_duplicate_waiter_cancels_when_client_disconnects() {
     caller.shutdown().await.unwrap();
     node.shutdown().await.unwrap();
 }
+
+struct SlowDrainHandler {
+    processed: Arc<AtomicUsize>,
+    error: Arc<Mutex<Option<String>>>,
+}
+
+#[async_trait]
+impl StepHandler for SlowDrainHandler {
+    async fn execute(
+        &self,
+        _header: RemoteRequestHeader,
+        mut input: RemoteInputStream,
+        mut output: RemoteOutput,
+    ) -> Result<(), ClusterError> {
+        loop {
+            match input.next().await {
+                Some(Ok(chunk)) => {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    self.processed.fetch_add(1, Ordering::SeqCst);
+                    output.send(chunk).await?;
+                }
+                Some(Err(error)) => {
+                    *self.error.lock().unwrap() = Some(error.to_string());
+                    return Err(error);
+                }
+                None => return Ok(()),
+            }
+        }
+    }
+}
+
+async fn raw_write_frame(send: &mut iroh::endpoint::SendStream, kind: u8, payload: &[u8]) {
+    send.write_all(&[kind]).await.unwrap();
+    send.write_all(&u32::try_from(payload.len()).unwrap().to_be_bytes())
+        .await
+        .unwrap();
+    send.write_all(payload).await.unwrap();
+    send.flush().await.unwrap();
+}
+
+async fn raw_open_request(
+    ep: &Endpoint,
+    node: &sap_cluster::ClusterHandle,
+    raw_id: &NodeId,
+    request: &RemoteRequestHeader,
+) -> (
+    iroh::endpoint::Connection,
+    iroh::endpoint::SendStream,
+    iroh::endpoint::RecvStream,
+) {
+    let connection = ep
+        .connect(node.endpoint_addr(), sap_cluster::REMOTE_ALPN)
+        .await
+        .unwrap();
+    let (mut send, mut recv) = connection.open_bi().await.unwrap();
+    let admission = AdmissionPolicy::new(Vec::new(), Some("cluster-secret".into())).unwrap();
+    let proof = remote_proof(&admission, raw_id, request);
+    let payload =
+        serde_json::to_vec(&serde_json::json!({"header": request, "proof": proof})).unwrap();
+    raw_write_frame(&mut send, 1, &payload).await;
+    let mut header = [0_u8; 5];
+    recv.read_exact(&mut header).await.unwrap();
+    assert_eq!(header[0], 0x81, "expected accepted frame");
+    let len = usize::try_from(u32::from_be_bytes(header[1..].try_into().unwrap())).unwrap();
+    let mut accepted_payload = vec![0_u8; len];
+    recv.read_exact(&mut accepted_payload).await.unwrap();
+    (connection, send, recv)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn iroh_slow_handler_drains_filled_channel_then_sees_truncation_error() {
+    let model = ModelKey::new("asr", "1");
+    let processed = Arc::new(AtomicUsize::new(0));
+    let error = Arc::new(Mutex::new(None));
+    let audit = Arc::new(AuditLog::default());
+    let mut runtime = RemoteRuntime::new(
+        Arc::new(SlowDrainHandler {
+            processed: processed.clone(),
+            error: error.clone(),
+        }),
+        Arc::new(RecordingGate {
+            seen: Mutex::new(Vec::new()),
+            profile: ComplianceProfile::local(),
+        }),
+        audit.clone(),
+    );
+    runtime.capacity = Some(Arc::new(CapacityTracker::new(slots(&model, 1))));
+    runtime.limits = RemoteLimits {
+        channel_capacity: 1,
+        ..RemoteLimits::default()
+    };
+    let mut node_options = options(
+        "cluster-secret",
+        Vec::new(),
+        BTreeMap::new(),
+        Arc::new(RecordingHost {
+            loaded: Arc::new(Mutex::new(BTreeSet::new())),
+        }),
+        4_096,
+        Some(runtime),
+    );
+    node_options.free_slots = slots(&model, 1);
+    let node = start_cluster(node_options).await.unwrap();
+    let raw_key = SecretKey::from_bytes(&[45; 32]);
+    let raw_id = NodeId::from_endpoint_id(raw_key.public());
+    let ep = Endpoint::builder(iroh::endpoint::presets::Minimal)
+        .secret_key(raw_key)
+        .bind()
+        .await
+        .unwrap();
+    let (connection, mut send, _recv) =
+        raw_open_request(&ep, &node, &raw_id, &batch_header("slow-truncated", &model)).await;
+    for chunk in [b"a".as_slice(), b"b", b"c"] {
+        raw_write_frame(&mut send, 2, chunk).await;
+    }
+    send.finish().unwrap();
+    assert!(
+        wait_for(Duration::from_secs(5), || !audit.records().is_empty()).await,
+        "truncated slow drain was not audited"
+    );
+    let records = audit.records();
+    assert_eq!(records.len(), 1);
+    assert!(
+        !records[0].succeeded,
+        "truncated input was audited as success after slow drain"
+    );
+    assert!(records[0].error.as_deref().unwrap_or("").contains("cancel"));
+    assert_eq!(processed.load(Ordering::SeqCst), 3);
+    assert!(
+        error
+            .lock()
+            .unwrap()
+            .as_deref()
+            .unwrap_or("")
+            .contains("cancel")
+    );
+    connection.close(0_u32.into(), b"done");
+    ep.close().await;
+    node.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn iroh_oversized_input_frame_preserves_payload_limit_error() {
+    let model = ModelKey::new("asr", "1");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let audit = Arc::new(AuditLog::default());
+    let mut runtime = RemoteRuntime::new(
+        Arc::new(EchoHandler {
+            calls: calls.clone(),
+        }),
+        Arc::new(RecordingGate {
+            seen: Mutex::new(Vec::new()),
+            profile: ComplianceProfile::local(),
+        }),
+        audit.clone(),
+    );
+    runtime.capacity = Some(Arc::new(CapacityTracker::new(slots(&model, 1))));
+    let mut node_options = options(
+        "cluster-secret",
+        Vec::new(),
+        BTreeMap::new(),
+        Arc::new(RecordingHost {
+            loaded: Arc::new(Mutex::new(BTreeSet::new())),
+        }),
+        4_096,
+        Some(runtime),
+    );
+    node_options.free_slots = slots(&model, 1);
+    let node = start_cluster(node_options).await.unwrap();
+    let raw_key = SecretKey::from_bytes(&[46; 32]);
+    let raw_id = NodeId::from_endpoint_id(raw_key.public());
+    let ep = Endpoint::builder(iroh::endpoint::presets::Minimal)
+        .secret_key(raw_key)
+        .bind()
+        .await
+        .unwrap();
+    let (connection, mut send, mut recv) = raw_open_request(
+        &ep,
+        &node,
+        &raw_id,
+        &batch_header("oversized-input", &model),
+    )
+    .await;
+    send.write_all(&[2_u8]).await.unwrap();
+    send.write_all(&u32::MAX.to_be_bytes()).await.unwrap();
+    send.flush().await.unwrap();
+    let mut header = [0_u8; 5];
+    tokio::time::timeout(Duration::from_secs(2), recv.read_exact(&mut header))
+        .await
+        .expect("no failure frame")
+        .unwrap();
+    assert_eq!(header[0], 0x83, "expected failed frame");
+    let len = usize::try_from(u32::from_be_bytes(header[1..].try_into().unwrap())).unwrap();
+    let mut payload = vec![0_u8; len];
+    recv.read_exact(&mut payload).await.unwrap();
+    let text = String::from_utf8_lossy(&payload);
+    assert!(
+        text.contains("payload_too_large"),
+        "expected structured payload limit failure, got {text}"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let records = audit.records();
+    assert_eq!(records.len(), 1);
+    assert!(!records[0].succeeded);
+    assert!(
+        records[0]
+            .error
+            .as_deref()
+            .unwrap_or("")
+            .contains("payload exceeded"),
+        "unexpected audit error: {:?}",
+        records[0].error
+    );
+    connection.close(0_u32.into(), b"done");
+    ep.close().await;
+    node.shutdown().await.unwrap();
+}

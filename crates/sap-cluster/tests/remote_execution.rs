@@ -1996,3 +1996,123 @@ async fn cached_replay_uses_in_flight_permit_and_finalize_timeout() {
     drop(events);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn cancellation_abandons_dedup_before_blocked_audit() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let audit = Arc::new(GatedAudit {
+        records: Mutex::new(Vec::new()),
+        started: Arc::new(Notify::new()),
+        release: Arc::new(Notify::new()),
+    });
+    let service = make_service(
+        2,
+        AdmissionPolicy::new([node_id(1)], None).unwrap(),
+        capacity(1),
+        Arc::new(EchoHandler::new(calls.clone())),
+        local_compliance(),
+        audit.clone(),
+        RemoteLimits::default(),
+    );
+    let first = service
+        .start(
+            node_id(1),
+            batch_header("cancel-audit"),
+            None,
+            Box::pin(stream::pending()),
+        )
+        .await;
+    let sap_cluster::RemoteCallStart::Accepted { events, .. } = first else {
+        panic!("expected accepted");
+    };
+    assert!(
+        wait_until(Duration::from_secs(1), || {
+            calls.load(Ordering::SeqCst) == 1
+        })
+        .await,
+        "handler did not start"
+    );
+    drop(events);
+    tokio::time::timeout(Duration::from_secs(1), audit.started.notified())
+        .await
+        .expect("cancellation did not reach audit");
+    let accepted = tokio::time::timeout(
+        Duration::from_millis(300),
+        service.accept(node_id(1), batch_header("cancel-audit"), None),
+    )
+    .await
+    .expect("retry waited on the blocked audit instead of an abandoned reservation");
+    assert!(matches!(accepted, RemoteAccept::Accepted(_)));
+    drop(accepted);
+    audit.release.notify_waiters();
+    assert!(
+        wait_until(Duration::from_secs(1), || {
+            audit.records.lock().unwrap().len() == 1
+        })
+        .await
+    );
+}
+
+#[tokio::test]
+async fn cached_replay_uses_one_overall_finalize_deadline() {
+    let service = make_service(
+        2,
+        AdmissionPolicy::new([node_id(1)], None).unwrap(),
+        capacity(1),
+        Arc::new(BurstHandler { chunks: 4 }),
+        local_compliance(),
+        Arc::new(AuditLog::default()),
+        RemoteLimits {
+            max_in_flight: 1,
+            channel_capacity: 1,
+            finalize_timeout: Duration::from_millis(80),
+            ..RemoteLimits::default()
+        },
+    );
+    let (output, _) = collect_start(
+        service
+            .start(
+                node_id(1),
+                batch_header("cached-overall"),
+                None,
+                bytes_stream(b""),
+            )
+            .await,
+    )
+    .await;
+    assert_eq!(output, b"chunk-0chunk-1chunk-2chunk-3");
+
+    let second = service
+        .start(
+            node_id(1),
+            batch_header("cached-overall"),
+            None,
+            bytes_stream(b""),
+        )
+        .await;
+    let sap_cluster::RemoteCallStart::Accepted { mut events, .. } = second else {
+        panic!("expected cached accept");
+    };
+    let started = tokio::time::Instant::now();
+    let mut received = 0;
+    let mut completed = false;
+    loop {
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        match tokio::time::timeout(Duration::from_millis(100), events.recv()).await {
+            Ok(Some(Ok(RemoteServerEvent::Output(_)))) => received += 1,
+            Ok(Some(Ok(RemoteServerEvent::Completed(_)))) => {
+                completed = true;
+                break;
+            }
+            Ok(Some(Err(_))) => break,
+            Ok(None) => break,
+            Err(_) => break,
+        }
+    }
+    assert!(
+        !completed,
+        "cached replay accumulated per-chunk timeouts past one overall deadline"
+    );
+    assert!(received < 4, "cached replay delivered every chunk slowly");
+    assert!(started.elapsed() < Duration::from_millis(250));
+}

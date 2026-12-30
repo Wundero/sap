@@ -191,6 +191,50 @@ impl ProtocolHandler for RemoteProtocolHandler {
     }
 }
 
+#[derive(Clone, Debug)]
+enum InputTermination {
+    Cancelled,
+    Limit(u64),
+    Malformed(String),
+}
+
+impl InputTermination {
+    fn into_error(self) -> ClusterError {
+        match self {
+            Self::Cancelled => ClusterError::RemoteCancelled,
+            Self::Limit(limit) => ClusterError::RemoteLimit { limit },
+            Self::Malformed(message) => ClusterError::MalformedMessage(message),
+        }
+    }
+}
+
+struct InputSignal {
+    termination: Arc<Mutex<Option<InputTermination>>>,
+}
+
+impl InputSignal {
+    fn new() -> Self {
+        Self {
+            termination: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    fn terminate(&self, termination: InputTermination) {
+        *self
+            .termination
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(termination);
+    }
+
+    fn stream(&self, rx: mpsc::Receiver<Result<Bytes, ClusterError>>) -> ChannelInputStream {
+        ChannelInputStream {
+            rx,
+            termination: self.termination.clone(),
+            emitted: false,
+        }
+    }
+}
+
 enum PumpOutcome {
     Complete,
     Cancelled,
@@ -307,7 +351,8 @@ async fn serve_connection(
     write_control(&mut send, FRAME_ACCEPTED, &control, REMOTE_MAX_FRAME_BYTES).await?;
 
     let (input_tx, input_rx) = mpsc::channel(limits.channel_capacity.max(1));
-    let input: RemoteInputStream = Box::pin(ChannelInputStream { rx: input_rx });
+    let input_signal = InputSignal::new();
+    let input: RemoteInputStream = Box::pin(input_signal.stream(input_rx));
     let mut events = service.execute(accepted, input);
 
     let pump_limits = limits.clone();
@@ -316,31 +361,21 @@ async fn serve_connection(
         let outcome = loop {
             match read_frame(&mut recv, REMOTE_MAX_FRAME_BYTES).await {
                 Ok(None) => {
-                    let _ = tokio::time::timeout(
-                        Duration::from_millis(100),
-                        input_tx.send(Err(ClusterError::RemoteCancelled)),
-                    )
-                    .await;
-                    break PumpOutcome::Cancelled;
+                    input_signal.terminate(InputTermination::Cancelled);
+                    break PumpOutcome::Complete;
                 }
                 Ok(Some((FRAME_INPUT, payload))) => {
                     if payload.len() > pump_limits.max_chunk_bytes {
-                        let _ = input_tx
-                            .send(Err(ClusterError::RemoteLimit {
-                                limit: u64::try_from(pump_limits.max_chunk_bytes)
-                                    .unwrap_or(u64::MAX),
-                            }))
-                            .await;
+                        input_signal.terminate(InputTermination::Limit(
+                            u64::try_from(pump_limits.max_chunk_bytes).unwrap_or(u64::MAX),
+                        ));
                         break PumpOutcome::Complete;
                     }
                     let len = u64::try_from(payload.len()).unwrap_or(u64::MAX);
                     total = total.saturating_add(len);
                     if total > pump_limits.max_input_bytes {
-                        let _ = input_tx
-                            .send(Err(ClusterError::RemoteLimit {
-                                limit: pump_limits.max_input_bytes,
-                            }))
-                            .await;
+                        input_signal
+                            .terminate(InputTermination::Limit(pump_limits.max_input_bytes));
                         break PumpOutcome::Complete;
                     }
                     if input_tx.send(Ok(Bytes::from(payload))).await.is_err() {
@@ -349,16 +384,18 @@ async fn serve_connection(
                 }
                 Ok(Some((FRAME_INPUT_END, _))) => break PumpOutcome::Complete,
                 Ok(Some((kind, _))) => {
-                    let _ = input_tx
-                        .send(Err(ClusterError::MalformedMessage(format!(
-                            "unexpected client frame {kind}"
-                        ))))
-                        .await;
+                    input_signal.terminate(InputTermination::Malformed(format!(
+                        "unexpected client frame {kind}"
+                    )));
+                    break PumpOutcome::Complete;
+                }
+                Err(ClusterError::RemoteLimit { limit }) => {
+                    input_signal.terminate(InputTermination::Limit(limit));
                     break PumpOutcome::Complete;
                 }
                 Err(error) => {
                     tracing::debug!(%error, "remote input read failed");
-                    let _ = input_tx.try_send(Err(ClusterError::RemoteCancelled));
+                    input_signal.terminate(InputTermination::Cancelled);
                     break PumpOutcome::Cancelled;
                 }
             }
@@ -422,13 +459,34 @@ async fn serve_connection(
 
 struct ChannelInputStream {
     rx: mpsc::Receiver<Result<Bytes, ClusterError>>,
+    termination: Arc<Mutex<Option<InputTermination>>>,
+    emitted: bool,
 }
 
 impl Stream for ChannelInputStream {
     type Item = Result<Bytes, ClusterError>;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        self.get_mut().rx.poll_recv(cx)
+        let this = self.get_mut();
+        if this.emitted {
+            return Poll::Ready(None);
+        }
+        match this.rx.poll_recv(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Some(item)) => Poll::Ready(Some(item)),
+            Poll::Ready(None) => {
+                this.emitted = true;
+                let termination = this
+                    .termination
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
+                match termination {
+                    Some(termination) => Poll::Ready(Some(Err(termination.into_error()))),
+                    None => Poll::Ready(None),
+                }
+            }
+        }
     }
 }
 
@@ -657,5 +715,38 @@ impl RemoteAcceptedConnection for IrohAccepted {
         });
 
         Ok(RemoteEventStream::from_receiver(event_rx))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::StreamExt;
+
+    #[tokio::test]
+    async fn channel_input_yields_out_of_band_termination_after_queued_chunks() {
+        let (tx, rx) = mpsc::channel(1);
+        tx.send(Ok(Bytes::from_static(b"queued"))).await.unwrap();
+        let signal = InputSignal::new();
+        signal.terminate(InputTermination::Cancelled);
+        drop(tx);
+        let mut stream = signal.stream(rx);
+        assert_eq!(stream.next().await.unwrap().unwrap(), "queued");
+        assert!(matches!(
+            stream.next().await,
+            Some(Err(ClusterError::RemoteCancelled))
+        ));
+        assert!(stream.next().await.is_none());
+
+        let (tx, rx) = mpsc::channel(1);
+        let signal = InputSignal::new();
+        signal.terminate(InputTermination::Limit(64));
+        drop(tx);
+        let mut stream = signal.stream(rx);
+        assert!(matches!(
+            stream.next().await,
+            Some(Err(ClusterError::RemoteLimit { limit: 64 }))
+        ));
+        assert!(stream.next().await.is_none());
     }
 }

@@ -15,7 +15,10 @@ struct FakeEngine {
     log: PathBuf,
     load_delay: Duration,
     exit_on_load: bool,
+    exit_on_load_once: bool,
+    exit_on_load_id: Option<String>,
     omit_model_id: Option<String>,
+    fail_unload: bool,
     loaded: Mutex<BTreeMap<String, LoadedModel>>,
 }
 
@@ -40,11 +43,15 @@ fn contains_marker(bytes: &[u8], marker: &[u8]) -> bool {
 
 impl Engine for FakeEngine {
     fn load(&self, spec: &ModelSpec) -> Result<LoadedModel, String> {
+        let prior_loads = self.count("load ");
         self.append(&format!(
             "load {} {} {}",
             spec.id, spec.version, spec.precision
         ));
-        if self.exit_on_load {
+        if self.exit_on_load
+            || (self.exit_on_load_once && prior_loads == 1)
+            || self.exit_on_load_id.as_deref() == Some(spec.id.as_str())
+        {
             std::process::exit(19);
         }
         if self.omit_model_id.as_deref() == Some(spec.id.as_str()) {
@@ -76,6 +83,9 @@ impl Engine for FakeEngine {
 
     fn unload(&self, model: &str) -> Result<(), String> {
         self.append(&format!("unload {model}"));
+        if self.fail_unload {
+            return Err("fake unload failure".into());
+        }
         if self.loaded.lock().unwrap().remove(model).is_some() {
             Ok(())
         } else {
@@ -161,12 +171,17 @@ fn transcript(text: &str, clip: &Clip) -> Transcript {
     }
 }
 
+#[allow(clippy::struct_excessive_bools)]
 struct ChildArgs {
     log: PathBuf,
     load_delay: Duration,
     exit_before_ready: bool,
     exit_on_load: bool,
+    exit_on_load_once: bool,
+    exit_on_load_id: Option<String>,
     omit_model_id: Option<String>,
+    fail_unload: bool,
+    bad_load_response: bool,
 }
 
 fn parse_args() -> ChildArgs {
@@ -174,7 +189,11 @@ fn parse_args() -> ChildArgs {
     let mut load_delay_ms = 0_u64;
     let mut exit_before_ready = false;
     let mut exit_on_load = false;
+    let mut exit_on_load_once = false;
+    let mut exit_on_load_id = None;
     let mut omit_model_id = None;
+    let mut fail_unload = false;
+    let mut bad_load_response = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -187,7 +206,11 @@ fn parse_args() -> ChildArgs {
             }
             "--exit-before-ready" => exit_before_ready = true,
             "--exit-on-load" => exit_on_load = true,
+            "--exit-on-load-once" => exit_on_load_once = true,
+            "--exit-on-load-id" => exit_on_load_id = args.next(),
             "--omit-model-id" => omit_model_id = args.next(),
+            "--fail-unload" => fail_unload = true,
+            "--bad-load-response" => bad_load_response = true,
             other => {
                 eprintln!("unknown sap-gpu-test-child argument: {other}");
                 std::process::exit(2);
@@ -203,7 +226,11 @@ fn parse_args() -> ChildArgs {
         load_delay: Duration::from_millis(load_delay_ms),
         exit_before_ready,
         exit_on_load,
+        exit_on_load_once,
+        exit_on_load_id,
         omit_model_id,
+        fail_unload,
+        bad_load_response,
     }
 }
 
@@ -223,13 +250,34 @@ fn main() {
         log: args.log,
         load_delay: args.load_delay,
         exit_on_load: args.exit_on_load,
+        exit_on_load_once: args.exit_on_load_once,
+        exit_on_load_id: args.exit_on_load_id,
         omit_model_id: args.omit_model_id,
+        fail_unload: args.fail_unload,
         loaded: Mutex::new(BTreeMap::new()),
     };
     let stdin = std::io::stdin();
     let stdout = std::io::stdout();
     let mut reader = stdin.lock();
     let mut writer = stdout.lock();
+    if args.bad_load_response {
+        use sap_gpu_worker::protocol::{
+            ChildRequest, ChildResponse, PROTOCOL_VERSION, read_frame, write_frame,
+        };
+        write_frame(
+            &mut writer,
+            &ChildResponse::Ready {
+                protocol: PROTOCOL_VERSION,
+            },
+        )
+        .unwrap();
+        if let Ok(Some(ChildRequest::Load { request_id, .. })) =
+            read_frame::<_, ChildRequest>(&mut reader)
+        {
+            let _ = write_frame(&mut writer, &ChildResponse::Pong { request_id });
+        }
+        return;
+    }
     if let Err(error) = run_child_loop(&engine, &mut reader, &mut writer) {
         eprintln!("sap-gpu-test-child failed: {error}");
         std::process::exit(1);

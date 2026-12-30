@@ -455,3 +455,122 @@ async fn unload_releases_shared_and_per_model_children_and_updates_health() {
     assert_eq!(clip_text(&transcript), "other");
     supervisor.shutdown().await;
 }
+
+#[tokio::test]
+async fn failed_restart_below_threshold_reloads_on_next_transcribe_and_records_crashes() {
+    let temp = TempDir::new().unwrap();
+    let log = temp.path().join("child.log");
+    let mut config = config(&log, &["--exit-on-load-once"]);
+    config.max_consecutive_crashes = 5;
+    let supervisor = GpuSupervisor::new(config);
+    supervisor.ensure_model(spec()).await.unwrap();
+    let error = supervisor
+        .transcribe("asr", b"KILL_ONCE".to_vec(), ClipPolicy::default())
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("transport")
+            || error.to_string().contains("restart")
+            || error.to_string().contains("closed stdout"),
+        "{error}"
+    );
+    let health = supervisor.health_snapshot();
+    assert!(health.healthy, "below threshold should keep circuit closed");
+    assert_eq!(health.consecutive_crashes, 2);
+    assert_eq!(health.crashes_total, 2);
+    assert!(!health.models["asr"].loaded);
+
+    let transcript = supervisor
+        .transcribe("asr", b"recovered".to_vec(), ClipPolicy::default())
+        .await
+        .unwrap();
+    assert_eq!(clip_text(&transcript), "recovered");
+    let health = supervisor.health_snapshot();
+    assert!(health.healthy);
+    assert_eq!(health.consecutive_crashes, 0);
+    assert!(health.models["asr"].loaded);
+    assert_eq!(log_count(&log, "load asr"), 3);
+    supervisor.shutdown().await;
+}
+
+#[tokio::test]
+async fn unload_child_error_clears_state_and_health_without_retry_loop() {
+    let temp = TempDir::new().unwrap();
+    let log = temp.path().join("child.log");
+    let supervisor = GpuSupervisor::new(config(&log, &["--fail-unload"]));
+    supervisor.ensure_model(spec()).await.unwrap();
+    let error = supervisor.unload_model("asr").await.unwrap_err();
+    assert!(error.to_string().contains("fake unload failure"), "{error}");
+    let health = supervisor.health_snapshot();
+    assert!(!health.models["asr"].loaded);
+    assert_eq!(
+        health.models["asr"].last_error.as_deref(),
+        Some("fake unload failure")
+    );
+    assert_eq!(log_count(&log, "unload asr"), 1);
+    supervisor.unload_model("asr").await.unwrap();
+    assert_eq!(
+        log_count(&log, "unload asr"),
+        1,
+        "cleared unload state must not send another unload for the same model"
+    );
+    supervisor.shutdown().await;
+}
+
+#[tokio::test]
+async fn unexpected_load_response_sets_model_last_error_and_stops_child() {
+    let temp = TempDir::new().unwrap();
+    let log = temp.path().join("child.log");
+    let supervisor = GpuSupervisor::new(config(&log, &["--bad-load-response"]));
+    let error = supervisor.ensure_model(spec()).await.unwrap_err();
+    assert!(
+        error.to_string().contains("unexpected child response"),
+        "{error}"
+    );
+    let health = supervisor.health_snapshot();
+    assert!(!health.models["asr"].loaded);
+    assert!(
+        health.models["asr"]
+            .last_error
+            .as_deref()
+            .is_some_and(|message| message.contains("unexpected child response"))
+    );
+    assert_eq!(health.crashes_total, 1);
+    supervisor.shutdown().await;
+}
+
+#[tokio::test]
+async fn shared_child_crash_loading_second_model_restarts_and_reloads_first() {
+    let temp = TempDir::new().unwrap();
+    let log = temp.path().join("child.log");
+    let supervisor = GpuSupervisor::new(config(&log, &["--exit-on-load-id", "second"]));
+    supervisor.ensure_model(spec()).await.unwrap();
+    let first_pid = started_pids(&log)[0];
+    let mut second = spec();
+    second.id = "second".into();
+    second.weights_path = PathBuf::from("/models/second.gguf");
+    let error = supervisor.ensure_model(second).await.unwrap_err();
+    assert!(error.to_string().contains("loading 'second'"), "{error}");
+    let health = supervisor.health_snapshot();
+    assert!(health.healthy);
+    assert_eq!(health.crashes_total, 1);
+    assert!(health.models["asr"].loaded);
+    assert!(!health.models["second"].loaded);
+    assert!(
+        health.models["second"]
+            .last_error
+            .as_deref()
+            .is_some_and(|message| message.contains("transport"))
+    );
+    assert_eq!(log_count(&log, "load asr"), 2);
+    assert_eq!(log_count(&log, "load second"), 1);
+    let pids = started_pids(&log);
+    assert_eq!(pids.len(), 2);
+    assert!(!Path::new("/proc").join(first_pid.to_string()).exists());
+    let transcript = supervisor
+        .transcribe("asr", b"alive".to_vec(), ClipPolicy::default())
+        .await
+        .unwrap();
+    assert_eq!(clip_text(&transcript), "alive");
+    supervisor.shutdown().await;
+}

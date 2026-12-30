@@ -1,6 +1,7 @@
 //! `Transcriber` adapter that sends PCM to the supervised GPU child.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use async_trait::async_trait;
 use sap_domain::{ModelPurpose, Transcript};
@@ -36,15 +37,30 @@ pub fn clip_policy_for(policy: &TranscribePolicy) -> ClipPolicy {
     }
 }
 
-fn leaked_static_languages(languages: &[String]) -> Option<&'static [&'static str]> {
+static LANGUAGE_CACHE: OnceLock<Mutex<HashMap<Vec<String>, &'static [&'static str]>>> =
+    OnceLock::new();
+
+fn static_languages(languages: &[String]) -> Option<&'static [&'static str]> {
     if languages.is_empty() {
         return None;
+    }
+    let mut cache = LANGUAGE_CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(existing) = cache.get(languages) {
+        let existing = *existing;
+        drop(cache);
+        return Some(existing);
     }
     let leaked: Vec<&'static str> = languages
         .iter()
         .map(|language| &*Box::leak(language.clone().into_boxed_str()))
         .collect();
-    Some(Box::leak(leaked.into_boxed_slice()))
+    let slice = Box::leak(leaked.into_boxed_slice());
+    cache.insert(languages.to_vec(), slice);
+    drop(cache);
+    Some(slice)
 }
 
 /// `Transcriber` implementation backed by one model in a shared GPU child.
@@ -77,7 +93,7 @@ impl GpuTranscriber {
             model_id,
             precision: precision.into(),
             info,
-            supported_languages: leaked_static_languages(languages),
+            supported_languages: static_languages(languages),
         }
     }
 }
@@ -89,6 +105,15 @@ impl Transcriber for GpuTranscriber {
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
+        let health = self.supervisor.health_snapshot();
+        if let Some(model) = health.models.get(&self.model_id)
+            && (model.version != self.info.version || model.precision != self.precision)
+        {
+            return Err(TranscribeError::new(format!(
+                "GPU model '{}' snapshot version '{}' precision '{}' was replaced by version '{}' precision '{}'; use the current pipeline snapshot",
+                self.model_id, self.info.version, self.precision, model.version, model.precision
+            )));
+        }
         let pcm = decode_pcm16k(audio.bytes, audio.media_type).await?;
         let bytes = pcm16_to_f32_le(&pcm);
         let mut transcript = self

@@ -1,6 +1,6 @@
 //! Parent-side GPU child process supervisor with crash recovery.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Mutex;
@@ -206,6 +206,7 @@ struct HealthState {
     failures_total: u64,
     last_error: Option<String>,
     models: BTreeMap<String, ModelHealth>,
+    explicitly_unloaded: BTreeSet<String>,
 }
 
 impl HealthState {
@@ -484,7 +485,17 @@ impl GpuSupervisor {
             )
             .await;
         match response {
-            Ok(ChildResponse::Loaded { models, .. }) => Ok(models),
+            Ok(ChildResponse::Loaded { models: loaded, .. }) => {
+                for spec in models.values() {
+                    if !loaded.iter().any(|model| loaded_matches_spec(model, spec)) {
+                        return Err(StartError::Crash(format!(
+                            "GPU child did not report loaded model '{}' version '{}'",
+                            spec.id, spec.version
+                        )));
+                    }
+                }
+                Ok(loaded)
+            }
             Ok(ChildResponse::Error { message, .. }) => Err(StartError::Message(message)),
             Ok(other) => Err(StartError::Crash(format!(
                 "unexpected child response while loading models: {other:?}"
@@ -496,6 +507,7 @@ impl GpuSupervisor {
     fn mark_models_loaded(&self, loaded: &[LoadedModel]) {
         let mut health = self.lock_health();
         for model in loaded {
+            health.explicitly_unloaded.remove(&model.id);
             if let Some(entry) = health.models.get_mut(&model.id) {
                 entry.loaded = true;
                 entry.last_error = None;
@@ -505,6 +517,7 @@ impl GpuSupervisor {
 
     fn mark_model_load_error(&self, model_id: &str, message: String) {
         let mut health = self.lock_health();
+        health.explicitly_unloaded.remove(model_id);
         if let Some(entry) = health.models.get_mut(model_id) {
             entry.loaded = false;
             entry.last_error = Some(message);
@@ -513,14 +526,25 @@ impl GpuSupervisor {
 
     fn mark_model_unloaded(&self, model_id: &str) {
         let mut health = self.lock_health();
+        health.explicitly_unloaded.insert(model_id.to_owned());
         if let Some(entry) = health.models.get_mut(model_id) {
             entry.loaded = false;
+        }
+    }
+
+    fn mark_model_unloaded_with_error(&self, model_id: &str, message: String) {
+        let mut health = self.lock_health();
+        health.explicitly_unloaded.insert(model_id.to_owned());
+        if let Some(entry) = health.models.get_mut(model_id) {
+            entry.loaded = false;
+            entry.last_error = Some(message);
         }
     }
 
     fn mark_slot_models_unloaded(&self, models: &BTreeMap<String, ModelSpec>) {
         let mut health = self.lock_health();
         for model_id in models.keys() {
+            health.explicitly_unloaded.remove(model_id);
             if let Some(entry) = health.models.get_mut(model_id) {
                 entry.loaded = false;
             }
@@ -547,6 +571,7 @@ impl GpuSupervisor {
         }
         {
             let mut health = self.lock_health();
+            health.explicitly_unloaded.remove(&spec.id);
             health.models.insert(
                 spec.id.clone(),
                 ModelHealth {
@@ -652,6 +677,7 @@ impl GpuSupervisor {
                             spec.id
                         );
                         restore_spec(&mut state, &spec.id, previous_spec);
+                        self.mark_model_load_error(&spec.id, reason.clone());
                         self.record_crash(&reason);
                         let process = state.process.take();
                         state.loaded.clear();
@@ -816,7 +842,17 @@ impl GpuSupervisor {
                 }
                 Ok(())
             }
-            Ok(ChildResponse::Error { message, .. }) => Err(GpuError::Load(message)),
+            Ok(ChildResponse::Error { message, .. }) => {
+                state.models.remove(model_id);
+                state.loaded.remove(model_id);
+                self.mark_model_unloaded_with_error(model_id, message.clone());
+                if state.models.is_empty() && state.process.is_some() {
+                    let process = state.process.take();
+                    state.loaded.clear();
+                    stop_child(process, "unload failed; all models removed").await;
+                }
+                Err(GpuError::Load(message))
+            }
             Ok(other) => {
                 let reason =
                     format!("unexpected child response while unloading '{model_id}': {other:?}");
@@ -885,14 +921,20 @@ impl GpuSupervisor {
         model: &str,
         clips: Vec<Clip>,
     ) -> Result<Vec<Result<Transcript, String>>, GpuError> {
-        let loaded = match self.lock_health().models.get(model) {
-            None => return Err(GpuError::UnknownModel(model.to_owned())),
-            Some(entry) => entry.loaded,
+        let (configured, explicitly_unloaded) = {
+            let health = self.lock_health();
+            (
+                health.models.contains_key(model),
+                health.explicitly_unloaded.contains(model),
+            )
         };
+        if !configured {
+            return Err(GpuError::UnknownModel(model.to_owned()));
+        }
         if let Some(error) = self.unhealthy_error() {
             return Err(error);
         }
-        if !loaded {
+        if explicitly_unloaded {
             return Err(GpuError::ModelNotLoaded(model.to_owned()));
         }
         if clips.is_empty() {
@@ -1016,6 +1058,7 @@ impl GpuSupervisor {
         health.failures_total = health.failures_total.saturating_add(1);
     }
 
+    #[allow(clippy::too_many_lines)]
     async fn try_transcribe(
         &self,
         state: &mut SlotState,
@@ -1043,6 +1086,49 @@ impl GpuSupervisor {
                     stop_child(Some(process), &reason).await;
                     return TranscribeAttempt::Crash(reason);
                 }
+            }
+        }
+        if !state.loaded.contains_key(model)
+            && let Some(spec) = state.models.get(model).cloned()
+        {
+            let Some(process) = state.process.as_mut() else {
+                return TranscribeAttempt::Crash("GPU child process is unavailable".into());
+            };
+            let response = process
+                .send(
+                    |request_id| ChildRequest::Load {
+                        request_id,
+                        models: vec![spec.clone()],
+                    },
+                    self.config.load_timeout,
+                )
+                .await;
+            match response {
+                Ok(ChildResponse::Loaded { models, .. }) => {
+                    if let Some(loaded) = models
+                        .iter()
+                        .find(|loaded| loaded_matches_spec(loaded, &spec))
+                        .cloned()
+                    {
+                        state.loaded.insert(spec.id.clone(), loaded.clone());
+                        self.mark_models_loaded(&[loaded]);
+                    } else {
+                        return TranscribeAttempt::Crash(format!(
+                            "GPU child did not report loaded model '{}' version '{}'",
+                            spec.id, spec.version
+                        ));
+                    }
+                }
+                Ok(ChildResponse::Error { message, .. }) => {
+                    return TranscribeAttempt::NormalError(message);
+                }
+                Ok(other) => {
+                    return TranscribeAttempt::Crash(format!(
+                        "unexpected child response while loading '{}': {other:?}",
+                        spec.id
+                    ));
+                }
+                Err(reason) => return TranscribeAttempt::Crash(reason),
             }
         }
         let Some(process) = state.process.as_mut() else {

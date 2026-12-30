@@ -6,9 +6,12 @@ needs no cluster configuration, starts no iroh endpoint, and behaves exactly as 
 ## Authority and scope
 
 - **Postgres stays authoritative.** Gossip carries only node advertisements (hardware,
-  loaded model versions, current load, desired model requirements), placement plans, and
-  session affinity/routing metadata. Jobs, work items, leases, fencing tokens, sessions,
-  transcripts, audio, and credentials never travel over gossip or iroh.
+  loaded model versions, current load, desired model requirements, free slots, zones),
+  placement plans, and session affinity/routing metadata. Jobs, work items, leases,
+  fencing tokens, sessions, transcripts, audio, and credentials never travel over gossip.
+  When a step runs on another node, only that step's request header, input audio/payload,
+  output, and audit metadata travel over the dedicated encrypted remote-execution
+  connection, never over gossip.
 - **Weights still come directly from S3.** Each node independently fetches, verifies, and
   caches model artifacts from the configured S3 bucket. Weights are never relayed through
   iroh or gossip.
@@ -119,7 +122,8 @@ A new live session picks its node with the same two-choice free-slot routing for
 `live` work. While its node remains healthy it stays pinned there regardless of load or
 free-slot changes; if the node drains or fails, or refuses admission because it is full,
 the session fails over to another suitable host. `ClusterHandle::route_work` exposes the
-same routing decision for the later remote-execution step.
+same routing decision for remote execution, and `ClusterHandle::remote_client` wires a
+client that prefers the local service before falling back to routed peers.
 
 The server wires `RuntimeModelHost` to its model pipeline runtime: loaded models are fetched
 and built on demand, unloading drops the pipeline snapshot until its models are assigned
@@ -127,10 +131,84 @@ again, and live entry points (session streams, all live recording streams, and
 conversation streams) route through `ClusterHandle::route_session` so a node only serves
 work whose required models it hosts. Workers gate job claiming on the managed pipeline
 being fully loaded so a node without the pipeline does not claim and fail recording jobs.
-Cross-node remote model execution and gateway forwarding are still not implemented: a
-client that connects to a non-owning node is refused until those later steps exist, and
-sessions fail over only when the owner drains or disappears and the client reconnects to
-a healthy eligible host.
+Remote model execution is implemented at the cluster protocol layer; gateway forwarding
+and server model-backend wiring are deferred (see below). A client that connects to a
+non-owning node is still refused for session streams until any-gateway forwarding exists,
+and sessions fail over only when the owner drains or disappears and the client reconnects
+to a healthy eligible host.
+
+
+## Remote model execution
+
+Any admitted node can ask another node to run one model step: live transcription, a
+batch of clips, diarization, or word timing (`StepKind`). Each request also carries its
+scheduling work class (`WorkKind`: live, correction, recording, live final) and the model
+versions required by that step, so a pipeline's steps can run on different nodes. The
+protocol lives in `crates/sap-cluster/src/remote.rs` and `remote_wire.rs`.
+
+### Transport and framing
+
+Remote requests use their own iroh ALPN (`/sap/remote/1`) and one bidirectional QUIC
+stream per request, separate from the gossip topic and ALPN. After the request header and
+admission proof are exchanged, the receiver returns `Accepted`, `Refused`, or `Failed`
+before input is consumed. Accepted requests then exchange bounded length-prefixed frames:
+client input chunks/end and server output chunks/completion or failure. No audio or
+transcript bytes are ever placed in gossip advertisements or gossip messages.
+
+Nodes learn known direct addresses of gossip neighbors when they become neighbors, so a
+node that joined through a seed can also be dialed for remote execution; initial and
+dynamic discovery still comes from seeds or platform discovery, and DNS auto-join
+remains step 4.
+
+### Admission, compliance, capacity, and audit
+
+- **Admission:** the receiver checks the authenticated iroh remote endpoint id against
+  the cluster allowlist or verifies the shared-secret HMAC proof bound to the requester
+  id and request header. Missing/wrong proofs are refused before compliance or capacity.
+- **Compliance:** before consuming capacity, the executing node's `ComplianceGate` is
+  checked with the request's effective requirements and the executor node id. Denied
+  requests return `ComplianceDenied` and are not executed or audited.
+- **Capacity and backpressure:** accepted requests acquire a `CapacityTracker` lease for
+  every required model and work kind plus a global in-flight permit. `RemoteLimits`
+  enforces maximum header/chunk/input/output sizes, bounded internal channels (slow
+  consumers backpressure the handler and sender), request/live execution timeouts, a
+  dedup cache size/TTL, and maximum concurrent requests. Refusals return `NodeFull` or
+  `Overloaded` without consuming a slot.
+- **Idempotency:** every request has a caller-chosen `request_id`. Completed results and
+  failures are cached by receiver for the TTL and concurrent duplicates wait for the
+  single in-progress execution and receive the same result. A refusal before execution
+  does not poison the id for retry.
+- **Audit attribution:** the receiver records a `RemoteAuditRecord` naming requester,
+  executing `executor` node, request id, step/work kind, models, compliance
+  requirements, and success/failure through `RemoteAuditSink`. The completion returned
+  to the sender also carries that record.
+
+### Sending and local preference
+
+`RemoteClient` executes a request locally when the local advertisement is not draining,
+holds every required model, and the local service accepts the slot. Otherwise it uses
+`route_work` to order healthy assigned hosts by advertised free slots for that model/work
+kind, skips the local node, and tries remote candidates in order. Retryable refusals
+(`NodeFull`, `Overloaded`, `ComplianceDenied`) and pre-input connection timeouts try the
+next candidate with the same request id; `AllNodesFull` is returned when all candidates
+are full. Buffered requests are replayed per attempt; live streams keep their input and
+retry only while the receiver refused or timed out before accepting, because input
+already consumed by an accepted stream is not replayed. Cross-node dedup is per receiver,
+so a buffered retry to a different node after an accepted attempt timed out relies on
+downstream durable idempotency and should be treated as at-least-once (documented
+limitation until postgres-backed execution dedup for #146/#147).
+
+### Integration points and deferred wiring
+
+`ClusterOptions.remote` accepts a `RemoteRuntime` (`StepHandler`, `ComplianceGate`,
+`RemoteAuditSink`, optional shared `CapacityTracker`, `RemoteLimits`). The server does
+not attach a handler yet: #146's GPU/model backend must implement `StepHandler`, #147's
+scheduling classes must map its limits and keep `LocalUpdate::free_slots` in sync with
+the same `CapacityTracker`, and the server audit path should adapt `RemoteAuditRecord`
+into the existing model audit records with the executor node in parameters. Until then,
+remote execution is exercised by mock and local iroh tests; the protocol, capacity lease,
+admission, compliance/audit hooks, and client routing are ready for that wiring without
+adding #146/#147 dependencies to `sap-cluster`.
 
 ## Session affinity and recovery
 
@@ -216,8 +294,19 @@ Implemented tests cover:
 - worker claiming gated on managed pipeline readiness, mixed-version pipeline placement
   refusal, and stream ownership refusal for session, recording, and conversation streams;
 - DNS TXT entry parsing skips malformed entries without discarding valid peers,
-  incarnation replay rejection, dynamic runtime model load/unload, and config validation.
+  incarnation replay rejection, dynamic runtime model load/unload, and config validation;
+- remote execution mocked-transport tests for request/response, audit executor node
+  attribution, compliance denial, sequential and concurrent duplicate request ids,
+  refusal retry without poisoning ids, admission allowlist/secret proof rejection,
+  input/output/in-flight limits, slow-consumer backpressure, local preference and
+  fallback, timeout retry, all-full reporting, stream refusal input preservation, live
+  chunk streaming, and server execution timeout;
+- local iroh remote-execution tests for routed request/response with compliance/audit
+  executor attribution, chunk-by-chunk live streaming before input end, wrong/missing
+  shared-secret rejection and valid-proof acceptance, and oversized-input failure over
+  the encrypted remote connection.
 
 Not verified here (requires real multi-node deployment): NAT relay fallback across
 networks, DNS TXT platform discovery against a real DNS server, clock/heartbeat behavior
-under real network partitions, and multi-host model engine execution/forwarding.
+under real network partitions, real model-backend remote execution through #146 handlers,
+and cross-node request dedup beyond per-node caches.

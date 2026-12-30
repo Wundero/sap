@@ -27,6 +27,13 @@ pub(crate) fn registry() -> BackendRegistry {
 pub(crate) fn registry_with_gpu(
     gpu: &GpuWorkerConfig,
 ) -> (BackendRegistry, Arc<GpuBackendFactory>) {
+    let gpu_factory = gpu_factory(gpu);
+    let backends = registry_with_factory(gpu_factory.clone());
+    (backends, gpu_factory)
+}
+
+/// Builds the standard backend registry around a prebuilt GPU factory (test seam).
+pub(crate) fn registry_with_factory(gpu_factory: Arc<GpuBackendFactory>) -> BackendRegistry {
     let mut backends = BackendRegistry::with_sidecar();
     let candle_concurrency = positive_env("SAP_CANDLE_CONCURRENCY", 1);
     let candle_queue_timeout = env_u64("SAP_CANDLE_QUEUE_TIMEOUT_MS")
@@ -48,9 +55,8 @@ pub(crate) fn registry_with_gpu(
         .with_worker_threads(positive_env("SAP_TINYASR_THREADS", 1))
         .with_max_loaded_packs(positive_env("SAP_TINYASR_MAX_PACKS", 1));
     backends.register(Arc::new(NativeBackendFactory { candle, tinyasr }));
-    let gpu_factory = gpu_factory(gpu);
-    backends.register(gpu_factory.clone());
-    (backends, gpu_factory)
+    backends.register(gpu_factory);
+    backends
 }
 
 /// Builds the GPU factory for a configuration without registering it.

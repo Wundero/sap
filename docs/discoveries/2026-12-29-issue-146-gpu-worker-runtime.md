@@ -24,7 +24,7 @@
   roles can opt into a health listener via `SAP_HEALTH_BIND`. When clustering is enabled
   a one-second monitor sets the local cluster advertisement `draining = true` while the
   circuit is open so placement and session routing move to other nodes.
-- **Known limitation**: cluster-managed `unload_model` does not yet unload a model from
-  the shared GPU child (the protocol has load/replace only), so a node's child can retain
-  a previously loaded model until restart; dynamic model eviction is follow-up work.
-  `transcribe-cpp` 0.6.0 still serializes compute per model and has no scoring API.
+- **Cluster unload**: cluster-managed `unload_model` and managed/non-managed refresh now
+  unload removed `transcribe_cpp` models through the child protocol, update model health
+  and loaded state, and stop the child when its last model is unloaded. `transcribe-cpp`
+  0.6.0 still serializes compute per model and has no scoring API.

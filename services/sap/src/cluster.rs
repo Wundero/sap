@@ -288,12 +288,24 @@ pub fn spawn_load_reporter(handle: ClusterHandle, active: Arc<AtomicU32>) {
 
 /// Periodically marks the local node draining while the GPU worker circuit is open.
 pub fn spawn_gpu_health_reporter(handle: ClusterHandle, runtime: Arc<ModelPipelineRuntime>) {
+    drop(spawn_gpu_health_reporter_with(
+        handle,
+        runtime,
+        Duration::from_secs(1),
+    ));
+}
+
+pub(crate) fn spawn_gpu_health_reporter_with(
+    handle: ClusterHandle,
+    source: Arc<dyn crate::health::GpuHealthSource>,
+    interval: Duration,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut last_unhealthy: Option<bool> = None;
-        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        let mut tick = tokio::time::interval(interval.max(Duration::from_millis(1)));
         loop {
             tick.tick().await;
-            let health = runtime.gpu_health();
+            let health = source.gpu_health_snapshot();
             let unhealthy = health.has_models() && !health.healthy;
             if last_unhealthy == Some(unhealthy) {
                 continue;
@@ -318,7 +330,7 @@ pub fn spawn_gpu_health_reporter(handle: ClusterHandle, runtime: Arc<ModelPipeli
                 tracing::info!("GPU worker healthy; node available for cluster placement");
             }
         }
-    });
+    })
 }
 
 /// Wraps a transcriber to count in-flight model requests for cluster load advertisements.
@@ -807,5 +819,94 @@ size_bytes = 1048576
             assert!(recorded.contains(&method), "missing forward for {method}");
         }
         assert_eq!(active.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn gpu_health_reporter_marks_node_draining_and_recovers() {
+        use std::collections::BTreeMap;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        struct ToggleHealth {
+            unhealthy: AtomicBool,
+        }
+
+        impl crate::health::GpuHealthSource for ToggleHealth {
+            fn gpu_health_snapshot(&self) -> sap_gpu_worker::GpuHealthSnapshot {
+                let loaded = !self.unhealthy.load(Ordering::SeqCst);
+                sap_gpu_worker::GpuHealthSnapshot {
+                    healthy: loaded,
+                    crashes_total: u64::from(!loaded),
+                    restarts_total: 0,
+                    last_restart_seconds: None,
+                    consecutive_crashes: u32::from(!loaded),
+                    requests_total: 0,
+                    failures_total: 0,
+                    last_error: None,
+                    models: BTreeMap::from([(
+                        "asr".to_owned(),
+                        sap_gpu_worker::ModelHealth {
+                            id: "asr".into(),
+                            version: "1.0.0".into(),
+                            precision: "q4_k_m".into(),
+                            backend: "fake".into(),
+                            gpu_memory_mb: Some(1024),
+                            loaded,
+                            last_error: None,
+                        },
+                    )]),
+                }
+            }
+        }
+
+        let config = ClusterConfig {
+            topic: "gpu-health-test".into(),
+            seeds: Vec::new(),
+            discovery_dns: Vec::new(),
+            allowed_peers: Vec::new(),
+            secret: Some("test-secret".into()),
+            key: None,
+            relay_disabled: true,
+            bind: Some("127.0.0.1:0".parse().unwrap()),
+            heartbeat_ms: 100,
+            discovery_interval_ms: 60_000,
+            peer_timeout_ms: 5_000,
+            zone: None,
+            model_copies: BTreeMap::new(),
+        };
+        let handle = start(&config, None).await.unwrap();
+        let source = Arc::new(ToggleHealth {
+            unhealthy: AtomicBool::new(true),
+        });
+        let reporter = spawn_gpu_health_reporter_with(
+            handle.clone(),
+            source.clone(),
+            Duration::from_millis(20),
+        );
+        let mut draining = false;
+        for _ in 0..100 {
+            if handle.state().local_advertisement().draining {
+                draining = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            draining,
+            "open GPU circuit should mark cluster node draining"
+        );
+
+        source.unhealthy.store(false, Ordering::SeqCst);
+        let mut recovered = false;
+        for _ in 0..100 {
+            if !handle.state().local_advertisement().draining {
+                recovered = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(recovered, "healthy GPU circuit should clear draining");
+        reporter.abort();
+        handle.shutdown().await.unwrap();
+
     }
 }

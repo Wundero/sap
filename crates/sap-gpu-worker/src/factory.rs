@@ -160,6 +160,7 @@ impl BackendFactory for GpuBackendFactory {
             binding.version.clone(),
             precision,
             Some(format!("{}@{}", binding.id, binding.version)),
+            &binding.capabilities.languages,
         );
         Ok(Box::new(BoundAsr::new(binding, Box::new(transcriber))))
     }

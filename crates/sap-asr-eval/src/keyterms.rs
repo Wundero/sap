@@ -436,12 +436,14 @@ pub fn keyterm_item_metrics(
     } else {
         std::collections::BTreeSet::new()
     };
-    let expected_patterns: std::collections::BTreeSet<Vec<String>> =
+    let own_metadata_patterns: std::collections::BTreeSet<Vec<String>> =
         if metadata.kind == KeytermKind::Term {
             metadata
                 .terms
                 .iter()
-                .flat_map(|term| accepted_spellings(term, policy))
+                .flat_map(|term| {
+                    std::iter::once(term.term.clone()).chain(term.alternates.iter().cloned())
+                })
                 .map(|spelling| normalize(&spelling, language))
                 .filter(|tokens| !tokens.is_empty())
                 .collect()
@@ -457,7 +459,7 @@ pub fn keyterm_item_metrics(
         for spelling in accepted_spellings(term, policy) {
             let pattern = normalize(&spelling, language);
             if pattern.is_empty()
-                || expected_patterns.contains(&pattern)
+                || own_metadata_patterns.contains(&pattern)
                 || contains_sequence(&reference, &pattern)
             {
                 continue;
@@ -1306,6 +1308,30 @@ mod tests {
         .unwrap();
         assert_eq!(lenient.terms_found, 1);
         assert_eq!(lenient.added_terms, 0);
+    }
+
+    #[test]
+    fn own_alternate_with_default_policy_is_missed_but_not_added_wrongly() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../eval/corpus/keyterms-v1.json");
+        let corpus = Corpus::load(&path).unwrap();
+        let item = corpus
+            .items
+            .iter()
+            .find(|item| item.id == "kt-en-term-01")
+            .unwrap();
+        let metrics = keyterm_item_metrics(
+            item,
+            &result("Take metformine with food every morning.", None),
+            &corpus,
+            &KeytermEvaluationPolicy::default(),
+            KeytermCondition::Own,
+            "en",
+        )
+        .unwrap();
+        assert_eq!(metrics.spoken_terms, 1);
+        assert_eq!(metrics.terms_found, 0);
+        assert_eq!(metrics.added_terms, 0);
     }
 
     #[test]

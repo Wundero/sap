@@ -5,18 +5,22 @@ use std::time::Duration;
 
 use sap_audio_store::AudioStoreRegistry;
 use sap_domain::{
-    CorrectionEvent, CorrectionRange, RollingCorrectionConfig, Transcript, TranscriptStatus,
+    CorrectionEvent, CorrectionRange, ResourceOwner, RollingCorrectionConfig, SessionId,
+    Transcript, TranscriptStatus,
 };
 use sap_processing::{
     AudioInput, StreamingAudioDecoder, TranscribePolicy, Transcriber, decode_pcm16k,
     diff_fast_vs_accurate, pcm16k_to_wav,
 };
-use sap_store::{CorrectionWindowRecord, Store};
+use sap_store::{CorrectionWindowRecord, SessionAudioCacheSegment, Store};
 
 use crate::scheduling::{SchedulingState, WorkClass};
 
 /// Re-transcription timeout for one correction window.
 const CORRECTION_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Extra decoded audio read on each side of a correction window.
+const CORRECTION_CACHE_PADDING_MS: u64 = 2_000;
 
 /// Handler that claims and processes live rolling-correction windows.
 pub struct CorrectionHandler {
@@ -126,39 +130,55 @@ impl CorrectionHandler {
         if !config.enabled {
             return Ok(None);
         }
-        let chunks = self
-            .store
-            .list_session_chunks(window.owner, window.session_id)
-            .await
-            .map_err(|error| error.to_string())?;
-        if chunks.is_empty() {
-            return Err("session has no audio chunks".into());
-        }
         let audio_store = self
             .audio_stores
             .get(&session.destination)
             .ok_or_else(|| "session destination is unavailable".to_owned())?;
-        let mut chunk_bytes = Vec::with_capacity(chunks.len());
-        for chunk in &chunks {
-            let mut reader = audio_store
-                .get(&chunk.object_key)
-                .await
-                .map_err(|error| error.to_string())?;
-            let mut bytes = Vec::new();
-            tokio::io::AsyncReadExt::read_to_end(&mut reader, &mut bytes)
-                .await
-                .map_err(|error| error.to_string())?;
-            chunk_bytes.push(bytes);
-        }
-        let pcm = decode_session_chunks(&chunk_bytes, &session.media_type).await?;
-        let start = usize::try_from(window.start_ms.saturating_mul(16)).unwrap_or(usize::MAX);
-        let end = usize::try_from(window.end_ms.saturating_mul(16)).unwrap_or(usize::MAX);
-        let start = start.min(pcm.len());
-        let end = end.min(pcm.len()).max(start);
-        if end == start {
-            return Ok(None);
-        }
-        let wav = pcm16k_to_wav(&pcm[start..end]).map_err(|error| error.to_string())?;
+        let pcm = match cached_window_pcm(
+            &self.store,
+            audio_store.as_ref(),
+            window.owner,
+            window.session_id,
+            window.start_ms,
+            window.end_ms,
+        )
+        .await?
+        {
+            Some(pcm) => pcm,
+            None => {
+                let chunks = self
+                    .store
+                    .list_session_chunks(window.owner, window.session_id)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                if chunks.is_empty() {
+                    return Err("session has no audio chunks".into());
+                }
+                let mut chunk_bytes = Vec::with_capacity(chunks.len());
+                for chunk in &chunks {
+                    let mut reader = audio_store
+                        .get(&chunk.object_key)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    let mut bytes = Vec::new();
+                    tokio::io::AsyncReadExt::read_to_end(&mut reader, &mut bytes)
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    chunk_bytes.push(bytes);
+                }
+                let pcm = decode_session_chunks(&chunk_bytes, &session.media_type).await?;
+                let start =
+                    usize::try_from(window.start_ms.saturating_mul(16)).unwrap_or(usize::MAX);
+                let end = usize::try_from(window.end_ms.saturating_mul(16)).unwrap_or(usize::MAX);
+                let start = start.min(pcm.len());
+                let end = end.min(pcm.len()).max(start);
+                if end == start {
+                    return Ok(None);
+                }
+                pcm[start..end].to_vec()
+            }
+        };
+        let wav = pcm16k_to_wav(&pcm).map_err(|error| error.to_string())?;
         let policy = correction_policy(&session.policy, window.owner);
         let mut accurate = tokio::time::timeout(
             CORRECTION_TIMEOUT,
@@ -212,6 +232,104 @@ fn correction_policy(
     policy.hints.clear();
     crate::apply_tenant_batch_isolation(&mut policy, owner);
     policy
+}
+
+async fn cached_window_pcm(
+    store: &Store,
+    audio_store: &dyn sap_audio_store::AudioStore,
+    owner: ResourceOwner,
+    session_id: SessionId,
+    start_ms: u64,
+    end_ms: u64,
+) -> Result<Option<Vec<i16>>, String> {
+    let start_sample = start_ms.saturating_mul(16);
+    let end_sample = end_ms.saturating_mul(16);
+    if end_sample <= start_sample {
+        return Ok(None);
+    }
+    let segments = store
+        .list_session_audio_cache(owner, session_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    let Some(first_segment) = segments.first() else {
+        return Ok(None);
+    };
+    let track = (first_segment.stream_id, first_segment.channel_index);
+    // shortcut: correction windows carry no track id, so multi-track sessions use
+    // the full decode fallback; add per-track windows before optimising multi-track.
+    if segments
+        .iter()
+        .any(|segment| (segment.stream_id, segment.channel_index) != track)
+    {
+        return Ok(None);
+    }
+    let Some(max_end) = segments.iter().map(|segment| segment.end_sample).max() else {
+        return Ok(None);
+    };
+    if start_sample >= max_end {
+        return Ok(None);
+    }
+    let end_clamped = end_sample.min(max_end);
+    if end_clamped <= start_sample {
+        return Ok(None);
+    }
+    let padding = CORRECTION_CACHE_PADDING_MS.saturating_mul(16);
+    let padded_start = start_sample.saturating_sub(padding);
+    let padded_end = end_clamped.saturating_add(padding).min(max_end);
+    let selected: Vec<&SessionAudioCacheSegment> = segments
+        .iter()
+        .filter(|segment| segment.end_sample > padded_start && segment.start_sample < padded_end)
+        .collect();
+    let Some(first) = selected.first().copied() else {
+        return Ok(None);
+    };
+    if first.start_sample > start_sample {
+        return Ok(None);
+    }
+    let mut expected = first.end_sample;
+    for segment in selected.iter().skip(1) {
+        if segment.start_sample != expected {
+            return Ok(None);
+        }
+        expected = segment.end_sample;
+    }
+    let Some(last) = selected.last().copied() else {
+        return Ok(None);
+    };
+    if last.end_sample < end_clamped {
+        return Ok(None);
+    }
+    let offset = first.start_sample;
+    let mut pcm = Vec::new();
+    for segment in &selected {
+        let Ok(mut reader) = audio_store.get(&segment.object_key).await else {
+            return Ok(None);
+        };
+        let mut bytes = Vec::new();
+        if tokio::io::AsyncReadExt::read_to_end(&mut reader, &mut bytes)
+            .await
+            .is_err()
+        {
+            return Ok(None);
+        }
+        let expected_len = segment.end_sample.saturating_sub(segment.start_sample);
+        if bytes.len() % 2 != 0 || u64::try_from(bytes.len() / 2).ok() != Some(expected_len) {
+            return Ok(None);
+        }
+        pcm.extend(
+            bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|pair| i16::from_le_bytes(*pair)),
+        );
+    }
+    let slice_start = usize::try_from(start_sample.saturating_sub(offset)).unwrap_or(usize::MAX);
+    let slice_end = usize::try_from(end_clamped.saturating_sub(offset)).unwrap_or(usize::MAX);
+    if slice_start >= slice_end || slice_end > pcm.len() {
+        return Ok(None);
+    }
+    Ok(Some(pcm[slice_start..slice_end].to_vec()))
 }
 
 async fn decode_session_chunks(chunks: &[Vec<u8>], media_type: &str) -> Result<Vec<i16>, String> {

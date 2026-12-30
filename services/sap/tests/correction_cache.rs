@@ -1,18 +1,28 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::io;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
-use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
-use sap_domain::{DraftMode, Transcript};
+use sap_audio_store::{
+    AudioMetadata, AudioStore, AudioStoreError, AudioStoreRegistry, ByteStream, LocalAudioStore,
+};
+use sap_domain::{DraftMode, Transcript, TranscriptStatus, Utterance, Word};
 use sap_processing::{
-    AudioInput, StreamEvent, StreamingSession, TranscribeError, TranscribePolicy, Transcriber,
+    AudioInput, StreamEvent, StreamingAudioDecoder, StreamingSession, TranscribeError,
+    TranscribePolicy, Transcriber, pcm16k_to_wav,
 };
 use sap_server::api;
+use sap_server::correction::CorrectionHandler;
 use sap_store::Store;
 use serde_json::{Value, json};
+use tokio::io::{AsyncRead, ReadBuf};
 use tokio_tungstenite::tungstenite::Message;
+use uuid::Uuid;
 
 static TEST_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
 
@@ -312,6 +322,569 @@ async fn live_stream_caches_contiguous_webm_pcm_across_reconnect_and_restart() {
     }
     assert_eq!(expected_start, u64::try_from(expected.len()).unwrap());
     assert_eq!(cached, expected);
+    let cache_keys: Vec<String> = segments
+        .iter()
+        .map(|segment| segment.object_key.clone())
+        .collect();
+    let recording = store
+        .get_recording_by_session(sap_server::auth::LOCAL_OWNER, session)
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    let http = format!("http://{}", base.trim_start_matches("ws://"));
+    let response = reqwest::Client::new()
+        .delete(format!("{http}/v1/recordings/{recording}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::NO_CONTENT);
+    assert!(
+        store
+            .list_session_audio_cache(sap_server::auth::LOCAL_OWNER, session)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    for key in &cache_keys {
+        assert!(
+            matches!(local.head(key).await, Err(AudioStoreError::NotFound(_))),
+            "cache object {key} must be deleted with the session"
+        );
+    }
     server.abort();
+    let _ = tokio::fs::remove_dir_all(root).await;
+}
+
+#[derive(Clone)]
+struct CountingStore {
+    inner: Arc<LocalAudioStore>,
+    bytes_read: Arc<AtomicU64>,
+    get_calls: Arc<AtomicUsize>,
+    keys_read: Arc<Mutex<Vec<String>>>,
+}
+
+impl CountingStore {
+    fn new(inner: Arc<LocalAudioStore>) -> Self {
+        Self {
+            inner,
+            bytes_read: Arc::new(AtomicU64::new(0)),
+            get_calls: Arc::new(AtomicUsize::new(0)),
+            keys_read: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn reset(&self) {
+        self.bytes_read.store(0, Ordering::SeqCst);
+        self.get_calls.store(0, Ordering::SeqCst);
+        self.keys_read.lock().unwrap().clear();
+    }
+
+    fn bytes_read(&self) -> u64 {
+        self.bytes_read.load(Ordering::SeqCst)
+    }
+
+    fn get_calls(&self) -> usize {
+        self.get_calls.load(Ordering::SeqCst)
+    }
+
+    fn keys_read(&self) -> Vec<String> {
+        self.keys_read.lock().unwrap().clone()
+    }
+}
+
+struct CountingReader {
+    inner: ByteStream,
+    bytes_read: Arc<AtomicU64>,
+}
+
+impl AsyncRead for CountingReader {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let result = Pin::new(&mut self.inner).poll_read(cx, buf);
+        if let Poll::Ready(Ok(())) = &result {
+            let read = buf.filled().len().saturating_sub(before);
+            if read > 0 {
+                self.bytes_read.fetch_add(read as u64, Ordering::SeqCst);
+            }
+        }
+        result
+    }
+}
+
+#[async_trait]
+impl AudioStore for CountingStore {
+    async fn put(
+        &self,
+        key: &str,
+        reader: &mut (dyn AsyncRead + Unpin + Send),
+    ) -> Result<AudioMetadata, AudioStoreError> {
+        self.inner.put(key, reader).await
+    }
+
+    async fn get(&self, key: &str) -> Result<ByteStream, AudioStoreError> {
+        self.get_calls.fetch_add(1, Ordering::SeqCst);
+        self.keys_read.lock().unwrap().push(key.to_owned());
+        let inner = self.inner.get(key).await?;
+        Ok(Box::new(CountingReader {
+            inner,
+            bytes_read: Arc::clone(&self.bytes_read),
+        }))
+    }
+
+    async fn head(&self, key: &str) -> Result<AudioMetadata, AudioStoreError> {
+        self.inner.head(key).await
+    }
+
+    async fn delete(&self, key: &str) -> Result<(), AudioStoreError> {
+        self.inner.delete(key).await
+    }
+}
+
+#[derive(Clone)]
+struct CapturingCorrector {
+    calls: Arc<Mutex<Vec<Vec<u8>>>>,
+}
+
+#[async_trait]
+impl Transcriber for CapturingCorrector {
+    async fn transcribe(
+        &self,
+        audio: AudioInput<'_>,
+        _policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        self.calls.lock().unwrap().push(audio.bytes.to_vec());
+        let words: Vec<Word> = "hello world hello world hello world hello world hello world"
+            .split_whitespace()
+            .enumerate()
+            .map(|(index, word)| Word {
+                id: Uuid::new_v4(),
+                start_ms: index as u64 * 100,
+                end_ms: index as u64 * 100 + 100,
+                text: word.to_owned(),
+                confidence: Some(1.0),
+                estimated: false,
+            })
+            .collect();
+        Ok(Transcript {
+            status: TranscriptStatus::Final,
+            language: Some("en".into()),
+            utterances: vec![Utterance {
+                id: Uuid::new_v4(),
+                start_ms: 0,
+                end_ms: words.len() as u64 * 100,
+                text: "hello world hello world hello world hello world hello world".into(),
+                speaker: None,
+                words,
+                agreement_score: None,
+                flagged_for_review: false,
+                contested_spans: Vec::new(),
+                keyterms: Vec::new(),
+            }],
+            model_provenance: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
+        })
+    }
+}
+
+fn turn_policy(turn_count: u32) -> Value {
+    json!({"rolling_correction": {
+        "enabled": true,
+        "mode": "turn_count",
+        "turn_count": turn_count
+    }})
+}
+
+fn correction_turn(start_ms: u64, end_ms: u64) -> Utterance {
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    Utterance {
+        id: Uuid::new_v4(),
+        start_ms,
+        end_ms,
+        text: "helo world".into(),
+        speaker: None,
+        words: vec![
+            Word {
+                id: first,
+                start_ms,
+                end_ms: start_ms + (end_ms - start_ms) / 2,
+                text: "helo".into(),
+                confidence: Some(0.9),
+                estimated: false,
+            },
+            Word {
+                id: second,
+                start_ms: start_ms + (end_ms - start_ms) / 2,
+                end_ms,
+                text: "world".into(),
+                confidence: Some(0.9),
+                estimated: false,
+            },
+        ],
+        agreement_score: None,
+        flagged_for_review: false,
+        contested_spans: Vec::new(),
+        keyterms: Vec::new(),
+    }
+}
+
+fn handler(
+    store: &Store,
+    counting: &CountingStore,
+    corrector: &CapturingCorrector,
+) -> CorrectionHandler {
+    let stores: HashMap<String, Arc<dyn AudioStore>> = HashMap::from([(
+        "local".to_owned(),
+        Arc::new(counting.clone()) as Arc<dyn AudioStore>,
+    )]);
+    CorrectionHandler {
+        store: store.clone(),
+        audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        transcriber: Arc::new(corrector.clone()),
+    }
+}
+
+async fn seed_cache(
+    store: &Store,
+    counting: &CountingStore,
+    session: sap_domain::SessionId,
+    pcm: &[i16],
+) {
+    const SEGMENT_SAMPLES: usize = 16_000;
+    for (index, segment) in pcm.chunks(SEGMENT_SAMPLES).enumerate() {
+        let start_sample = index as u64 * SEGMENT_SAMPLES as u64;
+        let end_sample = start_sample + segment.len() as u64;
+        let key = format!("sessions/{session}/cache/0/0/{start_sample:020}.pcm");
+        let mut bytes = Vec::with_capacity(segment.len() * 2);
+        for sample in segment {
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        let mut reader: &[u8] = &bytes;
+        counting.put(&key, &mut reader).await.unwrap();
+        store
+            .add_session_audio_cache_segment(
+                sap_server::auth::LOCAL_OWNER,
+                session,
+                0,
+                0,
+                start_sample,
+                end_sample,
+                &key,
+                bytes.len() as i64,
+            )
+            .await
+            .unwrap();
+    }
+}
+
+async fn stream_decode_chunks(chunks: &[Vec<u8>]) -> Vec<i16> {
+    let mut decoder = StreamingAudioDecoder::new().unwrap();
+    let mut pcm = Vec::new();
+    for chunk in chunks {
+        decoder.push_into(chunk, &mut pcm).await.unwrap();
+    }
+    decoder.end_input();
+    while let Some(samples) = decoder.next_pcm().await.unwrap() {
+        pcm.extend(samples);
+    }
+    pcm
+}
+
+async fn add_chunks(
+    store: &Store,
+    counting: &CountingStore,
+    session: sap_domain::SessionId,
+    chunks: &[Vec<u8>],
+) -> Vec<String> {
+    let mut keys = Vec::new();
+    for (index, chunk) in chunks.iter().enumerate() {
+        let key = format!("sessions/{session}/chunks/0/0/{index:020}-test");
+        let mut reader: &[u8] = chunk;
+        counting.put(&key, &mut reader).await.unwrap();
+        store
+            .add_session_chunk(
+                sap_server::auth::LOCAL_OWNER,
+                session,
+                0,
+                0,
+                index as u64,
+                &key,
+                chunk.len() as i64,
+            )
+            .await
+            .unwrap();
+        keys.push(key);
+    }
+    keys
+}
+
+async fn create_correction_session(
+    store: &Store,
+    media_type: &str,
+    policy: Value,
+) -> sap_domain::SessionId {
+    let session = store
+        .create_session(
+            sap_server::auth::LOCAL_OWNER,
+            "local",
+            DraftMode::Server,
+            media_type,
+            policy,
+        )
+        .await
+        .unwrap();
+    store
+        .create_recording(
+            sap_server::auth::LOCAL_OWNER,
+            session,
+            sap_domain::RecordingSource::Live,
+            None,
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+    session
+}
+
+async fn correction_payloads(store: &Store, session: sap_domain::SessionId) -> Vec<Value> {
+    let recording = store
+        .get_recording_by_session(sap_server::auth::LOCAL_OWNER, session)
+        .await
+        .unwrap()
+        .unwrap()
+        .id;
+    store
+        .list_recording_events(sap_server::auth::LOCAL_OWNER, recording, 0, 100)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.event_type == "correction")
+        .map(|event| event.payload)
+        .collect()
+}
+
+async fn reset_window(store: &Store, window_id: Uuid) {
+    sqlx::query(
+        "UPDATE correction_windows SET status = 'pending', lease_owner = NULL, \
+         lease_expires_at = NULL, attempts = 0, spans = NULL WHERE id = $1",
+    )
+    .bind(window_id)
+    .execute(store.pool())
+    .await
+    .unwrap();
+}
+
+async fn assert_cached_matches_fallback(media_type: &str, chunks: Vec<Vec<u8>>) {
+    let (_guard, store, _db_lock) = test_store().await;
+    let root = std::env::temp_dir().join(format!(
+        "sap-correction-cache-parity-{media_type}-{}",
+        Uuid::new_v4()
+    ));
+    let local = Arc::new(LocalAudioStore::new(&root));
+    let counting = CountingStore::new(local.clone());
+    let session = create_correction_session(&store, media_type, turn_policy(5)).await;
+    add_chunks(&store, &counting, session, &chunks).await;
+    let expected = stream_decode_chunks(&chunks).await;
+    assert!(expected.len() >= 80_000);
+    seed_cache(&store, &counting, session, &expected).await;
+    let turns: Vec<Utterance> = (0..5)
+        .map(|index| correction_turn(index * 1_000, index * 1_000 + 1_000))
+        .collect();
+    let windows = store
+        .record_live_turns(sap_server::auth::LOCAL_OWNER, session, &turns)
+        .await
+        .unwrap();
+    assert_eq!(windows.len(), 1);
+
+    let cache_corrector = CapturingCorrector {
+        calls: Arc::new(Mutex::new(Vec::new())),
+    };
+    counting.reset();
+    let first_handler = handler(&store, &counting, &cache_corrector);
+    assert!(
+        first_handler
+            .process_next("worker-cache", Duration::from_secs(10))
+            .await
+            .unwrap()
+    );
+    let cache_wavs = cache_corrector.calls.lock().unwrap().clone();
+    assert_eq!(cache_wavs.len(), 1);
+    assert!(
+        counting
+            .keys_read()
+            .iter()
+            .all(|key| key.contains("/cache/")),
+        "cached correction must not read original chunks: {:?}",
+        counting.keys_read()
+    );
+    let cache_bytes = counting.bytes_read();
+    let total_cache_bytes: u64 = store
+        .list_session_audio_cache(sap_server::auth::LOCAL_OWNER, session)
+        .await
+        .unwrap()
+        .iter()
+        .map(|segment| u64::try_from(segment.size_bytes).unwrap())
+        .sum();
+    assert!(
+        cache_bytes < total_cache_bytes,
+        "expected partial cache read"
+    );
+    let cache_events = correction_payloads(&store, session).await;
+    assert_eq!(cache_events.len(), 1);
+    let cache_spans = cache_events[0]["spans"].clone();
+    assert!(!cache_spans.as_array().unwrap().is_empty());
+
+    // Remove a middle cache segment and rerun the same window with a new worker:
+    // correction must detect the gap and fall back to full decode with identical results.
+    sqlx::query("DELETE FROM session_audio_cache WHERE session_id = $1 AND start_sample = 16000")
+        .bind(session.0)
+        .execute(store.pool())
+        .await
+        .unwrap();
+    reset_window(&store, windows[0]).await;
+    let fallback_corrector = CapturingCorrector {
+        calls: Arc::new(Mutex::new(Vec::new())),
+    };
+    counting.reset();
+    let restarted_handler = handler(&store, &counting, &fallback_corrector);
+    assert!(
+        restarted_handler
+            .process_next("worker-fallback", Duration::from_secs(10))
+            .await
+            .unwrap()
+    );
+    let fallback_wavs = fallback_corrector.calls.lock().unwrap().clone();
+    assert_eq!(fallback_wavs, cache_wavs);
+    assert!(
+        counting
+            .keys_read()
+            .iter()
+            .any(|key| key.contains("/chunks/")),
+        "gapped cache must fall back to original chunks"
+    );
+    let events = correction_payloads(&store, session).await;
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[1]["spans"], cache_spans);
+    assert_eq!(events[1]["window"], cache_events[0]["window"]);
+    let _ = tokio::fs::remove_dir_all(root).await;
+}
+
+#[tokio::test]
+async fn cached_correction_matches_fallback_for_webm_opus() {
+    let compressed =
+        include_bytes!("../../../crates/sap-processing/tests/fixtures/batch_tone.webm");
+    let chunks: Vec<Vec<u8>> = compressed.chunks(4096).map(<[u8]>::to_vec).collect();
+    assert_cached_matches_fallback("audio/webm", chunks).await;
+}
+
+#[tokio::test]
+async fn cached_correction_matches_fallback_for_pcm_wav() {
+    let samples: Vec<i16> = (0..192_000_i32)
+        .map(|index| ((index % 32_000) - 16_000) as i16)
+        .collect();
+    let wav = pcm16k_to_wav(&samples).unwrap();
+    let chunks: Vec<Vec<u8>> = wav.chunks(48_000).map(<[u8]>::to_vec).collect();
+    assert!(chunks.len() >= 2);
+    assert!(chunks[0].starts_with(b"RIFF"));
+    assert_cached_matches_fallback("audio/wav", chunks).await;
+}
+
+#[tokio::test]
+async fn early_and_late_windows_read_about_the_same_cached_bytes() {
+    let (_guard, store, _db_lock) = test_store().await;
+    let root = std::env::temp_dir().join(format!("sap-correction-cache-long-{}", Uuid::new_v4()));
+    let local = Arc::new(LocalAudioStore::new(&root));
+    let counting = CountingStore::new(local);
+    let session = create_correction_session(&store, "audio/webm", turn_policy(20)).await;
+    const SECONDS: usize = 180;
+    let pcm: Vec<i16> = (0..SECONDS * 16_000)
+        .map(|index| (index % 500) as i16)
+        .collect();
+    seed_cache(&store, &counting, session, &pcm).await;
+    let early_turns: Vec<Utterance> = (0..20)
+        .map(|index| correction_turn(index * 1_000, index * 1_000 + 1_000))
+        .collect();
+    assert_eq!(
+        store
+            .record_live_turns(sap_server::auth::LOCAL_OWNER, session, &early_turns)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    let late_turns: Vec<Utterance> = (0..20)
+        .map(|index| correction_turn(150_000 + index * 1_000, 151_000 + index * 1_000))
+        .collect();
+    assert_eq!(
+        store
+            .record_live_turns(sap_server::auth::LOCAL_OWNER, session, &late_turns)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let early_corrector = CapturingCorrector {
+        calls: Arc::new(Mutex::new(Vec::new())),
+    };
+    counting.reset();
+    let early_handler = handler(&store, &counting, &early_corrector);
+    assert!(
+        early_handler
+            .process_next("worker-early", Duration::from_secs(10))
+            .await
+            .unwrap()
+    );
+    let early_bytes = counting.bytes_read();
+    let early_keys = counting.keys_read();
+    assert!(early_bytes > 0);
+    assert!(
+        early_keys.iter().all(|key| key.contains("/cache/")),
+        "{early_keys:?}"
+    );
+
+    // A fresh correction worker instance mid-session still reads only cache for the late window.
+    let late_corrector = CapturingCorrector {
+        calls: Arc::new(Mutex::new(Vec::new())),
+    };
+    counting.reset();
+    let late_handler = handler(&store, &counting, &late_corrector);
+    assert!(
+        late_handler
+            .process_next("worker-late", Duration::from_secs(10))
+            .await
+            .unwrap()
+    );
+    let late_bytes = counting.bytes_read();
+    let late_keys = counting.keys_read();
+    assert!(late_bytes > 0);
+    assert!(
+        late_keys.iter().all(|key| key.contains("/cache/")),
+        "{late_keys:?}"
+    );
+    let total_cache_bytes = u64::try_from(SECONDS).unwrap() * 16_000 * 2;
+    assert!(early_bytes < total_cache_bytes / 4);
+    assert!(late_bytes < total_cache_bytes / 4);
+    let diff = early_bytes.abs_diff(late_bytes);
+    assert!(
+        diff <= 2 * 16_000 * 2,
+        "early={early_bytes} late={late_bytes} diff={diff}"
+    );
+    assert!(
+        counting.get_calls() < SECONDS,
+        "late window read {} objects",
+        counting.get_calls()
+    );
+    let early_wav = early_corrector.calls.lock().unwrap()[0].clone();
+    let late_wav = late_corrector.calls.lock().unwrap()[0].clone();
+    assert_eq!(early_wav.len(), 44 + 20 * 16_000 * 2);
+    assert_eq!(late_wav.len(), 44 + 20 * 16_000 * 2);
     let _ = tokio::fs::remove_dir_all(root).await;
 }

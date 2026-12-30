@@ -175,12 +175,14 @@ user_id_column = "user_id"
 audio_snippet_column = "audio"
 ```
 
-- `roles` is any combination of `api`, `live`, `correction`, and `recordings`; omitted
-  means all four in one process for local use. Legacy `worker` expands to
-  `correction,recordings`. `api` and `live` serve HTTP/WebSocket endpoints so a split
-  deployment can give live its own Service; live provisional transcription only runs when
-  the `live` role is enabled. A local process can run everything; production can deploy
-  each role on its own machines. GPU speech models (`backend = "transcribe_cpp"` in manifests) run
+- `roles` is any combination of `api`, `api-only`, `live`, `correction`, and
+  `recordings`; omitted means all four roles (including live) in one process for local
+  use. Legacy `worker` expands to `correction,recordings`, and legacy `api` still implies
+  live processing; use `api-only` (or `api-only,live`) when splitting live onto its own
+  machines so API pods do not transcribe. `api`/`api-only` and `live` serve HTTP/WebSocket
+  endpoints so a split deployment can give live its own Service; live provisional
+  transcription only runs when the `live` role is enabled. A local process can run
+  everything; production can deploy each role on its own machines. GPU speech models (`backend = "transcribe_cpp"` in manifests) run
   in a child process started from the same `sap` binary as `sap gpu-child`; the worker
   parent never calls the C++ library. Child crashes are retried clip-by-clip (a clip that
   crashes twice fails without another retry), repeated crashes open a circuit breaker and
@@ -317,7 +319,8 @@ audio_snippet_column = "audio"
   `SAP_ROLLING_CORRECTION_MAX_CONCURRENCY`, or `correction.concurrency` /
   `worker.rolling_correction_concurrency`) caps concurrent rolling-correction workers;
   default 1. `SAP_CORRECTION_MAX_PENDING` (or `correction.max_pending`, default 64, 0 =
-  unlimited) skips new windows once that many correction windows are pending/leased, and
+  unlimited) skips new windows once that many correction windows are pending/active for
+  the same tenant+app, so one tenant's backlog cannot starve another, and
   `SAP_CORRECTION_MAX_AGE_MS` (or `correction.max_age_ms`, default 30000, 0 disables)
   skips too-late windows before decoding or calling the model. Corrections run in their
   own role pool and use the configured model pipeline, `SAP_ASR_PRIMARY_URL`, or the live
@@ -326,7 +329,10 @@ audio_snippet_column = "audio"
   `SAP_RECORDINGS_QUEUES` (fallback `SAP_WORKER_QUEUES`) configure the recordings worker
   role. Default queues are `recordings,live-final,default`; uploaded recordings use
   `recordings` priority 0 and the final pass after a live session uses `live-final`
-  priority 2.
+  priority 2. Explicit `SAP_RECORDINGS_QUEUES`/`recordings.queues` are used as given;
+  legacy `SAP_WORKER_QUEUES`/`worker.queues` are expanded to also include `recordings`
+  and `live-final` so old queue overrides keep processing new work. Queue names must be
+  1-64 characters from letters, digits, `.`, `_`, or `-`.
 - `SAP_LIVE_MAX_SESSIONS` (or `[live] max_sessions`, default 64, 0 = unlimited) caps
   active live WebSocket sessions per process; over-limit creation/attach returns `503`
   with `live capacity is full` instead of slowing existing sessions. Sessions already

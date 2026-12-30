@@ -30,11 +30,17 @@ session/job policy fields `queue` and `priority` still override these defaults. 
 transcription work inherits its job's queue and priority.
 
 Rolling correction does not enter the work queue. It has its own role pool and table;
-new windows are skipped when there are too many pending/leased windows, and late windows
-(age over `SAP_CORRECTION_MAX_AGE_MS`, or a final transcript already exists) are skipped
-before calling the model. Recording backlog therefore cannot make corrections wait in the
-same queue. Recordings workers claim `live-final` before `recordings` because priority is
-compared first within their queue set.
+new windows are skipped when the same tenant+app already has too many pending/active
+windows, and late windows (age over `SAP_CORRECTION_MAX_AGE_MS`, or a final transcript
+already exists) are skipped before calling the model. Expired leases that exhausted
+`max_attempts` are marked `failed` and excluded from pending/running counts before the
+next claim, so they cannot poison capacity or scaling. Recording backlog therefore cannot
+make corrections wait in the same queue. Recordings workers claim `live-final` before
+`recordings` because priority is compared first within their queue set, but claim order
+ages waiting items: each priority point is worth one second of wait time (capped at 60s),
+so a continuous stream of priority-2 live-final work cannot starve priority-0 recordings
+forever. Queue names are restricted to letters, digits, `.`, `_`, and `-`, and metric
+labels are escaped.
 
 Scheduling metrics are exposed on `/metrics` for API, live, correction, and recordings
 roles: `sap_work_waiting_seconds_{sum,count}{class}`, `sap_work_running{class}`,

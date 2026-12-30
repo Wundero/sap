@@ -5,7 +5,7 @@ workloads on any Kubernetes cluster, with EKS/Karpenter examples included. It de
 
 - `api` — the public HTTP/WebSocket `sap-server` process (`SAP_ROLES=api,live` by
   default; set `live.enabled=true` to move live out into its own Deployment/Service with
-  `SAP_ROLES=live`).
+  `SAP_ROLES=api-only` on API and `SAP_ROLES=live` on the live pods).
 - `live` — optional separate live transcription role (`live.enabled=true`,
   `<release>-live` ClusterIP Service, `SAP_LIVE_MAX_SESSIONS` limit, and scaling signal).
   Route live WebSocket traffic to that Service (for example a dedicated Ingress rule or
@@ -120,11 +120,20 @@ gpuWorker:
   scaleToZero: true
 ```
 
-The ScaledObjects scale `live` on `sap_live_active_sessions`, `correction` on
-`sap_correction_pending + sap_correction_running`, and `worker`/`gpuWorker` on
-`sap_work_outstanding{queue=~"recordings|live-final|..."}` (pending plus leased work).
-Recordings workers use `minReplicaCount: 0` when `scaleToZero` is true, so they can scale
-to zero when no recordings are pending or running. Metrics names and limits are listed in
+The ScaledObjects scale `live` on `sum(sap_live_active_sessions)`, `correction` on
+`(max(sap_correction_pending) or vector(0)) + (max(sap_correction_running) or vector(0))`,
+and `worker`/`gpuWorker` on a sum of per-queue `max(sap_work_outstanding{queue="..."})`
+terms generated from the configured effective queues (legacy `worker.queues` /
+`gpuWorker.queues` are expanded with `recordings`/`live-final`). Queue and correction
+gauges read shared Postgres state and are exposed by every `/metrics` endpoint, so `max`
+avoids multiplying them across scraped pods; `or vector(0)` handles scale-from-zero when
+no pod exists. When the worker (or GPU worker) also runs correction, its ScaledObject
+includes a second correction-window trigger. Every role deployment adds default
+`prometheus.io/scrape=true`, `prometheus.io/path=/metrics`, and port annotations (merged
+with `podAnnotations`) so the always-running API and the other roles provide a consistent
+scrape source; adjust annotations if you use a PodMonitor instead. Recordings workers use
+`minReplicaCount: 0` when `scaleToZero` is true, so they can scale to zero when no
+recordings are pending or running. Metrics names and limits are listed in
 [queues-and-retention.md](queues-and-retention.md).
 
 Workers can also be scaled by increasing `worker.concurrency` inside each pod. Model

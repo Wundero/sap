@@ -1,4 +1,19 @@
 {{- if .Values.keda.enabled }}
+{{- $workerQueues := include "sap.workerQueuesCsv" . | splitList "," }}
+{{- $workerQuery := "" }}
+{{- range $index, $queue := $workerQueues }}
+{{- if $index }}{{ $workerQuery = printf "%s + " $workerQuery }}{{ end }}
+{{- $workerQuery = printf "%smax(sap_work_outstanding{queue=\"%s\"})" $workerQuery $queue }}
+{{- end }}
+{{- $gpuQueues := include "sap.gpuWorkerQueuesCsv" . | splitList "," }}
+{{- $gpuQuery := "" }}
+{{- range $index, $queue := $gpuQueues }}
+{{- if $index }}{{ $gpuQuery = printf "%s + " $gpuQuery }}{{ end }}
+{{- $gpuQuery = printf "%smax(sap_work_outstanding{queue=\"%s\"})" $gpuQuery $queue }}
+{{- end }}
+{{- $correctionQuery := "(max(sap_correction_pending) or vector(0)) + (max(sap_correction_running) or vector(0))" }}
+{{- $workerHasCorrection := not .Values.correction.enabled }}
+{{- $gpuHasCorrection := eq (include "sap.gpuWorkerHasCorrection" .) "true" }}
 {{- if .Values.api.enabled }}
 ---
 apiVersion: keda.sh/v1alpha1
@@ -42,7 +57,7 @@ spec:
       metadata:
         serverAddress: {{ .Values.keda.prometheusAddress | quote }}
         metricName: sap_live_active_sessions
-        query: sum(sap_live_active_sessions)
+        query: 'sum(sap_live_active_sessions) or vector(0)'
         threshold: "1"
         ignoreNullValues: "true"
 {{- end }}
@@ -67,7 +82,7 @@ spec:
       metadata:
         serverAddress: {{ .Values.keda.prometheusAddress | quote }}
         metricName: sap_correction_windows
-        query: sum(sap_correction_pending + sap_correction_running)
+        query: '{{ $correctionQuery }}'
         threshold: "1"
         ignoreNullValues: "true"
 {{- end }}
@@ -92,9 +107,18 @@ spec:
       metadata:
         serverAddress: {{ .Values.keda.prometheusAddress | quote }}
         metricName: sap_recordings_outstanding
-        query: sum(sap_work_outstanding{queue=~"recordings|live-final|default"})
+        query: '({{ $workerQuery }}) or vector(0)'
         threshold: "1"
         ignoreNullValues: "true"
+    {{- if $workerHasCorrection }}
+    - type: prometheus
+      metadata:
+        serverAddress: {{ .Values.keda.prometheusAddress | quote }}
+        metricName: sap_correction_windows
+        query: '{{ $correctionQuery }}'
+        threshold: "1"
+        ignoreNullValues: "true"
+    {{- end }}
 {{- end }}
 {{- if .Values.gpuWorker.enabled }}
 ---
@@ -117,8 +141,17 @@ spec:
       metadata:
         serverAddress: {{ .Values.keda.prometheusAddress | quote }}
         metricName: sap_gpu_recordings_outstanding
-        query: sum(sap_work_outstanding{queue=~"recordings|live-final|gpu"})
+        query: '({{ $gpuQuery }}) or vector(0)'
         threshold: "1"
         ignoreNullValues: "true"
+    {{- if $gpuHasCorrection }}
+    - type: prometheus
+      metadata:
+        serverAddress: {{ .Values.keda.prometheusAddress | quote }}
+        metricName: sap_gpu_correction_windows
+        query: '{{ $correctionQuery }}'
+        threshold: "1"
+        ignoreNullValues: "true"
+    {{- end }}
 {{- end }}
 {{- end }}

@@ -1,8 +1,10 @@
 # Discoveries — issue #147: separate live and recording scheduling
 
-- **Roles and defaults**: `SAP_ROLES` accepts `api`, `live`, `correction`, and
-  `recordings`. `server.roles` / `SAP_ROLES` unset means all four roles in one process
-  (local use); legacy `worker` expands to `correction,recordings`. `api` and `live` both
+- **Roles and defaults**: `SAP_ROLES` accepts `api`, `api-only`, `live`, `correction`,
+  and `recordings`. `server.roles` / `SAP_ROLES` unset means all four roles in one
+  process (local use); legacy `worker` expands to `correction,recordings`, and legacy
+  `api` implies `live` for compatibility (`api-only` is explicit API without live). `api`
+  and `live` both
   serve HTTP/WebSocket routes so a split deployment can route live WebSockets to its own
   `live` Service; `live` is the only role that creates server-side live provisional
   transcription (`LiveSession`). A live WebSocket attach on a process without `live`

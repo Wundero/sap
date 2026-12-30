@@ -30,7 +30,9 @@ spec:
                 operator: In
                 values:
                   - api
+                  - live
                   - worker
+                  - correction
       ports:
         - protocol: TCP
           port: {{ $svc.port }}

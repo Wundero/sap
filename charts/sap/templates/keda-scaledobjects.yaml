@@ -1,0 +1,124 @@
+{{- if .Values.keda.enabled }}
+{{- if .Values.api.enabled }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ include "sap.fullname" . }}-api
+  labels:
+    {{- include "sap.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  scaleTargetRef:
+    name: {{ include "sap.fullname" . }}-api
+  minReplicaCount: {{ .Values.api.autoscaling.minReplicas }}
+  maxReplicaCount: {{ .Values.api.autoscaling.maxReplicas }}
+  cooldownPeriod: {{ .Values.keda.cooldownPeriod }}
+  pollingInterval: {{ .Values.keda.pollingInterval }}
+  triggers:
+    - type: cpu
+      metricType: Utilization
+      metadata:
+        value: {{ .Values.api.autoscaling.targetCPUUtilizationPercentage | quote }}
+{{- end }}
+{{- if .Values.live.enabled }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ include "sap.fullname" . }}-live
+  labels:
+    {{- include "sap.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: live
+spec:
+  scaleTargetRef:
+    name: {{ include "sap.fullname" . }}-live
+  minReplicaCount: {{ .Values.live.autoscaling.minReplicas }}
+  maxReplicaCount: {{ .Values.live.autoscaling.maxReplicas }}
+  cooldownPeriod: {{ .Values.keda.cooldownPeriod }}
+  pollingInterval: {{ .Values.keda.pollingInterval }}
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: {{ .Values.keda.prometheusAddress | quote }}
+        metricName: sap_live_active_sessions
+        query: sum(sap_live_active_sessions)
+        threshold: "1"
+        ignoreNullValues: "true"
+{{- end }}
+{{- if .Values.correction.enabled }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ include "sap.fullname" . }}-correction
+  labels:
+    {{- include "sap.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: correction
+spec:
+  scaleTargetRef:
+    name: {{ include "sap.fullname" . }}-correction
+  minReplicaCount: {{ .Values.correction.autoscaling.minReplicas }}
+  maxReplicaCount: {{ .Values.correction.autoscaling.maxReplicas }}
+  cooldownPeriod: {{ .Values.keda.cooldownPeriod }}
+  pollingInterval: {{ .Values.keda.pollingInterval }}
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: {{ .Values.keda.prometheusAddress | quote }}
+        metricName: sap_correction_windows
+        query: sum(sap_correction_pending + sap_correction_running)
+        threshold: "1"
+        ignoreNullValues: "true"
+{{- end }}
+{{- if .Values.worker.enabled }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ include "sap.fullname" . }}-worker
+  labels:
+    {{- include "sap.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: worker
+spec:
+  scaleTargetRef:
+    name: {{ include "sap.fullname" . }}-worker
+  minReplicaCount: {{ if .Values.worker.scaleToZero }}0{{ else }}{{ .Values.worker.autoscaling.minReplicas }}{{ end }}
+  maxReplicaCount: {{ .Values.worker.autoscaling.maxReplicas }}
+  cooldownPeriod: {{ .Values.keda.cooldownPeriod }}
+  pollingInterval: {{ .Values.keda.pollingInterval }}
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: {{ .Values.keda.prometheusAddress | quote }}
+        metricName: sap_recordings_outstanding
+        query: sum(sap_work_outstanding{queue=~"recordings|live-final|default"})
+        threshold: "1"
+        ignoreNullValues: "true"
+{{- end }}
+{{- if .Values.gpuWorker.enabled }}
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ include "sap.fullname" . }}-gpu-worker
+  labels:
+    {{- include "sap.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: gpu-worker
+spec:
+  scaleTargetRef:
+    name: {{ include "sap.fullname" . }}-gpu-worker
+  minReplicaCount: {{ if .Values.gpuWorker.scaleToZero }}0{{ else }}1{{ end }}
+  maxReplicaCount: {{ .Values.gpuWorker.autoscaling.maxReplicas }}
+  cooldownPeriod: {{ .Values.keda.cooldownPeriod }}
+  pollingInterval: {{ .Values.keda.pollingInterval }}
+  triggers:
+    - type: prometheus
+      metadata:
+        serverAddress: {{ .Values.keda.prometheusAddress | quote }}
+        metricName: sap_gpu_recordings_outstanding
+        query: sum(sap_work_outstanding{queue=~"recordings|live-final|gpu"})
+        threshold: "1"
+        ignoreNullValues: "true"
+{{- end }}
+{{- end }}

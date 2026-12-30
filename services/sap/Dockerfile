@@ -49,6 +49,6 @@ USER sap
 
 # Worker-only processes do not serve the API or /health.
 HEALTHCHECK --interval=10s --timeout=3s --start-period=15s --retries=5 \
-    CMD case ",${SAP_ROLES:-api,worker}," in *,api,*) port="${SAP_BIND##*:}"; curl -fsS "http://127.0.0.1:${port:-8080}/health" >/dev/null || exit 1 ;; *) exit 0 ;; esac
+    CMD case ",${SAP_ROLES:-api,worker}," in *,api,*|*,live,*) port="${SAP_BIND##*:}"; curl -fsS "http://127.0.0.1:${port:-8080}/health" >/dev/null || exit 1 ;; *) exit 0 ;; esac
 
 ENTRYPOINT ["sap"]

@@ -33,7 +33,7 @@ services:
       dockerfile: services/sap/Dockerfile
     environment:
       DATABASE_URL: postgres://sap:sap@postgres:5432/sap
-      SAP_ROLES: ${SAP_ROLES:-api}
+      SAP_ROLES: ${SAP_ROLES:-api,live}
       SAP_BIND: 0.0.0.0:8080
       SAP_AUDIO_DIR: /var/lib/sap/audio
       SAP_AUTH_MODE: ${SAP_AUTH_MODE:-api_key}

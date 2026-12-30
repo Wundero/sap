@@ -3,8 +3,18 @@
 The Helm chart in [`charts/sap`](../charts/sap) deploys the platform as separate
 workloads on any Kubernetes cluster, with EKS/Karpenter examples included. It deploys:
 
-- `api` — the public HTTP/WebSocket `sap-server` process (`SAP_ROLES=api`).
-- `worker` — the asynchronous `sap-server` process (`SAP_ROLES=worker`).
+- `api` — the public HTTP/WebSocket `sap-server` process (`SAP_ROLES=api,live` by
+  default; set `live.enabled=true` to move live out into its own Deployment/Service with
+  `SAP_ROLES=live`).
+- `live` — optional separate live transcription role (`live.enabled=true`,
+  `<release>-live` ClusterIP Service, `SAP_LIVE_MAX_SESSIONS` limit, and scaling signal).
+  Route live WebSocket traffic to that Service (for example a dedicated Ingress rule or
+  the gateway added by #152) so live processing stays out of API pods.
+- `worker` — the recordings/final-pass `sap-server` process (`SAP_ROLES=recordings` when
+  `correction.enabled=true`, otherwise `recordings,correction`). Exposes `/metrics` on
+  `worker.healthPort` (default 8081 via `SAP_HEALTH_BIND`).
+- `correction` — optional separate rolling-correction role (`correction.enabled=true`,
+  own Deployment, `/metrics`, and correction-window scaling signal).
 - `gpu-worker` — one shared Rust GPU speech worker per machine
   (`sap-server-gpu`, x86-only, GPU request 1), disabled by default and enabled only
   after configuring `gpuWorker.config`/`sapConfig` `[pipeline]` and mounting model
@@ -62,9 +72,10 @@ region = "us-east-1"
 
 ## Separately scaled roles
 
-`api.replicaCount` and `worker.replicaCount` are independent; model services have
-their own `replicaCount` under `modelServices.<name>`. Optional HPA blocks exist for
-API, worker, and each model service:
+`api`, `live`, `correction`, `worker`, and `gpuWorker` have independent replica counts;
+model services have their own `replicaCount` under `modelServices.<name>`. Optional HPA
+blocks exist for each role and accept an optional `autoscaling.metrics` list (default
+CPU utilization), for example a custom metric based on `sap_live_active_sessions`:
 
 ```yaml
 api:
@@ -74,10 +85,47 @@ api:
     minReplicas: 2
     maxReplicas: 10
     targetCPUUtilizationPercentage: 70
+live:
+  enabled: true
+  maxSessions: 64
+  autoscaling:
+    enabled: true
+    minReplicas: 1
+    maxReplicas: 10
+    metrics:
+      - type: External
+        external:
+          metric:
+            name: sap_live_active_sessions
+          target:
+            type: AverageValue
+            averageValue: "1"
+correction:
+  enabled: true
 worker:
   replicaCount: 3
   concurrency: 2
 ```
+
+For per-role signals and recordings scale-to-zero, enable KEDA ScaledObjects (KEDA must
+be installed in the cluster and Prometheus must scrape the role `/metrics` endpoints):
+
+```yaml
+keda:
+  enabled: true
+  prometheusAddress: http://prometheus-server.monitoring.svc:9090
+worker:
+  scaleToZero: true
+gpuWorker:
+  scaleToZero: true
+```
+
+The ScaledObjects scale `live` on `sap_live_active_sessions`, `correction` on
+`sap_correction_pending + sap_correction_running`, and `worker`/`gpuWorker` on
+`sap_work_outstanding{queue=~"recordings|live-final|..."}` (pending plus leased work).
+Recordings workers use `minReplicaCount: 0` when `scaleToZero` is true, so they can scale
+to zero when no recordings are pending or running. Metrics names and limits are listed in
+[queues-and-retention.md](queues-and-retention.md).
 
 Workers can also be scaled by increasing `worker.concurrency` inside each pod. Model
 services scale by replicas (one GPU per replica by default); set
@@ -158,10 +206,11 @@ gpuWorker:
 API readiness uses `/ready`, which becomes `503` immediately on SIGTERM while liveness
 stays `/health`; `shutdown.timeoutSeconds` (default 25) matches the server drain grace
 and `terminationGracePeriodSeconds` defaults to 45 to cover drain plus release work.
-Worker pods have no HTTP listener and therefore no HTTP probes; they drain on SIGTERM.
-The GPU worker enables `SAP_HEALTH_BIND`/`gpuWorker.healthPort` so `/health` liveness
-and `/ready` readiness reflect the GPU child circuit breaker; `/metrics` exposes per-model
-readiness plus restart/crash counters. When clustering is enabled an open circuit sets
+Worker, correction, and GPU worker pods expose `SAP_HEALTH_BIND` on their health port
+(worker/correction `healthPort`, GPU worker `gpuWorker.healthPort`) so `/metrics` is
+available for scraping and scaling; they drain on SIGTERM. The GPU worker `/ready` also
+reflects the GPU child circuit breaker, and its `/metrics` exposes per-model readiness
+plus restart/crash counters alongside the scheduling metrics. When clustering is enabled an open circuit sets
 the node draining so placement and session routing move to healthy nodes.
 
 ## CPU and GPU scheduling with Karpenter on EKS

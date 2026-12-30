@@ -6,7 +6,7 @@ file. Environment variables override file values.
 ```toml
 [server]
 bind = "0.0.0.0:8080"
-roles = ["api", "worker"]
+roles = ["api", "live", "correction", "recordings"] # default all four; legacy "worker" = correction+recordings
 shutdown_timeout_seconds = 25 # handler drain grace before workers release work
 
 [database]
@@ -80,6 +80,7 @@ relay = "default" # or "disabled" for private networks
 
 [live]
 # Live streaming models are configured separately from worker final-pass models.
+max_sessions = 64 # per-process live WebSocket limit (SAP_LIVE_MAX_SESSIONS; 0 = unlimited)
 fallback_url = "ws://onnx-parakeet:8084/stream" # multilingual streaming fallback
 [live.fast_languages]
 en = "ws://asr-live-fast-en:8080/stream"
@@ -95,6 +96,15 @@ max_consecutive_crashes = 3
 max_clip_crashes = 2
 restart_backoff_ms = 100
 # gpu_memory_mb = 24576 # override detected GPU memory for startup fit checks
+
+[recordings]
+concurrency = 2 # recordings/final-pass workers (SAP_RECORDINGS_CONCURRENCY; fallback SAP_WORKER_CONCURRENCY)
+queues = ["recordings", "live-final", "default"] # SAP_RECORDINGS_QUEUES
+
+[correction]
+concurrency = 1 # SAP_CORRECTION_CONCURRENCY (fallback SAP_ROLLING_CORRECTION_CONCURRENCY)
+max_pending = 64 # skip new correction windows when this many are pending/leased (0 = unlimited)
+max_age_ms = 30000 # skip correction windows older than this before calling the model (0 = no age limit)
 
 [worker]
 asr_url = "http://onnx-whisper:8081" # Whisper, weight 0.8
@@ -165,8 +175,12 @@ user_id_column = "user_id"
 audio_snippet_column = "audio"
 ```
 
-- `roles` is `api`, `worker`, or both. A local process can run both; production can deploy
-  the same binary twice. GPU speech models (`backend = "transcribe_cpp"` in manifests) run
+- `roles` is any combination of `api`, `live`, `correction`, and `recordings`; omitted
+  means all four in one process for local use. Legacy `worker` expands to
+  `correction,recordings`. `api` and `live` serve HTTP/WebSocket endpoints so a split
+  deployment can give live its own Service; live provisional transcription only runs when
+  the `live` role is enabled. A local process can run everything; production can deploy
+  each role on its own machines. GPU speech models (`backend = "transcribe_cpp"` in manifests) run
   in a child process started from the same `sap` binary as `sap gpu-child`; the worker
   parent never calls the C++ library. Child crashes are retried clip-by-clip (a clip that
   crashes twice fails without another retry), repeated crashes open a circuit breaker and
@@ -299,11 +313,26 @@ audio_snippet_column = "audio"
 - `SAP_WEIGHT_CACHE_DIR` overrides `models.cache_dir` for verified server model weight
   downloads; `SAP_COMMERCIAL_USE` (`1`/`0`/`true`/`false`/`yes`/`no`) overrides
   `models.commercial_use`.
-- `SAP_ROLLING_CORRECTION_CONCURRENCY` (alias `SAP_ROLLING_CORRECTION_MAX_CONCURRENCY`,
-  or `worker.rolling_correction_concurrency`) caps concurrent rolling-correction
-  re-transcription workers, bounding continuous background GPU load; default 1. Rolling
-  correction uses `SAP_ASR_PRIMARY_URL` when configured, otherwise the live transcriber.
-- `SAP_WORKER_QUEUES` selects queue partitions.
+- `SAP_CORRECTION_CONCURRENCY` (fallback `SAP_ROLLING_CORRECTION_CONCURRENCY` / alias
+  `SAP_ROLLING_CORRECTION_MAX_CONCURRENCY`, or `correction.concurrency` /
+  `worker.rolling_correction_concurrency`) caps concurrent rolling-correction workers;
+  default 1. `SAP_CORRECTION_MAX_PENDING` (or `correction.max_pending`, default 64, 0 =
+  unlimited) skips new windows once that many correction windows are pending/leased, and
+  `SAP_CORRECTION_MAX_AGE_MS` (or `correction.max_age_ms`, default 30000, 0 disables)
+  skips too-late windows before decoding or calling the model. Corrections run in their
+  own role pool and use the configured model pipeline, `SAP_ASR_PRIMARY_URL`, or the live
+  transcriber.
+- `SAP_RECORDINGS_CONCURRENCY` (fallback `SAP_WORKER_CONCURRENCY`) and
+  `SAP_RECORDINGS_QUEUES` (fallback `SAP_WORKER_QUEUES`) configure the recordings worker
+  role. Default queues are `recordings,live-final,default`; uploaded recordings use
+  `recordings` priority 0 and the final pass after a live session uses `live-final`
+  priority 2.
+- `SAP_LIVE_MAX_SESSIONS` (or `[live] max_sessions`, default 64, 0 = unlimited) caps
+  active live WebSocket sessions per process; over-limit creation/attach returns `503`
+  with `live capacity is full` instead of slowing existing sessions. Sessions already
+  streaming keep their permit until disconnect/finalize.
+- `SAP_WORKER_QUEUES` selects legacy/recordings queue partitions; `SAP_RECORDINGS_QUEUES`
+  takes precedence for the recordings role.
 - `SAP_LLM_URL`, `SAP_LLM_MODEL`, `SAP_LLM_API_KEY`, and `SAP_LLM_SYSTEM_PROMPT` configure
   conversation replies.
 - `SAP_WORKER_QUEUES` selects queue partitions (comma-separated).

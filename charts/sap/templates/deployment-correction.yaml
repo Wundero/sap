@@ -1,0 +1,160 @@
+{{- if .Values.correction.enabled }}
+{{- $defaults := include "sap.correctionEnvDefaults" . | fromYaml }}
+{{- $env := mergeOverwrite $defaults (deepCopy (.Values.correction.env | default dict)) }}
+{{- $configMap := include "sap.configMapName" . }}
+{{- $audioClaim := include "sap.audioClaimName" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "sap.fullname" . }}-correction
+  labels:
+    {{- include "sap.commonLabels" . | nindent 4 }}
+    app.kubernetes.io/component: correction
+spec:
+  replicas: {{ .Values.correction.replicaCount }}
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      {{- include "sap.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: correction
+  template:
+    metadata:
+      labels:
+        {{- include "sap.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: correction
+        {{- with .Values.correction.podLabels }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- if .Values.correction.podAnnotations }}
+      annotations:
+        {{- toYaml .Values.correction.podAnnotations | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "sap.serviceAccountName" . }}
+      terminationGracePeriodSeconds: {{ default .Values.shutdown.terminationGracePeriodSeconds .Values.correction.terminationGracePeriodSeconds }}
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 6 }}
+      {{- end }}
+      {{- with .Values.correction.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.correction.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.correction.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.correction.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.correction.topologySpreadConstraints }}
+      topologySpreadConstraints:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.correction.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      containers:
+        - name: correction
+          image: {{ .Values.correction.image.repository }}:{{ .Values.correction.image.tag | default .Chart.AppVersion }}
+          imagePullPolicy: {{ .Values.correction.image.pullPolicy }}
+          ports:
+            - name: health
+              containerPort: {{ .Values.correction.healthPort | default 8081 }}
+              protocol: TCP
+          env:
+            {{- range $name := keys $env | sortAlpha }}
+            - name: {{ $name }}
+              value: {{ index $env $name | toString | quote }}
+            {{- end }}
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sap.secretName" . }}
+                  key: {{ index .Values.secrets.keys "databaseUrl" | quote }}
+            - name: SAP_WORKER_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sap.secretName" . }}
+                  key: {{ index .Values.secrets.keys "workerKey" | quote }}
+                  optional: true
+            - name: SAP_INTERNAL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sap.secretName" . }}
+                  key: {{ index .Values.secrets.keys "internalToken" | quote }}
+                  optional: true
+            - name: SAP_WEBHOOK_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "sap.secretName" . }}
+                  key: {{ index .Values.secrets.keys "webhookEncryptionKey" | quote }}
+                  optional: true
+            {{- if .Values.correction.workerId }}
+            - name: SAP_WORKER_ID
+              value: {{ .Values.correction.workerId | quote }}
+            {{- else }}
+            - name: SAP_WORKER_ID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            {{- end }}
+            {{- with .Values.correction.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.correction.envFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          resources:
+            {{- toYaml .Values.correction.resources | nindent 12 }}
+          {{- with .Values.correction.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with .Values.correction.lifecycle }}
+          lifecycle:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if or $configMap $audioClaim .Values.correction.volumeMounts }}
+          volumeMounts:
+            {{- if $configMap }}
+            - name: sap-config
+              mountPath: {{ .Values.sapConfig.mountPath | quote }}
+              readOnly: true
+            {{- end }}
+            {{- if $audioClaim }}
+            - name: sap-audio
+              mountPath: {{ .Values.audio.dir | quote }}
+            {{- end }}
+            {{- with .Values.correction.volumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- end }}
+      {{- if or $configMap $audioClaim .Values.correction.volumes }}
+      volumes:
+        {{- if $configMap }}
+        - name: sap-config
+          configMap:
+            name: {{ $configMap }}
+        {{- end }}
+        {{- if $audioClaim }}
+        - name: sap-audio
+          persistentVolumeClaim:
+            claimName: {{ $audioClaim }}
+        {{- end }}
+        {{- with .Values.correction.volumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      {{- end }}
+{{- end }}

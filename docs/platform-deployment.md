@@ -24,15 +24,23 @@ containers report healthy without opening an HTTP port.
 
 The same binary and image select roles with `SAP_ROLES`:
 
-- `SAP_ROLES=api` — public HTTP/WebSocket API and live processing, listening on
-  `SAP_BIND` (default `0.0.0.0:8080`).
-- `SAP_ROLES=worker` — claims and executes asynchronous work. Requires an active worker
-  credential in `SAP_WORKER_KEY` and either a model pipeline or at least one ASR URL
-  (`SAP_ASR_URL`, `SAP_ASR_PRIMARY_URL`, or `SAP_ASR_TERTIARY_URL`). GPU speech models
+- `SAP_ROLES=api` — public HTTP/WebSocket API without server-side live transcription,
+  listening on `SAP_BIND` (default `0.0.0.0:8080`).
+- `SAP_ROLES=live` — live WebSocket transcription role (also serves the HTTP/WebSocket
+  router so it can have its own Service); bounded by `SAP_LIVE_MAX_SESSIONS`.
+- `SAP_ROLES=correction` — rolling-correction role with its own concurrency, pending, and
+  age limits.
+- `SAP_ROLES=recordings` — claims and executes recordings/final-pass work (`recordings`
+  priority 0, `live-final` priority 2) using `SAP_RECORDINGS_CONCURRENCY` and
+  `SAP_RECORDINGS_QUEUES`. Worker roles require an active worker credential in
+  `SAP_WORKER_KEY` and either a model pipeline or at least one ASR URL (`SAP_ASR_URL`,
+  `SAP_ASR_PRIMARY_URL`, or `SAP_ASR_TERTIARY_URL`). GPU speech models
   (`backend = "transcribe_cpp"`) run inside a child process (`sap gpu-child`) started by
   the same worker binary; GPU images are x86-only, and `SAP_HEALTH_BIND` exposes
-  `/health`, `/ready`, and `/metrics` for worker-only deployments.
-- `SAP_ROLES=api,worker` — both roles in one process.
+  `/health`, `/ready`, and `/metrics` for worker roles.
+- `SAP_ROLES` unset — all four roles in one process for local use;
+  `SAP_ROLES=api,live,correction,recordings` is equivalent. Legacy `worker` expands to
+  `correction,recordings`.
 
 ## Image architectures
 
@@ -89,7 +97,7 @@ The Compose bootstrap flow below sets both variables automatically.
 |---|---|---|---|
 | `postgres` | default | `5432` | Postgres 16 with pgvector |
 | `s3` | default | `8333` | SeaweedFS S3-compatible store |
-| `sap-server` | default | `8080` | API role by default; override `SAP_ROLES` to add the worker |
+| `sap-server` | default | `8080` | API+live roles by default; override `SAP_ROLES` to add worker roles |
 | `onnx-whisper` | `asr` | `127.0.0.1:8081` | CPU Whisper ONNX model |
 | `onnx-parakeet` | `asr` | `127.0.0.1:8084` | CPU Parakeet ONNX model |
 | `onnx-diarization` | `diarization` | `127.0.0.1:8082` | CPU diarization and embeddings |
@@ -158,8 +166,8 @@ Jobs using the GPU pipeline are submitted to the `gpu` queue
 (`POST /v1/jobs` with `"queue": "gpu"`); the worker's `SAP_WORKER_QUEUES` defaults to
 `gpu` in both Compose and Helm.
 
-The default `SAP_ROLES=api` keeps the core stack startable before a worker credential
-exists. After creating a worker key as shown below, enable the worker role with the same
+The default `SAP_ROLES=api,live` keeps the core stack startable before a worker credential
+exists while live transcription stays enabled. After creating a worker key as shown below, enable the worker role with the same
 model profile and env-file arguments as the stack you started; for the full stack:
 
 ```bash

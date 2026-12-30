@@ -345,6 +345,7 @@ async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String>
         compliance: sap_server::compliance::RuntimeCompliance::default(),
         speech_second_check: Default::default(),
         audit: Default::default(),
+        scheduling: Default::default(),
         shutdown: shutdown.clone(),
     });
     let api_listener = tokio::net::TcpListener::bind("127.0.0.1:0")

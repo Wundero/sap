@@ -68,6 +68,10 @@ spec:
         - name: worker
           image: {{ .Values.worker.image.repository }}:{{ .Values.worker.image.tag | default .Chart.AppVersion }}
           imagePullPolicy: {{ .Values.worker.image.pullPolicy }}
+          ports:
+            - name: health
+              containerPort: {{ .Values.worker.healthPort | default 8081 }}
+              protocol: TCP
           env:
             {{- range $name := keys $env | sortAlpha }}
             - name: {{ $name }}

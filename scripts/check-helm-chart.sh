@@ -37,6 +37,51 @@ grep -q 'requires gpuWorker.config' "$TMP/gpu-misconfigured.err" \
 grep -q 'app.kubernetes.io/component: gpu-worker' "$TMP/eks.yaml" \
   || fail "EKS example gpuWorker deployment missing"
 
+grep -q 'value: "api,live"' "$TMP/default.yaml" || fail "default API role should include live"
+grep -q 'value: "recordings,correction"' "$TMP/default.yaml" || fail "default worker should run recordings and correction"
+grep -q 'SAP_HEALTH_BIND' "$TMP/default.yaml" || fail "worker metrics health bind missing"
+
+cat >"$TMP/role-scaling.yaml" <<'YAML'
+live:
+  enabled: true
+  autoscaling:
+    enabled: true
+    metrics:
+      - type: External
+        external:
+          metric:
+            name: sap_live_active_sessions
+          target:
+            type: AverageValue
+            averageValue: "1"
+correction:
+  enabled: true
+  autoscaling:
+    enabled: true
+worker:
+  autoscaling:
+    enabled: true
+keda:
+  enabled: true
+  prometheusAddress: http://prometheus:9090
+YAML
+"$HELM" template sap "$CHART" -f "$TMP/role-scaling.yaml" > "$TMP/roles.yaml"
+for component in live correction; do
+  grep -q "app.kubernetes.io/component: $component" "$TMP/roles.yaml" \
+    || fail "enabled $component deployment missing"
+done
+grep -q 'value: "api"' "$TMP/roles.yaml" || fail "API role should drop live when live.enabled=true"
+grep -q 'value: "live"' "$TMP/roles.yaml" || fail "live role env missing"
+grep -q 'value: "correction"' "$TMP/roles.yaml" || fail "correction role env missing"
+grep -q 'value: "recordings"' "$TMP/roles.yaml" || fail "recordings role env missing"
+grep -q 'name: sap-live' "$TMP/roles.yaml" || fail "live Service missing"
+grep -q 'kind: ScaledObject' "$TMP/roles.yaml" || fail "KEDA ScaledObjects missing"
+grep -q 'minReplicaCount: 0' "$TMP/roles.yaml" || fail "recordings scale-to-zero missing"
+grep -q 'sap_work_outstanding' "$TMP/roles.yaml" || fail "recordings queue scaling signal missing"
+grep -q 'sap_correction_pending' "$TMP/roles.yaml" || fail "correction scaling signal missing"
+grep -q 'sap_live_active_sessions' "$TMP/roles.yaml" || fail "live scaling signal missing"
+grep -q 'name: sap_live_active_sessions' "$TMP/roles.yaml" || fail "live HPA custom metric missing"
+
 cat >"$TMP/shared-sap-config.yaml" <<'YAML'
 gpuWorker:
   enabled: true

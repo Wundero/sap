@@ -46,19 +46,19 @@
 - `Claim` gains `queue: String` and `wait: Duration`.
 - `CorrectionWindowRecord` gains `age_ms: i64`; `Store::skip_correction_window(id, worker, reason)` marks a leased window skipped; `Store::record_live_turns_limited(owner, session, utterances, max_pending: Option<usize>) -> Result<CorrectionEnqueueOutcome, StoreError>` with `windows: Vec<Uuid>` and `skipped: usize`.
 
-- [ ] **Step 1: Write failing store/domain tests**
+- [x] **Step 1: Write failing store/domain tests**
   - `live_final_assembly_uses_high_priority_queue_and_upload_uses_recordings`: create live recording session with a chunk and `close_session`, assert job/work queue `live-final` priority 2; create upload recording session, assert `recordings` priority 0; claim both with a recordings worker configured queues `["recordings","live-final"]` and assert live-final first; complete assembly and assert successor transcribe inherits queue/priority.
   - `queue_depths_and_correction_counts_report_pending_work`: enqueue jobs/window, assert maps/counts.
   - `correction_capacity_limit_skips_new_windows`: `record_live_turns_limited(..., Some(1))` returns one skipped window and stores a skipped row.
   - `correction_skip_reason_and_age_recorded`: claim window after updating `created_at`, assert `age_ms` and `skip_correction_window` sets status skipped.
-- [ ] **Step 2: Run tests** `TEST_DATABASE_URL=postgres://sap:sap@localhost:5432/sap_test cargo test -p sap-store` and confirm failures.
-- [ ] **Step 3: Implement minimal domain/store changes**
+- [x] **Step 2: Run tests** `TEST_DATABASE_URL=postgres://sap:sap@localhost:5432/sap_test cargo test -p sap-store` and confirm failures.
+- [x] **Step 3: Implement minimal domain/store changes**
   - Add queue constants/`queue_priority`; derive assembly/retranscribe defaults from recording source when policy does not set queue/priority; keep policy overrides.
   - Add `Claim.queue`, `Claim.wait` from SQL `RETURNING w.queue` and `GREATEST(0, EXTRACT(EPOCH FROM (now() - w.available_at)))`.
   - Add queue depth and correction count queries; add `CorrectionWindowCounts`.
   - Add age to correction claim SQL; add `skip_correction_window`, `record_live_turns_limited` with skipped insert when at capacity; existing `record_live_turns` delegates with `None`.
-- [ ] **Step 4: Run store tests** and fix compile/callers.
-- [ ] **Step 5: Commit** `feat(store): route recording work into priority queues and bound corrections`.
+- [x] **Step 4: Run store tests** and fix compile/callers.
+- [x] **Step 5: Commit** `feat(store): route recording work into priority queues and bound corrections`.
 
 ### Task 2: Scheduling roles, admission, and metrics module
 
@@ -74,11 +74,11 @@
 - `WorkMetrics`: `record_wait`, `start_run() -> RunGuard`, `record_skip(class, reason)`, `prometheus_text()`; `SchedulingState` holds `roles`, `live_enabled`, live admission `limit/active`, correction limits (`max_age_ms`, `max_pending`), and `metrics`; methods `try_acquire_live()`, `live_available()`, `live_active_sessions()`, `record_live_capacity_refusal()`, `prometheus_text()`.
 - `Config` gains `roles: Roles`, `live: bool`, `correction: bool`, `recordings: bool` (existing `api` = api||live HTTP listener, `worker` = correction||recordings), `live_max_sessions: usize` (default 64, env `SAP_LIVE_MAX_SESSIONS`, file `[live] max_sessions`), `recordings_concurrency`, `recordings_queues` (default `["recordings","live-final","default"]`), `correction_max_pending` (default 64, env `SAP_CORRECTION_MAX_PENDING`), `correction_max_age_ms` (default 30000, env `SAP_CORRECTION_MAX_AGE_MS`), keeping legacy env/file aliases.
 
-- [ ] **Step 1: Write failing unit tests** for role parsing/default/legacy aliases/error on unknown or empty; metrics text contains waiting/running/skipped for all four classes and reasons; live admission limit refuses and permit drop frees; `WorkClass::from_queue` mappings.
-- [ ] **Step 2: Run** `cargo test -p sap-server scheduling` and confirm failure (module missing).
-- [ ] **Step 3: Implement scheduling.rs and config parsing/validation**
-- [ ] **Step 4: Run tests** `cargo test -p sap-server scheduling` and config tests.
-- [ ] **Step 5: Commit** `feat(server): define scheduling roles, limits, and work metrics`.
+- [x] **Step 1: Write failing unit tests** for role parsing/default/legacy aliases/error on unknown or empty; metrics text contains waiting/running/skipped for all four classes and reasons; live admission limit refuses and permit drop frees; `WorkClass::from_queue` mappings.
+- [x] **Step 2: Run** `cargo test -p sap-server scheduling` and confirm failure (module missing).
+- [x] **Step 3: Implement scheduling.rs and config parsing/validation**
+- [x] **Step 4: Run tests** `cargo test -p sap-server scheduling` and config tests.
+- [x] **Step 5: Commit** `feat(server): define scheduling roles, limits, and work metrics`.
 
 ### Task 3: Wire roles, metrics, and admission into server runtime
 
@@ -95,13 +95,13 @@
 - `health::router_with_scheduling(pipeline, Option<Arc<SchedulingState>>, Option<Store>, shutdown)` appends scheduling metrics and DB queue/correction depths to `/metrics`; API `/metrics` does same.
 - `LiveAdmission` permit held by live WebSocket stream; creation checks capacity when local live enabled and returns `503` with `live capacity is full`; disabled live role on live WS returns clear unavailable; `record_live_turns_limited` uses correction max pending and counts skipped.
 
-- [ ] **Step 1: Write failing tests** for capacity refusal status/message (API tests), correction too-late/capacity skip with fake transcriber, worker metrics/prometheus presence, health metrics includes scheduling and pending counts.
-- [ ] **Step 2: Implement wiring**
+- [x] **Step 1: Write failing tests** for capacity refusal status/message (API tests), correction too-late/capacity skip with fake transcriber, worker metrics/prometheus presence, health metrics includes scheduling and pending counts.
+- [x] **Step 2: Implement wiring**
   - Parse config in main; spawn recordings pools and correction pools independently; require worker key for worker roles; correction uses DynamicTranscriber when pipeline runtime configured.
   - Add scheduling metrics around worker handlers, live publish, correction process.
   - Add health/API metrics composition.
-- [ ] **Step 3: Run touched package tests and clippy**.
-- [ ] **Step 4: Commit** `feat(server): run live, correction, and recording roles with separate limits and metrics`.
+- [x] **Step 3: Run touched package tests and clippy**.
+- [x] **Step 4: Commit** `feat(server): run live, correction, and recording roles with separate limits and metrics`.
 
 ### Task 4: Deterministic/fake scheduling load tests
 
@@ -111,13 +111,13 @@
 
 **Interfaces:** none new; exercises production paths with fake transcribers and local Postgres.
 
-- [ ] **Step 1: Write failing tests**
+- [x] **Step 1: Write failing tests**
   - `live_transcript_completes_while_recording_backlog_is_active`: fake streaming live transcriber + blocked fake recording worker; live WS transcript arrives before recording fake is released and within deterministic target.
   - `records_complete_while_live_sessions_stream`: multiple streaming live sessions plus recording job; recording completes.
   - `recording_backlog_never_skips_ready_correction`: recording backlog pending, correction window processed and completed; capacity skip and too-late skip also covered.
   - `live_and_upload_share_final_transcription_path`: same WAV through live final and upload final with same fake transcriber produces same transcript; live final queued `live-final` priority 2, upload `recordings` priority 0.
-- [ ] **Step 2: Run tests** with `TEST_DATABASE_URL`, confirm fail before final wiring if applicable, pass after.
-- [ ] **Step 3: Commit** `test(scheduling): cover priority, capacity, and fake load behavior`.
+- [x] **Step 2: Run tests** with `TEST_DATABASE_URL`, confirm fail before final wiring if applicable, pass after.
+- [x] **Step 3: Commit** `test(scheduling): cover priority, capacity, and fake load behavior`.
 
 ### Task 5: Helm role scaling signals, docs, discovery
 
@@ -132,8 +132,8 @@
 - `api` default roles include live unless `live.enabled=true`; `live` optional deployment/service with its own HPA/custom signal; `worker` roles `recordings` (+`correction` unless correction deployment enabled) with health port for `/metrics`; `correction` optional deployment; `gpuWorker` roles `/metrics`; all HPA support `.autoscaling.metrics` override; optional `keda.enabled` ScaledObjects with recordings minReplicaCount 0 and Prometheus triggers (`sap_work_pending`, `sap_correction_pending`, `sap_live_active_sessions`).
 - Discovery documents shared vs split code, metrics names, deterministic tests, and manual real GPU load procedure.
 
-- [ ] **Step 1: Update chart/templates/values/check script**
-- [ ] **Step 2: Run** `scripts/check-helm-chart.sh` if helm exists; otherwise validate templates manually and report.
-- [ ] **Step 3: Write discovery and docs**
-- [ ] **Step 4: Format/test/clippy touched packages; commit** `feat(deploy): scale scheduling roles and document scheduling operations`.
-- [ ] **Step 5: Push and open PR** against `issue/144-gpu-batching` with `Refs #147`.
+- [x] **Step 1: Update chart/templates/values/check script**
+- [x] **Step 2: Run** `scripts/check-helm-chart.sh` if helm exists; otherwise validate templates manually and report.
+- [x] **Step 3: Write discovery and docs**
+- [x] **Step 4: Format/test/clippy touched packages; commit** `feat(deploy): scale scheduling roles and document scheduling operations`.
+- [x] **Step 5: Push and open PR** against `issue/144-gpu-batching` with `Refs #147`.

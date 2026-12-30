@@ -142,15 +142,26 @@ short knocks while keeping short replies such as "yes" and "no".
 
 Audio kept only by the second check is transcribed and marked with
 `FlagReason::UncertainSpeechDetection` (`flag_reasons` includes
-`uncertain_speech_detection` and `flagged_for_review` is `true`). Stock phrases models
-invent for noise-only audio ("Thank you.", "Okay.", "Bye", "You", and similar) are dropped
-only when the whole result of second-check-only audio is that phrase; audio earshot heard
-speech in is never filtered. Recordings report skipped time and loudness disagreement ranges
-in the transcript; live non-streaming sessions apply the same shared check per published
-window and report them in the provisional transcript, while streaming live sessions send
-every audio window to the model and do not drop silence. Thresholds are configurable under
-`[worker.second_check]` or `SAP_SPEECH_SECOND_CHECK_*` (see
-[platform-configuration.md](platform-configuration.md)).
+`uncertain_speech_detection` and `flagged_for_review` is `true`). Only clear whole-result
+hallucinations ("Thank you." and similar thanks-for-watching phrases) are dropped, and only
+for second-check-only audio; plausible short replies such as "Okay.", "Bye", "Thanks", and
+"You" are kept and flagged for review, and audio earshot heard speech in is never filtered.
+
+Recordings report skipped time and loudness disagreement ranges in the transcript; live
+non-streaming sessions apply the same shared check per published window and report them in
+the provisional transcript. Live windows are only skipped when truly below the `-80 dBFS`
+absolute silence floor; quiet-room windows that earshot misses are still forwarded to the
+model unchanged rather than dropped. Streaming live sessions send every audio window to the
+model and do not drop silence. `skipped_audio_ms` counts audio not covered by retained
+transcription chunks (silence and dropped stock phrases count as skipped; audio sent to ASR
+and kept does not). Thresholds are configurable under `[worker.second_check]` or
+`SAP_SPEECH_SECOND_CHECK_*` (see [platform-configuration.md](platform-configuration.md)).
+
+**Tuning blocker:** the default thresholds are Hex's starting points, not calibrated on
+real recordings. Before relying on them, measure quiet, distant, and noisy speech recall
+before/after, false transcriptions on steady noise/typing/knocks, and extra model time on
+`dev` data that allows `tuning`; keep thresholds conservative until then. See the checklist
+in [qa-calibration.md](qa-calibration.md#manual-calibration-checklist).
 
 ## Voting
 

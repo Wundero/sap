@@ -64,9 +64,11 @@ Each utterance serializes review fields in API responses:
   replacement, and filler removal remap surviving spans and drop spans whose words all
   disappeared.
 
-Transcripts also report `skipped_audio_ms` (total audio time not covered by speech sent to
-ASR), `speech_disagreements` (ranges where earshot heard nothing but the loudness second
-check found speech), and optional `second_check_model_ms` (extra model time spent on
+Transcripts also report `skipped_audio_ms` (total audio time not covered by retained
+transcription chunks: silent windows and second-check stock-phrase results dropped as
+invented count as skipped, while audio sent to ASR and kept in the transcript does not),
+`speech_disagreements` (ranges where earshot heard nothing but the loudness second check
+found speech), and optional `second_check_model_ms` (extra model time spent on
 second-check-only audio). Older stored transcripts without these fields default to `0`,
 empty, and `null` respectively.
 

@@ -164,3 +164,19 @@ and were not run here:
   confidence catch rate, false-positive rate, and error-word capture by language.
 - Choose and apply per-model thresholds; re-run on `test` only for comparison.
 - Measure without cloud or extra dataset downloads; keep restricted run files private.
+
+### Loudness second-check tuning blocker
+
+The loudness second-check defaults (`raised_floor_db = -45.0`, `margin_db = 4.0`,
+`min_run_ms = 300`, `loud_frame_share = 0.75`) are safe starting points from Hex, not tuned
+values. Real measurements were not possible without corpus audio and model services, so
+treat them as a blocker before changing defaults or claiming recall:
+
+- On `dev` items that allow `tuning`, measure quiet, distant, and noisy speech retained
+  before vs after the second check (utterances caught, missed speech time, and false
+  transcriptions on steady noise, typing, knocks, and stock-phrase hallucinations).
+- Measure extra model time (`second_check_model_ms`) and skipped audio (`skipped_audio_ms`)
+  distributions.
+- Choose only conservative thresholds from those dev results, set `[worker.second_check]`
+  or `SAP_SPEECH_SECOND_CHECK_*`, rerun `test` for comparison only, and record the manual
+  run outside this repository's automated tests.

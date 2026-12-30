@@ -3116,7 +3116,7 @@
             ]
           },
           "skipped_audio_ms": {
-            "description": "Audio time in milliseconds not covered by speech sent to ASR.",
+            "description": "Audio time in milliseconds not covered by retained transcription chunks.\n\nSilent windows and stock-phrase results dropped as invented count as skipped;\naudio sent to ASR and retained in the transcript does not.",
             "format": "int64",
             "minimum": 0,
             "type": "integer"

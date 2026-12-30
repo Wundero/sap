@@ -13,9 +13,10 @@ use sap_domain::{
     TrackRelationship, Transcript, TranscriptStatus, validate_track_relationships,
 };
 use sap_processing::{
-    AudioInput, BuiltPipeline, PcmSpeech, StreamingAudioDecoder, TranscribePolicy, Transcriber,
-    annotate_keyterms, audio_duration_ms, check_pcm_speech, decode_pcm16k, ensure_model_provenance,
-    is_stock_phrase, mark_uncertain, merge_model_provenance, pcm16k_to_wav, postprocess_transcript,
+    AudioInput, BuiltPipeline, LoudnessConfig, PcmSpeech, StreamingAudioDecoder, TranscribePolicy,
+    Transcriber, annotate_keyterms, audio_duration_ms, check_pcm_speech, decode_pcm16k,
+    ensure_model_provenance, is_below_silence_floor, is_stock_phrase, mark_uncertain,
+    merge_model_provenance, pcm16k_to_wav, postprocess_transcript,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -883,38 +884,12 @@ impl LiveSession {
             }
             track.transcript.update_language_summary();
         } else {
-            let speech = check_pcm_speech(&new_pcm, &state.speech_second_check);
             let duration_ms = samples_to_ms(new_pcm.len() as u64);
-            let mut skipped_ms = 0_u64;
-            let second_check_only = matches!(speech, PcmSpeech::SecondCheck(_));
-            if let PcmSpeech::SecondCheck(segments) = &speech {
-                let mut covered = Vec::new();
-                for segment in segments {
-                    let start_ms =
-                        samples_to_ms((segment.start * 16_000.0).round().max(0.0) as u64)
-                            .min(duration_ms);
-                    let end_ms = samples_to_ms((segment.end * 16_000.0).round().max(0.0) as u64)
-                        .min(duration_ms);
-                    if end_ms > start_ms {
-                        covered.push((start_ms, end_ms));
-                        track.transcript.speech_disagreements.push(
-                            sap_domain::SpeechDisagreementRange {
-                                start_ms: base_ms.saturating_add(start_ms),
-                                end_ms: base_ms.saturating_add(end_ms),
-                            },
-                        );
-                    }
-                }
-                let covered_ms = covered_duration_ms(&mut covered);
-                skipped_ms = duration_ms.saturating_sub(covered_ms);
-            }
-            if matches!(speech, PcmSpeech::Silence) {
-                track.transcript.skipped_audio_ms = track
-                    .transcript
-                    .skipped_audio_ms
-                    .saturating_add(duration_ms);
+            let plan = plan_live_speech(&new_pcm, &state.speech_second_check, base_ms);
+            if plan.silence {
+                apply_live_window_metadata(&mut track.transcript, &plan, duration_ms, None, false);
             } else {
-                let started = second_check_only.then(std::time::Instant::now);
+                let started = plan.second_check.then(std::time::Instant::now);
                 let wav = pcm16k_to_wav(&new_pcm).map_err(|error| error.to_string())?;
                 let mut policy = self.policy.clone();
                 if policy.language.is_none() {
@@ -936,16 +911,9 @@ impl LiveSession {
                         return Err(error.to_string());
                     }
                 };
-                if let Some(started) = started {
-                    let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                    track.transcript.second_check_model_ms = Some(
-                        track
-                            .transcript
-                            .second_check_model_ms
-                            .unwrap_or(0)
-                            .saturating_add(elapsed),
-                    );
-                }
+                let elapsed_ms = started.map(|started| {
+                    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+                });
                 ensure_model_provenance(&mut window, &transcriber.models(), ModelPurpose::Asr);
                 postprocess_transcript(&mut window, &policy);
                 for warning in std::mem::take(&mut window.warnings) {
@@ -960,10 +928,19 @@ impl LiveSession {
                     .filter(|text| !text.is_empty())
                     .collect::<Vec<_>>()
                     .join(" ");
-                if second_check_only && is_stock_phrase(&whole) {
+                let stock_dropped = plan.second_check && is_stock_phrase(&whole);
+                if stock_dropped {
                     window.utterances.clear();
-                    skipped_ms = duration_ms;
-                } else if second_check_only {
+                }
+                // Only update retry-sensitive metadata after transcription succeeds.
+                apply_live_window_metadata(
+                    &mut track.transcript,
+                    &plan,
+                    duration_ms,
+                    elapsed_ms,
+                    stock_dropped,
+                );
+                if plan.second_check && !stock_dropped {
                     mark_uncertain(&mut window);
                 }
                 merge_model_provenance(
@@ -980,8 +957,6 @@ impl LiveSession {
                     new_utterances.push(utterance.clone());
                     track.transcript.utterances.push(utterance);
                 }
-                track.transcript.skipped_audio_ms =
-                    track.transcript.skipped_audio_ms.saturating_add(skipped_ms);
                 if track.transcript.language.is_none() {
                     track.transcript.language = window.language;
                 }
@@ -1044,26 +1019,85 @@ fn samples_to_ms(samples: u64) -> u64 {
     samples.saturating_mul(1000) / 16_000
 }
 
-fn covered_duration_ms(ranges: &mut Vec<(u64, u64)>) -> u64 {
-    ranges.sort_unstable();
-    let mut covered = 0_u64;
-    let mut current: Option<(u64, u64)> = None;
-    for (start, end) in ranges.drain(..) {
-        match current {
-            Some((current_start, current_end)) if start <= current_end => {
-                current = Some((current_start, current_end.max(end)));
+struct LiveSpeechPlan {
+    silence: bool,
+    second_check: bool,
+    skipped_ms: u64,
+    disagreements: Vec<sap_domain::SpeechDisagreementRange>,
+}
+
+fn plan_live_speech(pcm: &[i16], config: &LoudnessConfig, base_ms: u64) -> LiveSpeechPlan {
+    let duration_ms = samples_to_ms(pcm.len() as u64);
+    match check_pcm_speech(pcm, config) {
+        PcmSpeech::Silence if is_below_silence_floor(pcm) => LiveSpeechPlan {
+            silence: true,
+            second_check: false,
+            skipped_ms: duration_ms,
+            disagreements: Vec::new(),
+        },
+        // Quiet-room windows that earshot misses are forwarded unchanged, not dropped.
+        PcmSpeech::Silence | PcmSpeech::Earshot => LiveSpeechPlan {
+            silence: false,
+            second_check: false,
+            skipped_ms: 0,
+            disagreements: Vec::new(),
+        },
+        PcmSpeech::SecondCheck(segments) => {
+            let mut disagreements = Vec::new();
+            for segment in segments {
+                let start_ms = samples_to_ms((segment.start * 16_000.0).round().max(0.0) as u64)
+                    .min(duration_ms);
+                let end_ms = samples_to_ms((segment.end * 16_000.0).round().max(0.0) as u64)
+                    .min(duration_ms);
+                if end_ms > start_ms {
+                    disagreements.push(sap_domain::SpeechDisagreementRange {
+                        start_ms: base_ms.saturating_add(start_ms),
+                        end_ms: base_ms.saturating_add(end_ms),
+                    });
+                }
             }
-            Some((current_start, current_end)) => {
-                covered = covered.saturating_add(current_end.saturating_sub(current_start));
-                current = Some((start, end));
+            LiveSpeechPlan {
+                silence: false,
+                second_check: true,
+                skipped_ms: 0,
+                disagreements,
             }
-            None => current = Some((start, end)),
         }
     }
-    if let Some((start, end)) = current {
-        covered = covered.saturating_add(end.saturating_sub(start));
+}
+
+fn apply_live_window_metadata(
+    transcript: &mut Transcript,
+    plan: &LiveSpeechPlan,
+    duration_ms: u64,
+    elapsed_ms: Option<u64>,
+    stock_dropped: bool,
+) {
+    if plan.silence {
+        transcript.skipped_audio_ms = transcript.skipped_audio_ms.saturating_add(plan.skipped_ms);
+        return;
     }
-    covered
+    if !plan.second_check {
+        return;
+    }
+    for range in &plan.disagreements {
+        if !transcript.speech_disagreements.contains(range) {
+            transcript.speech_disagreements.push(*range);
+        }
+    }
+    if let Some(elapsed) = elapsed_ms {
+        transcript.second_check_model_ms = Some(
+            transcript
+                .second_check_model_ms
+                .unwrap_or(0)
+                .saturating_add(elapsed),
+        );
+    }
+    if stock_dropped {
+        transcript.skipped_audio_ms = transcript.skipped_audio_ms.saturating_add(duration_ms);
+    } else {
+        transcript.skipped_audio_ms = transcript.skipped_audio_ms.saturating_add(plan.skipped_ms);
+    }
 }
 
 fn remaining_samples(samples: &[i16], processed_samples: u64) -> &[i16] {
@@ -1137,11 +1171,84 @@ mod tests {
         assert_eq!(samples_to_ms(16_000_010), 1_000_000);
         assert_eq!(samples_to_ms(32_000_000), 2_000_000);
     }
+    fn noise_pcm(ms: usize, level_db: f32, seed: &mut u32) -> Vec<i16> {
+        let rms = 10_f32.powf(level_db / 20.0);
+        let scale = rms * 3_f32.sqrt() * 32_767.0;
+        let mut out = Vec::with_capacity(ms * 16);
+        for _ in 0..ms * 16 {
+            *seed ^= *seed << 13;
+            *seed ^= *seed >> 17;
+            *seed ^= *seed << 5;
+            let unit = (*seed as f32 / u32::MAX as f32) * 2.0 - 1.0;
+            out.push((unit * scale).round() as i16);
+        }
+        out
+    }
+
+    fn empty_transcript() -> Transcript {
+        Transcript {
+            status: TranscriptStatus::Provisional,
+            language: None,
+            languages: Vec::new(),
+            utterances: Vec::new(),
+            model_provenance: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
+        }
+    }
+
     #[test]
-    fn covered_duration_ms_merges_overlapping_ranges() {
-        let mut ranges = vec![(0, 400), (200, 600), (1_000, 1_300)];
-        assert_eq!(covered_duration_ms(&mut ranges), 900);
-        assert!(ranges.is_empty());
+    fn live_plan_skips_only_true_silence_and_forwards_quiet_rooms() {
+        let config = LoudnessConfig::default();
+        let silent = vec![0_i16; 8_000];
+        let plan = plan_live_speech(&silent, &config, 0);
+        assert!(plan.silence);
+        assert_eq!(plan.skipped_ms, 500);
+
+        let mut seed = 7;
+        let quiet = noise_pcm(500, -62.0, &mut seed);
+        let plan = plan_live_speech(&quiet, &config, 0);
+        assert!(!plan.silence);
+        assert!(!plan.second_check);
+        assert_eq!(plan.skipped_ms, 0);
+    }
+
+    #[test]
+    fn live_plan_marks_second_check_disagreements() {
+        let config = LoudnessConfig::default();
+        let mut seed = 11;
+        let mut pcm = noise_pcm(600, -35.0, &mut seed);
+        pcm.extend(noise_pcm(400, -30.0, &mut seed));
+        pcm.extend(noise_pcm(600, -35.0, &mut seed));
+        let plan = plan_live_speech(&pcm, &config, 1_000);
+        assert!(!plan.silence);
+        assert!(plan.second_check);
+        assert_eq!(plan.disagreements.len(), 1);
+        assert!(plan.disagreements[0].start_ms >= 1_400);
+        assert_eq!(plan.skipped_ms, 0);
+    }
+
+    #[test]
+    fn live_failure_retry_does_not_duplicate_metadata() {
+        let config = LoudnessConfig::default();
+        let mut seed = 13;
+        let mut pcm = noise_pcm(600, -35.0, &mut seed);
+        pcm.extend(noise_pcm(400, -30.0, &mut seed));
+        pcm.extend(noise_pcm(600, -35.0, &mut seed));
+        let plan = plan_live_speech(&pcm, &config, 0);
+        let mut transcript = empty_transcript();
+        // First attempt fails before metadata is applied.
+        assert!(transcript.speech_disagreements.is_empty());
+        assert_eq!(transcript.second_check_model_ms, None);
+        // Retry succeeds and applies metadata once; repeating it stays idempotent.
+        apply_live_window_metadata(&mut transcript, &plan, 1_600, Some(5), false);
+        apply_live_window_metadata(&mut transcript, &plan, 1_600, None, false);
+        assert_eq!(transcript.speech_disagreements.len(), 1);
+        assert_eq!(transcript.second_check_model_ms, Some(5));
+        assert_eq!(transcript.skipped_audio_ms, 0);
     }
 
     #[test]

@@ -1771,7 +1771,7 @@ export interface components {
             model_provenance: components["schemas"]["ModelProvenance"][];
             /** @description Extra model time spent transcribing audio kept only by the second check. */
             second_check_model_ms?: number | null;
-            /** @description Audio time in milliseconds not covered by speech sent to ASR. */
+            /** @description Audio time in milliseconds not covered by retained transcription chunks. Silent windows and stock-phrase results dropped as invented count as skipped; audio sent to ASR and retained in the transcript does not. */
             skipped_audio_ms?: number;
             /** @description Speaker or user identifiers whose reference snippets were missing or undecodable. */
             skipped_speaker_ids?: string[];

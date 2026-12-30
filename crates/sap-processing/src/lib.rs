@@ -44,7 +44,10 @@ pub use rover::{
     rover_vote_hypotheses, rover_vote_hypotheses_with_review, rover_vote_hypotheses_with_threshold,
 };
 pub use sap_audio::loudness::{LoudnessConfig, LoudnessSpeechDetector};
-pub use speech_check::{PcmSpeech, check_pcm_speech, is_stock_phrase, mark_uncertain};
+pub use speech_check::{
+    ABSOLUTE_SILENCE_DB, PcmSpeech, check_pcm_speech, is_below_silence_floor, is_stock_phrase,
+    mark_uncertain, pcm_level_db,
+};
 
 use rover::{language_supported, normalize_language};
 
@@ -6694,6 +6697,32 @@ mod tests {
         assert!(result.skipped_audio_ms >= 1_500);
         assert_eq!(result.speech_disagreements.len(), 1);
         assert!(result.second_check_model_ms.is_some());
+    }
+
+    #[tokio::test]
+    async fn second_check_keeps_plausible_okay_reply_and_flags_it() {
+        let pcm = noisy_phrase_pcm(400);
+        let wav = pcm16k_to_wav(&pcm).unwrap();
+        let (inner, calls) = stub(vec!["Okay."], Some("en"), Some(QWEN3_LANGUAGES));
+        let result = ChunkedTranscriber::new(Box::new(inner), 30_000)
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(result.utterances.len(), 1);
+        assert_eq!(result.utterances[0].text, "Okay.");
+        assert!(result.utterances[0].flagged_for_review);
+        assert!(
+            result.utterances[0]
+                .flag_reasons
+                .contains(&sap_domain::FlagReason::UncertainSpeechDetection)
+        );
     }
 
     #[tokio::test]

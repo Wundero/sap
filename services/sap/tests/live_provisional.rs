@@ -57,6 +57,52 @@ impl Transcriber for FakeLiveTranscriber {
     }
 }
 
+struct FixedLiveTranscriber {
+    text: &'static str,
+}
+
+#[async_trait]
+impl Transcriber for FixedLiveTranscriber {
+    async fn transcribe(
+        &self,
+        _audio: AudioInput<'_>,
+        _policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        Ok(Transcript {
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
+            status: TranscriptStatus::Final,
+            language: Some("en".into()),
+            utterances: vec![Utterance {
+                id: uuid::Uuid::new_v4(),
+                start_ms: 0,
+                end_ms: 100,
+                text: self.text.into(),
+                speaker: None,
+                words: Vec::new(),
+                agreement_score: None,
+                confidence_score: None,
+                flag_reasons: Vec::new(),
+                flagged_for_review: false,
+                contested_spans: Vec::new(),
+                keyterms: Vec::new(),
+                language: None,
+                language_confidence: None,
+                language_source: None,
+            }],
+            model_provenance: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
+            languages: Vec::new(),
+        })
+    }
+
+    fn models(&self) -> Vec<ModelInfo> {
+        vec![ModelInfo::new("fixed-live", "1")]
+    }
+}
+
 struct CapturingLiveTranscriber {
     seen: Arc<std::sync::Mutex<Option<TranscribePolicy>>>,
 }
@@ -308,6 +354,162 @@ async fn live_window_resolves_mode_and_applies_find_replace() {
     let _ = tokio::fs::remove_dir_all(root).await;
 }
 
+async fn live_app(
+    store: &Store,
+    auth: &sap_server::auth::AuthService,
+    transcriber: Arc<dyn Transcriber>,
+    root: &std::path::Path,
+) -> axum::Router {
+    let local = Arc::new(LocalAudioStore::new(root));
+    let stores: HashMap<String, Arc<dyn AudioStore>> =
+        HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
+    api::router(api::AppState {
+        speech_second_check: Default::default(),
+        cluster: None,
+        shutdown: Default::default(),
+        store: store.clone(),
+        auth: auth.clone(),
+        audio_stores: AudioStoreRegistry::new("local", stores).unwrap(),
+        speaker_sources: Default::default(),
+        embedder: None,
+        live_transcriber: Some(transcriber),
+        pipeline: None,
+        tts: None,
+        agent: None,
+        acoustic_wake: None,
+        models: None,
+        compliance: Default::default(),
+        audit: Default::default(),
+    })
+}
+
+#[tokio::test]
+async fn live_second_check_transcribes_noisy_speech_and_marks_uncertain() {
+    let url = std::env::var("TEST_DATABASE_URL")
+        .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
+    let store = Store::connect(&url).await.unwrap();
+    let mut db_lock = store.pool().acquire().await.unwrap();
+    sqlx::query("SELECT pg_advisory_lock(424242)")
+        .execute(&mut *db_lock)
+        .await
+        .unwrap();
+    let auth = sap_server::auth::AuthService::for_local_tests(store.clone())
+        .await
+        .unwrap();
+    let root = std::env::temp_dir().join(format!("sap-live-second-{}", uuid::Uuid::new_v4()));
+    let session = store
+        .create_session(
+            sap_server::auth::LOCAL_OWNER,
+            "local",
+            DraftMode::Server,
+            "audio/wav",
+            json!({}),
+        )
+        .await
+        .unwrap();
+    let app = live_app(&store, &auth, Arc::new(FakeLiveTranscriber), &root).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let (mut socket, _) =
+        tokio_tungstenite::connect_async(format!("ws://{address}/v1/sessions/{session}/stream"))
+            .await
+            .unwrap();
+    let frame = sap_server::upload::encode_chunk(0, 0, 0, &noisy_phrase_wav());
+    socket.send(Message::binary(frame)).await.unwrap();
+    let mut transcript = None;
+    while transcript.is_none() {
+        let message = next_json(&mut socket).await;
+        if message["type"] == "transcript" {
+            transcript = Some(message["transcript"].clone());
+        }
+    }
+    let transcript = transcript.unwrap();
+    assert_eq!(transcript["utterances"][0]["text"], "live");
+    assert_eq!(transcript["utterances"][0]["flagged_for_review"], true);
+    assert!(
+        transcript["utterances"][0]["flag_reasons"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|reason| reason == "uncertain_speech_detection")
+    );
+    assert!(
+        !transcript["speech_disagreements"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(transcript["skipped_audio_ms"], 0);
+    assert!(transcript.get("second_check_model_ms").is_some());
+    server.abort();
+    let _ = tokio::fs::remove_dir_all(root).await;
+}
+
+#[tokio::test]
+async fn live_second_check_keeps_okay_and_drops_thank_you() {
+    for (text, kept) in [("Okay.", true), ("Thank you.", false)] {
+        let url = std::env::var("TEST_DATABASE_URL")
+            .unwrap_or_else(|_| "postgres://sap:sap@localhost:5432/sap_test".into());
+        let store = Store::connect(&url).await.unwrap();
+        let mut db_lock = store.pool().acquire().await.unwrap();
+        sqlx::query("SELECT pg_advisory_lock(424242)")
+            .execute(&mut *db_lock)
+            .await
+            .unwrap();
+        let auth = sap_server::auth::AuthService::for_local_tests(store.clone())
+            .await
+            .unwrap();
+        let root = std::env::temp_dir().join(format!("sap-live-stock-{}", uuid::Uuid::new_v4()));
+        let session = store
+            .create_session(
+                sap_server::auth::LOCAL_OWNER,
+                "local",
+                DraftMode::Server,
+                "audio/wav",
+                json!({}),
+            )
+            .await
+            .unwrap();
+        let app = live_app(
+            &store,
+            &auth,
+            Arc::new(FixedLiveTranscriber { text }),
+            &root,
+        )
+        .await;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let (mut socket, _) = tokio_tungstenite::connect_async(format!(
+            "ws://{address}/v1/sessions/{session}/stream"
+        ))
+        .await
+        .unwrap();
+        let frame = sap_server::upload::encode_chunk(0, 0, 0, &noisy_phrase_wav());
+        socket.send(Message::binary(frame)).await.unwrap();
+        let mut transcript = None;
+        while transcript.is_none() {
+            let message = next_json(&mut socket).await;
+            if message["type"] == "transcript" {
+                transcript = Some(message["transcript"].clone());
+            }
+        }
+        let transcript = transcript.unwrap();
+        if kept {
+            assert_eq!(transcript["utterances"][0]["text"], text);
+            assert_eq!(transcript["utterances"][0]["flagged_for_review"], true);
+            assert_eq!(transcript["skipped_audio_ms"], 0);
+        } else {
+            assert_eq!(transcript["utterances"].as_array().unwrap().len(), 0);
+            assert!(transcript["skipped_audio_ms"].as_u64().unwrap() > 0);
+        }
+        server.abort();
+        let _ = tokio::fs::remove_dir_all(root).await;
+        drop(db_lock);
+    }
+}
+
 async fn next_json(
     socket: &mut tokio_tungstenite::WebSocketStream<
         tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
@@ -326,7 +528,26 @@ async fn next_json(
 }
 
 fn wav_bytes() -> Vec<u8> {
-    let data_len: u32 = 16000; // 0.5s mono 16-bit at 16kHz
+    let samples = speech_like_samples(8_000);
+    encode_pcm16k_wav(&samples)
+}
+
+fn speech_like_samples(count: usize) -> Vec<i16> {
+    (0..count)
+        .map(|index| {
+            let t = index as f32 / 16_000.0;
+            let env = 0.5 + 0.5 * (2.0 * std::f32::consts::PI * 4.0 * t).sin();
+            let f0 = 120.0 + 30.0 * (2.0 * std::f32::consts::PI * 3.0 * t).sin();
+            let sig = 0.7 * (2.0 * std::f32::consts::PI * f0 * t).sin()
+                + 0.3 * (2.0 * std::f32::consts::PI * 2.0 * f0 * t).sin()
+                + 0.2 * (2.0 * std::f32::consts::PI * 3.0 * f0 * t).sin();
+            ((sig * env * 0.6).clamp(-1.0, 1.0) * 32_767.0) as i16
+        })
+        .collect()
+}
+
+fn encode_pcm16k_wav(samples: &[i16]) -> Vec<u8> {
+    let data_len = (samples.len() * 2) as u32;
     let mut bytes = Vec::with_capacity(44 + data_len as usize);
     bytes.extend_from_slice(b"RIFF");
     bytes.extend_from_slice(&(36 + data_len).to_le_bytes());
@@ -340,6 +561,30 @@ fn wav_bytes() -> Vec<u8> {
     bytes.extend_from_slice(&16_u16.to_le_bytes());
     bytes.extend_from_slice(b"data");
     bytes.extend_from_slice(&data_len.to_le_bytes());
-    bytes.resize(44 + data_len as usize, 0);
+    for sample in samples {
+        bytes.extend_from_slice(&sample.to_le_bytes());
+    }
     bytes
+}
+
+fn noise_samples(ms: usize, level_db: f32, seed: &mut u32) -> Vec<i16> {
+    let rms = 10_f32.powf(level_db / 20.0);
+    let scale = rms * 3_f32.sqrt() * 32_767.0;
+    let mut out = Vec::with_capacity(ms * 16);
+    for _ in 0..ms * 16 {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 17;
+        *seed ^= *seed << 5;
+        let unit = (*seed as f32 / u32::MAX as f32) * 2.0 - 1.0;
+        out.push((unit * scale).round() as i16);
+    }
+    out
+}
+
+fn noisy_phrase_wav() -> Vec<u8> {
+    let mut seed = 41;
+    let mut pcm = noise_samples(600, -35.0, &mut seed);
+    pcm.extend(noise_samples(400, -30.0, &mut seed));
+    pcm.extend(noise_samples(600, -35.0, &mut seed));
+    encode_pcm16k_wav(&pcm)
 }

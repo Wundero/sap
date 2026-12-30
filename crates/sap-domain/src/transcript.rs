@@ -269,7 +269,10 @@ pub struct Transcript {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schema(required = false)]
     pub warnings: Vec<String>,
-    /// Audio time in milliseconds not covered by speech sent to ASR.
+    /// Audio time in milliseconds not covered by retained transcription chunks.
+    ///
+    /// Silent windows and stock-phrase results dropped as invented count as skipped;
+    /// audio sent to ASR and retained in the transcript does not.
     #[serde(default)]
     pub skipped_audio_ms: u64,
     /// Ranges where earshot heard nothing but the loudness second check found speech.

@@ -222,14 +222,82 @@ pub const NEAR_SILENCE_DB: f32 = -60.0;
 /// Default margin kept around detected speech by [`trim_near_silent_edges`].
 pub const EDGE_KEEP_MS: u64 = 500;
 
-/// Trims near-silent leading and trailing edges, keeping `keep_ms` around speech.
+/// Trimmed audio together with the original timeline offsets.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrimmedAudio {
+    /// Trimmed mono samples.
+    pub samples: Vec<f32>,
+    /// First retained sample index in the original input.
+    pub start_sample: u64,
+    /// Total sample count before trimming.
+    pub original_samples: u64,
+    /// Sample rate of the input.
+    pub sample_rate: u32,
+}
+
+impl TrimmedAudio {
+    /// Whether trimming removed all audio (all-silent input).
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.samples.is_empty()
+    }
+
+    /// Start offset of the trimmed samples in milliseconds.
+    #[must_use]
+    pub fn start_ms(&self) -> u64 {
+        if self.sample_rate == 0 {
+            return 0;
+        }
+        self.start_sample.saturating_mul(1000) / u64::from(self.sample_rate)
+    }
+
+    /// Start offset of the trimmed samples in seconds.
+    #[must_use]
+    pub fn start_seconds(&self) -> f64 {
+        if self.sample_rate == 0 {
+            return 0.0;
+        }
+        self.start_sample as f64 / f64::from(self.sample_rate)
+    }
+
+    /// Original input duration in milliseconds.
+    #[must_use]
+    pub fn original_duration_ms(&self) -> u64 {
+        if self.sample_rate == 0 {
+            return 0;
+        }
+        self.original_samples.saturating_mul(1000) / u64::from(self.sample_rate)
+    }
+
+    /// Original input duration in seconds.
+    #[must_use]
+    pub fn original_duration_seconds(&self) -> f64 {
+        if self.sample_rate == 0 {
+            return 0.0;
+        }
+        self.original_samples as f64 / f64::from(self.sample_rate)
+    }
+}
+
+/// Trims near-silent leading and trailing edges and reports the original timeline offset.
 ///
 /// Frames are 20 ms RMS windows; frames below `-60 dBFS` are near-silent. An
-/// all-silent input returns an empty slice so Whisper does not decode silence.
+/// all-silent input returns empty samples with its original sample count so
+/// callers can skip decoding consistently.
 #[must_use]
-pub fn trim_near_silent_edges(samples: &[f32], sample_rate: u32, keep_ms: u64) -> Vec<f32> {
+pub fn trim_near_silent_edges_with_offset(
+    samples: &[f32],
+    sample_rate: u32,
+    keep_ms: u64,
+) -> TrimmedAudio {
+    let original_samples = samples.len() as u64;
     if samples.is_empty() || sample_rate == 0 {
-        return Vec::new();
+        return TrimmedAudio {
+            samples: Vec::new(),
+            start_sample: 0,
+            original_samples,
+            sample_rate,
+        };
     }
     let frame_len = (sample_rate as usize / 50).max(1);
     let threshold = 10_f32.powf(NEAR_SILENCE_DB / 20.0);
@@ -243,7 +311,12 @@ pub fn trim_near_silent_edges(samples: &[f32], sample_rate: u32, keep_ms: u64) -
         mean_square.sqrt() >= threshold
     };
     let Some(first) = frames.iter().position(|frame| is_voiced(frame)) else {
-        return Vec::new();
+        return TrimmedAudio {
+            samples: Vec::new(),
+            start_sample: 0,
+            original_samples,
+            sample_rate,
+        };
     };
     let last = frames
         .iter()
@@ -255,7 +328,21 @@ pub fn trim_near_silent_edges(samples: &[f32], sample_rate: u32, keep_ms: u64) -
     let end = ((last + 1).saturating_mul(frame_len))
         .saturating_add(keep_samples)
         .min(samples.len());
-    samples[start..end].to_vec()
+    TrimmedAudio {
+        samples: samples[start..end].to_vec(),
+        start_sample: start as u64,
+        original_samples,
+        sample_rate,
+    }
+}
+
+/// Trims near-silent leading and trailing edges, keeping `keep_ms` around speech.
+///
+/// Frames are 20 ms RMS windows; frames below `-60 dBFS` are near-silent. An
+/// all-silent input returns an empty slice so Whisper does not decode silence.
+#[must_use]
+pub fn trim_near_silent_edges(samples: &[f32], sample_rate: u32, keep_ms: u64) -> Vec<f32> {
+    trim_near_silent_edges_with_offset(samples, sample_rate, keep_ms).samples
 }
 
 /// Resample mono audio via linear interpolation.
@@ -440,21 +527,35 @@ mod tests {
     }
 
     #[test]
-    fn trim_near_silent_edges_keeps_half_second_around_speech() {
+    fn trim_near_silent_edges_keeps_half_second_around_speech_and_reports_offset() {
         let rate = SAMPLE_RATE;
         let mut samples = vec![0.0_f32; rate as usize * 2];
         samples.extend(generate_sine_wave(440.0, rate, 1.0));
         samples.extend(vec![0.0_f32; rate as usize * 2]);
-        let trimmed = trim_near_silent_edges(&samples, rate, 500);
+        let trimmed = trim_near_silent_edges_with_offset(&samples, rate, 500);
         let expected = rate as usize * 2;
         assert!(
-            trimmed.len().abs_diff(expected) <= rate as usize / 25,
+            trimmed.samples.len().abs_diff(expected) <= rate as usize / 25,
             "trimmed len {} expected about {expected}",
-            trimmed.len()
+            trimmed.samples.len()
         );
-        assert!(trimmed.iter().any(|sample| sample.abs() > 0.1));
-        assert!(trimmed[0].abs() < 0.01);
-        assert!(trimmed[trimmed.len() - 1].abs() < 0.01);
+        assert!(trimmed.samples.iter().any(|sample| sample.abs() > 0.1));
+        assert!(trimmed.samples[0].abs() < 0.01);
+        assert!(trimmed.samples[trimmed.samples.len() - 1].abs() < 0.01);
+        assert!(trimmed.start_ms() >= 1_400 && trimmed.start_ms() <= 1_600);
+        assert_eq!(trimmed.original_duration_ms(), 5_000);
+        assert_eq!(trim_near_silent_edges(&samples, rate, 500), trimmed.samples);
+    }
+
+    #[test]
+    fn trim_near_silent_edges_leading_silence_over_half_second_keeps_timeline_offset() {
+        let rate = SAMPLE_RATE;
+        let mut samples = vec![0.0_f32; rate as usize * 2];
+        samples.extend(generate_sine_wave(440.0, rate, 0.5));
+        let trimmed = trim_near_silent_edges_with_offset(&samples, rate, 500);
+        assert!(trimmed.start_ms() > 500, "{}", trimmed.start_ms());
+        assert_eq!(trimmed.original_duration_ms(), 2_500);
+        assert_eq!(trimmed.samples.len(), rate as usize);
     }
 
     #[test]
@@ -476,7 +577,7 @@ mod tests {
     }
 
     #[test]
-    fn trim_near_silent_edges_all_silence_is_empty() {
+    fn trim_near_silent_edges_all_silence_is_empty_with_original_duration() {
         assert!(trim_near_silent_edges(&[], SAMPLE_RATE, 500).is_empty());
         assert!(
             trim_near_silent_edges(&vec![0.0; SAMPLE_RATE as usize], SAMPLE_RATE, 500).is_empty()
@@ -485,6 +586,11 @@ mod tests {
             trim_near_silent_edges(&vec![0.0001_f32; SAMPLE_RATE as usize], SAMPLE_RATE, 500)
                 .is_empty()
         );
+        let silent =
+            trim_near_silent_edges_with_offset(&vec![0.0; SAMPLE_RATE as usize], SAMPLE_RATE, 500);
+        assert!(silent.is_empty());
+        assert_eq!(silent.start_ms(), 0);
+        assert_eq!(silent.original_duration_ms(), 1_000);
     }
 
     #[test]

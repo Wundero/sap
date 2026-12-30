@@ -266,18 +266,20 @@ impl WhisperRuntime {
         language: Option<&str>,
     ) -> Result<WhisperOutput, String> {
         let sample_rate = u32::try_from(SAMPLE_RATE).unwrap_or(16_000);
-        let trimmed = sap_audio::io::trim_near_silent_edges(
+        let trimmed = sap_audio::io::trim_near_silent_edges_with_offset(
             samples,
             sample_rate,
             sap_audio::io::EDGE_KEEP_MS,
         );
-        let samples = trimmed.as_slice();
-        if samples.is_empty() {
+        if trimmed.is_empty() {
             return Ok(WhisperOutput {
                 language: language.map(str::to_owned),
                 segments: Vec::new(),
             });
         }
+        let offset_ms = trimmed.start_ms();
+        let original_ms = trimmed.original_duration_ms();
+        let samples = trimmed.samples.as_slice();
         let duration_ms = u64::try_from(samples.len() * 1000 / SAMPLE_RATE).unwrap_or(0);
         let mel = audio::pcm_to_mel(&self.model.config, samples, &self.mel_filters);
         let bins = self.model.config.num_mel_bins;
@@ -293,7 +295,11 @@ impl WhisperRuntime {
             .dims3()
             .map_err(|error| format!("invalid mel shape: {error}"))?
             .2;
-        for (seek, segment_size, start_ms, end_ms) in mel_windows(total_frames, duration_ms) {
+        for (seek, segment_size, relative_start, relative_end) in
+            mel_windows(total_frames, duration_ms)
+        {
+            let (start_ms, end_ms) =
+                shift_whisper_range(relative_start, relative_end, offset_ms, original_ms);
             let mel_segment = mel
                 .narrow(2, seek, segment_size)
                 .map_err(|error| format!("cannot slice mel segment: {error}"))?;
@@ -527,6 +533,15 @@ fn frames_to_ms(frames: usize) -> u64 {
     frames as u64 * 1000 / FRAMES_PER_SECOND as u64
 }
 
+fn shift_whisper_range(start_ms: u64, end_ms: u64, offset_ms: u64, original_ms: u64) -> (u64, u64) {
+    let start_ms = start_ms.saturating_add(offset_ms).min(original_ms);
+    let end_ms = end_ms
+        .saturating_add(offset_ms)
+        .min(original_ms)
+        .max(start_ms);
+    (start_ms, end_ms)
+}
+
 fn mel_windows(total_frames: usize, duration_ms: u64) -> Vec<(usize, usize, u64, u64)> {
     let mut windows = Vec::new();
     let mut seek = 0_usize;
@@ -753,5 +768,33 @@ mod tests {
         let error = WhisperEngine::load(directory.path()).err().unwrap();
         assert!(error.contains("config.json"), "{error}");
         assert!(error.contains("model.safetensors"), "{error}");
+    }
+    #[test]
+    fn trim_offset_shifts_segment_and_word_times_after_leading_silence() {
+        let mut samples = vec![0.0_f32; 16_000 * 2];
+        samples.extend(sap_audio::io::generate_sine_wave(440.0, 16_000, 0.5));
+        let trimmed = sap_audio::io::trim_near_silent_edges_with_offset(&samples, 16_000, 500);
+        assert!(trimmed.start_ms() > 500, "{}", trimmed.start_ms());
+        assert_eq!(trimmed.original_duration_ms(), 2_500);
+        let (start_ms, end_ms) =
+            shift_whisper_range(0, 500, trimmed.start_ms(), trimmed.original_duration_ms());
+        assert!(start_ms > 500);
+        assert_eq!(end_ms, start_ms + 500);
+        assert!(end_ms <= trimmed.original_duration_ms());
+        let transcript = WhisperOutput {
+            language: Some("en".into()),
+            segments: vec![WhisperSegment {
+                start_ms,
+                end_ms,
+                text: "hello world".into(),
+                avg_logprob: -0.2,
+            }],
+        }
+        .into_transcript();
+        let utterance = &transcript.utterances[0];
+        assert_eq!(utterance.start_ms, start_ms);
+        assert_eq!(utterance.end_ms, end_ms);
+        assert_eq!(utterance.words[0].start_ms, start_ms);
+        assert_eq!(utterance.words[1].end_ms, end_ms);
     }
 }

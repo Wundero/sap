@@ -1,0 +1,728 @@
+{
+  "schema": 2,
+  "version": "keyterms-v1",
+  "sources": {
+    "synthetic_keyterms": {
+      "allowed_uses": [
+        "evaluation",
+        "tuning",
+        "training"
+      ]
+    }
+  },
+  "items": [
+    {
+      "id": "kt-en-term-01",
+      "domain": "keyterms",
+      "session": "keyterms-kt-en-term-01",
+      "split": "test",
+      "access": "public",
+      "origin": "composed",
+      "source_id": "synthetic_keyterms",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "clean",
+        "extra": {
+          "recording_source": [
+            "synthetic"
+          ],
+          "speech": [
+            "synthetic_keyterm_script"
+          ],
+          "keyterm_kind": [
+            "term"
+          ]
+        }
+      },
+      "audio": {
+        "path": "audio/kt-en-term-01.wav",
+        "sha256": "c55353ae0dbd1c5d04bbf9bae112f874c4a9ca048d18a79c619a77c22be0bf0b"
+      },
+      "source": {
+        "description": "synthetic key-term term script in en; deterministic placeholder tone audio for pipeline wiring; replace with manually generated/reviewed clips before measurement; no real patient data",
+        "url": "https://github.com/Wundero/sap/blob/main/eval/acquisition/keyterms-v1.json"
+      },
+      "license": {
+        "spdx": "LicenseRef-synthetic",
+        "url": "https://github.com/Wundero/sap/blob/main/eval/acquisition/keyterms-v1.json",
+        "attribution": "SAP synthetic key-term evaluation fixture; no real patient data"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "en",
+            "text": "Take metformin with food every morning."
+          }
+        ]
+      },
+      "keyterms": {
+        "kind": "term",
+        "terms": [
+          {
+            "term": "metformin",
+            "alternates": [
+              "metformine"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "kt-en-term-02",
+      "domain": "keyterms",
+      "session": "keyterms-kt-en-term-02",
+      "split": "dev",
+      "access": "public",
+      "origin": "composed",
+      "source_id": "synthetic_keyterms",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "noisy",
+        "extra": {
+          "recording_source": [
+            "synthetic"
+          ],
+          "speech": [
+            "synthetic_keyterm_script"
+          ],
+          "keyterm_kind": [
+            "term"
+          ]
+        }
+      },
+      "audio": {
+        "path": "audio/kt-en-term-02.wav",
+        "sha256": "5e544e231d5bd3a20929d65a5abb3d2e37ad313cff53f54b2c48077c457ce94d"
+      },
+      "source": {
+        "description": "synthetic key-term term script in en; deterministic placeholder noise audio for pipeline wiring; replace with manually generated/reviewed clips before measurement; no real patient data",
+        "url": "https://github.com/Wundero/sap/blob/main/eval/acquisition/keyterms-v1.json"
+      },
+      "license": {
+        "spdx": "LicenseRef-synthetic",
+        "url": "https://github.com/Wundero/sap/blob/main/eval/acquisition/keyterms-v1.json",
+        "attribution": "SAP synthetic key-term evaluation fixture; no real patient data"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "en",
+            "text": "Mara Solis used CBT to manage anxiety."
+          }
+        ]
+      },
+      "keyterms": {
+        "kind": "term",
+        "terms": [
+          {
+            "term": "CBT",
+            "alternates": [
+              "see BT",
+              "Mara Solis"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "kt-en-distractor-01",
+      "domain": "keyterms",
+      "session": "keyterms-kt-en-distractor-01",
+      "split": "test",
+      "access": "public",
+      "origin": "composed",
+      "source_id": "synthetic_keyterms",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "clean",
+        "extra": {
+          "recording_source": [
+            "synthetic"
+          ],
+          "speech": [
+            "synthetic_keyterm_script"
+          ],
+          "keyterm_kind": [
+            "distractor"
+          ]
+        }
+      },
+      "audio": {
+        "path": "audio/kt-en-distractor-01.wav",
+        "sha256": "c55353ae0dbd1c5d04bbf9bae112f874c4a9ca048d18a79c619a77c22be0bf0b"
+      },
+      "source": {
+        "description": "synthetic key-term distractor script in en; deterministic placeholder tone audio for pipeline wiring; replace with manually generated/reviewed clips before measurement; no real patient data",
+        "url": "https://github.com/Wundero/sap/blob/main/eval/acquisition/keyterms-v1.json"
+      },
+      "license": {
+        "spdx": "LicenseRef-synthetic",
+        "url": "https://github.com/Wundero/sap/blob/main/eval/acquisition/keyterms-v1.json",
+        "attribution": "SAP synthetic key-term evaluation fixture; no real patient data"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "en",
+            "text": "The cat met for men under the mat."
+          }
+        ]
+      },
+      "keyterms": {
+        "kind": "distractor",
+        "terms": [
+          {
+            "term": "metformin",
+            "alternates": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "kt-en-distractor-02",
+      "domain": "keyterms",
+      "session": "keyterms-kt-en-distractor-02",
+      "split": "dev",
+      "access": "public",
+      "origin": "composed",
+      "source_id": "synthetic_keyterms",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "silence",
+        "extra": {
+          "recording_source": [
+            "synthetic"
+          ],
+          "speech": [
+            "synthetic_keyterm_script"
+          ],
+          "keyterm_kind": [
+            "distractor"
+          ]
+        }
+      },
+      "audio": {
+        "path": "audio/kt-en-distractor-02.wav",
+        "sha256": "59460d5690616336b990fc7b1629428e3bd825e422da84469d2c8c8ecfaff43b"
+      },
+      "source": {
+        "description": "synthetic key-term distractor script in en; deterministic placeholder silence audio for pipeline wiring; replace with manually generated/reviewed clips before measurement; no real patient data",
+        "url": "https://github.com/Wundero/sap/blob/main/eval/acquisition/keyterms-v1.json"
+      },
+      "license": {
+        "spdx": "LicenseRef-synthetic",
+        "url": "https://github.com/Wundero/sap/blob/main/eval/acquisition/keyterms-v1.json",
+        "attribution": "SAP synthetic key-term evaluation fixture; no real patient data"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "en",
+            "text": "..."
+          }
+        ]
+      },
+      "keyterms": {
+        "kind": "distractor",
+        "terms": [
+          {
+            "term": "CBT",
+            "alternates": [
+              "see BT"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "kt-fr-term-01",
+      "domain": "keyterms",
+      "session": "keyterms-kt-fr-term-01",
+      "split": "test",
+      "access": "public",
+      "origin": "composed",
+      "source_id": "synthetic_keyterms",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "clean",
+        "extra": {
+          "recording_source": [
+            "synthetic"
+          ],
+          "speech": [
+            "synthetic_keyterm_script"
+          ],
+          "keyterm_kind": [
+            "term"
+          ]
+        }
+      },
+      "audio": {
+        "path": "audio/kt-fr-term-01.wav",
+        "sha256": "c55353ae0dbd1c5d04bbf9bae112f874c4a9ca048d18a79c619a77c22be0bf0b"
+      },
+      "source": {
+        "description": "synthetic key-term term script in fr; deterministic placeholder tone audio for pipeline wiring; replace with manually generated/reviewed clips before measurement; no real patient data",
+        "url": "https://github.com/Wundero/sap/blob/main/eval/acquisition/keyterms-v1.json"
+      },
+      "license": {
+        "spdx": "LicenseRef-synthetic",
+        "url": "https://github.com/Wundero/sap/blob/main/eval/acquisition/keyterms-v1.json",
+        "attribution": "SAP synthetic key-term evaluation fixture; no real patient data"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "fr",
+            "text": "Prenez de la metformine avec le repas."
+          }
+        ]
+      },
+      "keyterms": {
+        "kind": "term",
+        "terms": [
+          {
+            "term": "metformine",
+            "alternates": [
+              "metformin"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "kt-fr-term-02",
+      "domain": "keyterms",
+      "session": "keyterms-kt-fr-term-02",
+      "split": "dev",
+      "access": "public",
+      "origin": "composed",
+      "source_id": "synthetic_keyterms",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "noisy",
+        "extra": {
+          "recording_source": [
+            "synthetic"
+          ],
+          "speech": [
+            "synthetic_keyterm_script"
+          ],
+          "keyterm_kind": [
+            "term"
+          ]
+        }
+      },
+      "audio": {
+        "path": "audio/kt-fr-term-02.wav",
+        "sha256": "d02874fa1ca5d2d031af67033e90afa42bf65d44eb52d986f1bd455f8997bec3"
+      },
+      "source": {
+        "description": "synthetic key-term term script in fr; deterministic placeholder noise audio for pipeline wiring; replace with manually generated/reviewed clips before measurement; no real patient data",
+        "url": "https://github.com/Wundero/sap/blob/main/eval/acquisition/keyterms-v1.json"
+      },
+      "license": {
+        "spdx": "LicenseRef-synthetic",
+        "url": "https://github.com/Wundero/sap/blob/main/eval/acquisition/keyterms-v1.json",
+        "attribution": "SAP synthetic key-term evaluation fixture; no real patient data"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "fr",
+            "text": "Camille Laurent suit une TCC chaque semaine."
+          }
+        ]
+      },
+      "keyterms": {
+        "kind": "term",
+        "terms": [
+          {
+            "term": "TCC",
+            "alternates": [
+              "thérapie cognitivo-comportementale",
+              "Camille Laurent"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "kt-fr-distractor-01",
+      "domain": "keyterms",
+      "session": "keyterms-kt-fr-distractor-01",
+      "split": "test",
+      "access": "public",
+      "origin": "composed",
+      "source_id": "synthetic_keyterms",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "clean",
+        "extra": {
+          "recording_source": [
+            "synthetic"
+          ],
+          "speech": [
+            "synthetic_keyterm_script"
+          ],
+          "keyterm_kind": [
+            "distractor"
+          ]
+        }
+      },
+      "audio": {
+        "path": "audio/kt-fr-distractor-01.wav",
+        "sha256": "c55353ae0dbd1c5d04bbf9bae112f874c4a9ca048d18a79c619a77c22be0bf0b"
+      },
+      "source": {
+        "description": "synthetic key-term distractor script in fr; deterministic placeholder tone audio for pipeline wiring; replace with manually generated/reviewed clips before measurement; no real patient data",
+        "url": "https://github.com/Wundero/sap/blob/main/eval/acquisition/keyterms-v1.json"
+      },
+      "license": {
+        "spdx": "LicenseRef-synthetic",
+        "url": "https://github.com/Wundero/sap/blob/main/eval/acquisition/keyterms-v1.json",
+        "attribution": "SAP synthetic key-term evaluation fixture; no real patient data"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "fr",
+            "text": "Mets fort mince sur la table."
+          }
+        ]
+      },
+      "keyterms": {
+        "kind": "distractor",
+        "terms": [
+          {
+            "term": "metformine",
+            "alternates": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "kt-fr-distractor-02",
+      "domain": "keyterms",
+      "session": "keyterms-kt-fr-distractor-02",
+      "split": "dev",
+      "access": "public",
+      "origin": "composed",
+      "source_id": "synthetic_keyterms",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "silence",
+        "extra": {
+          "recording_source": [
+            "synthetic"
+          ],
+          "speech": [
+            "synthetic_keyterm_script"
+          ],
+          "keyterm_kind": [
+            "distractor"
+          ]
+        }
+      },
+      "audio": {
+        "path": "audio/kt-fr-distractor-02.wav",
+        "sha256": "59460d5690616336b990fc7b1629428e3bd825e422da84469d2c8c8ecfaff43b"
+      },
+      "source": {
+        "description": "synthetic key-term distractor script in fr; deterministic placeholder silence audio for pipeline wiring; replace with manually generated/reviewed clips before measurement; no real patient data",
+        "url": "https://github.com/Wundero/sap/blob/main/eval/acquisition/keyterms-v1.json"
+      },
+      "license": {
+        "spdx": "LicenseRef-synthetic",
+        "url": "https://github.com/Wundero/sap/blob/main/eval/acquisition/keyterms-v1.json",
+        "attribution": "SAP synthetic key-term evaluation fixture; no real patient data"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "fr",
+            "text": "..."
+          }
+        ]
+      },
+      "keyterms": {
+        "kind": "distractor",
+        "terms": [
+          {
+            "term": "TCC",
+            "alternates": [
+              "thérapie cognitivo-comportementale"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "kt-es-term-01",
+      "domain": "keyterms",
+      "session": "keyterms-kt-es-term-01",
+      "split": "test",
+      "access": "public",
+      "origin": "composed",
+      "source_id": "synthetic_keyterms",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "clean",
+        "extra": {
+          "recording_source": [
+            "synthetic"
+          ],
+          "speech": [
+            "synthetic_keyterm_script"
+          ],
+          "keyterm_kind": [
+            "term"
+          ]
+        }
+      },
+      "audio": {
+        "path": "audio/kt-es-term-01.wav",
+        "sha256": "c55353ae0dbd1c5d04bbf9bae112f874c4a9ca048d18a79c619a77c22be0bf0b"
+      },
+      "source": {
+        "description": "synthetic key-term term script in es; deterministic placeholder tone audio for pipeline wiring; replace with manually generated/reviewed clips before measurement; no real patient data",
+        "url": "https://github.com/Wundero/sap/blob/main/eval/acquisition/keyterms-v1.json"
+      },
+      "license": {
+        "spdx": "LicenseRef-synthetic",
+        "url": "https://github.com/Wundero/sap/blob/main/eval/acquisition/keyterms-v1.json",
+        "attribution": "SAP synthetic key-term evaluation fixture; no real patient data"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "es",
+            "text": "Tome metformina con la comida."
+          }
+        ]
+      },
+      "keyterms": {
+        "kind": "term",
+        "terms": [
+          {
+            "term": "metformina",
+            "alternates": [
+              "metformin"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "kt-es-term-02",
+      "domain": "keyterms",
+      "session": "keyterms-kt-es-term-02",
+      "split": "dev",
+      "access": "public",
+      "origin": "composed",
+      "source_id": "synthetic_keyterms",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "noisy",
+        "extra": {
+          "recording_source": [
+            "synthetic"
+          ],
+          "speech": [
+            "synthetic_keyterm_script"
+          ],
+          "keyterm_kind": [
+            "term"
+          ]
+        }
+      },
+      "audio": {
+        "path": "audio/kt-es-term-02.wav",
+        "sha256": "57c1643bbef02588bd46ce98c2d7d4814af4bdbc52fe8a7b43682ae449dff462"
+      },
+      "source": {
+        "description": "synthetic key-term term script in es; deterministic placeholder noise audio for pipeline wiring; replace with manually generated/reviewed clips before measurement; no real patient data",
+        "url": "https://github.com/Wundero/sap/blob/main/eval/acquisition/keyterms-v1.json"
+      },
+      "license": {
+        "spdx": "LicenseRef-synthetic",
+        "url": "https://github.com/Wundero/sap/blob/main/eval/acquisition/keyterms-v1.json",
+        "attribution": "SAP synthetic key-term evaluation fixture; no real patient data"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "es",
+            "text": "Lucía Navarro empezó la TCC esta semana."
+          }
+        ]
+      },
+      "keyterms": {
+        "kind": "term",
+        "terms": [
+          {
+            "term": "TCC",
+            "alternates": [
+              "terapia cognitivo-conductual",
+              "Lucía Navarro"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "kt-es-distractor-01",
+      "domain": "keyterms",
+      "session": "keyterms-kt-es-distractor-01",
+      "split": "test",
+      "access": "public",
+      "origin": "composed",
+      "source_id": "synthetic_keyterms",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "clean",
+        "extra": {
+          "recording_source": [
+            "synthetic"
+          ],
+          "speech": [
+            "synthetic_keyterm_script"
+          ],
+          "keyterm_kind": [
+            "distractor"
+          ]
+        }
+      },
+      "audio": {
+        "path": "audio/kt-es-distractor-01.wav",
+        "sha256": "c55353ae0dbd1c5d04bbf9bae112f874c4a9ca048d18a79c619a77c22be0bf0b"
+      },
+      "source": {
+        "description": "synthetic key-term distractor script in es; deterministic placeholder tone audio for pipeline wiring; replace with manually generated/reviewed clips before measurement; no real patient data",
+        "url": "https://github.com/Wundero/sap/blob/main/eval/acquisition/keyterms-v1.json"
+      },
+      "license": {
+        "spdx": "LicenseRef-synthetic",
+        "url": "https://github.com/Wundero/sap/blob/main/eval/acquisition/keyterms-v1.json",
+        "attribution": "SAP synthetic key-term evaluation fixture; no real patient data"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "es",
+            "text": "Mete forma en la caja."
+          }
+        ]
+      },
+      "keyterms": {
+        "kind": "distractor",
+        "terms": [
+          {
+            "term": "metformina",
+            "alternates": []
+          }
+        ]
+      }
+    },
+    {
+      "id": "kt-es-distractor-02",
+      "domain": "keyterms",
+      "session": "keyterms-kt-es-distractor-02",
+      "split": "dev",
+      "access": "public",
+      "origin": "composed",
+      "source_id": "synthetic_keyterms",
+      "speaker_count": 1,
+      "tags": {
+        "length": "short",
+        "noise": "silence",
+        "extra": {
+          "recording_source": [
+            "synthetic"
+          ],
+          "speech": [
+            "synthetic_keyterm_script"
+          ],
+          "keyterm_kind": [
+            "distractor"
+          ]
+        }
+      },
+      "audio": {
+        "path": "audio/kt-es-distractor-02.wav",
+        "sha256": "59460d5690616336b990fc7b1629428e3bd825e422da84469d2c8c8ecfaff43b"
+      },
+      "source": {
+        "description": "synthetic key-term distractor script in es; deterministic placeholder silence audio for pipeline wiring; replace with manually generated/reviewed clips before measurement; no real patient data",
+        "url": "https://github.com/Wundero/sap/blob/main/eval/acquisition/keyterms-v1.json"
+      },
+      "license": {
+        "spdx": "LicenseRef-synthetic",
+        "url": "https://github.com/Wundero/sap/blob/main/eval/acquisition/keyterms-v1.json",
+        "attribution": "SAP synthetic key-term evaluation fixture; no real patient data"
+      },
+      "reference": {
+        "kind": "human_verified",
+        "segments": [
+          {
+            "language": "es",
+            "text": "..."
+          }
+        ]
+      },
+      "keyterms": {
+        "kind": "distractor",
+        "terms": [
+          {
+            "term": "TCC",
+            "alternates": [
+              "terapia cognitivo-conductual"
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "coverage": {
+    "domains": [
+      "keyterms"
+    ],
+    "languages": [
+      "en",
+      "fr",
+      "es"
+    ]
+  },
+  "subsets": {
+    "quick": [
+      "kt-en-term-01",
+      "kt-en-distractor-01",
+      "kt-fr-term-01",
+      "kt-fr-distractor-01",
+      "kt-es-term-01",
+      "kt-es-distractor-01"
+    ]
+  }
+}

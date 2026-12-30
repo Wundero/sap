@@ -7,6 +7,7 @@ import hashlib
 import http.client
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -646,6 +647,8 @@ def write_item(
         "attribution": item["license"]["attribution"],
     }
     result["reference"] = reference
+    if item.get("keyterms") is not None:
+        result["keyterms"] = item["keyterms"]
     record_checkpoint_item(result)
     return result
 
@@ -1986,6 +1989,196 @@ def acquire_derived(spec, source_items, source, data_dir):
     )
 
 
+def _placeholder_keyterm_wav(item_id, mode="tone"):
+    frames = 4000
+    rate = 16000
+    if mode == "silence":
+        pcm = b"\x00\x00" * frames
+    elif mode == "noise":
+        seed = int(hashlib.sha256(item_id.encode("utf-8")).hexdigest()[:8], 16) or 1
+        samples = []
+        for _ in range(frames):
+            seed = (1103515245 * seed + 12345) & 0x7FFFFFFF
+            value = int(((seed >> 8) % 2401) - 1200)
+            samples.append(value)
+        pcm = struct.pack(f"<{frames}h", *samples)
+    elif mode == "tone":
+        pcm = struct.pack(
+            f"<{frames}h",
+            *[
+                int(round(1200 * math.sin(2 * math.pi * 440 * index / rate)))
+                for index in range(frames)
+            ],
+        )
+    else:
+        raise RuntimeError(f"unknown synthetic keyterm audio mode {mode!r}")
+    return encode_pcm16_wav(1, rate, pcm)
+
+
+def _normalize_keyterm_terms(raw_terms, item_id):
+    if not isinstance(raw_terms, list) or not raw_terms:
+        raise RuntimeError(f"item {item_id!r} keyterms.terms must be a non-empty list")
+    normalized = []
+    for entry in raw_terms:
+        if isinstance(entry, str):
+            term, alternates = entry, []
+        elif isinstance(entry, dict):
+            term = entry.get("term")
+            alternates = entry.get("alternates", [])
+        else:
+            raise RuntimeError(f"item {item_id!r} has invalid keyterm entry {entry!r}")
+        if not isinstance(term, str) or not term.strip():
+            raise RuntimeError(f"item {item_id!r} keyterm needs a non-empty term")
+        if not isinstance(alternates, list) or any(
+            not isinstance(value, str) or not value.strip() for value in alternates
+        ):
+            raise RuntimeError(
+                f"item {item_id!r} keyterm alternates must be non-empty strings"
+            )
+        normalized.append({"term": term.strip(), "alternates": [v.strip() for v in alternates]})
+    return normalized
+
+
+def acquire_synthetic_keyterms(source, data_dir):
+    """Build synthetic key-term items without downloading bulk data.
+
+    Spoken/distractor scripts live in the acquisition spec. A reviewed local clip
+    under ``<data_dir>/clips/<item_id>.wav`` is used when present; otherwise a
+    small deterministic placeholder WAV (tone, noise, or silence) is generated
+    for pipeline wiring. Real clips must be generated/reviewed manually.
+    """
+    data_dir = Path(data_dir)
+    license_info = license_record(source.get("license"), source["id"])
+    items = []
+    for spec in source.get("items", []):
+        item_id = spec.get("id")
+        if not isinstance(item_id, str) or not item_id.strip():
+            raise RuntimeError("synthetic keyterm item needs an id")
+        language = spec.get("language")
+        if not isinstance(language, str) or not language.strip():
+            raise RuntimeError(f"item {item_id!r} needs a language")
+        metadata = spec.get("keyterms", spec)
+        if not isinstance(metadata, dict):
+            raise RuntimeError(f"item {item_id!r} keyterms must be an object")
+        kind = metadata.get("kind")
+        if kind not in ("term", "distractor"):
+            raise RuntimeError(f"item {item_id!r} has unknown keyterm kind {kind!r}")
+        text = spec.get("text")
+        if not isinstance(text, str) or not text.strip():
+            raise RuntimeError(f"item {item_id!r} needs reference text")
+        terms = _normalize_keyterm_terms(metadata.get("terms"), item_id)
+        split = spec.get("split", "test")
+        noise = spec.get("noise", "clean")
+        audio_mode = spec.get("audio", "tone")
+        local_clip = data_dir / "clips" / f"{item_id}.wav"
+        if local_clip.is_file():
+            audio = local_clip.read_bytes()
+            audio_origin_note = f"local reviewed clip clips/{item_id}.wav"
+        else:
+            audio = _placeholder_keyterm_wav(item_id, audio_mode)
+            audio_origin_note = (
+                f"deterministic placeholder {audio_mode} audio for pipeline wiring; "
+                "replace with manually generated/reviewed clips before measurement"
+            )
+        tags = merge_tags(
+            source.get("tags"),
+            spec.get("tags"),
+            {"length": "short", "noise": noise},
+        )
+        extra = dict(tags.get("extra", {}))
+        extra["recording_source"] = ["synthetic"]
+        extra.setdefault("speech", ["synthetic_keyterm_script"])
+        extra["keyterm_kind"] = [kind]
+        tags["extra"] = extra
+        item = {
+            "id": item_id,
+            "domain": spec.get("domain", source.get("domain", "keyterms")),
+            "session": spec.get("session", f"keyterms-{item_id}"),
+            "split": split,
+            "origin": spec.get("origin", "composed"),
+            "source_id": source["id"],
+            "speaker_count": 1,
+            "tags": tags,
+            "audio": {"path": f"audio/{item_id}.wav"},
+            "source": {
+                "description": (
+                    f"synthetic key-term {kind} script in {language}; "
+                    f"{audio_origin_note}; no real patient data"
+                ),
+                "url": source.get("url", ""),
+            },
+            "license": license_info,
+            "reference": {
+                "kind": "human_verified",
+                "segments": [{"language": language, "text": text}],
+            },
+            "keyterms": {"kind": kind, "terms": terms},
+        }
+        if spec.get("allowed_uses") is not None:
+            item["allowed_uses"] = spec["allowed_uses"]
+        items.append(write_item(data_dir, audio, item))
+    return items
+
+
+def _normalized_words(text):
+    return re.sub(r"[^\w]+", " ", str(text).lower()).split()
+
+
+def _contains_term_sequence(text, term):
+    haystack = _normalized_words(text)
+    needle = _normalized_words(term)
+    if not needle or len(needle) > len(haystack):
+        return False
+    return any(
+        haystack[index : index + len(needle)] == needle
+        for index in range(len(haystack) - len(needle) + 1)
+    )
+
+
+def validate_keyterms_item(item, segments):
+    keyterms = item.get("keyterms")
+    if keyterms is None:
+        return
+    if not isinstance(keyterms, dict):
+        raise RuntimeError(f"item {item['id']!r} keyterms must be an object")
+    kind = keyterms.get("kind")
+    if kind not in ("term", "distractor"):
+        raise RuntimeError(
+            f"item {item['id']!r} keyterms kind must be term or distractor"
+        )
+    terms = keyterms.get("terms")
+    if not isinstance(terms, list) or not terms:
+        raise RuntimeError(f"item {item['id']!r} keyterms.terms must not be empty")
+    reference_text = " ".join(segment.get("text", "") for segment in segments)
+    seen = set()
+    for entry in terms:
+        if isinstance(entry, str):
+            term, alternates = entry, []
+        elif isinstance(entry, dict):
+            term, alternates = entry.get("term"), entry.get("alternates", [])
+        else:
+            raise RuntimeError(f"item {item['id']!r} has invalid keyterm entry")
+        if not isinstance(term, str) or not term.strip():
+            raise RuntimeError(f"item {item['id']!r} has an empty keyterm")
+        key = term.strip().lower()
+        if key in seen:
+            raise RuntimeError(f"item {item['id']!r} repeats keyterm {term!r}")
+        seen.add(key)
+        if not isinstance(alternates, list) or any(
+            not isinstance(value, str) or not value.strip() for value in alternates
+        ):
+            raise RuntimeError(
+                f"item {item['id']!r} keyterm alternates must be non-empty strings"
+            )
+        if kind == "distractor" and (
+            _contains_term_sequence(reference_text, term)
+            or any(_contains_term_sequence(reference_text, alt) for alt in alternates)
+        ):
+            raise RuntimeError(
+                f"item {item['id']!r} is a distractor but reference speaks keyterm {term!r}"
+            )
+
+
 def validate_sources(spec):
     sources = spec.get("sources")
     if not isinstance(sources, list) or not sources:
@@ -2212,6 +2405,7 @@ def validate_generated_manifest(manifest, data_dir=None):
         segments = _resolved_segments(item, data_dir)
         if not segments:
             raise RuntimeError(f"item {item_id!r} has no reference segments")
+        validate_keyterms_item(item, segments)
         if item.get("origin") == "natural" and (item.get("speaker_count") or 0) >= 2:
             speakers = {
                 segment.get("speaker")
@@ -2244,6 +2438,7 @@ ADAPTERS = {
     "primock": acquire_primock,
     "summe": acquire_summe,
     "aishell4": acquire_aishell4,
+    "synthetic_keyterms": acquire_synthetic_keyterms,
 }
 
 

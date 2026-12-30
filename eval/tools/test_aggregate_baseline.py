@@ -82,6 +82,14 @@ class AggregateBaselineTest(unittest.TestCase):
         self.assertIn("No model inference was run", baseline["note"])
         self.assertIn("pending", baseline["note"].lower())
 
+
+    def test_keyterm_metrics_are_preserved(self):
+        keyterms = [{"system": "qwen3", "language": "en"}]
+        baseline = aggregate_baseline.build_baseline(
+            report(keyterms=keyterms), "measured"
+        )
+        self.assertEqual(baseline["keyterms"], keyterms)
+
     def test_consensus_without_rover_summary_is_rejected(self):
         with self.assertRaisesRegex(RuntimeError, "ROVER"):
             aggregate_baseline.build_baseline(

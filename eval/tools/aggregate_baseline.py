@@ -2,7 +2,7 @@
 """Aggregate an evaluation report into a committed baseline artifact.
 
 The baseline records model versions, hardware, WER groups, diarization error
-rate, speaker-attributed WER, timestamp accuracy, and the ROVER comparison.
+rate, speaker-attributed WER, timestamp accuracy, key-term metrics, and the ROVER comparison.
 Measured baselines require real hardware provenance; synthetic fixtures are
 allowed only when explicitly labelled.
 """
@@ -94,7 +94,7 @@ def build_baseline(report, measurement_kind, note=None, hardware=None):
         "systems": report.get("systems", []),
         "diarization": report.get("diarization", []),
     }
-    for key in ("excluded_by_allowed_uses", "coverage_gaps"):
+    for key in ("excluded_by_allowed_uses", "coverage_gaps", "keyterms"):
         if key in report:
             baseline[key] = report[key]
     return baseline

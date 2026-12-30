@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use crate::registry::{BackendKind, ModelBinding, ModelError, SidecarProtocol, StageKind};
 use crate::{
     AudioInput, DiarizationTurn, Diarizer, HttpDiarizer, PrimaryHttpTranscriber,
-    SecondaryHttpTranscriber, TranscribeError, TranscribePolicy, Transcriber,
+    SecondaryHttpTranscriber, StreamingSession, TranscribeError, TranscribePolicy, Transcriber,
 };
 
 /// Metadata identifying the immutable model behind a stage.
@@ -114,6 +114,29 @@ impl Transcriber for BoundAsr {
         policy: &TranscribePolicy,
     ) -> Result<sap_domain::Transcript, TranscribeError> {
         self.inner.transcribe_source(url, policy).await
+    }
+
+    fn model_identity(&self) -> serde_json::Value {
+        self.inner.model_identity()
+    }
+
+    fn models(&self) -> Vec<crate::ModelInfo> {
+        self.inner.models()
+    }
+
+    fn supported_languages(&self) -> Option<&'static [&'static str]> {
+        self.inner.supported_languages()
+    }
+
+    fn supports_streaming(&self) -> bool {
+        self.inner.supports_streaming()
+    }
+
+    async fn open_stream(
+        &self,
+        language: Option<&str>,
+    ) -> Result<Box<dyn StreamingSession>, TranscribeError> {
+        self.inner.open_stream(language).await
     }
 }
 
@@ -336,6 +359,29 @@ impl Transcriber for FaultIsolatedTranscriber {
                 format!("in-process model task failed: {error}")
             })
         })?
+    }
+
+    fn model_identity(&self) -> serde_json::Value {
+        self.inner.model_identity()
+    }
+
+    fn models(&self) -> Vec<crate::ModelInfo> {
+        self.inner.models()
+    }
+
+    fn supported_languages(&self) -> Option<&'static [&'static str]> {
+        self.inner.supported_languages()
+    }
+
+    fn supports_streaming(&self) -> bool {
+        self.inner.supports_streaming()
+    }
+
+    async fn open_stream(
+        &self,
+        language: Option<&str>,
+    ) -> Result<Box<dyn StreamingSession>, TranscribeError> {
+        self.inner.open_stream(language).await
     }
 }
 

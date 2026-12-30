@@ -593,7 +593,13 @@ async fn run_cluster(
 }
 
 fn submit_desired(hub: &ClusterHub, desired_tx: &watch::Sender<BTreeSet<ModelKey>>) {
-    let desired = read_lock(&hub.placement).desired_for(&hub.node_id);
+    let local = read_lock(&hub.state).local_advertisement().clone();
+    // A draining node keeps its models loaded until its work has moved.
+    let desired = if local.draining {
+        local.loaded_models
+    } else {
+        read_lock(&hub.placement).desired_for(&hub.node_id)
+    };
     if *desired_tx.borrow() != desired {
         let _ = desired_tx.send(desired);
     }

@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use sap_cluster::{
-    AdmissionPolicy, ClusterError, ClusterOptions, ClusterRelayMode, Hardware, ModelHost, ModelKey,
-    ModelRequirements, PeerDiscovery, StaticDiscovery, start_cluster,
+    AdmissionPolicy, ClusterError, ClusterOptions, ClusterRelayMode, Hardware, LocalUpdate,
+    ModelHost, ModelKey, ModelRequirements, PeerDiscovery, StaticDiscovery, start_cluster,
 };
 
 struct RecordingHost {
@@ -134,10 +134,10 @@ async fn iroh_nodes_join_rebalance_reject_unknown_peers_and_recover_on_leave() {
         wait_for(Duration::from_secs(5), || {
             let one = host_one_models.lock().unwrap().len();
             let two = host_two_models.lock().unwrap().len();
-            one + two == 2 && one > 0 && two > 0
+            one + two == 2 && (one == 2 || two == 2)
         })
         .await,
-        "model placement did not balance across joined nodes"
+        "pipeline models were not colocated on one node"
     );
 
     // A validly signed node with the wrong admission secret must be rejected.
@@ -166,21 +166,132 @@ async fn iroh_nodes_join_rebalance_reject_unknown_peers_and_recover_on_leave() {
         "unknown peer accepted advertisements from the cluster"
     );
 
-    node_two.shutdown().await.unwrap();
+    let node_one_holds = host_one_models.lock().unwrap().len() == 2;
+    let (holder, survivor, survivor_host) = if node_one_holds {
+        (&node_one, &node_two, &host_two_models)
+    } else {
+        (&node_two, &node_one, &host_one_models)
+    };
+    holder.shutdown().await.unwrap();
     assert!(
         wait_for(Duration::from_secs(5), || {
-            let state = node_one.state();
+            let state = survivor.state();
             let now = sap_cluster::unix_ms();
             state.healthy_nodes(now).len() == 1
                 && state.local_advertisement().loaded_models.len() == 2
+                && survivor_host.lock().unwrap().len() == 2
         })
         .await,
         "remaining node did not take over after peer left"
     );
-    assert_eq!(host_one_models.lock().unwrap().len(), 2);
 
     node_three.shutdown().await.unwrap();
     node_one.shutdown().await.unwrap();
+    node_two.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn draining_node_keeps_models_loaded_until_shutdown_and_peer_takes_over() {
+    let model = ModelKey::new("asr", "1");
+    let desired = BTreeMap::from([(
+        model.clone(),
+        ModelRequirements {
+            memory_mb: 256,
+            gpu_memory_mb: 0,
+        },
+    )]);
+    let host_one_models = Arc::new(Mutex::new(BTreeSet::new()));
+    let host_two_models = Arc::new(Mutex::new(BTreeSet::new()));
+    let node_one = start_cluster(options(
+        "cluster-secret",
+        Vec::new(),
+        desired.clone(),
+        Arc::new(RecordingHost {
+            loaded: host_one_models.clone(),
+        }),
+    ))
+    .await
+    .unwrap();
+    let seed = node_one.direct_seed().expect("bound local address");
+    let node_two = start_cluster(options(
+        "cluster-secret",
+        vec![seed],
+        desired,
+        Arc::new(RecordingHost {
+            loaded: host_two_models.clone(),
+        }),
+    ))
+    .await
+    .unwrap();
+
+    assert!(
+        wait_for(Duration::from_secs(5), || {
+            node_one.state().healthy_nodes(sap_cluster::unix_ms()).len() == 2
+                && node_two.state().healthy_nodes(sap_cluster::unix_ms()).len() == 2
+        })
+        .await,
+        "nodes did not join over local iroh gossip"
+    );
+    assert!(
+        wait_for(Duration::from_secs(5), || {
+            let one = host_one_models.lock().unwrap().len();
+            let two = host_two_models.lock().unwrap().len();
+            one + two == 1
+        })
+        .await,
+        "model was not loaded on one node"
+    );
+
+    let node_one_holds = host_one_models.lock().unwrap().contains(&model);
+    let (holder, peer, holder_host, peer_host) = if node_one_holds {
+        (&node_one, &node_two, &host_one_models, &host_two_models)
+    } else {
+        (&node_two, &node_one, &host_two_models, &host_one_models)
+    };
+    holder
+        .update_local(LocalUpdate {
+            draining: Some(true),
+            ..LocalUpdate::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        wait_for(Duration::from_secs(5), || {
+            let state = holder.state();
+            state.local_advertisement().draining
+                && state.healthy_nodes(sap_cluster::unix_ms()).len() == 1
+                && peer_host.lock().unwrap().contains(&model)
+                && peer
+                    .state()
+                    .local_advertisement()
+                    .loaded_models
+                    .contains(&model)
+        })
+        .await,
+        "peer did not take over while the holder drained"
+    );
+    let route = holder
+        .route_session(
+            "drain-session",
+            std::slice::from_ref(&model),
+            sap_cluster::unix_ms(),
+        )
+        .unwrap();
+    assert_eq!(route.primary(), Some(&peer.node_id()));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        holder
+            .state()
+            .local_advertisement()
+            .loaded_models
+            .contains(&model),
+        "a draining node must keep its models loaded"
+    );
+    assert!(holder_host.lock().unwrap().contains(&model));
+
+    holder.shutdown().await.unwrap();
+    assert!(peer_host.lock().unwrap().contains(&model));
+    peer.shutdown().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

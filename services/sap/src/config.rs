@@ -186,6 +186,8 @@ pub struct ModelPipelineConfig {
     pub s3: S3WeightConfig,
     /// Worker ASR window bound.
     pub window_ms: u64,
+    /// Per-model single-model review calibration.
+    pub confidence: ConfidenceConfig,
 }
 
 /// Diarization backend selected in configuration.
@@ -650,6 +652,7 @@ impl Config {
             file.pipeline,
             config_dir.as_deref(),
             asr_window_ms,
+            confidence.clone(),
         )?;
         let cluster = build_cluster_config(file.cluster)?;
         if worker
@@ -1047,6 +1050,7 @@ fn build_model_pipeline(
     pipeline: Option<PipelineSpec>,
     config_dir: Option<&Path>,
     window_ms: u64,
+    confidence: ConfidenceConfig,
 ) -> Result<Option<ModelPipelineConfig>, String> {
     let Some(spec) = pipeline else {
         if models.manifest_dir.is_some() || models.manifests.is_some() {
@@ -1120,6 +1124,7 @@ fn build_model_pipeline(
         pipeline,
         s3,
         window_ms,
+        confidence,
     }))
 }
 
@@ -1655,6 +1660,7 @@ sha256 = "{}"
             Some(pipeline.clone()),
             None,
             30_000,
+            ConfidenceConfig::default(),
         )
         .unwrap()
         .unwrap();
@@ -1670,6 +1676,7 @@ sha256 = "{}"
             Some(unknown),
             None,
             30_000,
+            ConfidenceConfig::default(),
         )
         .err()
         .unwrap();
@@ -1680,6 +1687,7 @@ sha256 = "{}"
             Some(pipeline),
             None,
             30_000,
+            ConfidenceConfig::default(),
         )
         .err()
         .unwrap();
@@ -1792,6 +1800,7 @@ sha256 = "{}"
             Some(pipeline),
             None,
             30_000,
+            ConfidenceConfig::default(),
         )
         .unwrap()
         .unwrap();
@@ -1849,6 +1858,7 @@ sha256 = "{}"
             Some(pipeline.clone()),
             None,
             30_000,
+            ConfidenceConfig::default(),
         )
         .err()
         .unwrap();
@@ -1858,6 +1868,7 @@ sha256 = "{}"
             Some(pipeline),
             None,
             30_000,
+            ConfidenceConfig::default(),
         )
         .unwrap();
         assert!(allowed.is_some());
@@ -2021,10 +2032,15 @@ asr = [{ model = "asr", url = "http://sidecar:9000" }]
         .unwrap();
         let (file, config_dir) = load_config_file(&config_path).unwrap();
         assert_eq!(config_dir.as_deref(), Some(directory.as_path()));
-        let pipeline =
-            build_model_pipeline(file.models, file.pipeline, config_dir.as_deref(), 30_000)
-                .unwrap()
-                .unwrap();
+        let pipeline = build_model_pipeline(
+            file.models,
+            file.pipeline,
+            config_dir.as_deref(),
+            30_000,
+            ConfidenceConfig::default(),
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(pipeline.manifests, vec![models.join("asr.toml")]);
         if std::env::var_os("SAP_WEIGHT_CACHE_DIR").is_none() {
             assert_eq!(pipeline.cache_dir, directory.join("weights"));

@@ -3376,7 +3376,7 @@ impl Transcriber for PrimaryHttpTranscriber {
                 } else {
                     format!(" {token}")
                 },
-                confidence: Some(confidences[index]),
+                confidence: confidences[index],
                 estimated: true,
             })
             .collect::<Vec<_>>();
@@ -3439,15 +3439,13 @@ impl Transcriber for PrimaryHttpTranscriber {
     }
 }
 
-fn primary_word_confidences(entries: &[LogprobEntry], word_count: usize) -> Vec<f32> {
+fn primary_word_confidences(entries: &[LogprobEntry], word_count: usize) -> Vec<Option<f32>> {
     if word_count == 0 {
         return Vec::new();
     }
-    let average = if entries.is_empty() {
-        1.0
-    } else {
-        entries.iter().map(|entry| entry.logprob.exp()).sum::<f64>() / entries.len() as f64
-    };
+    let average = (!entries.is_empty()).then(|| {
+        (entries.iter().map(|entry| entry.logprob.exp()).sum::<f64>() / entries.len() as f64) as f32
+    });
     let mut groups: Vec<(f64, u32)> = Vec::new();
     for entry in entries {
         if entry.token.trim().is_empty() {
@@ -3463,11 +3461,11 @@ fn primary_word_confidences(entries: &[LogprobEntry], word_count: usize) -> Vec<
         }
     }
     if groups.len() != word_count {
-        return vec![average as f32; word_count];
+        return vec![average; word_count];
     }
     groups
         .into_iter()
-        .map(|(sum, count)| ((sum / f64::from(count)).exp()) as f32)
+        .map(|(sum, count)| Some(((sum / f64::from(count)).exp()) as f32))
         .collect()
 }
 
@@ -3613,7 +3611,7 @@ struct Token {
     #[serde(default)]
     text: String,
     #[serde(default)]
-    confidence: f64,
+    confidence: Option<f64>,
     #[serde(default)]
     start: f64,
     #[serde(default)]
@@ -3795,7 +3793,7 @@ fn response_language(language: &str) -> Option<String> {
 }
 
 fn response_words(tokens: &[Token]) -> Vec<Word> {
-    let mut words: Vec<(Word, u32)> = Vec::new();
+    let mut words: Vec<(Word, u32, u32)> = Vec::new();
     let mut boundary = true;
     for token in tokens {
         let trimmed = token.text.trim();
@@ -3811,15 +3809,16 @@ fn response_words(tokens: &[Token]) -> Vec<Word> {
             continue;
         }
         if (punctuation_only || (!starts_word && !words.is_empty()))
-            && let Some((word, count)) = words.last_mut()
+            && let Some((word, count, known_count)) = words.last_mut()
         {
             word.text.push_str(trimmed);
             word.end_ms = word.end_ms.max(end_ms);
-            let old_count = *count;
             *count += 1;
-            let old_confidence = word.confidence.unwrap_or(1.0);
-            word.confidence =
-                Some((old_confidence * old_count as f32 + token.confidence as f32) / *count as f32);
+            if let Some(confidence) = token.confidence {
+                let current = word.confidence.unwrap_or(0.0) * *known_count as f32;
+                *known_count += 1;
+                word.confidence = Some((current + confidence as f32) / *known_count as f32);
+            }
             continue;
         }
         boundary = false;
@@ -3829,13 +3828,14 @@ fn response_words(tokens: &[Token]) -> Vec<Word> {
                 start_ms,
                 end_ms,
                 text: trimmed.to_owned(),
-                confidence: Some(token.confidence as f32),
+                confidence: token.confidence.map(|confidence| confidence as f32),
                 estimated: false,
             },
             1,
+            u32::from(token.confidence.is_some()),
         ));
     }
-    words.into_iter().map(|(word, _)| word).collect()
+    words.into_iter().map(|(word, _, _)| word).collect()
 }
 
 fn seconds_to_ms(seconds: f64) -> u64 {
@@ -4725,11 +4725,12 @@ mod tests {
             },
         ];
         let confidence = primary_word_confidences(&entries, 2);
-        assert!((f64::from(confidence[0]) - (0.8_f64 * 0.6).sqrt()).abs() < 1e-5);
-        assert!((f64::from(confidence[1]) - 0.5).abs() < 1e-5);
+        assert!((f64::from(confidence[0].unwrap()) - (0.8_f64 * 0.6).sqrt()).abs() < 1e-5);
+        assert!((f64::from(confidence[1].unwrap()) - 0.5).abs() < 1e-5);
         let fallback = primary_word_confidences(&entries[..1], 2);
-        assert!((f64::from(fallback[0]) - 0.8).abs() < 1e-5);
+        assert!((f64::from(fallback[0].unwrap()) - 0.8).abs() < 1e-5);
         assert_eq!(fallback[0], fallback[1]);
+        assert!(primary_word_confidences(&[], 2).iter().all(Option::is_none));
     }
 
     #[tokio::test]
@@ -5175,25 +5176,25 @@ mod tests {
         let tokens = vec![
             Token {
                 text: " W".into(),
-                confidence: 1.0,
+                confidence: Some(1.0),
                 start: 0.0,
                 end: 0.2,
             },
             Token {
                 text: "hen".into(),
-                confidence: 1.0,
+                confidence: Some(1.0),
                 start: 0.2,
                 end: 0.4,
             },
             Token {
                 text: " you".into(),
-                confidence: 1.0,
+                confidence: Some(1.0),
                 start: 0.4,
                 end: 0.6,
             },
             Token {
                 text: ",".into(),
-                confidence: 1.0,
+                confidence: Some(1.0),
                 start: 0.6,
                 end: 0.7,
             },
@@ -5214,19 +5215,19 @@ mod tests {
         let tokens = vec![
             Token {
                 text: " es".into(),
-                confidence: 1.0,
+                confidence: Some(1.0),
                 start: 0.0,
                 end: 0.2,
             },
             Token {
                 text: " ".into(),
-                confidence: 1.0,
+                confidence: Some(1.0),
                 start: 0.2,
                 end: 0.3,
             },
             Token {
                 text: "8".into(),
-                confidence: 1.0,
+                confidence: Some(1.0),
                 start: 0.3,
                 end: 0.4,
             },
@@ -5246,19 +5247,19 @@ mod tests {
         let tokens = vec![
             Token {
                 text: " When".into(),
-                confidence: 1.0,
+                confidence: Some(1.0),
                 start: 0.0,
                 end: 0.2,
             },
             Token {
                 text: " you".into(),
-                confidence: 1.0,
+                confidence: Some(1.0),
                 start: 0.2,
                 end: 0.4,
             },
             Token {
                 text: ".".into(),
-                confidence: 1.0,
+                confidence: Some(1.0),
                 start: 0.4,
                 end: 0.5,
             },
@@ -6940,9 +6941,9 @@ mod tests {
                 },
             ],
             agreement_score: None,
-            confidence_score: None,
-            flag_reasons: Vec::new(),
-            flagged_for_review: false,
+            confidence_score: Some(0.4),
+            flag_reasons: vec![sap_domain::FlagReason::LowWordConfidence],
+            flagged_for_review: true,
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
             language: Some("fr".into()),
@@ -6973,6 +6974,12 @@ mod tests {
                 utterance.language_source,
                 Some(sap_domain::LanguageSource::Detected)
             );
+            assert_eq!(utterance.confidence_score, Some(0.4));
+            assert_eq!(
+                utterance.flag_reasons,
+                vec![sap_domain::FlagReason::LowWordConfidence]
+            );
+            assert!(utterance.flagged_for_review);
         }
     }
     #[test]
@@ -7385,9 +7392,9 @@ mod tests {
             speaker: None,
             words: Vec::new(),
             agreement_score: None,
-            confidence_score: None,
-            flag_reasons: Vec::new(),
-            flagged_for_review: false,
+            confidence_score: Some(0.8),
+            flag_reasons: vec![sap_domain::FlagReason::LowWordConfidence],
+            flagged_for_review: true,
             contested_spans: Vec::new(),
             keyterms: vec![sap_domain::KeytermMatch {
                 key: "hello".into(),
@@ -7410,8 +7417,8 @@ mod tests {
             speaker: None,
             words: Vec::new(),
             agreement_score: None,
-            confidence_score: None,
-            flag_reasons: Vec::new(),
+            confidence_score: Some(0.5),
+            flag_reasons: vec![sap_domain::FlagReason::Repetition],
             flagged_for_review: false,
             contested_spans: Vec::new(),
             keyterms: vec![sap_domain::KeytermMatch {
@@ -7438,5 +7445,14 @@ mod tests {
         let end = usize::try_from(merged.keyterms[1].end_index).unwrap();
         let slice: String = merged.text.chars().skip(start).take(end - start).collect();
         assert_eq!(slice, "world");
+        assert_eq!(merged.confidence_score, Some(0.5));
+        assert!(merged.flagged_for_review);
+        assert_eq!(
+            merged.flag_reasons,
+            vec![
+                sap_domain::FlagReason::LowWordConfidence,
+                sap_domain::FlagReason::Repetition
+            ]
+        );
     }
 }

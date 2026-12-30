@@ -112,6 +112,8 @@ pub enum FlagReason {
     Repetition,
     /// The amount of text is implausible for the utterance duration.
     ImplausibleTextLength,
+    /// Word confidence was unavailable, so certainty could not be verified.
+    UnknownWordConfidence,
 }
 
 /// How an utterance's language was determined.
@@ -415,6 +417,7 @@ mod tests {
             (FlagReason::UncertainLanguage, "uncertain_language"),
             (FlagReason::Repetition, "repetition"),
             (FlagReason::ImplausibleTextLength, "implausible_text_length"),
+            (FlagReason::UnknownWordConfidence, "unknown_word_confidence"),
         ] {
             assert_eq!(serde_json::to_value(reason).unwrap(), expected);
             assert_eq!(

@@ -53,7 +53,7 @@ struct Vote {
     text: String,
     normalized: String,
     weight: f32,
-    confidence: f32,
+    confidence: Option<f32>,
     margin: f32,
     start_ms: u64,
     end_ms: u64,
@@ -80,29 +80,43 @@ impl Slot {
     }
 
     fn winner(&self, model_total_weight: f32) -> Vote {
-        let mut totals: Vec<(String, f32, f32)> = Vec::new();
+        let mut totals: Vec<(String, f32, f64, f64)> = Vec::new();
         for vote in &self.votes {
-            if let Some((_, weight, confidence)) = totals
+            let weighted_confidence = vote.confidence.map_or(0.0, |confidence| {
+                f64::from(vote.weight) * f64::from(confidence)
+            });
+            let known_weight = if vote.confidence.is_some() {
+                f64::from(vote.weight)
+            } else {
+                0.0
+            };
+            if let Some((_, weight, confidence_sum, confidence_weight)) = totals
                 .iter_mut()
-                .find(|(normalized, _, _)| normalized == &vote.normalized)
+                .find(|(normalized, _, _, _)| normalized == &vote.normalized)
             {
                 *weight += vote.weight;
-                *confidence += vote.confidence * vote.weight;
+                *confidence_sum += weighted_confidence;
+                *confidence_weight += known_weight;
             } else {
                 totals.push((
                     vote.normalized.clone(),
                     vote.weight,
-                    vote.confidence * vote.weight,
+                    weighted_confidence,
+                    known_weight,
                 ));
             }
         }
-        let (normalized, total_weight, weighted_confidence) = totals
+        let (normalized, total_weight, confidence_sum, confidence_weight) = totals
             .into_iter()
             .fold(
                 None,
-                |best: Option<(String, f32, f32)>, current| match best {
+                |best: Option<(String, f32, f64, f64)>, current: (String, f32, f64, f64)| match best
+                {
                     Some(best)
-                        if best.1 > current.1 || (best.1 == current.1 && best.2 >= current.2) =>
+                        if best.1 > current.1
+                            || (best.1 == current.1
+                                && known_confidence(best.2, best.3)
+                                    >= known_confidence(current.2, current.3)) =>
                     {
                         Some(best)
                     }
@@ -118,11 +132,7 @@ impl Slot {
                 a.weight
                     .partial_cmp(&b.weight)
                     .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| {
-                        a.confidence
-                            .partial_cmp(&b.confidence)
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                    })
+                    .then_with(|| compare_confidence(a.confidence, b.confidence))
             })
             .expect("winner has representative");
         let timing = self
@@ -163,7 +173,8 @@ impl Slot {
             text: representative.text.clone(),
             normalized,
             weight: total_weight,
-            confidence: weighted_confidence / total_weight.max(f32::EPSILON),
+            confidence: (confidence_weight > 0.0)
+                .then_some((confidence_sum / confidence_weight) as f32),
             margin: (total_weight / model_total_weight.max(f32::EPSILON)).clamp(0.0, 1.0),
             start_ms: timing.start_ms,
             end_ms: timing.end_ms,
@@ -402,7 +413,7 @@ pub fn rover_vote_hypotheses_with_review(
             start_ms: winner.start_ms,
             end_ms: winner.end_ms,
             text: winner.text.trim().to_owned(),
-            confidence: Some(winner.confidence),
+            confidence: winner.confidence,
             estimated: winner.estimated,
         });
     }
@@ -646,7 +657,7 @@ fn vote_from_word(token: &TokenizedWord, weight: f32) -> Vote {
         text: token.word.text.clone(),
         normalized: normalize(&token.word.text),
         weight,
-        confidence: token.word.confidence.unwrap_or(1.0),
+        confidence: token.word.confidence,
         margin: 0.0,
         start_ms: token.word.start_ms,
         end_ms: token.word.end_ms,
@@ -659,11 +670,20 @@ fn compare_votes(a: &Vote, b: &Vote) -> std::cmp::Ordering {
     a.weight
         .partial_cmp(&b.weight)
         .unwrap_or(std::cmp::Ordering::Equal)
-        .then_with(|| {
-            a.confidence
-                .partial_cmp(&b.confidence)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
+        .then_with(|| compare_confidence(a.confidence, b.confidence))
+}
+
+fn known_confidence(sum: f64, weight: f64) -> f32 {
+    if weight > 0.0 {
+        (sum / weight) as f32
+    } else {
+        f32::NEG_INFINITY
+    }
+}
+
+fn compare_confidence(a: Option<f32>, b: Option<f32>) -> std::cmp::Ordering {
+    a.unwrap_or(f32::NEG_INFINITY)
+        .total_cmp(&b.unwrap_or(f32::NEG_INFINITY))
 }
 
 fn place_estimated_words(words: &mut [Word], timeline_end: u64) {
@@ -801,7 +821,8 @@ fn group_words(units: Vec<TokenizedWord>, margins: Vec<f64>) -> (Vec<Word>, Vec<
         start_ms: u64,
         end_ms: u64,
         text: String,
-        confidence: f32,
+        confidence_sum: f64,
+        confidence_count: f64,
         count: f32,
         margin_sum: f64,
         estimated: bool,
@@ -813,12 +834,17 @@ fn group_words(units: Vec<TokenizedWord>, margins: Vec<f64>) -> (Vec<Word>, Vec<
         if text.is_empty() {
             continue;
         }
+        let (known_confidence, known_count) = unit
+            .word
+            .confidence
+            .map_or((0.0, 0.0), |confidence| (f64::from(confidence), 1.0));
         if let Some(group) = groups.last_mut()
             && joins_without_space(&group.text, text, unit.glue_to_previous)
         {
             group.text.push_str(text);
             group.end_ms = group.end_ms.max(unit.word.end_ms);
-            group.confidence += unit.word.confidence.unwrap_or(1.0);
+            group.confidence_sum += known_confidence;
+            group.confidence_count += known_count;
             group.count += 1.0;
             group.margin_sum += margin;
             group.estimated &= unit.word.estimated;
@@ -829,7 +855,8 @@ fn group_words(units: Vec<TokenizedWord>, margins: Vec<f64>) -> (Vec<Word>, Vec<
             start_ms: unit.word.start_ms,
             end_ms: unit.word.end_ms,
             text: text.to_owned(),
-            confidence: unit.word.confidence.unwrap_or(1.0),
+            confidence_sum: known_confidence,
+            confidence_count: known_count,
             count: 1.0,
             margin_sum: margin,
             estimated: unit.word.estimated,
@@ -844,7 +871,8 @@ fn group_words(units: Vec<TokenizedWord>, margins: Vec<f64>) -> (Vec<Word>, Vec<
                     start_ms: group.start_ms,
                     end_ms: group.end_ms,
                     text: group.text,
-                    confidence: Some(group.confidence / group.count),
+                    confidence: (group.confidence_count > 0.0)
+                        .then_some((group.confidence_sum / group.confidence_count) as f32),
                     estimated: group.estimated,
                 },
                 group.margin_sum / f64::from(group.count),
@@ -1718,12 +1746,58 @@ mod tests {
         transcript.utterances[0].words[1].confidence = Some(0.1);
         let merged = rover_vote(vec![(transcript, weight)]).unwrap();
         let utterance = &merged.utterances[0];
+        assert_eq!(utterance.confidence_score, None);
+        assert!(utterance.flagged_for_review);
+        assert_eq!(
+            utterance.flag_reasons,
+            vec![sap_domain::FlagReason::UnknownWordConfidence]
+        );
         assert!(
             !utterance
                 .flag_reasons
                 .contains(&sap_domain::FlagReason::LowWordConfidence)
         );
         assert!(utterance.contested_spans.is_empty());
+    }
+
+    #[test]
+    fn single_model_missing_words_confidence_stays_unknown_in_rover_output() {
+        let (mut transcript, weight) = hypothesis(&["hello", "world"], 1.0);
+        transcript
+            .model_provenance
+            .push(sap_domain::ModelProvenance {
+                model: "qwen3-asr".into(),
+                version: "1.7b".into(),
+                purpose: sap_domain::ModelPurpose::Asr,
+                status: sap_domain::ModelStatus::Succeeded,
+                error: None,
+                manifest_id: None,
+            });
+        for word in &mut transcript.utterances[0].words {
+            word.confidence = None;
+        }
+        transcript.utterances[0].end_ms = 1_000;
+        let merged = rover_vote(vec![(transcript, weight)]).unwrap();
+        let utterance = &merged.utterances[0];
+        assert_eq!(utterance.confidence_score, None);
+        assert!(utterance.flagged_for_review);
+        assert_eq!(
+            utterance.flag_reasons,
+            vec![sap_domain::FlagReason::UnknownWordConfidence]
+        );
+        assert!(utterance.words.iter().all(|word| word.confidence.is_none()));
+    }
+
+    #[test]
+    fn multi_model_unknown_word_confidence_stays_unknown() {
+        let (mut first, first_weight) = hypothesis(&["hello"], 1.0);
+        let (mut second, second_weight) = hypothesis(&["hello"], 1.0);
+        first.utterances[0].words[0].confidence = None;
+        second.utterances[0].words[0].confidence = None;
+        let merged = rover_vote(vec![(first, first_weight), (second, second_weight)]).unwrap();
+        let utterance = &merged.utterances[0];
+        assert!(utterance.words.iter().all(|word| word.confidence.is_none()));
+        assert_eq!(utterance.agreement_score, Some(1.0));
     }
 
     #[test]

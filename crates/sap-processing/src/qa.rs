@@ -390,12 +390,22 @@ impl ConfidenceConfig {
         if key.contains("whisper") {
             calibration.word_confidence_available = false;
         }
-        if let Some(override_) = self.models.get(&key).or_else(|| {
-            self.models
-                .iter()
-                .find(|(candidate, _)| key.contains(candidate.as_str()))
-                .map(|(_, value)| value)
-        }) {
+        let exact = self
+            .models
+            .iter()
+            .find(|(candidate, _)| candidate.trim().eq_ignore_ascii_case(&key))
+            .map(|(_, value)| value);
+        let longest_substring = self
+            .models
+            .iter()
+            .filter_map(|(candidate, value)| {
+                let candidate = candidate.trim().to_ascii_lowercase();
+                (!candidate.is_empty() && key.contains(&candidate))
+                    .then_some((candidate.len(), value))
+            })
+            .max_by_key(|(length, _)| *length)
+            .map(|(_, value)| value);
+        if let Some(override_) = exact.or(longest_substring) {
             override_.apply(&mut calibration);
         }
         calibration
@@ -417,10 +427,11 @@ pub struct SingleModelReview {
 
 /// Scores a single-model utterance and returns review flags, reasons, and uncertain spans.
 ///
-/// Missing word confidence is never treated as certain: unavailable model
-/// confidence or words without confidence are excluded from the score rather
-/// than defaulted to `1.0`. Only known signals contribute to the combined
-/// minimum score.
+/// Missing word confidence is represented explicitly as unknown: when a model's
+/// word confidence is unavailable (such as Whisper's placeholder value) or every
+/// word lacks confidence, the result has `confidence_score: None`, is flagged
+/// with [`FlagReason::UnknownWordConfidence`], and never synthesizes a numeric
+/// certain score from the other signals.
 #[must_use]
 pub fn score_single_model_utterance(
     utterance: &Utterance,
@@ -446,6 +457,7 @@ pub fn score_single_model_utterance(
         .collect();
     let word_signal = (!word_values.is_empty())
         .then(|| word_values.iter().sum::<f64>() / word_values.len() as f64);
+    let word_confidence_unknown = word_signal.is_none();
 
     let language_signal = utterance
         .language
@@ -505,12 +517,18 @@ pub fn score_single_model_utterance(
         .iter()
         .map(|(_, score)| *score)
         .fold(f64::INFINITY, f64::min);
-    let confidence_score = combined.is_finite().then_some(combined.clamp(0.0, 1.0));
-    let flagged = confidence_score.is_none_or(|score| score < threshold);
+    let confidence_score = if word_confidence_unknown {
+        None
+    } else {
+        combined.is_finite().then_some(combined.clamp(0.0, 1.0))
+    };
+    let flagged = word_confidence_unknown || confidence_score.is_none_or(|score| score < threshold);
 
     let mut reasons = Vec::new();
     if flagged {
-        if word_signal.is_none_or(|score| score < calibration.low_word_confidence)
+        if word_confidence_unknown {
+            reasons.push(FlagReason::UnknownWordConfidence);
+        } else if word_signal.is_none_or(|score| score < calibration.low_word_confidence)
             && !word_values.is_empty()
         {
             reasons.push(FlagReason::LowWordConfidence);
@@ -898,7 +916,7 @@ mod tests {
 
     #[test]
     fn missing_word_confidence_is_unknown_and_never_counted_as_certain() {
-        let utterance = review_utterance("hello world", 0, 1_000, Some("en"), Some(0.2), None, &[]);
+        let utterance = review_utterance("hello world", 0, 1_000, Some("en"), Some(1.0), None, &[]);
         let review = score_single_model_utterance(
             &utterance,
             "qwen3-asr",
@@ -906,8 +924,22 @@ mod tests {
             None,
         );
         assert!(review.flagged);
-        assert!(review.reasons.contains(&FlagReason::UncertainLanguage));
+        assert_eq!(review.confidence_score, None);
+        assert!(review.reasons.contains(&FlagReason::UnknownWordConfidence));
         assert!(!review.reasons.contains(&FlagReason::LowWordConfidence));
+
+        let low_language =
+            review_utterance("hello world", 0, 1_000, Some("en"), Some(0.2), None, &[]);
+        let review = score_single_model_utterance(
+            &low_language,
+            "qwen3-asr",
+            &ConfidenceConfig::default(),
+            None,
+        );
+        assert_eq!(review.confidence_score, None);
+        assert!(review.flagged);
+        assert!(review.reasons.contains(&FlagReason::UnknownWordConfidence));
+        assert!(review.reasons.contains(&FlagReason::UncertainLanguage));
     }
 
     #[test]
@@ -923,6 +955,9 @@ mod tests {
         );
         let config = ConfidenceConfig::default();
         let whisper = score_single_model_utterance(&utterance, "whisper-large-v3", &config, None);
+        assert_eq!(whisper.confidence_score, None);
+        assert!(whisper.flagged);
+        assert_eq!(whisper.reasons, vec![FlagReason::UnknownWordConfidence]);
         assert!(!whisper.reasons.contains(&FlagReason::LowWordConfidence));
         assert!(whisper.spans.is_empty());
         utterance.words[0].confidence = Some(0.1);
@@ -1014,6 +1049,44 @@ mod tests {
         let permissive = score_single_model_utterance(&utterance, "qwen3-asr", &config, Some(0.5));
         assert!(!permissive.flagged);
         assert!(permissive.reasons.is_empty());
+    }
+
+    #[test]
+    fn calibration_lookup_is_case_insensitive_and_prefers_longest_match() {
+        let mut config = ConfidenceConfig::default();
+        config.models.insert(
+            "QWEN".into(),
+            ConfidenceCalibrationOverride {
+                threshold: Some(0.4),
+                ..Default::default()
+            },
+        );
+        config.models.insert(
+            "Qwen3-ASR".into(),
+            ConfidenceCalibrationOverride {
+                threshold: Some(0.6),
+                ..Default::default()
+            },
+        );
+        assert!((config.calibration_for("qwen3-asr").threshold - 0.6).abs() < 1e-9);
+        assert!((config.calibration_for("QWEN3-ASR-v2").threshold - 0.6).abs() < 1e-9);
+        assert!((config.calibration_for("qwen").threshold - 0.4).abs() < 1e-9);
+        let mut reversed = ConfidenceConfig::default();
+        reversed.models.insert(
+            "Qwen3-ASR".into(),
+            ConfidenceCalibrationOverride {
+                threshold: Some(0.6),
+                ..Default::default()
+            },
+        );
+        reversed.models.insert(
+            "QWEN".into(),
+            ConfidenceCalibrationOverride {
+                threshold: Some(0.4),
+                ..Default::default()
+            },
+        );
+        assert!((reversed.calibration_for("qwen3-asr").threshold - 0.6).abs() < 1e-9);
     }
 
     #[test]

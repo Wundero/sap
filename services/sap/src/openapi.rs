@@ -716,7 +716,8 @@ mod tests {
                 "low_word_confidence",
                 "uncertain_language",
                 "repetition",
-                "implausible_text_length"
+                "implausible_text_length",
+                "unknown_word_confidence"
             ])
         );
         assert_eq!(

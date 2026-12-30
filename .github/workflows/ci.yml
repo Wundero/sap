@@ -92,7 +92,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-cargo-v3-
       - name: Format
-        run: cargo fmt -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-cluster -p sap-server -p sap-candle -- --check
+        run: cargo fmt -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-cluster -p sap-server -p sap-candle -p sap-tinyasr -- --check
       - name: Install sherpa-onnx shared libraries
         run: |
           case "$(uname -m)" in
@@ -111,14 +111,14 @@ jobs:
       # sap-candle's cuda/metal features require platform toolchains, so test its default CPU features.
       - name: Clippy and compile platform tests
         run: |
-          cargo test --all-features --all-targets --no-run -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-cluster -p sap-server
+          cargo test --all-features --all-targets --no-run -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-cluster -p sap-server -p sap-tinyasr
           cargo test --all-targets --no-run -p sap-candle
         env:
           RUSTC_WORKSPACE_WRAPPER: clippy-driver
           CLIPPY_ARGS: -Dwarnings
       - name: Platform tests
         run: |
-          cargo test --all-features --all-targets -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-cluster -p sap-server
+          cargo test --all-features --all-targets -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-cluster -p sap-server -p sap-tinyasr
           cargo test --all-targets -p sap-candle
         env:
           RUSTC_WORKSPACE_WRAPPER: clippy-driver
@@ -225,6 +225,8 @@ jobs:
           docker run --rm --entrypoint ffmpeg sap-server:ci -version
           docker run --rm --entrypoint cat sap-server:ci /usr/share/doc/sap/THIRD_PARTY_NOTICES.md \
             | grep -q 'crates.io/crates/symphonia/0.6.1'
+          docker run --rm --entrypoint cat sap-server:ci /usr/share/doc/sap/tinyasr-models.json \
+            | grep -q 'YODAS v3'
       - name: Start sap-server and check health endpoint
         run: |
           docker run -d --name sap-server-ci --network host \

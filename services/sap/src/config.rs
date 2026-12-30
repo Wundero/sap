@@ -1635,6 +1635,36 @@ sha256 = "{}"
     }
 
     #[test]
+    fn accepts_native_tinyasr_pipeline_without_sidecar_url() {
+        let directory =
+            std::env::temp_dir().join(format!("sap-config-tinyasr-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let manifest = model_manifest("Apache-2.0", "allowed").replace(
+            "backend = \"sidecar\"",
+            "backend = \"native\"\narchitecture = \"tinyasr\"",
+        );
+        std::fs::write(directory.join("asr.toml"), manifest).unwrap();
+        let pipeline: PipelineSpec = toml::from_str("asr = [{ model = \"asr\" }]").unwrap();
+        let config = build_model_pipeline(
+            model_config(&directory, None, true),
+            Some(pipeline),
+            None,
+            30_000,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            config.pipeline.asr[0].model.backend,
+            sap_processing::BackendKind::Native
+        );
+        assert_eq!(
+            config.pipeline.asr[0].model.architecture.as_deref(),
+            Some("tinyasr")
+        );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
     fn enforces_commercial_use_when_loading_model_configuration() {
         let directory =
             std::env::temp_dir().join(format!("sap-config-licence-{}", uuid::Uuid::now_v7()));

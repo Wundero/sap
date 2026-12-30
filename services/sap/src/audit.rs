@@ -847,6 +847,39 @@ shadow = [{ model = "shadow-asr", weight = 0.5, url = "http://127.0.0.1:10" }]
     }
 
     #[test]
+    fn tinyasr_native_manifest_has_local_compliance_and_audit_entry() {
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../config/tinyasr-model.example.toml");
+        let registry = ModelRegistry::load_paths(&[manifest], CompliancePolicy::default()).unwrap();
+        let backends = crate::backends::registry();
+        let spec: PipelineSpec = toml::from_str("asr = [{ model = \"tinyasr\" }]").unwrap();
+        let pipeline = ValidatedPipeline::from_spec(&spec, &registry, &backends).unwrap();
+        let binding = &pipeline.asr[0].model;
+        assert_eq!(binding.backend, sap_processing::BackendKind::Native);
+        assert_eq!(binding.architecture.as_deref(), Some("tinyasr"));
+        assert_eq!(binding.spdx, "Apache-2.0");
+        assert_eq!(binding.compliance.level, ComplianceLevel::Local);
+        assert!(binding.compliance.zero_retention);
+        assert!(!binding.compliance.foreign_residency);
+        let requirements = ComplianceRequirements::for_level(ComplianceLevel::Local);
+        let records = records_for_bindings(
+            &pipeline,
+            Some(30_000),
+            &requirements,
+            &json!({"language": "uz-Cyrl"}),
+            &None,
+            None,
+            None,
+        );
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].model_id, "tinyasr");
+        assert_eq!(records[0].purpose, "asr");
+        assert_eq!(records[0].compliance_level, "local");
+        assert_eq!(records[0].parameters["language"], "uz-Cyrl");
+        assert_eq!(records[0].parameters["window_ms"], 30_000);
+    }
+
+    #[test]
     fn sigv4_headers_include_authorization_and_session_token() {
         let credentials = AwsCredentials {
             access_key_id: "AKIDEXAMPLE".into(),

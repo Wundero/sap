@@ -215,6 +215,101 @@ async fn iroh_nodes_join_rebalance_reject_unknown_peers_and_recover_on_leave() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replicated_model_loads_on_both_nodes_and_routes_by_advertised_slots() {
+    let model = ModelKey::new("asr", "1");
+    let desired = BTreeMap::from([(
+        model.clone(),
+        ModelRequirements {
+            memory_mb: 256,
+            gpu_memory_mb: 0,
+            policy: ModelPolicy::fixed(2),
+        },
+    )]);
+    let host_one_models = Arc::new(Mutex::new(BTreeSet::new()));
+    let host_two_models = Arc::new(Mutex::new(BTreeSet::new()));
+    let node_one = start_cluster(options(
+        "cluster-secret",
+        Vec::new(),
+        desired.clone(),
+        Arc::new(RecordingHost {
+            loaded: host_one_models.clone(),
+        }),
+    ))
+    .await
+    .unwrap();
+    let seed = node_one.direct_seed().expect("bound local address");
+    let node_two = start_cluster(options(
+        "cluster-secret",
+        vec![seed],
+        desired,
+        Arc::new(RecordingHost {
+            loaded: host_two_models.clone(),
+        }),
+    ))
+    .await
+    .unwrap();
+
+    assert!(
+        wait_for(Duration::from_secs(5), || {
+            node_one.state().healthy_nodes(sap_cluster::unix_ms()).len() == 2
+                && node_one
+                    .placement()
+                    .placement(&model)
+                    .is_some_and(|placement| placement.nodes.len() == 2)
+                && host_one_models.lock().unwrap().contains(&model)
+                && host_two_models.lock().unwrap().contains(&model)
+        })
+        .await,
+        "both replicas did not load over local iroh gossip"
+    );
+
+    let slots = |free| {
+        BTreeMap::from([(
+            model.clone(),
+            BTreeMap::from([(sap_cluster::WorkKind::Live, free)]),
+        )])
+    };
+    node_one
+        .update_local(LocalUpdate {
+            free_slots: Some(slots(1)),
+            ..LocalUpdate::default()
+        })
+        .await
+        .unwrap();
+    node_two
+        .update_local(LocalUpdate {
+            free_slots: Some(slots(5)),
+            ..LocalUpdate::default()
+        })
+        .await
+        .unwrap();
+    assert!(
+        wait_for(Duration::from_secs(5), || {
+            node_one
+                .state()
+                .advertisement(&node_two.node_id(), sap_cluster::unix_ms())
+                .and_then(|ad| ad.free_slots.get(&model))
+                .and_then(|kinds| kinds.get(&sap_cluster::WorkKind::Live))
+                .copied()
+                == Some(5)
+        })
+        .await,
+        "free slot advertisement did not reach peer"
+    );
+    let route = node_one
+        .route_session(
+            "replica-session",
+            std::slice::from_ref(&model),
+            sap_cluster::unix_ms(),
+        )
+        .unwrap();
+    assert_eq!(route.primary(), Some(&node_two.node_id()));
+
+    node_one.shutdown().await.unwrap();
+    node_two.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn draining_node_keeps_models_loaded_until_shutdown_and_peer_takes_over() {
     let model = ModelKey::new("asr", "1");
     let desired = BTreeMap::from([(

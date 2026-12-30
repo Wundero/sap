@@ -138,6 +138,47 @@ impl Transcriber for BoundAsr {
         Ok(transcript)
     }
 
+    async fn transcribe_tracked(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn crate::StageStore>,
+    ) -> Result<sap_domain::Transcript, TranscribeError> {
+        self.inner.transcribe_tracked(audio, policy, stages).await
+    }
+
+    async fn transcribe_output(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn crate::StageStore>,
+    ) -> Result<crate::TranscriptionOutput, TranscribeError> {
+        self.inner.transcribe_output(audio, policy, stages).await
+    }
+
+    fn model_identity(&self) -> serde_json::Value {
+        self.inner.model_identity()
+    }
+
+    fn models(&self) -> Vec<crate::ModelInfo> {
+        self.inner.models()
+    }
+
+    fn supported_languages(&self) -> Option<&'static [&'static str]> {
+        self.inner.supported_languages()
+    }
+
+    fn supports_streaming(&self) -> bool {
+        self.inner.supports_streaming()
+    }
+
+    async fn open_stream(
+        &self,
+        language: Option<&str>,
+    ) -> Result<Box<dyn crate::StreamingSession>, TranscribeError> {
+        self.inner.open_stream(language).await
+    }
+
     fn supports_source(&self) -> bool {
         self.inner.supports_source()
     }

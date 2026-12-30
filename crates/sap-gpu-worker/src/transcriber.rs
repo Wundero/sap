@@ -29,15 +29,9 @@ pub fn pcm16_to_f32_le(pcm: &[i16]) -> Vec<u8> {
 pub fn clip_policy_for(policy: &TranscribePolicy) -> ClipPolicy {
     let mut keyterms = expand_keyterms(policy.keyterms.as_deref()).unwrap_or_default();
     keyterms.extend(policy.hints.iter().cloned());
-    let expected_languages =
-        policy
-            .effective_expected_languages()
-            .map_or_else(Vec::new, |languages| {
-                languages
-                    .iter()
-                    .map(|language| language.trim().to_owned())
-                    .collect()
-            });
+    let expected_languages = policy
+        .effective_expected_languages()
+        .map_or_else(Vec::new, sap_processing::canonical_language_list);
     ClipPolicy {
         language: policy.language.clone(),
         expected_languages,
@@ -276,12 +270,19 @@ mod tests {
     #[test]
     fn clip_policy_carries_expected_languages_only_without_language_hint() {
         let with_list = TranscribePolicy {
-            expected_languages: Some(vec!["en".into(), "es".into()]),
+            expected_languages: Some(vec![
+                "iw".into(),
+                "EN-us".into(),
+                "es_MX".into(),
+                "he".into(),
+                "fr".into(),
+                "FR".into(),
+            ]),
             ..TranscribePolicy::default()
         };
         assert_eq!(
             clip_policy_for(&with_list).expected_languages,
-            vec!["en".to_owned(), "es".to_owned()]
+            vec!["he", "en", "es", "fr"]
         );
 
         let with_language = TranscribePolicy {

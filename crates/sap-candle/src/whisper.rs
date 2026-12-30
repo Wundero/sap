@@ -9,7 +9,8 @@ use candle_transformers::models::whisper::{
     Config as WhisperConfig, DTYPE, HOP_LENGTH, LOGPROB_THRESHOLD, N_FRAMES, NO_SPEECH_THRESHOLD,
     SAMPLE_RATE, audio, model::Whisper,
 };
-use sap_domain::{Transcript, TranscriptStatus, Utterance, Word};
+use sap_domain::{LanguageEvidence, Transcript, TranscriptStatus, Utterance, Word};
+use sap_processing::{apply_language_review_flag, expected_languages_support};
 use tokenizers::Tokenizer;
 
 const MEL_FILTERS_80: &[u8] = include_bytes!("../assets/melfilters.bytes");
@@ -131,7 +132,9 @@ pub(crate) struct WhisperSegment {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct WhisperOutput {
     pub(crate) language: Option<String>,
+    pub(crate) language_evidence: Option<LanguageEvidence>,
     pub(crate) segments: Vec<WhisperSegment>,
+    pub(crate) warnings: Vec<String>,
 }
 
 impl WhisperOutput {
@@ -148,17 +151,16 @@ impl WhisperOutput {
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
-            language_evidence: None,
-            status: TranscriptStatus::Final,
+            language_evidence: self.language_evidence,            status: TranscriptStatus::Final,
             language: language.clone(),
             utterances,
             model_provenance: Vec::new(),
             skipped_speaker_ids: Vec::new(),
-            warnings: Vec::new(),
+            warnings: self.warnings,
             languages: Vec::new(),
         };
-        transcript.update_language_summary();
-        transcript
+        apply_language_review_flag(&mut transcript);
+        transcript.update_language_summary();        transcript
     }
 }
 
@@ -213,6 +215,98 @@ struct DecodedSegment {
     no_speech_prob: f64,
 }
 
+/// Chosen language and any expected-languages evidence for one decode.
+#[derive(Debug, Clone, PartialEq)]
+struct LanguageChoice {
+    code: Option<String>,
+    token: Option<u32>,
+    allowed_mass: Option<f32>,
+    fell_back: bool,
+    warning: Option<String>,
+}
+
+fn whisper_language_matches(allowed: &str, model_code: &str) -> bool {
+    sap_processing::normalize_language_code(model_code).is_some_and(|code| code == allowed)
+}
+
+/// Selects auto/restricted language from raw language-token logits.
+fn select_language_from_logits(
+    candidates: &[(u32, &'static str)],
+    logits: &[f32],
+    expected_languages: Option<&[String]>,
+) -> Option<LanguageChoice> {
+    let scored: Vec<(u32, &'static str, f32)> = candidates
+        .iter()
+        .filter_map(|(id, code)| {
+            logits
+                .get(*id as usize)
+                .filter(|value| value.is_finite())
+                .map(|value| (*id, *code, *value))
+        })
+        .collect();
+    let expected = expected_languages.map(sap_processing::canonical_language_list);
+    if let Some(expected) = expected.as_deref().filter(|list| !list.is_empty()) {
+        let allowed: Vec<(u32, &'static str, f32)> = scored
+            .iter()
+            .filter(|(_, code, _)| {
+                expected
+                    .iter()
+                    .any(|allowed| whisper_language_matches(allowed, code))
+            })
+            .copied()
+            .collect();
+        if !allowed.is_empty() {
+            let (best_id, best_code, _) = *allowed
+                .iter()
+                .max_by(|left, right| left.2.total_cmp(&right.2))?;
+            let max_logit = scored.iter().map(|(_, _, value)| *value).reduce(f32::max)?;
+            let total: f32 = scored
+                .iter()
+                .map(|(_, _, value)| (value - max_logit).exp())
+                .sum();
+            let in_list: f32 = allowed
+                .iter()
+                .map(|(_, _, value)| (value - max_logit).exp())
+                .sum();
+            let allowed_mass = if total > 0.0 {
+                (in_list / total).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            return Some(LanguageChoice {
+                code: Some(best_code.to_owned()),
+                token: Some(best_id),
+                allowed_mass: Some(allowed_mass),
+                fell_back: false,
+                warning: None,
+            });
+        }
+    }
+    let (best_id, best_code, _) = *scored
+        .iter()
+        .max_by(|left, right| left.2.total_cmp(&right.2))?;
+    Some(LanguageChoice {
+        code: Some(best_code.to_owned()),
+        token: Some(best_id),
+        allowed_mass: None,
+        fell_back: false,
+        warning: None,
+    })
+}
+
+fn whisper_language_evidence(
+    allowed_mass: Option<f32>,
+    fell_back: bool,
+) -> Option<LanguageEvidence> {
+    let allowed_mass = allowed_mass?;
+    let threshold = expected_languages_support(Some("whisper")).review_threshold;
+    Some(LanguageEvidence {
+        allowed_mass: Some(allowed_mass),
+        fallback_used: fell_back,
+        low_score: fell_back || allowed_mass < threshold,
+    })
+}
+
 /// Loaded Whisper model, tokenizer, and mel filterbank.
 pub(crate) struct WhisperRuntime {
     model: Whisper,
@@ -265,6 +359,7 @@ impl WhisperRuntime {
         &mut self,
         samples: &[f32],
         language: Option<&str>,
+        expected_languages: Option<&[String]>,
     ) -> Result<WhisperOutput, String> {
         let sample_rate = u32::try_from(SAMPLE_RATE).unwrap_or(16_000);
         let trimmed = sap_audio::io::trim_near_silent_edges_with_offset(
@@ -275,7 +370,9 @@ impl WhisperRuntime {
         if trimmed.is_empty() {
             return Ok(WhisperOutput {
                 language: language.map(str::to_owned),
+                language_evidence: None,
                 segments: Vec::new(),
+                warnings: Vec::new(),
             });
         }
         let offset_ms = trimmed.start_ms();
@@ -290,7 +387,11 @@ impl WhisperRuntime {
         let frames = mel.len() / bins;
         let mel = Tensor::from_vec(mel, (1, bins, frames), &self.device)
             .map_err(|error| format!("cannot build mel tensor: {error}"))?;
-        let (language_code, language_token) = self.resolve_language(&mel, language)?;
+        let choice = self.resolve_language(&mel, language, expected_languages)?;
+        let language_code = choice.code.clone();
+        let language_token = choice.token;
+        let language_evidence = whisper_language_evidence(choice.allowed_mass, choice.fell_back);
+        let warnings = choice.warning.into_iter().collect();
         let mut segments = Vec::new();
         let total_frames = mel
             .dims3()
@@ -331,7 +432,9 @@ impl WhisperRuntime {
         }
         Ok(WhisperOutput {
             language: language_code,
+            language_evidence,
             segments,
+            warnings,
         })
     }
 
@@ -339,7 +442,8 @@ impl WhisperRuntime {
         &mut self,
         mel: &Tensor,
         requested: Option<&str>,
-    ) -> Result<(Option<String>, Option<u32>), String> {
+        expected_languages: Option<&[String]>,
+    ) -> Result<LanguageChoice, String> {
         if let Some(code) = requested {
             let normalized = code.trim().to_ascii_lowercase();
             let primary = normalized.split('-').next().unwrap_or_default();
@@ -349,7 +453,13 @@ impl WhisperRuntime {
                     "whisper model does not support requested language '{code}'"
                 ));
             };
-            return Ok((Some(primary.to_owned()), Some(id)));
+            return Ok(LanguageChoice {
+                code: Some(primary.to_owned()),
+                token: Some(id),
+                allowed_mass: None,
+                fell_back: false,
+                warning: None,
+            });
         }
         let candidates: Vec<(u32, &'static str)> = LANGUAGES
             .iter()
@@ -361,7 +471,37 @@ impl WhisperRuntime {
             .collect();
         if candidates.is_empty() {
             // English-only Whisper checkpoints have no language tokens.
-            return Ok((Some("en".into()), None));
+            if let Some(expected) = expected_languages {
+                let expected = sap_processing::canonical_language_list(expected);
+                if expected.iter().any(|code| code == "en") {
+                    return Ok(LanguageChoice {
+                        code: Some("en".into()),
+                        token: None,
+                        allowed_mass: Some(1.0),
+                        fell_back: false,
+                        warning: None,
+                    });
+                }
+                if !expected.is_empty() {
+                    return Ok(LanguageChoice {
+                        code: Some("en".into()),
+                        token: None,
+                        allowed_mass: None,
+                        fell_back: false,
+                        warning: Some(
+                            "candle whisper is English-only and does not support expected_languages; expected_languages ignored"
+                                .into(),
+                        ),
+                    });
+                }
+            }
+            return Ok(LanguageChoice {
+                code: Some("en".into()),
+                token: None,
+                allowed_mass: None,
+                fell_back: false,
+                warning: None,
+            });
         }
         let sot = token_id(
             &self.tokenizer,
@@ -397,15 +537,9 @@ impl WhisperRuntime {
             .and_then(|tensor| tensor.i(0))
             .and_then(|tensor| tensor.to_vec1::<f32>())
             .map_err(|error| format!("whisper language logits failed: {error}"))?;
-        let (_, best_code) = candidates
-            .iter()
-            .filter_map(|(id, code)| logits.get(*id as usize).map(|value| (*value, *code)))
-            .max_by(|(left, _), (right, _)| left.total_cmp(right))
-            .ok_or_else(|| {
-                "whisper tokenizer language tokens are outside the model vocabulary".to_owned()
-            })?;
-        let id = token_id(&self.tokenizer, &format!("<|{best_code}|>"))?;
-        Ok((Some(best_code.to_owned()), Some(id)))
+        select_language_from_logits(&candidates, &logits, expected_languages).ok_or_else(|| {
+            "whisper tokenizer language tokens are outside the model vocabulary".to_owned()
+        })
     }
 
     fn decode_segment(
@@ -664,6 +798,7 @@ impl WhisperEngine {
         &self,
         samples: &[f32],
         language: Option<&str>,
+        expected_languages: Option<&[String]>,
     ) -> Result<WhisperOutput, String> {
         let mut runtime = match self.runtime.lock() {
             Ok(runtime) => runtime,
@@ -676,7 +811,7 @@ impl WhisperEngine {
                 runtime
             }
         };
-        runtime.transcribe_pcm(samples, language)
+        runtime.transcribe_pcm(samples, language, expected_languages)
     }
 }
 
@@ -692,9 +827,70 @@ mod tests {
     }
 
     #[test]
+    fn restricted_language_pick_reports_allowed_mass_and_falls_back_to_plain_auto_when_unknown() {
+        let candidates = [(1_u32, "en"), (2, "es"), (3, "fr")];
+        let logits = vec![0.0_f32, 2.0, 1.0, 0.0];
+        let expected = vec!["iw".to_owned(), "EN-us".to_owned(), "es_MX".to_owned()];
+        let choice = select_language_from_logits(&candidates, &logits, Some(&expected)).unwrap();
+        assert_eq!(choice.code.as_deref(), Some("en"));
+        assert_eq!(choice.token, Some(1));
+        let mass = choice.allowed_mass.expect("restricted pick reports mass");
+        let total = 2.0_f32.exp() + 1.0_f32.exp() + 1.0;
+        let expected_mass = (2.0_f32.exp() + 1.0_f32.exp()) / total;
+        assert!(
+            (mass - expected_mass).abs() < 1e-6,
+            "{mass} vs {expected_mass}"
+        );
+        assert!(!choice.fell_back);
+        assert_eq!(choice.warning, None);
+
+        let unrestricted = select_language_from_logits(&candidates, &logits, None).unwrap();
+        assert_eq!(unrestricted.code.as_deref(), Some("en"));
+        assert_eq!(unrestricted.allowed_mass, None);
+
+        let unsupported = vec!["zh".to_owned()];
+        let plain = select_language_from_logits(&candidates, &logits, Some(&unsupported)).unwrap();
+        assert_eq!(plain.code.as_deref(), Some("en"));
+        assert_eq!(plain.allowed_mass, None);
+    }
+
+    #[test]
+    fn restricted_language_evidence_sets_low_score_and_flags_review() {
+        let high = whisper_language_evidence(Some(0.95), false).unwrap();
+        assert!(!high.low_score);
+        let low = whisper_language_evidence(Some(0.4), false).unwrap();
+        assert!(low.low_score);
+        assert_eq!(low.allowed_mass, Some(0.4));
+        let fell_back = whisper_language_evidence(Some(0.95), true).unwrap();
+        assert!(fell_back.low_score);
+        assert!(fell_back.fallback_used);
+
+        let output = WhisperOutput {
+            language: Some("en".into()),
+            language_evidence: Some(low),
+            segments: vec![WhisperSegment {
+                start_ms: 0,
+                end_ms: 1_000,
+                text: " hello".into(),
+                avg_logprob: -0.2,
+            }],
+            warnings: Vec::new(),
+        };
+        let transcript = output.into_transcript();
+        assert!(transcript.utterances[0].flagged_for_review);
+        assert_eq!(
+            transcript
+                .language_evidence
+                .and_then(|evidence| evidence.allowed_mass),
+            Some(0.4)
+        );
+    }
+
+    #[test]
     fn converts_segments_to_timed_words_without_weights() {
         let output = WhisperOutput {
             language: Some("en".into()),
+            language_evidence: None,
             segments: vec![
                 WhisperSegment {
                     start_ms: 1_000,
@@ -709,6 +905,7 @@ mod tests {
                     avg_logprob: -1.0,
                 },
             ],
+            warnings: Vec::new(),
         };
         let transcript = output.into_transcript();
         assert_eq!(transcript.status, TranscriptStatus::Final);

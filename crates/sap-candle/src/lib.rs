@@ -131,6 +131,12 @@ pub fn register(backends: &mut BackendRegistry) {
     backends.register(Arc::new(CandleBackendFactory::new()));
 }
 
+fn expected_languages_for_policy(policy: &TranscribePolicy) -> Option<Vec<String>> {
+    policy
+        .effective_expected_languages()
+        .map(sap_processing::canonical_language_list)
+}
+
 struct CandleWhisperTranscriber {
     engine: Arc<WhisperEngine>,
 }
@@ -150,9 +156,10 @@ impl Transcriber for CandleWhisperTranscriber {
             .collect();
         let engine = self.engine.clone();
         let language = policy.language.clone();
+        let expected_languages = expected_languages_for_policy(policy);
         let join = tokio::task::spawn_blocking(move || {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                engine.transcribe_pcm(&samples, language.as_deref())
+                engine.transcribe_pcm(&samples, language.as_deref(), expected_languages.as_deref())
             }))
         });
         match join.await {
@@ -265,6 +272,29 @@ sha256 = "{}"
         };
         let error = factory.build_asr(binding, &options).await.err().unwrap();
         assert!(error.to_string().contains("config.json"), "{error}");
+    }
+
+    #[test]
+    fn native_whisper_policy_forwards_normalized_expected_languages_only_without_hint() {
+        let policy = TranscribePolicy {
+            expected_languages: Some(vec![
+                "iw".into(),
+                "EN-us".into(),
+                "es_MX".into(),
+                "he".into(),
+            ]),
+            ..TranscribePolicy::default()
+        };
+        assert_eq!(
+            expected_languages_for_policy(&policy),
+            Some(vec!["he".to_owned(), "en".to_owned(), "es".to_owned()])
+        );
+        let hinted = TranscribePolicy {
+            language: Some("fr".into()),
+            expected_languages: Some(vec!["en".into()]),
+            ..TranscribePolicy::default()
+        };
+        assert_eq!(expected_languages_for_policy(&hinted), None);
     }
 
     #[test]

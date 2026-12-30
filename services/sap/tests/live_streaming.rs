@@ -190,6 +190,36 @@ async fn connect(
 }
 
 #[tokio::test]
+async fn streaming_reports_expected_languages_ignored() {
+    let (store, base, server, root, _lock) = setup().await;
+    let session = store
+        .create_session(
+            sap_server::auth::LOCAL_OWNER,
+            "local",
+            DraftMode::Server,
+            "audio/wav",
+            json!({"expected_languages": ["en", "es"]}),
+        )
+        .await
+        .unwrap();
+    let mut socket = connect(&base, session).await;
+    let wav = wav_bytes(16_000);
+    let frame = sap_server::upload::encode_chunk(0, 0, 0, &wav);
+    socket.send(Message::binary(frame)).await.unwrap();
+    let update = next_transcript(&mut socket).await;
+    let warnings = update["transcript"]["warnings"].as_array().unwrap();
+    assert!(
+        warnings.iter().any(|warning| warning.as_str()
+            == Some(
+                "live streaming does not support expected_languages; expected_languages ignored"
+            )),
+        "{update}"
+    );
+    server.abort();
+    let _ = tokio::fs::remove_dir_all(root).await;
+}
+
+#[tokio::test]
 async fn streaming_model_carries_state_and_replaces_partial_text() {
     let (store, base, server, root, _lock) = setup().await;
     let session = create_session(&store).await;

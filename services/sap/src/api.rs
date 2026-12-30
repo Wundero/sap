@@ -617,7 +617,7 @@ async fn create_job(
     } else {
         request.policy
     };
-    sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
+    sap_processing::normalize_policy_json(&mut policy).map_err(ApiError::BadRequest)?;
     let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
     crate::speaker_sources::validate_policy(&state, owner, &mut policy, &requirements).await?;
     crate::compliance::validate_backends(&state, &requirements).await?;

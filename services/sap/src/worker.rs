@@ -94,9 +94,12 @@ impl WorkHandler for TranscriptionHandler {
         let audio_store = self.audio_stores.get(&audio.destination).ok_or_else(|| {
             HandlerError::new(format!("unknown destination {}", audio.destination))
         })?;
-        let policy: TranscribePolicy = serde_json::from_value(claim.input.clone())
+        let mut policy: TranscribePolicy = serde_json::from_value(claim.input.clone())
             .map_err(|_| HandlerError::new("invalid processing policy"))?;
         policy.validate().map_err(HandlerError::new)?;
+        policy
+            .normalize_expected_languages()
+            .map_err(HandlerError::new)?;
         let mut policy = policy.resolved().for_channel();
         crate::apply_tenant_batch_isolation(&mut policy, owner);
         let drafts = if policy.draft_hints {

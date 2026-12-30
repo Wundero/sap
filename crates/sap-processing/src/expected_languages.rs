@@ -21,8 +21,19 @@ pub const KNOWN_LANGUAGE_CODES: &[&str] = &[
     "vi", "wo", "xh", "yi", "yo", "yue", "zh", "zu",
 ];
 
-fn canonical_primary(raw: &str) -> Option<String> {
-    let normalized = raw.trim().to_ascii_lowercase().replace('_', "-");
+/// Normalizes a known language tag to its canonical primary subtag.
+///
+/// Lowercases, converts underscores, takes the primary subtag, folds aliases
+/// (`cmn`→`zh`, `fil`→`tl`, `in`→`id`, `iw`→`he`, `ji`→`yi`, `jw`→`jv`,
+/// `nb`→`no`), and returns `None` for malformed or unknown codes. This matches
+/// the pinned `transcribe-cpp` fork's `canonical()` semantics (plus `cmn`→`zh`).
+#[must_use]
+pub fn normalize_language_code(raw: &str) -> Option<&'static str> {
+    let trimmed = raw.trim();
+    if !format_is_valid(trimmed) || trimmed.len() > MAX_LANGUAGE_CODE_CHARS {
+        return None;
+    }
+    let normalized = trimmed.to_ascii_lowercase().replace('_', "-");
     let primary = normalized.split('-').next().unwrap_or_default();
     let canonical = match primary {
         "cmn" => "zh",
@@ -34,13 +45,15 @@ fn canonical_primary(raw: &str) -> Option<String> {
         "nb" => "no",
         other => other,
     };
-    (!canonical.is_empty()).then(|| canonical.to_owned())
+    KNOWN_LANGUAGE_CODES
+        .iter()
+        .copied()
+        .find(|known| *known == canonical)
 }
 
 fn format_is_valid(raw: &str) -> bool {
     let trimmed = raw.trim();
     !trimmed.is_empty()
-        && trimmed.len() <= MAX_LANGUAGE_CODE_CHARS
         && trimmed
             .chars()
             .next()
@@ -94,7 +107,12 @@ pub fn expected_languages_support(architecture: Option<&str>) -> ExpectedLanguag
             support.mode = ExpectedLanguagesMode::Pick;
             support.review_threshold = PICK_EXPECTED_LANGUAGES_REVIEW_THRESHOLD;
         }
-        "parakeet" | "granite_speech5_ctc" | "granite_speech_5_ctc" => {
+        "parakeet"
+        | "granite"
+        | "granite_speech"
+        | "granite_speech_nar"
+        | "granite_speech5_ctc"
+        | "granite_speech_5_ctc" => {
             support.mode = ExpectedLanguagesMode::Script;
         }
         _ => {}
@@ -132,15 +150,35 @@ pub fn apply_language_review_flag(transcript: &mut sap_domain::Transcript) {
     }
 }
 
-/// Validates an optional `expected_languages` list.
+fn validated_language_code(raw: &str) -> Result<&'static str, String> {
+    let trimmed = raw.trim();
+    if trimmed.len() > MAX_LANGUAGE_CODE_CHARS {
+        return Err(format!(
+            "expected_languages code exceeds {MAX_LANGUAGE_CODE_CHARS} characters"
+        ));
+    }
+    if raw != trimmed || !format_is_valid(trimmed) {
+        return Err(format!(
+            "invalid language code '{trimmed}' in expected_languages; expected a BCP 47 tag such as en or es-MX"
+        ));
+    }
+    let Some(primary) = normalize_language_code(trimmed) else {
+        return Err(format!(
+            "unknown language code '{trimmed}' in expected_languages; use a known ISO 639-1 or BCP 47 code"
+        ));
+    };
+    Ok(primary)
+}
+
+/// Validates, normalizes, and deduplicates an `expected_languages` list while preserving order.
+///
+/// The returned codes are canonical primary subtags compatible with the pinned
+/// `transcribe-cpp` fork's primary-subtag matching.
 ///
 /// # Errors
 ///
 /// Returns a clear message naming the invalid or unknown code, or the list limit.
-pub fn validate_expected_languages(languages: Option<&[String]>) -> Result<(), String> {
-    let Some(languages) = languages else {
-        return Ok(());
-    };
+pub fn normalize_expected_languages(languages: &[String]) -> Result<Vec<String>, String> {
     if languages.is_empty() {
         return Err("expected_languages must contain at least one language code".into());
     }
@@ -149,30 +187,40 @@ pub fn validate_expected_languages(languages: Option<&[String]>) -> Result<(), S
             "expected_languages must contain at most {MAX_EXPECTED_LANGUAGES} entries"
         ));
     }
+    let mut normalized: Vec<String> = Vec::with_capacity(languages.len());
     for raw in languages {
-        let trimmed = raw.trim();
-        if trimmed.len() > MAX_LANGUAGE_CODE_CHARS {
-            return Err(format!(
-                "expected_languages code exceeds {MAX_LANGUAGE_CODE_CHARS} characters"
-            ));
-        }
-        if raw != trimmed || !format_is_valid(trimmed) {
-            return Err(format!(
-                "invalid language code '{trimmed}' in expected_languages; expected a BCP 47 tag such as en or es-MX"
-            ));
-        }
-        let Some(primary) = canonical_primary(trimmed) else {
-            return Err(format!(
-                "invalid language code '{trimmed}' in expected_languages"
-            ));
-        };
-        if !KNOWN_LANGUAGE_CODES.contains(&primary.as_str()) {
-            return Err(format!(
-                "unknown language code '{trimmed}' in expected_languages; use a known ISO 639-1 or BCP 47 code"
-            ));
+        let code = validated_language_code(raw)?;
+        if !normalized.iter().any(|existing| existing == code) {
+            normalized.push(code.to_owned());
         }
     }
-    Ok(())
+    Ok(normalized)
+}
+
+/// Canonicalizes an already-validated language list, dropping unknown entries and duplicates.
+#[must_use]
+pub fn canonical_language_list(languages: &[String]) -> Vec<String> {
+    let mut normalized = Vec::with_capacity(languages.len());
+    for raw in languages {
+        let Some(code) = normalize_language_code(raw) else {
+            continue;
+        };
+        if !normalized.iter().any(|existing| existing == code) {
+            normalized.push(code.to_owned());
+        }
+    }
+    normalized
+}
+
+/// Validates an optional `expected_languages` list.
+///
+/// # Errors
+///
+/// Returns a clear message naming the invalid or unknown code, or the list limit.
+pub fn validate_expected_languages(languages: Option<&[String]>) -> Result<(), String> {
+    languages.map_or(Ok(()), |languages| {
+        normalize_expected_languages(languages).map(|_| ())
+    })
 }
 
 #[cfg(test)]
@@ -249,6 +297,29 @@ mod tests {
     }
 
     #[test]
+    fn normalizes_aliases_subtags_and_duplicates_to_canonical_primaries() {
+        let raw = vec![
+            "iw", "he", "EN-us", "es_MX", "fil", "tl", "fr", "FR", "jv", "nb", "in", "ji", "cmn",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+        assert_eq!(
+            normalize_expected_languages(&raw).unwrap(),
+            vec!["he", "en", "es", "tl", "fr", "jv", "no", "id", "yi", "zh"]
+        );
+        assert_eq!(normalize_language_code("iw"), Some("he"));
+        assert_eq!(normalize_language_code("FIL"), Some("tl"));
+        assert_eq!(normalize_language_code("nb-NO"), Some("no"));
+        assert_eq!(normalize_language_code("es_MX"), Some("es"));
+        assert_eq!(normalize_language_code("xx"), None);
+        assert_eq!(
+            canonical_language_list(&["iw".into(), "EN-us".into(), "he".into()]),
+            vec!["he", "en"]
+        );
+    }
+
+    #[test]
     fn support_map_matches_model_families() {
         assert_eq!(
             expected_languages_support(Some("whisper")).mode,
@@ -266,10 +337,18 @@ mod tests {
             expected_languages_support(Some("parakeet")).mode,
             ExpectedLanguagesMode::Script
         );
-        assert_eq!(
-            expected_languages_support(Some("granite_speech5_ctc")).mode,
-            ExpectedLanguagesMode::Script
-        );
+        for alias in [
+            "granite_speech5_ctc",
+            "granite",
+            "granite_speech",
+            "granite_speech_nar",
+        ] {
+            assert_eq!(
+                expected_languages_support(Some(alias)).mode,
+                ExpectedLanguagesMode::Script,
+                "{alias}"
+            );
+        }
         assert_eq!(
             expected_languages_support(Some("canary")).mode,
             ExpectedLanguagesMode::Unsupported

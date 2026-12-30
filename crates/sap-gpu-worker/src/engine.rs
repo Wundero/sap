@@ -130,12 +130,9 @@ pub(crate) fn expected_languages_for(
     if mode == ExpectedLanguagesMode::Unsupported {
         return None;
     }
-    policy.effective_expected_languages().map(|languages| {
-        languages
-            .iter()
-            .map(|language| language.trim().to_owned())
-            .collect()
-    })
+    policy
+        .effective_expected_languages()
+        .map(sap_processing::canonical_language_list)
 }
 
 /// Engine-neutral outcome variants for successful and degraded transcriptions.
@@ -1193,16 +1190,16 @@ mod tests {
     #[test]
     fn expected_languages_for_only_applies_to_supported_models_without_language_hint() {
         let policy = ClipPolicy {
-            expected_languages: vec!["en".into(), "es".into()],
+            expected_languages: vec!["iw".into(), "EN-us".into(), "es_MX".into(), "he".into()],
             ..ClipPolicy::default()
         };
         assert_eq!(
             expected_languages_for(&policy, ExpectedLanguagesMode::Pick),
-            Some(vec!["en".to_owned(), "es".to_owned()])
+            Some(vec!["he".to_owned(), "en".to_owned(), "es".to_owned()])
         );
         assert_eq!(
             expected_languages_for(&policy, ExpectedLanguagesMode::Script),
-            Some(vec!["en".to_owned(), "es".to_owned()])
+            Some(vec!["he".to_owned(), "en".to_owned(), "es".to_owned()])
         );
         assert_eq!(
             expected_languages_for(&policy, ExpectedLanguagesMode::Unsupported),

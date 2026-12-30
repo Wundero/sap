@@ -29,8 +29,9 @@ pub use echo::{EchoConfig, EchoReport, mark_echo_utterances};
 pub use expected_languages::{
     DEFAULT_EXPECTED_LANGUAGES_REVIEW_THRESHOLD, ExpectedLanguagesMode, ExpectedLanguagesSupport,
     KNOWN_LANGUAGE_CODES, MAX_EXPECTED_LANGUAGES, MAX_LANGUAGE_CODE_CHARS,
-    PICK_EXPECTED_LANGUAGES_REVIEW_THRESHOLD, apply_language_review_flag,
-    expected_languages_support, merge_language_evidence, validate_expected_languages,
+    PICK_EXPECTED_LANGUAGES_REVIEW_THRESHOLD, apply_language_review_flag, canonical_language_list,
+    expected_languages_support, merge_language_evidence, normalize_expected_languages,
+    normalize_language_code, validate_expected_languages,
 };
 pub use filler::{CROSS_LINGUAL_DEFAULT, FillerDeletion, filler_words, remove_fillers};
 pub use find_replace::{apply_find_replace, process_text};
@@ -339,6 +340,19 @@ impl TranscribePolicy {
         Ok(())
     }
 
+    /// Normalizes and deduplicates `expected_languages` in place.
+    ///
+    /// # Errors
+    ///
+    /// Returns the validation message for invalid or unknown codes.
+    pub fn normalize_expected_languages(&mut self) -> Result<(), String> {
+        if let Some(languages) = &self.expected_languages {
+            self.expected_languages =
+                Some(expected_languages::normalize_expected_languages(languages)?);
+        }
+        Ok(())
+    }
+
     /// Returns an effective policy with the mode bundle merged into the request fields.
     #[must_use]
     pub fn resolved(&self) -> Self {
@@ -460,7 +474,44 @@ pub fn validate_policy_json(policy: &serde_json::Value) -> Result<(), String> {
         serde_json::from_value(processing).map_err(|_| "invalid processing policy".to_owned())?;
     parsed.validate()
 }
-fn expected_languages_ignored_warning(model: &str, policy: &TranscribePolicy) -> Option<String> {
+
+/// Validates a raw JSON processing policy and canonicalizes `expected_languages` in place.
+///
+/// # Errors
+///
+/// Returns the same validation message as [`validate_policy_json`].
+pub fn normalize_policy_json(policy: &mut serde_json::Value) -> Result<(), String> {
+    validate_policy_json(policy)?;
+    let Some(object) = policy.as_object_mut() else {
+        return Ok(());
+    };
+    let Some(serde_json::Value::Array(items)) = object.get("expected_languages") else {
+        return Ok(());
+    };
+    let raw: Vec<String> = items
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    let normalized = expected_languages::normalize_expected_languages(&raw)?;
+    object.insert(
+        "expected_languages".into(),
+        serde_json::Value::Array(
+            normalized
+                .into_iter()
+                .map(serde_json::Value::String)
+                .collect(),
+        ),
+    );
+    Ok(())
+}
+
+/// Returns the warning appended when a model or streaming path ignores `expected_languages`.
+#[must_use]
+pub fn expected_languages_ignored_warning(
+    model: &str,
+    policy: &TranscribePolicy,
+) -> Option<String> {
     policy
         .has_expected_languages()
         .then(|| format!("{model} does not support expected_languages; expected_languages ignored"))
@@ -6621,6 +6672,16 @@ mod tests {
         assert!(
             validate_policy_json(&serde_json::json!({"expected_languages": ["en", "es"]})).is_ok()
         );
+        let mut aliased = serde_json::json!({
+            "expected_languages": ["iw", "EN-us", "es_MX", "he", "fil", "fr", "FR"]
+        });
+        normalize_policy_json(&mut aliased).unwrap();
+        assert_eq!(
+            aliased["expected_languages"],
+            serde_json::json!(["he", "en", "es", "tl", "fr"])
+        );
+        let mut invalid = serde_json::json!({"expected_languages": ["en", "xx"]});
+        assert!(normalize_policy_json(&mut invalid).is_err());
         assert!(
             validate_policy_json(&serde_json::json!({"expected_languages": ["en-US", "es_MX"]}))
                 .is_ok()

@@ -14,10 +14,10 @@ use sap_domain::{
 };
 use sap_processing::{
     AudioInput, BuiltPipeline, LoudnessConfig, PcmSpeech, StreamingAudioDecoder, TranscribePolicy,
-    Transcriber, annotate_keyterms, audio_duration_ms, check_pcm_speech, decode_pcm16k,
-    ensure_model_provenance, is_below_silence_floor, is_stock_phrase, mark_uncertain,
-    merge_model_provenance, pcm16k_to_wav, postprocess_transcript,
-};
+    Transcriber, annotate_keyterms, apply_language_review_flag, audio_duration_ms,
+    check_pcm_speech, decode_pcm16k, ensure_model_provenance, is_below_silence_floor,
+    is_stock_phrase, mark_uncertain, merge_language_evidence, merge_model_provenance,
+    pcm16k_to_wav, postprocess_transcript,};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -107,7 +107,7 @@ pub(crate) async fn create_session(
     }
     let mut policy = crate::rolling::normalize_policy(request.policy, request.rolling_correction)
         .map_err(ApiError::BadRequest)?;
-    sap_processing::validate_policy_json(&policy).map_err(ApiError::BadRequest)?;
+    sap_processing::normalize_policy_json(&mut policy).map_err(ApiError::BadRequest)?;
     let requirements = crate::compliance::resolve_policy(&state, &caller, &mut policy)?;
     crate::speaker_sources::validate_policy(&state, owner, &mut policy, &requirements).await?;
     crate::compliance::validate_backends(&state, &requirements).await?;
@@ -893,8 +893,11 @@ impl LiveSession {
         owner: ResourceOwner,
         record: sap_store::SessionRecord,
     ) -> Result<Self, String> {
-        let policy: TranscribePolicy =
+        let mut policy: TranscribePolicy =
             serde_json::from_value(record.policy.clone()).unwrap_or_default();
+        policy
+            .normalize_expected_languages()
+            .map_err(|error| format!("invalid session policy: {error}"))?;
         let mut policy = policy.resolved();
         crate::apply_tenant_batch_isolation(&mut policy, owner);
         let requirements = state.compliance.requirements_for_policy(&record.policy);
@@ -1223,6 +1226,12 @@ impl LiveSession {
             .or_else(|| crate::lid::detect(&track.transcript_text()));
         let mut new_utterances = Vec::new();
         if streaming {
+            if let Some(warning) =
+                sap_processing::expected_languages_ignored_warning("live streaming", &self.policy)
+                && !track.transcript.warnings.contains(&warning)
+            {
+                track.transcript.warnings.push(warning);
+            }
             if track.session.is_none() {
                 match transcriber.open_stream(language.as_deref()).await {
                     Ok(session) => {
@@ -1280,10 +1289,7 @@ impl LiveSession {
             } else {
                 let started = plan.second_check.then(std::time::Instant::now);
                 let wav = pcm16k_to_wav(&new_pcm).map_err(|error| error.to_string())?;
-                let mut policy = self.policy.clone();
-                if policy.language.is_none() {
-                    policy.language = language.clone();
-                }
+                let policy = policy_with_detected_language(&self.policy, language.as_deref());
                 let mut window = match transcriber
                     .transcribe(
                         AudioInput {
@@ -1311,11 +1317,14 @@ impl LiveSession {
                     plan.second_check,
                 );
                 postprocess_transcript(&mut window, &policy);
+                merge_language_evidence(
+                    &mut track.transcript.language_evidence,
+                    window.language_evidence.take(),
+                );
                 for warning in std::mem::take(&mut window.warnings) {
                     if !track.transcript.warnings.contains(&warning) {
                         track.transcript.warnings.push(warning);
-                    }
-                }
+                    }                }
                 let whole = window
                     .utterances
                     .iter()
@@ -1361,6 +1370,7 @@ impl LiveSession {
                 }
                 track.transcript.update_language_summary();
             }
+            apply_language_review_flag(&mut track.transcript);
         }
         ensure_model_provenance(
             &mut track.transcript,
@@ -1479,10 +1489,7 @@ impl LiveSession {
         }
         if let Some(pipeline) = pipeline {
             let wav = pcm16k_to_wav(&new_pcm).map_err(|error| error.to_string())?;
-            let mut shadow_policy = self.policy.clone();
-            if shadow_policy.language.is_none() {
-                shadow_policy.language = language.clone();
-            }
+            let shadow_policy = policy_with_detected_language(&self.policy, language.as_deref());
             crate::model_pipeline::spawn_shadow_evaluation(
                 pipeline,
                 self.record.id.to_string(),
@@ -1498,6 +1505,17 @@ impl LiveSession {
             new_pcm,
         }))
     }
+}
+
+fn policy_with_detected_language(
+    base: &TranscribePolicy,
+    language: Option<&str>,
+) -> TranscribePolicy {
+    let mut policy = base.clone();
+    if policy.language.is_none() && !policy.has_expected_languages() {
+        policy.language = language.map(str::to_owned);
+    }
+    policy
 }
 
 fn samples_to_ms(samples: u64) -> u64 {
@@ -1643,6 +1661,40 @@ pub(crate) async fn validate_draft(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detected_language_is_not_synthesized_when_expected_languages_are_set() {
+        let expected = TranscribePolicy {
+            expected_languages: Some(vec!["he".into(), "en".into(), "es".into()]),
+            ..TranscribePolicy::default()
+        };
+        let policy = policy_with_detected_language(&expected, Some("en"));
+        assert_eq!(policy.language, None);
+        assert_eq!(
+            policy.effective_expected_languages(),
+            Some(&["he".to_owned(), "en".to_owned(), "es".to_owned()][..])
+        );
+
+        let hinted = TranscribePolicy {
+            language: Some("fr".into()),
+            expected_languages: Some(vec!["en".into()]),
+            ..TranscribePolicy::default()
+        };
+        assert_eq!(
+            policy_with_detected_language(&hinted, Some("en"))
+                .language
+                .as_deref(),
+            Some("fr")
+        );
+
+        let none = TranscribePolicy::default();
+        assert_eq!(
+            policy_with_detected_language(&none, Some("de"))
+                .language
+                .as_deref(),
+            Some("de")
+        );
+    }
 
     #[tokio::test]
     async fn live_track_push_encoded_drains_more_than_30s_without_failing() {

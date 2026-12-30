@@ -237,14 +237,25 @@ fn policy_schema(
         .items(utoipa::openapi::Ref::from_schema_name("ChannelSpeakers"))
         .max_items(Some(64))
         .build();
+    let expected_languages = ArrayBuilder::new()
+        .schema_type(nullable(Type::Array))
+        .items(
+            ObjectBuilder::new()
+                .schema_type(Type::String)
+                .max_length(Some(32)),
+        )
+        .min_items(Some(1))
+        .max_items(Some(100))
+        .build();
     let object = ObjectBuilder::new()
         .schema_type(Type::Object)
-        .description(Some("Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged."))
+        .description(Some("Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged. expected_languages limits automatic language detection to known ISO 639-1/BCP 47 codes; a single language hint takes precedence, unknown codes are rejected, and models without support report that they ignore the list."))
         .additional_properties(Some(AdditionalProperties::FreeForm(true)))
         .property(
             "language",
             ObjectBuilder::new().schema_type(nullable(Type::String)),
         )
+        .property("expected_languages", Schema::Array(expected_languages))
         .property(
             "min_speakers",
             ObjectBuilder::new()

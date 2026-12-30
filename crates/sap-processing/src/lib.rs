@@ -4,6 +4,7 @@ pub mod aligner;
 mod correction;
 pub mod diarization;
 pub mod echo;
+pub mod expected_languages;
 pub mod filler;
 pub mod find_replace;
 pub mod invented;
@@ -25,6 +26,10 @@ pub use aligner::{
 };
 pub use correction::diff_fast_vs_accurate;
 pub use echo::{EchoConfig, EchoReport, mark_echo_utterances};
+pub use expected_languages::{
+    KNOWN_LANGUAGE_CODES, MAX_EXPECTED_LANGUAGES, MAX_LANGUAGE_CODE_CHARS,
+    validate_expected_languages,
+};
 pub use filler::{CROSS_LINGUAL_DEFAULT, FillerDeletion, filler_words, remove_fillers};
 pub use find_replace::{apply_find_replace, process_text};
 pub use invented::{FilteredTranscriber, filter_transcript, is_prompt_echo, prompt_echo_terms};
@@ -155,6 +160,9 @@ pub struct ChannelSpeakers {
 pub struct TranscribePolicy {
     /// Requested or expected language code.
     pub language: Option<String>,
+    /// Languages the speaker may use when no single `language` is given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_languages: Option<Vec<String>>,
     /// Optional lower bound on distinct speakers.
     pub min_speakers: Option<u32>,
     /// Optional upper bound on distinct speakers.
@@ -241,6 +249,7 @@ impl Default for TranscribePolicy {
     fn default() -> Self {
         Self {
             language: None,
+            expected_languages: None,
             min_speakers: None,
             max_speakers: None,
             stream_id: None,
@@ -273,6 +282,7 @@ impl TranscribePolicy {
     ///
     /// Returns a generic validation message when a size limit is exceeded or a mode is unknown.
     pub fn validate(&self) -> Result<(), String> {
+        validate_expected_languages(self.expected_languages.as_deref())?;
         validate_prompt(self.prompt.as_deref())?;
         if let Some(keyterms) = &self.keyterms {
             validate_keyterms(keyterms)?;
@@ -381,6 +391,27 @@ impl TranscribePolicy {
         self.prompt
             .as_deref()
             .is_some_and(|prompt| !prompt.trim().is_empty())
+    }
+
+    /// Returns the expected language list when no single `language` hint takes precedence.
+    #[must_use]
+    pub fn effective_expected_languages(&self) -> Option<&[String]> {
+        if self
+            .language
+            .as_deref()
+            .is_some_and(|language| !language.trim().is_empty())
+        {
+            return None;
+        }
+        self.expected_languages
+            .as_deref()
+            .filter(|languages| !languages.is_empty())
+    }
+
+    /// Whether this policy restricts automatic language detection to `expected_languages`.
+    #[must_use]
+    pub fn has_expected_languages(&self) -> bool {
+        self.effective_expected_languages().is_some()
     }
 }
 fn validate_speaker_threshold(
@@ -6559,6 +6590,51 @@ mod tests {
             assert_eq!(error, "qa_flag_threshold must be between 0 and 1");
         }
         assert!(validate_policy_json(&serde_json::Value::Null).is_ok());
+    }
+
+    #[test]
+    fn expected_languages_policy_validation_accepts_known_codes_and_rejects_unknown() {
+        assert!(
+            validate_policy_json(&serde_json::json!({"expected_languages": ["en", "es"]})).is_ok()
+        );
+        assert!(
+            validate_policy_json(&serde_json::json!({"expected_languages": ["en-US", "es_MX"]}))
+                .is_ok()
+        );
+        for invalid in [
+            serde_json::json!({"expected_languages": []}),
+            serde_json::json!({"expected_languages": ["en", "xx"]}),
+            serde_json::json!({"expected_languages": ["e!"]}),
+            serde_json::json!({"expected_languages": ["a".repeat(33)]}),
+        ] {
+            let error = validate_policy_json(&invalid).unwrap_err();
+            assert!(
+                error.contains("expected_languages"),
+                "{error} for {invalid}"
+            );
+        }
+        let too_many = serde_json::json!({
+            "expected_languages": vec!["en".to_owned(); MAX_EXPECTED_LANGUAGES + 1]
+        });
+        let error = validate_policy_json(&too_many).unwrap_err();
+        assert!(error.contains("at most"), "{error}");
+
+        let precedence = TranscribePolicy {
+            language: Some("fr".into()),
+            expected_languages: Some(vec!["en".into()]),
+            ..TranscribePolicy::default()
+        };
+        assert_eq!(precedence.effective_expected_languages(), None);
+        assert!(!precedence.has_expected_languages());
+        let list_only = TranscribePolicy {
+            expected_languages: Some(vec!["en".into(), "es".into()]),
+            ..TranscribePolicy::default()
+        };
+        assert_eq!(
+            list_only.effective_expected_languages(),
+            Some(&["en".to_owned(), "es".to_owned()][..])
+        );
+        assert!(list_only.has_expected_languages());
     }
 
     #[tokio::test]

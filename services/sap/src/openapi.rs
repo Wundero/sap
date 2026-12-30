@@ -769,6 +769,10 @@ mod tests {
             policy["properties"]["keyterms"]["items"]["$ref"],
             "#/components/schemas/KeytermEntry"
         );
+        let expected_languages = &schemas["TranscribePolicy"]["properties"]["expected_languages"];
+        assert_eq!(expected_languages["maxItems"], 100);
+        assert_eq!(expected_languages["minItems"], 1);
+        assert_eq!(expected_languages["items"]["maxLength"], 32);
         assert_eq!(policy["properties"]["prompt"]["maxLength"], 512);
         assert_eq!(policy["properties"]["align_words"]["type"], "boolean");
         assert_eq!(policy["properties"]["align_words"]["default"], true);

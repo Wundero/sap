@@ -29,6 +29,8 @@ export interface ChannelSpeakers {
 
 export interface TranscribePolicy {
   language?: string | null;
+  /** Known ISO 639-1/BCP 47 codes limiting automatic detection when `language` is absent. */
+  expected_languages?: string[] | null;
   min_speakers?: number | null;
   max_speakers?: number | null;
   stream_id?: number | null;

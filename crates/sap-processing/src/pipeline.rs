@@ -12,9 +12,9 @@ use crate::registry::{ModelBinding, ModelError, ModelRegistry, StageKind};
 use crate::stages::{BackendOptions, BackendRegistry, DiarizationPipeline};
 use crate::weights::ModelCache;
 use crate::{
-    AlignedTranscriber, Aligner, AlignerRouter, AudioInput, ChunkedTranscriber, ConfidenceConfig,
-    Diarizer, LoudnessConfig, MultiModelTranscriber, ProcessingPipeline, TranscribeError,
-    TranscribePolicy, Transcriber,
+    AlignedTranscriber, Aligner, AlignerRouter, AudioInput, BatchConfig, ChunkedTranscriber,
+    ConfidenceConfig, Diarizer, LoudnessConfig, MultiModelTranscriber, ProcessingPipeline,
+    TranscribeError, TranscribePolicy, Transcriber,
 };
 
 /// Raw pipeline configuration parsed from TOML.
@@ -362,6 +362,28 @@ impl ValidatedPipeline {
         .await
     }
 
+    /// Builds runtime stages with explicit segment batching settings.
+    pub async fn build_with_weights_and_batch(
+        &self,
+        backends: &BackendRegistry,
+        internal_token: Option<&str>,
+        window_ms: u64,
+        weights: &BTreeMap<String, PathBuf>,
+        batch: BatchConfig,
+    ) -> Result<BuiltPipeline, ModelError> {
+        self.build_with_weights_and_settings_and_filter_and_batch(
+            backends,
+            internal_token,
+            window_ms,
+            weights,
+            &ConfidenceConfig::default(),
+            &LoudnessConfig::default(),
+            true,
+            &batch,
+        )
+        .await
+    }
+
     /// Builds runtime stages with per-model review calibration and weight paths.
     pub async fn build_with_weights_and_confidence(
         &self,
@@ -415,6 +437,32 @@ impl ValidatedPipeline {
         confidence: &ConfidenceConfig,
         second_check: &LoudnessConfig,
         filter_invented_text: bool,
+    ) -> Result<BuiltPipeline, ModelError> {
+        self.build_with_weights_and_settings_and_filter_and_batch(
+            backends,
+            internal_token,
+            window_ms,
+            weights,
+            confidence,
+            second_check,
+            filter_invented_text,
+            &BatchConfig::default(),
+        )
+        .await
+    }
+
+    /// Builds runtime stages with explicit segment batching alongside calibration and filter settings.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn build_with_weights_and_settings_and_filter_and_batch(
+        &self,
+        backends: &BackendRegistry,
+        internal_token: Option<&str>,
+        window_ms: u64,
+        weights: &BTreeMap<String, PathBuf>,
+        confidence: &ConfidenceConfig,
+        second_check: &LoudnessConfig,
+        filter_invented_text: bool,
+        batch: &BatchConfig,
     ) -> Result<BuiltPipeline, ModelError> {
         confidence.validate().map_err(ModelError::InvalidPipeline)?;
         second_check
@@ -483,7 +531,7 @@ impl ValidatedPipeline {
             )
         };
         let chunked: Box<dyn Transcriber> = Box::new(
-            ChunkedTranscriber::new(base, window_ms)
+            ChunkedTranscriber::with_batching(base, window_ms, batch.clone())
                 .with_second_check(*second_check)
                 .with_invented_text_filter(filter_invented_text),
         );
@@ -508,7 +556,7 @@ impl ValidatedPipeline {
             let inner: Box<dyn Transcriber> =
                 Box::new(crate::FilteredTranscriber::new(stage, filter_invented_text));
             let transcriber: Box<dyn Transcriber> = Box::new(
-                ChunkedTranscriber::new(inner, window_ms)
+                ChunkedTranscriber::with_batching(inner, window_ms, batch.clone())
                     .with_second_check(*second_check)
                     .with_invented_text_filter(filter_invented_text),
             );

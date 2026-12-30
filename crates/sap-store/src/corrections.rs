@@ -32,6 +32,26 @@ pub struct CorrectionWindowRecord {
     pub attempts: i32,
     /// Maximum attempts allowed.
     pub max_attempts: i32,
+    /// Age of the window in milliseconds when it was claimed.
+    pub age_ms: i64,
+}
+
+/// Result of recording live turns into correction windows.
+#[derive(Debug, Clone, Default)]
+pub struct CorrectionEnqueueOutcome {
+    /// Newly enqueued pending window identifiers.
+    pub windows: Vec<Uuid>,
+    /// Windows skipped because correction capacity was full.
+    pub skipped: usize,
+}
+
+/// Live correction window counts for metrics and scaling signals.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CorrectionWindowCounts {
+    /// Windows waiting to be claimed.
+    pub pending: i64,
+    /// Windows currently leased by a correction worker.
+    pub running: i64,
 }
 
 impl Store {
@@ -45,8 +65,23 @@ impl Store {
         session_id: SessionId,
         utterances: &[Utterance],
     ) -> Result<Vec<Uuid>, StoreError> {
+        Ok(self
+            .record_live_turns_limited(owner, session_id, utterances, None)
+            .await?
+            .windows)
+    }
+
+    /// Records completed live turns, skipping new windows when pending correction work is full.
+    #[tracing::instrument(level = "debug", skip_all, fields(session_id = %session_id))]
+    pub async fn record_live_turns_limited(
+        &self,
+        owner: ResourceOwner,
+        session_id: SessionId,
+        utterances: &[Utterance],
+        max_pending: Option<usize>,
+    ) -> Result<CorrectionEnqueueOutcome, StoreError> {
         if utterances.is_empty() {
-            return Ok(Vec::new());
+            return Ok(CorrectionEnqueueOutcome::default());
         }
         let mut tx = self.pool.begin().await?;
         let row = sqlx::query(
@@ -62,17 +97,17 @@ impl Store {
         let status: String = row.try_get("status")?;
         if status != "open" {
             tx.commit().await?;
-            return Ok(Vec::new());
+            return Ok(CorrectionEnqueueOutcome::default());
         }
         let policy: Value = row.try_get("policy")?;
         let config = RollingCorrectionConfig::from_policy(&policy);
         if !config.enabled {
             tx.commit().await?;
-            return Ok(Vec::new());
+            return Ok(CorrectionEnqueueOutcome::default());
         }
         let Some(mode) = config.mode else {
             tx.commit().await?;
-            return Ok(Vec::new());
+            return Ok(CorrectionEnqueueOutcome::default());
         };
         sqlx::query(
             "INSERT INTO rolling_correction_state (session_id) VALUES ($1) \
@@ -98,6 +133,7 @@ impl Store {
                 StoreError::InvalidData(format!("invalid correction state: {error}"))
             })?;
         let mut windows = Vec::new();
+        let mut skipped = 0_usize;
 
         for utterance in utterances {
             let inserted = sqlx::query(
@@ -123,8 +159,37 @@ impl Store {
             };
             if fire {
                 let window_id = Uuid::now_v7();
-                enqueue_correction_window(&mut tx, owner, session_id, window_id, &pending).await?;
-                windows.push(window_id);
+                let capacity_full = match max_pending {
+                    Some(max) => {
+                        let active: i64 = sqlx::query_scalar(
+                            "SELECT count(*) FROM correction_windows \
+                             WHERE status IN ('pending', 'leased')",
+                        )
+                        .fetch_one(&mut *tx)
+                        .await?;
+                        i64::try_from(max).is_ok_and(|max| active >= max)
+                    }
+                    None => false,
+                };
+                if capacity_full {
+                    enqueue_correction_window(
+                        &mut tx,
+                        owner,
+                        session_id,
+                        window_id,
+                        &pending,
+                        "skipped",
+                        Some("correction capacity full"),
+                    )
+                    .await?;
+                    skipped += 1;
+                } else {
+                    enqueue_correction_window(
+                        &mut tx, owner, session_id, window_id, &pending, "pending", None,
+                    )
+                    .await?;
+                    windows.push(window_id);
+                }
                 pending.clear();
                 accumulated_ms = 0;
                 accumulated_turns = 0;
@@ -145,7 +210,7 @@ impl Store {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok(windows)
+        Ok(CorrectionEnqueueOutcome { windows, skipped })
     }
 
     /// Claims the oldest pending control window for a correction worker.
@@ -170,7 +235,9 @@ impl Store {
                  LIMIT 1 \
              ) \
              RETURNING id, session_id, tenant_id, app_id, start_ms, end_ms, \
-                       utterance_ids, fast_utterances, attempts, max_attempts",
+                       utterance_ids, fast_utterances, attempts, max_attempts, \
+                       GREATEST(0, EXTRACT(EPOCH FROM (now() - created_at)) * 1000)::bigint \
+                           AS age_ms",
         )
         .bind(worker_id)
         .bind(lease_ms)
@@ -198,6 +265,7 @@ impl Store {
             fast_utterances,
             attempts: row.try_get("attempts")?,
             max_attempts: row.try_get("max_attempts")?,
+            age_ms: row.try_get("age_ms")?,
         }))
     }
 
@@ -311,6 +379,43 @@ impl Store {
         Ok(())
     }
 
+    /// Marks a claimed correction window skipped without running the model.
+    #[tracing::instrument(level = "debug", skip_all, fields(window_id = %window_id))]
+    pub async fn skip_correction_window(
+        &self,
+        window_id: Uuid,
+        worker_id: &str,
+        reason: &str,
+    ) -> Result<bool, StoreError> {
+        let result = sqlx::query(
+            "UPDATE correction_windows \
+             SET status = 'skipped', last_error = $3, lease_owner = NULL, \
+                 lease_expires_at = NULL, updated_at = now() \
+             WHERE id = $1 AND lease_owner = $2 AND status = 'leased'",
+        )
+        .bind(window_id)
+        .bind(worker_id)
+        .bind(reason.chars().take(1000).collect::<String>())
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// Counts pending and currently leased correction windows for metrics and scaling.
+    pub async fn correction_window_counts(&self) -> Result<CorrectionWindowCounts, StoreError> {
+        let row = sqlx::query(
+            "SELECT count(*) FILTER (WHERE status = 'pending') AS pending, \
+                    count(*) FILTER (WHERE status = 'leased') AS running \
+             FROM correction_windows",
+        )
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(CorrectionWindowCounts {
+            pending: row.try_get("pending")?,
+            running: row.try_get("running")?,
+        })
+    }
+
     /// Checks whether a session already has a final transcript.
     pub async fn session_has_final_transcript(
         &self,
@@ -334,12 +439,15 @@ impl Store {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn enqueue_correction_window(
     tx: &mut Transaction<'_, Postgres>,
     owner: ResourceOwner,
     session_id: SessionId,
     window_id: Uuid,
     pending: &[Utterance],
+    status: &str,
+    last_error: Option<&str>,
 ) -> Result<(), StoreError> {
     let start_ms = pending.first().map_or(0, |utterance| utterance.start_ms);
     let end_ms = pending
@@ -351,8 +459,8 @@ async fn enqueue_correction_window(
     sqlx::query(
         "INSERT INTO correction_windows \
          (id, session_id, tenant_id, app_id, start_ms, end_ms, utterance_ids, \
-          fast_utterances, status) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'pending')",
+          fast_utterances, status, last_error) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     )
     .bind(window_id)
     .bind(session_id.0)
@@ -362,6 +470,8 @@ async fn enqueue_correction_window(
     .bind(i64::try_from(end_ms).unwrap_or(i64::MAX))
     .bind(&utterance_ids)
     .bind(fast_utterances)
+    .bind(status)
+    .bind(last_error)
     .execute(&mut **tx)
     .await?;
     Ok(())

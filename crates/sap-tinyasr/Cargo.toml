@@ -1,0 +1,20 @@
+[package]
+name = "sap-tinyasr"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+edition = "2024"
+
+[dependencies]
+async-trait.workspace = true
+sap-domain = { path = "../sap-domain" }
+sap-processing = { path = "../sap-processing" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tinyasr = { git = "https://github.com/dkaraush/tinyasr", rev = "ded454fb883c967cbb970a866170ada4b7f85fc9" }
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

@@ -63,3 +63,59 @@ fast transcript has words, stable word IDs plus indices. Provisional transcript 
 never mutated by corrections, and a correction window is skipped if a final transcript
 already exists. Clients apply spans to the provisional transcript in event order; reconnect
 replays the durable event stream.
+
+
+## Two-track echo removal
+
+When a caller explicitly declares which track is the local microphone and which is the clean
+remote track, final post-transcription can mark remote voice picked up by the local
+microphone as echo. Declared on recording or session creation as:
+
+```json
+{
+  "track_relationships": [
+    {
+      "local": { "stream_id": 0, "channel_index": 0 },
+      "remote": { "stream_id": 0, "channel_index": 1 }
+    }
+  ]
+}
+```
+
+Each pair must reference two distinct tracks, a track may appear in at most one pair, and at
+most eight pairs are accepted. sap never guesses track roles: recordings with one track, no
+`track_relationships`, or stereo/room tracks left undeclared are unchanged. Responses for
+recordings and sessions echo the declared relationships.
+
+After both tracks in a pair have current final transcripts, the worker decodes both tracks
+and aligns 20 ms loudness envelopes with a bounded delay. A local utterance is marked only
+when **both** evidence checks agree:
+
+- **Audio:** delayed remote audio explains most local energy (default residual ratio
+  `<= 0.25`), the local track is clearly quieter (default `<= -10 dB` versus remote), and the
+  delay is within `500 ms`.
+- **Text:** normalized local and remote tokens overlap within `1000 ms` of the aligned
+  timestamps with similarity `>= 0.8`.
+
+This favours keeping words when unsure: headphones with matching words, both people talking
+at once, simultaneous short replies such as "yeah", and one person repeating the other's
+words stay in the transcript. Clear delayed, attenuated speaker echo is marked. Marked
+utterances keep their speaker fields, words, and timings and carry an `echo` object with a
+human-readable `reason` plus `delay_ms`, `level_db`, `residual_ratio`, and
+`text_similarity`. They are excluded from default transcript responses and recording events,
+but remain stored and reviewable:
+
+```
+GET /v1/recordings/{id}/transcript?include_echo=true
+GET /v1/recordings/{id}/transcript/revisions?include_echo=true
+GET /v1/sessions/{id}/transcript?include_echo=true
+GET /v1/recordings/{id}?include_echo=true
+```
+
+The echo pass runs as a separate `track_echo` job after final transcription. It is not billed
+as processed audio, does not change speaker matching, and does not create extra transcript
+revisions; the final transcript row is updated in place. Retrying transcription schedules a
+fresh pass only after both current track jobs have final transcripts again. Thresholds are
+manual defaults configurable with `SAP_ECHO_*` / `[worker].echo_*` settings (see
+[platform configuration](platform-configuration.md)). Live provisional/streaming echo is
+deferred; this stage currently applies only to post-transcription recordings.

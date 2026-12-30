@@ -87,6 +87,11 @@ asr_primary_url = "http://vllm-qwen3-asr:8000" # Qwen3-ASR, weight 1.0
 asr_tertiary_url = "http://onnx-parakeet:8084" # Parakeet, weight 1.0
 asr_window_ms = 30000
 qa_flag_threshold = 0.7 # consensus utterance review threshold, 0..=1
+echo_max_delay_ms = 500 # max remote-to-local delay searched for echo
+echo_max_level_db = -10.0 # echo must be at least this much quieter than remote
+echo_max_residual_ratio = 0.25 # max local energy left unexplained by delayed remote audio
+echo_min_text_similarity = 0.8 # min token similarity to overlapping remote transcript
+echo_text_window_ms = 1000 # timing slack for matching transcript text
 rolling_correction_concurrency = 1
 asr_primary_weight = 1.0
 asr_secondary_weight = 0.8
@@ -196,6 +201,13 @@ audio_snippet_column = "audio"
   threshold (default `0.7`, range `0..=1`). A job, session, or recording `policy` may set
   `qa_flag_threshold` to override it for that request. See
   [qa-calibration.md](qa-calibration.md).
+- `SAP_ECHO_MAX_DELAY_MS` (default `500`, max `5000`), `SAP_ECHO_MAX_LEVEL_DB` (default
+  `-10`, range `-60..=0`), `SAP_ECHO_MAX_RESIDUAL_RATIO` (default `0.25`, range `0..=1`),
+  `SAP_ECHO_MIN_TEXT_SIMILARITY` (default `0.8`, range `0..=1`), and
+  `SAP_ECHO_TEXT_WINDOW_MS` (default `1000`, max `10000`) or the matching
+  `[worker].echo_*` fields tune conservative two-track echo detection. These defaults favour
+  keeping words and are manually chosen, not fitted to a cloud dataset. See
+  [transcripts.md](transcripts.md#two-track-echo-removal).
 - `SAP_LIVE_FALLBACK_URL` (or `SAP_LIVE_MODEL_URL`) and `SAP_LIVE_FAST_LANGUAGES`
   (`en=ws://...,es=ws://...`) configure live streaming models independently of the worker
   ASR URLs. `[live]` / `[live.fast_languages]` provide the same file configuration.

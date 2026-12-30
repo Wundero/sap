@@ -58,7 +58,7 @@
 - Test: `#[cfg(test)]` in `echo.rs` plus `crates/sap-processing/tests/echo_scenarios.rs` (or unit module) for measurement.
 
 **Interfaces:**
-- `EchoConfig { max_delay_ms: u64, max_level_db: f32, max_residual_ratio: f32, min_text_similarity: f32, text_window_ms: u64 }` with `Default` (500, -6.0, 0.25, 0.8, 1000) and `validate() -> Result<(), String>`.
+- `EchoConfig { max_delay_ms: u64, max_level_db: f32, max_residual_ratio: f32, min_text_similarity: f32, text_window_ms: u64 }` with `Default` (500, -10.0, 0.25, 0.8, 1000) and `validate() -> Result<(), String>`.
 - `EchoReport { marked_utterances: usize, marked_words: usize }`
 - `mark_echo_utterances(local: &mut Transcript, remote: &Transcript, local_pcm: &[i16], remote_pcm: &[i16], config: &EchoConfig) -> EchoReport`
 - `echo_signature` helpers private: 20 ms RMS frames, per-utterance delay search `0..=max_delay_ms`, least-squares gain/residual + level dB, token LCS similarity over remote utterances overlapping with `text_window_ms`.

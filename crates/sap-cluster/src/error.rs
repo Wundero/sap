@@ -45,4 +45,10 @@ pub enum ClusterError {
     /// No healthy eligible node can host a session.
     #[error("no healthy node is available for session '{0}'")]
     NoHealthyNode(String),
+    /// A receiving node refused work because its free capacity was exhausted.
+    #[error("node '{0}' refused work because it is full")]
+    NodeFull(NodeId),
+    /// Every suitable node refused work because it was full.
+    #[error("all suitable nodes refused work for '{0}'")]
+    AllNodesFull(String),
 }

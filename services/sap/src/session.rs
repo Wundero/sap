@@ -567,10 +567,19 @@ impl LiveTrack {
         {
             self.spool = None;
         }
-        if let Some(decoder) = &mut self.decoder
-            && decoder.push(bytes).await.is_err()
-        {
-            self.decoder = None;
+        let LiveTrack {
+            decoder,
+            pending_pcm,
+            ..
+        } = self;
+        if let Some(active) = decoder {
+            let failed = active
+                .push_with(bytes, |samples| pending_pcm.extend(samples))
+                .await
+                .is_err();
+            if failed {
+                *decoder = None;
+            }
         }
     }
 }
@@ -589,6 +598,74 @@ impl Drop for LiveSession {
         for track in self.tracks.values() {
             let _ = std::fs::remove_file(&track.spool_path);
         }
+    }
+}
+
+fn append_remaining_samples(dest: &mut Vec<i16>, samples: &[i16], skip: &mut u64) {
+    let skip_usize = usize::try_from(*skip)
+        .unwrap_or(usize::MAX)
+        .min(samples.len());
+    *skip = skip.saturating_sub(u64::try_from(skip_usize).unwrap_or(u64::MAX));
+    dest.extend_from_slice(&samples[skip_usize..]);
+}
+
+async fn restore_track_stream(
+    audio_store: Option<&dyn sap_audio_store::AudioStore>,
+    chunk_keys: &[String],
+    spool: &mut tokio::fs::File,
+    processed_samples: u64,
+) -> Result<(Option<StreamingAudioDecoder>, Vec<i16>), String> {
+    let mut decoder = StreamingAudioDecoder::new().ok();
+    let mut decoder_failed = false;
+    let mut pending_pcm = Vec::new();
+    let mut skip_samples = processed_samples;
+    if let Some(audio_store) = audio_store {
+        for key in chunk_keys {
+            let Ok(mut reader) = audio_store.get(key).await else {
+                continue;
+            };
+            let mut buffer = vec![0_u8; 64 * 1024];
+            loop {
+                let read = match tokio::io::AsyncReadExt::read(&mut reader, &mut buffer).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => read,
+                };
+                let bytes = &buffer[..read];
+                tokio::io::AsyncWriteExt::write_all(spool, bytes)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                if !decoder_failed && let Some(active) = &mut decoder {
+                    let result = active
+                        .push_with(bytes, |samples| {
+                            append_remaining_samples(&mut pending_pcm, &samples, &mut skip_samples);
+                        })
+                        .await;
+                    if result.is_err() {
+                        decoder_failed = true;
+                    }
+                }
+            }
+        }
+    }
+    if !decoder_failed && let Some(active) = &mut decoder {
+        active.end_input();
+        loop {
+            match active.next_pcm().await {
+                Ok(Some(samples)) => {
+                    append_remaining_samples(&mut pending_pcm, &samples, &mut skip_samples);
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    decoder_failed = true;
+                    break;
+                }
+            }
+        }
+    }
+    if decoder_failed {
+        Ok((None, Vec::new()))
+    } else {
+        Ok((decoder, pending_pcm))
     }
 }
 
@@ -714,47 +791,20 @@ impl LiveSession {
             let mut spool = tokio::fs::File::create(&spool_path)
                 .await
                 .map_err(|error| error.to_string())?;
-            let mut decoder = StreamingAudioDecoder::new().ok();
-            let mut decoder_failed = false;
-            if let Some(audio_store) = state.audio_stores.get(&record.destination) {
-                for chunk in grouped.remove(&key).unwrap_or_default() {
-                    let Ok(mut reader) = audio_store.get(&chunk.object_key).await else {
-                        continue;
-                    };
-                    let mut buffer = vec![0_u8; 64 * 1024];
-                    loop {
-                        let read =
-                            match tokio::io::AsyncReadExt::read(&mut reader, &mut buffer).await {
-                                Ok(0) | Err(_) => break,
-                                Ok(read) => read,
-                            };
-                        let bytes = &buffer[..read];
-                        tokio::io::AsyncWriteExt::write_all(&mut spool, bytes)
-                            .await
-                            .map_err(|error| error.to_string())?;
-                        if let Some(decoder) = &mut decoder
-                            && decoder.push(bytes).await.is_err()
-                        {
-                            decoder_failed = true;
-                        }
-                    }
-                }
-            }
-            if decoder_failed {
-                decoder = None;
-            }
-            let mut pending_pcm = Vec::new();
-            let mut drain_failed = false;
-            if let Some(decoder) = &mut decoder {
-                if let Ok(drained) = decoder.drain(Duration::from_millis(300)).await {
-                    pending_pcm.extend_from_slice(remaining_samples(&drained, processed_samples));
-                } else {
-                    drain_failed = true;
-                }
-            }
-            if drain_failed {
-                decoder = None;
-            }
+            let chunk_keys: Vec<String> = grouped
+                .remove(&key)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|chunk| chunk.object_key)
+                .collect();
+            let audio_store = state.audio_stores.get(&record.destination);
+            let (decoder, pending_pcm) = restore_track_stream(
+                audio_store.as_deref(),
+                &chunk_keys,
+                &mut spool,
+                processed_samples,
+            )
+            .await?;
             let base_ms = samples_to_ms(processed_samples);
             tracks.insert(
                 key,
@@ -1281,8 +1331,93 @@ pub(crate) async fn validate_draft(
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn live_track_push_encoded_drains_more_than_30s_without_failing() {
+        let compressed =
+            include_bytes!("../../../crates/sap-processing/tests/fixtures/batch_tone.webm");
+        let mut track = LiveTrack {
+            spool_path: std::env::temp_dir().join("unused-live-track.webm"),
+            spool: None,
+            decoder: Some(StreamingAudioDecoder::new().unwrap()),
+            pending_pcm: Vec::new(),
+            processed_samples: 0,
+            transcript: Transcript {
+                status: TranscriptStatus::Provisional,
+                language: None,
+                utterances: Vec::new(),
+                model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
+                warnings: Vec::new(),
+            },
+            session: None,
+            utterance: None,
+            next_utterance_start_ms: 0,
+        };
+        for chunk in compressed.chunks(2048) {
+            track.push_encoded(chunk).await;
+        }
+        assert!(
+            track.decoder.is_some(),
+            "long live push must not disable the streaming decoder"
+        );
+        if let Some(decoder) = &mut track.decoder {
+            decoder.end_input();
+            while let Some(samples) = decoder.next_pcm().await.unwrap() {
+                track.pending_pcm.extend(samples);
+            }
+        }
+        assert!(
+            track.pending_pcm.len() > 30 * 16_000,
+            "live track drained {} PCM samples",
+            track.pending_pcm.len()
+        );
+    }
+
+    #[tokio::test]
+    async fn restore_streams_more_than_30s_audio_without_fallback_or_offset_loss() {
+        let compressed =
+            include_bytes!("../../../crates/sap-processing/tests/fixtures/batch_tone.webm");
+        let root = std::env::temp_dir().join(format!("sap-restore-long-{}", uuid::Uuid::new_v4()));
+        let store = sap_audio_store::LocalAudioStore::new(&root);
+        let mut keys = Vec::new();
+        for (index, chunk) in compressed.chunks(2048).enumerate() {
+            let key = format!("chunk-{index}.webm");
+            let mut bytes = chunk;
+            sap_audio_store::AudioStore::put(&store, &key, &mut bytes)
+                .await
+                .unwrap();
+            keys.push(key);
+        }
+        let spool_path = root.join("restored.webm");
+        let mut spool = tokio::fs::File::create(&spool_path).await.unwrap();
+        let processed_samples = 1234_u64;
+        let (decoder, pending_pcm) =
+            restore_track_stream(Some(&store), &keys, &mut spool, processed_samples)
+                .await
+                .unwrap();
+        assert!(
+            decoder.is_some(),
+            ">30s compressed restore must not fall back to full decode"
+        );
+
+        let mut reference = StreamingAudioDecoder::new().unwrap();
+        let mut expected = Vec::new();
+        for chunk in compressed.chunks(2048) {
+            reference.push_into(chunk, &mut expected).await.unwrap();
+        }
+        reference.end_input();
+        while let Some(samples) = reference.next_pcm().await.unwrap() {
+            expected.extend(samples);
+        }
+        assert!(expected.len() > 30 * 16_000);
+        let expected_len = expected.len() - usize::try_from(processed_samples).unwrap();
+        assert_eq!(pending_pcm.len(), expected_len);
+        drop(decoder);
+        let _ = tokio::fs::remove_dir_all(root).await;
+    }
+
     #[test]
-    fn remaining_samples_handles_more_than_1000000_ms_without_cap() {
+    fn remaining_samples_handles_more_than1000000_ms_without_cap() {
         // 1,000,000 ms is 16,000,000 samples; processed positions past it
         // must still skip the exact prefix rather than wrapping at the old cap.
         let samples = vec![0_i16; 16_000_010];

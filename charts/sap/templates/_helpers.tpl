@@ -137,6 +137,9 @@ SAP_SHUTDOWN_TIMEOUT_SECONDS: {{ .Values.shutdown.timeoutSeconds | toString | qu
 SAP_MIGRATE_ON_START: {{ if .Values.migrations.runOnStart }}"true"{{ else if .Values.migrations.enabled }}"false"{{ else }}"true"{{ end }}
 SAP_WORKER_CONCURRENCY: {{ .Values.gpuWorker.concurrency | toString | quote }}
 SAP_WORKER_QUEUES: {{ join "," (.Values.gpuWorker.queues | default (list "gpu")) | quote }}
+SAP_ASR_BATCH_SIZE: {{ if kindIs "invalid" .Values.gpuWorker.asrBatchSize }}"4"{{ else }}{{ .Values.gpuWorker.asrBatchSize | toString | quote }}{{ end }}
+SAP_ASR_BATCH_WAIT_MS: {{ if kindIs "invalid" .Values.gpuWorker.asrBatchWaitMs }}"20"{{ else }}{{ .Values.gpuWorker.asrBatchWaitMs | toString | quote }}{{ end }}
+SAP_ASR_MAX_PARALLEL_SEGMENTS: {{ if kindIs "invalid" .Values.gpuWorker.asrMaxParallelSegments }}"8"{{ else }}{{ .Values.gpuWorker.asrMaxParallelSegments | toString | quote }}{{ end }}
 {{- end -}}
 
 {{- define "sap.modelEnvDefaults" -}}

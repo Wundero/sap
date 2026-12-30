@@ -28,6 +28,7 @@ pub struct Config {
     pub asr_secondary_weight: f32,
     pub asr_tertiary_weight: f32,
     pub asr_window_ms: u64,
+    pub asr_batch: sap_processing::BatchConfig,
     pub qa_flag_threshold: f64,
     pub echo: sap_processing::EchoConfig,
     pub confidence: ConfidenceConfig,
@@ -235,6 +236,8 @@ pub struct ModelPipelineConfig {
     pub speech_second_check: LoudnessConfig,
     /// Whether invented model output filters run on raw segments.
     pub filter_invented_text: bool,
+    /// Segment batching and parallelism settings.
+    pub asr_batch: sap_processing::BatchConfig,
     /// Shared GPU worker child settings.
     pub gpu_worker: GpuWorkerConfig,
     /// Whether this process runs the worker role (GPU memory preflight applies).
@@ -473,6 +476,9 @@ struct WorkerConfig {
     asr_secondary_weight: Option<f32>,
     asr_tertiary_weight: Option<f32>,
     asr_window_ms: Option<u64>,
+    asr_batch_size: Option<usize>,
+    asr_batch_wait_ms: Option<u64>,
+    asr_max_parallel_segments: Option<usize>,
     qa_flag_threshold: Option<f64>,
     echo_max_delay_ms: Option<u64>,
     echo_max_level_db: Option<f32>,
@@ -636,6 +642,7 @@ impl Config {
         let wake_model_path = std::env::var("SAP_WAKE_MODEL_PATH")
             .ok()
             .or(file.wake.model_path);
+        let asr_batch = build_asr_batch(&file.worker)?;
         let worker_queues = std::env::var("SAP_WORKER_QUEUES")
             .ok()
             .map(|value| value.split(',').map(str::trim).map(str::to_owned).collect())
@@ -775,6 +782,7 @@ impl Config {
             asr_window_ms,
             confidence.clone(),
             speech_second_check,
+            asr_batch.clone(),
         )?;
         if let Some(model_pipeline) = &mut model_pipeline {
             model_pipeline.filter_invented_text = filter_invented_text;
@@ -825,6 +833,7 @@ impl Config {
             asr_secondary_weight,
             asr_tertiary_weight,
             asr_window_ms,
+            asr_batch,
             qa_flag_threshold,
             echo,
             confidence,
@@ -1241,6 +1250,37 @@ fn build_gpu_worker(config: GpuWorkerFileConfig) -> Result<GpuWorkerConfig, Stri
     })
 }
 
+fn build_asr_batch(config: &WorkerConfig) -> Result<sap_processing::BatchConfig, String> {
+    let defaults = sap_processing::BatchConfig::default();
+    let batch_size = env_parse("SAP_ASR_BATCH_SIZE")?
+        .or(config.asr_batch_size)
+        .unwrap_or(defaults.batch_size);
+    if !(1..=64).contains(&batch_size) {
+        return Err("worker.asr_batch_size/SAP_ASR_BATCH_SIZE must be between 1 and 64".into());
+    }
+    let batch_wait_ms = env_parse("SAP_ASR_BATCH_WAIT_MS")?
+        .or(config.asr_batch_wait_ms)
+        .unwrap_or(defaults.batch_wait_ms);
+    if batch_wait_ms > 10_000 {
+        return Err("worker.asr_batch_wait_ms/SAP_ASR_BATCH_WAIT_MS must be at most 10000".into());
+    }
+    let max_parallel_segments = env_parse("SAP_ASR_MAX_PARALLEL_SEGMENTS")?
+        .or(config.asr_max_parallel_segments)
+        .unwrap_or(defaults.max_parallel_segments);
+    if !(1..=256).contains(&max_parallel_segments) {
+        return Err(
+            "worker.asr_max_parallel_segments/SAP_ASR_MAX_PARALLEL_SEGMENTS must be between 1 and 256"
+                .into(),
+        );
+    }
+    Ok(sap_processing::BatchConfig {
+        batch_size,
+        batch_wait_ms,
+        max_parallel_segments,
+        ..defaults
+    })
+}
+
 fn build_model_pipeline(
     models: ModelsConfig,
     pipeline: Option<PipelineSpec>,
@@ -1248,6 +1288,7 @@ fn build_model_pipeline(
     window_ms: u64,
     confidence: ConfidenceConfig,
     speech_second_check: LoudnessConfig,
+    asr_batch: sap_processing::BatchConfig,
 ) -> Result<Option<ModelPipelineConfig>, String> {
     let Some(spec) = pipeline else {
         if models.manifest_dir.is_some() || models.manifests.is_some() {
@@ -1324,6 +1365,7 @@ fn build_model_pipeline(
         confidence,
         speech_second_check,
         filter_invented_text: true,
+        asr_batch,
         gpu_worker: GpuWorkerConfig::default(),
         worker_role: false,
     }))
@@ -1863,6 +1905,7 @@ sha256 = "{}"
             30_000,
             ConfidenceConfig::default(),
             LoudnessConfig::default(),
+            sap_processing::BatchConfig::default(),
         )
         .unwrap()
         .unwrap();
@@ -1880,6 +1923,7 @@ sha256 = "{}"
             30_000,
             ConfidenceConfig::default(),
             LoudnessConfig::default(),
+            sap_processing::BatchConfig::default(),
         )
         .err()
         .unwrap();
@@ -1892,6 +1936,7 @@ sha256 = "{}"
             30_000,
             ConfidenceConfig::default(),
             LoudnessConfig::default(),
+            sap_processing::BatchConfig::default(),
         )
         .err()
         .unwrap();
@@ -2006,6 +2051,7 @@ sha256 = "{}"
             30_000,
             ConfidenceConfig::default(),
             LoudnessConfig::default(),
+            sap_processing::BatchConfig::default(),
         )
         .unwrap()
         .unwrap();
@@ -2067,6 +2113,7 @@ sha256 = "{}"
             30_000,
             ConfidenceConfig::default(),
             LoudnessConfig::default(),
+            sap_processing::BatchConfig::default(),
         )
         .err()
         .unwrap();
@@ -2078,6 +2125,7 @@ sha256 = "{}"
             30_000,
             ConfidenceConfig::default(),
             LoudnessConfig::default(),
+            sap_processing::BatchConfig::default(),
         )
         .unwrap();
         assert!(allowed.is_some());
@@ -2290,6 +2338,7 @@ asr = [{ model = "asr", url = "http://sidecar:9000" }]
             30_000,
             ConfidenceConfig::default(),
             LoudnessConfig::default(),
+            sap_processing::BatchConfig::default(),
         )
         .unwrap()
         .unwrap();
@@ -2299,6 +2348,70 @@ asr = [{ model = "asr", url = "http://sidecar:9000" }]
         }
         let _ = std::fs::remove_dir_all(directory);
     }
+    #[test]
+    fn parses_asr_batch_configuration_and_rejects_bad_values() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [worker]
+            asr_batch_size = 8
+            asr_batch_wait_ms = 35
+            asr_max_parallel_segments = 12
+            "#,
+        )
+        .unwrap();
+        let parsed = build_asr_batch(&config.worker).unwrap();
+        assert_eq!(parsed.batch_size, 8);
+        assert_eq!(parsed.batch_wait_ms, 35);
+        assert_eq!(parsed.max_parallel_segments, 12);
+        assert_eq!(
+            parsed.max_queued_bytes,
+            sap_processing::DEFAULT_MAX_QUEUED_BYTES
+        );
+
+        let defaults = build_asr_batch(&WorkerConfig::default()).unwrap();
+        assert_eq!(defaults, sap_processing::BatchConfig::default());
+        let max_ok = build_asr_batch(&WorkerConfig {
+            asr_batch_size: Some(64),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(max_ok.batch_size, 64);
+
+        for (bad, needle) in [
+            (
+                WorkerConfig {
+                    asr_batch_size: Some(0),
+                    ..Default::default()
+                },
+                "asr_batch_size",
+            ),
+            (
+                WorkerConfig {
+                    asr_batch_size: Some(65),
+                    ..Default::default()
+                },
+                "asr_batch_size",
+            ),
+            (
+                WorkerConfig {
+                    asr_batch_wait_ms: Some(10_001),
+                    ..Default::default()
+                },
+                "asr_batch_wait_ms",
+            ),
+            (
+                WorkerConfig {
+                    asr_max_parallel_segments: Some(0),
+                    ..Default::default()
+                },
+                "asr_max_parallel_segments",
+            ),
+        ] {
+            let error = build_asr_batch(&bad).unwrap_err();
+            assert!(error.contains(needle), "{error}");
+        }
+    }
+
     #[test]
     fn parses_gpu_worker_configuration_and_rejects_bad_values() {
         let config: FileConfig = toml::from_str(

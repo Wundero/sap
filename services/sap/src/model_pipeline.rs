@@ -179,14 +179,14 @@ impl ModelPipelineRuntime {
         } else {
             let weights = prepare_pipeline_weights(&pipeline, &cache).await?;
             let built = pipeline
-                .build_with_weights_and_settings_and_filter(
-                    &backends,
+                .build_with_weights_and_settings_and_filter_and_batch(                    &backends,
                     internal_token.as_deref(),
                     config.window_ms,
                     &weights,
                     &config.confidence,
                     &config.speech_second_check,
                     config.filter_invented_text,
+                    &config.asr_batch,
                 )
                 .await?;
             let supports_source = built.transcriber.supports_source();
@@ -267,6 +267,11 @@ impl ModelPipelineRuntime {
     #[must_use]
     pub const fn window_ms(&self) -> u64 {
         self.config.window_ms
+    }
+
+    /// Returns whether any shadow model is configured and could need raw audio bytes.
+    pub async fn has_shadow_models(&self) -> bool {
+        !self.pipeline.read().await.shadow.is_empty()
     }
 
     /// Returns the current snapshot, reloading it first when manifests changed.
@@ -468,14 +473,14 @@ impl ModelPipelineRuntime {
     ) -> Result<BuiltPipeline, ModelError> {
         let _lifecycle = self.acquire_gpu_build_lock().await;
         pipeline
-            .build_with_weights_and_settings_and_filter(
-                &self.backends,
+            .build_with_weights_and_settings_and_filter_and_batch(                &self.backends,
                 self.internal_token.as_deref(),
                 self.config.window_ms,
                 weights,
                 &self.config.confidence,
                 &self.config.speech_second_check,
                 self.config.filter_invented_text,
+                &self.config.asr_batch,
             )
             .await
     }
@@ -1089,14 +1094,14 @@ async fn build_snapshot_with_pipeline(
 ) -> Result<BuiltPipeline, ModelError> {
     let weights = prepare_pipeline_weights(pipeline, cache).await?;
     pipeline
-        .build_with_weights_and_settings_and_filter(
-            backends,
+        .build_with_weights_and_settings_and_filter_and_batch(            backends,
             internal_token,
             config.window_ms,
             &weights,
             &config.confidence,
             &config.speech_second_check,
             config.filter_invented_text,
+                    &config.asr_batch,
         )
         .await
 }
@@ -1269,6 +1274,23 @@ impl Transcriber for DynamicTranscriber {
         Ok(transcript)
     }
 
+    async fn transcribe_batch(
+        &self,
+        clips: &[AudioInput<'_>],
+        policy: &TranscribePolicy,
+    ) -> Vec<Result<sap_domain::Transcript, TranscribeError>> {
+        match self.pipeline(policy).await {
+            Ok(pipeline) => pipeline.transcriber.transcribe_batch(clips, policy).await,
+            Err(error) => {
+                let message = error.to_string();
+                clips
+                    .iter()
+                    .map(|_| Err(TranscribeError::new(message.clone())))
+                    .collect()
+            }
+        }
+    }
+
     async fn transcribe_tracked(
         &self,
         audio: AudioInput<'_>,
@@ -1322,8 +1344,18 @@ impl Transcriber for DynamicTranscriber {
             .unwrap_or_else(|| serde_json::json!({"kind": "dynamic_transcriber"}))
     }
 
-    fn supports_source(&self) -> bool {
-        self.runtime.supports_source.load(Ordering::Relaxed)
+    async fn transcribe_reader(
+        &self,
+        reader: Box<dyn tokio::io::AsyncRead + Unpin + Send>,
+        media_type: &str,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn sap_processing::StageStore>,
+    ) -> Result<sap_domain::Transcript, TranscribeError> {
+        let pipeline = self.pipeline_for(policy).await?;
+        pipeline
+            .transcriber
+            .transcribe_reader(reader, media_type, policy, stages)
+            .await
     }
 
     fn models(&self) -> Vec<ModelInfo> {
@@ -1630,6 +1662,7 @@ sha256 = "{checksum}"
             window_ms: 30_000,
             confidence: Default::default(),
             speech_second_check: Default::default(),
+            asr_batch: sap_processing::BatchConfig::default(),
             gpu_worker: GpuWorkerConfig::default(),
             worker_role: false,
         };
@@ -1805,6 +1838,7 @@ sha256 = "{checksum}"
             window_ms: 30_000,
             confidence: Default::default(),
             speech_second_check: Default::default(),
+            asr_batch: sap_processing::BatchConfig::default(),
             gpu_worker: GpuWorkerConfig::default(),
             worker_role: false,
         };
@@ -2236,6 +2270,7 @@ sha256 = "{checksum}"
             window_ms: 30_000,
             confidence: Default::default(),
             speech_second_check: Default::default(),
+            asr_batch: sap_processing::BatchConfig::default(),
             gpu_worker: GpuWorkerConfig::default(),
             worker_role: false,
         };
@@ -2339,6 +2374,7 @@ sha256 = "{checksum}"
             window_ms: 30_000,
             confidence: Default::default(),
             speech_second_check: Default::default(),
+            asr_batch: sap_processing::BatchConfig::default(),
             gpu_worker: GpuWorkerConfig::default(),
             worker_role: false,
         };
@@ -2418,6 +2454,7 @@ sha256 = "{checksum}"
             window_ms: 30_000,
             confidence: Default::default(),
             speech_second_check: Default::default(),
+            asr_batch: sap_processing::BatchConfig::default(),
             gpu_worker: GpuWorkerConfig::default(),
             worker_role: false,
         };
@@ -2610,6 +2647,7 @@ asr = [
             confidence: Default::default(),
             speech_second_check: Default::default(),
             filter_invented_text: true,
+            asr_batch: sap_processing::BatchConfig::default(),
             gpu_worker: GpuWorkerConfig {
                 gpu_memory_mb: Some(24_576),
                 ..GpuWorkerConfig::default()
@@ -2793,6 +2831,7 @@ asr = [
             confidence: Default::default(),
             speech_second_check: Default::default(),
             filter_invented_text: true,
+            asr_batch: sap_processing::BatchConfig::default(),
             gpu_worker: GpuWorkerConfig {
                 gpu_memory_mb: Some(16_384),
                 ..GpuWorkerConfig::default()
@@ -3110,6 +3149,7 @@ asr = [
             confidence: Default::default(),
             speech_second_check: Default::default(),
             filter_invented_text: true,
+            asr_batch: sap_processing::BatchConfig::default(),
             gpu_worker: GpuWorkerConfig::default(),
             worker_role: false,
         };
@@ -3288,6 +3328,7 @@ sha256 = "{checksum}"
             confidence: Default::default(),
             speech_second_check: Default::default(),
             filter_invented_text: true,
+            asr_batch: sap_processing::BatchConfig::default(),
             gpu_worker: GpuWorkerConfig {
                 gpu_memory_mb: Some(16_384),
                 ..GpuWorkerConfig::default()
@@ -3988,6 +4029,221 @@ asr = [
             !log_after.contains("unload gpu2"),
             "shutdown must cancel pending deferred unload: {log_after}"
         );
+        let _ = std::fs::remove_dir_all(directory);
+    }
+    struct DynamicProbe {
+        tracked_calls: std::sync::atomic::AtomicUsize,
+        output_calls: std::sync::atomic::AtomicUsize,
+        batch_calls: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl Transcriber for DynamicProbe {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<sap_domain::Transcript, TranscribeError> {
+            Err(TranscribeError::new("single path should not be used"))
+        }
+
+        async fn transcribe_batch(
+            &self,
+            clips: &[AudioInput<'_>],
+            _policy: &TranscribePolicy,
+        ) -> Vec<Result<sap_domain::Transcript, TranscribeError>> {
+            self.batch_calls.fetch_add(1, Ordering::SeqCst);
+            clips
+                .iter()
+                .map(|_| {
+                    Ok(sap_domain::Transcript {
+                        status: sap_domain::TranscriptStatus::Final,
+                        language: Some("en".into()),
+                        utterances: Vec::new(),
+                        model_provenance: Vec::new(),
+                        skipped_speaker_ids: Vec::new(),
+                        warnings: Vec::new(),
+                    })
+                })
+                .collect()
+        }
+
+        async fn transcribe_tracked(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+            stages: Option<&dyn sap_processing::StageStore>,
+        ) -> Result<sap_domain::Transcript, TranscribeError> {
+            assert!(stages.is_some());
+            self.tracked_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(sap_domain::Transcript {
+                status: sap_domain::TranscriptStatus::Final,
+                language: Some("en".into()),
+                utterances: Vec::new(),
+                model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
+                warnings: Vec::new(),
+            })
+        }
+
+        async fn transcribe_output(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+            stages: Option<&dyn sap_processing::StageStore>,
+        ) -> Result<sap_processing::TranscriptionOutput, TranscribeError> {
+            assert!(stages.is_some());
+            self.output_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(sap_processing::TranscriptionOutput {
+                transcript: sap_domain::Transcript {
+                    status: sap_domain::TranscriptStatus::Final,
+                    language: Some("en".into()),
+                    utterances: Vec::new(),
+                    model_provenance: Vec::new(),
+                    skipped_speaker_ids: Vec::new(),
+                    warnings: Vec::new(),
+                },
+                speaker_embeddings: Vec::new(),
+                embedding_model_id: Some("dynamic-embedding".into()),
+            })
+        }
+
+        fn models(&self) -> Vec<sap_processing::ModelInfo> {
+            vec![sap_processing::ModelInfo::new("dynamic-asr", "1")]
+        }
+    }
+
+    struct DynamicStages;
+
+    #[async_trait]
+    impl sap_processing::StageStore for DynamicStages {
+        async fn load_stage(
+            &self,
+            _stage: &str,
+            _stage_index: i64,
+            _models: &serde_json::Value,
+        ) -> Result<Option<serde_json::Value>, TranscribeError> {
+            Ok(None)
+        }
+
+        async fn save_stage(
+            &self,
+            _stage: &str,
+            _stage_index: i64,
+            _models: &serde_json::Value,
+            _result: &serde_json::Value,
+        ) -> Result<(), TranscribeError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn dynamic_transcriber_forwards_tracked_output_batch_and_metadata() {
+        let directory =
+            std::env::temp_dir().join(format!("sap-dynamic-wrapper-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let manifest = ModelManifest::parse(&manifest_toml(
+            "1.0.0",
+            "s3://models/asr.tar",
+            &"a".repeat(64),
+        ))
+        .unwrap();
+        let registry =
+            ModelRegistry::from_manifests(vec![manifest], CompliancePolicy::default()).unwrap();
+        let backends = BackendRegistry::with_sidecar();
+        let spec: PipelineSpec =
+            toml::from_str("asr = [{ model = \"asr\", url = \"http://127.0.0.1:9\" }]").unwrap();
+        let validated = ValidatedPipeline::from_spec(&spec, &registry, &backends).unwrap();
+        let probe = Arc::new(DynamicProbe {
+            tracked_calls: std::sync::atomic::AtomicUsize::new(0),
+            output_calls: std::sync::atomic::AtomicUsize::new(0),
+            batch_calls: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let inner: Arc<dyn Transcriber> = probe.clone();
+        let built = BuiltPipeline {
+            bindings: validated.clone(),
+            asr: inner.clone(),
+            transcriber: inner,
+            shadow: Vec::new(),
+        };
+        let config = ModelPipelineConfig {
+            manifests: Vec::new(),
+            cache_dir: directory.join("cache"),
+            compliance: CompliancePolicy::default(),
+            spec,
+            pipeline: validated.clone(),
+            s3: S3WeightConfig {
+                endpoint: "http://localhost:9000".into(),
+                bucket: "models".into(),
+                region: "us-east-1".into(),
+                access_key_id: "key".into(),
+                secret_access_key: "secret".into(),
+                session_token: None,
+            },
+            window_ms: 30_000,
+            asr_batch: sap_processing::BatchConfig::default(),
+            gpu_worker: GpuWorkerConfig::default(),
+            worker_role: false,
+        };
+        let cache = Arc::new(ModelCache::new(
+            &config.cache_dir,
+            Arc::new(StaticSource {
+                objects: BTreeMap::new(),
+                opens: std::sync::atomic::AtomicUsize::new(0),
+            }),
+        ));
+        let runtime = Arc::new(ModelPipelineRuntime {
+            config,
+            cache,
+            backends: Arc::new(backends),
+            gpu_factory: crate::backends::gpu_factory(&crate::config::GpuWorkerConfig::default()),
+            gpu_activity: Arc::new(StdMutex::new(GpuActivity::default())),
+            gpu_lifecycle: Arc::new(tokio::sync::RwLock::new(())),
+            shutdown: tokio::sync::watch::channel(false).0,
+            internal_token: None,
+            current: RwLock::new(Some(Arc::new(built))),
+            permitted: RwLock::new(HashMap::new()),
+            registry: RwLock::new(registry),
+            pipeline: RwLock::new(validated),
+            stamp: RwLock::new(manifest_stamp(&[]).unwrap()),
+            reload_lock: Mutex::new(()),
+            compliance: DeploymentCompliance::default(),
+            supports_source: AtomicBool::new(false),
+            loaded: RwLock::new(BTreeSet::new()),
+            weights: RwLock::new(BTreeMap::new()),
+            operations: Mutex::new(()),
+            managed: false,
+        });
+        let dynamic = DynamicTranscriber::new(runtime);
+        let audio = AudioInput {
+            bytes: b"audio",
+            media_type: "audio/wav",
+        };
+        let stages = DynamicStages;
+        dynamic
+            .transcribe_tracked(audio, &TranscribePolicy::default(), Some(&stages))
+            .await
+            .unwrap();
+        let output = dynamic
+            .transcribe_output(audio, &TranscribePolicy::default(), Some(&stages))
+            .await
+            .unwrap();
+        assert_eq!(
+            output.embedding_model_id.as_deref(),
+            Some("dynamic-embedding")
+        );
+        let batch = dynamic
+            .transcribe_batch(&[audio], &TranscribePolicy::default())
+            .await;
+        assert!(batch[0].is_ok());
+        assert_eq!(dynamic.models()[0].model, "dynamic-asr");
+        assert_eq!(
+            probe.tracked_calls.load(Ordering::SeqCst),
+            1,
+            "tracked stage path must be forwarded"
+        );
+        assert_eq!(probe.output_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(probe.batch_calls.load(Ordering::SeqCst), 1);
         let _ = std::fs::remove_dir_all(directory);
     }
 }

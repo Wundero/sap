@@ -175,16 +175,27 @@ async fn decode_session_chunks(chunks: &[Vec<u8>], media_type: &str) -> Result<V
     }
     if let Ok(mut decoder) = StreamingAudioDecoder::new() {
         let mut ok = true;
+        let mut pcm = Vec::new();
         for chunk in chunks {
-            if decoder.push(chunk).await.is_err() {
+            if decoder.push_into(chunk, &mut pcm).await.is_err() {
                 ok = false;
                 break;
             }
         }
-        if ok
-            && let Ok(pcm) = decoder.finish().await
-            && !pcm.is_empty()
-        {
+        if ok {
+            decoder.end_input();
+            loop {
+                match decoder.next_pcm().await {
+                    Ok(Some(samples)) => pcm.extend(samples),
+                    Ok(None) => break,
+                    Err(_) => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if ok && !pcm.is_empty() {
             return Ok(pcm);
         }
     }
@@ -290,5 +301,24 @@ mod tests {
             "Hello. Subtitles by the Amara.org community"
         );
         assert!(disabled.invented_text_removed.is_empty());
+    }
+
+    #[tokio::test]
+    async fn decode_session_chunks_streams_more_than_30s_audio() {
+        let compressed =
+            include_bytes!("../../../crates/sap-processing/tests/fixtures/batch_tone.webm");
+        let chunks: Vec<Vec<u8>> = compressed.chunks(4096).map(<[u8]>::to_vec).collect();
+        let pcm = decode_session_chunks(&chunks, "audio/webm").await.unwrap();
+        let mut reference = StreamingAudioDecoder::new().unwrap();
+        let mut expected = Vec::new();
+        for chunk in compressed.chunks(4096) {
+            reference.push_into(chunk, &mut expected).await.unwrap();
+        }
+        reference.end_input();
+        while let Some(samples) = reference.next_pcm().await.unwrap() {
+            expected.extend(samples);
+        }
+        assert!(expected.len() > 30 * 16_000);
+        assert_eq!(pcm.len(), expected.len());
     }
 }

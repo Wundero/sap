@@ -254,7 +254,13 @@ gpuWorker:
   # Optional worker queues override; defaults to the gpu queue.
   queues:
     - gpu
-  concurrency: 1
+  # Concurrent recordings share the GPU batch scheduler; keep above 1 so short
+  # recordings mix with long ones instead of waiting behind a single recording.
+  concurrency: 4
+  # Segment batching limits (SAP_ASR_* env vars).
+  asrBatchSize: 4
+  asrBatchWaitMs: 20
+  asrMaxParallelSegments: 8
   workerId: ""
   healthPort: 8081
   # Optional GPU-worker-only TOML config (models/pipeline/gpu_worker); keeps GPU model

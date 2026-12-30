@@ -117,13 +117,15 @@ pub async fn start_with_host(
     } else {
         Arc::new(DnsTxtDiscovery::new(config.discovery_dns.clone()))
     };
-    let desired_models = pipeline.map(model_requirements).unwrap_or_default();
+    let mut desired_models = pipeline.map(model_requirements).unwrap_or_default();
+    apply_model_copies(&mut desired_models, &config.model_copies)?;
     let mut options = ClusterOptions::new(config.topic.clone(), admission, discovery);
     options.node_key = config.key.clone();
     options.seeds = config.seeds.clone();
     options.hardware = Hardware::detect();
     options.loaded_models = loaded_models;
     options.desired_models = desired_models;
+    options.zone = config.zone.clone();
     options.model_host = model_host;
     options.heartbeat_interval = Duration::from_millis(config.heartbeat_ms);
     options.discovery_interval = Duration::from_millis(config.discovery_interval_ms);
@@ -199,6 +201,30 @@ fn model_requirements(pipeline: &ValidatedPipeline) -> BTreeMap<ModelKey, ModelR
         );
     }
     requirements
+}
+
+fn apply_model_copies(
+    desired_models: &mut BTreeMap<ModelKey, ModelRequirements>,
+    model_copies: &BTreeMap<String, ModelPolicy>,
+) -> Result<(), ClusterError> {
+    for (name, policy) in model_copies {
+        let matching: Vec<ModelKey> = desired_models
+            .keys()
+            .filter(|key| name == &format!("{}@{}", key.id, key.version) || name == &key.id)
+            .cloned()
+            .collect();
+        if matching.is_empty() {
+            return Err(ClusterError::InvalidConfig(format!(
+                "cluster.model_copies references unknown model '{name}'"
+            )));
+        }
+        for key in matching {
+            if let Some(requirements) = desired_models.get_mut(&key) {
+                requirements.policy = *policy;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Periodic reporter that advertises active model request load to the cluster.
@@ -441,6 +467,41 @@ size_bytes = 1048576
                 policy: ModelPolicy::default(),
             })
         );
+    }
+
+    #[test]
+    fn model_copy_policies_apply_by_exact_key_or_model_id() {
+        let asr = ModelKey::new("asr", "1");
+        let live = ModelKey::new("live", "2");
+        let mut desired = BTreeMap::from([
+            (
+                asr.clone(),
+                ModelRequirements {
+                    memory_mb: 512,
+                    gpu_memory_mb: 0,
+                    policy: ModelPolicy::default(),
+                },
+            ),
+            (
+                live.clone(),
+                ModelRequirements {
+                    memory_mb: 512,
+                    gpu_memory_mb: 0,
+                    policy: ModelPolicy::default(),
+                },
+            ),
+        ]);
+        let copies = BTreeMap::from([
+            ("asr@1".to_owned(), ModelPolicy::fixed(2)),
+            ("live".to_owned(), ModelPolicy::all_capable()),
+        ]);
+        apply_model_copies(&mut desired, &copies).unwrap();
+        assert_eq!(desired[&asr].policy, ModelPolicy::fixed(2));
+        assert_eq!(desired[&live].policy, ModelPolicy::all_capable());
+
+        let unknown = BTreeMap::from([("missing".to_owned(), ModelPolicy::fixed(2))]);
+        let error = apply_model_copies(&mut desired, &unknown).unwrap_err();
+        assert!(error.to_string().contains("unknown model"));
     }
 
     #[test]

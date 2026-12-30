@@ -1,9 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
+use sap_cluster::{ModelPolicy, ReplicaCount};
 use sap_processing::{
     ComplianceLevel, CompliancePolicy, DeploymentCompliance, ModelRegistry, PipelineSpec,
     S3WeightConfig, ValidatedPipeline,
@@ -80,6 +81,10 @@ pub struct ClusterConfig {
     pub discovery_interval_ms: u64,
     /// Peer liveness timeout in milliseconds.
     pub peer_timeout_ms: u64,
+    /// Optional availability zone advertised for replica spreading.
+    pub zone: Option<String>,
+    /// Per-model replica copy policies keyed by `model@version` or model id.
+    pub model_copies: BTreeMap<String, ModelPolicy>,
 }
 
 /// Default model audit retention: six years.
@@ -260,6 +265,17 @@ struct ClusterFileConfig {
     heartbeat_ms: Option<u64>,
     discovery_interval_ms: Option<u64>,
     peer_timeout_ms: Option<u64>,
+    zone: Option<String>,
+    #[serde(default)]
+    model_copies: BTreeMap<String, ModelCopiesFileConfig>,
+}
+
+#[derive(Default, Deserialize)]
+struct ModelCopiesFileConfig {
+    #[serde(default)]
+    min: Option<u32>,
+    #[serde(default)]
+    max: Option<ReplicaCount>,
 }
 
 #[derive(Default, Deserialize)]
@@ -777,7 +793,9 @@ fn build_cluster_config(file: ClusterFileConfig) -> Result<Option<ClusterConfig>
         || file.bind.is_some()
         || file.heartbeat_ms.is_some()
         || file.discovery_interval_ms.is_some()
-        || file.peer_timeout_ms.is_some();
+        || file.peer_timeout_ms.is_some()
+        || file.zone.is_some()
+        || !file.model_copies.is_empty();
     let enabled = parse_env_bool("SAP_CLUSTER_ENABLED")?
         .or(file.enabled)
         .unwrap_or(has_file_settings);
@@ -876,6 +894,38 @@ fn build_cluster_config(file: ClusterFileConfig) -> Result<Option<ClusterConfig>
     if peer_timeout_ms < heartbeat_ms {
         return Err("cluster.peer_timeout_ms must be at least cluster.heartbeat_ms".into());
     }
+    let zone = std::env::var("SAP_CLUSTER_ZONE")
+        .ok()
+        .or(file.zone)
+        .map(|value| value.trim().to_owned())
+        .filter(|value| !value.is_empty());
+    let mut model_copies = BTreeMap::new();
+    for (name, copies) in file.model_copies {
+        let name = name.trim().to_owned();
+        if name.is_empty() {
+            return Err("cluster.model_copies keys must not be empty".into());
+        }
+        let min = copies.min.unwrap_or(1);
+        if min == 0 {
+            return Err(format!(
+                "cluster.model_copies.{name}.min must be at least 1"
+            ));
+        }
+        let max = match copies.max {
+            Some(ReplicaCount::Fixed(0)) => None,
+            Some(max) => Some(max),
+            None => Some(ReplicaCount::Fixed(min)),
+        }
+        .ok_or_else(|| format!("cluster.model_copies.{name}.max must be at least 1"))?;
+        if let ReplicaCount::Fixed(max) = max
+            && max < min
+        {
+            return Err(format!(
+                "cluster.model_copies.{name}.max must be at least min ({min})"
+            ));
+        }
+        model_copies.insert(name, ModelPolicy::new(min, max));
+    }
     Ok(Some(ClusterConfig {
         topic,
         seeds,
@@ -888,6 +938,8 @@ fn build_cluster_config(file: ClusterFileConfig) -> Result<Option<ClusterConfig>
         heartbeat_ms,
         discovery_interval_ms,
         peer_timeout_ms,
+        zone,
+        model_copies,
     }))
 }
 
@@ -1306,6 +1358,78 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(timing_only.heartbeat_ms, 500);
+    }
+
+    #[test]
+    fn parses_cluster_zone_and_model_copy_policies() {
+        let file = toml::from_str::<ClusterFileConfig>(
+            r#"
+            enabled = true
+            secret = "cluster-secret"
+            zone = " zone-a "
+            [model_copies."asr@1"]
+            min = 2
+            max = 2
+            [model_copies.live]
+            max = "every_capable_node"
+            "#,
+        )
+        .unwrap();
+        let cluster = build_cluster_config(file).unwrap().unwrap();
+        assert_eq!(cluster.zone.as_deref(), Some("zone-a"));
+        assert_eq!(
+            cluster.model_copies.get("asr@1"),
+            Some(&ModelPolicy::fixed(2))
+        );
+        assert_eq!(
+            cluster.model_copies.get("live"),
+            Some(&ModelPolicy::all_capable())
+        );
+
+        let bad_min = build_cluster_config(ClusterFileConfig {
+            enabled: Some(true),
+            secret: Some("secret".into()),
+            model_copies: BTreeMap::from([(
+                "asr".into(),
+                ModelCopiesFileConfig {
+                    min: Some(0),
+                    max: None,
+                },
+            )]),
+            ..ClusterFileConfig::default()
+        })
+        .unwrap_err();
+        assert!(bad_min.contains("min"));
+
+        let bad_max = build_cluster_config(ClusterFileConfig {
+            enabled: Some(true),
+            secret: Some("secret".into()),
+            model_copies: BTreeMap::from([(
+                "asr".into(),
+                ModelCopiesFileConfig {
+                    min: Some(2),
+                    max: Some(ReplicaCount::Fixed(1)),
+                },
+            )]),
+            ..ClusterFileConfig::default()
+        })
+        .unwrap_err();
+        assert!(bad_max.contains("max"));
+
+        let bad_name = build_cluster_config(ClusterFileConfig {
+            enabled: Some(true),
+            secret: Some("secret".into()),
+            model_copies: BTreeMap::from([(
+                "asr".into(),
+                ModelCopiesFileConfig {
+                    min: None,
+                    max: Some(ReplicaCount::Fixed(0)),
+                },
+            )]),
+            ..ClusterFileConfig::default()
+        })
+        .unwrap_err();
+        assert!(bad_name.contains("max"));
     }
 
     #[test]

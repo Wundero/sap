@@ -271,7 +271,7 @@ impl Transcript {
             return;
         }
         let mut ranked = totals.clone();
-        ranked.sort_by(|left, right| right.1.cmp(&left.1));
+        ranked.sort_by_key(|entry| std::cmp::Reverse(entry.1));
         self.language = Some(ranked[0].0.clone());
         self.languages = totals.into_iter().map(|(language, _)| language).collect();
         self.languages.sort_by_key(|language| {

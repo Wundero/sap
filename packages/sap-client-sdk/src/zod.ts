@@ -294,6 +294,8 @@ export const KeytermMatchSchema = z.object({
   value: z.string()
 }).loose();
 
+export const LanguageSourceSchema = z.enum(["detected","inherited","caller"]);
+
 export const TranscriptContestedSpanSchema = z.object({
   end_ms: z.number().int().min(0),
   end_word: z.number().int().min(0),
@@ -334,6 +336,9 @@ export const TranscriptUtteranceSchema = z.object({
   flagged_for_review: z.boolean(),
   id: z.uuid(),
   keyterms: z.array(KeytermMatchSchema).optional(),
+  language: z.string().nullable(),
+  language_confidence: z.number().nullable(),
+  language_source: LanguageSourceSchema.nullable(),
   speaker: TranscriptSpeakerSchema.nullable(),
   start_ms: z.number().int().min(0),
   text: z.string(),
@@ -342,6 +347,7 @@ export const TranscriptUtteranceSchema = z.object({
 
 export const TranscriptSchema = z.object({
   language: z.string().nullable(),
+  languages: z.array(z.string()),
   model_provenance: z.array(ModelProvenanceSchema),
   skipped_speaker_ids: z.array(z.string()).optional(),
   status: z.enum(["provisional","final","superseded"]),

@@ -1375,6 +1375,15 @@
         ],
         "type": "object"
       },
+      "LanguageSource": {
+        "description": "How an utterance's language was determined.",
+        "enum": [
+          "detected",
+          "inherited",
+          "caller"
+        ],
+        "type": "string"
+      },
       "LiveTicket": {
         "properties": {
           "expires_in_seconds": {
@@ -3047,11 +3056,18 @@
         "description": "A complete transcript for an audio object or session.",
         "properties": {
           "language": {
-            "description": "Detected or requested language.",
+            "description": "Language spoken for the most time.",
             "type": [
               "string",
               "null"
             ]
+          },
+          "languages": {
+            "description": "Every language found, ordered by spoken time descending.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           },
           "model_provenance": {
             "description": "Models that produced, failed, or were skipped for this result.",
@@ -3099,6 +3115,7 @@
         "required": [
           "status",
           "language",
+          "languages",
           "utterances",
           "model_provenance"
         ],
@@ -3339,6 +3356,32 @@
             },
             "type": "array"
           },
+          "language": {
+            "description": "Detected, inherited, or caller-given language for this unit.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "language_confidence": {
+            "description": "Confidence of `language` in `[0.0, 1.0]`, or `None` when unknown.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "language_source": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LanguageSource",
+                "description": "How `language` was determined."
+              }
+            ]
+          },
           "speaker": {
             "oneOf": [
               {
@@ -3377,7 +3420,10 @@
           "words",
           "agreement_score",
           "flagged_for_review",
-          "contested_spans"
+          "contested_spans",
+          "language",
+          "language_confidence",
+          "language_source"
         ],
         "type": "object"
       },

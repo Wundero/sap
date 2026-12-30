@@ -85,6 +85,7 @@ export type {
   CorrectionEvent,
   CorrectionKind,
   CorrectionSpan,
+  LanguageSource,
   Transcript,
   TranscriptEchoInfo,
   TranscriptUtterance,

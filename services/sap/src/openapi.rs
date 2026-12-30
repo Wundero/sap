@@ -151,6 +151,7 @@ use crate::auth::{Action, AuthCaller};
         sap_domain::Speaker,
         sap_domain::EchoInfo,
         sap_domain::ContestedSpan,
+        sap_domain::LanguageSource,
         sap_domain::Utterance,
         sap_domain::Word,
         crate::wire::TranscriptReadyEventData,
@@ -648,7 +649,17 @@ mod tests {
         let transcript = &schemas["Transcript"];
         assert_required(
             transcript,
-            &["status", "language", "utterances", "model_provenance"],
+            &[
+                "status",
+                "language",
+                "languages",
+                "utterances",
+                "model_provenance",
+            ],
+        );
+        assert_eq!(
+            transcript["properties"]["languages"]["items"]["type"],
+            "string"
         );
         assert_eq!(
             transcript["properties"]["utterances"]["items"]["$ref"],
@@ -681,7 +692,25 @@ mod tests {
         let utterance = &schemas["TranscriptUtterance"];
         assert_required(
             utterance,
-            &["id", "start_ms", "end_ms", "text", "speaker", "words"],
+            &[
+                "id",
+                "start_ms",
+                "end_ms",
+                "text",
+                "speaker",
+                "words",
+                "language",
+                "language_confidence",
+                "language_source",
+            ],
+        );
+        assert_eq!(
+            utterance["properties"]["language_source"]["oneOf"][1]["$ref"],
+            "#/components/schemas/LanguageSource"
+        );
+        assert_eq!(
+            schemas["LanguageSource"]["enum"],
+            json!(["detected", "inherited", "caller"])
         );
         assert_eq!(
             utterance["properties"]["words"]["items"]["$ref"],

@@ -56,6 +56,18 @@ type _HealthArgsOptional = Assert<
 type _CreateJobArgsRequired = Assert<
   Equal<OperationArgs<"createJob">, [request: OperationRequest<"createJob">]>
 >;
+type _TranscriptUtteranceLanguage = Assert<
+  Equal<components["schemas"]["TranscriptUtterance"]["language"], string | null>
+>;
+type _TranscriptUtteranceLanguageSource = Assert<
+  Equal<
+    components["schemas"]["TranscriptUtterance"]["language_source"],
+    components["schemas"]["LanguageSource"] | null
+  >
+>;
+type _TranscriptLanguages = Assert<
+  Equal<components["schemas"]["Transcript"]["languages"], string[]>
+>;
 
 interface SnapshotParameter {
   name: string;
@@ -461,6 +473,7 @@ describe("generated Zod contracts", () => {
     const base = {
       status: "final",
       language: "en",
+      languages: ["en"],
       utterances: [],
     };
     expect(generatedZod.TranscriptSchema.safeParse(base).success).toBe(false);
@@ -478,6 +491,38 @@ describe("generated Zod contracts", () => {
       ],
     });
     expect(parsed.success).toBe(true);
+  });
+
+  test("transcript schema carries utterance language metadata", () => {
+    const transcript = {
+      status: "final",
+      language: "en",
+      languages: ["en", "fr"],
+      model_provenance: [],
+      utterances: [
+        {
+          id: "11111111-1111-4111-8111-111111111111",
+          start_ms: 0,
+          end_ms: 1000,
+          text: "bonjour",
+          speaker: null,
+          words: [],
+          agreement_score: null,
+          flagged_for_review: false,
+          contested_spans: [],
+          language: "fr",
+          language_confidence: 1,
+          language_source: "detected",
+        },
+      ],
+    };
+    const parsed = generatedZod.TranscriptSchema.safeParse(transcript);
+    expect(parsed.success).toBe(true);
+    if (parsed.success) {
+      expect(parsed.data.utterances[0]?.language).toBe("fr");
+      expect(parsed.data.utterances[0]?.language_source).toBe("detected");
+      expect(parsed.data.languages).toEqual(["en", "fr"]);
+    }
   });
 });
 

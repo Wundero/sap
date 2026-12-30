@@ -28,6 +28,8 @@ export interface TranscriptEchoInfo {
   text_similarity: number;
 }
 
+export type LanguageSource = "detected" | "inherited" | "caller";
+
 export interface TranscriptUtterance {
   id: string;
   start_ms: number;
@@ -36,11 +38,15 @@ export interface TranscriptUtterance {
   speaker?: Record<string, unknown> | null;
   words?: TranscriptWord[];
   echo?: TranscriptEchoInfo | null;
+  language?: string | null;
+  language_confidence?: number | null;
+  language_source?: LanguageSource | null;
 }
 
 export interface Transcript {
   status: "provisional" | "final" | "superseded" | string;
   language?: string | null;
+  languages?: string[];
   utterances: TranscriptUtterance[];
   model_provenance?: ModelProvenance[];
   warnings?: string[];

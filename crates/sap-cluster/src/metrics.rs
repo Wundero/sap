@@ -55,11 +55,16 @@ impl MetricsTracker {
             .moves
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (model, placement) in &new.placements {
+        let models: BTreeSet<&ModelKey> =
+            old.placements.keys().chain(new.placements.keys()).collect();
+        for model in models {
             let Some(previous) = old.placement(model) else {
                 continue;
             };
-            if previous.is_empty() || placement.is_empty() || previous == placement {
+            let next_nodes: &[crate::id::NodeId] = new
+                .placement(model)
+                .map_or(&[], |placement| placement.nodes.as_slice());
+            if previous.nodes.as_slice() == next_nodes {
                 continue;
             }
             *moves.entry(model.clone()).or_default() += 1;
@@ -269,6 +274,84 @@ mod tests {
                 .copied()
                 .unwrap_or(0),
             1
+        );
+    }
+
+    #[test]
+    fn moves_count_removal_unplacement_and_reappearance() {
+        let model = ModelKey::new("asr", "1");
+        let tracker = MetricsTracker::default();
+        let placed = PlacementPlan {
+            placements: BTreeMap::from([(model.clone(), Placement::new(vec![node_id(1)]))]),
+        };
+        let unplaced = PlacementPlan {
+            placements: BTreeMap::from([(model.clone(), Placement::new(Vec::new()))]),
+        };
+        let removed = PlacementPlan::default();
+
+        // First-ever placement is not a move.
+        tracker.record_placement_change(&PlacementPlan::default(), &placed);
+        assert_eq!(
+            tracker
+                .moves
+                .lock()
+                .unwrap()
+                .get(&model)
+                .copied()
+                .unwrap_or(0),
+            0
+        );
+
+        // Transition to an empty placement counts as a move.
+        tracker.record_placement_change(&placed, &unplaced);
+        assert_eq!(
+            tracker
+                .moves
+                .lock()
+                .unwrap()
+                .get(&model)
+                .copied()
+                .unwrap_or(0),
+            1
+        );
+
+        // Removal from the plan counts as a move.
+        tracker.record_placement_change(&placed, &removed);
+        assert_eq!(
+            tracker
+                .moves
+                .lock()
+                .unwrap()
+                .get(&model)
+                .copied()
+                .unwrap_or(0),
+            2
+        );
+
+        // Reappearing after being known-but-empty counts as a move.
+        tracker.record_placement_change(&unplaced, &placed);
+        assert_eq!(
+            tracker
+                .moves
+                .lock()
+                .unwrap()
+                .get(&model)
+                .copied()
+                .unwrap_or(0),
+            3
+        );
+
+        // Load-only changes leave the node set identical and do not move.
+        tracker.record_placement_change(&placed, &placed);
+        assert_eq!(
+            tracker
+                .moves
+                .lock()
+                .unwrap()
+                .get(&model)
+                .copied()
+                .unwrap_or(0),
+            3
         );
     }
 }

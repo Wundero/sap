@@ -150,6 +150,8 @@ pub(crate) async fn attach_session_stream(
     Path(id): Path<Uuid>,
     Query(query): Query<StreamQuery>,
     upgrade: WebSocketUpgrade,
+    expires_at: Option<tokio::time::Instant>,
+    user_ref: Option<String>,
 ) -> Result<Response, ApiError> {
     let session_id = SessionId(id);
     let Some(session) = state.store.get_session(owner, session_id).await? else {
@@ -173,9 +175,15 @@ pub(crate) async fn attach_session_stream(
     } else {
         crate::compliance::validate_backends(&state, &requirements).await?;
     }
-    let reservation =
-        crate::quotas::Reservation::create(&state, owner, None, "ws_connections", 1, 86_400)
-            .await?;
+    let reservation = crate::quotas::Reservation::create(
+        &state,
+        owner,
+        user_ref.as_deref(),
+        "ws_connections",
+        1,
+        86_400,
+    )
+    .await?;
     if let Some(owner_node) = forward_owner {
         let connection = crate::forward::open_forward_stream(
             &state,
@@ -185,8 +193,8 @@ pub(crate) async fn attach_session_stream(
                 owner,
                 resource_id: id,
                 after,
-                expires_at: None,
-                user_ref: None,
+                expires_at,
+                user_ref,
             },
         )
         .await?;
@@ -201,7 +209,16 @@ pub(crate) async fn attach_session_stream(
         .on_upgrade(move |socket| async move {
             let _reservation = reservation;
             let mut socket = socket;
-            serve_stream(&mut socket, state, owner, None, record, after, None).await;
+            serve_stream(
+                &mut socket,
+                state,
+                owner,
+                user_ref,
+                record,
+                after,
+                expires_at,
+            )
+            .await;
         })
         .into_response())
 }

@@ -68,13 +68,36 @@ impl ForwardHandler for EchoForward {
     }
 }
 
-fn options(secret: &str, seeds: Vec<String>, forward: Option<ForwardRuntime>) -> ClusterOptions {
+struct HangingAccept;
+
+#[async_trait]
+impl ForwardHandler for HangingAccept {
+    async fn accept(
+        &self,
+        _requester: &sap_cluster::NodeId,
+        _header: &ForwardRequestHeader,
+    ) -> Result<(), ForwardRefusal> {
+        std::future::pending::<()>().await;
+        Ok(())
+    }
+
+    async fn run(
+        &self,
+        _requester: sap_cluster::NodeId,
+        _header: ForwardRequestHeader,
+        _io: ForwardIo,
+    ) -> Result<(), ClusterError> {
+        Ok(())
+    }
+}
+
+fn options_with_admission(
+    admission: AdmissionPolicy,
+    seeds: Vec<String>,
+    forward: Option<ForwardRuntime>,
+) -> ClusterOptions {
     let discovery: Arc<dyn PeerDiscovery> = Arc::new(StaticDiscovery::default());
-    let mut options = ClusterOptions::new(
-        "sap-forward-iroh-test",
-        AdmissionPolicy::new(Vec::new(), Some(secret.into())).unwrap(),
-        discovery,
-    );
+    let mut options = ClusterOptions::new("sap-forward-iroh-test", admission, discovery);
     options.seeds = seeds;
     options.hardware = Hardware {
         cpu_cores: 4,
@@ -88,6 +111,14 @@ fn options(secret: &str, seeds: Vec<String>, forward: Option<ForwardRuntime>) ->
     options.bind_addr = Some("127.0.0.1:0".parse().unwrap());
     options.forward = forward;
     options
+}
+
+fn options(secret: &str, seeds: Vec<String>, forward: Option<ForwardRuntime>) -> ClusterOptions {
+    options_with_admission(
+        AdmissionPolicy::new(Vec::new(), Some(secret.into())).unwrap(),
+        seeds,
+        forward,
+    )
 }
 
 fn runtime<H: ForwardHandler + 'static>(handler: H, limits: ForwardLimits) -> ForwardRuntime {
@@ -403,7 +434,13 @@ async fn forward_enforces_connection_limit_and_idle_timeout() {
         .err()
         .expect("connection limit must refuse a second forward");
     assert!(
-        matches!(second, ClusterError::ForwardUnavailable { .. }),
+        matches!(
+            second,
+            ClusterError::ForwardRefused {
+                refusal: ForwardRefusal::Overloaded,
+                ..
+            }
+        ),
         "{second:?}"
     );
 
@@ -439,6 +476,177 @@ async fn forward_enforces_connection_limit_and_idle_timeout() {
         .unwrap();
     assert_eq!(reply, ForwardFrame::Text("echo:again".into()));
 
+    // Explicit close releases the owner connection slot for a later forward.
+    sender
+        .send(ForwardFrame::Close {
+            code: Some(1000),
+            reason: String::new(),
+        })
+        .await
+        .unwrap();
+    let mut third = third;
+    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+        while let Some(frame) = third.recv().await {
+            if frame.is_err() || matches!(frame, Ok(ForwardFrame::Close { .. })) {
+                break;
+            }
+        }
+    })
+    .await;
+    drop(third);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    let fourth = loop {
+        match gateway.forward_to(&owner.node_id(), header("fourth")).await {
+            Ok(connection) => break connection,
+            Err(ClusterError::ForwardRefused {
+                refusal: ForwardRefusal::Overloaded,
+                ..
+            }) if tokio::time::Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Err(error) => panic!("slot was not reused after close: {error:?}"),
+        }
+    };
+    let sender = fourth.sender();
+    sender
+        .send(ForwardFrame::Text("reused".into()))
+        .await
+        .unwrap();
+    let mut fourth = fourth;
+    let reply = tokio::time::timeout(Duration::from_secs(2), fourth.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(reply, ForwardFrame::Text("echo:reused".into()));
+
+    gateway.shutdown().await.unwrap();
+    owner.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn forward_rejects_missing_proof_and_non_allowlisted_requesters() {
+    let dummy =
+        sap_cluster::NodeId::from_endpoint_id(iroh::SecretKey::from_bytes(&[99; 32]).public());
+
+    // Shared-secret owner with an allowlist that does not contain the dialer: the
+    // dialer uses an allowlist-only admission policy so it sends no proof.
+    let secret_owner = start_cluster(options_with_admission(
+        AdmissionPolicy::new([dummy.clone()], Some("required-secret".into())).unwrap(),
+        Vec::new(),
+        Some(runtime(
+            EchoForward {
+                seen: Arc::new(Mutex::new(Vec::new())),
+                runs: Arc::new(Mutex::new(0)),
+                refuse: None,
+            },
+            ForwardLimits::default(),
+        )),
+    ))
+    .await
+    .unwrap();
+    let seed = secret_owner.direct_seed().unwrap();
+    let no_secret_gateway = start_cluster(options_with_admission(
+        AdmissionPolicy::new([dummy.clone()], None).unwrap(),
+        vec![seed.clone()],
+        None,
+    ))
+    .await
+    .unwrap();
+    let error = no_secret_gateway
+        .forward_to(&secret_owner.node_id(), header("missing-proof"))
+        .await
+        .err()
+        .expect("missing proof must be refused");
+    assert!(
+        matches!(
+            error,
+            ClusterError::ForwardRefused {
+                refusal: ForwardRefusal::Unauthorized { .. },
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+
+    // Allowlist-only owner without the dialer rejects it as non-allowlisted.
+    let allowlist_owner = start_cluster(options_with_admission(
+        AdmissionPolicy::new([dummy.clone()], None).unwrap(),
+        Vec::new(),
+        Some(runtime(
+            EchoForward {
+                seen: Arc::new(Mutex::new(Vec::new())),
+                runs: Arc::new(Mutex::new(0)),
+                refuse: None,
+            },
+            ForwardLimits::default(),
+        )),
+    ))
+    .await
+    .unwrap();
+    let allowlist_seed = allowlist_owner.direct_seed().unwrap();
+    let outsider = start_cluster(options_with_admission(
+        AdmissionPolicy::new([dummy], None).unwrap(),
+        vec![allowlist_seed],
+        None,
+    ))
+    .await
+    .unwrap();
+    let error = outsider
+        .forward_to(&allowlist_owner.node_id(), header("non-allowlisted"))
+        .await
+        .err()
+        .expect("non-allowlisted requester must be refused");
+    assert!(
+        matches!(
+            error,
+            ClusterError::ForwardRefused {
+                refusal: ForwardRefusal::Unauthorized { .. },
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+
+    no_secret_gateway.shutdown().await.unwrap();
+    secret_owner.shutdown().await.unwrap();
+    outsider.shutdown().await.unwrap();
+    allowlist_owner.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn forward_handshake_timeout_covers_hanging_handler_acceptance() {
+    let owner = start_cluster(options(
+        "cluster-secret",
+        Vec::new(),
+        Some(runtime(
+            HangingAccept,
+            ForwardLimits {
+                handshake_timeout: Duration::from_millis(150),
+                ..ForwardLimits::default()
+            },
+        )),
+    ))
+    .await
+    .unwrap();
+    let seed = owner.direct_seed().unwrap();
+    let gateway = start_cluster(options("cluster-secret", vec![seed], None))
+        .await
+        .unwrap();
+    let started = tokio::time::Instant::now();
+    let error = tokio::time::timeout(
+        Duration::from_secs(3),
+        gateway.forward_to(&owner.node_id(), header("hanging-accept")),
+    )
+    .await
+    .expect("owner did not enforce handshake timeout")
+    .err()
+    .expect("hanging acceptance must fail");
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(
+        matches!(error, ClusterError::ForwardUnavailable { .. }),
+        "{error:?}"
+    );
     gateway.shutdown().await.unwrap();
     owner.shutdown().await.unwrap();
 }

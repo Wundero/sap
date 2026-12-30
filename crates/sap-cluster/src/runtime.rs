@@ -248,6 +248,7 @@ pub struct ClusterHandle {
     forward_service: Option<Arc<ForwardService>>,
     forward_limits: ForwardLimits,
     metrics: Arc<MetricsTracker>,
+    memory_lookup: MemoryLookup,
     commands: mpsc::Sender<RuntimeCommand>,
 }
 
@@ -313,6 +314,15 @@ impl ClusterHandle {
             Some(self.remote_transport()),
             config,
         )
+    }
+
+    /// Returns whether this node currently remembers an address for `node_id`.
+    #[must_use]
+    pub fn has_peer_address(&self, node_id: &NodeId) -> bool {
+        node_id
+            .to_endpoint_id()
+            .ok()
+            .is_some_and(|endpoint_id| self.memory_lookup.get_endpoint_info(endpoint_id).is_some())
     }
 
     /// Returns a seed string suitable for other nodes on the same direct network.
@@ -511,8 +521,16 @@ pub async fn start_cluster(options: ClusterOptions) -> Result<ClusterHandle, Clu
 
     let mut bootstrap = BTreeSet::new();
     apply_peers(&hub, &static_seeds, &mut bootstrap, &mut BTreeSet::new())?;
+    let mut initial_discovered = BTreeSet::new();
     match options.discovery.discover().await {
         Ok(peers) => {
+            for peer in &peers {
+                if peer.node_id != node_id
+                    && let Ok(endpoint_id) = peer.node_id.to_endpoint_id()
+                {
+                    initial_discovered.insert(endpoint_id);
+                }
+            }
             let mut joined = BTreeSet::new();
             apply_peers(&hub, &peers, &mut bootstrap, &mut joined)?;
         }
@@ -545,6 +563,7 @@ pub async fn start_cluster(options: ClusterOptions) -> Result<ClusterHandle, Clu
         forward_service,
         forward_limits,
         metrics,
+        memory_lookup: hub.memory_lookup.clone(),
         commands: commands_tx,
     };
     tokio::spawn(run_cluster(
@@ -554,6 +573,7 @@ pub async fn start_cluster(options: ClusterOptions) -> Result<ClusterHandle, Clu
             receiver,
             router,
             endpoint,
+            initial_discovered,
         },
         options,
         commands_rx,
@@ -566,6 +586,7 @@ struct HubTransport {
     receiver: GossipReceiver,
     router: Router,
     endpoint: Endpoint,
+    initial_discovered: BTreeSet<iroh::EndpointId>,
 }
 
 struct ClusterHub {
@@ -629,8 +650,8 @@ async fn run_cluster(
     let mut discovery =
         tokio::time::interval(options.discovery_interval.max(Duration::from_millis(50)));
     discovery.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut joined_peers: BTreeSet<iroh::EndpointId> = BTreeSet::new();
-    let mut discovered_peers: BTreeSet<iroh::EndpointId> = BTreeSet::new();
+    let mut joined_peers: BTreeSet<iroh::EndpointId> = transport.initial_discovered.clone();
+    let mut discovered_peers: BTreeSet<iroh::EndpointId> = transport.initial_discovered.clone();
     let (desired_tx, desired_rx) = watch::channel(BTreeSet::new());
     let (done_tx, mut done_rx) = mpsc::channel(4);
     let reconciler = options.model_host.clone().map(|host| {

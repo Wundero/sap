@@ -740,3 +740,52 @@ async fn node_joins_through_stable_name_hostname_record_without_fixed_seed() {
     follower.shutdown().await.unwrap();
     seed_node.shutdown().await.unwrap();
 }
+
+struct MutableDiscovery {
+    peers: Mutex<Vec<sap_cluster::PeerSeed>>,
+}
+
+#[async_trait]
+impl PeerDiscovery for MutableDiscovery {
+    async fn discover(&self) -> Result<Vec<sap_cluster::PeerSeed>, ClusterError> {
+        Ok(self.peers.lock().unwrap().clone())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn initial_discovered_peer_is_cleaned_up_when_record_disappears() {
+    let dead_key = iroh::SecretKey::from_bytes(&[77; 32]);
+    let dead_id = sap_cluster::NodeId::from_endpoint_id(dead_key.public());
+    let dead_addr =
+        iroh::EndpointAddr::new(dead_key.public()).with_ip_addr("127.0.0.1:9".parse().unwrap());
+    let discovery = Arc::new(MutableDiscovery {
+        peers: Mutex::new(vec![sap_cluster::PeerSeed::new(
+            dead_id.clone(),
+            Some(dead_addr),
+            false,
+        )]),
+    });
+    let mut joining = ClusterOptions::new(
+        "sap-local-test",
+        AdmissionPolicy::new(Vec::new(), Some("cluster-secret".into())).unwrap(),
+        discovery.clone(),
+    );
+    joining.hardware = Hardware {
+        cpu_cores: 4,
+        memory_mb: 4_096,
+        gpus: Vec::new(),
+    };
+    joining.heartbeat_interval = Duration::from_millis(50);
+    joining.discovery_interval = Duration::from_millis(80);
+    joining.peer_timeout = Duration::from_millis(300);
+    joining.relay_mode = ClusterRelayMode::Disabled;
+    joining.bind_addr = Some("127.0.0.1:0".parse().unwrap());
+    let node = start_cluster(joining).await.unwrap();
+    assert!(node.has_peer_address(&dead_id));
+    discovery.peers.lock().unwrap().clear();
+    assert!(
+        wait_for(Duration::from_secs(2), || !node.has_peer_address(&dead_id)).await,
+        "initial discovered peer address was not cleaned after its record disappeared"
+    );
+    node.shutdown().await.unwrap();
+}

@@ -5,10 +5,11 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
 use sap_cluster::{
-    AdmissionPolicy, ClusterOptions, ClusterRelayMode, Hardware, ModelKey, ModelPolicy,
-    ModelRequirements, PeerDiscovery, StaticDiscovery, start_cluster,
+    AdmissionPolicy, ClusterError, ClusterOptions, ClusterRelayMode, ForwardKind, ForwardRefusal,
+    ForwardRequestHeader, Hardware, ModelKey, ModelPolicy, ModelRequirements, PeerDiscovery,
+    StaticDiscovery, start_cluster,
 };
-use sap_domain::{DraftMode, RecordingSource};
+use sap_domain::{DraftMode, RecordingSource, SessionStatus};
 use sap_server::api;
 use sap_server::auth::{AuthService, LOCAL_OWNER};
 use sap_server::cluster::ForwardState;
@@ -384,6 +385,118 @@ async fn live_streams_forward_from_non_owner_gateway_to_owner() {
         next_type(&mut conversation_socket, "stopped").await["type"],
         "stopped"
     );
+
+    // The owner rejects forwarding requests for sessions it does not own (or that do
+    // not exist) during the pre-accept handshake, before any stream frames flow.
+    let mut ownership_header = ForwardRequestHeader {
+        request_id: "owner-ownership-check".into(),
+        kind: ForwardKind::SessionStream,
+        tenant_id: LOCAL_OWNER.tenant_id.to_string(),
+        app_id: LOCAL_OWNER.app_id.to_string(),
+        resource_id: client_session.to_string(),
+        after: 0,
+        expires_at_ms: None,
+        user_ref: None,
+    };
+    let refused = owner
+        .forward_to(&non_owner.node_id(), ownership_header.clone())
+        .await
+        .err()
+        .expect("non-owner must reject forwarding in accept");
+    assert!(
+        matches!(
+            refused,
+            ClusterError::ForwardRefused {
+                ref node,
+                refusal: ForwardRefusal::Unavailable { .. },
+            } if *node == non_owner.node_id()
+        ),
+        "{refused:?}"
+    );
+    ownership_header.request_id = "missing-resource-check".into();
+    ownership_header.resource_id = uuid::Uuid::new_v4().to_string();
+    let refused = owner
+        .forward_to(&non_owner.node_id(), ownership_header)
+        .await
+        .err()
+        .expect("missing resource must be rejected in accept");
+    assert!(
+        matches!(
+            refused,
+            ClusterError::ForwardRefused {
+                refusal: ForwardRefusal::Unavailable { .. },
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+
+    // Closing the client WebSocket right after queued chunk/draft/finalize frames must
+    // still flush those frames to the owner and finish the session.
+    let flush_session = store
+        .create_session(
+            LOCAL_OWNER,
+            "local",
+            DraftMode::Client,
+            "audio/wav",
+            json!({}),
+        )
+        .await
+        .unwrap();
+    let (mut flush_socket, _) = tokio_tungstenite::connect_async(format!(
+        "ws://{address}/v1/sessions/{flush_session}/stream"
+    ))
+    .await
+    .unwrap();
+    assert_eq!(
+        next_type(&mut flush_socket, "snapshot").await["type"],
+        "snapshot"
+    );
+    let frame = sap_server::upload::encode_chunk(0, 0, 0, &wav);
+    flush_socket.send(Message::binary(frame)).await.unwrap();
+    flush_socket
+        .send(Message::text(
+            json!({
+                "type": "draft",
+                "draft": {
+                    "stream_id": 0,
+                    "channel_index": 0,
+                    "start_ms": 0,
+                    "end_ms": 50,
+                    "text": "flushed draft"
+                }
+            })
+            .to_string(),
+        ))
+        .await
+        .unwrap();
+    flush_socket
+        .send(Message::text(json!({"type": "close"}).to_string()))
+        .await
+        .unwrap();
+    flush_socket.close(None).await.unwrap();
+    drop(flush_socket);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let session = store
+                .get_session(LOCAL_OWNER, flush_session)
+                .await
+                .unwrap()
+                .unwrap();
+            let chunks = store
+                .list_session_chunks(LOCAL_OWNER, flush_session)
+                .await
+                .unwrap();
+            let drafts = store.list_drafts(LOCAL_OWNER, flush_session).await.unwrap();
+            if session.status == SessionStatus::Closed && chunks.len() == 1 && drafts.len() == 1 {
+                assert_eq!(drafts[0].text, "flushed draft");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("queued chunk/draft/finalize frames were not flushed after client close");
 
     server.abort();
     non_owner.shutdown().await.unwrap();

@@ -356,7 +356,14 @@ pub(crate) async fn attach_stream(
             record.destination
         )));
     }
-    crate::recording_stream::attach_session_stream(state, owner, path, query, upgrade).await
+    let expires_at = caller
+        .grant()
+        .map(|grant| tokio::time::Instant::now() + grant.expires_in);
+    let user_ref = caller.grant().map(|grant| grant.user_ref.clone());
+    crate::recording_stream::attach_session_stream(
+        state, owner, path, query, upgrade, expires_at, user_ref,
+    )
+    .await
 }
 
 /// Returns the remote owner node when this gateway must forward `session_id`, or

@@ -270,6 +270,18 @@ impl ForwardService {
         &self.admission
     }
 
+    pub(crate) fn verify_admission(
+        &self,
+        requester: &NodeId,
+        header: &ForwardRequestHeader,
+        proof: Option<&str>,
+    ) -> Result<(), ForwardRefusal> {
+        if requester != &self.node_id {
+            verify_forward_admission(&self.admission, requester, header, proof)?;
+        }
+        Ok(())
+    }
+
     /// Validates admission, header limits, and handler acceptance.
     ///
     /// # Errors
@@ -281,9 +293,7 @@ impl ForwardService {
         header: ForwardRequestHeader,
         proof: Option<String>,
     ) -> Result<(), ForwardRefusal> {
-        if requester != self.node_id {
-            verify_forward_admission(&self.admission, &requester, &header, proof.as_deref())?;
-        }
+        self.verify_admission(&requester, &header, proof.as_deref())?;
         let encoded =
             serde_json::to_vec(&header).map_err(|error| ForwardRefusal::InvalidRequest {
                 reason: error.to_string(),

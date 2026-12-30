@@ -179,8 +179,81 @@ impl ForwardHandler for SessionForwardHandler {
                 reason: "clustering is not enabled on this node".into(),
             });
         }
-        parse_owner(header)?;
-        parse_resource_id(header)?;
+        let owner = parse_owner(header)?;
+        let resource_id = parse_resource_id(header)?;
+        let unavailable = |error: crate::api::ApiError| ForwardRefusal::Unavailable {
+            reason: error.to_string(),
+        };
+        match header.kind {
+            ForwardKind::SessionStream => {
+                let session_id = SessionId(resource_id);
+                let session = state
+                    .store
+                    .get_session(owner, session_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| ForwardRefusal::Unavailable {
+                        reason: "session not found".into(),
+                    })?;
+                crate::session::require_local_cluster_owner(&state, session.id)
+                    .await
+                    .map_err(unavailable)?;
+                if !state.audio_stores.contains(&session.destination) {
+                    return Err(ForwardRefusal::Unavailable {
+                        reason: "session destination is not configured on this node".into(),
+                    });
+                }
+            }
+            ForwardKind::RecordingStream => {
+                let record = state
+                    .store
+                    .get_recording(owner, RecordingId(resource_id))
+                    .await
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| ForwardRefusal::Unavailable {
+                        reason: "recording not found".into(),
+                    })?;
+                let session = state
+                    .store
+                    .get_session(owner, record.session_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| ForwardRefusal::Unavailable {
+                        reason: "session not found".into(),
+                    })?;
+                if record.source == RecordingSource::Live {
+                    crate::session::require_local_cluster_owner(&state, session.id)
+                        .await
+                        .map_err(unavailable)?;
+                }
+            }
+            ForwardKind::ConversationStream => {
+                let conversation = state
+                    .store
+                    .get_conversation(owner, ConversationId(resource_id))
+                    .await
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| ForwardRefusal::Unavailable {
+                        reason: "conversation not found".into(),
+                    })?;
+                let session = state
+                    .store
+                    .get_session(owner, conversation.session_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .ok_or_else(|| ForwardRefusal::Unavailable {
+                        reason: "session not found".into(),
+                    })?;
+                crate::session::require_local_cluster_owner(&state, session.id)
+                    .await
+                    .map_err(unavailable)?;
+            }
+        }
         Ok(())
     }
 
@@ -436,37 +509,83 @@ pub(crate) async fn open_forward_stream(
 }
 
 /// Bridges a client WebSocket to an accepted owner forward connection.
+///
+/// After the client closes or disconnects, remaining queued frames are flushed to
+/// the owner and the bridge waits up to [`CLOSE_FLUSH_GRACE`] for the owner to finish
+/// before dropping the connection guard and closing the encrypted link.
 pub(crate) async fn bridge_websocket(mut socket: WebSocket, mut connection: ForwardConnection) {
+    const CLOSE_FLUSH_GRACE: Duration = Duration::from_secs(5);
     let sender = connection.sender();
+    let mut client_closed = false;
+    let mut close_sent = false;
+    let mut close_deadline: Option<tokio::time::Instant> = None;
     loop {
         tokio::select! {
-            message = socket.recv() => match message {
+            message = socket.recv(), if !client_closed => match message {
                 Some(Ok(message)) => {
+                    let closing = matches!(message, Message::Close(_));
                     if sender.send(message_to_frame(message)).await.is_err() {
                         break;
                     }
+                    if closing {
+                        close_sent = true;
+                        client_closed = true;
+                        close_deadline =
+                            Some(tokio::time::Instant::now() + CLOSE_FLUSH_GRACE);
+                    }
                 }
                 Some(Err(_)) | None => {
-                    let _ = sender
-                        .send(ForwardFrame::Close {
-                            code: None,
-                            reason: String::new(),
-                        })
-                        .await;
-                    break;
+                    if !close_sent {
+                        let _ = sender
+                            .send(ForwardFrame::Close {
+                                code: None,
+                                reason: String::new(),
+                            })
+                            .await;
+                        close_sent = true;
+                    }
+                    client_closed = true;
+                    close_deadline = Some(tokio::time::Instant::now() + CLOSE_FLUSH_GRACE);
                 }
             },
             frame = connection.recv() => match frame {
                 Some(Ok(frame)) => {
                     let closing = matches!(frame, ForwardFrame::Close { .. });
-                    if socket.send(frame_to_message(frame)).await.is_err() || closing {
+                    if socket.send(frame_to_message(frame)).await.is_err()
+                        && !client_closed
+                    {
+                        if !close_sent {
+                            let _ = sender
+                                .send(ForwardFrame::Close {
+                                    code: None,
+                                    reason: String::new(),
+                                })
+                                .await;
+                            close_sent = true;
+                        }
+                        client_closed = true;
+                        close_deadline =
+                            Some(tokio::time::Instant::now() + CLOSE_FLUSH_GRACE);
+                        continue;
+                    }
+                    if closing {
                         break;
                     }
                 }
                 Some(Err(_)) | None => {
-                    let _ = socket.send(Message::Close(None)).await;
+                    if !client_closed {
+                        let _ = socket.send(Message::Close(None)).await;
+                    }
                     break;
                 }
+            },
+            () = async {
+                match close_deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending::<()>().await,
+                }
+            }, if client_closed => {
+                break;
             },
         }
     }

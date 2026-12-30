@@ -173,6 +173,7 @@ pub fn router_with_inventory(state: AppState) -> (Router, Vec<(&'static str, &'s
         "/v1/admin/oidc-identities" => [post: crate::admin::bind_oidc],
         "/v1/admin/worker-keys" => [post: crate::admin::create_worker_key],
         "/v1/admin/quotas" => [post: crate::admin::set_quota],
+        "/v1/cluster/metrics" => [get: cluster_metrics],
     );
     let protected =
         protected.route_layer(middleware::from_fn_with_state(state.clone(), authenticate));
@@ -181,7 +182,6 @@ pub fn router_with_inventory(state: AppState) -> (Router, Vec<(&'static str, &'s
         inventory,
         "/health" => [get: health],
         "/ready" => [get: ready],
-        "/v1/cluster/metrics" => [get: cluster_metrics],
         "/openapi/public.json" => [get: crate::openapi::public_openapi],
     );
     let router = Router::new()

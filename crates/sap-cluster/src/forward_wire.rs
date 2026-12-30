@@ -12,6 +12,7 @@ use iroh::Endpoint;
 use iroh::endpoint::Connection;
 use iroh::protocol::{AcceptError, ProtocolHandler};
 use serde::{Deserialize, Serialize};
+use tokio::sync::OwnedSemaphorePermit;
 use tokio::task::JoinHandle;
 
 use crate::error::ClusterError;
@@ -185,11 +186,8 @@ impl ForwardProtocolHandler {
 
 impl ProtocolHandler for ForwardProtocolHandler {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
-        let Some(_permit) = self.service.try_connection() else {
-            connection.close(2_u32.into(), b"too many connections");
-            return Ok(());
-        };
-        serve_connection(self.service.clone(), connection)
+        let permit = self.service.try_connection();
+        serve_connection(self.service.clone(), connection, permit)
             .await
             .map_err(AcceptError::from_err)
     }
@@ -198,6 +196,7 @@ impl ProtocolHandler for ForwardProtocolHandler {
 async fn serve_connection(
     service: Arc<ForwardService>,
     connection: Connection,
+    permit: Option<OwnedSemaphorePermit>,
 ) -> Result<(), ClusterError> {
     let requester = NodeId::from_endpoint_id(connection.remote_id());
     let limits = service.limits().clone();
@@ -282,31 +281,72 @@ async fn serve_connection(
             return Ok(());
         }
     };
+    if permit.is_none() {
+        let refusal =
+            match service.verify_admission(&requester, &wire.header, wire.proof.as_deref()) {
+                Ok(()) => ForwardRefusal::Overloaded,
+                Err(refusal) => refusal,
+            };
+        let _ = tokio::time::timeout_at(
+            deadline,
+            send_control_and_finish(
+                &mut send,
+                FRAME_REFUSED,
+                &ForwardControl::Refused { refusal },
+            ),
+        )
+        .await;
+        return Ok(());
+    }
     let accept = tokio::select! {
-        result = service.accept(requester.clone(), wire.header.clone(), wire.proof) => result,
+        result = tokio::time::timeout_at(
+            deadline,
+            service.accept(requester.clone(), wire.header.clone(), wire.proof),
+        ) => match result {
+            Ok(result) => result,
+            Err(_) => {
+                connection.close(3_u32.into(), b"handshake timeout");
+                return Ok(());
+            }
+        },
         closed = connection.closed() => {
             tracing::debug!(%closed, "forward client disconnected during handshake");
             return Ok(());
         }
     };
     if let Err(refusal) = accept {
-        send_control_and_finish(
-            &mut send,
-            FRAME_REFUSED,
-            &ForwardControl::Refused { refusal },
+        let _ = tokio::time::timeout_at(
+            deadline,
+            send_control_and_finish(
+                &mut send,
+                FRAME_REFUSED,
+                &ForwardControl::Refused { refusal },
+            ),
         )
         .await;
         return Ok(());
     }
-    write_control(
-        &mut send,
-        FRAME_ACCEPTED,
-        &ForwardControl::Accepted {
-            executor: service.node_id().clone(),
-        },
-        64 * 1024,
+    match tokio::time::timeout_at(
+        deadline,
+        write_control(
+            &mut send,
+            FRAME_ACCEPTED,
+            &ForwardControl::Accepted {
+                executor: service.node_id().clone(),
+            },
+            64 * 1024,
+        ),
     )
-    .await?;
+    .await
+    {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => return Err(error),
+        Err(_) => {
+            connection.close(3_u32.into(), b"handshake timeout");
+            return Ok(());
+        }
+    }
+    let _permit = permit;
 
     let capacity = limits.channel_capacity.max(1);
     let (in_tx, in_rx) = tokio::sync::mpsc::channel(capacity);

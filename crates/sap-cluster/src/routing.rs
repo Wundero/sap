@@ -126,6 +126,10 @@ pub fn route_work(
 
 /// Attempts candidates in route order, retrying another node on [`ClusterError::NodeFull`].
 ///
+/// This stateless helper does not update per-node refused-work metrics; production
+/// paths that own a cluster handle record refusals through `SessionRouter` and
+/// `RemoteClient` when their receivers return `NodeFull`.
+///
 /// # Errors
 ///
 /// Returns [`ClusterError::NoHealthyNode`] when no candidate is suitable,

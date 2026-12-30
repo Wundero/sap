@@ -712,6 +712,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         shadow_models: Vec::new(),
     };
     let mut drain_tasks = tokio::task::JoinSet::new();
+    if !config.api && cluster_handle.is_some() {
+        forward_state.install(api::AppState {
+            store: store.clone(),
+            auth: auth.clone(),
+            audio_stores: config.audio_stores.clone(),
+            speaker_sources: config.speaker_sources.clone(),
+            embedder: embedder.clone(),
+            live_transcriber: live_transcriber.clone(),
+            pipeline: model_runtime.clone(),
+            cluster: cluster_handle.clone(),
+            tts: tts.clone(),
+            agent: agent.clone(),
+            acoustic_wake: acoustic_wake.clone(),
+            models: None,
+            compliance: runtime_compliance.clone(),
+            audit: config.audit.clone(),
+            shutdown: shutdown.clone(),
+        });
+    }
     if config.api {
         let models = sap_server::models::ModelStore::from_env().map(Arc::new);
         let state = api::AppState {

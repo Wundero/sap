@@ -2,6 +2,7 @@
 
 mod correction;
 pub mod diarization;
+pub mod echo;
 pub mod filler;
 pub mod find_replace;
 pub mod keyterms;
@@ -16,6 +17,7 @@ mod rover;
 pub mod text;
 
 pub use correction::diff_fast_vs_accurate;
+pub use echo::{EchoConfig, EchoReport, mark_echo_utterances};
 pub use filler::{CROSS_LINGUAL_DEFAULT, FillerDeletion, filler_words, remove_fillers};
 pub use find_replace::{apply_find_replace, process_text};
 pub use keyterms::{annotate_keyterms, detect_keyterm_matches, expand_keyterms};

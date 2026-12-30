@@ -2450,69 +2450,58 @@ fn best_speaker_mapping(
 ) -> Result<BTreeMap<String, String>, String> {
     let references: Vec<&String> = reference_speakers.iter().collect();
     let outputs: Vec<&String> = output_speakers.iter().collect();
-    let mut current = BTreeMap::new();
     let mut best: BTreeMap<String, String> = BTreeMap::new();
-    let mut best_score = 0_u64;
-    fn search(
-        index: usize,
-        references: &[&String],
-        outputs: &[&String],
-        overlap: &BTreeMap<(String, String), u64>,
-        used: &mut BTreeSet<String>,
-        current: &mut BTreeMap<String, String>,
-        score: u64,
-        best_score: &mut u64,
-        best: &mut BTreeMap<String, String>,
-    ) {
-        if index == references.len() {
-            if score > *best_score {
-                *best_score = score;
-                *best = current.clone();
+    struct Search<'a> {
+        references: &'a [&'a String],
+        outputs: &'a [&'a String],
+        overlap: &'a BTreeMap<(String, String), u64>,
+        used: BTreeSet<String>,
+        current: BTreeMap<String, String>,
+        best_score: u64,
+        best: BTreeMap<String, String>,
+    }
+    impl Search<'_> {
+        fn search(&mut self, index: usize, score: u64) {
+            if index == self.references.len() {
+                if score > self.best_score {
+                    self.best_score = score;
+                    self.best = self.current.clone();
+                }
+                return;
             }
-            return;
-        }
-        let reference = references[index];
-        for output in outputs {
-            if used.contains(output.as_str()) {
-                continue;
+            let reference = self.references[index];
+            for output in self.outputs {
+                if self.used.contains(output.as_str()) {
+                    continue;
+                }
+                let amount = self
+                    .overlap
+                    .get(&((*reference).clone(), (*output).clone()))
+                    .copied()
+                    .unwrap_or(0);
+                if amount == 0 {
+                    continue;
+                }
+                self.used.insert((*output).clone());
+                self.current.insert((*reference).clone(), (*output).clone());
+                self.search(index + 1, score + amount);
+                self.current.remove(reference.as_str());
+                self.used.remove(output.as_str());
             }
-            let amount = overlap
-                .get(&((*reference).clone(), (*output).clone()))
-                .copied()
-                .unwrap_or(0);
-            if amount == 0 {
-                continue;
-            }
-            used.insert((*output).clone());
-            current.insert((*reference).clone(), (*output).clone());
-            search(
-                index + 1,
-                references,
-                outputs,
-                overlap,
-                used,
-                current,
-                score + amount,
-                best_score,
-                best,
-            );
-            current.remove(reference.as_str());
-            used.remove(output.as_str());
         }
     }
     if outputs.len() <= 8 {
-        let mut used = BTreeSet::new();
-        search(
-            0,
-            &references,
-            &outputs,
+        let mut search = Search {
+            references: &references,
+            outputs: &outputs,
             overlap,
-            &mut used,
-            &mut current,
-            0,
-            &mut best_score,
-            &mut best,
-        );
+            used: BTreeSet::new(),
+            current: BTreeMap::new(),
+            best_score: 0,
+            best: BTreeMap::new(),
+        };
+        search.search(0, 0);
+        best = search.best;
     } else {
         let mut candidates: Vec<(u64, String, String)> = overlap
             .iter()
@@ -2629,9 +2618,7 @@ fn check_reference_timing(
         .segments
         .iter()
         .enumerate()
-        .filter_map(|(index, segment)| {
-            Some((index, segment.start_ms?, segment.end_ms?))
-        })
+        .filter_map(|(index, segment)| Some((index, segment.start_ms?, segment.end_ms?)))
         .collect();
     if reference.is_empty() {
         return Ok("0 reference timing segment(s)".into());
@@ -2644,8 +2631,7 @@ fn check_reference_timing(
             .iter()
             .filter(|utterance| {
                 if start == end {
-                    utterance.start_ms <= start + tolerance
-                        && start <= utterance.end_ms + tolerance
+                    utterance.start_ms <= start + tolerance && start <= utterance.end_ms + tolerance
                 } else {
                     overlap_ms(
                         start.saturating_sub(tolerance),
@@ -2665,8 +2651,7 @@ fn check_reference_timing(
     for (index, utterance) in transcript.utterances.iter().enumerate() {
         let overlaps_reference = reference.iter().any(|&(_, start, end)| {
             if start == end {
-                utterance.start_ms <= start + tolerance
-                    && start <= utterance.end_ms + tolerance
+                utterance.start_ms <= start + tolerance && start <= utterance.end_ms + tolerance
             } else {
                 overlap_ms(
                     start.saturating_sub(tolerance),
@@ -3081,13 +3066,12 @@ mod tests {
         second.end_ms = Some(2_000);
         let item = item("one", vec![first, second], None);
         let partial = transcript(Some("en"), vec![("hello", 0, 1_000)]);
-        assert!(
-            check_reference_timing(&item, &partial, &E2eMargins::default()).is_ok()
+        assert!(check_reference_timing(&item, &partial, &E2eMargins::default()).is_ok());
+        let shifted = transcript(
+            Some("en"),
+            vec![("hello", 0, 1_000), ("world", 3_000, 4_000)],
         );
-        let shifted = transcript(Some("en"), vec![("hello", 0, 1_000), ("world", 3_000, 4_000)]);
-        assert!(
-            check_reference_timing(&item, &shifted, &E2eMargins::default()).is_err()
-        );
+        assert!(check_reference_timing(&item, &shifted, &E2eMargins::default()).is_err());
     }
 
     #[test]

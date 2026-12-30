@@ -14,7 +14,9 @@ Each record stores:
 - effective compliance level, zero-retention and foreign-residency settings, whether
   compliance was overridden, and a keyed hash of the override reason;
 - effective inference parameters (language, speaker bounds, draft hints, thresholds,
-  weights, model window, and similar policy inputs);
+  weights, model window, and similar policy inputs); when invented model output is removed,
+  `parameters.invented_text_removed` records `prompt_echo`/`subtitle_credit` counts and
+  reason keys (never transcript text);
 - optional session and job ids so records can be looked up by session.
 
 Shadow evaluation models configured in `[pipeline].shadow` are included with purpose

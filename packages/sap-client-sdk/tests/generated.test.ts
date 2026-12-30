@@ -117,3 +117,14 @@ test("TranscriptSchema parses legacy and language-tagged transcripts", () => {
     expect(modern.data.utterances[0]?.language_source).toBe("inherited");
   }
 });
+
+test("invented text removal schema fields are generated", () => {
+  expect(generatedZod.FlagReasonSchema.safeParse("prompt_echo").success).toBe(true);
+  expect(generatedZod.FlagReasonSchema.safeParse("subtitle_credit").success).toBe(true);
+  expect(
+    generatedZod.InventedTextRemovalsSchema.safeParse({
+      prompt_echo: 1,
+      subtitle_credit: 2,
+    }).success,
+  ).toBe(true);
+});

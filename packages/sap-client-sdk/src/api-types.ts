@@ -1263,7 +1263,14 @@ export interface components {
             value: string;
         };
         /** @description Why an utterance was flagged for review. */
-        FlagReason: "low_agreement" | "low_word_confidence" | "uncertain_language" | "repetition" | "implausible_text_length" | "unknown_word_confidence" | "truncated_output" | "uncertain_speech_detection";
+        FlagReason: "low_agreement" | "low_word_confidence" | "uncertain_language" | "repetition" | "implausible_text_length" | "unknown_word_confidence" | "truncated_output" | "uncertain_speech_detection" | "prompt_echo" | "subtitle_credit";
+        /** @description Counts of invented model text removed from a transcript. */
+        InventedTextRemovals: {
+            /** @description Prompt-echo segments removed. */
+            prompt_echo?: number;
+            /** @description Trailing subtitle-credit removals. */
+            subtitle_credit?: number;
+        };
         Job: {
             /** Format: uuid */
             audio_id: string;
@@ -1763,6 +1770,8 @@ export interface components {
         };
         /** @description A complete transcript for an audio object or session. */
         Transcript: {
+            /** @description Counts of invented model text removed from this transcript. */
+            invented_text_removed?: components["schemas"]["InventedTextRemovals"];
             /** @description Language spoken for the most time. */
             language: string | null;
             /** @description Every language found, ordered by spoken time descending. */

@@ -97,6 +97,7 @@ echo_max_residual_ratio = 0.25 # max local energy left unexplained by delayed re
 echo_min_envelope_correlation = 0.7 # min centered log-envelope correlation
 echo_min_text_similarity = 0.8 # min token similarity to overlapping remote transcript
 echo_text_window_ms = 1000 # timing slack for matching transcript text
+filter_invented_text = true # remove prompt echoes and trailing subtitle credits from raw model output
 rolling_correction_concurrency = 1
 asr_primary_weight = 1.0
 asr_secondary_weight = 0.8
@@ -251,6 +252,9 @@ audio_snippet_column = "audio"
   `[worker].echo_*` fields tune conservative two-track echo detection. These defaults favour
   keeping words and are manually chosen, not fitted to a cloud dataset. See
   [transcripts.md](transcripts.md#two-track-echo-removal).
+- `SAP_FILTER_INVENTED_TEXT` or `[worker].filter_invented_text` (default `true`) disables
+  all invented model output filters when false, including prompt-echo, subtitle-credit,
+  live, correction, and second-check filtering; see [asr-pipeline.md](asr-pipeline.md).
 - `SAP_LIVE_FALLBACK_URL` (or `SAP_LIVE_MODEL_URL`) and `SAP_LIVE_FAST_LANGUAGES`
   (`en=ws://...,es=ws://...`) configure live streaming models independently of the worker
   ASR URLs. `[live]` / `[live.fast_languages]` provide the same file configuration.

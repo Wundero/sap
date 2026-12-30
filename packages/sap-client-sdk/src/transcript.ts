@@ -38,7 +38,9 @@ export type FlagReason =
   | "implausible_text_length"
   | "unknown_word_confidence"
   | "truncated_output"
-  | "uncertain_speech_detection";
+  | "uncertain_speech_detection"
+  | "prompt_echo"
+  | "subtitle_credit";
 
 export interface TranscriptUtterance {
   id: string;
@@ -63,7 +65,13 @@ export interface TranscriptSpeechDisagreement {
   end_ms: number;
 }
 
+export interface InventedTextRemovals {
+  prompt_echo?: number;
+  subtitle_credit?: number;
+}
+
 export interface Transcript {
+  invented_text_removed?: InventedTextRemovals;
   status: "provisional" | "final" | "superseded" | string;
   language?: string | null;
   languages?: string[];

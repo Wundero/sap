@@ -28,6 +28,7 @@ pub mod recordings;
 pub mod reembedding;
 pub mod retention;
 pub mod rolling;
+pub mod scheduling;
 pub mod session;
 pub mod shutdown;
 pub mod snippets;

@@ -19,7 +19,17 @@ pub struct Config {
     pub audio_stores: AudioStoreRegistry,
     pub speaker_sources: crate::speaker_sources::SpeakerSourceRegistry,
     pub api: bool,
+    pub live: bool,
+    pub correction: bool,
+    pub recordings: bool,
     pub worker: bool,
+    pub roles: crate::scheduling::Roles,
+    pub live_max_sessions: usize,
+    pub recordings_concurrency: usize,
+    pub recordings_queues: Vec<String>,
+    pub correction_concurrency: usize,
+    pub correction_max_pending: usize,
+    pub correction_max_age_ms: u64,
     pub asr_url: Option<String>,
     pub asr_primary_url: Option<String>,
     pub asr_tertiary_url: Option<String>,
@@ -282,6 +292,10 @@ struct FileConfig {
     #[serde(default)]
     worker: WorkerConfig,
     #[serde(default)]
+    recordings: RecordingsFileConfig,
+    #[serde(default)]
+    correction: CorrectionFileConfig,
+    #[serde(default)]
     embedding: EmbeddingConfig,
     #[serde(default)]
     diarization: DiarizationFileConfig,
@@ -448,8 +462,22 @@ struct LoggingConfig {
 #[derive(Default, Deserialize)]
 struct LiveConfigFile {
     fallback_url: Option<String>,
+    max_sessions: Option<usize>,
     #[serde(default)]
     fast_languages: HashMap<String, String>,
+}
+
+#[derive(Default, Deserialize)]
+struct RecordingsFileConfig {
+    concurrency: Option<usize>,
+    queues: Option<Vec<String>>,
+}
+
+#[derive(Default, Deserialize)]
+struct CorrectionFileConfig {
+    concurrency: Option<usize>,
+    max_pending: Option<usize>,
+    max_age_ms: Option<u64>,
 }
 
 #[derive(Default, Deserialize)]
@@ -595,16 +623,22 @@ impl Config {
         if std::env::var("SAP_AUTH_MODE").as_deref() == Ok("oidc") && oidc.is_none() {
             return Err("SAP_AUTH_MODE=oidc requires OIDC configuration".into());
         }
-        let roles = std::env::var("SAP_ROLES")
+        let role_names = std::env::var("SAP_ROLES")
             .ok()
             .map(|roles| roles.split(',').map(str::trim).map(str::to_owned).collect())
-            .or(file.server.roles)
-            .unwrap_or_else(|| vec!["api".into(), "worker".into()]);
-        let api = roles.iter().any(|role| role == "api");
-        let worker = roles.iter().any(|role| role == "worker");
-        if !api && !worker {
-            return Err("roles must include api and/or worker".into());
-        }
+            .or(file.server.roles);
+        let roles = match role_names {
+            Some(names) => crate::scheduling::Roles::parse(&names)?,
+            None => crate::scheduling::Roles::all(),
+        };
+        let api = roles.http();
+        let live = roles.live;
+        let correction = roles.correction;
+        let recordings = roles.recordings;
+        let worker = roles.worker();
+        let live_max_sessions = env_parse("SAP_LIVE_MAX_SESSIONS")?
+            .or(file.live.max_sessions)
+            .unwrap_or(64);
         let health_bind = match env_nonempty("SAP_HEALTH_BIND").or(file.server.health_bind) {
             Some(value) => Some(
                 value
@@ -646,8 +680,26 @@ impl Config {
         let worker_queues = std::env::var("SAP_WORKER_QUEUES")
             .ok()
             .map(|value| value.split(',').map(str::trim).map(str::to_owned).collect())
-            .or(file.worker.queues)
+            .or(file.worker.queues.clone())
             .unwrap_or_else(|| vec!["default".into()]);
+        let recordings_queues = std::env::var("SAP_RECORDINGS_QUEUES")
+            .ok()
+            .map(|value| value.split(',').map(str::trim).map(str::to_owned).collect())
+            .or(file.recordings.queues)
+            .or_else(|| {
+                std::env::var("SAP_WORKER_QUEUES")
+                    .ok()
+                    .map(|value| value.split(',').map(str::trim).map(str::to_owned).collect())
+            })
+            .or(file.worker.queues)
+            .unwrap_or_else(|| {
+                vec![
+                    sap_domain::QUEUE_RECORDINGS.to_owned(),
+                    sap_domain::QUEUE_LIVE_FINAL.to_owned(),
+                    "default".to_owned(),
+                ]
+            });
+        validate_queues(&recordings_queues)?;
         let retention_seconds = env_parse("SAP_RETENTION_SECONDS")?
             .or(file.retention.seconds)
             .unwrap_or(0);
@@ -668,16 +720,28 @@ impl Config {
         let worker_concurrency = env_parse("SAP_WORKER_CONCURRENCY")?
             .or(file.worker.concurrency)
             .unwrap_or(1);
-        if worker_concurrency == 0 {
-            return Err("worker concurrency must be at least 1".into());
+        let recordings_concurrency = env_parse("SAP_RECORDINGS_CONCURRENCY")?
+            .or(file.recordings.concurrency)
+            .unwrap_or(worker_concurrency);
+        if worker_concurrency == 0 || recordings_concurrency == 0 {
+            return Err("worker/recordings concurrency must be at least 1".into());
         }
         let rolling_correction_concurrency = env_parse("SAP_ROLLING_CORRECTION_CONCURRENCY")?
             .or(env_parse("SAP_ROLLING_CORRECTION_MAX_CONCURRENCY")?)
             .or(file.worker.rolling_correction_concurrency)
             .unwrap_or(1);
-        if rolling_correction_concurrency == 0 {
-            return Err("rolling correction concurrency must be at least 1".into());
+        let correction_concurrency = env_parse("SAP_CORRECTION_CONCURRENCY")?
+            .or(file.correction.concurrency)
+            .unwrap_or(rolling_correction_concurrency);
+        if rolling_correction_concurrency == 0 || correction_concurrency == 0 {
+            return Err("rolling/correction concurrency must be at least 1".into());
         }
+        let correction_max_pending = env_parse("SAP_CORRECTION_MAX_PENDING")?
+            .or(file.correction.max_pending)
+            .unwrap_or(64);
+        let correction_max_age_ms = env_parse("SAP_CORRECTION_MAX_AGE_MS")?
+            .or(file.correction.max_age_ms)
+            .unwrap_or(30_000);
         let asr_url = env_nonempty("SAP_ASR_URL").or(file.worker.asr_url);
         let asr_primary_url = env_nonempty("SAP_ASR_PRIMARY_URL").or(file.worker.asr_primary_url);
         let asr_tertiary_url =
@@ -824,7 +888,17 @@ impl Config {
             audio_stores: build_stores(file.audio)?,
             speaker_sources,
             api,
+            live,
+            correction,
+            recordings,
             worker,
+            roles,
+            live_max_sessions,
+            recordings_concurrency,
+            recordings_queues,
+            correction_concurrency,
+            correction_max_pending,
+            correction_max_age_ms,
             asr_url,
             asr_primary_url,
             asr_tertiary_url,
@@ -1098,6 +1172,20 @@ fn build_cluster_config(file: ClusterFileConfig) -> Result<Option<ClusterConfig>
         zone,
         model_copies,
     }))
+}
+
+fn validate_queues(queues: &[String]) -> Result<(), String> {
+    if queues.is_empty() {
+        return Err("recordings queues must not be empty".into());
+    }
+    for queue in queues {
+        if queue.trim().is_empty() || queue.len() > 64 || queue.chars().any(char::is_whitespace) {
+            return Err(format!(
+                "invalid queue name {queue:?}: must be 1-64 non-whitespace characters"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn split_csv(value: &str) -> Vec<String> {

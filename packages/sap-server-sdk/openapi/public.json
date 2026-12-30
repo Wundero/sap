@@ -1232,6 +1232,17 @@
         ],
         "type": "object"
       },
+      "FlagReason": {
+        "description": "Why an utterance was flagged for review.",
+        "enum": [
+          "low_agreement",
+          "low_word_confidence",
+          "uncertain_language",
+          "repetition",
+          "implausible_text_length"
+        ],
+        "type": "string"
+      },
       "Job": {
         "properties": {
           "audio_id": {
@@ -3121,7 +3132,7 @@
         "type": "object"
       },
       "TranscriptContestedSpan": {
-        "description": "A run of words where consensus models disagreed.",
+        "description": "A run of words where consensus models disagreed or one model was uncertain.",
         "properties": {
           "end_ms": {
             "description": "End offset of the span in milliseconds.",
@@ -3135,7 +3146,7 @@
             "type": "integer"
           },
           "margin": {
-            "description": "Mean vote margin across the span, below `0.6`.",
+            "description": "Mean vote margin (below `0.6` for consensus) or mean word confidence for single-model uncertain words.",
             "format": "double",
             "type": "number"
           },
@@ -3315,8 +3326,16 @@
               "null"
             ]
           },
+          "confidence_score": {
+            "description": "Single-model confidence score in `[0.0, 1.0]`, or `None` when not scored.",
+            "format": "double",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
           "contested_spans": {
-            "description": "Contested word runs detected by multi-model consensus.",
+            "description": "Contested word runs from consensus or uncertain word runs from one model.",
             "items": {
               "$ref": "#/components/schemas/TranscriptContestedSpan"
             },
@@ -3339,8 +3358,15 @@
             "minimum": 0,
             "type": "integer"
           },
+          "flag_reasons": {
+            "description": "Reasons explaining why this utterance was flagged for review.",
+            "items": {
+              "$ref": "#/components/schemas/FlagReason"
+            },
+            "type": "array"
+          },
           "flagged_for_review": {
-            "description": "Whether agreement fell below the review threshold.",
+            "description": "Whether agreement or single-model confidence fell below the review threshold.",
             "type": "boolean"
           },
           "id": {
@@ -3418,7 +3444,9 @@
           "speaker",
           "words",
           "agreement_score",
+          "confidence_score",
           "flagged_for_review",
+          "flag_reasons",
           "contested_spans"
         ],
         "type": "object"

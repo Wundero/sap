@@ -252,6 +252,13 @@ export interface TranscriptEchoInfo {
 
 export type LanguageSource = "detected" | "inherited" | "caller";
 
+export type FlagReason =
+  | "low_agreement"
+  | "low_word_confidence"
+  | "uncertain_language"
+  | "repetition"
+  | "implausible_text_length";
+
 export interface TranscriptUtterance {
   id: string;
   start_ms: number;
@@ -260,7 +267,9 @@ export interface TranscriptUtterance {
   speaker: TranscriptSpeaker | null;
   words: TranscriptWord[];
   agreement_score: number | null;
+  confidence_score: number | null;
   flagged_for_review: boolean;
+  flag_reasons: FlagReason[];
   contested_spans: TranscriptContestedSpan[];
   keyterms?: KeytermMatch[];
   /** Present when post-processing marked this utterance as remote microphone echo. */

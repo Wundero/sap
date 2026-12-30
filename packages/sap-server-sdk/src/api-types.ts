@@ -1262,6 +1262,8 @@ export interface components {
             replace?: boolean;
             value: string;
         };
+        /** @description Why an utterance was flagged for review. */
+        FlagReason: "low_agreement" | "low_word_confidence" | "uncertain_language" | "repetition" | "implausible_text_length";
         Job: {
             /** Format: uuid */
             audio_id: string;
@@ -1770,7 +1772,7 @@ export interface components {
             /** @description Non-fatal processing notes, such as models that ignored biasing options. */
             warnings?: string[];
         };
-        /** @description A run of words where consensus models disagreed. */
+        /** @description A run of words where consensus models disagreed or one model was uncertain. */
         TranscriptContestedSpan: {
             /**
              * Format: int64
@@ -1781,7 +1783,7 @@ export interface components {
             end_word: number;
             /**
              * Format: double
-             * @description Mean vote margin across the span, below `0.6`.
+             * @description Mean vote margin (below `0.6` for consensus) or mean word confidence for single-model uncertain words.
              */
             margin: number;
             /**
@@ -1855,7 +1857,12 @@ export interface components {
              * @description Consensus agreement score in `[0.0, 1.0]`, or `None` when unscored.
              */
             agreement_score: number | null;
-            /** @description Contested word runs detected by multi-model consensus. */
+            /**
+             * Format: double
+             * @description Single-model confidence score in `[0.0, 1.0]`, or `None` when not scored.
+             */
+            confidence_score: number | null;
+            /** @description Contested word runs from consensus or uncertain word runs from one model. */
             contested_spans: components["schemas"]["TranscriptContestedSpan"][];
             echo?: null | components["schemas"]["TranscriptEchoInfo"];
             /**
@@ -1863,7 +1870,9 @@ export interface components {
              * @description End offset in milliseconds.
              */
             end_ms: number;
-            /** @description Whether agreement fell below the review threshold. */
+            /** @description Reasons explaining why this utterance was flagged for review. */
+            flag_reasons: components["schemas"]["FlagReason"][];
+            /** @description Whether agreement or single-model confidence fell below the review threshold. */
             flagged_for_review: boolean;
             /**
              * Format: uuid

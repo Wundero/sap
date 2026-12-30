@@ -36,7 +36,11 @@ pub use expected_languages::{
 pub use filler::{CROSS_LINGUAL_DEFAULT, FillerDeletion, filler_words, remove_fillers};
 pub use find_replace::{apply_find_replace, process_text};
 pub use invented::{FilteredTranscriber, filter_transcript, is_prompt_echo, prompt_echo_terms};
-pub use keyterms::{annotate_keyterms, detect_keyterm_matches, expand_keyterms};
+pub use keyterms::{
+    KeytermLimits, KeytermSoundsLike, PARAKEET_MAX_SOUNDS_LIKE, PARAKEET_MAX_TERM_BYTES,
+    PARAKEET_MAX_TERMS, annotate_keyterms, detect_keyterm_matches, expand_keyterms, keyterm_limits,
+    keyterm_sounds_like,
+};
 pub use model_assets::prepare_model_assets;
 pub use modes::{MergedRequest, ModeBundle, merge, resolve_policy};
 pub use name_replace::{ResolvedSpeaker, replace_names_in_transcript, replace_names_in_utterances};
@@ -517,15 +521,48 @@ pub fn expected_languages_ignored_warning(
         .then(|| format!("{model} does not support expected_languages; expected_languages ignored"))
 }
 
+/// Returns the warning appended when a model ignores requested keyterms.
+#[must_use]
+pub fn keyterm_ignored_warning(model: &str, policy: &TranscribePolicy) -> Option<String> {
+    policy
+        .has_keyterms()
+        .then(|| format!("{model} does not support keyterm biasing; keyterms ignored"))
+}
+
+/// Returns the warning appended when a model ignores a requested prompt.
+#[must_use]
+pub fn prompt_ignored_warning(model: &str, policy: &TranscribePolicy) -> Option<String> {
+    policy
+        .has_prompt()
+        .then(|| format!("{model} does not support prompts; prompt ignored"))
+}
+
+/// Appends ignored keyterm/prompt warnings without duplicating existing ones.
+pub fn append_keyterm_and_prompt_ignored_warnings(
+    transcript: &mut Transcript,
+    model: &str,
+    policy: &TranscribePolicy,
+) {
+    for warning in [
+        keyterm_ignored_warning(model, policy),
+        prompt_ignored_warning(model, policy),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !transcript.warnings.contains(&warning) {
+            transcript.warnings.push(warning);
+        }
+    }
+}
+
 fn unsupported_biasing_warnings(model: &str, policy: &TranscribePolicy) -> Vec<String> {
     let mut warnings = Vec::new();
-    if policy.has_keyterms() {
-        warnings.push(format!(
-            "{model} does not support keyterm biasing; keyterms ignored"
-        ));
+    if let Some(warning) = keyterm_ignored_warning(model, policy) {
+        warnings.push(warning);
     }
-    if policy.has_prompt() {
-        warnings.push(format!("{model} does not support prompts; prompt ignored"));
+    if let Some(warning) = prompt_ignored_warning(model, policy) {
+        warnings.push(warning);
     }
     if let Some(warning) = expected_languages_ignored_warning(model, policy) {
         warnings.push(warning);

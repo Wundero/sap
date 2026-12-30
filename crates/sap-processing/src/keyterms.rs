@@ -1,8 +1,113 @@
 //! Keyterm detection, annotation, and model biasing expansion.
 
-use sap_domain::{KeytermEntry, KeytermMatch, Transcript};
+use sap_domain::{FindReplaceEntry, KeytermEntry, KeytermMatch, Transcript};
+use serde::{Deserialize, Serialize};
 
 use crate::text::{Rule, SpanMatch, process};
+
+/// Maximum vocabulary terms Parakeet applies from one clip.
+pub const PARAKEET_MAX_TERMS: usize = 128;
+/// Maximum UTF-8 bytes in one Parakeet vocabulary term or sounds-like spelling.
+pub const PARAKEET_MAX_TERM_BYTES: usize = 128;
+/// Maximum Parakeet sounds-like alternate spellings from one clip.
+pub const PARAKEET_MAX_SOUNDS_LIKE: usize = 256;
+
+/// Model-family limits and routing for keyterm biasing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeytermLimits {
+    /// Maximum vocabulary terms accepted, when the family has a fixed limit.
+    pub max_terms: Option<usize>,
+    /// Maximum UTF-8 bytes in one vocabulary term, when limited.
+    pub max_term_bytes: Option<usize>,
+    /// Maximum sounds-like spellings accepted, when supported.
+    pub max_sounds_like: Option<usize>,
+    /// Whether the family accepts sounds-like spellings that replace without audio scoring.
+    pub sounds_like: bool,
+    /// Whether draft hints may be passed as ordinary audio-checked vocabulary.
+    pub hints_as_vocabulary: bool,
+}
+
+impl Default for KeytermLimits {
+    fn default() -> Self {
+        Self {
+            max_terms: None,
+            max_term_bytes: None,
+            max_sounds_like: None,
+            sounds_like: false,
+            hints_as_vocabulary: true,
+        }
+    }
+}
+
+/// Maps a model architecture to its keyterm vocabulary limits.
+#[must_use]
+pub fn keyterm_limits(architecture: Option<&str>) -> KeytermLimits {
+    match architecture
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "parakeet" | "parakeet_tdt" | "parakeet-tdt" | "parakeet_rnnt" | "parakeet-rnnt" => {
+            KeytermLimits {
+                max_terms: Some(PARAKEET_MAX_TERMS),
+                max_term_bytes: Some(PARAKEET_MAX_TERM_BYTES),
+                max_sounds_like: Some(PARAKEET_MAX_SOUNDS_LIKE),
+                sounds_like: true,
+                hints_as_vocabulary: false,
+            }
+        }
+        _ => KeytermLimits::default(),
+    }
+}
+
+/// One sounds-like alternate spelling mapped to an existing keyterm.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeytermSoundsLike {
+    /// Vocabulary term whose canonical output replaces the spelling.
+    pub term: String,
+    /// Alternate spelling from a replace-enabled find/replace rule.
+    pub spelling: String,
+}
+
+/// Derives sounds-like spellings only from `replace: true` find/replace rules.
+///
+/// The spelling must map to a term already present in the keyterm vocabulary;
+/// `replace: false` (warn/annotation-only) rules and keyterm group alternates
+/// stay audio-checked vocabulary instead of unconditional replacements.
+#[must_use]
+pub fn keyterm_sounds_like(
+    keyterms: Option<&[KeytermEntry]>,
+    find_replace: Option<&[FindReplaceEntry]>,
+) -> Vec<KeytermSoundsLike> {
+    let vocabulary = expand_keyterms(keyterms).unwrap_or_default();
+    let mut sounds_like = Vec::new();
+    for rule in find_replace.unwrap_or(&[]) {
+        if !rule.replace {
+            continue;
+        }
+        let target = if vocabulary.iter().any(|term| term == &rule.value) {
+            rule.value.clone()
+        } else if vocabulary.iter().any(|term| term == &rule.key) {
+            rule.key.clone()
+        } else {
+            continue;
+        };
+        for variant in rule.variants() {
+            if variant == target || variant.trim().is_empty() || variant.chars().count() < 2 {
+                continue;
+            }
+            let entry = KeytermSoundsLike {
+                term: target.clone(),
+                spelling: variant,
+            };
+            if !sounds_like.contains(&entry) {
+                sounds_like.push(entry);
+            }
+        }
+    }
+    sounds_like
+}
 
 /// Detects annotate-only keyterm matches on one utterance's text.
 ///
@@ -176,6 +281,79 @@ mod tests {
         assert_eq!(
             expand_keyterms(Some(&[KeytermEntry::Plain(String::new())])),
             None
+        );
+    }
+
+    #[test]
+    fn keyterm_limits_cover_parakeet_and_unrestricted_defaults() {
+        let parakeet = keyterm_limits(Some("parakeet"));
+        assert_eq!(parakeet.max_terms, Some(PARAKEET_MAX_TERMS));
+        assert_eq!(parakeet.max_term_bytes, Some(PARAKEET_MAX_TERM_BYTES));
+        assert_eq!(parakeet.max_sounds_like, Some(PARAKEET_MAX_SOUNDS_LIKE));
+        assert!(parakeet.sounds_like);
+        assert!(!parakeet.hints_as_vocabulary);
+
+        for architecture in [Some("qwen3_asr"), Some("whisper"), None] {
+            let limits = keyterm_limits(architecture);
+            assert_eq!(limits, KeytermLimits::default());
+            assert!(limits.hints_as_vocabulary);
+            assert!(!limits.sounds_like);
+        }
+    }
+
+    #[test]
+    fn sounds_like_only_comes_from_replace_true_rules_targeting_keyterms() {
+        let keyterms = vec![
+            KeytermEntry::Plain("abattoir".into()),
+            KeytermEntry::Group {
+                keys: vec!["CBT".into(), "see BT".into()],
+            },
+        ];
+        let rules = vec![
+            sap_domain::FindReplaceEntry {
+                key: "abattoir".into(),
+                value: "abattoir".into(),
+                replace: true,
+                keys: Some(vec!["a bat war".into(), "abattoir".into()]),
+            },
+            sap_domain::FindReplaceEntry {
+                key: "CBT".into(),
+                value: "CBT".into(),
+                replace: false,
+                keys: Some(vec!["see bee tee".into()]),
+            },
+            sap_domain::FindReplaceEntry {
+                key: "unknown".into(),
+                value: "not-a-keyterm".into(),
+                replace: true,
+                keys: Some(vec!["other".into()]),
+            },
+            sap_domain::FindReplaceEntry {
+                key: "see be tee".into(),
+                value: "CBT".into(),
+                replace: true,
+                keys: None,
+            },
+        ];
+        assert_eq!(
+            keyterm_sounds_like(Some(&keyterms), Some(&rules)),
+            vec![
+                KeytermSoundsLike {
+                    term: "abattoir".into(),
+                    spelling: "a bat war".into(),
+                },
+                KeytermSoundsLike {
+                    term: "CBT".into(),
+                    spelling: "see be tee".into(),
+                },
+            ]
+        );
+        // Group alternates stay ordinary audio-checked vocabulary, not unconditional swaps.
+        assert!(keyterm_sounds_like(Some(&keyterms), None).is_empty());
+        assert!(
+            !keyterm_sounds_like(Some(&keyterms), Some(&rules))
+                .iter()
+                .any(|entry| entry.spelling == "see BT")
         );
     }
 

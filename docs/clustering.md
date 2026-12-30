@@ -66,10 +66,12 @@ Every node computes the same placement locally from the advertised view: no cent
 scheduler and no placement service. Until remote model execution exists, a session or
 recording needs every model of its pipeline on one node, so all requested pipeline models
 are placed together as one unit. Only healthy, non-draining nodes whose aggregate host and
-GPU capacity can hold the whole pipeline are eligible. A node already holding models from
-the pipeline is preferred, then the lowest node id; advertised load does not affect
-placement. Fallback nodes are ordered deterministically by rendezvous hash. Models with no
-capable node remain unplaced rather than being assigned to an incapable node.
+GPU capacity can hold the whole pipeline are eligible, and nodes advertising different
+pipeline model sets during a mixed-version upgrade are refused placement rather than being
+asked to load foreign models forever. A node already holding models from the pipeline is
+preferred, then the lowest node id; advertised load does not affect placement. Fallback
+nodes are ordered deterministically by rendezvous hash. Models with no capable node remain
+unplaced rather than being assigned to an incapable node.
 
 When a node joins, leaves, expires, or drains, nodes recompute the plan. Load changes do
 not move or unload models. `ModelHost` receives load/unload actions for models assigned
@@ -79,12 +81,14 @@ block gossip heartbeats or shutdown.
 
 The server wires `RuntimeModelHost` to its model pipeline runtime: loaded models are fetched
 and built on demand, unloading drops the pipeline snapshot until its models are assigned
-again, and live session entry points (session streams, server-draft recording streams, and
+again, and live entry points (session streams, all live recording streams, and
 conversation streams) route through `ClusterHandle::route_session` so a node only serves
-work whose required models it is primary for. Cross-node remote model execution and
-gateway forwarding are still not implemented: a client that connects to a non-owning node
-is refused until those later steps exist, and sessions fail over only when the owner drains
-or disappears and the client reconnects to a healthy eligible host.
+work whose required models it is primary for. Workers gate job claiming on the managed
+pipeline being fully loaded so a node without the pipeline does not claim and fail
+recording jobs. Cross-node remote model execution and gateway forwarding are still not
+implemented: a client that connects to a non-owning node is refused until those later
+steps exist, and sessions fail over only when the owner drains or disappears and the client
+reconnects to a healthy eligible host.
 
 ## Session affinity and recovery
 
@@ -103,9 +107,10 @@ remain unaffected.
 
 On `SIGTERM`, the server marks itself draining in the mesh before waiting for local API
 and worker tasks to finish or reach the shutdown deadline. It leaves the mesh only after
-those tasks finish or the hard deadline aborts them. A draining node keeps its models
-loaded until it leaves, and healthy peers exclude it from new placements and session
-routing.
+those tasks finish or the hard deadline aborts them, and leaving the mesh itself is also
+bounded by that hard deadline. A draining node keeps its models loaded until it leaves,
+even if a load finishes after draining starts, and healthy peers exclude it from new
+placements and session routing.
 
 ## Mesh loss and durability
 
@@ -148,7 +153,10 @@ Implemented tests cover:
   that keeps models loaded while a peer takes over, rejection of the unknown peer,
   takeover after graceful shutdown, and continued heartbeats/timeout/shutdown while a
   model load is pending;
-- server shutdown ordering that keeps cluster presence until drain tasks finish;
+- server shutdown ordering that keeps cluster presence until drain tasks finish and bounds
+  stalled mesh shutdown by the hard deadline;
+- worker claiming gated on managed pipeline readiness, mixed-version pipeline placement
+  refusal, and stream ownership refusal for session, recording, and conversation streams;
 - DNS TXT entry parsing skips malformed entries without discarding valid peers,
   incarnation replay rejection, dynamic runtime model load/unload, and config validation.
 

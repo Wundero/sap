@@ -44,8 +44,9 @@ Bootstrap peers come from:
    - Multiple TXT/SRV records for the same node merge addresses; malformed or unresolvable
      entries are skipped without discarding valid peers.
    - Results are not cached in the cluster, so a removed DNS record disappears on the next
-     tick. Left/expired peers also lose their remembered address, dynamic-join marker, and
-     incarnation history, so a node that comes and goes leaves no stale entries behind.
+     tick. Initially discovered and dynamically discovered peers are both tracked for stale
+     cleanup; left/expired peers also lose their remembered address, dynamic-join marker,
+     and incarnation history, so a node that comes and goes leaves no stale entries behind.
 
 Every gossip envelope contains an `incarnation`, monotonic `generation`, and payload
 signed with the sender's Ed25519 iroh endpoint key. Receivers reject envelopes with an
@@ -261,24 +262,33 @@ unchanged. Otherwise the gateway opens an encrypted iroh connection with its own
 - **Admission and ownership:** the owner checks the authenticated iroh requester id
   against the cluster allowlist or verifies the shared-secret `sap-forward-v1` HMAC proof
   bound to the requester and canonical request header, then runs `ForwardHandler::accept`
-  before sending `Accepted`. Refusals return structured `ForwardRefusal` values
+  before sending `Accepted`. The server handler resolves the resource and rejects missing
+  resources or sessions this node does not own during `accept`, before the gateway
+  upgrades the client socket. Refusals return structured `ForwardRefusal` values
   (`Unauthorized`, `InvalidProof`, `InvalidRequest`, `Unavailable`, `Overloaded`) and no
-  frames flow. On the owner, the handler re-checks local session ownership and validates
-  backends against the owner's pipeline/compliance settings; the gateway only checks the
-  configured compliance profiles (it need not have the pipeline loaded).
+  frames flow; an exhausted connection limit returns structured `Overloaded` before the
+  connection is closed. The handshake timeout covers request reading, `accept`, and the
+  `Accepted` response. On the owner, the handler re-checks local session ownership and
+  validates backends against the owner's pipeline/compliance settings; the gateway only
+  checks the configured compliance profiles (it need not have the pipeline loaded).
 - **Bounded streaming:** forwarded WebSocket text/binary/ping/pong/close messages use
   `ForwardLimits` (default header 64 KiB, frame 1 MiB, channel capacity 8, max 64
   connections, 10 s handshake, 300 s idle timeout reset on activity in either direction).
   Bounded channels apply backpressure to slow clients/owners; oversized headers/frames,
-  idle connections, and excess connections close with an error. Dropping either side closes
-  the encrypted connection and releases its permit.
+  idle connections, and excess connections close with an error. On client close or
+  disconnect the bridge flushes queued client→owner frames (chunks, drafts, finalize) and
+  waits bounded grace for the owner to finish before dropping the encrypted connection.
+  Dropping either side closes the link and releases its permit.
 - **Header fields:** the header carries a request id, stream kind (session/recording/
   conversation), owner tenant/app, durable resource id, `after` cursor, optional absolute
-  credential expiry, and optional user reference for quota accounting. Audio/transcripts
-  never enter gossip; only the frame payloads cross the dedicated encrypted connection.
-- **Deferred wiring:** server streaming is wired through `ForwardState`/`SessionForwardHandler`;
-  new stream kinds only need a new `ForwardKind` and handler arm. #146/#147 runtime changes
-  are not required for forwarding.
+  credential expiry, and optional user reference for quota accounting. Session streams
+  forward the caller grant's expiry and `user_ref` consistently with live recordings and
+  conversations. Audio/transcripts never enter gossip; only the frame payloads cross the
+  dedicated encrypted connection.
+- **Deferred wiring:** server streaming is wired through `ForwardState`/`SessionForwardHandler`
+  for API and worker-role nodes (worker-only nodes install state so they can own and serve
+  forwarded sessions); new stream kinds only need a new `ForwardKind` and handler arm.
+  #146/#147 runtime changes are not required for forwarding.
 
 ## Cluster metrics
 
@@ -290,9 +300,11 @@ or an admin); a single-node server returns an empty `models` map. Each entry rep
 - `loaded_copies`: copies currently advertised as loaded on fresh nodes;
 - `free_slots`: summed advertised free slots per work kind across healthy nodes;
 - `refused_work`: capacity refusals (`NodeFull`) recorded by session/remote routing, counted
-  per refusal for the affected model;
-- `moves`: placement changes after the model was first placed (replica relocation, removal,
-  or scale-out that changes the assigned node set); load changes do not increment it.
+  per refusal for the affected model; the stateless `route_and_try` helper does not record
+  metrics itself, while `SessionRouter`/`RemoteClient` production paths do;
+- `moves`: node-set changes after a model first appears in a placement plan, including
+  transitions to/from empty placement and removal from the plan (replica relocation,
+  removal, or scale-out); initial placement and load changes do not increment it.
 
 ## Session affinity and recovery
 
@@ -382,11 +394,16 @@ Implemented tests cover:
   refusal, and any-gateway forwarding of session, live recording, and conversation streams
   through the encrypted iroh link (snapshot/chunk/stop round-trip, connection reuse and
   cleanup after close);
-- forward protocol tests cover requester attribution, wrong-secret rejection before the
-  handler runs, handler refusals, allowlist acceptance, oversized header/frame limits,
-  connection caps, and idle-timeout slot release; metrics tests cover per-model copies,
-  loaded copies, free slots, refused work (including session routing refusals), and moves
-  without counting initial placement or load changes;
+- forward protocol tests cover requester attribution, wrong/missing-secret and
+  non-allowlisted rejection before the handler runs, handler refusals, allowlist
+  acceptance, oversized header/frame limits, structured `Overloaded` connection caps with
+  slot reuse after close, hanging-accept handshake timeout, and idle-timeout slot release;
+  metrics tests cover per-model copies, loaded copies, free slots, refused work (including
+  session routing refusals), removal/unplacement moves, and no moves for first placement or
+  load-only plans, plus protected metrics auth/scope/disabled/empty/cluster endpoint tests;
+- gateway forwarding tests cover owner pre-accept ownership/resource rejection, forwarded
+  session grant expiry/user reference, initial-discovery stale cleanup, and flushing queued
+  chunk/draft/finalize frames when the client closes immediately;
 - stable-name discovery with a fake resolver covers hostname TXT resolution, SRV targets
   with label/target-TXT node ids, address merging, malformed/unresolvable skipping, and
   removal of stale records; a local iroh test joins a node using a hostname TXT record

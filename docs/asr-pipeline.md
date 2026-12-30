@@ -130,6 +130,28 @@ not yet implemented, detected language confidence is `1.0` when an ASR model rep
 language; caller and inherited languages carry the same certainty until calibrated scores
 are available.
 
+## Loudness second check
+
+When earshot finds no speech in a recording or live window, the loudness second check
+estimates the steady background from the quietest tenth of 100 ms windows (five 20 ms
+frames). A background floor below `-45 dBFS` is treated as a quiet room and keeps the
+existing earshot-only behavior, so knocks in a quiet room are ignored. Over a raised floor,
+a run of at least 300 ms of windows at least `4 dB` above the floor and with at least 75%
+of 20 ms frames themselves above the floor is kept. This rejects steady noise, typing, and
+short knocks while keeping short replies such as "yes" and "no".
+
+Audio kept only by the second check is transcribed and marked with
+`FlagReason::UncertainSpeechDetection` (`flag_reasons` includes
+`uncertain_speech_detection` and `flagged_for_review` is `true`). Stock phrases models
+invent for noise-only audio ("Thank you.", "Okay.", "Bye", "You", and similar) are dropped
+only when the whole result of second-check-only audio is that phrase; audio earshot heard
+speech in is never filtered. Recordings report skipped time and loudness disagreement ranges
+in the transcript; live non-streaming sessions apply the same shared check per published
+window and report them in the provisional transcript, while streaming live sessions send
+every audio window to the model and do not drop silence. Thresholds are configurable under
+`[worker.second_check]` or `SAP_SPEECH_SECOND_CHECK_*` (see
+[platform-configuration.md](platform-configuration.md)).
+
 ## Voting
 
 The transcriber runs configured models concurrently. Consensus language is chosen by

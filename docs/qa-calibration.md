@@ -34,6 +34,12 @@ Current defaults:
 - Truncation warnings: when a service reports an output token-limit stop (for example
   chat `finish_reason = "length"`), the transcript carries a truncation warning and
   single-model review flags the utterance with `truncated_output`.
+- Second-check speech: utterances kept only by the loudness second check after earshot
+  found no speech carry `uncertain_speech_detection` and are always review-flagged,
+  regardless of threshold; `review-report --thresholds` includes them as flagged samples.
+- Loudness second-check thresholds (`[worker.second_check]` / `SAP_SPEECH_SECOND_CHECK_*`)
+  start at Hex's defaults and are not calibrated yet; tune them only on `dev` data that
+  allows `tuning`, measuring earshot-missed speech before and after and extra model time.
 
 ## Collect a run
 

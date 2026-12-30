@@ -225,6 +225,11 @@ audio_snippet_column = "audio"
   adapters remain blocked on #141/#146.
 - `SAP_WAKE_BACKEND=text|acoustic` and `SAP_WAKE_MODEL_PATH` configure wake detection.
 - `SAP_ASR_WINDOW_MS` bounds the maximum transcription segment (default 30000 ms); without a caller language, speech detection chunks are 3–10 seconds and same-language transcript results are merged up to this bound. Model weights tune ROVER.
+- Loudness second-check thresholds default to Hex's starting points (`raised_floor_db = -45.0`,
+  `margin_db = 4.0`, `min_run_ms = 300`, `loud_frame_share = 0.75`) and can be set with
+  `SAP_SPEECH_SECOND_CHECK_RAISED_FLOOR_DB`, `SAP_SPEECH_SECOND_CHECK_MARGIN_DB`,
+  `SAP_SPEECH_SECOND_CHECK_MIN_RUN_MS`, `SAP_SPEECH_SECOND_CHECK_LOUD_FRAME_SHARE` or
+  `[worker.second_check]`. Values are validated; see [asr-pipeline.md](asr-pipeline.md).
 - `SAP_QA_FLAG_THRESHOLD` or `worker.qa_flag_threshold` sets the default review threshold
   for agreement and single-model confidence flags (default `0.7`, range `0..=1`). A job,
   session, or recording `policy` may set `qa_flag_threshold` to override it for that

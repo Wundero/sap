@@ -51,15 +51,24 @@ Each utterance serializes review fields in API responses:
   language, repetition, implausible text length, truncation warning). Unknown word
   confidence alone does not flag an utterance.
 - `flag_reasons`: array of reasons: `low_agreement`, `low_word_confidence`,
-  `uncertain_language`, `repetition`, `implausible_text_length`, `truncated_output`, or
-  `unknown_word_confidence`. `unknown_word_confidence` is informational and can appear
-  when word confidence is unavailable even if `flagged_for_review` is `false`.
+  `uncertain_language`, `repetition`, `implausible_text_length`, `truncated_output`,
+  `uncertain_speech_detection`, or `unknown_word_confidence`. `unknown_word_confidence` is
+  informational and can appear when word confidence is unavailable even if
+  `flagged_for_review` is `false`. `uncertain_speech_detection` marks utterances kept only
+  by the loudness second check after earshot found no speech and always sets
+  `flagged_for_review: true`.
 - `contested_spans`: array of `{start_word, end_word, start_ms, end_ms, text, margin}`
   runs from three-model-plus consensus where word margins fell below `0.6`, or uncertain
   word runs from a single model where word confidence was low or text repeated; `margin`
   is the mean vote margin or mean word confidence respectively. Find/replace, name
   replacement, and filler removal remap surviving spans and drop spans whose words all
   disappeared.
+
+Transcripts also report `skipped_audio_ms` (total audio time not covered by speech sent to
+ASR), `speech_disagreements` (ranges where earshot heard nothing but the loudness second
+check found speech), and optional `second_check_model_ms` (extra model time spent on
+second-check-only audio). Older stored transcripts without these fields default to `0`,
+empty, and `null` respectively.
 
 The review threshold defaults to `0.7`, can be set globally with
 `SAP_QA_FLAG_THRESHOLD` or `[worker].qa_flag_threshold`, and can be overridden per job or

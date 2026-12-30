@@ -392,6 +392,30 @@ impl ValidatedPipeline {
         confidence: &ConfidenceConfig,
         second_check: &LoudnessConfig,
     ) -> Result<BuiltPipeline, ModelError> {
+        self.build_with_weights_and_settings_and_filter(
+            backends,
+            internal_token,
+            window_ms,
+            weights,
+            confidence,
+            second_check,
+            true,
+        )
+        .await
+    }
+
+    /// Builds runtime stages with filter config, review calibration, second-check thresholds, and weights.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn build_with_weights_and_settings_and_filter(
+        &self,
+        backends: &BackendRegistry,
+        internal_token: Option<&str>,
+        window_ms: u64,
+        weights: &BTreeMap<String, PathBuf>,
+        confidence: &ConfidenceConfig,
+        second_check: &LoudnessConfig,
+        filter_invented_text: bool,
+    ) -> Result<BuiltPipeline, ModelError> {
         confidence.validate().map_err(ModelError::InvalidPipeline)?;
         second_check
             .validate()
@@ -423,6 +447,8 @@ impl ValidatedPipeline {
             };
             let stage = factory.build_asr(slot.model.clone(), &options).await?;
             let stage: Box<dyn Transcriber> = stage;
+            let stage: Box<dyn Transcriber> =
+                Box::new(crate::FilteredTranscriber::new(stage, filter_invented_text));
             let stage: Box<dyn Transcriber> = match &aligner_router {
                 Some(router) => Box::new(AlignedTranscriber::with_router(stage, router.clone())),
                 None => stage,
@@ -456,8 +482,11 @@ impl ValidatedPipeline {
                     .with_confidence_config(confidence.clone()),
             )
         };
-        let chunked: Box<dyn Transcriber> =
-            Box::new(ChunkedTranscriber::new(base, window_ms).with_second_check(*second_check));
+        let chunked: Box<dyn Transcriber> = Box::new(
+            ChunkedTranscriber::new(base, window_ms)
+                .with_second_check(*second_check)
+                .with_invented_text_filter(filter_invented_text),
+        );
         let diarizer = if let Some(diarization) = &self.diarization {
             Some(build_diarizer(diarization, backends, internal_token, weights).await?)
         } else {
@@ -476,9 +505,12 @@ impl ValidatedPipeline {
                 weights_path: weights.get(&weight_key(&slot.model)).cloned(),
             };
             let stage = factory.build_asr(slot.model.clone(), &options).await?;
-            let inner: Box<dyn Transcriber> = stage;
+            let inner: Box<dyn Transcriber> =
+                Box::new(crate::FilteredTranscriber::new(stage, filter_invented_text));
             let transcriber: Box<dyn Transcriber> = Box::new(
-                ChunkedTranscriber::new(inner, window_ms).with_second_check(*second_check),
+                ChunkedTranscriber::new(inner, window_ms)
+                    .with_second_check(*second_check)
+                    .with_invented_text_filter(filter_invented_text),
             );
             shadow.push(BuiltShadowSlot {
                 model: slot.model.clone(),

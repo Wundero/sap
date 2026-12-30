@@ -238,7 +238,8 @@ pub fn trim_near_silent_edges(samples: &[f32], sample_rate: u32, keep_ms: u64) -
         if frame.is_empty() {
             return false;
         }
-        let mean_square = frame.iter().map(|sample| sample * sample).sum::<f32>() / frame.len() as f32;
+        let mean_square =
+            frame.iter().map(|sample| sample * sample).sum::<f32>() / frame.len() as f32;
         mean_square.sqrt() >= threshold
     };
     let Some(first) = frames.iter().position(|frame| is_voiced(frame)) else {
@@ -248,8 +249,8 @@ pub fn trim_near_silent_edges(samples: &[f32], sample_rate: u32, keep_ms: u64) -
         .iter()
         .rposition(|frame| is_voiced(frame))
         .unwrap_or(first);
-    let keep_samples =
-        usize::try_from(u64::from(sample_rate).saturating_mul(keep_ms) / 1000).unwrap_or(usize::MAX);
+    let keep_samples = usize::try_from(u64::from(sample_rate).saturating_mul(keep_ms) / 1000)
+        .unwrap_or(usize::MAX);
     let start = first.saturating_mul(frame_len).saturating_sub(keep_samples);
     let end = ((last + 1).saturating_mul(frame_len))
         .saturating_add(keep_samples)
@@ -477,14 +478,12 @@ mod tests {
     #[test]
     fn trim_near_silent_edges_all_silence_is_empty() {
         assert!(trim_near_silent_edges(&[], SAMPLE_RATE, 500).is_empty());
-        assert!(trim_near_silent_edges(&vec![0.0; SAMPLE_RATE as usize], SAMPLE_RATE, 500).is_empty());
         assert!(
-            trim_near_silent_edges(
-                &vec![0.0001_f32; SAMPLE_RATE as usize],
-                SAMPLE_RATE,
-                500
-            )
-            .is_empty()
+            trim_near_silent_edges(&vec![0.0; SAMPLE_RATE as usize], SAMPLE_RATE, 500).is_empty()
+        );
+        assert!(
+            trim_near_silent_edges(&vec![0.0001_f32; SAMPLE_RATE as usize], SAMPLE_RATE, 500)
+                .is_empty()
         );
     }
 

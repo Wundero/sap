@@ -27,9 +27,7 @@ pub use correction::diff_fast_vs_accurate;
 pub use echo::{EchoConfig, EchoReport, mark_echo_utterances};
 pub use filler::{CROSS_LINGUAL_DEFAULT, FillerDeletion, filler_words, remove_fillers};
 pub use find_replace::{apply_find_replace, process_text};
-pub use invented::{
-    FilteredTranscriber, filter_transcript, is_prompt_echo, prompt_echo_terms,
-};
+pub use invented::{FilteredTranscriber, filter_transcript, is_prompt_echo, prompt_echo_terms};
 pub use keyterms::{annotate_keyterms, detect_keyterm_matches, expand_keyterms};
 pub use model_assets::prepare_model_assets;
 pub use modes::{MergedRequest, ModeBundle, merge, resolve_policy};
@@ -1112,6 +1110,7 @@ pub struct ChunkedTranscriber {
     inner: Box<dyn Transcriber>,
     window_ms: u64,
     second_check: LoudnessConfig,
+    filter_invented_text: bool,
 }
 
 impl ChunkedTranscriber {
@@ -1122,6 +1121,7 @@ impl ChunkedTranscriber {
             inner,
             window_ms: window_ms.max(1000),
             second_check: LoudnessConfig::default(),
+            filter_invented_text: true,
         }
     }
 
@@ -1129,6 +1129,13 @@ impl ChunkedTranscriber {
     #[must_use]
     pub fn with_second_check(mut self, second_check: LoudnessConfig) -> Self {
         self.second_check = second_check;
+        self
+    }
+
+    /// Enables or disables invented model output filters for segments.
+    #[must_use]
+    pub fn with_invented_text_filter(mut self, enabled: bool) -> Self {
+        self.filter_invented_text = enabled;
         self
     }
 
@@ -1185,6 +1192,7 @@ impl ChunkedTranscriber {
                     &mut chunks,
                     &mut kept_ranges,
                     false,
+                    self.filter_invented_text,
                     &mut 0,
                 )
                 .await?;
@@ -1206,6 +1214,7 @@ impl ChunkedTranscriber {
                 &mut chunks,
                 &mut kept_ranges,
                 false,
+                self.filter_invented_text,
                 &mut 0,
             )
             .await?;
@@ -1223,6 +1232,7 @@ impl ChunkedTranscriber {
                 &mut chunks,
                 &mut kept_ranges,
                 false,
+                self.filter_invented_text,
                 &mut 0,
             )
             .await?;
@@ -1265,6 +1275,7 @@ impl ChunkedTranscriber {
                         &mut chunks,
                         &mut kept_ranges,
                         true,
+                        self.filter_invented_text,
                         &mut extra_model_ms,
                     )
                     .await?;
@@ -1286,6 +1297,7 @@ impl ChunkedTranscriber {
                     &mut chunks,
                     &mut kept_ranges,
                     true,
+                    self.filter_invented_text,
                     &mut extra_model_ms,
                 )
                 .await?;
@@ -1305,6 +1317,7 @@ impl ChunkedTranscriber {
                     &mut chunks,
                     &mut kept_ranges,
                     true,
+                    self.filter_invented_text,
                     &mut extra_model_ms,
                 )
                 .await?;
@@ -1354,8 +1367,12 @@ impl ChunkedTranscriber {
         }
         let total_ms = samples_to_ms(total_samples);
         let transcribed_ms = union_duration_ms(kept_ranges, total_ms);
+        let mut invented_text_removed = sap_domain::InventedTextRemovals::default();
+        for chunk in &chunks {
+            invented_text_removed.add(chunk.transcript.invented_text_removed);
+        }
         let mut transcript = Transcript {
-            invented_text_removed: Default::default(),
+            invented_text_removed,
             status: TranscriptStatus::Final,
             language: None,
             languages: Vec::new(),
@@ -1381,8 +1398,7 @@ impl ChunkedTranscriber {
             ensure_model_provenance(&mut transcript, &self.inner.models(), ModelPurpose::Asr);
         }
         Ok(transcript)
-    }
-}
+    }}
 
 #[async_trait]
 impl Transcriber for ChunkedTranscriber {
@@ -1422,6 +1438,7 @@ impl Transcriber for ChunkedTranscriber {
             "inner": self.inner.model_identity(),
             "window_ms": self.window_ms,
             "second_check": loudness_identity(&self.second_check),
+            "filter_invented_text": self.filter_invented_text,
         })
     }
 
@@ -1443,6 +1460,10 @@ impl Transcriber for ChunkedTranscriber {
         policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
         let mut transcript = self.inner.transcribe_source(url, policy).await?;
+        if self.filter_invented_text {
+            let keyterms = crate::modes::resolve(policy).keyterms;
+            crate::invented::filter_transcript(&mut transcript, keyterms.as_deref(), false);
+        }
         ensure_model_provenance(&mut transcript, &self.inner.models(), ModelPurpose::Asr);
         Ok(transcript)
     }
@@ -1542,6 +1563,15 @@ fn resolve_chunk_languages(
     assignments
 }
 
+fn has_invented_text_flag(utterance: &Utterance) -> bool {
+    utterance.flag_reasons.iter().any(|reason| {
+        matches!(
+            reason,
+            sap_domain::FlagReason::PromptEcho | sap_domain::FlagReason::SubtitleCredit
+        )
+    })
+}
+
 fn finalize_segment(
     chunks: &mut [ChunkResult],
     assignments: &[Option<LanguageAssignment>],
@@ -1549,6 +1579,7 @@ fn finalize_segment(
     utterances: &mut Vec<Utterance>,
 ) {
     let mut parts = Vec::new();
+    let mut tombstones = Vec::new();
     for (position, index) in segment.iter().enumerate() {
         let assignment = assignments.get(*index).and_then(Clone::clone);
         let overlap_end = position
@@ -1573,12 +1604,15 @@ fn finalize_segment(
             }
             if !utterance.text.trim().is_empty() || !utterance.words.is_empty() {
                 parts.push(utterance);
+            } else if has_invented_text_flag(&utterance) {
+                tombstones.push(utterance);
             }
         }
     }
     if let Some(merged) = merge_segment_utterances(parts) {
         utterances.push(merged);
     }
+    utterances.extend(tombstones);
 }
 
 fn trim_overlapping_prefix(utterance: &mut Utterance, previous_end_ms: u64) {
@@ -1963,6 +1997,7 @@ async fn transcribe_and_collect(
     chunks: &mut Vec<ChunkResult>,
     kept_ranges: &mut Vec<(u64, u64)>,
     second_check: bool,
+    filter_invented_text: bool,
     extra_model_ms: &mut u64,
 ) -> Result<(), TranscribeError> {
     let chunk_index = *index;
@@ -1977,6 +2012,8 @@ async fn transcribe_and_collect(
         models,
         provenance,
         warnings,
+        second_check,
+        filter_invented_text,
     )
     .await?;
     if let Some(started) = started {
@@ -2015,6 +2052,8 @@ async fn transcribe_detection_chunk(
     models: &Value,
     provenance: &mut Vec<sap_domain::ModelProvenance>,
     warnings: &mut Vec<String>,
+    second_check: bool,
+    filter_invented_text: bool,
 ) -> Result<Transcript, TranscribeError> {
     let mut part =
         if let Some(stages) = stages {
@@ -2042,6 +2081,10 @@ async fn transcribe_detection_chunk(
             )
             .await?;
         offset_transcript(&mut fresh, chunk.start_ms);
+        if filter_invented_text {
+            let keyterms = crate::modes::resolve(policy).keyterms;
+            crate::invented::filter_transcript(&mut fresh, keyterms.as_deref(), second_check);
+        }
         if let Some(stages) = stages {
             let value = serde_json::to_value(&fresh).map_err(|error| {
                 TranscribeError(format!("cannot encode ASR segment result: {error}"))
@@ -2055,6 +2098,10 @@ async fn transcribe_detection_chunk(
     let Some(mut part) = part else {
         return Err(TranscribeError::new("missing ASR segment result"));
     };
+    if filter_invented_text && second_check {
+        let keyterms = crate::modes::resolve(policy).keyterms;
+        crate::invented::filter_transcript(&mut part, keyterms.as_deref(), true);
+    }
     ensure_model_provenance(&mut part, &inner.models(), ModelPurpose::Asr);
     merge_model_provenance(provenance, std::mem::take(&mut part.model_provenance));
     push_unique(warnings, std::mem::take(&mut part.warnings));
@@ -2344,9 +2391,27 @@ impl ReviewFlagTranscriber {
                     word.confidence = None;
                 }
             }
-            let uncertain_detection = utterance
+            let preserved: Vec<sap_domain::FlagReason> = utterance
                 .flag_reasons
-                .contains(&sap_domain::FlagReason::UncertainSpeechDetection);
+                .iter()
+                .copied()
+                .filter(|reason| {
+                    matches!(
+                        reason,
+                        sap_domain::FlagReason::UncertainSpeechDetection
+                            | sap_domain::FlagReason::PromptEcho
+                            | sap_domain::FlagReason::SubtitleCredit
+                    )
+                })
+                .collect();
+            let forced_flag = preserved.iter().any(|reason| {
+                matches!(
+                    reason,
+                    sap_domain::FlagReason::UncertainSpeechDetection
+                        | sap_domain::FlagReason::PromptEcho
+                        | sap_domain::FlagReason::SubtitleCredit
+                )
+            });
             let review = score_single_model_utterance(
                 utterance,
                 &model,
@@ -2356,12 +2421,12 @@ impl ReviewFlagTranscriber {
                 policy.qa_flag_threshold,
             );
             utterance.confidence_score = review.confidence_score;
-            utterance.flagged_for_review = review.flagged || uncertain_detection;
+            utterance.flagged_for_review = review.flagged || forced_flag;
             let mut reasons = review.reasons;
-            if uncertain_detection
-                && !reasons.contains(&sap_domain::FlagReason::UncertainSpeechDetection)
-            {
-                reasons.push(sap_domain::FlagReason::UncertainSpeechDetection);
+            for reason in preserved {
+                if !reasons.contains(&reason) {
+                    reasons.push(reason);
+                }
             }
             utterance.flag_reasons = reasons;
             utterance.contested_spans = review
@@ -8411,5 +8476,124 @@ mod tests {
                 sap_domain::FlagReason::Repetition
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn chunked_transcriber_filters_prompt_echo_segments_and_counts_them() {
+        let wav = pcm16k_to_wav(&speech_pcm(1)).unwrap();
+        let (inner, _) = stub(vec!["alpha", "alpha"], Some("en"), Some(QWEN3_LANGUAGES));
+        let policy = TranscribePolicy {
+            keyterms: Some(vec![sap_domain::KeytermEntry::Plain("alpha".into())]),
+            ..TranscribePolicy::default()
+        };
+        let result = ChunkedTranscriber::new(Box::new(inner), 30_000)
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &policy,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.utterances.len(), 1);
+        assert!(result.utterances[0].text.is_empty());
+        assert!(result.utterances[0].flagged_for_review);
+        assert!(
+            result.utterances[0]
+                .flag_reasons
+                .contains(&sap_domain::FlagReason::PromptEcho)
+        );
+        assert_eq!(result.invented_text_removed.prompt_echo, 1);
+    }
+
+    #[tokio::test]
+    async fn chunked_transcriber_filter_can_be_disabled() {
+        let wav = pcm16k_to_wav(&speech_pcm(1)).unwrap();
+        let (inner, _) = stub(vec!["alpha", "alpha"], Some("en"), Some(QWEN3_LANGUAGES));
+        let policy = TranscribePolicy {
+            keyterms: Some(vec![sap_domain::KeytermEntry::Plain("alpha".into())]),
+            ..TranscribePolicy::default()
+        };
+        let result = ChunkedTranscriber::new(Box::new(inner), 30_000)
+            .with_invented_text_filter(false)
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &policy,
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.utterances[0].text, "alpha alpha");
+        assert!(result.invented_text_removed.is_empty());
+    }
+    #[tokio::test]
+    async fn no_speech_audio_evaluation_reports_text_before_and_after_filter() {
+        let pcm = noisy_phrase_pcm(400);
+        let wav = pcm16k_to_wav(&pcm).unwrap();
+        let audio = AudioInput {
+            bytes: &wav,
+            media_type: "audio/wav",
+        };
+        let report = |label: &str, before: &str, after: &str, reason| {
+            (
+                label.to_owned(),
+                before.to_owned(),
+                after.to_owned(),
+                reason,
+            )
+        };
+
+        let policy = TranscribePolicy {
+            keyterms: Some(vec![sap_domain::KeytermEntry::Plain("alpha".into())]),
+            ..TranscribePolicy::default()
+        };
+        let (inner, _) = stub(vec!["alpha", "alpha"], Some("en"), Some(QWEN3_LANGUAGES));
+        let before = ChunkedTranscriber::new(Box::new(inner), 30_000)
+            .with_invented_text_filter(false)
+            .transcribe(audio, &policy)
+            .await
+            .unwrap();
+        let (inner, _) = stub(vec!["alpha", "alpha"], Some("en"), Some(QWEN3_LANGUAGES));
+        let after = ChunkedTranscriber::new(Box::new(inner), 30_000)
+            .transcribe(audio, &policy)
+            .await
+            .unwrap();
+        let echo = report(
+            "prompt_echo",
+            &before.utterances[0].text,
+            &after.utterances[0].text,
+            after.utterances[0].flag_reasons[0],
+        );
+        assert_eq!(echo.1, "alpha alpha");
+        assert_eq!(echo.2, "");
+        assert_eq!(echo.3, sap_domain::FlagReason::PromptEcho);
+        assert!(before.invented_text_removed.is_empty());
+        assert_eq!(after.invented_text_removed.prompt_echo, 1);
+
+        let words = vec!["Hello.", "Subtitles", "by", "the", "Amara.org", "community"];
+        let (inner, _) = stub(words.clone(), Some("en"), Some(QWEN3_LANGUAGES));
+        let before = ChunkedTranscriber::new(Box::new(inner), 30_000)
+            .with_invented_text_filter(false)
+            .transcribe(audio, &TranscribePolicy::default())
+            .await
+            .unwrap();
+        let (inner, _) = stub(words, Some("en"), Some(QWEN3_LANGUAGES));
+        let after = ChunkedTranscriber::new(Box::new(inner), 30_000)
+            .transcribe(audio, &TranscribePolicy::default())
+            .await
+            .unwrap();
+        let credit = report(
+            "subtitle_credit",
+            &before.utterances[0].text,
+            &after.utterances[0].text,
+            after.utterances[0].flag_reasons[0],
+        );
+        assert_eq!(credit.1, "Hello. Subtitles by the Amara.org community");
+        assert_eq!(credit.2, "Hello.");
+        assert_eq!(credit.3, sap_domain::FlagReason::SubtitleCredit);
+        assert_eq!(after.invented_text_removed.subtitle_credit, 1);
     }
 }

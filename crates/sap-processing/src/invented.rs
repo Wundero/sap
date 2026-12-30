@@ -2,13 +2,14 @@
 
 use std::sync::OnceLock;
 
-use sap_domain::{
-    FlagReason, InventedTextRemovals, KeytermEntry, Transcript, Utterance,
-};
+use sap_domain::{FlagReason, InventedTextRemovals, KeytermEntry, Transcript, Utterance};
 use serde::Deserialize;
 
 use crate::rewrite::{TextEdit, apply_utterance_edits};
-use crate::{AudioInput, TranscribeError, TranscribePolicy, Transcriber, TranscriptionOutput, expand_keyterms, modes};
+use crate::{
+    AudioInput, TranscribeError, TranscribePolicy, Transcriber, TranscriptionOutput,
+    expand_keyterms, modes,
+};
 
 const FILTER_VERSION: u32 = 1;
 const CREDITS_JSON: &str = include_str!("../data/subtitle_credits.json");
@@ -173,7 +174,13 @@ fn normalize_spoken(text: &str) -> String {
 fn normalize_chunk(text: &str) -> String {
     let replaced: String = text
         .chars()
-        .map(|character| if is_separator(character) { ' ' } else { character })
+        .map(|character| {
+            if is_separator(character) {
+                ' '
+            } else {
+                character
+            }
+        })
         .collect();
     normalize_spoken(&replaced)
 }
@@ -323,9 +330,9 @@ fn add_flag(utterance: &mut Utterance, reason: FlagReason) {
 
 fn remap_keyterms_after_trailing_delete(utterance: &mut Utterance, kept_chars: usize) {
     let kept = i32::try_from(kept_chars).unwrap_or(i32::MAX);
-    utterance.keyterms.retain(|entry| {
-        entry.end_index <= kept && entry.start_index < entry.end_index
-    });
+    utterance
+        .keyterms
+        .retain(|entry| entry.end_index <= kept && entry.start_index < entry.end_index);
 }
 
 fn filter_utterance(
@@ -345,10 +352,7 @@ fn filter_utterance(
     }
     if let Some(kept_chars) = strip_credit_at_end(&utterance.text, no_speech_evidence) {
         let total_chars = utterance.text.chars().count();
-        apply_utterance_edits(
-            utterance,
-            &[TextEdit::new(kept_chars, total_chars, "")],
-        );
+        apply_utterance_edits(utterance, &[TextEdit::new(kept_chars, total_chars, "")]);
         remap_keyterms_after_trailing_delete(utterance, kept_chars);
         add_flag(utterance, FlagReason::SubtitleCredit);
         removals.subtitle_credit = 1;
@@ -407,11 +411,7 @@ impl FilteredTranscriber {
         Self { inner, enabled }
     }
 
-    fn apply(
-        &self,
-        mut transcript: Transcript,
-        policy: &TranscribePolicy,
-    ) -> Transcript {
+    fn apply(&self, mut transcript: Transcript, policy: &TranscribePolicy) -> Transcript {
         if self.enabled {
             let keyterms = modes::resolve(policy).keyterms;
             filter_transcript(&mut transcript, keyterms.as_deref(), false);
@@ -695,7 +695,10 @@ mod tests {
         assert_eq!((u.words[0].start_ms, u.words[0].end_ms), (0, 142));
         assert_eq!((u.words[1].start_ms, u.words[1].end_ms), (142, 284));
         assert_eq!(u.keyterms.len(), 1);
-        assert_eq!((u.keyterms[0].start_index, u.keyterms[0].end_index), (6, 11));
+        assert_eq!(
+            (u.keyterms[0].start_index, u.keyterms[0].end_index),
+            (6, 11)
+        );
         assert!(u.flagged_for_review);
         assert!(u.flag_reasons.contains(&FlagReason::SubtitleCredit));
     }
@@ -747,13 +750,19 @@ mod tests {
         let mut heard = make_transcript(vec![utterance(norwegian, &[])]);
         assert!(filter_transcript(&mut heard, None, false).is_empty());
         let mut silent = make_transcript(vec![utterance(norwegian, &[])]);
-        assert_eq!(filter_transcript(&mut silent, None, true).subtitle_credit, 1);
+        assert_eq!(
+            filter_transcript(&mut silent, None, true).subtitle_credit,
+            1
+        );
         assert_eq!(silent.utterances[0].text, "Møtet er flyttet.");
     }
 
     #[test]
     fn no_speech_evidence_can_come_from_utterance_flag() {
-        let mut u = utterance("Toplantı yarına kaldı. İzlediğiniz için teşekkür ederim.", &[]);
+        let mut u = utterance(
+            "Toplantı yarına kaldı. İzlediğiniz için teşekkür ederim.",
+            &[],
+        );
         u.flag_reasons.push(FlagReason::UncertainSpeechDetection);
         u.flagged_for_review = true;
         let mut transcript = make_transcript(vec![u]);
@@ -764,11 +773,11 @@ mod tests {
 
     #[test]
     fn chinese_subtitle_credit_is_removed_only_at_end() {
-        let mut transcript = make_transcript(vec![utterance(
-            "会议改到明天。谢谢观看。",
-            &[],
-        )]);
-        assert_eq!(filter_transcript(&mut transcript, None, false).subtitle_credit, 1);
+        let mut transcript = make_transcript(vec![utterance("会议改到明天。谢谢观看。", &[])]);
+        assert_eq!(
+            filter_transcript(&mut transcript, None, false).subtitle_credit,
+            1
+        );
         assert_eq!(transcript.utterances[0].text, "会议改到明天。");
 
         let mut mid = make_transcript(vec![utterance("谢谢观看我们的产品演示。", &[])]);
@@ -795,7 +804,15 @@ mod tests {
     async fn filtered_transcriber_honors_off_switch() {
         let raw = make_transcript(vec![utterance(
             "alpha alpha. Subtitles by the Amara.org community",
-            &["alpha", " alpha.", " Subtitles", " by", " the", " Amara.org", " community"],
+            &[
+                "alpha",
+                " alpha.",
+                " Subtitles",
+                " by",
+                " the",
+                " Amara.org",
+                " community",
+            ],
         )]);
         let policy = TranscribePolicy {
             keyterms: Some(keyterms(&["alpha"])),
@@ -805,7 +822,12 @@ mod tests {
             bytes: &[],
             media_type: "audio/wav",
         };
-        let disabled = FilteredTranscriber::new(Box::new(StubTranscriber { transcript: raw.clone() }), false);
+        let disabled = FilteredTranscriber::new(
+            Box::new(StubTranscriber {
+                transcript: raw.clone(),
+            }),
+            false,
+        );
         let result = disabled.transcribe(audio, &policy).await.unwrap();
         assert_eq!(result.utterances[0].text, raw.utterances[0].text);
         assert!(result.invented_text_removed.is_empty());

@@ -111,6 +111,25 @@ async fn child_kill_restarts_and_retries_clip() {
 }
 
 #[tokio::test]
+async fn aborted_child_restarts_and_retries_clip() {
+    let temp = TempDir::new().unwrap();
+    let log = temp.path().join("child.log");
+    let supervisor = GpuSupervisor::new(config(&log, &[]));
+    supervisor.ensure_model(spec()).await.unwrap();
+    let transcript = supervisor
+        .transcribe("asr", b"ABORT_ONCE".to_vec(), ClipPolicy::default())
+        .await
+        .unwrap();
+    assert_eq!(clip_text(&transcript), "ok");
+    assert_eq!(log_count(&log, "action abort-once"), 2);
+    let health = supervisor.health_snapshot();
+    assert!(health.healthy);
+    assert_eq!(health.crashes_total, 1);
+    assert_eq!(health.restarts_total, 1);
+    supervisor.shutdown().await;
+}
+
+#[tokio::test]
 async fn batch_crash_retries_clips_individually_and_isolates_bad_clip() {
     let temp = TempDir::new().unwrap();
     let log = temp.path().join("child.log");

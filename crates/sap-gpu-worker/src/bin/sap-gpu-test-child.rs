@@ -72,6 +72,14 @@ impl Engine for FakeEngine {
             }
             return Ok(transcript("ok", clip));
         }
+        if contains_marker(&clip.audio, b"ABORT_ONCE") {
+            let prior = self.count("action abort-once");
+            self.append("action abort-once");
+            if prior == 0 {
+                std::process::abort();
+            }
+            return Ok(transcript("ok", clip));
+        }
         if contains_marker(&clip.audio, b"KILL_ONCE") {
             let prior = self.count("action kill-once");
             self.append("action kill-once");

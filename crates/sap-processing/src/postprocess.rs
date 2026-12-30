@@ -46,7 +46,8 @@ pub fn postprocess_with(
 }
 
 /// Runs keyterm annotation, find/replace, and optional filler removal with
-/// explicit merged inputs and the transcript's detected language.
+/// explicit merged inputs, using each utterance's language falling back to the
+/// transcript language for legacy transcripts.
 ///
 /// When all inputs are absent or empty and filler removal is off this is a
 /// no-op and leaves existing transcript annotations untouched.
@@ -61,8 +62,12 @@ pub fn postprocess_with_filler(
     if !has_keyterms && !has_find_replace && !filter_filler_words {
         return;
     }
-    let language = transcript.language.clone();
+    let transcript_language = transcript.language.clone();
     for utterance in &mut transcript.utterances {
+        let language = utterance
+            .language
+            .clone()
+            .or_else(|| transcript_language.clone());
         process_utterance_with_filler(
             utterance,
             keyterms,
@@ -610,5 +615,52 @@ mod tests {
         let mut transcript = transcript("I like it like that");
         postprocess_transcript(&mut transcript, &policy);
         assert_eq!(transcript.utterances[0].text, "I like it like that");
+    }
+    #[test]
+    fn filler_and_postprocess_use_utterance_language_not_transcript_language() {
+        let policy = TranscribePolicy {
+            filter_filler_words: true,
+            keyterms: Some(vec![KeytermEntry::Plain("hello".into())]),
+            ..TranscribePolicy::default()
+        };
+        let mut transcript = transcript("um hello");
+        transcript.language = Some("fr".into());
+        transcript.utterances[0].language = Some("en".into());
+        transcript.utterances[0].language_source = Some(sap_domain::LanguageSource::Detected);
+        transcript.utterances.push(Utterance {
+            id: uuid::Uuid::new_v4(),
+            start_ms: 1_000,
+            end_ms: 2_000,
+            text: "euh bonjour".into(),
+            speaker: None,
+            words: Vec::new(),
+            keyterms: Vec::new(),
+            agreement_score: None,
+            flagged_for_review: false,
+            contested_spans: Vec::new(),
+            language: Some("fr".into()),
+            language_confidence: Some(1.0),
+            language_source: Some(sap_domain::LanguageSource::Detected),
+        });
+        transcript.utterances.push(Utterance {
+            id: uuid::Uuid::new_v4(),
+            start_ms: 2_000,
+            end_ms: 3_000,
+            text: "euh fallback".into(),
+            speaker: None,
+            words: Vec::new(),
+            keyterms: Vec::new(),
+            agreement_score: None,
+            flagged_for_review: false,
+            contested_spans: Vec::new(),
+            language: None,
+            language_confidence: None,
+            language_source: None,
+        });
+        postprocess_transcript(&mut transcript, &policy);
+        assert_eq!(transcript.utterances[0].text, "hello");
+        assert_eq!(transcript.utterances[0].keyterms.len(), 1);
+        assert_eq!(transcript.utterances[1].text, "bonjour");
+        assert_eq!(transcript.utterances[2].text, "fallback");
     }
 }

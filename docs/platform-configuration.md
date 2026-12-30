@@ -100,8 +100,10 @@ restart_backoff_ms = 100
 asr_url = "http://onnx-whisper:8081" # Whisper, weight 0.8
 asr_tertiary_url = "http://onnx-parakeet:8084" # Parakeet, weight 1.0
 asr_window_ms = 30000
-qa_flag_threshold = 0.7 # default review threshold for agreement/confidence, 0..=1
-echo_max_delay_ms = 500 # max remote-to-local delay searched for echo
+asr_batch_size = 4 # max clips per model batch (SAP_ASR_BATCH_SIZE, 1..=64)
+asr_batch_wait_ms = 20 # max wait to fill a batch (SAP_ASR_BATCH_WAIT_MS, <=10000)
+asr_max_parallel_segments = 8 # in-flight segments per recording (SAP_ASR_MAX_PARALLEL_SEGMENTS)
+qa_flag_threshold = 0.7 # default review threshold for agreement/confidence, 0..=1echo_max_delay_ms = 500 # max remote-to-local delay searched for echo
 echo_max_level_db = -10.0 # echo must be at least this much quieter than remote
 echo_max_residual_ratio = 0.25 # max local energy left unexplained by delayed remote audio
 echo_min_envelope_correlation = 0.7 # min centered log-envelope correlation
@@ -247,6 +249,15 @@ audio_snippet_column = "audio"
   adapters remain blocked on #141/#146.
 - `SAP_WAKE_BACKEND=text|acoustic` and `SAP_WAKE_MODEL_PATH` configure wake detection.
 - `SAP_ASR_WINDOW_MS` bounds the maximum transcription segment (default 30000 ms); without a caller language, speech detection chunks are 3–10 seconds and same-language transcript results are merged up to this bound. Model weights tune ROVER.
+- `worker.asr_batch_size`/`SAP_ASR_BATCH_SIZE` (1..=64), `worker.asr_batch_wait_ms`/
+  `SAP_ASR_BATCH_WAIT_MS` (0..=10000; 0 dispatches immediately), and
+  `worker.asr_max_parallel_segments`/`SAP_ASR_MAX_PARALLEL_SEGMENTS` (1..=256) configure
+  mixed-recording segment batching. Batches group by tenant/app isolation key, identical
+  policy and similar length, rotate fairly across groups, adapt down on out-of-memory
+  errors and recover after successful full batches, and keep queued audio and in-flight
+  segment bytes bounded. The GPU supervisor splits child requests under the protocol
+  frame cap. Keep GPU worker concurrency above 1 (Helm default 4) so concurrent
+  recordings can share batches; Helm uses null checks so a configured `0` wait is kept.
 - Loudness second-check thresholds default to Hex's starting points (`raised_floor_db = -45.0`,
   `margin_db = 4.0`, `min_run_ms = 300`, `loud_frame_share = 0.75`) and can be set with
   `SAP_SPEECH_SECOND_CHECK_RAISED_FLOOR_DB`, `SAP_SPEECH_SECOND_CHECK_MARGIN_DB`,
@@ -264,8 +275,7 @@ audio_snippet_column = "audio"
   `capabilities.word_confidence` (or direct client model metadata), not the model name;
   unavailable confidence produces `confidence_score: null` and reason
   `unknown_word_confidence` without flagging on its own. Defaults are starting points and
-  require corpus calibration; see [qa-calibration.md](qa-calibration.md).
-- `SAP_ECHO_MAX_DELAY_MS` (default `500`, max `5000`), `SAP_ECHO_MAX_LEVEL_DB` (default
+  require corpus calibration; see [qa-calibration.md](qa-calibration.md).- `SAP_ECHO_MAX_DELAY_MS` (default `500`, max `5000`), `SAP_ECHO_MAX_LEVEL_DB` (default
   `-10`, range `-60..=0`), `SAP_ECHO_MAX_RESIDUAL_RATIO` (default `0.25`, range `0..=1`),
   `SAP_ECHO_MIN_ENVELOPE_CORRELATION` (default `0.7`, range `0..=1`),
   `SAP_ECHO_MIN_TEXT_SIMILARITY` (default `0.8`, range `0..=1`), and
@@ -369,7 +379,9 @@ audio_snippet_column = "audio"
   `503 gpu worker unhealthy` when the GPU child circuit breaker is open. `GET /metrics`
   (public, no bearer token) exposes Prometheus metrics including `sap_gpu_healthy`,
   `sap_gpu_model_ready{model,version,precision,backend}`, crash/restart counters, request
-  counters, and the last measured child restart duration. Set `SAP_HEALTH_BIND` (or
+  batch counters (`sap_gpu_batch_requests_total`, `sap_gpu_clips_total`,
+  `sap_gpu_batch_max_clips`), and the last measured child restart duration. Set
+  `SAP_HEALTH_BIND` (or
   `server.health_bind`) on worker-only processes to expose the same `/health`, `/ready`,
   and `/metrics` endpoints without the API role.
 - `SAP_AUTH_MODE` defaults to `api_key`; every `/v1/*` route except `/health`,

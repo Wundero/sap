@@ -57,7 +57,14 @@ size_bytes = 123456789
 - `backend = "transcribe_cpp"` selects the crash-isolated shared GPU worker. These
   manifests must declare `precision`, `gpu_memory_mb > 0`, and a `.gguf` weight filename;
   weights are still pinned by the manifest SHA-256 and cached by the existing verifier.
-  Configure all models hosted on one machine in that machine's pipeline. At worker
+  The loaded model architecture (`Model::arch()` from the GGUF, not the manifest label)
+  selects how clips are batched: `qwen3_asr`, `parakeet`, `granite_speech`, `voxtral`,
+  `canary` and `moonshine` use the full batched path; `cohere_asr`/`cohere_v2` and
+  `whisper` batch the decoder while running the encoder per utterance/clip; unknown
+  architectures run clips serially in the child. Truncated/repetition-stopped decodes keep
+  their partial transcript plus warning in both single and batch paths instead of failing
+  the job. Configure all
+  models hosted on one machine in that machine's pipeline. At worker
   startup SAP checks the summed `gpu_memory_mb` against detected GPU memory (or
   `[gpu_worker] gpu_memory_mb` / `SAP_GPU_MEMORY_MB`) and refuses to start with the model
   list and required/available MiB when they do not fit.

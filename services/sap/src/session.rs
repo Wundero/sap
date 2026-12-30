@@ -470,6 +470,66 @@ fn filter_live_transcript_and_completed(
     }
 }
 
+struct TrackAudioCache {
+    store: sap_store::Store,
+    audio_store: Arc<dyn sap_audio_store::AudioStore>,
+    owner: ResourceOwner,
+    session_id: SessionId,
+    stream_id: u16,
+    channel_index: u16,
+}
+
+impl TrackAudioCache {
+    async fn write_segment(&self, start_sample: u64, samples: &[i16]) -> Result<(), String> {
+        if samples.is_empty() {
+            return Ok(());
+        }
+        let sample_count = u64::try_from(samples.len()).map_err(|error| error.to_string())?;
+        let end_sample = start_sample
+            .checked_add(sample_count)
+            .ok_or_else(|| "cache sample offset overflow".to_owned())?;
+        let key = format!(
+            "sessions/{}/cache/{}/{}/{start_sample:020}.pcm",
+            self.session_id, self.stream_id, self.channel_index
+        );
+        let mut bytes = Vec::with_capacity(samples.len().saturating_mul(2));
+        for sample in samples {
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+        let mut reader: &[u8] = &bytes;
+        let stored = self
+            .audio_store
+            .put(&key, &mut reader)
+            .await
+            .map_err(|error| error.to_string())?;
+        let size_bytes = i64::try_from(stored.size).map_err(|error| error.to_string())?;
+        match self
+            .store
+            .add_session_audio_cache_segment(
+                self.owner,
+                self.session_id,
+                self.stream_id,
+                self.channel_index,
+                start_sample,
+                end_sample,
+                &key,
+                size_bytes,
+            )
+            .await
+        {
+            Ok(true) => Ok(()),
+            Ok(false) => {
+                let _ = self.audio_store.delete(&key).await;
+                Err("session audio cache segment was not recorded".into())
+            }
+            Err(error) => {
+                let _ = self.audio_store.delete(&key).await;
+                Err(error.to_string())
+            }
+        }
+    }
+}
+
 struct LiveTrack {
     spool_path: std::path::PathBuf,
     spool: Option<tokio::fs::File>,
@@ -481,6 +541,7 @@ struct LiveTrack {
     utterance: Option<usize>,
     next_utterance_start_ms: u64,
     last_audited_removals: sap_domain::InventedTextRemovals,
+    cache: Option<TrackAudioCache>,
 }
 
 impl LiveTrack {
@@ -595,6 +656,9 @@ pub(crate) struct LiveSession {
     pipeline: Option<Arc<BuiltPipeline>>,
     transcriber: Option<Arc<dyn Transcriber>>,
     tracks: HashMap<TrackKey, LiveTrack>,
+    store: sap_store::Store,
+    audio_store: Option<Arc<dyn sap_audio_store::AudioStore>>,
+    cache_enabled: bool,
 }
 
 impl Drop for LiveSession {
@@ -767,6 +831,9 @@ impl LiveSession {
         }
         let mut keys: std::collections::BTreeSet<TrackKey> = grouped.keys().copied().collect();
         keys.extend(progress.keys().copied());
+        let cache_enabled =
+            sap_domain::RollingCorrectionConfig::from_policy(&record.policy).enabled;
+        let audio_store = state.audio_stores.get(&record.destination);
         let mut tracks = HashMap::new();
         for key in keys {
             let (mut transcript, stored_processed) = progress.remove(&key).unwrap_or((
@@ -807,7 +874,6 @@ impl LiveSession {
                 .into_iter()
                 .map(|chunk| chunk.object_key)
                 .collect();
-            let audio_store = state.audio_stores.get(&record.destination);
             let (decoder, pending_pcm) = restore_track_stream(
                 audio_store.as_deref(),
                 &chunk_keys,
@@ -816,6 +882,18 @@ impl LiveSession {
             )
             .await?;
             let base_ms = samples_to_ms(processed_samples);
+            let cache = if cache_enabled {
+                audio_store.as_ref().map(|audio_store| TrackAudioCache {
+                    store: state.store.clone(),
+                    audio_store: Arc::clone(audio_store),
+                    owner,
+                    session_id: record.id,
+                    stream_id: key.0,
+                    channel_index: key.1,
+                })
+            } else {
+                None
+            };
             tracks.insert(
                 key,
                 LiveTrack {
@@ -829,6 +907,7 @@ impl LiveSession {
                     session: None,
                     utterance: None,
                     next_utterance_start_ms: base_ms,
+                    cache,
                 },
             );
         }
@@ -839,6 +918,9 @@ impl LiveSession {
             pipeline,
             transcriber,
             tracks,
+            store: state.store.clone(),
+            audio_store,
+            cache_enabled,
         })
     }
 
@@ -854,6 +936,20 @@ impl LiveSession {
             let spool = tokio::fs::File::create(&spool_path)
                 .await
                 .map_err(|error| error.to_string())?;
+            let cache = if self.cache_enabled {
+                self.audio_store
+                    .as_ref()
+                    .map(|audio_store| TrackAudioCache {
+                        store: self.store.clone(),
+                        audio_store: Arc::clone(audio_store),
+                        owner: self.owner,
+                        session_id: self.record.id,
+                        stream_id: key.0,
+                        channel_index: key.1,
+                    })
+            } else {
+                None
+            };
             self.tracks.insert(
                 key,
                 LiveTrack {
@@ -879,6 +975,7 @@ impl LiveSession {
                     session: None,
                     utterance: None,
                     next_utterance_start_ms: 0,
+                    cache,
                 },
             );
         }
@@ -1095,6 +1192,12 @@ impl LiveSession {
             &transcriber.models(),
             ModelPurpose::Asr,
         );
+        let cache_start = track.processed_samples;
+        if let Some(cache) = &track.cache
+            && let Err(error) = cache.write_segment(cache_start, &new_pcm).await
+        {
+            tracing::debug!(%error, "live decoded audio cache write failed");
+        }
         track.transcript.status = TranscriptStatus::Provisional;
         track.processed_samples = end_samples;
         let transcript = track.transcript.clone();
@@ -1388,6 +1491,7 @@ mod tests {
             utterance: None,
             next_utterance_start_ms: 0,
             last_audited_removals: Default::default(),
+            cache: None,
         };
         for chunk in compressed.chunks(2048) {
             track.push_encoded(chunk).await;

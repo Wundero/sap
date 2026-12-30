@@ -163,7 +163,7 @@ impl StreamingLoudnessDetector {
 }
 
 fn segments_from_levels(levels: &[f32], config: &LoudnessConfig) -> Vec<SpeechSegment> {
-    if levels.len() < WINDOW_FRAMES + run_frames(config) {
+    if levels.len() < WINDOW_FRAMES + run_frames(config) - 1 {
         return Vec::new();
     }
     let windows: Vec<f32> = levels
@@ -199,7 +199,7 @@ fn segments_from_levels(levels: &[f32], config: &LoudnessConfig) -> Vec<SpeechSe
             if loud as f32 >= frames.len() as f32 * config.loud_frame_share {
                 segments.push(SpeechSegment {
                     start: start as f64 * FRAME_SECONDS,
-                    end: (start + run) as f64 * FRAME_SECONDS,
+                    end: frames_end as f64 * FRAME_SECONDS,
                 });
             }
         }
@@ -320,6 +320,38 @@ mod tests {
                 .detect_speech(&audio(samples))
                 .is_empty()
         );
+    }
+
+    fn constant(ms: usize, level_db: f32) -> Vec<f32> {
+        let amplitude = 10_f32.powf(level_db / 20.0);
+        vec![amplitude; ms * 16]
+    }
+
+    #[test]
+    fn voiced_segment_covers_full_loud_window_geometry() {
+        let mut samples = constant(300, -35.0);
+        samples.extend(constant(400, -30.0));
+        samples.extend(constant(300, -35.0));
+        let segments = LoudnessSpeechDetector::default().detect_speech(&audio(samples));
+        assert_eq!(segments.len(), 1, "{segments:?}");
+        assert!((segments[0].start - 0.28).abs() < 1e-6, "{segments:?}");
+        assert!((segments[0].end - 0.72).abs() < 1e-6, "{segments:?}");
+        assert!(
+            ((segments[0].end - segments[0].start) - 0.44).abs() < 1e-6,
+            "{segments:?}"
+        );
+    }
+
+    #[test]
+    fn three_hundred_ms_short_reply_is_kept() {
+        let mut samples = constant(600, -35.0);
+        samples.extend(constant(300, -29.0));
+        samples.extend(constant(600, -35.0));
+        let segments = LoudnessSpeechDetector::default().detect_speech(&audio(samples));
+        assert_eq!(segments.len(), 1, "{segments:?}");
+        let duration = segments[0].end - segments[0].start;
+        assert!(duration >= 0.3, "{segments:?}");
+        assert!((duration - 0.38).abs() < 1e-6, "{segments:?}");
     }
 
     #[test]

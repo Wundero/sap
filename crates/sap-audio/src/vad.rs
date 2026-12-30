@@ -136,6 +136,25 @@ impl StreamingVadDetector {
             .then_some(self.speech_start_idx as f64 * FRAME_SECONDS)
     }
 
+    /// Earliest buffered time that may begin the next speech segment.
+    ///
+    /// Includes pending hysteresis frames (`MIN_SPEECH_FRAMES`) and samples
+    /// still waiting for a full frame, so callers can retain audio across push
+    /// boundaries without losing an onset.
+    #[must_use]
+    pub fn pending_speech_start_seconds(&self) -> Option<f64> {
+        if self.in_speech {
+            return self.speech_start_seconds();
+        }
+        if self.speech_frame_count == 0 && self.frame_fill == 0 {
+            return None;
+        }
+        let first_frame = self
+            .processed_frames
+            .saturating_sub(self.speech_frame_count);
+        Some(first_frame as f64 * FRAME_SECONDS)
+    }
+
     /// Seconds of audio consumed so far, including a partial buffered frame.
     #[must_use]
     pub fn processed_seconds(&self) -> f64 {

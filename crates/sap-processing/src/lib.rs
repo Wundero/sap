@@ -730,30 +730,45 @@ impl SpeechSegmenter {
         if end <= start {
             return;
         }
-        if let Some(current) = &self.current {
-            let gap = start.saturating_sub(current.end_sample);
-            let span = end.saturating_sub(current.start_sample);
-            if !break_before && gap <= self.max_gap_samples && span <= self.max_chunk_samples {
-                self.current = Some(ChunkRange {
-                    start_sample: current.start_sample,
-                    end_sample: current.end_sample.max(end),
-                });
-                if let Some(current) = &self.current
-                    && current.end_sample.saturating_sub(current.start_sample)
-                        >= self.max_chunk_samples
+        let mut cursor = start;
+        let mut break_before = break_before;
+        while cursor < end {
+            if let Some(current) = &self.current {
+                let gap = cursor.saturating_sub(current.end_sample);
+                let span = current.end_sample.saturating_sub(current.start_sample);
+                let max_end = current.start_sample.saturating_add(self.max_chunk_samples);
+                if !break_before
+                    && gap <= self.max_gap_samples
+                    && span < self.max_chunk_samples
+                    && cursor < max_end
                 {
-                    self.emit_current(out);
+                    let new_end = end.min(max_end);
+                    let range_start = current.start_sample;
+                    self.current = Some(ChunkRange {
+                        start_sample: range_start,
+                        end_sample: new_end,
+                    });
+                    if new_end.saturating_sub(range_start) >= self.max_chunk_samples {
+                        self.emit_current(out);
+                    }
+                    cursor = new_end;
+                    break_before = false;
+                    continue;
                 }
-                return;
+                self.emit_current(out);
             }
-            self.emit_current(out);
-        }
-        self.current = Some(ChunkRange {
-            start_sample: start,
-            end_sample: end,
-        });
-        if end.saturating_sub(start) >= self.max_chunk_samples {
-            self.emit_current(out);
+            let max_end = cursor.saturating_add(self.max_chunk_samples);
+            let piece_end = end.min(max_end);
+            self.current = Some(ChunkRange {
+                start_sample: cursor,
+                end_sample: piece_end,
+            });
+            let piece_len = piece_end.saturating_sub(cursor);
+            cursor = piece_end;
+            break_before = false;
+            if piece_len >= self.max_chunk_samples {
+                self.emit_current(out);
+            }
         }
     }
 
@@ -791,6 +806,8 @@ impl SpeechSegmenter {
                 .speech_start_seconds()
                 .map_or(self.stream_samples, seconds_to_sample);
             active_start.max(self.active_emitted_until)
+        } else if let Some(pending) = self.vad.pending_speech_start_seconds() {
+            seconds_to_sample(pending)
         } else {
             self.stream_samples
         };
@@ -1180,13 +1197,27 @@ fn merge_segment_utterances(utterances: Vec<Utterance>) -> Option<Utterance> {
         .filter(|utterance| !utterance.text.trim().is_empty() || !utterance.words.is_empty());
     let mut merged = parts.next()?;
     for next in parts {
-        if merged.text.is_empty() {
+        let base_chars = merged.text.chars().count();
+        let next_chars = next.text.chars().count();
+        let keyterm_start = if merged.text.is_empty() {
             merged.text = next.text;
-        } else if !next.text.is_empty() {
-            if !rover::joins_without_space(&merged.text, &next.text, false) {
+            0
+        } else if next_chars > 0 {
+            let separator =
+                usize::from(!rover::joins_without_space(&merged.text, &next.text, false));
+            if separator > 0 {
                 merged.text.push(' ');
             }
             merged.text.push_str(&next.text);
+            base_chars.saturating_add(separator)
+        } else {
+            base_chars
+        };
+        let keyterm_offset = i32::try_from(keyterm_start).unwrap_or(i32::MAX);
+        for mut keyterm in next.keyterms {
+            keyterm.start_index = keyterm.start_index.saturating_add(keyterm_offset);
+            keyterm.end_index = keyterm.end_index.saturating_add(keyterm_offset);
+            merged.keyterms.push(keyterm);
         }
         let word_offset = merged.words.len();
         for mut span in next.contested_spans {
@@ -5540,7 +5571,7 @@ mod tests {
             (Box::new(second), 0.8),
             (Box::new(third), 0.6),
         ]);
-        let result = ChunkedTranscriber::new(Box::new(multi), 1_000)
+        let result = ChunkedTranscriber::new(Box::new(multi), 10_000)
             .transcribe(
                 AudioInput {
                     bytes: &wav,
@@ -5956,7 +5987,7 @@ mod tests {
         pcm.extend(speech_pcm(1));
         pcm.extend(silence_pcm(10));
         let (transcript, _, calls) =
-            transcribe_with_segments(&pcm, 1_000, vec![Some("en"), Some("en")]).await;
+            transcribe_with_segments(&pcm, 30_000, vec![Some("en"), Some("en")]).await;
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
         assert_eq!(transcript.utterances.len(), 2);
         assert!((transcript.utterances[0].start_ms as i64 - 10_000).abs() <= 100);
@@ -6278,5 +6309,204 @@ mod tests {
                 Some(sap_domain::LanguageSource::Detected)
             );
         }
+    }
+    #[test]
+    fn speech_segmenter_push_size_independent_at_onset() {
+        let mut pcm = silence_pcm(1);
+        pcm.extend(speech_pcm(4));
+        pcm.extend(silence_pcm(1));
+        let whole = {
+            let mut segmenter = SpeechSegmenter::new(10_000, &[]);
+            let mut chunks = segmenter.push(&pcm);
+            chunks.extend(segmenter.finish());
+            chunks
+        };
+        assert!(!whole.is_empty());
+        let mut split = {
+            let mut segmenter = SpeechSegmenter::new(10_000, &[]);
+            let mut chunks = Vec::new();
+            for chunk in pcm.chunks(127) {
+                chunks.extend(segmenter.push(chunk));
+            }
+            chunks.extend(segmenter.finish());
+            chunks
+        };
+        assert_eq!(split.len(), whole.len());
+        for (left, right) in split.iter().zip(&whole) {
+            assert_eq!(left.start_ms, right.start_ms);
+            assert_eq!(left.end_ms, right.end_ms);
+            assert_eq!(left.pcm, right.pcm);
+        }
+        split.clear();
+    }
+
+    #[test]
+    fn speech_segmenter_splits_large_single_push_at_max_chunk() {
+        let max_ms = 2_000;
+        let mut pcm = speech_pcm(8);
+        pcm.extend(silence_pcm(1));
+        let mut segmenter = SpeechSegmenter::new(max_ms, &[]);
+        let mut chunks = segmenter.push(&pcm);
+        chunks.extend(segmenter.finish());
+        assert!(chunks.len() >= 4, "expected splits: {}", chunks.len());
+        let max_samples = usize::try_from(ms_to_samples(max_ms)).unwrap();
+        for chunk in &chunks {
+            assert!(
+                chunk.pcm.len() <= max_samples,
+                "chunk {} samples",
+                chunk.pcm.len()
+            );
+            assert!(chunk.end_ms - chunk.start_ms <= max_ms);
+        }
+        for pair in chunks.windows(2) {
+            assert!(pair[0].end_ms <= pair[1].start_ms);
+        }
+    }
+
+    #[test]
+    fn speech_segmenter_preserves_exact_pcm_at_speaker_cut() {
+        let pcm = speech_pcm(4);
+        let mut segmenter = SpeechSegmenter::new(10_000, &[1_500]);
+        let mut chunks = Vec::new();
+        for chunk in pcm.chunks(3_333) {
+            chunks.extend(segmenter.push(chunk));
+        }
+        chunks.extend(segmenter.finish());
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(chunks[0].end_ms, 1_500);
+        let joined: Vec<i16> = chunks
+            .iter()
+            .flat_map(|chunk| chunk.pcm.iter().copied())
+            .collect();
+        assert_eq!(joined, pcm);
+    }
+
+    #[tokio::test]
+    async fn chunked_transcriber_all_silence_makes_no_model_calls() {
+        let pcm = silence_pcm(10);
+        let (transcript, _, calls) = transcribe_with_segments(&pcm, 30_000, vec![Some("en")]).await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(transcript.utterances.is_empty());
+        assert_eq!(transcript.language, None);
+        assert!(transcript.languages.is_empty());
+    }
+
+    #[tokio::test]
+    async fn speaker_boundaries_invalidate_saved_segment_results() {
+        let stages = MemoryStageStore::default();
+        let wav = chunked_audio();
+        let audio = AudioInput {
+            bytes: &wav,
+            media_type: "audio/wav",
+        };
+        let policy = TranscribePolicy::default();
+        // Build directly so the call counter is retained.
+        let first_recorded = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let first_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let first = ChunkedTranscriber::new(
+            Box::new(SegmentLanguageStub {
+                calls: first_calls.clone(),
+                languages: vec![Some("en"); 8],
+                recorded: first_recorded,
+                fail_at: None,
+            }),
+            1_000,
+        );
+        first
+            .transcribe_with_boundaries(audio, &policy, Some(&stages), &[500])
+            .await
+            .unwrap();
+        let calls_after_first = first_calls.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(calls_after_first > 0);
+
+        let same_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let same = ChunkedTranscriber::new(
+            Box::new(SegmentLanguageStub {
+                calls: same_calls.clone(),
+                languages: vec![Some("en"); 8],
+                recorded: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                fail_at: None,
+            }),
+            1_000,
+        );
+        same.transcribe_with_boundaries(audio, &policy, Some(&stages), &[500])
+            .await
+            .unwrap();
+        assert_eq!(same_calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let other_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let other = ChunkedTranscriber::new(
+            Box::new(SegmentLanguageStub {
+                calls: other_calls.clone(),
+                languages: vec![Some("en"); 8],
+                recorded: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+                fail_at: None,
+            }),
+            1_000,
+        );
+        other
+            .transcribe_with_boundaries(audio, &policy, Some(&stages), &[1_500])
+            .await
+            .unwrap();
+        assert!(other_calls.load(std::sync::atomic::Ordering::SeqCst) > 0);
+    }
+
+    #[test]
+    fn merge_segment_utterances_remaps_keyterms() {
+        let first = Utterance {
+            id: uuid::Uuid::new_v4(),
+            start_ms: 0,
+            end_ms: 500,
+            text: "hello".into(),
+            speaker: None,
+            words: Vec::new(),
+            agreement_score: None,
+            flagged_for_review: false,
+            contested_spans: Vec::new(),
+            keyterms: vec![sap_domain::KeytermMatch {
+                key: "hello".into(),
+                value: "hello".into(),
+                start_index: 0,
+                end_index: 5,
+                confidence: 1.0,
+                replaced: false,
+            }],
+            language: Some("en".into()),
+            language_confidence: Some(1.0),
+            language_source: Some(sap_domain::LanguageSource::Detected),
+        };
+        let second = Utterance {
+            id: uuid::Uuid::new_v4(),
+            start_ms: 500,
+            end_ms: 1_000,
+            text: "world".into(),
+            speaker: None,
+            words: Vec::new(),
+            agreement_score: None,
+            flagged_for_review: false,
+            contested_spans: Vec::new(),
+            keyterms: vec![sap_domain::KeytermMatch {
+                key: "world".into(),
+                value: "world".into(),
+                start_index: 0,
+                end_index: 5,
+                confidence: 1.0,
+                replaced: false,
+            }],
+            language: Some("en".into()),
+            language_confidence: Some(1.0),
+            language_source: Some(sap_domain::LanguageSource::Detected),
+        };
+        let merged = merge_segment_utterances(vec![first, second]).unwrap();
+        assert_eq!(merged.text, "hello world");
+        assert_eq!(merged.keyterms.len(), 2);
+        assert_eq!(
+            (merged.keyterms[1].start_index, merged.keyterms[1].end_index),
+            (6, 11)
+        );
+        let start = usize::try_from(merged.keyterms[1].start_index).unwrap();
+        let end = usize::try_from(merged.keyterms[1].end_index).unwrap();
+        let slice: String = merged.text.chars().skip(start).take(end - start).collect();
+        assert_eq!(slice, "world");
     }
 }

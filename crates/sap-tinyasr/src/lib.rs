@@ -376,6 +376,7 @@ struct TinyAsrStreamingSession {
 impl StreamingSession for TinyAsrStreamingSession {
     /// Sends one chunk of 16 kHz mono PCM and returns events emitted for it.
     async fn push_pcm(&mut self, pcm: &[i16]) -> Result<Vec<StreamEvent>, TranscribeError> {
+        self.last_first_text_ms = None;
         if self.finished {
             return Ok(Vec::new());
         }
@@ -392,12 +393,10 @@ impl StreamingSession for TinyAsrStreamingSession {
         let events = response
             .await
             .map_err(|_| TranscribeError::new("tinyasr streaming worker stopped"))??;
-        if self.last_first_text_ms.is_none()
-            && events.iter().any(|event| match event {
-                StreamEvent::Partial { text } | StreamEvent::Final { text, .. } => !text.is_empty(),
-                StreamEvent::TurnEnd => false,
-            })
-        {
+        if events.iter().any(|event| match event {
+            StreamEvent::Partial { text } | StreamEvent::Final { text, .. } => !text.is_empty(),
+            StreamEvent::TurnEnd => false,
+        }) {
             self.last_first_text_ms =
                 Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
         }
@@ -405,6 +404,7 @@ impl StreamingSession for TinyAsrStreamingSession {
     }
 
     async fn finish(&mut self) -> Result<Vec<StreamEvent>, TranscribeError> {
+        self.last_first_text_ms = None;
         if self.finished {
             return Ok(Vec::new());
         }
@@ -530,5 +530,99 @@ sha256 = "{}"
         assert_eq!(factory.worker_threads, 1);
         assert_eq!(factory.max_loaded_packs, 1);
         assert_eq!(factory.kind(), BackendKind::Native);
+    }
+
+    #[tokio::test]
+    async fn open_stream_maps_missing_unsupported_and_bad_pack_errors() {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("silero_vad.onnx"), b"vad").unwrap();
+        std::fs::write(directory.path().join("kk-ky.tzf"), b"not a model").unwrap();
+        let catalog = pack::fixture_catalog(b"vad", &[("kk-ky", "kk", b"not a model")]);
+        let store = PackStore::open(
+            directory.path(),
+            catalog,
+            PackStoreOptions {
+                max_loaded_packs: 1,
+                worker_threads: 1,
+            },
+        )
+        .unwrap();
+        let transcriber = TinyAsrTranscriber {
+            store: Arc::new(store),
+        };
+        let missing = transcriber.open_stream(None).await.err().unwrap();
+        assert!(
+            missing
+                .to_string()
+                .contains("requires an explicit language"),
+            "{missing}"
+        );
+        assert!(missing.to_string().contains("kk"), "{missing}");
+        let unsupported = transcriber.open_stream(Some("fr")).await.err().unwrap();
+        assert!(
+            unsupported.to_string().contains("does not support"),
+            "{unsupported}"
+        );
+        assert!(unsupported.to_string().contains("fr"), "{unsupported}");
+        let bad_pack = transcriber.open_stream(Some("kk")).await.err().unwrap();
+        assert!(bad_pack.to_string().contains("kk-ky"), "{bad_pack}");
+        assert!(bad_pack.to_string().contains("tinyasr"), "{bad_pack}");
+    }
+
+    #[tokio::test]
+    async fn streaming_session_resets_first_text_latency_and_handles_lifecycle() {
+        let (sender, mut receiver) = mpsc::channel(8);
+        let worker = tokio::spawn(async move {
+            let mut pushes = 0;
+            while let Some(command) = receiver.recv().await {
+                match command {
+                    StreamCommand::Push { respond, .. } => {
+                        pushes += 1;
+                        let events = match pushes {
+                            1 => vec![StreamEvent::Partial {
+                                text: "hello".into(),
+                            }],
+                            2 => Vec::new(),
+                            _ => vec![StreamEvent::Final {
+                                text: "hello.".into(),
+                                language: Some("en".into()),
+                            }],
+                        };
+                        let _ = respond.send(Ok(events));
+                    }
+                    StreamCommand::Finish { respond } => {
+                        let _ = respond.send(Ok(vec![StreamEvent::Final {
+                            text: "done".into(),
+                            language: Some("en".into()),
+                        }]));
+                        break;
+                    }
+                }
+            }
+        });
+        let mut session = TinyAsrStreamingSession {
+            sender,
+            finished: false,
+            last_first_text_ms: Some(999),
+        };
+        let first = session.push_pcm(&[0]).await.unwrap();
+        assert!(matches!(first.as_slice(), [StreamEvent::Partial { .. }]));
+        assert!(
+            session
+                .last_first_text_ms()
+                .is_some_and(|value| value < 999)
+        );
+        let second = session.push_pcm(&[0]).await.unwrap();
+        assert!(second.is_empty());
+        assert_eq!(session.last_first_text_ms(), None);
+        let third = session.push_pcm(&[0]).await.unwrap();
+        assert!(matches!(third.as_slice(), [StreamEvent::Final { .. }]));
+        assert!(session.last_first_text_ms().is_some());
+        let finished = session.finish().await.unwrap();
+        assert_eq!(finished.len(), 1);
+        assert_eq!(session.last_first_text_ms(), None);
+        assert!(session.finish().await.unwrap().is_empty());
+        assert!(session.push_pcm(&[0]).await.unwrap().is_empty());
+        worker.await.unwrap();
     }
 }

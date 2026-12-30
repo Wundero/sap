@@ -79,9 +79,12 @@ pub struct ClipPolicy {
     /// Optional scene-setting prompt.
     #[serde(default)]
     pub prompt: Option<String>,
-    /// Canonical keyterm spellings.
+    /// Audio-checked keyterm spellings, canonical spellings first.
     #[serde(default)]
     pub keyterms: Vec<String>,
+    /// Sounds-like spellings mapped to existing keyterms by replace-enabled rules.
+    #[serde(default)]
+    pub sounds_like: Vec<sap_processing::KeytermSoundsLike>,
     /// Bounded untrusted draft hints.
     #[serde(default)]
     pub hints: Vec<String>,
@@ -414,6 +417,33 @@ mod tests {
             policy.effective_expected_languages(),
             Some(&["en".to_owned(), "es".to_owned()][..])
         );
+    }
+
+    #[test]
+    fn clip_policy_round_trips_sounds_like_and_defaults_legacy_json() {
+        let policy = ClipPolicy {
+            keyterms: vec!["abattoir".into()],
+            sounds_like: vec![sap_processing::KeytermSoundsLike {
+                term: "abattoir".into(),
+                spelling: "a bat war".into(),
+            }],
+            hints: vec!["draft".into()],
+            ..ClipPolicy::default()
+        };
+        let value = serde_json::to_value(&policy).unwrap();
+        assert_eq!(
+            value["sounds_like"],
+            serde_json::json!([{"term": "abattoir", "spelling": "a bat war"}])
+        );
+        let decoded: ClipPolicy = serde_json::from_value(value).unwrap();
+        assert_eq!(decoded, policy);
+
+        let legacy: ClipPolicy = serde_json::from_value(serde_json::json!({
+            "keyterms": ["CBT"],
+            "hints": ["draft"]
+        }))
+        .unwrap();
+        assert!(legacy.sounds_like.is_empty());
     }
 
     #[test]

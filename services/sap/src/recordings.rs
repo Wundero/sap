@@ -598,15 +598,6 @@ pub(crate) async fn get_recording(
     ))
 }
 
-#[utoipa::path(
-    delete,
-    path = "/v1/recordings/{recording_id}",
-    operation_id = "deleteRecording",
-    tag = "recordings",
-    summary = "Delete a recording",
-    params(("recording_id" = Uuid, Path)),
-    responses((status = 204, description = "No content"))
-)]
 pub(crate) async fn delete_session_and_objects(
     state: &AppState,
     owner: ResourceOwner,
@@ -621,6 +612,15 @@ pub(crate) async fn delete_session_and_objects(
     }
 }
 
+#[utoipa::path(
+    delete,
+    path = "/v1/recordings/{recording_id}",
+    operation_id = "deleteRecording",
+    tag = "recordings",
+    summary = "Delete a recording",
+    params(("recording_id" = Uuid, Path)),
+    responses((status = 204, description = "No content"))
+)]
 pub(crate) async fn delete_recording(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,

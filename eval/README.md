@@ -29,8 +29,12 @@ The same command acquires the expanded 39-language corpus (FLEURS read speech pl
 English/French/Spanish conversations and Mandarin AISHELL-4 meetings), verifies every
 downloaded file against the manifest checksums, writes `eval/corpus/coverage-v1.json`,
 and is idempotent: rerunning it reuses and verifies files already present instead of
-downloading them again. `--verify-only` checks an existing data directory without
-downloading:
+downloading them again. Transient HTTP 408/425/429/5xx and connection errors are
+retried with backoff, and completed items are checkpointed under the data directory so
+an interrupted acquisition resumes from the last completed item. AMI Mix-Headset audio
+uses a pinned Hugging Face mirror with the Edinburgh mirror as fallback, and Array1-01
+audio is streamed from OpenSLR archive mirrors. `--verify-only` checks an existing data
+directory without downloading:
 
 ```bash
 python3 eval/tools/acquire_pilot.py \
@@ -213,11 +217,12 @@ target/debug/sap-asr-eval e2e \
 
 Every selected item is uploaded as a file in bounded chunks with streaming checksum
 verification, so long recordings do not need to fit in one request. `e2e` applies the same
-evaluation allowed-use filter and `--strict` behavior as `run`. Live sessions are
-also covered over the session WebSocket for the selected quick subset (or the first
-selected item when no quick subset applies). A WebM/Opus variant is tested from the
-manifest when present, otherwise the first short item is transcoded to WebM/Opus with
-`ffmpeg`; long corpus specs request generated `webm_opus` variants as well. When a
+evaluation allowed-use filter and `--strict` behavior as `run`. Items with a reference
+`speaker_count` pass that bound to processing policy as `min_speakers`/`max_speakers`.
+Live sessions are also covered over the session WebSocket for the selected quick subset
+(or the first selected item when no quick subset applies). A WebM/Opus variant is tested
+from the manifest when present, otherwise the first short item is transcoded to WebM/Opus
+with `ffmpeg`; long corpus specs request generated `webm_opus` variants as well. When a
 selected item has timed multi-speaker reference turns, the run enrolls each reference
 speaker through `/v1/speakers` and a reference-turn audio sample, transcribes the
 recording with matching restricted to those enrolled speakers, and checks the resolved
@@ -227,15 +232,18 @@ is reported as skipped.
 Results are compared with the reference using allowed margins: word error rate
 (`--max-wer`, default 25%), language, speaker count (`--speaker-count-margin`, default 0),
 speaker turns (`--turn-overlap`, default 0.5) and reference timing (`--timing-margin-ms`,
-default 2000 ms). Structural problems always fail: failed jobs or parts, missing audio,
-empty transcripts, and output times that are out of order or past the audio end. The
-report names every failed recording and the stage that failed; `--json` prints the
-structured report and `--report-output` saves it. The saved `--output` is a standard run
-record, so `report`, `compare`, `rescore`, and `check_local_acceptance.py` work with it
-exactly as with single-model runs (#57). Runs save progress after each item and resume by
-default; pass `--overwrite` to start fresh. Each run uses a unique title, speaker id and
-policy marker, writes temporary variants outside the repository, and deletes every
-created recording, speaker, and temporary file when done.
+default 2000 ms). Speaker-turn and enrolled-speaker coverage are evaluated per reference
+speaker so naturally short turns do not need to align individually. Reference timing
+checks that output utterances overlap reference timing within margin; omitted reference
+segments are word errors rather than timing failures. Structural problems always fail:
+failed jobs or parts, missing audio, empty transcripts, and output times that are out of
+order or past the audio end. The report names every failed recording and the stage that
+failed; `--json` prints the structured report and `--report-output` saves it. The saved
+`--output` is a standard run record, so `report`, `compare`, `rescore`, and
+`check_local_acceptance.py` work with it exactly as with single-model runs (#57). Runs save
+progress after each item and resume by default; pass `--overwrite` to start fresh. Each run
+uses a unique title, speaker id and policy marker, writes temporary variants outside the
+repository, and deletes every created recording, speaker, and temporary file when done.
 
 Expect these runs to fail on long audio or WebM/Opus until #20 and #21 are fixed. The
 full corpus includes the composed long recordings; the #29 long-session scenario runs
@@ -285,8 +293,10 @@ Aggregate baseline artifacts are built with `eval/tools/aggregate_baseline.py`, 
 requires model versions and non-synthetic hardware provenance for measured baselines.
 See [baselines/README.md](baselines/README.md). The checked-in
 `eval/baselines/synthetic-fixture.json` is a clearly labelled hand-written fixture that
-exercises every metric; it is not a real model measurement. The measured RTX 4090
-baseline remains pending until real model services and the acquired corpus are available.
+exercises every metric; it is not a real model measurement. `eval/baselines/pilot-v3-measured.json`
+is a measured RTX 4090 pilot baseline for Qwen3-ASR, Parakeet v3, Whisper large-v3, and
+their consensus (15 `pilot-3` test items). The full measured `corpus-1` baseline
+remains pending until the expanded corpus is acquired and run.
 
 ## Golden evaluation gate and shadow mode
 

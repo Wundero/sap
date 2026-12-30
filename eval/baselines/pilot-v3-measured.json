@@ -1,0 +1,1043 @@
+{
+  "schema": 1,
+  "measurement_kind": "measured",
+  "corpus_version": "pilot-3",
+  "split": "test",
+  "normalization_version": "3",
+  "hardware": "NVIDIA GeForce RTX 4090 24GB, driver 620.85.01, CUDA 12.4.1; AMD Ryzen 9 9950X3D CPU for ONNX services",
+  "note": "Measured on pilot-3 (15 test items: EN/FR/ES read speech, English meetings, mixed EN/FR/ES, long English) with Qwen3-ASR-1.7B, Parakeet TDT 0.6B v3 int8, and Whisper large-v3 int8 on RTX 4090. Test-split ROVER comparison is diagnostic only; full corpus-1 acquisition and diarization/speaker/timestamp metadata remain pending.",
+  "models": [
+    {
+      "name": "qwen3",
+      "kind": "qwen_chat",
+      "version": "Qwen3-ASR-1.7B",
+      "weight": 1.0,
+      "languages": [
+        "en",
+        "fr",
+        "es",
+        "de",
+        "it",
+        "pt",
+        "nl",
+        "pl",
+        "ru",
+        "sv",
+        "da",
+        "fi",
+        "cs",
+        "el",
+        "hu",
+        "ro",
+        "zh",
+        "yue",
+        "ja",
+        "ko",
+        "hi",
+        "ar",
+        "tr",
+        "vi",
+        "th",
+        "id",
+        "ms",
+        "fil",
+        "fa",
+        "mk"
+      ]
+    },
+    {
+      "name": "parakeet",
+      "kind": "onnx_asr_source",
+      "version": "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+      "weight": 1.0,
+      "languages": [
+        "en",
+        "fr",
+        "es",
+        "de",
+        "it",
+        "pt",
+        "nl",
+        "pl",
+        "ru",
+        "sv",
+        "da",
+        "fi",
+        "cs",
+        "el",
+        "hu",
+        "ro",
+        "bg",
+        "hr",
+        "et",
+        "lv",
+        "lt",
+        "mt",
+        "sk",
+        "sl",
+        "uk"
+      ]
+    },
+    {
+      "name": "whisper",
+      "kind": "onnx_asr",
+      "version": "sherpa-onnx-whisper-large-v3-int8",
+      "weight": 0.8
+    }
+  ],
+  "rover": {
+    "groups_compared": 8,
+    "groups_better": 1,
+    "groups_tied": 5,
+    "groups_worse": 2,
+    "mean_difference": 0.18627450980392157,
+    "beats_best_single": false,
+    "tuning_eligible": false,
+    "recommendation": "diagnostic_only"
+  },
+  "systems": [
+    {
+      "name": "qwen3",
+      "groups": [
+        {
+          "domain": "long",
+          "language": "en",
+          "unit": "word",
+          "sessions": 1,
+          "counts": {
+            "ref_words": 75,
+            "errors": 0
+          },
+          "wer": 0.0,
+          "interval": null,
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null
+        },
+        {
+          "domain": "meetings",
+          "language": "en",
+          "unit": "word",
+          "sessions": 2,
+          "counts": {
+            "ref_words": 39,
+            "errors": 7
+          },
+          "wer": 0.1794871794871795,
+          "interval": {
+            "lower": 0.0,
+            "upper": 0.2692307692307692
+          },
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null
+        },
+        {
+          "domain": "misc",
+          "language": "en",
+          "unit": "word",
+          "sessions": 3,
+          "counts": {
+            "ref_words": 68,
+            "errors": 4
+          },
+          "wer": 0.058823529411764705,
+          "interval": {
+            "lower": 0.0,
+            "upper": 0.12121212121212122
+          },
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null
+        },
+        {
+          "domain": "misc",
+          "language": "es",
+          "unit": "word",
+          "sessions": 3,
+          "counts": {
+            "ref_words": 82,
+            "errors": 3
+          },
+          "wer": 0.036585365853658534,
+          "interval": {
+            "lower": 0.0,
+            "upper": 0.0625
+          },
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null
+        },
+        {
+          "domain": "misc",
+          "language": "fr",
+          "unit": "word",
+          "sessions": 3,
+          "counts": {
+            "ref_words": 102,
+            "errors": 4
+          },
+          "wer": 0.0392156862745098,
+          "interval": {
+            "lower": 0.0,
+            "upper": 0.07317073170731707
+          },
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null
+        },
+        {
+          "domain": "mixed",
+          "language": "en",
+          "unit": "word",
+          "sessions": 1,
+          "counts": {
+            "ref_words": 15,
+            "errors": 15
+          },
+          "wer": 1.0,
+          "interval": null,
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null
+        },
+        {
+          "domain": "mixed",
+          "language": "es",
+          "unit": "word",
+          "sessions": 1,
+          "counts": {
+            "ref_words": 16,
+            "errors": 1
+          },
+          "wer": 0.0625,
+          "interval": null,
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null
+        },
+        {
+          "domain": "mixed",
+          "language": "fr",
+          "unit": "word",
+          "sessions": 1,
+          "counts": {
+            "ref_words": 38,
+            "errors": 0
+          },
+          "wer": 0.0,
+          "interval": null,
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null
+        }
+      ],
+      "missing_items": 0,
+      "unscoreable_items": 0,
+      "performance": {
+        "timed_items": 15,
+        "audio_ms": 179010,
+        "latency_ms": 18430,
+        "real_time_factor": 0.10295514217082845,
+        "mean_latency_ms": 1228.6666666666667,
+        "median_latency_ms": 1244.0,
+        "p95_latency_ms": 2557.0,
+        "peak_gpu_memory_mb": 7866
+      }
+    },
+    {
+      "name": "parakeet",
+      "groups": [
+        {
+          "domain": "long",
+          "language": "en",
+          "unit": "word",
+          "sessions": 1,
+          "counts": {
+            "ref_words": 75,
+            "errors": 0
+          },
+          "wer": 0.0,
+          "interval": null,
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null
+        },
+        {
+          "domain": "meetings",
+          "language": "en",
+          "unit": "word",
+          "sessions": 2,
+          "counts": {
+            "ref_words": 39,
+            "errors": 8
+          },
+          "wer": 0.20512820512820512,
+          "interval": {
+            "lower": 0.0,
+            "upper": 0.3076923076923077
+          },
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null
+        },
+        {
+          "domain": "misc",
+          "language": "en",
+          "unit": "word",
+          "sessions": 3,
+          "counts": {
+            "ref_words": 68,
+            "errors": 6
+          },
+          "wer": 0.08823529411764706,
+          "interval": {
+            "lower": 0.0,
+            "upper": 0.15151515151515152
+          },
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null
+        },
+        {
+          "domain": "misc",
+          "language": "es",
+          "unit": "word",
+          "sessions": 3,
+          "counts": {
+            "ref_words": 82,
+            "errors": 3
+          },
+          "wer": 0.036585365853658534,
+          "interval": {
+            "lower": 0.0,
+            "upper": 0.0625
+          },
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null
+        },
+        {
+          "domain": "misc",
+          "language": "fr",
+          "unit": "word",
+          "sessions": 3,
+          "counts": {
+            "ref_words": 102,
+            "errors": 7
+          },
+          "wer": 0.06862745098039216,
+          "interval": {
+            "lower": 0.0,
+            "upper": 0.12195121951219512
+          },
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null
+        },
+        {
+          "domain": "mixed",
+          "language": "en",
+          "unit": "word",
+          "sessions": 1,
+          "counts": {
+            "ref_words": 15,
+            "errors": 0
+          },
+          "wer": 0.0,
+          "interval": null,
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null
+        },
+        {
+          "domain": "mixed",
+          "language": "es",
+          "unit": "word",
+          "sessions": 1,
+          "counts": {
+            "ref_words": 16,
+            "errors": 16
+          },
+          "wer": 1.0,
+          "interval": null,
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null
+        },
+        {
+          "domain": "mixed",
+          "language": "fr",
+          "unit": "word",
+          "sessions": 1,
+          "counts": {
+            "ref_words": 38,
+            "errors": 38
+          },
+          "wer": 1.0,
+          "interval": null,
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null
+        }
+      ],
+      "missing_items": 0,
+      "unscoreable_items": 0,
+      "performance": {
+        "timed_items": 15,
+        "audio_ms": 179010,
+        "latency_ms": 10907,
+        "real_time_factor": 0.06092955700798838,
+        "mean_latency_ms": 727.1333333333333,
+        "median_latency_ms": 484.0,
+        "p95_latency_ms": 2020.0,
+        "peak_gpu_memory_mb": 7866
+      }
+    },
+    {
+      "name": "whisper",
+      "groups": [
+        {
+          "domain": "long",
+          "language": "en",
+          "unit": "word",
+          "sessions": 1,
+          "counts": {
+            "ref_words": 75,
+            "errors": 45
+          },
+          "wer": 0.6,
+          "interval": null,
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null
+        },
+        {
+          "domain": "meetings",
+          "language": "en",
+          "unit": "word",
+          "sessions": 2,
+          "counts": {
+            "ref_words": 39,
+            "errors": 10
+          },
+          "wer": 0.2564102564102564,
+          "interval": {
+            "lower": 0.15384615384615385,
+            "upper": 0.3076923076923077
+          },
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null
+        },
+        {
+          "domain": "misc",
+          "language": "en",
+          "unit": "word",
+          "sessions": 3,
+          "counts": {
+            "ref_words": 68,
+            "errors": 6
+          },
+          "wer": 0.08823529411764706,
+          "interval": {
+            "lower": 0.0,
+            "upper": 0.18181818181818182
+          },
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null
+        },
+        {
+          "domain": "misc",
+          "language": "es",
+          "unit": "word",
+          "sessions": 3,
+          "counts": {
+            "ref_words": 82,
+            "errors": 3
+          },
+          "wer": 0.036585365853658534,
+          "interval": {
+            "lower": 0.015151515151515152,
+            "upper": 0.0625
+          },
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null
+        },
+        {
+          "domain": "misc",
+          "language": "fr",
+          "unit": "word",
+          "sessions": 3,
+          "counts": {
+            "ref_words": 102,
+            "errors": 7
+          },
+          "wer": 0.06862745098039216,
+          "interval": {
+            "lower": 0.0,
+            "upper": 0.13043478260869565
+          },
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null
+        },
+        {
+          "domain": "mixed",
+          "language": "en",
+          "unit": "word",
+          "sessions": 1,
+          "counts": {
+            "ref_words": 15,
+            "errors": 15
+          },
+          "wer": 1.0,
+          "interval": null,
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null
+        },
+        {
+          "domain": "mixed",
+          "language": "es",
+          "unit": "word",
+          "sessions": 1,
+          "counts": {
+            "ref_words": 16,
+            "errors": 15
+          },
+          "wer": 0.9375,
+          "interval": null,
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null
+        },
+        {
+          "domain": "mixed",
+          "language": "fr",
+          "unit": "word",
+          "sessions": 1,
+          "counts": {
+            "ref_words": 38,
+            "errors": 35
+          },
+          "wer": 0.9210526315789473,
+          "interval": null,
+          "baseline": null,
+          "individual_models": [],
+          "best_model": null
+        }
+      ],
+      "missing_items": 0,
+      "unscoreable_items": 0,
+      "performance": {
+        "timed_items": 15,
+        "audio_ms": 179010,
+        "latency_ms": 351106,
+        "real_time_factor": 1.961376459415675,
+        "mean_latency_ms": 23407.066666666666,
+        "median_latency_ms": 20526.0,
+        "p95_latency_ms": 55575.0,
+        "peak_gpu_memory_mb": 7866
+      }
+    },
+    {
+      "name": "consensus",
+      "groups": [
+        {
+          "domain": "long",
+          "language": "en",
+          "unit": "word",
+          "sessions": 1,
+          "counts": {
+            "ref_words": 75,
+            "errors": 0
+          },
+          "wer": 0.0,
+          "interval": null,
+          "baseline": null,
+          "individual_models": [
+            {
+              "other_system": "qwen3",
+              "difference": 0.0,
+              "interval": null,
+              "change": "unclear",
+              "items_compared": 1,
+              "sessions_compared": 1
+            },
+            {
+              "other_system": "parakeet",
+              "difference": 0.0,
+              "interval": null,
+              "change": "unclear",
+              "items_compared": 1,
+              "sessions_compared": 1
+            },
+            {
+              "other_system": "whisper",
+              "difference": -0.6,
+              "interval": null,
+              "change": "unclear",
+              "items_compared": 1,
+              "sessions_compared": 1
+            }
+          ],
+          "best_model": {
+            "other_system": "qwen3",
+            "difference": 0.0,
+            "interval": null,
+            "change": "unclear",
+            "items_compared": 1,
+            "sessions_compared": 1
+          }
+        },
+        {
+          "domain": "meetings",
+          "language": "en",
+          "unit": "word",
+          "sessions": 2,
+          "counts": {
+            "ref_words": 39,
+            "errors": 7
+          },
+          "wer": 0.1794871794871795,
+          "interval": {
+            "lower": 0.0,
+            "upper": 0.2692307692307692
+          },
+          "baseline": null,
+          "individual_models": [
+            {
+              "other_system": "qwen3",
+              "difference": 0.0,
+              "interval": {
+                "lower": 0.0,
+                "upper": 0.0
+              },
+              "change": "unclear",
+              "items_compared": 4,
+              "sessions_compared": 2
+            },
+            {
+              "other_system": "parakeet",
+              "difference": -0.025641025641025633,
+              "interval": {
+                "lower": -0.03846153846153849,
+                "upper": 0.0
+              },
+              "change": "unclear",
+              "items_compared": 4,
+              "sessions_compared": 2
+            },
+            {
+              "other_system": "whisper",
+              "difference": -0.0769230769230769,
+              "interval": {
+                "lower": -0.15384615384615385,
+                "upper": -0.03846153846153849
+              },
+              "change": "improved",
+              "items_compared": 4,
+              "sessions_compared": 2
+            }
+          ],
+          "best_model": {
+            "other_system": "qwen3",
+            "difference": 0.0,
+            "interval": {
+              "lower": 0.0,
+              "upper": 0.0
+            },
+            "change": "unclear",
+            "items_compared": 4,
+            "sessions_compared": 2
+          }
+        },
+        {
+          "domain": "misc",
+          "language": "en",
+          "unit": "word",
+          "sessions": 3,
+          "counts": {
+            "ref_words": 68,
+            "errors": 4
+          },
+          "wer": 0.058823529411764705,
+          "interval": {
+            "lower": 0.0,
+            "upper": 0.12121212121212122
+          },
+          "baseline": null,
+          "individual_models": [
+            {
+              "other_system": "qwen3",
+              "difference": 0.0,
+              "interval": {
+                "lower": 0.0,
+                "upper": 0.0
+              },
+              "change": "unclear",
+              "items_compared": 3,
+              "sessions_compared": 3
+            },
+            {
+              "other_system": "parakeet",
+              "difference": -0.02941176470588236,
+              "interval": {
+                "lower": -0.05,
+                "upper": 0.0
+              },
+              "change": "unclear",
+              "items_compared": 3,
+              "sessions_compared": 3
+            },
+            {
+              "other_system": "whisper",
+              "difference": -0.02941176470588236,
+              "interval": {
+                "lower": -0.06060606060606061,
+                "upper": 0.0
+              },
+              "change": "unclear",
+              "items_compared": 3,
+              "sessions_compared": 3
+            }
+          ],
+          "best_model": {
+            "other_system": "qwen3",
+            "difference": 0.0,
+            "interval": {
+              "lower": 0.0,
+              "upper": 0.0
+            },
+            "change": "unclear",
+            "items_compared": 3,
+            "sessions_compared": 3
+          }
+        },
+        {
+          "domain": "misc",
+          "language": "es",
+          "unit": "word",
+          "sessions": 3,
+          "counts": {
+            "ref_words": 82,
+            "errors": 3
+          },
+          "wer": 0.036585365853658534,
+          "interval": {
+            "lower": 0.0,
+            "upper": 0.0625
+          },
+          "baseline": null,
+          "individual_models": [
+            {
+              "other_system": "qwen3",
+              "difference": 0.0,
+              "interval": {
+                "lower": 0.0,
+                "upper": 0.0
+              },
+              "change": "unclear",
+              "items_compared": 3,
+              "sessions_compared": 3
+            },
+            {
+              "other_system": "parakeet",
+              "difference": 0.0,
+              "interval": {
+                "lower": 0.0,
+                "upper": 0.0
+              },
+              "change": "unclear",
+              "items_compared": 3,
+              "sessions_compared": 3
+            },
+            {
+              "other_system": "whisper",
+              "difference": 0.0,
+              "interval": {
+                "lower": 0.0,
+                "upper": 0.0
+              },
+              "change": "unclear",
+              "items_compared": 3,
+              "sessions_compared": 3
+            }
+          ],
+          "best_model": {
+            "other_system": "qwen3",
+            "difference": 0.0,
+            "interval": {
+              "lower": 0.0,
+              "upper": 0.0
+            },
+            "change": "unclear",
+            "items_compared": 3,
+            "sessions_compared": 3
+          }
+        },
+        {
+          "domain": "misc",
+          "language": "fr",
+          "unit": "word",
+          "sessions": 3,
+          "counts": {
+            "ref_words": 102,
+            "errors": 3
+          },
+          "wer": 0.029411764705882353,
+          "interval": {
+            "lower": 0.0,
+            "upper": 0.07317073170731707
+          },
+          "baseline": null,
+          "individual_models": [
+            {
+              "other_system": "qwen3",
+              "difference": -0.00980392156862745,
+              "interval": {
+                "lower": -0.043478260869565216,
+                "upper": 0.0
+              },
+              "change": "unclear",
+              "items_compared": 3,
+              "sessions_compared": 3
+            },
+            {
+              "other_system": "parakeet",
+              "difference": -0.03921568627450981,
+              "interval": {
+                "lower": -0.08695652173913043,
+                "upper": 0.0
+              },
+              "change": "unclear",
+              "items_compared": 3,
+              "sessions_compared": 3
+            },
+            {
+              "other_system": "whisper",
+              "difference": -0.03921568627450981,
+              "interval": {
+                "lower": -0.13043478260869565,
+                "upper": 0.0
+              },
+              "change": "unclear",
+              "items_compared": 3,
+              "sessions_compared": 3
+            }
+          ],
+          "best_model": {
+            "other_system": "qwen3",
+            "difference": -0.00980392156862745,
+            "interval": {
+              "lower": -0.043478260869565216,
+              "upper": 0.0
+            },
+            "change": "unclear",
+            "items_compared": 3,
+            "sessions_compared": 3
+          }
+        },
+        {
+          "domain": "mixed",
+          "language": "en",
+          "unit": "word",
+          "sessions": 1,
+          "counts": {
+            "ref_words": 15,
+            "errors": 15
+          },
+          "wer": 1.0,
+          "interval": null,
+          "baseline": null,
+          "individual_models": [
+            {
+              "other_system": "qwen3",
+              "difference": 0.0,
+              "interval": null,
+              "change": "unclear",
+              "items_compared": 1,
+              "sessions_compared": 1
+            },
+            {
+              "other_system": "parakeet",
+              "difference": 1.0,
+              "interval": null,
+              "change": "unclear",
+              "items_compared": 1,
+              "sessions_compared": 1
+            },
+            {
+              "other_system": "whisper",
+              "difference": 0.0,
+              "interval": null,
+              "change": "unclear",
+              "items_compared": 1,
+              "sessions_compared": 1
+            }
+          ],
+          "best_model": {
+            "other_system": "parakeet",
+            "difference": 1.0,
+            "interval": null,
+            "change": "unclear",
+            "items_compared": 1,
+            "sessions_compared": 1
+          }
+        },
+        {
+          "domain": "mixed",
+          "language": "es",
+          "unit": "word",
+          "sessions": 1,
+          "counts": {
+            "ref_words": 16,
+            "errors": 9
+          },
+          "wer": 0.5625,
+          "interval": null,
+          "baseline": null,
+          "individual_models": [
+            {
+              "other_system": "qwen3",
+              "difference": 0.5,
+              "interval": null,
+              "change": "unclear",
+              "items_compared": 1,
+              "sessions_compared": 1
+            },
+            {
+              "other_system": "parakeet",
+              "difference": -0.4375,
+              "interval": null,
+              "change": "unclear",
+              "items_compared": 1,
+              "sessions_compared": 1
+            },
+            {
+              "other_system": "whisper",
+              "difference": -0.375,
+              "interval": null,
+              "change": "unclear",
+              "items_compared": 1,
+              "sessions_compared": 1
+            }
+          ],
+          "best_model": {
+            "other_system": "qwen3",
+            "difference": 0.5,
+            "interval": null,
+            "change": "unclear",
+            "items_compared": 1,
+            "sessions_compared": 1
+          }
+        },
+        {
+          "domain": "mixed",
+          "language": "fr",
+          "unit": "word",
+          "sessions": 1,
+          "counts": {
+            "ref_words": 38,
+            "errors": 0
+          },
+          "wer": 0.0,
+          "interval": null,
+          "baseline": null,
+          "individual_models": [
+            {
+              "other_system": "qwen3",
+              "difference": 0.0,
+              "interval": null,
+              "change": "unclear",
+              "items_compared": 1,
+              "sessions_compared": 1
+            },
+            {
+              "other_system": "parakeet",
+              "difference": -1.0,
+              "interval": null,
+              "change": "unclear",
+              "items_compared": 1,
+              "sessions_compared": 1
+            },
+            {
+              "other_system": "whisper",
+              "difference": -0.9210526315789473,
+              "interval": null,
+              "change": "unclear",
+              "items_compared": 1,
+              "sessions_compared": 1
+            }
+          ],
+          "best_model": {
+            "other_system": "qwen3",
+            "difference": 0.0,
+            "interval": null,
+            "change": "unclear",
+            "items_compared": 1,
+            "sessions_compared": 1
+          }
+        }
+      ],
+      "missing_items": 0,
+      "unscoreable_items": 0,
+      "performance": {
+        "timed_items": 15,
+        "audio_ms": 179010,
+        "latency_ms": 353058,
+        "real_time_factor": 1.972280878163231,
+        "mean_latency_ms": 23537.2,
+        "median_latency_ms": 20719.0,
+        "p95_latency_ms": 55729.0,
+        "peak_gpu_memory_mb": 7866
+      }
+    }
+  ],
+  "diarization": [],
+  "coverage_gaps": [
+    {
+      "domain": "meetings",
+      "language": "fr"
+    },
+    {
+      "domain": "meetings",
+      "language": "es"
+    },
+    {
+      "domain": "classrooms",
+      "language": "en"
+    },
+    {
+      "domain": "classrooms",
+      "language": "fr"
+    },
+    {
+      "domain": "classrooms",
+      "language": "es"
+    },
+    {
+      "domain": "therapy",
+      "language": "en"
+    },
+    {
+      "domain": "therapy",
+      "language": "fr"
+    },
+    {
+      "domain": "therapy",
+      "language": "es"
+    },
+    {
+      "domain": "long",
+      "language": "fr"
+    },
+    {
+      "domain": "long",
+      "language": "es"
+    }
+  ]
+}

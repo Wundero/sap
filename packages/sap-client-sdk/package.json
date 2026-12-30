@@ -32,11 +32,13 @@
     "zod": "catalog:"
   },
   "devDependencies": {
+    "@moonshine-ai/moonshine-wasm": "0.1.6",
     "@playwright/test": "1.66.1",
     "@types/bun": "latest",
     "cactus-needle": "0.3.0",
     "openapi-typescript": "^7.13.0",
     "oxlint": "^1.99.0",
+    "parakeet.js": "1.4.4",
     "typescript": "catalog:"
   },
   "peerDependencies": {

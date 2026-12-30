@@ -4,6 +4,7 @@
 import argparse
 import copy
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -13,6 +14,8 @@ import struct
 import subprocess
 import tarfile
 import tempfile
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import wave
@@ -56,6 +59,13 @@ TARGET_CATEGORIES = (
 )
 
 _EXISTING_ITEMS = {}
+_CHECKPOINT_PATH = None
+_CHECKPOINT_VERSION = None
+_CHECKPOINT_ITEMS = {}
+
+TRANSIENT_HTTP_STATUS = {408, 425, 429, 500, 502, 503, 504}
+FETCH_ATTEMPTS = 20
+FETCH_BACKOFF_SECONDS = 0.5
 
 VARIANT_PRESETS = {
     "webm_opus": {
@@ -164,14 +174,57 @@ def transform_audio(source_bytes, transform_name):
         return destination.read_bytes()
 
 
-def fetch(url):
+def _is_transient_fetch_error(error):
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code in TRANSIENT_HTTP_STATUS
+    return isinstance(
+        error,
+        (
+            urllib.error.URLError,
+            TimeoutError,
+            ConnectionError,
+            http.client.HTTPException,
+        ),
+    )
+
+
+def _retry_transient_fetch(operation, label):
+    last_error = None
+    for attempt in range(1, FETCH_ATTEMPTS + 1):
+        try:
+            return operation()
+        except Exception as error:
+            if not _is_transient_fetch_error(error):
+                raise
+            last_error = error
+            if attempt == FETCH_ATTEMPTS:
+                break
+            delay = min(FETCH_BACKOFF_SECONDS * (2 ** (attempt - 1)), 8.0)
+            print(
+                f"transient fetch error for {label} "
+                f"(attempt {attempt}/{FETCH_ATTEMPTS}): {error}; "
+                f"retrying in {delay:.1f}s",
+                flush=True,
+            )
+            time.sleep(delay)
+    raise last_error
+
+
+def _open_url(url):
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     return urllib.request.urlopen(request, timeout=120)
 
 
+def fetch(url):
+    return _retry_transient_fetch(lambda: _open_url(url), url)
+
+
 def fetch_bytes(url):
-    with fetch(url) as response:
-        return response.read()
+    def download():
+        with _open_url(url) as response:
+            return response.read()
+
+    return _retry_transient_fetch(download, url)
 
 
 def verify_dataset_revision(dataset, revision):
@@ -277,6 +330,35 @@ def set_existing_manifest(manifest):
     _EXISTING_ITEMS = {
         item["id"]: item for item in (manifest or {}).get("items", [])
     }
+
+
+def set_checkpoint(path, version, existing_manifest=None):
+    global _CHECKPOINT_PATH, _CHECKPOINT_VERSION, _CHECKPOINT_ITEMS
+    if path is None:
+        _CHECKPOINT_PATH = None
+        _CHECKPOINT_VERSION = None
+        _CHECKPOINT_ITEMS = {}
+        return
+    _CHECKPOINT_PATH = Path(path)
+    _CHECKPOINT_VERSION = version
+    _CHECKPOINT_ITEMS = {
+        item["id"]: copy.deepcopy(item)
+        for item in (existing_manifest or {}).get("items", [])
+    }
+
+
+def record_checkpoint_item(item):
+    if _CHECKPOINT_PATH is None:
+        return
+    _CHECKPOINT_ITEMS[item["id"]] = copy.deepcopy(item)
+    write_json_atomic(
+        _CHECKPOINT_PATH,
+        {
+            "schema": 2,
+            "version": _CHECKPOINT_VERSION,
+            "items": list(_CHECKPOINT_ITEMS.values()),
+        },
+    )
 
 
 def cached_item(item_id, data_dir, source_id=None, description_parts=()):
@@ -564,6 +646,7 @@ def write_item(
         "attribution": item["license"]["attribution"],
     }
     result["reference"] = reference
+    record_checkpoint_item(result)
     return result
 
 
@@ -911,6 +994,55 @@ def parse_ami_meeting_segments(archive, meeting):
     return segments, len(members)
 
 
+def read_tar_members(stream, wanted):
+    found = {}
+    with tarfile.open(fileobj=stream, mode="r|gz") as archive:
+        for member in archive:
+            if not member.isfile():
+                continue
+            name = member.name
+            if name.startswith("./"):
+                name = name[2:]
+            if name not in wanted:
+                continue
+            extracted = archive.extractfile(member)
+            if extracted is not None:
+                found[name] = extracted.read()
+            if len(found) == len(wanted):
+                break
+    return found
+
+
+def fetch_archive_members(urls, wanted):
+    last_error = None
+    for url in urls:
+        def download():
+            with fetch(url) as response:
+                return read_tar_members(response, wanted)
+
+        try:
+            found = _retry_transient_fetch(download, url)
+        except Exception as error:
+            last_error = error
+            print(
+                f"archive mirror {url} failed: {error}; trying next mirror",
+                flush=True,
+            )
+            continue
+        missing = sorted(set(wanted) - set(found))
+        if missing:
+            last_error = RuntimeError(f"archive {url} is missing {missing}")
+            print(
+                f"archive mirror {url} is missing {missing}; trying next mirror",
+                flush=True,
+            )
+            continue
+        return found
+    raise RuntimeError(
+        f"could not fetch archive members from any mirror: {last_error}"
+    )
+
+
 def acquire_ami_full(source, data_dir):
     data_dir = Path(data_dir)
     license_info = license_record(source.get("license"), source["id"])
@@ -941,17 +1073,66 @@ def acquire_ami_full(source, data_dir):
             f"got {actual_sha}"
         )
     archive = zipfile.ZipFile(io.BytesIO(annotations))
+    archive_urls = source.get("audio_archive_urls", [])
+    archive_member_template = source.get("audio_archive_member_template")
+    archive_audio = {}
+    if archive_urls:
+        if not archive_member_template:
+            raise RuntimeError(
+                f"source {source['id']!r} needs audio_archive_member_template "
+                "when audio_archive_urls is set"
+            )
+        missing = [
+            spec for index, spec in enumerate(source["items"]) if cached[index] is None
+        ]
+        if missing:
+            wanted = {
+                archive_member_template.format(meeting=spec["meeting"]): spec["meeting"]
+                for spec in missing
+            }
+            found = fetch_archive_members(archive_urls, set(wanted))
+            archive_audio = {
+                meeting: found[member] for member, meeting in wanted.items()
+            }
+    fallback_templates = [
+        template,
+        *source.get("audio_url_fallbacks", []),
+    ]
     for index, spec in enumerate(source["items"]):
         if cached[index] is not None:
             items.append(cached[index])
             continue
         item_id = spec["id"]
         meeting = spec["meeting"]
-        audio_url = template.format(meeting=meeting)
-        if not audio_url.startswith("https://"):
-            raise RuntimeError(f"AMI audio URL must use https: {audio_url}")
+        if archive_audio:
+            member = archive_member_template.format(meeting=meeting)
+            audio_url = f"{archive_urls[0]}#{member}"
+            raw_audio = archive_audio[meeting]
+        else:
+            audio_url = None
+            raw_audio = None
+            last_error = None
+            for candidate_template in fallback_templates:
+                candidate = candidate_template.format(meeting=meeting)
+                if not candidate.startswith("https://"):
+                    raise RuntimeError(f"AMI audio URL must use https: {candidate}")
+                try:
+                    raw_audio = fetch_bytes(candidate)
+                    audio_url = candidate
+                    break
+                except Exception as error:
+                    last_error = error
+                    print(
+                        f"AMI audio mirror {candidate} failed: {error}; "
+                        "trying next mirror",
+                        flush=True,
+                    )
+            if audio_url is None:
+                raise RuntimeError(
+                    f"all AMI audio mirrors failed for {meeting}: {last_error}"
+                )
         segments, speaker_count = parse_ami_meeting_segments(archive, meeting)
-        channels, rate, pcm, audio = transcode_to_pcm16(fetch_bytes(audio_url))
+        channels, rate, pcm, audio = transcode_to_pcm16(raw_audio)
         seconds = duration_seconds(rate, channels, 2, pcm)
         default_tags = {
             "length": length_label(seconds),
@@ -1014,8 +1195,7 @@ def parse_textgrid(content, speaker):
         start = float(match.group(1))
         end = float(match.group(2))
         words = match.group(3).replace('\\"', '"')
-        words = re.sub(r"<UNIN[^>]*>", " ", words)
-        words = re.sub(r"</?UNSURE>", "", words)
+        words = re.sub(r"<[^>]*>", " ", words)
         words = re.sub(r"\s+", " ", words).strip()
         if not words:
             continue
@@ -1653,12 +1833,14 @@ def acquire_composed(spec, source_items, source, data_dir):
         duration_tags.append("over_1h")
     if seconds >= 7200:
         duration_tags.append("over_2h")
-    default_tags = {
-        "length": length_label(seconds),
-        "extra": {"duration": duration_tags},
-    }
+    default_tags = {"length": length_label(seconds)}
+    extra_tags = {}
+    if duration_tags:
+        extra_tags["duration"] = duration_tags
     if spec.get("label_turns"):
-        default_tags["extra"]["speech"] = ["conversation"]
+        extra_tags["speech"] = ["conversation"]
+    if extra_tags:
+        default_tags["extra"] = extra_tags
     tags = merge_tags(default_tags, source.get("tags"), spec.get("tags"))
 
     item_id = spec["id"]
@@ -2020,6 +2202,13 @@ def validate_generated_manifest(manifest, data_dir=None):
             raise RuntimeError(
                 f"item {item_id!r} reference is not human_verified"
             )
+        for key, values in ((item.get("tags") or {}).get("extra") or {}).items():
+            if not key.strip() or not values or any(
+                not str(value).strip() for value in values
+            ):
+                raise RuntimeError(
+                    f"item {item_id!r} has an invalid extra tag {key!r}"
+                )
         segments = _resolved_segments(item, data_dir)
         if not segments:
             raise RuntimeError(f"item {item_id!r} has no reference segments")
@@ -2058,7 +2247,7 @@ ADAPTERS = {
 }
 
 
-def build_manifest(spec, data_dir, existing_manifest=None):
+def build_manifest(spec, data_dir, existing_manifest=None, checkpoint_path=None):
     data_dir = Path(data_dir)
     sources_by_id = validate_sources(spec)
     if "targets" in spec:
@@ -2066,6 +2255,7 @@ def build_manifest(spec, data_dir, existing_manifest=None):
     items_by_source = {}
     items = []
     set_existing_manifest(existing_manifest)
+    set_checkpoint(checkpoint_path, spec.get("corpus_version"), existing_manifest)
     try:
         for source in spec["sources"]:
             adapter_name = source["adapter"]
@@ -2110,6 +2300,7 @@ def build_manifest(spec, data_dir, existing_manifest=None):
             print(f"derived {item['id']}")
     finally:
         set_existing_manifest(None)
+        set_checkpoint(None, None)
 
     for item in items:
         validate_item_uses(item, sources_by_id)
@@ -2170,15 +2361,28 @@ def main():
 
     require_data_dir_outside_repo(data_dir, repo)
     data_dir.mkdir(parents=True, exist_ok=True)
+    checkpoint_path = data_dir / f".{spec['corpus_version']}-checkpoint.json"
     existing = None
     if manifest_path.is_file():
         existing = json.loads(manifest_path.read_text())
-    manifest = build_manifest(spec, data_dir, existing_manifest=existing)
+    elif checkpoint_path.is_file():
+        checkpoint = json.loads(checkpoint_path.read_text())
+        if checkpoint.get("version") == spec["corpus_version"]:
+            existing = checkpoint
+            print(f"resuming from checkpoint {checkpoint_path}")
+    manifest = build_manifest(
+        spec,
+        data_dir,
+        existing_manifest=existing,
+        checkpoint_path=checkpoint_path,
+    )
     count = verify_manifest_assets(manifest, data_dir)
     write_manifest(manifest_path, manifest)
     report = coverage_report_for(spec, manifest, data_dir)
     if report is not None and spec.get("coverage_report_path"):
         write_json_atomic(repo / spec["coverage_report_path"], report)
+    if checkpoint_path.is_file():
+        checkpoint_path.unlink()
     print(f"verified {count} item file set(s)")
 
 

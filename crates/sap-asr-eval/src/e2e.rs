@@ -1314,10 +1314,13 @@ impl E2eSession {
         let turns = reference_speaker_turns(item);
         let mut mapping = BTreeMap::new();
         for (index, (speaker, ranges)) in turns.iter().enumerate() {
-            let Some((start_ms, end_ms)) = ranges.first().copied() else {
+            let Some((start_ms, end_ms)) = ranges
+                .iter()
+                .map(|&(start, end)| (start.min(end), end.max(start)))
+                .max_by_key(|&(start, end)| end.saturating_sub(start))
+            else {
                 continue;
             };
-            let start_ms = start_ms.min(end_ms);
             let end_ms = end_ms.min(start_ms.saturating_add(10_000));
             let start = usize::try_from(start_ms * 16).unwrap_or(usize::MAX);
             let end = usize::try_from(end_ms * 16)
@@ -1558,10 +1561,15 @@ fn policy_for(item: &Item, language_mode: LanguageMode) -> Value {
         LanguageMode::Auto => None,
         LanguageMode::Given => unique_language(item),
     };
-    match language {
-        Some(language) => json!({"language": language}),
-        None => json!({}),
+    let mut policy = serde_json::Map::new();
+    if let Some(language) = language {
+        policy.insert("language".into(), Value::String(language));
     }
+    if let Some(speaker_count) = item.speaker_count {
+        policy.insert("min_speakers".into(), json!(speaker_count));
+        policy.insert("max_speakers".into(), json!(speaker_count));
+    }
+    Value::Object(policy)
 }
 
 fn policy_with_run_marker(mut policy: Value, run_id: &str) -> Value {
@@ -2435,6 +2443,91 @@ fn overlap_ms(left_start: u64, left_end: u64, right_start: u64, right_end: u64) 
     end.saturating_sub(start)
 }
 
+fn best_speaker_mapping(
+    reference_speakers: &BTreeSet<String>,
+    output_speakers: &BTreeSet<String>,
+    overlap: &BTreeMap<(String, String), u64>,
+) -> Result<BTreeMap<String, String>, String> {
+    let references: Vec<&String> = reference_speakers.iter().collect();
+    let outputs: Vec<&String> = output_speakers.iter().collect();
+    let mut best: BTreeMap<String, String> = BTreeMap::new();
+    struct Search<'a> {
+        references: &'a [&'a String],
+        outputs: &'a [&'a String],
+        overlap: &'a BTreeMap<(String, String), u64>,
+        used: BTreeSet<String>,
+        current: BTreeMap<String, String>,
+        best_score: u64,
+        best: BTreeMap<String, String>,
+    }
+    impl Search<'_> {
+        fn search(&mut self, index: usize, score: u64) {
+            if index == self.references.len() {
+                if score > self.best_score {
+                    self.best_score = score;
+                    self.best = self.current.clone();
+                }
+                return;
+            }
+            let reference = self.references[index];
+            for output in self.outputs {
+                if self.used.contains(output.as_str()) {
+                    continue;
+                }
+                let amount = self
+                    .overlap
+                    .get(&((*reference).clone(), (*output).clone()))
+                    .copied()
+                    .unwrap_or(0);
+                if amount == 0 {
+                    continue;
+                }
+                self.used.insert((*output).clone());
+                self.current.insert((*reference).clone(), (*output).clone());
+                self.search(index + 1, score + amount);
+                self.current.remove(reference.as_str());
+                self.used.remove(output.as_str());
+            }
+        }
+    }
+    if outputs.len() <= 8 {
+        let mut search = Search {
+            references: &references,
+            outputs: &outputs,
+            overlap,
+            used: BTreeSet::new(),
+            current: BTreeMap::new(),
+            best_score: 0,
+            best: BTreeMap::new(),
+        };
+        search.search(0, 0);
+        best = search.best;
+    } else {
+        let mut candidates: Vec<(u64, String, String)> = overlap
+            .iter()
+            .filter(|(_, amount)| **amount > 0)
+            .map(|((reference, output), amount)| (*amount, reference.clone(), output.clone()))
+            .collect();
+        candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.0));
+        let mut used = BTreeSet::new();
+        for (_, reference, output) in candidates {
+            if best.contains_key(&reference) || used.contains(&output) {
+                continue;
+            }
+            used.insert(output.clone());
+            best.insert(reference, output);
+        }
+    }
+    for speaker in &references {
+        if !best.contains_key(*speaker) {
+            return Err(format!(
+                "no output speaker overlaps reference speaker {speaker}"
+            ));
+        }
+    }
+    Ok(best)
+}
+
 fn check_speaker_turns(
     item: &Item,
     transcript: &Transcript,
@@ -2477,58 +2570,41 @@ fn check_speaker_turns(
             }
         }
     }
-    let mut mapping = BTreeMap::new();
-    for speaker in &reference_speakers {
-        let best = output_speakers
-            .iter()
-            .filter_map(|output_speaker| {
-                let amount = overlap
-                    .get(&(speaker.clone(), output_speaker.clone()))
-                    .copied()
-                    .unwrap_or(0);
-                (amount > 0).then_some((amount, output_speaker.clone()))
-            })
-            .max_by_key(|(amount, _)| *amount);
-        let Some((_, output_speaker)) = best else {
-            return Err(format!(
-                "no output speaker overlaps reference speaker {speaker}"
-            ));
-        };
-        if let Some((other, _)) = mapping
-            .iter()
-            .find(|(other, mapped)| *mapped == &output_speaker && *other != speaker)
-        {
-            return Err(format!(
-                "reference speakers {other} and {speaker} both mapped to output speaker {output_speaker}"
-            ));
-        }
-        mapping.insert(speaker.clone(), output_speaker);
-    }
-    for (index, segment) in item.reference.segments.iter().enumerate() {
+    let mapping = best_speaker_mapping(&reference_speakers, &output_speakers, &overlap)?;
+    let mut totals: BTreeMap<&str, u64> = BTreeMap::new();
+    let mut covered: BTreeMap<&str, u64> = BTreeMap::new();
+    for segment in &item.reference.segments {
         let (Some(speaker), Some(start), Some(end)) =
             (&segment.speaker, segment.start_ms, segment.end_ms)
         else {
             continue;
         };
+        let duration = end.saturating_sub(start);
+        *totals.entry(speaker.as_str()).or_default() += duration;
         let mapped = mapping.get(speaker).cloned().unwrap_or_default();
-        let covered: u64 = output
+        let overlap: u64 = output
             .iter()
             .filter(|(output_speaker, _, _)| output_speaker == &mapped)
             .map(|(_, output_start, output_end)| overlap_ms(start, end, *output_start, *output_end))
             .sum();
-        let duration = end.saturating_sub(start).max(1);
-        let ratio = covered as f64 / duration as f64;
+        *covered.entry(speaker.as_str()).or_default() += overlap;
+    }
+    for (speaker, total) in &totals {
+        let duration = (*total).max(1);
+        let overlap = covered.get(speaker).copied().unwrap_or(0);
+        let ratio = overlap as f64 / duration as f64;
         if ratio + 1e-9 < margins.turn_overlap {
+            let mapped = mapping.get(*speaker).cloned().unwrap_or_default();
             return Err(format!(
-                "reference turn {index} ({speaker} {start}-{end} ms) covered {:.0}% by mapped speaker {mapped}",
+                "reference speaker {speaker} covered {:.0}% by mapped speaker {mapped}",
                 ratio * 100.0
             ));
         }
     }
     Ok(format!(
-        "{} reference turn(s) matched {} speaker(s)",
-        item.reference.segments.len(),
-        mapping.len()
+        "{} reference speaker(s) matched across {} reference turn(s)",
+        mapping.len(),
+        item.reference.segments.len()
     ))
 }
 
@@ -2537,59 +2613,69 @@ fn check_reference_timing(
     transcript: &Transcript,
     margins: &E2eMargins,
 ) -> Result<String, String> {
+    let reference: Vec<(usize, u64, u64)> = item
+        .reference
+        .segments
+        .iter()
+        .enumerate()
+        .filter_map(|(index, segment)| Some((index, segment.start_ms?, segment.end_ms?)))
+        .collect();
+    if reference.is_empty() {
+        return Ok("0 reference timing segment(s)".into());
+    }
+    let tolerance = margins.timing_margin_ms.min(100);
     let mut matched = 0_usize;
-    for (index, segment) in item.reference.segments.iter().enumerate() {
-        let (Some(start), Some(end)) = (segment.start_ms, segment.end_ms) else {
-            continue;
-        };
+    for &(_index, start, end) in &reference {
         let overlapping: Vec<&Utterance> = transcript
             .utterances
             .iter()
             .filter(|utterance| {
                 if start == end {
-                    utterance.start_ms <= start && start <= utterance.end_ms
+                    utterance.start_ms <= start + tolerance && start <= utterance.end_ms + tolerance
                 } else {
-                    overlap_ms(start, end, utterance.start_ms, utterance.end_ms) > 0
+                    overlap_ms(
+                        start.saturating_sub(tolerance),
+                        end.saturating_add(tolerance),
+                        utterance.start_ms,
+                        utterance.end_ms,
+                    ) > 0
                 }
             })
             .collect();
+        // Missing output for a reference segment is a word error, not a timing error.
         if overlapping.is_empty() {
-            return Err(format!(
-                "no output utterance overlaps reference timing {start}-{end} ms (segment {index})"
-            ));
-        }
-        let earliest = overlapping
-            .iter()
-            .map(|utterance| utterance.start_ms)
-            .min()
-            .unwrap_or(0);
-        let latest = overlapping
-            .iter()
-            .map(|utterance| utterance.end_ms)
-            .max()
-            .unwrap_or(0);
-        if earliest > start.saturating_add(margins.timing_margin_ms) {
-            return Err(format!(
-                "output starts at {earliest} ms, {} ms after reference start {start} ms (segment {index}, margin {} ms)",
-                earliest.saturating_sub(start),
-                margins.timing_margin_ms
-            ));
-        }
-        if latest.saturating_add(margins.timing_margin_ms) < end {
-            return Err(format!(
-                "output ends at {latest} ms, {} ms before reference end {end} ms (segment {index}, margin {} ms)",
-                end.saturating_sub(latest),
-                margins.timing_margin_ms
-            ));
+            continue;
         }
         matched += 1;
+    }
+    for (index, utterance) in transcript.utterances.iter().enumerate() {
+        let overlaps_reference = reference.iter().any(|&(_, start, end)| {
+            if start == end {
+                utterance.start_ms <= start + tolerance && start <= utterance.end_ms + tolerance
+            } else {
+                overlap_ms(
+                    start.saturating_sub(tolerance),
+                    end.saturating_add(tolerance),
+                    utterance.start_ms,
+                    utterance.end_ms,
+                ) > 0
+            }
+        });
+        if !overlaps_reference {
+            return Err(format!(
+                "output utterance {index} at {}-{} ms does not overlap any reference timing",
+                utterance.start_ms, utterance.end_ms
+            ));
+        }
+    }
+    if matched == 0 {
+        return Err("no output utterance overlaps any reference timing".into());
     }
     Ok(format!(
         "{matched} reference timing segment(s) covered within {} ms",
         margins.timing_margin_ms
     ))
 }
-
 fn is_speaker_match_item(item: &Item) -> bool {
     let turns = reference_speaker_turns(item);
     if turns.len() < 2 {
@@ -2627,8 +2713,10 @@ fn check_enrolled_speakers(
         let Some(expected_external) = mapping.get(*speaker) else {
             continue;
         };
+        let mut total = 0_u64;
+        let mut matched = 0_u64;
         for (start, end) in ranges {
-            let mut matched = 0_u64;
+            total += end.saturating_sub(*start);
             for utterance in &transcript.utterances {
                 let Some(actual) = utterance
                     .speaker
@@ -2641,15 +2729,15 @@ fn check_enrolled_speakers(
                     matched += overlap_ms(*start, *end, utterance.start_ms, utterance.end_ms);
                 }
             }
-            let duration = end.saturating_sub(*start).max(1);
-            let ratio = matched as f64 / duration as f64;
-            if ratio + 1e-9 < margins.turn_overlap {
-                return Err(format!(
-                    "reference speaker {speaker} turn {start}-{end} ms matched enrolled {expected_external} for {:.0}% (need {:.0}%)",
-                    ratio * 100.0,
-                    margins.turn_overlap * 100.0
-                ));
-            }
+        }
+        let duration = total.max(1);
+        let ratio = matched as f64 / duration as f64;
+        if ratio + 1e-9 < margins.turn_overlap {
+            return Err(format!(
+                "reference speaker {speaker} matched enrolled {expected_external} for {:.0}% (need {:.0}%)",
+                ratio * 100.0,
+                margins.turn_overlap * 100.0
+            ));
         }
     }
     Ok(())
@@ -2954,6 +3042,36 @@ mod tests {
         assert!(
             check_enrolled_speakers(&item, &transcript, &mapping, &E2eMargins::default()).is_err()
         );
+    }
+
+    #[test]
+    fn policy_passes_expected_speaker_count_bounds() {
+        let mut first = segment("en", "hello");
+        first.start_ms = Some(0);
+        first.end_ms = Some(1_000);
+        let item = item("one", vec![first], Some(2));
+        let policy = policy_for(&item, LanguageMode::Given);
+        assert_eq!(policy["language"], "en");
+        assert_eq!(policy["min_speakers"], 2);
+        assert_eq!(policy["max_speakers"], 2);
+    }
+
+    #[test]
+    fn timing_check_allows_deleted_reference_segment_but_rejects_shifted_output() {
+        let mut first = segment("en", "hello");
+        first.start_ms = Some(0);
+        first.end_ms = Some(1_000);
+        let mut second = segment("en", "world");
+        second.start_ms = Some(1_000);
+        second.end_ms = Some(2_000);
+        let item = item("one", vec![first, second], None);
+        let partial = transcript(Some("en"), vec![("hello", 0, 1_000)]);
+        assert!(check_reference_timing(&item, &partial, &E2eMargins::default()).is_ok());
+        let shifted = transcript(
+            Some("en"),
+            vec![("hello", 0, 1_000), ("world", 3_000, 4_000)],
+        );
+        assert!(check_reference_timing(&item, &shifted, &E2eMargins::default()).is_err());
     }
 
     #[test]

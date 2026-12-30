@@ -170,6 +170,9 @@ pub struct TranscribePolicy {
     /// Whether final transcript text removes filler words such as "um" and "uh".
     #[serde(default)]
     pub filter_filler_words: bool,
+    /// Whether to run optional forced word alignment for estimated word timings.
+    #[serde(default = "default_true")]
+    pub align_words: bool,
     /// Bounded untrusted hints assembled by the worker; never authoritative text.
     #[serde(default, skip_deserializing)]
     pub hints: Vec<String>,
@@ -224,6 +227,7 @@ impl Default for TranscribePolicy {
             find_replace: None,
             mode: None,
             filter_filler_words: false,
+            align_words: true,
             hints: Vec::new(),
             compliance: None,
         }
@@ -4002,15 +4006,18 @@ mod tests {
     fn policy_defaults_replace_names_on_and_parses_new_fields() {
         let policy: TranscribePolicy = serde_json::from_value(serde_json::json!({})).unwrap();
         assert!(policy.replace_labels_in_transcript);
+        assert!(policy.align_words);
         assert!(policy.speaker_labels.is_none());
         assert!(policy.channel_speakers.is_none());
 
         let policy: TranscribePolicy = serde_json::from_value(serde_json::json!({
             "speaker_labels": {"alice": "Clinician"},
-            "replace_labels_in_transcript": false
+            "replace_labels_in_transcript": false,
+            "align_words": false
         }))
         .unwrap();
         assert!(!policy.replace_labels_in_transcript);
+        assert!(!policy.align_words);
         assert_eq!(
             policy
                 .speaker_labels

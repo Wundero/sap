@@ -196,6 +196,8 @@ pub enum ModelPurpose {
     Diarization,
     /// Speaker embedding.
     Embedding,
+    /// Forced word alignment.
+    Alignment,
 }
 
 /// Outcome of one model for a transcript.
@@ -430,6 +432,18 @@ mod tests {
                 reason
             );
         }
+    }
+
+    #[test]
+    fn model_purpose_round_trips_alignment() {
+        assert_eq!(
+            serde_json::to_value(ModelPurpose::Alignment).unwrap(),
+            "alignment"
+        );
+        assert_eq!(
+            serde_json::from_value::<ModelPurpose>(serde_json::json!("alignment")).unwrap(),
+            ModelPurpose::Alignment
+        );
     }
 
     #[test]

@@ -310,6 +310,15 @@ fn policy_schema(
                 .schema_type(Type::Boolean)
                 .default(Some(Value::Bool(false))),
         )
+        .property(
+            "align_words",
+            ObjectBuilder::new()
+                .schema_type(Type::Boolean)
+                .default(Some(Value::Bool(true)))
+                .description(Some(
+                    "Run optional forced word alignment for estimated word timings; default true.",
+                )),
+        )
         .property("find_replace", Schema::Array(find_replace))
         .property(
             "mode",

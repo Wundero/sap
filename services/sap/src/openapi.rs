@@ -736,6 +736,8 @@ mod tests {
             "#/components/schemas/KeytermEntry"
         );
         assert_eq!(policy["properties"]["prompt"]["maxLength"], 512);
+        assert_eq!(policy["properties"]["align_words"]["type"], "boolean");
+        assert_eq!(policy["properties"]["align_words"]["default"], true);
         assert_eq!(
             policy["properties"]["filter_filler_words"]["type"],
             "boolean"

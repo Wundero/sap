@@ -12,7 +12,7 @@ use sap_processing::{
     AudioInput, StreamingAudioDecoder, TranscribePolicy, Transcriber, decode_pcm16k,
     diff_fast_vs_accurate, pcm16k_to_wav,
 };
-use sap_store::{CorrectionWindowRecord, SessionAudioCacheSegment, Store};
+use sap_store::{CorrectionWindowRecord, Store};
 
 use crate::scheduling::{SchedulingState, WorkClass};
 
@@ -247,40 +247,31 @@ async fn cached_window_pcm(
     if end_sample <= start_sample {
         return Ok(None);
     }
-    let segments = store
-        .list_session_audio_cache(owner, session_id)
+    let tracks = store
+        .session_track_keys(owner, session_id)
         .await
         .map_err(|error| error.to_string())?;
-    let Some(first_segment) = segments.first() else {
-        return Ok(None);
-    };
-    let track = (first_segment.stream_id, first_segment.channel_index);
-    // shortcut: correction windows carry no track id, so multi-track sessions use
-    // the full decode fallback; add per-track windows before optimising multi-track.
-    if segments
-        .iter()
-        .any(|segment| (segment.stream_id, segment.channel_index) != track)
-    {
+    if tracks.len() != 1 {
+        // shortcut: correction windows carry no track id, so multi-track sessions use
+        // the full decode fallback; add per-track windows before optimising multi-track.
         return Ok(None);
     }
-    let Some(max_end) = segments.iter().map(|segment| segment.end_sample).max() else {
-        return Ok(None);
-    };
-    if start_sample >= max_end {
-        return Ok(None);
-    }
-    let end_clamped = end_sample.min(max_end);
-    if end_clamped <= start_sample {
-        return Ok(None);
-    }
+    let (stream_id, channel_index) = tracks[0];
     let padding = CORRECTION_CACHE_PADDING_MS.saturating_mul(16);
     let padded_start = start_sample.saturating_sub(padding);
-    let padded_end = end_clamped.saturating_add(padding).min(max_end);
-    let selected: Vec<&SessionAudioCacheSegment> = segments
-        .iter()
-        .filter(|segment| segment.end_sample > padded_start && segment.start_sample < padded_end)
-        .collect();
-    let Some(first) = selected.first().copied() else {
+    let padded_end = end_sample.saturating_add(padding);
+    let selected = store
+        .list_session_audio_cache_range(
+            owner,
+            session_id,
+            stream_id,
+            channel_index,
+            padded_start,
+            padded_end,
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    let Some(first) = selected.first() else {
         return Ok(None);
     };
     if first.start_sample > start_sample {
@@ -293,10 +284,10 @@ async fn cached_window_pcm(
         }
         expected = segment.end_sample;
     }
-    let Some(last) = selected.last().copied() else {
+    let Some(last) = selected.last() else {
         return Ok(None);
     };
-    if last.end_sample < end_clamped {
+    if last.end_sample < end_sample {
         return Ok(None);
     }
     let offset = first.start_sample;
@@ -325,7 +316,7 @@ async fn cached_window_pcm(
         );
     }
     let slice_start = usize::try_from(start_sample.saturating_sub(offset)).unwrap_or(usize::MAX);
-    let slice_end = usize::try_from(end_clamped.saturating_sub(offset)).unwrap_or(usize::MAX);
+    let slice_end = usize::try_from(end_sample.saturating_sub(offset)).unwrap_or(usize::MAX);
     if slice_start >= slice_end || slice_end > pcm.len() {
         return Ok(None);
     }

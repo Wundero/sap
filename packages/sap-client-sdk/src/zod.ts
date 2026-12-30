@@ -111,12 +111,12 @@ export const SpeakerSourceSelectionSchema = z.object({
 }).loose();
 
 export const TranscribePolicySchema = z.object({
+  align_words: z.boolean().optional(),
   channel_index: z.number().int().min(0).max(65535).nullable().optional(),
   channel_speakers: z.array(ChannelSpeakersSchema).max(64).nullable().optional(),
   compliance: CompliancePolicyInputSchema.optional(),
   draft_hints: z.boolean().optional(),
   filter_filler_words: z.boolean().optional(),
-  align_words: z.boolean().optional(),
   find_replace: z.array(FindReplaceEntrySchema).max(128).nullable().optional(),
   keyterms: z.array(KeytermEntrySchema).max(128).nullable().optional(),
   language: z.string().nullable().optional(),
@@ -252,12 +252,12 @@ export const DraftAnnotationSchema = z.object({
 }).loose();
 
 export const PolicySchema = z.object({
+  align_words: z.boolean().optional(),
   channel_index: z.number().int().min(0).max(65535).nullable().optional(),
   channel_speakers: z.array(ChannelSpeakersSchema).max(64).nullable().optional(),
   compliance: CompliancePolicySchema.optional(),
   draft_hints: z.boolean().optional(),
   filter_filler_words: z.boolean().optional(),
-  align_words: z.boolean().optional(),
   find_replace: z.array(FindReplaceEntrySchema).max(128).nullable().optional(),
   keyterms: z.array(KeytermEntrySchema).max(128).nullable().optional(),
   language: z.string().nullable().optional(),
@@ -274,7 +274,7 @@ export const PolicySchema = z.object({
   stream_id: z.number().int().min(0).max(65535).nullable().optional()
 }).loose();
 
-export const ModelPurposeSchema = z.enum(["asr","diarization","embedding"]);
+export const ModelPurposeSchema = z.enum(["asr","diarization","embedding","alignment"]);
 
 export const ModelStatusSchema = z.enum(["succeeded","failed","skipped"]);
 
@@ -527,12 +527,12 @@ export const ModelManifestSchema = z.object({
 export const OpenApiDocumentSchema = z.record(z.string(), z.unknown());
 
 export const PolicyInputSchema = z.object({
+  align_words: z.boolean().optional(),
   channel_index: z.number().int().min(0).max(65535).nullable().optional(),
   channel_speakers: z.array(ChannelSpeakersSchema).max(64).nullable().optional(),
   compliance: CompliancePolicyInputSchema.optional(),
   draft_hints: z.boolean().optional(),
   filter_filler_words: z.boolean().optional(),
-  align_words: z.boolean().optional(),
   find_replace: z.array(FindReplaceEntrySchema).max(128).nullable().optional(),
   keyterms: z.array(KeytermEntrySchema).max(128).nullable().optional(),
   language: z.string().nullable().optional(),

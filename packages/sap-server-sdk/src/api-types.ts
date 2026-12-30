@@ -1382,7 +1382,7 @@ export interface components {
          * @description The processing stage a model contributed to.
          * @enum {string}
          */
-        ModelPurpose: "asr" | "diarization" | "embedding";
+        ModelPurpose: "asr" | "diarization" | "embedding" | "alignment";
         /**
          * @description Outcome of one model for a transcript.
          * @enum {string}

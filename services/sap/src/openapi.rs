@@ -702,6 +702,10 @@ mod tests {
             json!(["detected", "inherited", "caller"])
         );
         assert_eq!(
+            schemas["ModelPurpose"]["enum"],
+            json!(["asr", "diarization", "embedding", "alignment"])
+        );
+        assert_eq!(
             utterance["properties"]["confidence_score"]["format"],
             "double"
         );

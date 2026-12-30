@@ -848,6 +848,7 @@ mod tests {
                 panic!("simulated model panic");
             }
             Ok(Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
@@ -893,6 +894,7 @@ mod tests {
         ) -> Result<Transcript, TranscribeError> {
             tokio::time::sleep(Duration::from_millis(100)).await;
             Ok(Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,

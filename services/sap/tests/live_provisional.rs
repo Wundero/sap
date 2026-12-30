@@ -22,6 +22,7 @@ impl Transcriber for FakeLiveTranscriber {
         _policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
         Ok(Transcript {
+            invented_text_removed: Default::default(),
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
@@ -69,6 +70,7 @@ impl Transcriber for FixedLiveTranscriber {
         _policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
         Ok(Transcript {
+            invented_text_removed: Default::default(),
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
@@ -117,6 +119,7 @@ impl Transcriber for CapturingLiveTranscriber {
     ) -> Result<Transcript, TranscribeError> {
         *self.seen.lock().unwrap() = Some(policy.clone());
         Ok(Transcript {
+            invented_text_removed: Default::default(),
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,

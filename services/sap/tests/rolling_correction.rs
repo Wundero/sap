@@ -306,6 +306,7 @@ impl Transcriber for FixedCorrector {
             })
             .collect();
         Ok(Transcript {
+            invented_text_removed: Default::default(),
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
@@ -505,6 +506,7 @@ async fn late_correction_never_replaces_final_transcript() {
         .await
         .unwrap();
     let final_transcript = Transcript {
+        invented_text_removed: Default::default(),
         skipped_audio_ms: 0,
         speech_disagreements: Vec::new(),
         second_check_model_ms: None,

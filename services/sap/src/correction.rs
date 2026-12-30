@@ -131,6 +131,7 @@ impl CorrectionHandler {
         .map_err(|_| format!("rolling correction timed out after {CORRECTION_TIMEOUT:?}"))?
         .map_err(|error| error.to_string())?;
         let fast = Transcript {
+            invented_text_removed: Default::default(),
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,

@@ -1638,6 +1638,7 @@ fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
         }]
     };
     let mut transcript = Transcript {
+        invented_text_removed: Default::default(),
         skipped_audio_ms: 0,
         speech_disagreements: Vec::new(),
         second_check_model_ms: None,
@@ -1843,6 +1844,7 @@ mod tests {
                 })
                 .collect();
             Ok(Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
@@ -1893,6 +1895,7 @@ mod tests {
                 .unwrap()
                 .push(policy.language.clone());
             Ok(Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
@@ -2200,6 +2203,7 @@ mod tests {
             _policy: &TranscribePolicy,
         ) -> Result<Transcript, TranscribeError> {
             Ok(Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,

@@ -424,6 +424,7 @@ mod tests {
             self.observed
                 .store(self.active.load(Ordering::Relaxed), Ordering::Relaxed);
             Ok(sap_domain::Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
@@ -605,6 +606,7 @@ size_bytes = 1048576
 
         fn transcript(&self) -> sap_domain::Transcript {
             sap_domain::Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,

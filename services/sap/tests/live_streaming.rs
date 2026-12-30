@@ -328,6 +328,7 @@ async fn reconnect_past_old_cap_keeps_absolute_offset() {
             0,
             20_000_000,
             &Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
@@ -379,6 +380,7 @@ async fn track_publish_supersedes_legacy_null_track_row() {
     let (store, _base, server, root, _lock) = setup().await;
     let session = create_session(&store).await;
     let legacy = Transcript {
+        invented_text_removed: Default::default(),
         skipped_audio_ms: 0,
         speech_disagreements: Vec::new(),
         second_check_model_ms: None,
@@ -412,6 +414,7 @@ async fn track_publish_supersedes_legacy_null_track_row() {
         .await
         .unwrap();
     let current = Transcript {
+        invented_text_removed: Default::default(),
         skipped_audio_ms: 0,
         speech_disagreements: Vec::new(),
         second_check_model_ms: None,

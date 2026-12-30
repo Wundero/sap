@@ -288,6 +288,7 @@ pub fn rover_vote_hypotheses_with_review(
             ));
         }
         return Ok(Transcript {
+            invented_text_removed: Default::default(),
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
@@ -526,6 +527,7 @@ pub fn rover_vote_hypotheses_with_review(
             .collect();
     }
     let mut transcript = Transcript {
+        invented_text_removed: Default::default(),
         skipped_audio_ms: 0,
         speech_disagreements: Vec::new(),
         second_check_model_ms: None,
@@ -1029,6 +1031,7 @@ mod tests {
             .collect();
         (
             Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
@@ -1070,6 +1073,7 @@ mod tests {
         let empty = |language: Option<&str>| {
             (
                 Transcript {
+                    invented_text_removed: Default::default(),
                     skipped_audio_ms: 0,
                     speech_disagreements: Vec::new(),
                     second_check_model_ms: None,
@@ -1268,6 +1272,7 @@ mod tests {
         let end_ms = words.iter().map(|word| word.end_ms).max().unwrap_or(0);
         (
             Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,

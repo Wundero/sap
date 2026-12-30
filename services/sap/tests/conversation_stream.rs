@@ -25,6 +25,7 @@ impl Transcriber for FakeLive {
         _policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
         Ok(Transcript {
+            invented_text_removed: Default::default(),
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,

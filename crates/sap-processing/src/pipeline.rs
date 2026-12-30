@@ -1140,6 +1140,7 @@ sha256 = "{checksum}"
             _policy: &TranscribePolicy,
         ) -> Result<sap_domain::Transcript, TranscribeError> {
             Ok(sap_domain::Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
@@ -1403,6 +1404,7 @@ clustering = { model = "native-cluster" }
         ) -> Result<sap_domain::Transcript, TranscribeError> {
             self.calls.lock().unwrap().push(self.binding.id.clone());
             Ok(sap_domain::Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
@@ -1482,6 +1484,7 @@ clustering = { model = "native-cluster" }
         ) -> Result<sap_domain::Transcript, TranscribeError> {
             if !self.emit {
                 return Ok(sap_domain::Transcript {
+                    invented_text_removed: Default::default(),
                     skipped_audio_ms: 0,
                     speech_disagreements: Vec::new(),
                     second_check_model_ms: None,
@@ -1495,6 +1498,7 @@ clustering = { model = "native-cluster" }
                 });
             }
             Ok(sap_domain::Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
@@ -1708,6 +1712,7 @@ asr = [
             _policy: &TranscribePolicy,
         ) -> Result<sap_domain::Transcript, TranscribeError> {
             Ok(sap_domain::Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,

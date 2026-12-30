@@ -6,6 +6,7 @@ pub mod diarization;
 pub mod echo;
 pub mod filler;
 pub mod find_replace;
+pub mod invented;
 pub mod keyterms;
 pub mod model_assets;
 mod modes;
@@ -26,6 +27,9 @@ pub use correction::diff_fast_vs_accurate;
 pub use echo::{EchoConfig, EchoReport, mark_echo_utterances};
 pub use filler::{CROSS_LINGUAL_DEFAULT, FillerDeletion, filler_words, remove_fillers};
 pub use find_replace::{apply_find_replace, process_text};
+pub use invented::{
+    FilteredTranscriber, filter_transcript, is_prompt_echo, prompt_echo_terms,
+};
 pub use keyterms::{annotate_keyterms, detect_keyterm_matches, expand_keyterms};
 pub use model_assets::prepare_model_assets;
 pub use modes::{MergedRequest, ModeBundle, merge, resolve_policy};
@@ -1351,6 +1355,7 @@ impl ChunkedTranscriber {
         let total_ms = samples_to_ms(total_samples);
         let transcribed_ms = union_duration_ms(kept_ranges, total_ms);
         let mut transcript = Transcript {
+            invented_text_removed: Default::default(),
             status: TranscriptStatus::Final,
             language: None,
             languages: Vec::new(),
@@ -3853,6 +3858,7 @@ impl Transcriber for PrimaryHttpTranscriber {
             .collect::<Vec<_>>();
         let utterance_end = words.last().map_or(duration_ms, |word| word.end_ms);
         let mut transcript = Transcript {
+            invented_text_removed: Default::default(),
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
@@ -4156,6 +4162,7 @@ impl Transcriber for SecondaryHttpTranscriber {
         let language = response_language(&parsed.language);
         let language_source = language.as_ref().map(|_| LanguageSource::Detected);
         let mut transcript = Transcript {
+            invented_text_removed: Default::default(),
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
@@ -4233,6 +4240,7 @@ impl Transcriber for SecondaryHttpTranscriber {
         let language = response_language(&parsed.language);
         let language_source = language.as_ref().map(|_| LanguageSource::Detected);
         let mut transcript = Transcript {
+            invented_text_removed: Default::default(),
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
@@ -4622,6 +4630,7 @@ mod tests {
                 .text
                 .ok_or_else(|| TranscribeError::new("model unavailable"))?;
             Ok(Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
@@ -5922,6 +5931,7 @@ mod tests {
         ) -> Result<Transcript, TranscribeError> {
             *self.0.lock().unwrap() = Some((audio.bytes.to_vec(), audio.media_type.to_owned()));
             Ok(Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
@@ -6142,6 +6152,7 @@ mod tests {
                 return Err(TranscribeError("asr window failed".into()));
             }
             Ok(Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
@@ -6297,6 +6308,7 @@ mod tests {
             _policy: &TranscribePolicy,
         ) -> Result<Transcript, TranscribeError> {
             Ok(Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
@@ -6506,6 +6518,7 @@ mod tests {
                 })
                 .collect();
             Ok(Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
@@ -7082,6 +7095,7 @@ mod tests {
             _policy: &TranscribePolicy,
         ) -> Result<Transcript, TranscribeError> {
             Ok(Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
@@ -7373,6 +7387,7 @@ mod tests {
             let language = self.languages.get(call).copied().flatten();
             let language = language.map(str::to_owned);
             Ok(Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
@@ -7613,6 +7628,7 @@ mod tests {
     async fn old_asr_window_results_are_not_reused() {
         let stages = MemoryStageStore::default();
         let old = Transcript {
+            invented_text_removed: Default::default(),
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
@@ -7734,6 +7750,7 @@ mod tests {
             let language = self.languages.get(call).copied().flatten();
             let language = language.map(str::to_owned);
             Ok(Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
@@ -8154,6 +8171,7 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(" ");
             Ok(Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,

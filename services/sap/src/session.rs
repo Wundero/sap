@@ -646,6 +646,7 @@ impl LiveSession {
         for key in keys {
             let (mut transcript, stored_processed) = progress.remove(&key).unwrap_or((
                 Transcript {
+                    invented_text_removed: Default::default(),
                     skipped_audio_ms: 0,
                     speech_disagreements: Vec::new(),
                     second_check_model_ms: None,
@@ -763,6 +764,7 @@ impl LiveSession {
                     pending_pcm: Vec::new(),
                     processed_samples: 0,
                     transcript: Transcript {
+                        invented_text_removed: Default::default(),
                         skipped_audio_ms: 0,
                         speech_disagreements: Vec::new(),
                         second_check_model_ms: None,
@@ -1187,6 +1189,7 @@ mod tests {
 
     fn empty_transcript() -> Transcript {
         Transcript {
+            invented_text_removed: Default::default(),
             status: TranscriptStatus::Provisional,
             language: None,
             languages: Vec::new(),
@@ -1260,6 +1263,7 @@ mod tests {
             pending_pcm: Vec::new(),
             processed_samples: 0,
             transcript: Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,

@@ -824,6 +824,7 @@ mod tests {
                 ));
             }
             Ok(sap_domain::Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
@@ -865,6 +866,7 @@ mod tests {
             _policy: &TranscribePolicy,
         ) -> Result<sap_domain::Transcript, sap_processing::TranscribeError> {
             Ok(sap_domain::Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
@@ -1346,6 +1348,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             _policy: &TranscribePolicy,
         ) -> Result<sap_domain::Transcript, sap_processing::TranscribeError> {
             Ok(sap_domain::Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
@@ -2273,6 +2276,7 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 return Err(sap_processing::TranscribeError("asr window failed".into()));
             }
             Ok(sap_domain::Transcript {
+                invented_text_removed: Default::default(),
                 skipped_audio_ms: 0,
                 speech_disagreements: Vec::new(),
                 second_check_model_ms: None,
@@ -3354,6 +3358,7 @@ mod hint_tests {
             ],
         };
         let mut transcript = sap_domain::Transcript {
+            invented_text_removed: Default::default(),
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,
@@ -3377,6 +3382,7 @@ mod hint_tests {
         assert_eq!(transcript.model_provenance[0].model, "private-asr");
 
         let mut empty = sap_domain::Transcript {
+            invented_text_removed: Default::default(),
             skipped_audio_ms: 0,
             speech_disagreements: Vec::new(),
             second_check_model_ms: None,

@@ -178,8 +178,13 @@ remains step 4.
   and sender), a total batch timeout, a reset-on-activity idle timeout for live streams,
   audit/finalize timeouts, handshake timeout, maximum concurrent requests and protocol
   connections, and dedup size/TTL. Refusals return `NodeFull` or `Overloaded` without
-  consuming a slot. Dropping a client execution stream cancels the receiver's handler and
-  releases capacity; connection resets cancel the same way.
+  consuming a slot. Output delivery is selected against the live idle deadline and
+  `events_tx.closed()`, and activity is touched on successful delivery (not when a handler
+  merely queues output), so a slow consumer times out instead of pinning capacity while
+  healthy slow drains keep resetting the idle timer. Dropping a client execution stream
+  cancels the receiver's handler and releases capacity; connection resets and truncated
+  input streams (EOF without the input-end frame) send a cancellation error and cancel the
+  same way.
 - **Live streams:** live requests do not cap or buffer total output (only per-chunk limits
   and bounded channels apply), and their idle timer resets on input/output activity.
   Live output is not retained for replay: a completed live request id caches only its
@@ -191,8 +196,11 @@ remains step 4.
   refused as `RequestConflict`. Completed non-live results and failures are cached for
   the TTL within a total cached-byte budget (oldest entries evicted, outputs larger than
   the budget are not cached); concurrent duplicates wait for the single in-progress
-  execution and receive the same result. A refusal before execution does not poison the
-  id for retry.
+  execution and receive the same result. Cancellation/client-disconnect failures are
+  marked as cancelled and are not cached, so a retry can run again. Cached replays also
+  take an in-flight permit and bound each delivery with the finalize timeout. Duplicate
+  waiters cancel when their client connection closes. A refusal before execution does not
+  poison the id for retry.
 - **Audit attribution:** the receiver records a `RemoteAuditRecord` naming requester,
   executing `executor` node, request id, step/work kind, models, compliance
   requirements, and success/failure through `RemoteAuditSink`. The completion returned
@@ -317,16 +325,19 @@ Implemented tests cover:
   duplicate request ids, refusal retry without poisoning ids, transport/open failover,
   overall retry deadline, no retry after post-accept/cached failure, admission
   allowlist/secret proof rejection, input/output/in-flight limits, slow-consumer
-  backpressure, live idle-timeout reset/expiry, live output above batch output limit and
+  backpressure, live idle-timeout reset/expiry and delivery during slow drain, slow live
+  consumer timeout/capacity release, live output above batch output limit and
   non-retaining client recv, slow-audit capacity release, dropped execution cancellation,
-  local preference/fallback, timeout retry, all-full reporting, stream refusal input
+  cancellation not cached on retry, cached replay permit/finalize bounds, local
+  preference/fallback, timeout retry, all-full reporting, stream refusal input
   preservation, work-kind/model validation, and server execution timeout;
 - local iroh remote-execution tests for routed request/response with compliance/audit
   executor attribution, chunked live streaming with idle reset and output above the batch
   cap, wrong/missing shared-secret rejection and valid-proof acceptance, allowlist and
   full/overloaded refusal frames, header/full-frame boundary structured limits, duplicate
   request replay/header conflict, handshake timeout and connection cap, dropped-stream
-  cancellation/capacity release, and oversized-input failure over the encrypted remote
+  cancellation/capacity release, duplicate waiter disconnect cancellation, truncated
+  input-end audit failure, and oversized-input failure over the encrypted remote
   connection.
 
 Not verified here (requires real multi-node deployment): NAT relay fallback across

@@ -367,13 +367,16 @@ audio_snippet_column = "audio"
 - `GET /health` is the liveness probe and stays `200 ok`. `GET /ready` is the readiness
   probe; it returns `200 ready` normally, `503 draining` as soon as shutdown starts, and
   `503 gpu worker unhealthy` when the GPU child circuit breaker is open. `GET /metrics`
-  exposes Prometheus metrics including `sap_gpu_healthy`,
+  (public, no bearer token) exposes Prometheus metrics including `sap_gpu_healthy`,
   `sap_gpu_model_ready{model,version,precision,backend}`, crash/restart counters, request
   counters, and the last measured child restart duration. Set `SAP_HEALTH_BIND` (or
   `server.health_bind`) on worker-only processes to expose the same `/health`, `/ready`,
   and `/metrics` endpoints without the API role.
-- `SAP_AUTH_MODE` defaults to `api_key`; every `/v1/*` route except `/health` and `/ready` requires an
-  `Authorization: Bearer` credential. `disabled` is accepted only with
+- `SAP_AUTH_MODE` defaults to `api_key`; every `/v1/*` route except `/health`,
+  `/ready`, and `/metrics` requires an `Authorization: Bearer` credential. `/metrics` is
+  public like the probes (it exposes per-model names/versions/precision, restart/crash
+  counters, and request counts), so restrict it with network policy/ingress if that
+  metadata must not be exposed. `disabled` is accepted only with
   `SAP_ALLOW_INSECURE_LOCAL=1` and a loopback `SAP_BIND`.
 - Create the first sysadmin credential once with `SAP_BOOTSTRAP_CONFIRM=1
   DATABASE_URL=... sap bootstrap-sysadmin`. It prints the key once and stores only a hash.
@@ -392,7 +395,8 @@ audio_snippet_column = "audio"
 - Model services must be reachable only on a trusted internal network. Do not publish
   their ports publicly; use network policy or a gateway that authenticates service calls. Set the same
   non-empty `SAP_INTERNAL_TOKEN` on SAP and every model service to require and send a
-  shared bearer token; unset keeps local development and tests open. `/health` stays open.
+  shared bearer token; unset keeps local development and tests open. `/health`, `/ready`,
+  and `/metrics` stay open.
 - Include a `grant` object (`user_ref`, optional `role`, `scopes`, and `ttl_seconds`) when
   creating a recording, conversation, speaker, or TTS request to receive a resource-bound
   `sapg_` credential. Re-mint with `POST /v1/recordings/{id}/grants` or

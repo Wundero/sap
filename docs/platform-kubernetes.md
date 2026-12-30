@@ -290,6 +290,7 @@ modelServiceDefaults:
       persistentVolumeClaim:
         claimName: sap-models
 gpuWorker:
+  enabled: true
   image:
     repository: 123456789012.dkr.ecr.us-east-1.amazonaws.com/sap-server-gpu
   config:

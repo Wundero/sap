@@ -1,9 +1,9 @@
 {{- if .Values.gpuWorker.enabled }}
 {{- $defaults := include "sap.gpuWorkerEnvDefaults" . | fromYaml }}
 {{- $env := mergeOverwrite $defaults (deepCopy (.Values.gpuWorker.env | default dict)) }}
-{{- $configMap := include "sap.gpuWorkerConfigMapName" . }}
+{{- $gpuConfigMap := include "sap.gpuWorkerConfigMapName" . }}
 {{- $sapConfigMap := include "sap.configMapName" . }}
-{{- if not (or $configMap $sapConfigMap) }}
+{{- if not (or $gpuConfigMap $sapConfigMap) }}
 {{- fail "gpuWorker.enabled=true requires gpuWorker.config with a [pipeline] (recommended) or sapConfig; gpuWorker is disabled by default because no GPU pipeline is configured" }}
 {{- end }}
 {{- $gpuConfigInline := and .Values.gpuWorker.config.create .Values.gpuWorker.config.toml (not .Values.gpuWorker.config.existingConfigMap) }}
@@ -11,8 +11,14 @@
 {{- if and $gpuConfigInline (not (contains "[pipeline]" .Values.gpuWorker.config.toml)) }}
 {{- fail "gpuWorker.config.toml must include a [pipeline] section when gpuWorker.enabled=true" }}
 {{- end }}
-{{- if and $sapConfigInline (not $configMap) (not (contains "[pipeline]" .Values.sapConfig.toml)) }}
+{{- if and $sapConfigInline (not $gpuConfigMap) (not (contains "[pipeline]" .Values.sapConfig.toml)) }}
 {{- fail "sapConfig.toml must include a [pipeline] section when gpuWorker.enabled=true uses sapConfig" }}
+{{- end }}
+{{- $configMap := $gpuConfigMap }}
+{{- $configMount := .Values.gpuWorker.config.mountPath | default "/etc/sap" }}
+{{- if not $configMap }}
+{{- $configMap = $sapConfigMap }}
+{{- $configMount = .Values.sapConfig.mountPath }}
 {{- end }}
 {{- $audioClaim := include "sap.audioClaimName" . }}
 {{- $resources := deepCopy (.Values.gpuWorker.resources | default dict) }}
@@ -167,7 +173,7 @@ spec:
           volumeMounts:
             {{- if $configMap }}
             - name: sap-config
-              mountPath: {{ .Values.gpuWorker.config.mountPath | default "/etc/sap" | quote }}
+              mountPath: {{ $configMount | quote }}
               readOnly: true
             {{- end }}
             {{- if $audioClaim }}

@@ -228,8 +228,10 @@ audio_snippet_column = "audio"
   thresholds and signal limits (`threshold`, `low_word_confidence`,
   `low_language_confidence`, `max_repetition_ratio`, `min_chars_per_second`,
   `max_chars_per_second`, `word_confidence_available`); `threshold` defaults to the global
-  review threshold. Whisper defaults to unknown word confidence unless explicitly
-  configured. Defaults are starting points and require corpus calibration; see
+  review threshold. Multi-slot `[pipeline]` model builds receive the same calibration and
+  threshold. Whisper defaults to unknown word confidence unless explicitly configured,
+  producing `confidence_score: null` and an `unknown_word_confidence` flag. Defaults are
+  starting points and require corpus calibration; see
   [qa-calibration.md](qa-calibration.md).
 - `SAP_ECHO_MAX_DELAY_MS` (default `500`, max `5000`), `SAP_ECHO_MAX_LEVEL_DB` (default
   `-10`, range `-60..=0`), `SAP_ECHO_MAX_RESIDUAL_RATIO` (default `0.25`, range `0..=1`),

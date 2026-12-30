@@ -12,7 +12,8 @@
   log-probabilities are unavailable. The calibration config treats any model name
   containing `whisper` as `word_confidence_available = false` (unless explicitly
   overridden), so its placeholder confidence is unknown rather than certain. Missing
-  `Word.confidence` values are excluded rather than defaulted to `1.0`.
+  `Word.confidence` values stay `None` through ROVER and produce a null score with reason
+  `unknown_word_confidence`.
 - **Uncertain word spans reuse `contested_spans`.** Single-model low-confidence and
   repeated-word runs are marked with the existing `TranscriptContestedSpan` shape; for
   single-model spans `margin` is mean word confidence. This keeps chunk merging, speaker
@@ -35,6 +36,6 @@
 - Default thresholds are reasonable starting points only; no real corpus/model tuning was
   run because corpus audio, model weights, and GPU services are unavailable in this
   workspace. Manual calibration steps are documented in `docs/qa-calibration.md`.
-- Dynamic model-pipeline multi-slot ROVER still uses the default agreement threshold; the
-  server wraps pipeline output with configured review calibration for single-model output,
-  but per-model config is not threaded into `ValidatedPipeline::build` multi-slot voting.
+- Review follow-up: per-model calibration and global threshold are now threaded into
+  declarative model-pipeline multi-slot builds; see
+  `docs/discoveries/2026-12-30-issue-135-review-fixes.md`.

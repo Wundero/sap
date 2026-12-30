@@ -34,19 +34,21 @@ Each utterance serializes review fields in API responses:
   agreement, or `null` when the utterance was produced by only one contributing model.
   Two-model consensus uses `1 - WER`; three or more models use the mean per-word ROVER
   vote margin.
-- `confidence_score`: number in `[0, 1]` for single-model utterances, combining known
-  word confidence, language confidence, repetition, and text-length plausibility. It is
-  `null` for multi-model utterances. Missing word confidence (including Whisper's
-  placeholder value) is treated as unknown, never as high confidence.
+- `confidence_score`: number in `[0, 1]` for single-model utterances with known word
+  confidence, combining word confidence, language confidence, repetition, and text-length
+  plausibility. It is `null` for multi-model utterances and when word confidence is
+  unknown (missing values or Whisper's placeholder value), never a synthesized high score.
 - `flagged_for_review`: `true` when agreement or single-model confidence is below the
-  configured review threshold.
+  configured review threshold, or when single-model word confidence is unknown.
 - `flag_reasons`: array of reasons explaining a flag: `low_agreement`,
-  `low_word_confidence`, `uncertain_language`, `repetition`, or
-  `implausible_text_length`.
+  `low_word_confidence`, `uncertain_language`, `repetition`,
+  `implausible_text_length`, or `unknown_word_confidence`.
 - `contested_spans`: array of `{start_word, end_word, start_ms, end_ms, text, margin}`
   runs from three-model-plus consensus where word margins fell below `0.6`, or uncertain
   word runs from a single model where word confidence was low or text repeated; `margin`
-  is the mean vote margin or mean word confidence respectively.
+  is the mean vote margin or mean word confidence respectively. Find/replace, name
+  replacement, and filler removal remap surviving spans and drop spans whose words all
+  disappeared.
 
 The review threshold defaults to `0.7`, can be set globally with
 `SAP_QA_FLAG_THRESHOLD` or `[worker].qa_flag_threshold`, and can be overridden per job or

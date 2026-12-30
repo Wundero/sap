@@ -162,11 +162,12 @@ non-overlapping.
 
 Qwen3 returns generated token log-probabilities, which are converted to per-word confidence.
 Parakeet returns token log-probabilities through sherpa-onnx and converts them per token.
-The sherpa-onnx Whisper decoder does not expose log-probabilities, so Whisper tokens fall
-back to a placeholder confidence value. Single-model review treats Whisper word confidence
-as unknown rather than certain. Confidence breaks equal-weight voting ties; model weights
-remain the primary ranking signal because confidence calibration differs between model
-families.
+The sherpa-onnx Whisper decoder does not expose log-probabilities, so Whisper tokens carry
+a placeholder confidence value. ROVER preserves unknown (missing) word confidence instead
+of defaulting it to `1.0`, and single-model review treats Whisper word confidence as
+unknown rather than certain. Confidence breaks equal-weight voting ties when known; model
+weights remain the primary ranking signal because confidence calibration differs between
+model families.
 
 ## Agreement scores and review flags
 
@@ -180,27 +181,36 @@ score.
 
 A result with only one contributing model (for example a single configured model, one
 surviving success, or one model after language filtering) keeps `agreement_score: null`
-and is instead scored by `confidence_score`. That score combines the strongest available
-single-model signals: mean word confidence, language confidence, repetition (adjacent
-repeated words and repeated 2–3 word phrases), and character-rate plausibility for the
-utterance duration (ignored for clips shorter than 500 ms). The score is the minimum of
-the known signals. Missing word confidence, including Whisper's placeholder value, is
-unknown and never treated as certain: unavailable signals are excluded rather than
-defaulted to `1.0`. Language confidence and model-specific calibration are configured per
-model with `[worker.confidence.models."<model>"]` (see
-[platform-configuration.md](platform-configuration.md)); `SAP_QA_FLAG_THRESHOLD` /
-`worker.qa_flag_threshold` sets the default threshold, and `policy.qa_flag_threshold`
-overrides the review threshold for a request.
+and is instead scored by `confidence_score`. That score combines mean word confidence,
+language confidence, repetition (adjacent repeated words and repeated 2–3 word phrases),
+and character-rate plausibility for the utterance duration (ignored for clips shorter than
+500 ms), taking the minimum of the known signals.
+
+Word confidence is represented explicitly as unknown when the model's calibration marks
+`word_confidence_available = false` (including Whisper's placeholder value) or when the
+words have no confidence values. In that case `confidence_score` is `null`, the utterance
+is flagged for review with `unknown_word_confidence`, and no numeric certain score is
+synthesized from the remaining signals; other signals may add their own reasons. Models
+without confidence values and missing values are never treated as `1.0`.
+
+Language confidence and model-specific calibration are configured per model with
+`[worker.confidence.models."<model>"]` (see
+[platform-configuration.md](platform-configuration.md)). The calibration applies to
+single-model paths and to multi-slot declarative model pipelines built with the server
+configuration; `SAP_QA_FLAG_THRESHOLD` / `worker.qa_flag_threshold` sets the default
+threshold, and `policy.qa_flag_threshold` overrides the review threshold for a request.
 
 An utterance is flagged for review when its agreement score (ROVER) or confidence score
-(single model) is strictly below the effective threshold. `flag_reasons` explains the
-flag with `low_agreement`, `low_word_confidence`, `uncertain_language`, `repetition`, or
-`implausible_text_length`. Low-confidence and repeated words are marked as uncertain runs
+(single model) is below the effective threshold, or when word confidence is unknown.
+`flag_reasons` explains the flag with `low_agreement`, `low_word_confidence`,
+`uncertain_language`, `repetition`, `implausible_text_length`, or
+`unknown_word_confidence`. Low-confidence and repeated words are marked as uncertain runs
 in `contested_spans` with the same word indices, start/end milliseconds, text, and mean
-word confidence in `margin`. Multi-model words with margin below `0.6` form contested
-spans; runs separated by fewer than two words are merged and single-word runs are treated
-as noise. See [qa-calibration.md](qa-calibration.md) for the manual calibration workflow
-and flag comparison report.
+word confidence in `margin`; post-processing rewrites and filler removals remap or drop
+those spans together with the edited words. Multi-model words with margin below `0.6` form
+contested spans; runs separated by fewer than two words are merged and single-word runs
+are treated as noise. See [qa-calibration.md](qa-calibration.md) for the manual
+calibration workflow and flag comparison report.
 
 The shared processing pipeline decodes encoded input once to 16 kHz mono WAV and shares it
 with ASR and optional diarization; workers decode once when speaker matching is configured

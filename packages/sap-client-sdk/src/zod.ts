@@ -285,7 +285,7 @@ export const ModelProvenanceSchema = z.object({
   version: z.string()
 }).loose();
 
-export const FlagReasonSchema = z.enum(["low_agreement","low_word_confidence","uncertain_language","repetition","implausible_text_length"]);
+export const FlagReasonSchema = z.enum(["low_agreement","low_word_confidence","uncertain_language","repetition","implausible_text_length","unknown_word_confidence"]);
 
 export const KeytermMatchSchema = z.object({
   confidence: z.number(),

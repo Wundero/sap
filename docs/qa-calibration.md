@@ -23,7 +23,10 @@ Current defaults:
 - Text length: plausible between `0.5` and `25.0` non-whitespace characters per second
   (ignored for utterances shorter than 500 ms).
 - Word confidence availability: enabled for Qwen3-ASR and Parakeet-TDT; Whisper's
-  placeholder `1.0` is treated as unknown unless explicitly overridden.
+  placeholder `1.0` and all-missing word confidence are treated as unknown, producing
+  `confidence_score: null`, `flagged_for_review: true`, and reason
+  `unknown_word_confidence` rather than a certain numeric score. Override
+  `word_confidence_available` only if a model exposes real confidence values.
 
 ## Collect a run
 
@@ -47,11 +50,16 @@ private for restricted corpora; reports contain only aggregate counts.
 ## Choose a threshold
 
 Data may choose weights, thresholds, or other settings only when it both allows `tuning`
-and belongs to the `dev` split. `sap-asr-eval review-report` enforces this through the
-shared allowed-use helpers: when `--thresholds` is supplied it filters corpus and run items
-for `tuning`, requires `--split dev`, and refuses an empty result. Never use `test` or the
-acceptance-only `pilot-v3` manifest to choose defaults; `--strict` fails instead of
-excluding disallowed items.
+and belongs to the `dev` split. `sap-asr-eval review-report` defaults to `--split dev`;
+when `--thresholds` is supplied it enforces the shared allowed-use helpers by filtering
+corpus and run items for `tuning`, rejecting any split other than `dev`, and refusing an
+empty result. Without `--thresholds` it filters for `evaluation` allowed use and reports
+saved flags. Never use `test` or the acceptance-only `pilot-v3` manifest to choose
+defaults; `--strict` fails instead of excluding disallowed items.
+
+The older Python `calibrate_qa_threshold.py` agreement script predates the Rust shared
+allowed-use helpers and does not itself enforce tuning permissions; run it only on a
+`dev` corpus you have verified allows `tuning`, or prefer `review-report`.
 
 ### Agreement threshold (existing ROVER flags)
 
@@ -72,8 +80,9 @@ machine-readable output.
 
 ### Single-model thresholds and comparison by language
 
-Use `review-report` to compare today's agreement flags with single-model confidence flags
-and candidate confidence thresholds, by language and overall:
+Use `review-report` (default `--split dev`) to compare today's agreement flags with
+single-model confidence flags and candidate confidence thresholds, by language and
+overall:
 
 ```bash
 target/debug/sap-asr-eval review-report \
@@ -122,9 +131,9 @@ cargo test -p sap-asr-eval review::tests
 python3 -m unittest eval/tools/test_calibrate_qa_threshold.py
 ```
 
-The Rust and Python tests use synthetic corpus/run fixtures to verify score alignment,
-allowed-use/dev enforcement, per-language flag comparison, and threshold selection; they do
-not measure real ASR accuracy.
+The tests use synthetic corpus/run fixtures to verify score alignment, threshold
+selection, per-language flag comparison, and Rust `review-report` allowed-use/dev
+enforcement; they do not measure real ASR accuracy.
 
 ## Manual calibration checklist
 

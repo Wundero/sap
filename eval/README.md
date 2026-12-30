@@ -119,9 +119,10 @@ target/debug/sap-asr-eval review-report \
   --run /srv/sap-eval/runs/dev.json --split dev --thresholds 0.5,0.6,0.7,0.8
 ```
 
-Passing `--thresholds` enforces the shared allowed-use check for `tuning`, requires the
-`dev` split, and refuses disallowed or empty data. Without `--thresholds` the report uses
-`evaluation` allowed use and compares saved flags. See
+`review-report` defaults to `--split dev`. Passing `--thresholds` enforces the shared
+allowed-use check for `tuning`, requires the `dev` split, and refuses disallowed or empty
+data. Without `--thresholds` the report uses `evaluation` allowed use and compares saved
+flags. See
 [qa-calibration.md](../docs/qa-calibration.md) for the manual calibration workflow.
 
 Compare two or more saved runs side by side (filters and split match `report`):

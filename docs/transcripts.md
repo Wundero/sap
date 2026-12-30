@@ -124,7 +124,8 @@ or running. Local-track final transcript events and `transcript.ready` webhooks 
 only while the remote track's current job is viable (not failed); if remote transcription or
 `track_echo` fails terminally, the current stored local transcript is flushed once as a
 default filtered `transcript` event plus `transcript.ready`, even without an echo pass
-running. When echo does apply, event replay and webhook consumers likewise see one post-echo
+running. Failure flushes lock the session row so they serialize with local completion and
+cannot miss a transcript that is still being committed. When echo does apply, event replay and webhook consumers likewise see one post-echo
 filtered transcript event instead of a pre-echo full transcript. The stage is not billed as
 processed audio, does not change speaker matching, and does not create extra transcript
 revisions; the final transcript row is updated in place. Retrying transcription while echo

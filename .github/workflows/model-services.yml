@@ -81,3 +81,37 @@ jobs:
             ~/.cargo/git
             target
           key: ${{ runner.os }}-${{ runner.arch }}-cargo-v3-${{ hashFiles('**/Cargo.lock') }}
+
+  cpu-images:
+    name: CPU model image (${{ matrix.image }} on ${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
+        image:
+          - onnx-whisper
+          - onnx-parakeet
+          - onnx-diarization
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build ${{ matrix.image }} image
+        run: docker build -f "services/${{ matrix.image }}/Dockerfile" -t "${{ matrix.image }}:ci" .
+      - name: Verify image architecture and native libraries
+        run: |
+          case "$(uname -m)" in
+            x86_64) expected=amd64 ;;
+            aarch64) expected=arm64 ;;
+            *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
+          esac
+          actual="$(docker image inspect --format '{{.Architecture}}' "${{ matrix.image }}:ci")"
+          test "$actual" = "$expected"
+          docker run --rm --entrypoint sh "${{ matrix.image }}:ci" -c '
+            test -x "/usr/local/bin/'"${{ matrix.image }}"'"
+            ! ldd "/usr/local/bin/'"${{ matrix.image }}"'" | grep -q "not found"
+            ldconfig -p | grep -q sherpa-onnx || test -f /app/sherpa-onnx-lib/lib/libsherpa-onnx-c-api.so
+          '

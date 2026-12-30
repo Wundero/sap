@@ -51,8 +51,14 @@ jobs:
         run: python3 scripts/generate_third_party_notices.py --check
 
   platform:
-    name: Platform (test + lint)
-    runs-on: ubuntu-latest
+    name: Platform (${{ matrix.runner }}) (test + lint)
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -177,8 +183,14 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-cargo-v3-${{ hashFiles('**/Cargo.lock') }}
 
   server-image:
-    name: Server image (build + health)
-    runs-on: ubuntu-24.04-arm
+    name: Server image (${{ matrix.runner }}) (build + health)
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - ubuntu-latest
+          - ubuntu-24.04-arm
 
     services:
       postgres:
@@ -235,6 +247,7 @@ jobs:
           docker logs sap-server-ci
           exit 1
       - name: Install Helm and kind
+        if: matrix.runner == 'ubuntu-24.04-arm'
         run: |
           case "$(uname -m)" in
             x86_64) arch="amd64" ;;
@@ -249,6 +262,7 @@ jobs:
           helm version --short
           kind version
       - name: Install Helm chart on kind
+        if: matrix.runner == 'ubuntu-24.04-arm'
         run: |
           kind create cluster --name sap-helm --wait 120s
           kind load docker-image sap-server:ci --name sap-helm
@@ -326,7 +340,7 @@ jobs:
           kubectl -n sap logs -l app.kubernetes.io/component=api --tail=-1
           exit 1
       - name: Delete kind cluster
-        if: always()
+        if: always() && matrix.runner == 'ubuntu-24.04-arm'
         run: kind delete cluster --name sap-helm || true
 
   helm:

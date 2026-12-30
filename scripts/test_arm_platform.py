@@ -2,6 +2,7 @@
 """Checks for ARM image selection, CI coverage, chart placement, and docs."""
 
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -20,6 +21,19 @@ ARM64_URL = (
     "sherpa-onnx-v2.0.4-linux-aarch64-shared-cpu-lib.tar.bz2"
 )
 ARM64_SHA256 = "1d2aa0aa974438cca101bb7cbf54995bf305ac0f6992d058f2b3fe29b5c2008c"
+CPU_IMAGES = ("sap-server", "onnx-whisper", "onnx-parakeet", "onnx-diarization")
+CPU_MODEL_IMAGES = ("onnx-whisper", "onnx-parakeet", "onnx-diarization")
+GPU_IMAGES = ("vllm-qwen3-asr", "vllm-qwen3-tts", "torch-chatterbox")
+
+
+def job_block(text, name):
+    marker = f"\n  {name}:\n"
+    if marker not in text:
+        raise AssertionError(f"job {name} is missing")
+    start = text.index(marker) + len(marker)
+    match = re.search(r"\n  [A-Za-z0-9_-]+:\n", text[start:])
+    end = start + match.start() if match else len(text)
+    return text[start:end]
 
 
 def run_installer(args, env=None):
@@ -88,13 +102,70 @@ class InstallerTests(unittest.TestCase):
 
 class DockerfileTests(unittest.TestCase):
     def test_cpu_model_dockerfiles_use_shared_installer(self):
-        for service in ("onnx-whisper", "onnx-parakeet", "onnx-diarization"):
+        for service in CPU_MODEL_IMAGES:
             with self.subTest(service=service):
                 text = (ROOT / "services" / service / "Dockerfile").read_text()
                 self.assertIn("ARG TARGETARCH", text)
                 self.assertIn("install-sherpa-onnx.sh", text)
                 self.assertNotIn("linux-x64-shared-lib.tar.bz2", text)
                 self.assertNotIn("target-cpu=native", text)
+
+
+class WorkflowTests(unittest.TestCase):
+    def test_main_rust_tests_run_on_x86_and_arm(self):
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+        platform = job_block(ci, "platform")
+        self.assertIn("matrix", platform)
+        self.assertIn("ubuntu-latest", platform)
+        self.assertIn("ubuntu-24.04-arm", platform)
+
+    def test_server_image_builds_and_checks_health_on_both_arches(self):
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+        server = job_block(ci, "server-image")
+        self.assertIn("matrix", server)
+        self.assertIn("ubuntu-latest", server)
+        self.assertIn("ubuntu-24.04-arm", server)
+        self.assertIn("/health", server)
+        self.assertIn("docker build -f services/sap/Dockerfile", server)
+
+    def test_cpu_model_images_build_on_both_arches(self):
+        workflows = (ROOT / ".github" / "workflows" / "model-services.yml").read_text()
+        job = job_block(workflows, "cpu-images")
+        self.assertIn("ubuntu-latest", job)
+        self.assertIn("ubuntu-24.04-arm", job)
+        self.assertIn("docker build", job)
+        for service in CPU_MODEL_IMAGES:
+            self.assertIn(service, job)
+
+    def test_image_workflow_publishes_multiarch_cpu_and_amd64_gpu(self):
+        path = ROOT / ".github" / "workflows" / "images.yml"
+        self.assertTrue(path.exists(), "images workflow is missing")
+        workflow = path.read_text()
+        self.assertIn("workflow_dispatch", workflow)
+        self.assertIn("tags:", workflow)
+        self.assertIn("packages: write", workflow)
+
+        cpu = job_block(workflow, "cpu-images")
+        self.assertIn("ubuntu-latest", cpu)
+        self.assertIn("ubuntu-24.04-arm", cpu)
+        self.assertIn("--platform", cpu)
+        for image in CPU_IMAGES:
+            self.assertIn(image, cpu)
+
+        manifests = job_block(workflow, "cpu-manifests")
+        self.assertIn("imagetools create", manifests)
+        self.assertIn("$IMAGE_TAG-amd64", manifests)
+        self.assertIn("$IMAGE_TAG-arm64", manifests)
+        for image in CPU_IMAGES:
+            self.assertIn(image, manifests)
+
+        gpu = job_block(workflow, "gpu-images")
+        self.assertIn("ubuntu-latest", gpu)
+        self.assertNotIn("ubuntu-24.04-arm", gpu)
+        self.assertNotIn("arm64", gpu)
+        self.assertIn("linux/amd64", gpu)
+        for image in GPU_IMAGES:
+            self.assertIn(image, gpu)
 
 
 if __name__ == "__main__":

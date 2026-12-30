@@ -99,11 +99,12 @@ impl RebalancePlan {
 /// Computes deterministic placement for the requested models over healthy nodes.
 ///
 /// Until remote model execution exists, a session or recording needs every model of
-/// its pipeline on one node, so all requested models are placed together as one unit
-/// on a node that can hold their aggregate requirements. A node already holding
+/// its pipeline on one node, so all models of the healthy pipeline are placed together
+/// as one unit on a node that can hold their aggregate requirements. Nodes advertising
+/// no pipeline are ignored for pipeline identity and hosting. A node already holding
 /// models from the pipeline is preferred so load or membership changes do not move
 /// loaded models; remaining ties use the node id. Advertised load does not influence
-/// placement.
+/// placement. Models requested by draining or unhealthy peers remain unplaced.
 #[must_use]
 pub fn compute_placement(
     state: &ClusterState,
@@ -114,7 +115,12 @@ pub fn compute_placement(
         return PlacementPlan::default();
     }
     let nodes = state.healthy_nodes(now_ms);
-    let pipelines: BTreeSet<BTreeSet<ModelKey>> = nodes
+    let pipeline_nodes: Vec<&crate::state::NodeAdvertisement> = nodes
+        .iter()
+        .copied()
+        .filter(|advertisement| !advertisement.desired_models.is_empty())
+        .collect();
+    let pipelines: BTreeSet<BTreeSet<ModelKey>> = pipeline_nodes
         .iter()
         .map(|advertisement| advertisement.desired_models.keys().cloned().collect())
         .collect();
@@ -126,25 +132,60 @@ pub fn compute_placement(
                 .collect(),
         };
     }
+    let (effective_requests, host_nodes) = if pipeline_nodes.is_empty() {
+        if !state.desired_models(now_ms).is_empty() {
+            return PlacementPlan {
+                placements: requests
+                    .keys()
+                    .map(|model| (model.clone(), Placement::default()))
+                    .collect(),
+            };
+        }
+        (requests.clone(), nodes)
+    } else {
+        let mut healthy = BTreeMap::<ModelKey, ModelRequirements>::new();
+        for advertisement in &pipeline_nodes {
+            for (model, requirements) in &advertisement.desired_models {
+                healthy
+                    .entry(model.clone())
+                    .and_modify(|existing| {
+                        existing.memory_mb = existing.memory_mb.max(requirements.memory_mb);
+                        existing.gpu_memory_mb =
+                            existing.gpu_memory_mb.max(requirements.gpu_memory_mb);
+                    })
+                    .or_insert(*requirements);
+            }
+        }
+        (healthy, pipeline_nodes)
+    };
+    let all_models: BTreeSet<ModelKey> = requests
+        .keys()
+        .chain(effective_requests.keys())
+        .cloned()
+        .collect();
+    let mut placements: BTreeMap<ModelKey, Placement> = all_models
+        .into_iter()
+        .map(|model| (model, Placement::default()))
+        .collect();
     let group = ModelRequirements {
-        memory_mb: requests
+        memory_mb: effective_requests
             .values()
             .fold(0, |total, model| total.saturating_add(model.memory_mb)),
-        gpu_memory_mb: requests
+        gpu_memory_mb: effective_requests
             .values()
             .fold(0, |total, model| total.saturating_add(model.gpu_memory_mb)),
     };
-    let mut eligible: Vec<&crate::state::NodeAdvertisement> = nodes
+    let mut eligible: Vec<&crate::state::NodeAdvertisement> = host_nodes
         .iter()
         .copied()
         .filter(|advertisement| group.fits(&advertisement.hardware))
         .collect();
     eligible.sort_by(|left, right| {
-        let left_loaded = requests
+        let left_loaded = effective_requests
             .keys()
             .filter(|model| left.loaded_models.contains(*model))
             .count();
-        let right_loaded = requests
+        let right_loaded = effective_requests
             .keys()
             .filter(|model| right.loaded_models.contains(*model))
             .count();
@@ -153,16 +194,10 @@ pub fn compute_placement(
             .then_with(|| left.id.cmp(&right.id))
     });
     let Some(primary) = eligible.first() else {
-        return PlacementPlan {
-            placements: requests
-                .keys()
-                .map(|model| (model.clone(), Placement::default()))
-                .collect(),
-        };
+        return PlacementPlan { placements };
     };
     let primary_id = primary.id.clone();
-    let mut placements = BTreeMap::new();
-    for model in requests.keys() {
+    for model in effective_requests.keys() {
         let mut fallbacks = eligible[1..].to_vec();
         fallbacks.sort_by(|left, right| {
             rendezvous_score(model, &right.id)
@@ -518,6 +553,88 @@ mod tests {
         );
         assert!(plan.primary(&asr_one).is_none());
         assert!(plan.primary(&asr_two).is_none());
+    }
+
+    #[test]
+    fn draining_old_pipeline_does_not_assign_foreign_version_to_healthy_node() {
+        let requirements = ModelRequirements {
+            memory_mb: 512,
+            gpu_memory_mb: 0,
+        };
+        let old_model = ModelKey::new("asr", "1");
+        let new_model = ModelKey::new("asr", "2");
+        let mut old = node("old", 8_192, 0);
+        old.desired_models.insert(old_model.clone(), requirements);
+        old.draining = true;
+        let mut view = state(old);
+        let new_key = iroh::SecretKey::from_bytes(&[1; 32]);
+        let mut new = node("new", 8_192, 0);
+        new.id = NodeId::from_endpoint_id(new_key.public());
+        let new_id = new.id.clone();
+        new.desired_models.insert(new_model.clone(), requirements);
+        let envelope = crate::state::ClusterEnvelope::seal(
+            &new_key,
+            1,
+            1,
+            crate::state::ClusterMessage::Advertisement(new),
+            Some(b"secret"),
+        )
+        .unwrap();
+        view.receive(envelope, 100).unwrap();
+        let requests = view.desired_models(100);
+        assert!(requests.contains_key(&old_model));
+        assert!(requests.contains_key(&new_model));
+
+        let plan = compute_placement(&view, 100, &requests);
+        assert_eq!(
+            plan.primary(&new_model),
+            Some(&new_id),
+            "healthy new-version node must host its own pipeline"
+        );
+        assert!(
+            plan.primary(&old_model).is_none(),
+            "draining peer's old pipeline version must not be assigned to the healthy node"
+        );
+        assert_eq!(
+            plan.placement(&new_model).unwrap().nodes,
+            vec![new_id],
+            "only healthy pipeline nodes may host the pipeline"
+        );
+    }
+
+    #[test]
+    fn healthy_empty_pipeline_node_does_not_block_or_host_placement() {
+        let requirements = ModelRequirements {
+            memory_mb: 512,
+            gpu_memory_mb: 0,
+        };
+        let model = ModelKey::new("asr", "2");
+        let mut local = node("a", 8_192, 0);
+        local.desired_models.insert(model.clone(), requirements);
+        let local_id = local.id.clone();
+        let mut view = state(local);
+        let empty_key = iroh::SecretKey::from_bytes(&[1; 32]);
+        let mut empty = node("api", 8_192, 0);
+        empty.id = NodeId::from_endpoint_id(empty_key.public());
+        let envelope = crate::state::ClusterEnvelope::seal(
+            &empty_key,
+            1,
+            1,
+            crate::state::ClusterMessage::Advertisement(empty),
+            Some(b"secret"),
+        )
+        .unwrap();
+        view.receive(envelope, 100).unwrap();
+        let requests = view.desired_models(100);
+        assert_eq!(requests.keys().collect::<Vec<_>>(), vec![&model]);
+
+        let plan = compute_placement(&view, 100, &requests);
+        assert_eq!(plan.primary(&model), Some(&local_id));
+        assert_eq!(
+            plan.placement(&model).unwrap().nodes,
+            vec![local_id],
+            "a healthy node advertising no pipeline must not be a model host"
+        );
     }
 
     #[test]

@@ -40,6 +40,7 @@ impl GpuBindingKey {
 struct GpuActivity {
     generation: u64,
     gpu_bindings: BTreeSet<GpuBindingKey>,
+    unloading: BTreeSet<String>,
 }
 
 fn gpu_binding_keys(pipeline: &ValidatedPipeline) -> BTreeSet<GpuBindingKey> {
@@ -63,6 +64,7 @@ pub struct ModelPipelineRuntime {
     gpu_factory: Arc<GpuBackendFactory>,
     gpu_activity: Arc<StdMutex<GpuActivity>>,
     gpu_lifecycle: Arc<tokio::sync::RwLock<()>>,
+    shutdown: tokio::sync::watch::Sender<bool>,
     internal_token: Option<String>,
     current: RwLock<Option<Arc<BuiltPipeline>>>,
     permitted: RwLock<HashMap<ComplianceRequirements, (String, Arc<BuiltPipeline>)>>,
@@ -197,7 +199,9 @@ impl ModelPipelineRuntime {
         let gpu_activity = Arc::new(StdMutex::new(GpuActivity {
             generation: 1,
             gpu_bindings: gpu_binding_keys(&pipeline),
+            unloading: BTreeSet::new(),
         }));
+        let (shutdown, _) = tokio::sync::watch::channel(false);
         Ok(Self {
             config,
             cache,
@@ -205,6 +209,7 @@ impl ModelPipelineRuntime {
             gpu_factory,
             gpu_activity,
             gpu_lifecycle: Arc::new(tokio::sync::RwLock::new(())),
+            shutdown,
             internal_token,
             current: RwLock::new(current),
             permitted: RwLock::new(HashMap::new()),
@@ -339,6 +344,7 @@ impl ModelPipelineRuntime {
                 {
                     continue;
                 }
+                self.wait_for_gpu_leases_zero(&candidate.id).await;
                 if let Err(unload_error) = self
                     .gpu_factory
                     .supervisor()
@@ -358,23 +364,17 @@ impl ModelPipelineRuntime {
     }
 
     /// Unloads one model version and drops the pipeline snapshot until reloaded.
+    ///
+    /// Eviction coordinates with active GPU snapshots: the pipeline snapshot is
+    /// rebuilt without the model first, then the child unload waits for the last
+    /// live transcriber lease to drop so a valid snapshot is never pulled out
+    /// from under in-flight work.
     pub async fn unload_model(&self, key: &ModelKey) -> Result<(), ModelError> {
         let _guard = self.operations.lock().await;
         let pipeline = self.pipeline.read().await.clone();
-        if let Some(binding) = binding_for_key(&pipeline, key)
-            && binding.backend == sap_processing::BackendKind::TranscribeCpp
-        {
-            self.gpu_factory
-                .supervisor()
-                .unload_model(&key.id)
-                .await
-                .map_err(|error| {
-                    ModelError::InvalidPipeline(format!(
-                        "GPU model '{}' could not be unloaded: {error}",
-                        key.id
-                    ))
-                })?;
-        }
+        let gpu_model = binding_for_key(&pipeline, key).and_then(|binding| {
+            (binding.backend == sap_processing::BackendKind::TranscribeCpp).then(|| key.id.clone())
+        });
         let removed = self.loaded.write().await.remove(key);
         self.weights
             .write()
@@ -382,6 +382,18 @@ impl ModelPipelineRuntime {
             .remove(&format!("{}@{}", key.id, key.version));
         if removed {
             self.rebuild_if_complete_locked(&pipeline).await?;
+        }
+        if let Some(model_id) = gpu_model {
+            self.wait_for_gpu_leases_zero(&model_id).await;
+            self.gpu_factory
+                .supervisor()
+                .unload_model(&model_id)
+                .await
+                .map_err(|error| {
+                    ModelError::InvalidPipeline(format!(
+                        "GPU model '{model_id}' could not be unloaded: {error}"
+                    ))
+                })?;
         }
         Ok(())
     }
@@ -415,12 +427,45 @@ impl ModelPipelineRuntime {
         Ok(())
     }
 
+    async fn acquire_gpu_build_lock(&self) -> tokio::sync::RwLockReadGuard<'_, ()> {
+        loop {
+            let guard = self.gpu_lifecycle.read().await;
+            let unloading = {
+                let activity = self
+                    .gpu_activity
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                !activity.unloading.is_empty()
+            };
+            if !unloading {
+                return guard;
+            }
+            drop(guard);
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
+    async fn wait_for_gpu_leases_zero(&self, model_id: &str) {
+        let supervisor = self.gpu_factory.supervisor();
+        let mut logged = false;
+        while supervisor.active_ref_count(model_id) > 0 {
+            if !logged {
+                tracing::debug!(
+                    model_id,
+                    "waiting for active GPU snapshots before unloading model"
+                );
+                logged = true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
+
     async fn build_locked(
         &self,
         pipeline: &ValidatedPipeline,
         weights: &BTreeMap<String, PathBuf>,
     ) -> Result<BuiltPipeline, ModelError> {
-        let _lifecycle = self.gpu_lifecycle.read().await;
+        let _lifecycle = self.acquire_gpu_build_lock().await;
         pipeline
             .build_with_weights_and_settings_and_filter(
                 &self.backends,
@@ -455,7 +500,7 @@ impl ModelPipelineRuntime {
             return Ok(cached);
         }
         let built = {
-            let _lifecycle = self.gpu_lifecycle.read().await;
+            let _lifecycle = self.acquire_gpu_build_lock().await;
             Arc::new(
                 build_snapshot_with_pipeline(
                     &self.config,
@@ -509,31 +554,7 @@ impl ModelPipelineRuntime {
                     .cloned()
                     .collect();
                 let removed: Vec<ModelKey> = previous_loaded.difference(&keep).cloned().collect();
-                for key in &removed {
-                    if previous_pipeline
-                        .model_bindings()
-                        .into_iter()
-                        .any(|binding| {
-                            binding.id == key.id
-                                && binding.version == key.version
-                                && binding.backend == sap_processing::BackendKind::TranscribeCpp
-                        })
-                    {
-                        self.gpu_factory
-                            .supervisor()
-                            .unload_model(&key.id)
-                            .await
-                            .map_err(|error| {
-                                ModelError::InvalidPipeline(format!(
-                                    "GPU model '{}' could not be unloaded during refresh: {error}",
-                                    key.id
-                                ))
-                            })?;
-                    }
-                }
-                // A kept key can still move from transcribe_cpp to another backend;
-                // release the GPU child model when the replacement is not GPU-backed.
-                let mut released_gpu_ids: BTreeSet<String> = removed
+                let mut release_gpu_ids: BTreeSet<String> = removed
                     .iter()
                     .filter(|key| {
                         previous_pipeline
@@ -542,19 +563,20 @@ impl ModelPipelineRuntime {
                             .any(|binding| {
                                 binding.id == key.id
                                     && binding.version == key.version
-                                    && binding.backend
-                                        == sap_processing::BackendKind::TranscribeCpp
+                                    && binding.backend == sap_processing::BackendKind::TranscribeCpp
                             })
                     })
                     .map(|key| key.id.clone())
                     .collect();
+                // A kept key can still move from transcribe_cpp to another backend;
+                // release the GPU child model when the replacement is not GPU-backed.
                 for previous_binding in previous_pipeline.model_bindings() {
                     if previous_binding.backend != sap_processing::BackendKind::TranscribeCpp
                         || !keep.contains(&ModelKey::new(
                             previous_binding.id.clone(),
                             previous_binding.version.clone(),
                         ))
-                        || released_gpu_ids.contains(&previous_binding.id)
+                        || release_gpu_ids.contains(&previous_binding.id)
                     {
                         continue;
                     }
@@ -564,17 +586,7 @@ impl ModelPipelineRuntime {
                             && binding.backend == sap_processing::BackendKind::TranscribeCpp
                     });
                     if !next_is_gpu {
-                        self.gpu_factory
-                            .supervisor()
-                            .unload_model(&previous_binding.id)
-                            .await
-                            .map_err(|error| {
-                                ModelError::InvalidPipeline(format!(
-                                    "GPU model '{}' could not be unloaded after backend change: {error}",
-                                    previous_binding.id
-                                ))
-                            })?;
-                        released_gpu_ids.insert(previous_binding.id.clone());
+                        release_gpu_ids.insert(previous_binding.id.clone());
                     }
                 }
                 *self.loaded.write().await = keep;
@@ -582,10 +594,36 @@ impl ModelPipelineRuntime {
                 *self.pipeline.write().await = pipeline.clone();
                 self.advance_gpu_generation(&pipeline);
                 self.rebuild_if_complete_locked(&pipeline).await?;
+                for model_id in release_gpu_ids {
+                    self.wait_for_gpu_leases_zero(&model_id).await;
+                    self.gpu_factory
+                        .supervisor()
+                        .unload_model(&model_id)
+                        .await
+                        .map_err(|error| {
+                            ModelError::InvalidPipeline(format!(
+                                "GPU model '{model_id}' could not be unloaded during refresh: {error}"
+                            ))
+                        })?;
+                }
             } else {
                 let weights = prepare_pipeline_weights(&pipeline, &self.cache).await?;
                 let previous = self.current.read().await.clone();
-                let built = self.build_locked(&pipeline, &weights).await?;
+                let weights_before = self.weights.read().await.clone();
+                let health_before = self.gpu_factory.supervisor().health_snapshot();
+                let built = match self.build_locked(&pipeline, &weights).await {
+                    Ok(built) => built,
+                    Err(error) => {
+                        self.rollback_failed_gpu_build(
+                            previous.as_ref().map(|snapshot| &snapshot.bindings),
+                            &pipeline,
+                            &health_before,
+                            &weights_before,
+                        )
+                        .await;
+                        return Err(error);
+                    }
+                };
                 let loaded = pipeline_model_keys(&pipeline);
                 let departures = previous
                     .as_ref()
@@ -618,6 +656,83 @@ impl ModelPipelineRuntime {
         result.map(|()| true)
     }
 
+    async fn rollback_failed_gpu_build(
+        &self,
+        previous: Option<&ValidatedPipeline>,
+        attempted: &ValidatedPipeline,
+        health_before: &GpuHealthSnapshot,
+        weights_before: &BTreeMap<String, PathBuf>,
+    ) {
+        let previous_gpu: BTreeMap<&str, &ModelBinding> = previous
+            .into_iter()
+            .flat_map(ValidatedPipeline::model_bindings)
+            .filter(|binding| binding.backend == sap_processing::BackendKind::TranscribeCpp)
+            .map(|binding| (binding.id.as_str(), binding))
+            .collect();
+        let supervisor = self.gpu_factory.supervisor();
+        for binding in attempted.model_bindings() {
+            if binding.backend != sap_processing::BackendKind::TranscribeCpp {
+                continue;
+            }
+            match previous_gpu.get(binding.id.as_str()).copied() {
+                Some(previous_binding) if !same_gpu_binding(previous_binding, binding) => {
+                    let weights_path = if let Some(path) = weights_before.get(&format!(
+                        "{}@{}",
+                        previous_binding.id, previous_binding.version
+                    )) {
+                        Ok(path.clone())
+                    } else {
+                        self.cache.ensure_cached(previous_binding).await
+                    };
+                    match weights_path {
+                        Ok(path) => {
+                            if let Err(error) = self
+                                .gpu_factory
+                                .ensure_binding(previous_binding, &path)
+                                .await
+                            {
+                                tracing::warn!(
+                                    model_id = %previous_binding.id,
+                                    version = %previous_binding.version,
+                                    %error,
+                                    "failed to restore previous GPU model after build failure"
+                                );
+                            }
+                        }
+                        Err(error) => tracing::warn!(
+                            model_id = %previous_binding.id,
+                            version = %previous_binding.version,
+                            %error,
+                            "missing previous GPU weights for build-failure rollback"
+                        ),
+                    }
+                }
+                None if !health_before
+                    .models
+                    .get(&binding.id)
+                    .is_some_and(|model| model.loaded) =>
+                {
+                    let loaded_now = supervisor
+                        .health_snapshot()
+                        .models
+                        .get(&binding.id)
+                        .is_some_and(|model| model.loaded);
+                    if loaded_now {
+                        self.wait_for_gpu_leases_zero(&binding.id).await;
+                        if let Err(error) = supervisor.unload_model(&binding.id).await {
+                            tracing::warn!(
+                                model_id = %binding.id,
+                                %error,
+                                "failed to unload new GPU model after build failure"
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn advance_gpu_generation(&self, pipeline: &ValidatedPipeline) -> u64 {
         let mut activity = self
             .gpu_activity
@@ -642,8 +757,13 @@ impl ModelPipelineRuntime {
         let supervisor = self.gpu_factory.supervisor();
         let activity = self.gpu_activity.clone();
         let lifecycle = self.gpu_lifecycle.clone();
+        let mut shutdown = self.shutdown.subscribe();
         tokio::spawn(async move {
+            let mut retry_delay = std::time::Duration::from_millis(25);
             loop {
+                if *shutdown.borrow() {
+                    return;
+                }
                 {
                     let state = activity
                         .lock()
@@ -668,21 +788,26 @@ impl ModelPipelineRuntime {
                     return;
                 }
                 let mut remaining = Vec::with_capacity(departures.len());
-                {
-                    let _lifecycle = lifecycle.write().await;
-                    for departure in departures {
-                        let (current_binding, current_generation) = {
-                            let state = activity
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner);
-                            (
-                                state
-                                    .gpu_bindings
-                                    .iter()
-                                    .any(|binding| binding.id == departure.id),
-                                state.generation,
-                            )
-                        };
+                let mut had_error = false;
+                for departure in departures {
+                    if *shutdown.borrow() {
+                        return;
+                    }
+                    enum DeferredAction {
+                        Cancel,
+                        Wait,
+                        Unload,
+                    }
+                    let action = {
+                        let _guard = lifecycle.write().await;
+                        let mut activity_state = activity
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let current_binding = activity_state
+                            .gpu_bindings
+                            .iter()
+                            .any(|binding| binding.id == departure.id);
+                        let current_generation = activity_state.generation;
                         if current_binding {
                             tracing::debug!(
                                 model_id = %departure.id,
@@ -690,26 +815,48 @@ impl ModelPipelineRuntime {
                                 current_generation,
                                 "cancelling deferred GPU unload; model is current again"
                             );
-                            continue;
-                        }
-                        if supervisor.active_ref_count(&departure.id) > 0 {
-                            remaining.push(departure);
-                            continue;
-                        }
-                        tracing::debug!(
-                            model_id = %departure.id,
-                            generation = departure.generation,
-                            current_generation,
-                            "unloading deferred departed GPU model"
-                        );
-                        if let Err(error) =
-                            unload_gpu_departure(supervisor.as_ref(), &departure).await
+                            DeferredAction::Cancel
+                        } else if activity_state.unloading.contains(&departure.id)
+                            || supervisor.active_ref_count(&departure.id) > 0
                         {
-                            tracing::warn!(
+                            DeferredAction::Wait
+                        } else {
+                            activity_state.unloading.insert(departure.id.clone());
+                            tracing::debug!(
                                 model_id = %departure.id,
-                                %error,
-                                "deferred GPU model unload failed"
+                                generation = departure.generation,
+                                current_generation,
+                                "unloading deferred departed GPU model"
                             );
+                            DeferredAction::Unload
+                        }
+                    };
+                    match action {
+                        DeferredAction::Cancel => {}
+                        DeferredAction::Wait => remaining.push(departure),
+                        DeferredAction::Unload => {
+                            let result =
+                                unload_gpu_departure(supervisor.as_ref(), &departure).await;
+                            {
+                                let mut state = activity
+                                    .lock()
+                                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                                state.unloading.remove(&departure.id);
+                            }
+                            match result {
+                                Ok(()) => {
+                                    retry_delay = std::time::Duration::from_millis(25);
+                                }
+                                Err(error) => {
+                                    had_error = true;
+                                    tracing::warn!(
+                                        model_id = %departure.id,
+                                        %error,
+                                        "deferred GPU model unload failed; retrying"
+                                    );
+                                    remaining.push(departure);
+                                }
+                            }
                         }
                     }
                 }
@@ -717,7 +864,19 @@ impl ModelPipelineRuntime {
                     return;
                 }
                 departures = remaining;
-                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                if had_error {
+                    retry_delay = (retry_delay * 2).min(std::time::Duration::from_secs(2));
+                } else {
+                    retry_delay = std::time::Duration::from_millis(25);
+                }
+                tokio::select! {
+                    () = tokio::time::sleep(retry_delay) => {}
+                    changed = shutdown.changed() => {
+                        if changed.is_err() || *shutdown.borrow() {
+                            return;
+                        }
+                    }
+                }
             }
         });
         Ok(())
@@ -780,6 +939,7 @@ impl ModelPipelineRuntime {
 
     /// Stops GPU child processes during graceful shutdown.
     pub async fn shutdown_gpu(&self) {
+        let _ = self.shutdown.send(true);
         self.gpu_factory.supervisor().shutdown().await;
     }
 
@@ -1484,6 +1644,7 @@ sha256 = "{checksum}"
             gpu_factory: crate::backends::gpu_factory(&crate::config::GpuWorkerConfig::default()),
             gpu_activity: Arc::new(StdMutex::new(GpuActivity::default())),
             gpu_lifecycle: Arc::new(tokio::sync::RwLock::new(())),
+            shutdown: tokio::sync::watch::channel(false).0,
             internal_token: None,
             current: RwLock::new(Some(Arc::new(built))),
             permitted: RwLock::new(HashMap::new()),
@@ -1656,6 +1817,7 @@ sha256 = "{checksum}"
             gpu_factory: crate::backends::gpu_factory(&crate::config::GpuWorkerConfig::default()),
             gpu_activity: Arc::new(StdMutex::new(GpuActivity::default())),
             gpu_lifecycle: Arc::new(tokio::sync::RwLock::new(())),
+            shutdown: tokio::sync::watch::channel(false).0,
             internal_token: None,
             current: RwLock::new(Some(Arc::new(built))),
             permitted: RwLock::new(HashMap::new()),
@@ -2079,6 +2241,7 @@ sha256 = "{checksum}"
             gpu_factory: crate::backends::gpu_factory(&crate::config::GpuWorkerConfig::default()),
             gpu_activity: Arc::new(StdMutex::new(GpuActivity::default())),
             gpu_lifecycle: Arc::new(tokio::sync::RwLock::new(())),
+            shutdown: tokio::sync::watch::channel(false).0,
             internal_token: None,
             current: RwLock::new(Some(Arc::new(built))),
             permitted: RwLock::new(HashMap::new()),
@@ -2254,6 +2417,7 @@ sha256 = "{checksum}"
             gpu_factory: crate::backends::gpu_factory(&GpuWorkerConfig::default()),
             gpu_activity: Arc::new(StdMutex::new(GpuActivity::default())),
             gpu_lifecycle: Arc::new(tokio::sync::RwLock::new(())),
+            shutdown: tokio::sync::watch::channel(false).0,
             internal_token: None,
             current: RwLock::new(None),
             permitted: RwLock::new(HashMap::new()),
@@ -3341,6 +3505,465 @@ sha256 = "{checksum}"
             "gpu2 should unload after filtered/shadow refs drop"
         );
         runtime.shutdown_gpu().await;
+        let _ = std::fs::remove_dir_all(directory);
+    }
+    fn write_gpu_test_factory(
+        directory: &std::path::Path,
+    ) -> (Arc<sap_gpu_worker::GpuBackendFactory>, std::path::PathBuf) {
+        let log = directory.join("child.log");
+        let script = directory.join("fake-gpu-child.sh");
+        write_fake_gpu_script(&log, &script);
+        let mut supervisor = sap_gpu_worker::SupervisorConfig::new(
+            sap_gpu_worker::ChildCommand::new("/bin/sh", vec![script.display().to_string()]),
+        );
+        supervisor.load_timeout = std::time::Duration::from_secs(5);
+        supervisor.transcribe_timeout = std::time::Duration::from_secs(5);
+        supervisor.restart_backoff = std::time::Duration::ZERO;
+        let factory = Arc::new(sap_gpu_worker::GpuBackendFactory::new(
+            sap_gpu_worker::GpuFactoryConfig {
+                supervisor,
+                backend: "fake".into(),
+                device: None,
+            },
+        ));
+        (factory, log)
+    }
+
+    fn bad_whisper_manifest(uri: &str, bytes: &[u8]) -> String {
+        format!(
+            r#"
+schema = 1
+id = "whisper"
+version = "1.0.0"
+architecture = "whisper"
+backend = "native"
+
+[capabilities]
+stages = ["asr"]
+
+[license]
+spdx = "MIT"
+commercial_use = "allowed"
+
+[weights]
+uri = "{uri}"
+sha256 = "{}"
+"#,
+            sha256(bytes)
+        )
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn standalone_refresh_rolls_back_failed_same_id_gpu_upgrade() {
+        let directory = std::env::temp_dir().join(format!(
+            "sap-runtime-gpu-upgrade-rollback-{}",
+            uuid::Uuid::now_v7()
+        ));
+        let manifests = directory.join("manifests");
+        std::fs::create_dir_all(&manifests).unwrap();
+        let bytes1 = b"gpu one v1".to_vec();
+        let bytes2 = b"gpu one v2".to_vec();
+        let whisper_bytes = b"not a tar archive".to_vec();
+        let uri1 = "s3://models/gpu1/v1.gguf";
+        let uri2 = "s3://models/gpu1/v2.gguf";
+        let whisper_uri = "s3://models/whisper/v1.tar";
+        let gpu_path = manifests.join("gpu1.toml");
+        let whisper_path = manifests.join("whisper.toml");
+        std::fs::write(
+            &gpu_path,
+            gpu_test_manifest("gpu1", "1.0.0", uri1, &sha256(&bytes1), None),
+        )
+        .unwrap();
+        let bytes2_checksum = sha256(&bytes2);
+        let source = Arc::new(StaticSource {
+            objects: BTreeMap::from([
+                (uri1.to_owned(), bytes1),
+                (uri2.to_owned(), bytes2),
+                (whisper_uri.to_owned(), whisper_bytes.clone()),
+            ]),
+            opens: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let old_spec: PipelineSpec =
+            toml::from_str("asr = [{ model = \"gpu1\", weight = 1.0 }]").unwrap();
+        let config = gpu_test_config(&directory, vec![gpu_path.clone()], old_spec);
+        let (factory, log) = write_gpu_test_factory(&directory);
+        let cache = Arc::new(ModelCache::new(directory.join("cache"), source));
+        let mut runtime = ModelPipelineRuntime::load_for_test(
+            config,
+            DeploymentCompliance::default(),
+            factory.clone(),
+            cache,
+        )
+        .await
+        .unwrap();
+        let old_snapshot = runtime.current().await;
+        assert_eq!(old_snapshot.asr.models()[0].model, "gpu1");
+
+        std::fs::write(
+            &gpu_path,
+            gpu_test_manifest("gpu1", "2.0.0", uri2, &bytes2_checksum, None),
+        )
+        .unwrap();
+        std::fs::write(
+            &whisper_path,
+            bad_whisper_manifest(whisper_uri, &whisper_bytes),
+        )
+        .unwrap();
+        runtime.config.manifests = vec![gpu_path.clone(), whisper_path];
+        runtime.config.spec = toml::from_str(
+            r#"
+asr = [
+  { model = "gpu1", weight = 1.0 },
+  { model = "whisper", weight = 1.0 },
+]
+"#,
+        )
+        .unwrap();
+        let error = runtime.refresh_if_changed().await.unwrap_err();
+        assert!(
+            error.to_string().contains("model asset") || error.to_string().contains("archive"),
+            "{error}"
+        );
+        let health = factory.supervisor().health_snapshot();
+        assert_eq!(health.models["gpu1"].version, "1.0.0");
+        assert_eq!(health.models["gpu1"].precision, "q4_k_m");
+        assert!(health.models["gpu1"].loaded);
+        let log_text = std::fs::read_to_string(&log).unwrap();
+        assert!(log_text.contains("load gpu1 1.0.0"), "{log_text}");
+        assert!(log_text.contains("load gpu1 2.0.0"), "{log_text}");
+        let wav = pcm16k_to_wav(&[0_i16; 1600]).unwrap();
+        old_snapshot
+            .asr
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .contains("transcribe gpu1")
+        );
+        runtime.shutdown_gpu().await;
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn standalone_refresh_unloads_new_gpu_model_when_later_stage_fails() {
+        let directory = std::env::temp_dir().join(format!(
+            "sap-runtime-gpu-new-rollback-{}",
+            uuid::Uuid::now_v7()
+        ));
+        let manifests = directory.join("manifests");
+        std::fs::create_dir_all(&manifests).unwrap();
+        let gpu1_bytes = b"gpu one".to_vec();
+        let gpu2_bytes = b"gpu two".to_vec();
+        let whisper_bytes = b"not a tar archive".to_vec();
+        let gpu1_uri = "s3://models/gpu1/v1.gguf";
+        let gpu2_uri = "s3://models/gpu2/v1.gguf";
+        let whisper_uri = "s3://models/whisper/v1.tar";
+        let gpu1_path = manifests.join("gpu1.toml");
+        let gpu2_path = manifests.join("gpu2.toml");
+        let whisper_path = manifests.join("whisper.toml");
+        std::fs::write(
+            &gpu1_path,
+            gpu_test_manifest("gpu1", "1.0.0", gpu1_uri, &sha256(&gpu1_bytes), None),
+        )
+        .unwrap();
+        let source = Arc::new(StaticSource {
+            objects: BTreeMap::from([
+                (gpu1_uri.to_owned(), gpu1_bytes),
+                (gpu2_uri.to_owned(), gpu2_bytes.clone()),
+                (whisper_uri.to_owned(), whisper_bytes.clone()),
+            ]),
+            opens: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let old_spec: PipelineSpec =
+            toml::from_str("asr = [{ model = \"gpu1\", weight = 1.0 }]").unwrap();
+        let config = gpu_test_config(&directory, vec![gpu1_path.clone()], old_spec);
+        let (factory, log) = write_gpu_test_factory(&directory);
+        let cache = Arc::new(ModelCache::new(directory.join("cache"), source));
+        let mut runtime = ModelPipelineRuntime::load_for_test(
+            config,
+            DeploymentCompliance::default(),
+            factory.clone(),
+            cache,
+        )
+        .await
+        .unwrap();
+        let old_snapshot = runtime.current().await;
+
+        std::fs::write(
+            &gpu2_path,
+            gpu_test_manifest("gpu2", "1.0.0", gpu2_uri, &sha256(&gpu2_bytes), None),
+        )
+        .unwrap();
+        std::fs::write(
+            &whisper_path,
+            bad_whisper_manifest(whisper_uri, &whisper_bytes),
+        )
+        .unwrap();
+        runtime.config.manifests = vec![gpu1_path.clone(), gpu2_path, whisper_path];
+        runtime.config.spec = toml::from_str(
+            r#"
+asr = [
+  { model = "gpu2", weight = 1.0 },
+  { model = "whisper", weight = 1.0 },
+]
+"#,
+        )
+        .unwrap();
+        let error = runtime.refresh_if_changed().await.unwrap_err();
+        assert!(
+            error.to_string().contains("model asset") || error.to_string().contains("archive"),
+            "{error}"
+        );
+        let health = factory.supervisor().health_snapshot();
+        assert!(
+            !health.models.get("gpu2").is_some_and(|model| model.loaded),
+            "new GPU model must be unloaded after failed build"
+        );
+        assert!(health.models["gpu1"].loaded);
+        let log_text = std::fs::read_to_string(&log).unwrap();
+        assert!(log_text.contains("load gpu2 1.0.0"), "{log_text}");
+        assert!(log_text.contains("unload gpu2"), "{log_text}");
+        let wav = pcm16k_to_wav(&[0_i16; 1600]).unwrap();
+        old_snapshot
+            .asr
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        runtime.shutdown_gpu().await;
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn managed_unload_waits_for_active_gpu_snapshot_lease() {
+        let directory = std::env::temp_dir().join(format!(
+            "sap-runtime-gpu-managed-lease-{}",
+            uuid::Uuid::now_v7()
+        ));
+        let manifests = directory.join("manifests");
+        std::fs::create_dir_all(&manifests).unwrap();
+        let bytes = b"gpu one".to_vec();
+        let uri = "s3://models/gpu1/v1.gguf";
+        let gpu_path = manifests.join("gpu1.toml");
+        std::fs::write(
+            &gpu_path,
+            gpu_test_manifest("gpu1", "1.0.0", uri, &sha256(&bytes), None),
+        )
+        .unwrap();
+        let source = Arc::new(StaticSource {
+            objects: BTreeMap::from([(uri.to_owned(), bytes)]),
+            opens: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let spec: PipelineSpec =
+            toml::from_str("asr = [{ model = \"gpu1\", weight = 1.0 }]").unwrap();
+        let config = gpu_test_config(&directory, vec![gpu_path], spec);
+        let (factory, log) = write_gpu_test_factory(&directory);
+        let cache = Arc::new(ModelCache::new(directory.join("cache"), source));
+        let runtime = Arc::new(
+            ModelPipelineRuntime::load_managed_for_test(
+                config,
+                DeploymentCompliance::default(),
+                factory.clone(),
+                cache,
+            )
+            .await
+            .unwrap(),
+        );
+        let key = ModelKey::new("gpu1", "1.0.0");
+        runtime.load_model(&key).await.unwrap();
+        let snapshot = runtime.current().await;
+        assert_eq!(factory.supervisor().active_ref_count("gpu1"), 1);
+        let unload_runtime = runtime.clone();
+        let unload_key = key.clone();
+        let handle = tokio::spawn(async move { unload_runtime.unload_model(&unload_key).await });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!handle.is_finished(), "unload must wait for active lease");
+        assert!(factory.supervisor().health_snapshot().models["gpu1"].loaded);
+        assert!(
+            !std::fs::read_to_string(&log)
+                .unwrap()
+                .contains("unload gpu1")
+        );
+        drop(snapshot);
+        handle.await.unwrap().unwrap();
+        assert!(!factory.supervisor().health_snapshot().models["gpu1"].loaded);
+        assert!(
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .contains("unload gpu1")
+        );
+        runtime.shutdown_gpu().await;
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn managed_refresh_waits_for_active_gpu_snapshot_lease() {
+        let directory = std::env::temp_dir().join(format!(
+            "sap-runtime-gpu-managed-refresh-lease-{}",
+            uuid::Uuid::now_v7()
+        ));
+        let manifests = directory.join("manifests");
+        std::fs::create_dir_all(&manifests).unwrap();
+        let bytes1 = b"gpu one".to_vec();
+        let bytes2 = b"gpu two".to_vec();
+        let uri1 = "s3://models/gpu1/v1.gguf";
+        let uri2 = "s3://models/gpu2/v1.gguf";
+        let gpu1_path = manifests.join("gpu1.toml");
+        let gpu2_path = manifests.join("gpu2.toml");
+        std::fs::write(
+            &gpu1_path,
+            gpu_test_manifest("gpu1", "1.0.0", uri1, &sha256(&bytes1), None),
+        )
+        .unwrap();
+        std::fs::write(
+            &gpu2_path,
+            gpu_test_manifest("gpu2", "1.0.0", uri2, &sha256(&bytes2), None),
+        )
+        .unwrap();
+        let source = Arc::new(StaticSource {
+            objects: BTreeMap::from([(uri1.to_owned(), bytes1), (uri2.to_owned(), bytes2)]),
+            opens: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let spec: PipelineSpec = toml::from_str(
+            r#"
+asr = [
+  { model = "gpu1", weight = 1.0 },
+  { model = "gpu2", weight = 1.0 },
+]
+"#,
+        )
+        .unwrap();
+        let config = gpu_test_config(&directory, vec![gpu1_path, gpu2_path.clone()], spec);
+        let (factory, log) = write_gpu_test_factory(&directory);
+        let cache = Arc::new(ModelCache::new(directory.join("cache"), source));
+        let mut runtime = Arc::new(
+            ModelPipelineRuntime::load_managed_for_test(
+                config,
+                DeploymentCompliance::default(),
+                factory.clone(),
+                cache,
+            )
+            .await
+            .unwrap(),
+        );
+        runtime
+            .load_model(&ModelKey::new("gpu1", "1.0.0"))
+            .await
+            .unwrap();
+        runtime
+            .load_model(&ModelKey::new("gpu2", "1.0.0"))
+            .await
+            .unwrap();
+        let old_snapshot = runtime.current().await;
+        assert_eq!(factory.supervisor().active_ref_count("gpu1"), 1);
+        Arc::get_mut(&mut runtime).unwrap().config.spec =
+            toml::from_str("asr = [{ model = \"gpu2\", weight = 1.0 }]").unwrap();
+        let updated = format!("{}\n", std::fs::read_to_string(&gpu2_path).unwrap());
+        std::fs::write(&gpu2_path, updated).unwrap();
+        let refresh_runtime = runtime.clone();
+        let handle = tokio::spawn(async move { refresh_runtime.refresh_if_changed().await });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!handle.is_finished(), "refresh must wait for active lease");
+        assert!(factory.supervisor().health_snapshot().models["gpu1"].loaded);
+        assert!(
+            !std::fs::read_to_string(&log)
+                .unwrap()
+                .contains("unload gpu1")
+        );
+        drop(old_snapshot);
+        handle.await.unwrap().unwrap();
+        assert!(!factory.supervisor().health_snapshot().models["gpu1"].loaded);
+        assert!(factory.supervisor().health_snapshot().models["gpu2"].loaded);
+        assert!(
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .contains("unload gpu1")
+        );
+        runtime.shutdown_gpu().await;
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shutdown_cancels_pending_deferred_gpu_unload() {
+        let directory = std::env::temp_dir().join(format!(
+            "sap-runtime-gpu-shutdown-cancel-{}",
+            uuid::Uuid::now_v7()
+        ));
+        let manifests = directory.join("manifests");
+        std::fs::create_dir_all(&manifests).unwrap();
+        let bytes1 = b"gpu one".to_vec();
+        let bytes2 = b"gpu two".to_vec();
+        let uri1 = "s3://models/gpu1/v1.gguf";
+        let uri2 = "s3://models/gpu2/v1.gguf";
+        let gpu1_path = manifests.join("gpu1.toml");
+        let gpu2_path = manifests.join("gpu2.toml");
+        std::fs::write(
+            &gpu1_path,
+            gpu_test_manifest("gpu1", "1.0.0", uri1, &sha256(&bytes1), None),
+        )
+        .unwrap();
+        std::fs::write(
+            &gpu2_path,
+            gpu_test_manifest("gpu2", "1.0.0", uri2, &sha256(&bytes2), None),
+        )
+        .unwrap();
+        let source = Arc::new(StaticSource {
+            objects: BTreeMap::from([(uri1.to_owned(), bytes1), (uri2.to_owned(), bytes2)]),
+            opens: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let old_spec: PipelineSpec = toml::from_str(
+            r#"
+asr = [
+  { model = "gpu1", weight = 1.0 },
+  { model = "gpu2", weight = 1.0 },
+]
+"#,
+        )
+        .unwrap();
+        let config = gpu_test_config(&directory, vec![gpu1_path.clone(), gpu2_path], old_spec);
+        let (factory, log) = write_gpu_test_factory(&directory);
+        let cache = Arc::new(ModelCache::new(directory.join("cache"), source));
+        let mut runtime = ModelPipelineRuntime::load_for_test(
+            config,
+            DeploymentCompliance::default(),
+            factory.clone(),
+            cache,
+        )
+        .await
+        .unwrap();
+        let old_snapshot = runtime.current().await;
+        runtime.config.spec = toml::from_str("asr = [{ model = \"gpu1\", weight = 1.0 }]").unwrap();
+        let updated = format!("{}\n", std::fs::read_to_string(&gpu1_path).unwrap());
+        std::fs::write(&gpu1_path, updated).unwrap();
+        assert!(runtime.refresh_if_changed().await.unwrap());
+        let log_before = std::fs::read_to_string(&log).unwrap();
+        assert!(!log_before.contains("unload gpu2"), "{log_before}");
+        runtime.shutdown_gpu().await;
+        drop(old_snapshot);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let log_after = std::fs::read_to_string(&log).unwrap();
+        assert!(
+            !log_after.contains("unload gpu2"),
+            "shutdown must cancel pending deferred unload: {log_after}"
+        );
         let _ = std::fs::remove_dir_all(directory);
     }
 }

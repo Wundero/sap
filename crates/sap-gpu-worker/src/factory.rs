@@ -1,5 +1,6 @@
 //! `BackendFactory` adapter registering `transcribe_cpp` models behind the pipeline.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -70,6 +71,44 @@ impl GpuBackendFactory {
         self.supervisor.clone()
     }
 
+    /// Ensures one `transcribe_cpp` binding is loaded in the shared supervisor.
+    ///
+    /// Used by pipeline builds and by failed-build rollback to restore a previous
+    /// model version after a same-id upgrade fails partway through a build.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ModelError::BackendUnavailable`] when the binding is invalid or
+    /// the supervisor cannot load it.
+    pub async fn ensure_binding(
+        &self,
+        binding: &ModelBinding,
+        weights_path: &Path,
+    ) -> Result<(), ModelError> {
+        self.validate_stage(binding, StageKind::Asr, None)?;
+        let precision = binding.precision.clone().ok_or_else(|| {
+            Self::unavailable(
+                binding,
+                StageKind::Asr,
+                "transcribe_cpp models must declare a precision label",
+            )
+        })?;
+        let spec = ModelSpec {
+            id: binding.id.clone(),
+            version: binding.version.clone(),
+            precision,
+            architecture: binding.architecture.clone(),
+            weights_path: weights_path.to_path_buf(),
+            backend: self.backend.clone(),
+            device: self.device.clone(),
+            gpu_memory_mb: binding.gpu_memory_mb,
+        };
+        self.supervisor
+            .ensure_model(spec)
+            .await
+            .map_err(|error| Self::unavailable(binding, StageKind::Asr, error.to_string()))
+    }
+
     fn unavailable(
         binding: &ModelBinding,
         stage: StageKind,
@@ -133,6 +172,7 @@ impl BackendFactory for GpuBackendFactory {
                 "transcribe_cpp backend requires a verified cached weights path; ensure pipeline weights are prepared before building",
             ));
         };
+        self.ensure_binding(&binding, &weights_path).await?;
         let precision = binding.precision.clone().ok_or_else(|| {
             Self::unavailable(
                 &binding,
@@ -140,20 +180,6 @@ impl BackendFactory for GpuBackendFactory {
                 "transcribe_cpp models must declare a precision label",
             )
         })?;
-        let spec = ModelSpec {
-            id: binding.id.clone(),
-            version: binding.version.clone(),
-            precision: precision.clone(),
-            architecture: binding.architecture.clone(),
-            weights_path,
-            backend: self.backend.clone(),
-            device: self.device.clone(),
-            gpu_memory_mb: binding.gpu_memory_mb,
-        };
-        self.supervisor
-            .ensure_model(spec)
-            .await
-            .map_err(|error| Self::unavailable(&binding, StageKind::Asr, error.to_string()))?;
         let transcriber = GpuTranscriber::new(
             self.supervisor.clone(),
             binding.id.clone(),

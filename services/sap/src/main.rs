@@ -6,9 +6,10 @@ use sap_processing::diarization::{
     SpeakrsDiarizationBackend, SpeakrsOptions,
 };
 use sap_processing::{
-    ChunkedTranscriber, Embedder, HttpDiarizer, HttpEmbedder, ModelCompliance,
-    MultiModelTranscriber, PrimaryHttpTranscriber, ProcessingPipeline, ReviewFlagTranscriber,
-    SecondaryHttpTranscriber, TertiaryHttpTranscriber, Transcriber,
+    AlignedTranscriber, Aligner, ChunkedTranscriber, Embedder, HttpDiarizer, HttpEmbedder,
+    ModelCompliance, MultiModelTranscriber, PrimaryHttpTranscriber, ProcessingPipeline,
+    QwenForcedAlignerClient, ReviewFlagTranscriber, SecondaryHttpTranscriber,
+    TertiaryHttpTranscriber, Transcriber,
 };
 use sap_server::agent::AgentService;
 use sap_server::api;
@@ -785,6 +786,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Box::new(sap_server::model_pipeline::DynamicTranscriber::new(runtime));
             Arc::new(ReviewFlagTranscriber::new(inner, config.confidence.clone()))
         } else {
+            let aligner: Option<Arc<dyn Aligner>> = config.asr_aligner_url.clone().map(|url| {
+                let client = QwenForcedAlignerClient::new(url);
+                let client = match &internal_token {
+                    Some(token) => client.with_token(token),
+                    None => client,
+                };
+                Arc::new(client) as Arc<dyn Aligner>
+            });
+            let wrap = |client: Box<dyn Transcriber>| -> Box<dyn Transcriber> {
+                match &aligner {
+                    Some(aligner) => Box::new(AlignedTranscriber::new(client, aligner.clone())),
+                    None => client,
+                }
+            };
             let mut models: Vec<(Box<dyn Transcriber>, f32)> = Vec::new();
             if let Some(url) = config.asr_primary_url.clone() {
                 let client = PrimaryHttpTranscriber::new(url);
@@ -792,7 +807,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Some(token) => client.with_token(token),
                     None => client,
                 };
-                models.push((Box::new(client), config.asr_primary_weight));
+                models.push((wrap(Box::new(client)), config.asr_primary_weight));
             }
             if let Some(url) = config.asr_tertiary_url.clone() {
                 let client = TertiaryHttpTranscriber::new(url);
@@ -800,7 +815,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Some(token) => client.with_token(token),
                     None => client,
                 };
-                models.push((Box::new(client), config.asr_tertiary_weight));
+                models.push((wrap(Box::new(client)), config.asr_tertiary_weight));
             }
             if let Some(url) = config.asr_url.clone() {
                 let client = SecondaryHttpTranscriber::new(url);
@@ -808,7 +823,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     Some(token) => client.with_token(token),
                     None => client,
                 };
-                models.push((Box::new(client), config.asr_secondary_weight));
+                models.push((wrap(Box::new(client)), config.asr_secondary_weight));
             }
             let base: Box<dyn Transcriber> = if models.len() == 1 {
                 models.remove(0).0

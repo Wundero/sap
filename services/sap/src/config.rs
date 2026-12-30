@@ -23,6 +23,7 @@ pub struct Config {
     pub asr_url: Option<String>,
     pub asr_primary_url: Option<String>,
     pub asr_tertiary_url: Option<String>,
+    pub asr_aligner_url: Option<String>,
     pub live_models: sap_processing::StreamingModelConfig,
     pub asr_primary_weight: f32,
     pub asr_secondary_weight: f32,
@@ -402,6 +403,7 @@ struct WorkerConfig {
     asr_url: Option<String>,
     asr_primary_url: Option<String>,
     asr_tertiary_url: Option<String>,
+    asr_aligner_url: Option<String>,
     asr_primary_weight: Option<f32>,
     asr_secondary_weight: Option<f32>,
     asr_tertiary_weight: Option<f32>,
@@ -556,6 +558,7 @@ impl Config {
         let asr_primary_url = env_nonempty("SAP_ASR_PRIMARY_URL").or(file.worker.asr_primary_url);
         let asr_tertiary_url =
             env_nonempty("SAP_ASR_TERTIARY_URL").or(file.worker.asr_tertiary_url);
+        let asr_aligner_url = env_nonempty("SAP_ASR_ALIGNER_URL").or(file.worker.asr_aligner_url);
         let asr_primary_weight = env_parse("SAP_ASR_PRIMARY_WEIGHT")?
             .or(file.worker.asr_primary_weight)
             .unwrap_or(1.0);
@@ -693,6 +696,7 @@ impl Config {
             asr_url,
             asr_primary_url,
             asr_tertiary_url,
+            asr_aligner_url,
             live_models,
             asr_primary_weight,
             asr_secondary_weight,
@@ -1908,6 +1912,26 @@ sha256 = "{}"
         assert_eq!(config.worker.echo_min_envelope_correlation, Some(0.75));
         assert_eq!(config.worker.echo_min_text_similarity, Some(0.85));
         assert_eq!(config.worker.echo_text_window_ms, Some(800));
+    }
+
+    #[test]
+    fn parses_worker_aligner_url_and_treats_empty_as_unset() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [worker]
+            asr_aligner_url = "http://vllm-qwen3-asr:8000"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            config.worker.asr_aligner_url.as_deref(),
+            Some("http://vllm-qwen3-asr:8000")
+        );
+        assert_eq!(
+            nonempty(config.worker.asr_aligner_url),
+            Some("http://vllm-qwen3-asr:8000".into())
+        );
+        assert_eq!(nonempty(Some(String::new())), None);
     }
 
     #[test]

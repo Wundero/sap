@@ -101,10 +101,12 @@ services:
       dockerfile: Dockerfile
     environment:
       SAP_INTERNAL_TOKEN: ${SAP_INTERNAL_TOKEN:-}
+      ALIGNER_MODEL_PATH: /models/qwen3-forced-aligner-0.6b
     ports:
       - "127.0.0.1:8085:8000"
     volumes:
       - ./models/qwen3-asr-1.7b:/models/qwen3-asr-1.7b:ro
+      - ./models/qwen3-forced-aligner-0.6b:/models/qwen3-forced-aligner-0.6b:ro
     deploy:
       resources:
         reservations:

@@ -89,6 +89,7 @@ en = "ws://asr-live-fast-en:8080/stream"
 asr_url = "http://onnx-whisper:8081" # Whisper, weight 0.8
 asr_primary_url = "http://vllm-qwen3-asr:8000" # Qwen3-ASR, weight 1.0
 asr_tertiary_url = "http://onnx-parakeet:8084" # Parakeet, weight 1.0
+# asr_aligner_url = "http://vllm-qwen3-asr:8000" # optional Qwen3-ForcedAligner /v1/align
 asr_window_ms = 30000
 qa_flag_threshold = 0.7 # default review threshold for agreement/confidence, 0..=1
 echo_max_delay_ms = 500 # max remote-to-local delay searched for echo
@@ -216,6 +217,11 @@ audio_snippet_column = "audio"
   streaming TTS.
 - `SAP_ASR_PRIMARY_URL`, `SAP_ASR_TERTIARY_URL`, `SAP_ASR_PRIMARY_WEIGHT`,
   `SAP_ASR_TERTIARY_WEIGHT`, and `SAP_ASR_SECONDARY_WEIGHT` configure multi-model ROVER.
+  `SAP_ASR_ALIGNER_URL` (or `worker.asr_aligner_url`) enables the legacy Qwen3-ForcedAligner
+  endpoint for estimated word times; manifest-based deployments configure
+  `[pipeline.alignment]` instead (see [model-registry.md](model-registry.md)). Callers can
+  disable alignment per request with `policy.align_words = false`; leaving out the URL or
+  pipeline alignment stage disables it deployment-wide.
   ROVER only merges hypotheses in the consensus detected language and skips or ignores
   models whose declared supported languages exclude it (Qwen3-ASR: 30 languages,
   Parakeet-TDT: 25 European languages, Whisper large-v3: 99 languages).

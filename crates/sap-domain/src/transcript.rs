@@ -282,9 +282,11 @@ pub struct LanguageEvidence {
     pub allowed_mass: Option<f32>,
     /// Whether the model used a fallback language.
     #[serde(default)]
+    #[schema(required = true)]
     pub fallback_used: bool,
     /// Whether the in-list score fell below the review threshold, suggesting an unlisted language.
     #[serde(default)]
+    #[schema(required = true)]
     pub low_score: bool,
 }
 

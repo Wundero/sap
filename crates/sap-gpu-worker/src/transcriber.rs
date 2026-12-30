@@ -29,12 +29,18 @@ pub fn pcm16_to_f32_le(pcm: &[i16]) -> Vec<u8> {
 pub fn clip_policy_for(policy: &TranscribePolicy) -> ClipPolicy {
     let mut keyterms = expand_keyterms(policy.keyterms.as_deref()).unwrap_or_default();
     keyterms.extend(policy.hints.iter().cloned());
+    let expected_languages =
+        policy
+            .effective_expected_languages()
+            .map_or_else(Vec::new, |languages| {
+                languages
+                    .iter()
+                    .map(|language| language.trim().to_owned())
+                    .collect()
+            });
     ClipPolicy {
         language: policy.language.clone(),
-        expected_languages: policy
-            .effective_expected_languages()
-            .map(<[String]>::to_vec)
-            .unwrap_or_default(),
+        expected_languages,
         prompt: policy.prompt.clone(),
         keyterms,
         hints: Vec::new(),
@@ -264,7 +270,7 @@ mod tests {
         assert_eq!(clip.prompt.as_deref(), Some("visit"));
         assert_eq!(clip.keyterms, vec!["CBT", "see bee tee", "see", "draft"]);
         assert_eq!(clip.hints.len(), 0);
-        assert!(clip.expected_languages.is_empty());
+        assert_eq!(clip.expected_languages.len(), 0);
     }
 
     #[test]
@@ -285,7 +291,7 @@ mod tests {
         };
         let clip = clip_policy_for(&with_language);
         assert_eq!(clip.language.as_deref(), Some("fr"));
-        assert!(clip.expected_languages.is_empty());
+        assert_eq!(clip.expected_languages.len(), 0);
     }
 
     #[test]

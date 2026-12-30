@@ -6629,6 +6629,7 @@ mod tests {
             serde_json::json!({"expected_languages": []}),
             serde_json::json!({"expected_languages": ["en", "xx"]}),
             serde_json::json!({"expected_languages": ["e!"]}),
+            serde_json::json!({"expected_languages": [" en "]}),
             serde_json::json!({"expected_languages": ["a".repeat(33)]}),
         ] {
             let error = validate_policy_json(&invalid).unwrap_err();

@@ -4,6 +4,7 @@
 use crate::protocol::ClipPolicy;
 #[cfg(any(test, feature = "engine"))]
 use sap_domain::{LanguageEvidence, Speaker, Transcript, TranscriptStatus, Utterance, Word};
+#[cfg(any(test, feature = "engine"))]
 use sap_processing::ExpectedLanguagesMode;
 #[cfg(any(test, feature = "engine"))]
 use uuid::Uuid;
@@ -129,9 +130,12 @@ pub(crate) fn expected_languages_for(
     if mode == ExpectedLanguagesMode::Unsupported {
         return None;
     }
-    policy
-        .effective_expected_languages()
-        .map(<[String]>::to_vec)
+    policy.effective_expected_languages().map(|languages| {
+        languages
+            .iter()
+            .map(|language| language.trim().to_owned())
+            .collect()
+    })
 }
 
 /// Engine-neutral outcome variants for successful and degraded transcriptions.
@@ -1236,7 +1240,7 @@ mod tests {
         assert!(!evidence.fallback_used);
         assert!(evidence.low_score);
         assert!(transcript.utterances[0].flagged_for_review);
-        assert!(transcript.warnings.is_empty());
+        assert_eq!(transcript.warnings.len(), 0);
 
         let data = EngineTranscript {
             text: "hello".into(),
@@ -1272,7 +1276,7 @@ mod tests {
             transcript.language_evidence,
             Some(LanguageEvidence::default())
         );
-        assert!(transcript.warnings.is_empty());
+        assert_eq!(transcript.warnings.len(), 0);
 
         let unsupported = ExpectedLanguagesContext {
             requested: true,
@@ -1312,7 +1316,7 @@ mod tests {
             map_transcribe_result(Ok(data), None, ExpectedLanguagesContext::none(), "whisper")
                 .unwrap();
         assert_eq!(transcript.language_evidence, None);
-        assert!(transcript.warnings.is_empty());
+        assert_eq!(transcript.warnings.len(), 0);
         assert!(!transcript.utterances[0].flagged_for_review);
     }
     #[test]

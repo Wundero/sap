@@ -1409,6 +1409,33 @@
         ],
         "type": "object"
       },
+      "LanguageEvidence": {
+        "description": "Model evidence from a restricted `expected_languages` run.",
+        "properties": {
+          "allowed_mass": {
+            "description": "Share of the model's language probability inside the expected list, in `[0, 1]`,\nwhen the model reports one.",
+            "format": "float",
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "fallback_used": {
+            "description": "Whether the model used a fallback language.",
+            "type": "boolean"
+          },
+          "low_score": {
+            "description": "Whether the in-list score fell below the review threshold, suggesting an unlisted language.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "allowed_mass",
+          "fallback_used",
+          "low_score"
+        ],
+        "type": "object"
+      },
       "LanguageSource": {
         "description": "How an utterance's language was determined.",
         "enum": [
@@ -1781,7 +1808,7 @@
       },
       "Policy": {
         "additionalProperties": true,
-        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged.",
+        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged. expected_languages limits automatic language detection to known ISO 639-1/BCP 47 codes; a single language hint takes precedence, unknown codes are rejected, and models without support report that they ignore the list.",
         "properties": {
           "align_words": {
             "default": true,
@@ -1812,6 +1839,18 @@
           "draft_hints": {
             "default": false,
             "type": "boolean"
+          },
+          "expected_languages": {
+            "items": {
+              "maxLength": 32,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "filter_filler_words": {
             "default": false,
@@ -1930,7 +1969,7 @@
       },
       "PolicyInput": {
         "additionalProperties": true,
-        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged.",
+        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged. expected_languages limits automatic language detection to known ISO 639-1/BCP 47 codes; a single language hint takes precedence, unknown codes are rejected, and models without support report that they ignore the list.",
         "properties": {
           "align_words": {
             "default": true,
@@ -1961,6 +2000,18 @@
           "draft_hints": {
             "default": false,
             "type": "boolean"
+          },
+          "expected_languages": {
+            "items": {
+              "maxLength": 32,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "filter_filler_words": {
             "default": false,
@@ -2955,7 +3006,7 @@
       },
       "TranscribePolicy": {
         "additionalProperties": true,
-        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged.",
+        "description": "Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged. expected_languages limits automatic language detection to known ISO 639-1/BCP 47 codes; a single language hint takes precedence, unknown codes are rejected, and models without support report that they ignore the list.",
         "properties": {
           "align_words": {
             "default": true,
@@ -2986,6 +3037,18 @@
           "draft_hints": {
             "default": false,
             "type": "boolean"
+          },
+          "expected_languages": {
+            "items": {
+              "maxLength": 32,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "filter_filler_words": {
             "default": false,
@@ -3114,6 +3177,17 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "language_evidence": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LanguageEvidence",
+                "description": "Model evidence for an `expected_languages` restriction; absent without a list."
+              }
             ]
           },
           "languages": {
@@ -3841,6 +3915,36 @@
         ]
       }
     },
+    "/metrics": {
+      "get": {
+        "operationId": "metrics",
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Prometheus text exposition format"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Prometheus metrics including GPU worker model health",
+        "tags": [
+          "system"
+        ]
+      }
+    },
     "/openapi/public.json": {
       "get": {
         "operationId": "openapiPublic",
@@ -4032,6 +4136,29 @@
         "summary": "List model audit records",
         "tags": [
           "audit"
+        ]
+      }
+    },
+    "/v1/cluster/metrics": {
+      "get": {
+        "operationId": "clusterMetrics",
+        "responses": {
+          "200": {
+            "description": "Successful response"
+          },
+          "400": {
+            "description": "Invalid request"
+          },
+          "401": {
+            "description": "Authentication failed"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "summary": "Read per-model cluster metrics",
+        "tags": [
+          "system"
         ]
       }
     },

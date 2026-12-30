@@ -156,7 +156,7 @@ pub fn validate_expected_languages(languages: Option<&[String]>) -> Result<(), S
                 "expected_languages code exceeds {MAX_LANGUAGE_CODE_CHARS} characters"
             ));
         }
-        if !format_is_valid(trimmed) {
+        if raw != trimmed || !format_is_valid(trimmed) {
             return Err(format!(
                 "invalid language code '{trimmed}' in expected_languages; expected a BCP 47 tag such as en or es-MX"
             ));

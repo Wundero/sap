@@ -684,6 +684,14 @@ mod tests {
             "string"
         );
         assert_eq!(
+            transcript["properties"]["language_evidence"]["oneOf"][1]["$ref"],
+            "#/components/schemas/LanguageEvidence"
+        );
+        assert_required(
+            &schemas["LanguageEvidence"],
+            &["allowed_mass", "fallback_used", "low_score"],
+        );
+        assert_eq!(
             transcript["properties"]["skipped_audio_ms"]["format"],
             "int64"
         );

@@ -401,7 +401,7 @@ mod tests {
             "language": "fr"
         }))
         .unwrap();
-        assert!(legacy.expected_languages.is_empty());
+        assert_eq!(legacy.expected_languages.len(), 0);
         assert_eq!(legacy.effective_expected_languages(), None);
 
         let with_language = ClipPolicy {

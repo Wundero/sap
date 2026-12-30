@@ -98,6 +98,18 @@ pub struct EchoInfo {
     pub text_similarity: f32,
 }
 
+/// How an utterance's language was determined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LanguageSource {
+    /// Inferred from the utterance audio or model output.
+    Detected,
+    /// Copied from a neighbouring utterance because this clip was too short to identify.
+    Inherited,
+    /// Supplied by the caller in the processing policy.
+    Caller,
+}
+
 /// One contiguous spoken unit.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, utoipa::ToSchema)]
 #[schema(as = TranscriptUtterance)]
@@ -135,6 +147,18 @@ pub struct Utterance {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(required = false)]
     pub echo: Option<EchoInfo>,
+    /// Detected, inherited, or caller-given language for this unit.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub language: Option<String>,
+    /// Confidence of `language` in `[0.0, 1.0]`, or `None` when unknown.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub language_confidence: Option<f64>,
+    /// How `language` was determined.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub language_source: Option<LanguageSource>,
 }
 
 /// The processing stage a model contributed to.
@@ -186,9 +210,13 @@ pub struct Transcript {
     /// Lifecycle of this result.
     #[schema(inline)]
     pub status: TranscriptStatus,
-    /// Detected or requested language.
+    /// Language spoken for the most time.
     #[schema(required = true)]
     pub language: Option<String>,
+    /// Every language found, ordered by spoken time descending.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub languages: Vec<String>,
     /// Ordered spoken units.
     pub utterances: Vec<Utterance>,
     /// Models that produced, failed, or were skipped for this result.
@@ -216,6 +244,42 @@ impl Transcript {
                 .retain(|utterance| utterance.echo.is_none());
         }
         transcript
+    }
+
+    /// Sets `language` to the utterance language spoken for the most time and
+    /// lists every utterance language in descending spoken duration.
+    pub fn update_language_summary(&mut self) {
+        let mut totals: Vec<(String, u64)> = Vec::new();
+        for utterance in &self.utterances {
+            let Some(language) = utterance
+                .language
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+            else {
+                continue;
+            };
+            let spoken = utterance.end_ms.saturating_sub(utterance.start_ms);
+            if let Some((_, total)) = totals.iter_mut().find(|(code, _)| code == language) {
+                *total = total.saturating_add(spoken);
+            } else {
+                totals.push((language.to_owned(), spoken));
+            }
+        }
+        if totals.is_empty() {
+            self.languages = self.language.clone().into_iter().collect();
+            return;
+        }
+        let mut ranked = totals.clone();
+        ranked.sort_by(|left, right| right.1.cmp(&left.1));
+        self.language = Some(ranked[0].0.clone());
+        self.languages = totals.into_iter().map(|(language, _)| language).collect();
+        self.languages.sort_by_key(|language| {
+            ranked
+                .iter()
+                .position(|(candidate, _)| candidate == language)
+                .unwrap_or(usize::MAX)
+        });
     }
 }
 
@@ -279,10 +343,91 @@ mod tests {
     }
 
     #[test]
+    fn legacy_transcript_without_utterance_language_fields_deserializes() {
+        let transcript: Transcript = serde_json::from_value(serde_json::json!({
+            "status": "final",
+            "language": "en",
+            "utterances": [{
+                "id": uuid::Uuid::nil(),
+                "start_ms": 0,
+                "end_ms": 100,
+                "text": "hello",
+                "speaker": null,
+                "words": []
+            }]
+        }))
+        .unwrap();
+        assert_eq!(transcript.language.as_deref(), Some("en"));
+        assert!(transcript.languages.is_empty());
+        assert_eq!(transcript.utterances[0].language, None);
+        assert_eq!(transcript.utterances[0].language_confidence, None);
+        assert_eq!(transcript.utterances[0].language_source, None);
+    }
+
+    #[test]
+    fn language_source_round_trips_as_snake_case() {
+        for (source, expected) in [
+            (LanguageSource::Detected, "detected"),
+            (LanguageSource::Inherited, "inherited"),
+            (LanguageSource::Caller, "caller"),
+        ] {
+            assert_eq!(serde_json::to_value(source).unwrap(), expected);
+            assert_eq!(
+                serde_json::from_value::<LanguageSource>(serde_json::json!(expected)).unwrap(),
+                source
+            );
+        }
+    }
+
+    #[test]
+    fn update_language_summary_picks_language_with_most_spoken_time() {
+        let utterance = |language: Option<&str>, start_ms: u64, end_ms: u64| Utterance {
+            id: uuid::Uuid::new_v4(),
+            start_ms,
+            end_ms,
+            text: String::new(),
+            speaker: None,
+            words: Vec::new(),
+            agreement_score: None,
+            flagged_for_review: false,
+            contested_spans: Vec::new(),
+            keyterms: Vec::new(),
+            language: language.map(str::to_owned),
+            language_confidence: language.map(|_| 1.0),
+            language_source: language.map(|_| LanguageSource::Detected),
+        };
+        let mut transcript = Transcript {
+            status: TranscriptStatus::Final,
+            language: Some("en".into()),
+            languages: Vec::new(),
+            utterances: vec![
+                utterance(Some("en"), 0, 1_000),
+                utterance(Some("fr"), 1_000, 4_000),
+                utterance(Some("en"), 4_000, 4_500),
+            ],
+            model_provenance: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
+        };
+        transcript.update_language_summary();
+        assert_eq!(transcript.language.as_deref(), Some("fr"));
+        assert_eq!(transcript.languages, vec!["fr".to_owned(), "en".to_owned()]);
+
+        let mut tie = transcript;
+        tie.utterances[1].end_ms = 2_000;
+        tie.utterances[1].language = Some("fr".into());
+        tie.utterances[0].end_ms = 2_000;
+        tie.update_language_summary();
+        assert_eq!(tie.language.as_deref(), Some("en"));
+        assert_eq!(tie.languages, vec!["en".to_owned(), "fr".to_owned()]);
+    }
+
+    #[test]
     fn model_provenance_round_trips() {
         let transcript = Transcript {
             status: TranscriptStatus::Provisional,
             language: Some("en".into()),
+            languages: Vec::new(),
             utterances: Vec::new(),
             model_provenance: vec![ModelProvenance {
                 model: "qwen3-asr".into(),

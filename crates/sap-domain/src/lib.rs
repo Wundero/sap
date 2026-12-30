@@ -31,7 +31,8 @@ pub use speakers::{
     MAX_SPEAKER_LABELS, validate_candidate_names, validate_speaker_ids, validate_speaker_labels,
 };
 pub use transcript::{
-    ContestedSpan, EchoInfo, ModelProvenance, ModelPurpose, ModelStatus, Speaker, Transcript,
+    ContestedSpan, EchoInfo, LanguageSource, ModelProvenance, ModelPurpose, ModelStatus, Speaker,
+    Transcript,
     TranscriptStatus, Utterance, Word,
 };
 

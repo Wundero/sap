@@ -44,7 +44,7 @@ jobs:
             "https://github.com/EmbarkStudios/cargo-deny/releases/download/${version}/${asset}"
           echo "${sha256}  /tmp/${asset}" | sha256sum -c -
           tar -xzf "/tmp/${asset}" -C /tmp
-          install -m 0755 "/tmp/cargo-deny-${version}-${target}/cargo-deny" /usr/local/bin/cargo-deny
+          sudo install -m 0755 "/tmp/cargo-deny-${version}-${target}/cargo-deny" /usr/local/bin/cargo-deny
       - name: Check licenses
         run: cargo deny check licenses
       - name: Check third-party notices are current

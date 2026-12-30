@@ -145,9 +145,12 @@ fields remain supported when `[pipeline]` is omitted.
   common `BackendFactory` trait. The built-in server supplies the `sidecar` adapter and
   the in-process Candle `native` adapter (`architecture = "whisper"`, `stages = ["asr"]`
   with a tarred weight artifact or unpacked directory; see
-  [candle-inference.md](candle-inference.md)). Native stages run inference off the async
+  [candle-inference.md](candle-inference.md)) and the in-process tinyasr `native` adapter
+  (`architecture = "tinyasr"`, `stages = ["asr"]`; see
+  [tinyasr-backend.md](tinyasr-backend.md)). Native stages run inference off the async
   reactor under bounded concurrency (`SAP_CANDLE_CONCURRENCY`,
-  `SAP_CANDLE_QUEUE_TIMEOUT_MS`) and map model/panic failures to transcription errors;
+  `SAP_CANDLE_QUEUE_TIMEOUT_MS`, `SAP_TINYASR_CONCURRENCY`,
+  `SAP_TINYASR_QUEUE_TIMEOUT_MS`) and map model/panic failures to transcription errors;
   an API-only process keeps live connections up if a model pipeline fails to load, while
   worker and combined API+worker processes fail fast at startup. Other runtimes register
   factories behind the same stage traits without changing pipeline or server code.

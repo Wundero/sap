@@ -129,8 +129,9 @@ Model failures must not take down live API connections:
   sessions/connections without the pipeline. Worker-only and combined API+worker
   processes fail fast at startup because the worker cannot run without a transcriber. A
   failed manifest reload continues to keep the previous immutable snapshot.
-- Limits of in-process isolation: a process abort (`panic = "abort"` in release
-  builds), a segfault, or a GPU driver reset cannot be contained by Rust task
+- The workspace release profile uses `panic = "unwind"`, so panic containment still
+  works in release builds (verified by `sap-processing`'s `panic_isolation` test).
+  Process aborts, a segfault, or a GPU driver reset cannot be contained by Rust task
   boundaries. For those faults, run that model in a separate role/process or keep it on
   the `sidecar` tier. The pipeline supports mixing tiers, so this is a deployment
   choice per model.

@@ -1,11 +1,14 @@
 //! Integration tests for GPU child supervision, crash recovery, and batch isolation.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use sap_gpu_worker::{
-    ChildCommand, Clip, ClipPolicy, GpuSupervisor, IsolationMode, ModelSpec, SupervisorConfig,
+    ChildCommand, Clip, ClipPolicy, GpuSupervisor, GpuTranscriber, IsolationMode, ModelSpec,
+    SupervisorConfig,
 };
+use sap_processing::{AudioInput, TranscribePolicy, Transcriber as _, pcm16k_to_wav};
 use tempfile::TempDir;
 
 fn child_command(log: &Path, extra_args: &[&str]) -> ChildCommand {
@@ -289,13 +292,21 @@ async fn child_exiting_before_ready_is_reported_and_reaped() {
     assert_eq!(health.requests_total, 0);
     assert_eq!(health.failures_total, 0);
     assert!(!health.healthy || health.consecutive_crashes == 1);
-    assert!(!health.models["asr"].loaded);
     assert!(
-        health.models["asr"]
+        !health.models.contains_key("asr"),
+        "never-loaded failed registration must not remain configured"
+    );
+    assert!(
+        health
             .last_error
             .as_deref()
             .is_some_and(|message| message.contains("exited before Ready"))
     );
+    let error = supervisor
+        .transcribe_batch("asr", vec![clip(b"x")])
+        .await
+        .unwrap_err();
+    assert!(matches!(error, sap_gpu_worker::GpuError::UnknownModel(_)));
     let pids = started_pids(&log);
     assert_eq!(pids.len(), 1);
     assert!(!Path::new("/proc").join(pids[0].to_string()).exists());
@@ -310,8 +321,11 @@ async fn child_exiting_during_load_is_reported_and_reaped() {
     assert!(error.to_string().contains("transport"), "{error}");
     let health = supervisor.health_snapshot();
     assert_eq!(health.crashes_total, 1);
-    assert!(!health.models["asr"].loaded);
-    assert!(health.models["asr"].last_error.is_some());
+    assert!(
+        !health.models.contains_key("asr"),
+        "never-loaded failed registration must be removed"
+    );
+    assert!(health.last_error.is_some());
     let pids = started_pids(&log);
     assert_eq!(pids.len(), 1);
     assert!(!Path::new("/proc").join(pids[0].to_string()).exists());
@@ -333,7 +347,10 @@ async fn loaded_response_missing_model_restores_state_and_stops_child() {
     );
     let health = supervisor.health_snapshot();
     assert!(!health.models["asr"].loaded);
-    assert!(!health.models["second"].loaded);
+    assert!(
+        !health.models.contains_key("second"),
+        "failed never-loaded model must not remain registered"
+    );
     let pids = started_pids(&log);
     assert_eq!(pids.len(), 1);
     assert!(!Path::new("/proc").join(pids[0].to_string()).exists());
@@ -528,14 +545,19 @@ async fn unexpected_load_response_sets_model_last_error_and_stops_child() {
         "{error}"
     );
     let health = supervisor.health_snapshot();
-    assert!(!health.models["asr"].loaded);
+    assert!(!health.models.contains_key("asr"));
     assert!(
-        health.models["asr"]
+        health
             .last_error
             .as_deref()
             .is_some_and(|message| message.contains("unexpected child response"))
     );
     assert_eq!(health.crashes_total, 1);
+    let error = supervisor
+        .transcribe_batch("asr", vec![clip(b"x")])
+        .await
+        .unwrap_err();
+    assert!(matches!(error, sap_gpu_worker::GpuError::UnknownModel(_)));
     supervisor.shutdown().await;
 }
 
@@ -555,12 +577,9 @@ async fn shared_child_crash_loading_second_model_restarts_and_reloads_first() {
     assert!(health.healthy);
     assert_eq!(health.crashes_total, 1);
     assert!(health.models["asr"].loaded);
-    assert!(!health.models["second"].loaded);
     assert!(
-        health.models["second"]
-            .last_error
-            .as_deref()
-            .is_some_and(|message| message.contains("transport"))
+        !health.models.contains_key("second"),
+        "failed second model registration must be removed"
     );
     assert_eq!(log_count(&log, "load asr"), 2);
     assert_eq!(log_count(&log, "load second"), 1);
@@ -572,5 +591,76 @@ async fn shared_child_crash_loading_second_model_restarts_and_reloads_first() {
         .await
         .unwrap();
     assert_eq!(clip_text(&transcript), "alive");
+    supervisor.shutdown().await;
+}
+
+#[tokio::test]
+async fn failed_same_id_version_upgrade_crash_keeps_old_health_and_snapshot_usable() {
+    let temp = TempDir::new().unwrap();
+    let log = temp.path().join("child.log");
+    let supervisor = Arc::new(GpuSupervisor::new(config(
+        &log,
+        &["--exit-on-load-version", "2.0.0"],
+    )));
+    supervisor.ensure_model(spec()).await.unwrap();
+    let old_transcriber = GpuTranscriber::new(
+        supervisor.clone(),
+        "asr",
+        "1.0.0",
+        "q4_k_m",
+        Some("asr@1.0.0".into()),
+        &["en".to_owned()],
+    );
+    let mut upgraded = spec();
+    upgraded.version = "2.0.0".into();
+    upgraded.weights_path = PathBuf::from("/models/asr-v2.gguf");
+    let error = supervisor.ensure_model(upgraded).await.unwrap_err();
+    assert!(
+        error.to_string().contains("crashed") || error.to_string().contains("transport"),
+        "{error}"
+    );
+    let health = supervisor.health_snapshot();
+    assert_eq!(health.models["asr"].version, "1.0.0");
+    assert_eq!(health.models["asr"].precision, "q4_k_m");
+    assert!(health.models["asr"].loaded);
+    let wav = pcm16k_to_wav(&[0_i16; 1600]).unwrap();
+    old_transcriber
+        .transcribe(
+            AudioInput {
+                bytes: &wav,
+                media_type: "audio/wav",
+            },
+            &TranscribePolicy::default(),
+        )
+        .await
+        .unwrap();
+    supervisor.shutdown().await;
+}
+
+#[tokio::test]
+async fn failed_same_id_version_upgrade_error_keeps_old_health() {
+    let temp = TempDir::new().unwrap();
+    let log = temp.path().join("child.log");
+    let supervisor = GpuSupervisor::new(config(&log, &["--error-on-load-version", "2.0.0"]));
+    supervisor.ensure_model(spec()).await.unwrap();
+    let mut upgraded = spec();
+    upgraded.version = "2.0.0".into();
+    upgraded.weights_path = PathBuf::from("/models/asr-v2.gguf");
+    let error = supervisor.ensure_model(upgraded).await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("fake load error for version 2.0.0"),
+        "{error}"
+    );
+    let health = supervisor.health_snapshot();
+    assert_eq!(health.models["asr"].version, "1.0.0");
+    assert_eq!(health.models["asr"].precision, "q4_k_m");
+    assert!(health.models["asr"].loaded);
+    let transcript = supervisor
+        .transcribe("asr", b"still-old".to_vec(), ClipPolicy::default())
+        .await
+        .unwrap();
+    assert_eq!(clip_text(&transcript), "still-old");
     supervisor.shutdown().await;
 }

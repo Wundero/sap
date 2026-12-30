@@ -12,7 +12,7 @@ use sap_processing::{
 use serde_json::{Value, json};
 
 use crate::protocol::ClipPolicy;
-use crate::supervisor::GpuSupervisor;
+use crate::supervisor::{GpuSupervisor, ModelLease};
 
 /// Converts signed 16-bit PCM into little-endian f32 bytes for the child protocol.
 #[must_use]
@@ -70,6 +70,7 @@ pub struct GpuTranscriber {
     precision: String,
     info: ModelInfo,
     supported_languages: Option<&'static [&'static str]>,
+    _lease: ModelLease,
 }
 
 impl GpuTranscriber {
@@ -88,12 +89,14 @@ impl GpuTranscriber {
         if let Some(manifest_id) = manifest_id {
             info = info.with_manifest_id(manifest_id);
         }
+        let lease = GpuSupervisor::lease(supervisor.clone(), model_id.clone());
         Self {
             supervisor,
             model_id,
             precision: precision.into(),
             info,
             supported_languages: static_languages(languages),
+            _lease: lease,
         }
     }
 }

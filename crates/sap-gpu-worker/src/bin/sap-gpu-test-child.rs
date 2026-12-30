@@ -17,6 +17,8 @@ struct FakeEngine {
     exit_on_load: bool,
     exit_on_load_once: bool,
     exit_on_load_id: Option<String>,
+    exit_on_load_version: Option<String>,
+    error_on_load_version: Option<String>,
     omit_model_id: Option<String>,
     fail_unload: bool,
     loaded: Mutex<BTreeMap<String, LoadedModel>>,
@@ -51,8 +53,12 @@ impl Engine for FakeEngine {
         if self.exit_on_load
             || (self.exit_on_load_once && prior_loads == 1)
             || self.exit_on_load_id.as_deref() == Some(spec.id.as_str())
+            || self.exit_on_load_version.as_deref() == Some(spec.version.as_str())
         {
             std::process::exit(19);
+        }
+        if self.error_on_load_version.as_deref() == Some(spec.version.as_str()) {
+            return Err(format!("fake load error for version {}", spec.version));
         }
         if self.omit_model_id.as_deref() == Some(spec.id.as_str()) {
             let loaded = LoadedModel {
@@ -179,6 +185,8 @@ struct ChildArgs {
     exit_on_load: bool,
     exit_on_load_once: bool,
     exit_on_load_id: Option<String>,
+    exit_on_load_version: Option<String>,
+    error_on_load_version: Option<String>,
     omit_model_id: Option<String>,
     fail_unload: bool,
     bad_load_response: bool,
@@ -191,6 +199,8 @@ fn parse_args() -> ChildArgs {
     let mut exit_on_load = false;
     let mut exit_on_load_once = false;
     let mut exit_on_load_id = None;
+    let mut exit_on_load_version = None;
+    let mut error_on_load_version = None;
     let mut omit_model_id = None;
     let mut fail_unload = false;
     let mut bad_load_response = false;
@@ -208,6 +218,8 @@ fn parse_args() -> ChildArgs {
             "--exit-on-load" => exit_on_load = true,
             "--exit-on-load-once" => exit_on_load_once = true,
             "--exit-on-load-id" => exit_on_load_id = args.next(),
+            "--exit-on-load-version" => exit_on_load_version = args.next(),
+            "--error-on-load-version" => error_on_load_version = args.next(),
             "--omit-model-id" => omit_model_id = args.next(),
             "--fail-unload" => fail_unload = true,
             "--bad-load-response" => bad_load_response = true,
@@ -228,6 +240,8 @@ fn parse_args() -> ChildArgs {
         exit_on_load,
         exit_on_load_once,
         exit_on_load_id,
+        exit_on_load_version,
+        error_on_load_version,
         omit_model_id,
         fail_unload,
         bad_load_response,
@@ -252,6 +266,8 @@ fn main() {
         exit_on_load: args.exit_on_load,
         exit_on_load_once: args.exit_on_load_once,
         exit_on_load_id: args.exit_on_load_id,
+        exit_on_load_version: args.exit_on_load_version,
+        error_on_load_version: args.error_on_load_version,
         omit_model_id: args.omit_model_id,
         fail_unload: args.fail_unload,
         loaded: Mutex::new(BTreeMap::new()),

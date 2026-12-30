@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use sap_domain::Transcript;
@@ -133,6 +133,41 @@ pub enum GpuError {
     /// The model returned a normal per-clip error (including a clip that crashed twice).
     #[error("{0}")]
     Clip(String),
+}
+
+/// Lease held by a live [`crate::GpuTranscriber`] for one model id.
+///
+/// The supervisor uses these active references to defer unloading models that
+/// are still reachable from old snapshots, filtered snapshots, or cloned
+/// transcribers (for example shadow evaluation).
+pub struct ModelLease {
+    supervisor: Arc<GpuSupervisor>,
+    model_id: String,
+}
+
+impl std::fmt::Debug for ModelLease {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ModelLease")
+            .field("model_id", &self.model_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for ModelLease {
+    fn drop(&mut self) {
+        let mut refs = self
+            .supervisor
+            .active_refs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(count) = refs.get_mut(&self.model_id) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                refs.remove(&self.model_id);
+            }
+        }
+    }
 }
 
 /// Health state for one configured model.
@@ -331,6 +366,7 @@ enum TranscribeAttempt {
 pub struct GpuSupervisor {
     config: SupervisorConfig,
     health: Mutex<HealthState>,
+    active_refs: Mutex<BTreeMap<String, usize>>,
     slots: AsyncMutex<BTreeMap<SlotKey, std::sync::Arc<ChildSlot>>>,
 }
 
@@ -350,8 +386,37 @@ impl GpuSupervisor {
         Self {
             config,
             health: Mutex::new(HealthState::new()),
+            active_refs: Mutex::new(BTreeMap::new()),
             slots: AsyncMutex::new(BTreeMap::new()),
         }
+    }
+
+    /// Registers a live transcriber reference for a model id.
+    #[must_use]
+    pub fn lease(supervisor: Arc<Self>, model_id: impl Into<String>) -> ModelLease {
+        let model_id = model_id.into();
+        {
+            let mut refs = supervisor
+                .active_refs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *refs.entry(model_id.clone()).or_insert(0) += 1;
+        }
+        ModelLease {
+            supervisor,
+            model_id,
+        }
+    }
+
+    /// Returns the number of live transcribers currently referencing a model id.
+    #[must_use]
+    pub fn active_ref_count(&self, model_id: &str) -> usize {
+        self.active_refs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(model_id)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Returns the active supervisor configuration.
@@ -504,23 +569,69 @@ impl GpuSupervisor {
         }
     }
 
+    #[allow(clippy::significant_drop_tightening)]
     fn mark_models_loaded(&self, loaded: &[LoadedModel]) {
         let mut health = self.lock_health();
         for model in loaded {
             health.explicitly_unloaded.remove(&model.id);
-            if let Some(entry) = health.models.get_mut(&model.id) {
-                entry.loaded = true;
-                entry.last_error = None;
-            }
+            let entry = health
+                .models
+                .entry(model.id.clone())
+                .or_insert_with(|| ModelHealth {
+                    id: model.id.clone(),
+                    version: model.version.clone(),
+                    precision: model.precision.clone(),
+                    backend: model
+                        .backend
+                        .clone()
+                        .unwrap_or_else(|| "unknown".to_owned()),
+                    gpu_memory_mb: None,
+                    loaded: true,
+                    last_error: None,
+                });
+            entry.version.clone_from(&model.version);
+            entry.precision.clone_from(&model.precision);
+            entry.loaded = true;
+            entry.last_error = None;
         }
     }
 
-    fn mark_model_load_error(&self, model_id: &str, message: String) {
+    fn mark_model_loaded_spec(&self, spec: &ModelSpec, loaded: &LoadedModel) {
         let mut health = self.lock_health();
-        health.explicitly_unloaded.remove(model_id);
-        if let Some(entry) = health.models.get_mut(model_id) {
-            entry.loaded = false;
-            entry.last_error = Some(message);
+        health.explicitly_unloaded.remove(&spec.id);
+        health.models.insert(
+            spec.id.clone(),
+            ModelHealth {
+                id: spec.id.clone(),
+                version: loaded.version.clone(),
+                precision: loaded.precision.clone(),
+                backend: spec.backend.clone(),
+                gpu_memory_mb: spec.gpu_memory_mb,
+                loaded: true,
+                last_error: None,
+            },
+        );
+    }
+
+    fn restore_model_health(
+        &self,
+        model_id: &str,
+        previous_health: Option<&ModelHealth>,
+        previous_explicit_unloaded: bool,
+    ) {
+        let mut health = self.lock_health();
+        match previous_health {
+            Some(entry) => {
+                health.models.insert(model_id.to_owned(), entry.clone());
+            }
+            None => {
+                health.models.remove(model_id);
+            }
+        }
+        if previous_explicit_unloaded {
+            health.explicitly_unloaded.insert(model_id.to_owned());
+        } else {
+            health.explicitly_unloaded.remove(model_id);
         }
     }
 
@@ -569,22 +680,13 @@ impl GpuSupervisor {
         if let Some(error) = self.unhealthy_error() {
             return Err(error);
         }
-        {
-            let mut health = self.lock_health();
-            health.explicitly_unloaded.remove(&spec.id);
-            health.models.insert(
-                spec.id.clone(),
-                ModelHealth {
-                    id: spec.id.clone(),
-                    version: spec.version.clone(),
-                    precision: spec.precision.clone(),
-                    backend: spec.backend.clone(),
-                    gpu_memory_mb: spec.gpu_memory_mb,
-                    loaded: false,
-                    last_error: None,
-                },
-            );
-        }
+        let (previous_health, previous_explicit_unloaded) = {
+            let health = self.lock_health();
+            (
+                health.models.get(&spec.id).cloned(),
+                health.explicitly_unloaded.contains(&spec.id),
+            )
+        };
         let slot = self.slot_for(&spec.id).await;
         let mut state = slot.state.lock().await;
         if state
@@ -592,7 +694,8 @@ impl GpuSupervisor {
             .get(&spec.id)
             .is_some_and(|loaded| loaded_matches_spec(loaded, &spec))
         {
-            self.mark_models_loaded(&[state.loaded[&spec.id].clone()]);
+            let loaded = state.loaded[&spec.id].clone();
+            self.mark_model_loaded_spec(&spec, &loaded);
             return Ok(());
         }
         let previous_spec = state.models.insert(spec.id.clone(), spec.clone());
@@ -602,7 +705,11 @@ impl GpuSupervisor {
                     Ok(process) => process,
                     Err(reason) => {
                         restore_spec(&mut state, &spec.id, previous_spec);
-                        self.mark_model_load_error(&spec.id, reason.clone());
+                        self.restore_model_health(
+                            &spec.id,
+                            previous_health.as_ref(),
+                            previous_explicit_unloaded,
+                        );
                         self.record_crash(&reason);
                         return Err(GpuError::Transport(reason));
                     }
@@ -614,18 +721,32 @@ impl GpuSupervisor {
                         }
                         state.process = Some(process);
                         self.mark_models_loaded(&models);
+                        if let Some(loaded) = models
+                            .iter()
+                            .find(|loaded| loaded_matches_spec(loaded, &spec))
+                        {
+                            self.mark_model_loaded_spec(&spec, loaded);
+                        }
                         Ok(())
                     }
                     Err(StartError::Message(message)) => {
                         stop_child(Some(process), "model load error").await;
                         restore_spec(&mut state, &spec.id, previous_spec);
-                        self.mark_model_load_error(&spec.id, message.clone());
+                        self.restore_model_health(
+                            &spec.id,
+                            previous_health.as_ref(),
+                            previous_explicit_unloaded,
+                        );
                         Err(GpuError::Load(message))
                     }
                     Err(StartError::Crash(reason)) => {
                         stop_child(Some(process), &reason).await;
                         restore_spec(&mut state, &spec.id, previous_spec);
-                        self.mark_model_load_error(&spec.id, reason.clone());
+                        self.restore_model_health(
+                            &spec.id,
+                            previous_health.as_ref(),
+                            previous_explicit_unloaded,
+                        );
                         self.record_crash(&reason);
                         Err(GpuError::Transport(reason))
                     }
@@ -649,7 +770,7 @@ impl GpuSupervisor {
                             .cloned()
                         {
                             state.loaded.insert(spec.id.clone(), loaded.clone());
-                            self.mark_models_loaded(&[loaded]);
+                            self.mark_model_loaded_spec(&spec, &loaded);
                             Ok(())
                         } else {
                             let reason = format!(
@@ -657,7 +778,11 @@ impl GpuSupervisor {
                                 spec.id, spec.version
                             );
                             restore_spec(&mut state, &spec.id, previous_spec);
-                            self.mark_model_load_error(&spec.id, reason.clone());
+                            self.restore_model_health(
+                                &spec.id,
+                                previous_health.as_ref(),
+                                previous_explicit_unloaded,
+                            );
                             let process = state.process.take();
                             state.loaded.clear();
                             stop_child(process, &reason).await;
@@ -668,7 +793,11 @@ impl GpuSupervisor {
                     }
                     Ok(ChildResponse::Error { message, .. }) => {
                         restore_spec(&mut state, &spec.id, previous_spec);
-                        self.mark_model_load_error(&spec.id, message.clone());
+                        self.restore_model_health(
+                            &spec.id,
+                            previous_health.as_ref(),
+                            previous_explicit_unloaded,
+                        );
                         Err(GpuError::Load(message))
                     }
                     Ok(other) => {
@@ -677,7 +806,11 @@ impl GpuSupervisor {
                             spec.id
                         );
                         restore_spec(&mut state, &spec.id, previous_spec);
-                        self.mark_model_load_error(&spec.id, reason.clone());
+                        self.restore_model_health(
+                            &spec.id,
+                            previous_health.as_ref(),
+                            previous_explicit_unloaded,
+                        );
                         self.record_crash(&reason);
                         let process = state.process.take();
                         state.loaded.clear();
@@ -687,7 +820,11 @@ impl GpuSupervisor {
                     }
                     Err(reason) => {
                         restore_spec(&mut state, &spec.id, previous_spec);
-                        self.mark_model_load_error(&spec.id, reason.clone());
+                        self.restore_model_health(
+                            &spec.id,
+                            previous_health.as_ref(),
+                            previous_explicit_unloaded,
+                        );
                         let result = self.handle_crash(&mut state, reason.clone()).await;
                         result?;
                         Err(GpuError::Load(format!(
@@ -1111,7 +1248,7 @@ impl GpuSupervisor {
                         .cloned()
                     {
                         state.loaded.insert(spec.id.clone(), loaded.clone());
-                        self.mark_models_loaded(&[loaded]);
+                        self.mark_model_loaded_spec(&spec, &loaded);
                     } else {
                         return TranscribeAttempt::Crash(format!(
                             "GPU child did not report loaded model '{}' version '{}'",

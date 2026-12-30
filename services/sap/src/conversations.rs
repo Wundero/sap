@@ -882,6 +882,7 @@ pub(crate) async fn attach_stream(
         .get_session(owner, conversation.session_id)
         .await?
         .ok_or_else(|| ApiError::NotFound("session not found".into()))?;
+    crate::session::route_cluster_session(&state, session.id).await?;
     let requirements = state.compliance.requirements_for_policy(&session.policy);
     crate::compliance::validate_backends(&state, &requirements).await?;
     let expires_at = caller

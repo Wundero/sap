@@ -108,9 +108,18 @@ pub struct AsrSegment {
     pub pcm: Vec<i16>,
 }
 
+/// Stable suffix appended after redaction when the raw model error was OOM.
+///
+/// Punctuation-only so redaction of one-character policy terms cannot remove it
+/// or leak a term through it; `is_out_of_memory_error` recognizes it explicitly.
+pub const OOM_ERROR_MARKER: &str = " [!]";
+
 /// Returns whether an error message describes accelerator/host memory exhaustion.
 #[must_use]
 pub fn is_out_of_memory_error(message: &str) -> bool {
+    if message.contains(OOM_ERROR_MARKER) {
+        return true;
+    }
     let lower = message.to_ascii_lowercase();
     if [
         "out of memory",
@@ -661,6 +670,9 @@ mod tests {
         assert!(is_out_of_memory_error("CUDA out of memory"));
         assert!(is_out_of_memory_error("ggml allocation failed"));
         assert!(is_out_of_memory_error("CUDNN_STATUS_OOM"));
+        assert!(is_out_of_memory_error(&format!(
+            "redacted engine failure{OOM_ERROR_MARKER}"
+        )));
         assert!(!is_out_of_memory_error("classroom microphone failed"));
         assert!(!is_out_of_memory_error("model returned HTTP 500"));
     }

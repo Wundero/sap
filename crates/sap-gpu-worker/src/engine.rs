@@ -192,6 +192,61 @@ fn folded(value: &str) -> String {
     value.trim().chars().flat_map(char::to_lowercase).collect()
 }
 
+#[cfg(any(test, feature = "engine"))]
+const REDACTION_PLACEHOLDER: &str = "[redacted]";
+
+#[cfg(any(test, feature = "engine"))]
+fn folded_contains(haystack: &str, needle: &str) -> bool {
+    let haystack = folded(haystack);
+    let needle: String = folded(needle);
+    !needle.is_empty() && haystack.contains(&needle)
+}
+
+#[cfg(any(test, feature = "engine"))]
+fn replace_case_insensitive(text: &str, needle: &str, replacement: &str) -> String {
+    let needle_folded: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
+    if needle_folded.is_empty() {
+        return text.to_owned();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut folded_chars = Vec::new();
+    let mut origins = Vec::new();
+    for (index, character) in chars.iter().enumerate() {
+        for lower in character.to_lowercase() {
+            folded_chars.push(lower);
+            origins.push(index);
+        }
+    }
+    let mut output = String::with_capacity(text.len());
+    let mut copied = 0_usize;
+    let mut position = 0_usize;
+    while position + needle_folded.len() <= folded_chars.len() {
+        let starts_at_char = position == 0 || origins[position] != origins[position - 1];
+        let matches = starts_at_char
+            && folded_chars[position..position + needle_folded.len()] == needle_folded[..];
+        if matches {
+            let start = origins[position];
+            let end = origins[position + needle_folded.len() - 1] + 1;
+            if start >= copied {
+                for character in &chars[copied..start] {
+                    output.push(*character);
+                }
+                output.push_str(replacement);
+                copied = end;
+                while position < folded_chars.len() && origins[position] < end {
+                    position += 1;
+                }
+                continue;
+            }
+        }
+        position += 1;
+    }
+    for character in &chars[copied..] {
+        output.push(*character);
+    }
+    output
+}
+
 /// Removes policy keyterm, sounds-like, prompt, and hint text from a model error.
 #[cfg(any(test, feature = "engine"))]
 pub(crate) fn sanitize_engine_error_message(message: &str, policy: &ClipPolicy) -> String {
@@ -205,15 +260,44 @@ pub(crate) fn sanitize_engine_error_message(message: &str, policy: &ClipPolicy) 
     if let Some(prompt) = policy.prompt.as_deref() {
         secrets.push(prompt);
     }
-    secrets.sort_unstable_by_key(|secret| std::cmp::Reverse(secret.trim().len()));
+    let mut secrets: Vec<&str> = secrets
+        .into_iter()
+        .map(str::trim)
+        .filter(|secret| !secret.is_empty())
+        .collect();
+    secrets.sort_unstable_by_key(|secret| std::cmp::Reverse(secret.chars().count()));
+    let placeholder = if secrets
+        .iter()
+        .any(|secret| folded_contains(REDACTION_PLACEHOLDER, secret))
+    {
+        ""
+    } else {
+        REDACTION_PLACEHOLDER
+    };
     let mut redacted = message.to_owned();
     for secret in secrets {
-        let secret = secret.trim();
-        if !secret.is_empty() {
-            redacted = redacted.replace(secret, "[redacted]");
-        }
+        redacted = replace_case_insensitive(&redacted, secret, placeholder);
     }
     redacted
+}
+
+/// Formats a redacted engine error, preserving raw OOM classification via a marker.
+#[cfg(any(test, feature = "engine"))]
+pub(crate) fn format_engine_error_message(
+    model_id: &str,
+    raw_message: &str,
+    policy: &ClipPolicy,
+) -> String {
+    let is_oom = sap_processing::is_out_of_memory_error(raw_message);
+    let message = sanitize_engine_error_message(
+        &format!("transcribe with '{model_id}': {raw_message}"),
+        policy,
+    );
+    if is_oom {
+        format!("{message}{}", sap_processing::OOM_ERROR_MARKER)
+    } else {
+        message
+    }
 }
 
 /// Builds the model-safe vocabulary, sounds-like map, prompt, and warnings for one clip.
@@ -665,8 +749,8 @@ mod native {
     use super::{
         BatchStrategy, BiasingPlan, BiasingSupport, EngineError, EngineTranscript,
         ExpectedLanguagesContext, SegmentRow, WordRow, append_biasing_warnings, batch_groups,
-        batch_strategy, expected_languages_for, map_batch_results, map_transcribe_result,
-        plan_biasing, sanitize_engine_error_message, word_confidence,
+        batch_strategy, expected_languages_for, format_engine_error_message, map_batch_results,
+        map_transcribe_result, plan_biasing, word_confidence,
     };
     use crate::child::{CancelHandle, Engine};
     use crate::protocol::{Clip, ClipPolicy, LoadedModel, ModelSpec};
@@ -779,30 +863,28 @@ mod native {
         error: transcribe_cpp::Error,
         policy: &ClipPolicy,
     ) -> EngineError {
-        let prefix = format!("transcribe with '{model_id}': ");
-        let sanitize =
-            |message: String| sanitize_engine_error_message(&format!("{prefix}{message}"), policy);
+        let format = |message: &str| format_engine_error_message(model_id, message, policy);
         match error {
             transcribe_cpp::Error::Aborted { message, partial } => EngineError::Aborted {
-                message: sanitize(message),
+                message: format(&message),
                 partial: partial.map(|transcript| Box::new(engine_transcript(&transcript))),
             },
             transcribe_cpp::Error::OutputTruncated { message, partial } => {
                 EngineError::OutputTruncated {
-                    message: sanitize(message),
+                    message: format(&message),
                     partial: partial.map(|transcript| Box::new(engine_transcript(&transcript))),
                 }
             }
             transcribe_cpp::Error::OutputRepetition { message, partial } => {
                 EngineError::OutputRepetition {
-                    message: sanitize(message),
+                    message: format(&message),
                     partial: partial.map(|transcript| Box::new(engine_transcript(&transcript))),
                 }
             }
             transcribe_cpp::Error::InputTooShort(message) => {
-                EngineError::InputTooShort(sanitize(message))
+                EngineError::InputTooShort(format(&message))
             }
-            other => EngineError::Other(sanitize(other.to_string())),
+            other => EngineError::Other(format(&other.to_string())),
         }
     }
 
@@ -1407,6 +1489,43 @@ mod tests {
         for secret in ["SecretTerm", "Secret sound", "Secret prompt", "Secret hint"] {
             assert!(!sanitized.contains(secret));
         }
+        let normalized = sanitize_engine_error_message(
+            "failure SECRETTERM / secret sound / SECRET PROMPT",
+            &policy,
+        );
+        assert!(!normalized.to_ascii_lowercase().contains("secretterm"));
+        assert!(!normalized.to_ascii_lowercase().contains("secret sound"));
+        assert!(!normalized.to_ascii_lowercase().contains("secret prompt"));
+    }
+
+    #[test]
+    fn redacted_oom_error_keeps_classification_without_leaking_policy_text() {
+        let policy = ClipPolicy {
+            keyterms: vec!["memory".into()],
+            ..ClipPolicy::default()
+        };
+        let error = format_engine_error_message("parakeet", "CUDA out of memory", &policy);
+        assert!(!error.to_ascii_lowercase().contains("memory"), "{error}");
+        assert!(sap_processing::is_out_of_memory_error(&error), "{error}");
+        assert!(error.contains(sap_processing::OOM_ERROR_MARKER), "{error}");
+
+        let uppercase = format_engine_error_message("parakeet", "CUDA OUT OF MEMORY", &policy);
+        assert!(
+            !uppercase.to_ascii_lowercase().contains("memory"),
+            "{uppercase}"
+        );
+        assert!(
+            sap_processing::is_out_of_memory_error(&uppercase),
+            "{uppercase}"
+        );
+
+        let one_char = ClipPolicy {
+            keyterms: vec!["e".into()],
+            ..ClipPolicy::default()
+        };
+        let error = format_engine_error_message("model", "CUDA out of memory", &one_char);
+        assert!(!error.to_ascii_lowercase().contains('e'), "{error}");
+        assert!(sap_processing::is_out_of_memory_error(&error), "{error}");
     }
 
     #[test]

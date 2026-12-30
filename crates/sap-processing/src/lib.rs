@@ -77,7 +77,7 @@ pub mod batching;
 pub use batching::{
     AsrSegment, BatchConfig, BatchMetrics, DEFAULT_BATCH_SIZE, DEFAULT_BATCH_WAIT_MS,
     DEFAULT_LENGTH_BUCKET_MS, DEFAULT_MAX_PARALLEL_SEGMENTS, DEFAULT_MAX_QUEUED_BYTES,
-    is_out_of_memory_error,
+    OOM_ERROR_MARKER, is_out_of_memory_error,
 };
 
 pub use benchmark::{BenchmarkReport, BenchmarkSample, benchmark_transcriber, report_row};

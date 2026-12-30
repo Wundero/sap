@@ -3696,6 +3696,7 @@ dependencies = [
  "async-trait",
  "axum",
  "hound",
+ "sap-cpu",
  "sap-processing",
  "serde",
  "serde_json",
@@ -3717,6 +3718,7 @@ dependencies = [
  "futures-util",
  "hound",
  "reqwest",
+ "sap-cpu",
  "serde",
  "serde_json",
  "sherpa-onnx",
@@ -3736,6 +3738,7 @@ dependencies = [
  "hound",
  "reqwest",
  "sap-audio",
+ "sap-cpu",
  "serde",
  "serde_json",
  "sherpa-onnx",
@@ -4865,6 +4868,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sap-cpu"
+version = "0.1.0"
+dependencies = [
+ "tracing",
+]
+
+[[package]]
 name = "sap-domain"
 version = "0.1.0"
 dependencies = [
@@ -4947,6 +4957,7 @@ dependencies = [
  "sap-audio-store",
  "sap-candle",
  "sap-cluster",
+ "sap-cpu",
  "sap-domain",
  "sap-processing",
  "sap-store",

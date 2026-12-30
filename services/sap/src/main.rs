@@ -408,6 +408,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let config = Config::load()?;
     init_tracing(config.log_filter.as_deref(), Some(&config.log_format));
+    sap_cpu::log_startup();
     let shutdown = Shutdown::new();
     let internal_token = std::env::var("SAP_INTERNAL_TOKEN")
         .ok()

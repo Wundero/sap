@@ -631,6 +631,10 @@ impl Store {
         .flatten();
         let session_id = session_id
             .ok_or_else(|| StoreError::Validation("track echo job has no session".into()))?;
+        sqlx::query("SELECT id FROM sessions WHERE id = $1 FOR UPDATE")
+            .bind(session_id)
+            .execute(&mut *tx)
+            .await?;
         let updated = sqlx::query(
             "UPDATE transcripts t \
              SET content = $4, updated_at = now() \
@@ -650,10 +654,16 @@ impl Store {
         .bind(claim.resource_owner.app_id.0)
         .fetch_all(&mut *tx)
         .await?;
-        if updated.len() != 1 {
+        if updated.is_empty() {
             return Err(StoreError::Validation(
-                "exactly one final transcript is required for track echo".into(),
+                "final transcript not found for track echo".into(),
             ));
+        }
+        if updated.len() > 1 {
+            tracing::warn!(
+                count = updated.len(),
+                "multiple final transcript rows matched track echo update"
+            );
         }
         let completed = sqlx::query(
             "UPDATE work_items \
@@ -771,6 +781,11 @@ async fn flush_deferred_local_transcript_tx(
     session_id: SessionId,
     track: TrackRef,
 ) -> Result<bool, StoreError> {
+    // Local completion holds this lock until its transcript insert commits.
+    sqlx::query("SELECT id FROM sessions WHERE id = $1 FOR UPDATE")
+        .bind(session_id.0)
+        .execute(&mut **tx)
+        .await?;
     let rows = sqlx::query(
         "SELECT t.id, t.job_id, t.content, r.id AS recording_id \
          FROM session_jobs sj \
@@ -794,14 +809,18 @@ async fn flush_deferred_local_transcript_tx(
         return Ok(false);
     }
     if rows.len() != 1 {
-        return Err(StoreError::Validation(
-            "exactly one final transcript is required for echo flush".into(),
-        ));
+        tracing::warn!(
+            session_id = %session_id,
+            count = rows.len(),
+            "expected one final transcript for echo flush; skipping"
+        );
+        return Ok(false);
     }
     let row = &rows[0];
     let transcript_id: Uuid = row.try_get("id")?;
     let transcript_job: Option<Uuid> = row.try_get("job_id")?;
     let Some(transcript_job) = transcript_job else {
+        tracing::warn!(session_id = %session_id, "final transcript has no job id for echo flush");
         return Ok(false);
     };
     let already_flushed: bool = sqlx::query_scalar(
@@ -871,6 +890,10 @@ pub(crate) async fn flush_deferred_for_failed_job_tx(
         tenant_id: sap_domain::TenantId(job.try_get("tenant_id")?),
         app_id: sap_domain::AppId(job.try_get("app_id")?),
     };
+    sqlx::query("SELECT id FROM sessions WHERE id = $1 FOR UPDATE")
+        .bind(session_id)
+        .execute(&mut **tx)
+        .await?;
     let work = sqlx::query(
         "SELECT kind, input FROM work_items \
          WHERE job_id = $1 ORDER BY updated_at DESC, created_at DESC LIMIT 1",
@@ -920,10 +943,10 @@ pub(crate) async fn flush_deferred_for_failed_job_tx(
     let Some(relationships) = relationships else {
         return Ok(());
     };
-    let relationships: Vec<TrackRelationship> =
-        serde_json::from_value(relationships).map_err(|error| {
-            StoreError::InvalidData(format!("invalid track relationships: {error}"))
-        })?;
+    let Ok(relationships) = serde_json::from_value::<Vec<TrackRelationship>>(relationships) else {
+        tracing::warn!(session_id = %session_id, "invalid track relationships on echo failure");
+        return Ok(());
+    };
     for relationship in relationships {
         if i64::from(relationship.remote.stream_id) == stream
             && i64::from(relationship.remote.channel_index) == channel
@@ -961,10 +984,10 @@ pub(crate) async fn track_transcript_deferred_for_echo_tx(
     let Some(relationships) = relationships else {
         return Ok(false);
     };
-    let relationships: Vec<TrackRelationship> =
-        serde_json::from_value(relationships).map_err(|error| {
-            StoreError::InvalidData(format!("invalid track relationships: {error}"))
-        })?;
+    let Ok(relationships) = serde_json::from_value::<Vec<TrackRelationship>>(relationships) else {
+        tracing::warn!(session_id = %session_id, "invalid track relationships during deferral check");
+        return Ok(false);
+    };
     let stream = stream_id.unwrap_or(0);
     let channel = channel_index.unwrap_or(0);
     for relationship in relationships {

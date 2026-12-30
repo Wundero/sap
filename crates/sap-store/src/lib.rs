@@ -5573,4 +5573,170 @@ mod tests {
         let (events, ready) = local_events_and_ready(&store, recording, session, local_job).await;
         assert_eq!((events, ready), (1, 1));
     }
+
+    #[tokio::test]
+    async fn remote_failure_flush_waits_for_local_completion_session_lock() {
+        let (_guard, store, _db_lock) = store().await;
+        let (session, recording, local, remote) = relationship_session(&store).await;
+        for _ in 0..2 {
+            let assembly = store
+                .claim(
+                    "worker",
+                    &[WorkKind::AssembleSession],
+                    Duration::from_secs(30),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+            store
+                .complete_assembly(
+                    &assembly,
+                    &AudioObject {
+                        id: AudioObjectId::new(),
+                        destination: "local".into(),
+                        object_key: format!("{}.wav", Uuid::new_v4()),
+                        media_type: "audio/wav".into(),
+                        size_bytes: 5,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        let remote_job: Uuid = sqlx::query_scalar(
+            "SELECT job_id FROM session_jobs WHERE session_id = $1 AND stream_id = $2 \
+             AND channel_index = $3",
+        )
+        .bind(session.0)
+        .bind(i32::from(remote.stream_id))
+        .bind(i32::from(remote.channel_index))
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE work_items SET max_attempts = 1 \
+             WHERE job_id = $1 AND kind = 'transcribe'",
+        )
+        .bind(remote_job)
+        .execute(store.pool())
+        .await
+        .unwrap();
+        let first = store
+            .claim("worker", &[WorkKind::Transcribe], Duration::from_secs(30))
+            .await
+            .unwrap()
+            .unwrap();
+        let second = store
+            .claim("worker", &[WorkKind::Transcribe], Duration::from_secs(30))
+            .await
+            .unwrap()
+            .unwrap();
+        let claim_track = |claim: &Claim| {
+            (
+                u16::try_from(claim.input["stream_id"].as_u64().unwrap()).unwrap(),
+                u16::try_from(claim.input["channel_index"].as_u64().unwrap()).unwrap(),
+            )
+        };
+        let (local_claim, remote_claim) =
+            if claim_track(&first) == (local.stream_id, local.channel_index) {
+                (first, second)
+            } else {
+                (second, first)
+            };
+        assert_eq!(
+            claim_track(&remote_claim),
+            (remote.stream_id, remote.channel_index)
+        );
+
+        let mut local_transcript = voiced_transcript(vec![
+            utterance("own words", 0, 300),
+            utterance("echo words", 600, 1600),
+        ]);
+        local_transcript.utterances[1].echo = Some(sap_domain::EchoInfo {
+            reason: "matches delayed remote track audio and text".into(),
+            delay_ms: 100,
+            level_db: -12.0,
+            residual_ratio: 0.05,
+            text_similarity: 0.95,
+        });
+        let content = serde_json::to_value(&local_transcript).unwrap();
+        let transcript_id = Uuid::new_v4();
+        let mut tx = store.pool().begin().await.unwrap();
+        sqlx::query("SELECT id FROM sessions WHERE id = $1 FOR UPDATE")
+            .bind(session.0)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE work_items SET status = 'succeeded', lease_owner = NULL WHERE id = $1")
+            .bind(local_claim.work_id.0)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO transcripts \
+             (id, job_id, session_id, status, content, stream_id, channel_index, \
+              tenant_id, app_id) \
+             VALUES ($1, $2, $3, 'final', $4, $5, $6, $7, $8)",
+        )
+        .bind(transcript_id)
+        .bind(local_claim.job_id.0)
+        .bind(session.0)
+        .bind(&content)
+        .bind(i32::from(local.stream_id))
+        .bind(i32::from(local.channel_index))
+        .bind(owner().tenant_id.0)
+        .bind(owner().app_id.0)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE jobs SET status = 'succeeded' WHERE id = $1")
+            .bind(local_claim.job_id.0)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+
+        let fail_store = store.clone();
+        let fail_claim = remote_claim.clone();
+        let handle = tokio::spawn(async move {
+            fail_store
+                .fail(&fail_claim, "remote ASR failed", Duration::ZERO)
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(
+            !handle.is_finished(),
+            "remote failure flush must wait for the session lock held by local completion"
+        );
+        tx.commit().await.unwrap();
+        let outcome = handle.await.unwrap().unwrap();
+        assert_eq!(outcome, FailureOutcome::Failed);
+        let (events, ready) =
+            local_events_and_ready(&store, recording, session, local_claim.job_id.0).await;
+        assert_eq!((events, ready), (1, 1));
+        let events = store
+            .list_recording_events(owner(), recording, 0, 100)
+            .await
+            .unwrap();
+        let local_event = events
+            .iter()
+            .find(|event| {
+                event.event_type == "transcript"
+                    && event.payload["stream_id"] == 0
+                    && event.payload["channel_index"] == 0
+            })
+            .unwrap();
+        let utterances = local_event.payload["transcript"]["utterances"]
+            .as_array()
+            .unwrap();
+        assert_eq!(utterances.len(), 1);
+        assert_eq!(utterances[0]["text"], "own words");
+        let echo_jobs: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM work_items w JOIN jobs j ON j.id = w.job_id \
+             WHERE j.session_id = $1 AND w.kind = 'track_echo'",
+        )
+        .bind(session.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(echo_jobs, 0);
+    }
 }

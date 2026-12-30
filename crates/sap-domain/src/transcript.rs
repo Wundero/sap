@@ -149,15 +149,12 @@ pub struct Utterance {
     pub echo: Option<EchoInfo>,
     /// Detected, inherited, or caller-given language for this unit.
     #[serde(default)]
-    #[schema(required = true)]
     pub language: Option<String>,
     /// Confidence of `language` in `[0.0, 1.0]`, or `None` when unknown.
     #[serde(default)]
-    #[schema(required = true)]
     pub language_confidence: Option<f64>,
     /// How `language` was determined.
     #[serde(default)]
-    #[schema(required = true)]
     pub language_source: Option<LanguageSource>,
 }
 
@@ -215,7 +212,6 @@ pub struct Transcript {
     pub language: Option<String>,
     /// Every language found, ordered by spoken time descending.
     #[serde(default)]
-    #[schema(required = true)]
     pub languages: Vec<String>,
     /// Ordered spoken units.
     pub utterances: Vec<Utterance>,
@@ -413,10 +409,18 @@ mod tests {
         assert_eq!(transcript.language.as_deref(), Some("fr"));
         assert_eq!(transcript.languages, vec!["fr".to_owned(), "en".to_owned()]);
 
-        let mut tie = transcript;
-        tie.utterances[1].end_ms = 2_000;
-        tie.utterances[1].language = Some("fr".into());
-        tie.utterances[0].end_ms = 2_000;
+        let mut tie = Transcript {
+            status: TranscriptStatus::Final,
+            language: Some("fr".into()),
+            languages: Vec::new(),
+            utterances: vec![
+                utterance(Some("en"), 0, 2_000),
+                utterance(Some("fr"), 2_000, 4_000),
+            ],
+            model_provenance: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
+        };
         tie.update_language_summary();
         assert_eq!(tie.language.as_deref(), Some("en"));
         assert_eq!(tie.languages, vec!["en".to_owned(), "fr".to_owned()]);

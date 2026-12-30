@@ -5,12 +5,12 @@ use std::time::Duration;
 use axum::Json;
 use axum::body::{Body, Bytes};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use sap_domain::{
-    DraftAnnotation, DraftMode, ModelPurpose, ResourceOwner, SessionId, Transcript,
-    TranscriptStatus,
+    DraftAnnotation, DraftMode, ModelPurpose, ResourceOwner, SessionId, TrackRelationship,
+    Transcript, TranscriptStatus, validate_track_relationships,
 };
 use sap_processing::{
     AudioInput, BuiltPipeline, StreamingAudioDecoder, TranscribePolicy, Transcriber,
@@ -40,6 +40,9 @@ pub(crate) struct CreateSession {
     #[serde(default)]
     #[schema(value_type = Option<crate::wire::RollingCorrectionConfig>)]
     rolling_correction: Option<Value>,
+    #[serde(default)]
+    #[schema(inline)]
+    track_relationships: Vec<TrackRelationship>,
 }
 
 fn default_draft_mode() -> DraftMode {
@@ -81,6 +84,7 @@ pub(crate) async fn create_session(
     .await?;
     let request: CreateSession = crate::idempotency::parse_json(&headers, &body)
         .map_err(|message| ApiError::BadRequest(message.into()))?;
+    validate_track_relationships(&request.track_relationships).map_err(ApiError::BadRequest)?;
     let destination = request
         .destination
         .unwrap_or_else(|| state.audio_stores.default_name().to_owned());
@@ -123,7 +127,7 @@ pub(crate) async fn create_session(
                 request.draft_mode,
                 &request.media_type,
                 policy,
-                &[],
+                &request.track_relationships,
             )
             .await?;
         for record in &mut audit_records {
@@ -159,11 +163,13 @@ pub(crate) async fn create_session(
         crate::audit::plan_session_audit(&state, &requirements, &policy, None, Some(id), None)
             .await?;
     let sinks = state.audit.sink_names();
+    let track_relationships = request.track_relationships;
     let result = state
         .store
         .idempotent(owner, "sessions.create", &key, &fingerprint, |tx| {
             let destination = destination.clone();
             let policy = policy.clone();
+            let track_relationships = track_relationships.clone();
             let audit_records = audit_records.clone();
             let sinks = sinks.clone();
             Box::pin(async move {
@@ -187,7 +193,7 @@ pub(crate) async fn create_session(
                     request.draft_mode,
                     &request.media_type,
                     policy,
-                    &[],
+                    &track_relationships,
                 )
                 .await?;
                 sap_store::append_model_audit_tx(tx, owner, &audit_records, &sinks).await?;
@@ -253,6 +259,7 @@ pub(crate) async fn get_session(
         "final_job_id": record.final_job_id,
         "rolling_correction": record.policy.get("rolling_correction"),
         "policy": record.policy,
+        "track_relationships": record.track_relationships,
     })))
 }
 
@@ -262,13 +269,14 @@ pub(crate) async fn get_session(
     operation_id = "getSessionTranscript",
     tag = "sessions",
     summary = "Get a session transcript",
-    params(("session_id" = Uuid, Path)),
+    params(("session_id" = Uuid, Path), crate::recordings::EchoQuery),
     responses((status = 200, description = "Successful response", body = crate::wire::SessionTranscript))
 )]
 pub(crate) async fn get_transcript(
     State(state): State<AppState>,
     AuthCaller(caller): AuthCaller,
     Path(session_id): Path<Uuid>,
+    Query(query): Query<crate::recordings::EchoQuery>,
 ) -> Result<Json<Value>, ApiError> {
     caller.require(Action::TranscriptRead)?;
     let owner = caller.owner()?;
@@ -287,6 +295,14 @@ pub(crate) async fn get_transcript(
         .store
         .get_session_provisional_transcripts(owner, id)
         .await?;
+    let include_echo = query.include_echo.unwrap_or(false);
+    let transcripts: Vec<_> = transcripts
+        .into_iter()
+        .map(|mut entry| {
+            entry.transcript = entry.transcript.view(include_echo);
+            entry
+        })
+        .collect();
     let transcript = transcripts.first().map(|entry| entry.transcript.clone());
     Ok(Json(json!({
         "session_id": id,

@@ -132,12 +132,14 @@ impl WorkHandler for TranscriptionHandler {
             .get_job_session_id(owner, claim.job_id)
             .await
             .map_err(|error| HandlerError::new(error.to_string()))?;
+        let audit_policy =
+            crate::audit::policy_with_filter_flag(&claim.input, self.filter_invented_text);
         let audit_records = crate::audit::plan_model_audit(
             self.pipeline.as_deref(),
             self.compliance_profile.as_ref(),
             self.embedder_compliance.as_ref(),
             &requirements,
-            &claim.input,
+            &audit_policy,
             &user_ref,
             session_id,
             Some(claim.job_id),
@@ -328,6 +330,7 @@ impl WorkHandler for TranscriptionHandler {
                 let records = crate::audit::with_invented_text_removals(
                     &audit_records,
                     transcript.invented_text_removed,
+                    self.filter_invented_text,
                 );
                 self.store
                     .ensure_model_audit(

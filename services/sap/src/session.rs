@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use sap_domain::{
     DraftAnnotation, DraftMode, LanguageSource, ModelPurpose, ResourceOwner, SessionId,
-    TrackRelationship, Transcript, TranscriptStatus, validate_track_relationships,
+    TrackRelationship, Transcript, TranscriptStatus, Utterance, validate_track_relationships,
 };
 use sap_processing::{
     AudioInput, BuiltPipeline, LoudnessConfig, PcmSpeech, StreamingAudioDecoder, TranscribePolicy,
@@ -444,6 +444,28 @@ fn filter_live_transcript(
     }
 }
 
+fn filter_live_transcript_and_completed(
+    transcript: &mut Transcript,
+    completed: &mut [Utterance],
+    keyterms: Option<&[sap_domain::KeytermEntry]>,
+    enabled: bool,
+    no_speech_evidence: bool,
+) {
+    if !enabled {
+        return;
+    }
+    filter_live_transcript(transcript, keyterms, enabled, no_speech_evidence);
+    for utterance in completed {
+        if let Some(filtered) = transcript
+            .utterances
+            .iter()
+            .find(|candidate| candidate.id == utterance.id)
+        {
+            *utterance = filtered.clone();
+        }
+    }
+}
+
 struct LiveTrack {
     spool_path: std::path::PathBuf,
     spool: Option<tokio::fs::File>,
@@ -595,12 +617,16 @@ impl LiveSession {
                     .pipeline_for(&requirements)
                     .await
                     .map_err(|error| format!("compliance policy: {error}"))?;
+                let audit_policy = crate::audit::policy_with_filter_flag(
+                    &record.policy,
+                    state.filter_invented_text,
+                );
                 let records = crate::audit::pipeline_audit_records(
                     &built.bindings,
                     Some(runtime.window_ms()),
                     state.compliance.embedder.is_some(),
                     &requirements,
-                    &record.policy,
+                    &audit_policy,
                     &subject_ref,
                     Some(record.id),
                     None,
@@ -901,9 +927,11 @@ impl LiveSession {
                 )
             });
             new_utterances = track.apply_events(events, end_ms);
-            filter_live_transcript(
+            let keyterms = self.policy.resolved().keyterms;
+            filter_live_transcript_and_completed(
                 &mut track.transcript,
-                self.policy.resolved().keyterms.as_deref(),
+                &mut new_utterances,
+                keyterms.as_deref(),
                 state.filter_invented_text && should_filter,
                 false,
             );
@@ -1019,6 +1047,13 @@ impl LiveSession {
         } else {
             None
         };
+        let session_removals = pending_audit.map(|_| {
+            let mut total = sap_domain::InventedTextRemovals::default();
+            for track in self.tracks.values() {
+                total.add(track.transcript.invented_text_removed);
+            }
+            total
+        });
         state
             .store
             .publish_provisional_transcript_track(
@@ -1031,7 +1066,7 @@ impl LiveSession {
             )
             .await
             .map_err(|error| error.to_string())?;
-        if let Some(removals) = pending_audit {
+        if let Some(removals) = session_removals {
             let requirements = state
                 .compliance
                 .requirements_for_policy(&self.record.policy);
@@ -1045,7 +1080,11 @@ impl LiveSession {
             )
             .await
             {
-                let records = crate::audit::with_invented_text_removals(&records, removals);
+                let records = crate::audit::with_invented_text_removals(
+                    &records,
+                    removals,
+                    state.filter_invented_text,
+                );
                 if let Err(error) = crate::audit::ensure_audit_current(
                     state,
                     self.owner,
@@ -1391,7 +1430,7 @@ mod tests {
             utterance: None,
             next_utterance_start_ms: 0,
         };
-        let completed = track.apply_events(
+        let mut completed = track.apply_events(
             vec![
                 sap_processing::StreamEvent::Final {
                     text: "Hello. Subtitles by the Amara.org community".into(),
@@ -1402,8 +1441,20 @@ mod tests {
             500,
         );
         assert_eq!(completed.len(), 1);
-        filter_live_transcript(&mut track.transcript, None, true, false);
+        filter_live_transcript_and_completed(
+            &mut track.transcript,
+            &mut completed,
+            None,
+            true,
+            false,
+        );
         assert_eq!(track.transcript.utterances[0].text, "Hello.");
+        assert_eq!(completed[0].text, "Hello.");
+        assert!(
+            completed[0]
+                .flag_reasons
+                .contains(&sap_domain::FlagReason::SubtitleCredit)
+        );
         assert_eq!(track.transcript.invented_text_removed.subtitle_credit, 1);
         assert!(
             track.transcript.utterances[0]
@@ -1411,7 +1462,7 @@ mod tests {
                 .contains(&sap_domain::FlagReason::SubtitleCredit)
         );
 
-        let completed = track.apply_events(
+        let mut completed = track.apply_events(
             vec![
                 sap_processing::StreamEvent::Final {
                     text: "alpha alpha".into(),
@@ -1423,8 +1474,20 @@ mod tests {
         );
         assert_eq!(completed.len(), 1);
         let keyterms = vec![sap_domain::KeytermEntry::Plain("alpha".into())];
-        filter_live_transcript(&mut track.transcript, Some(&keyterms), true, false);
+        filter_live_transcript_and_completed(
+            &mut track.transcript,
+            &mut completed,
+            Some(&keyterms),
+            true,
+            false,
+        );
         assert!(track.transcript.utterances[1].text.is_empty());
+        assert!(completed[0].text.is_empty());
+        assert!(
+            completed[0]
+                .flag_reasons
+                .contains(&sap_domain::FlagReason::PromptEcho)
+        );
         assert_eq!(track.transcript.invented_text_removed.prompt_echo, 1);
         assert!(
             track.transcript.utterances[1]

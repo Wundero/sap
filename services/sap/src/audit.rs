@@ -63,6 +63,7 @@ fn base_inference_parameters(policy: &Value) -> Map<String, Value> {
         "hints",
         "stream_id",
         "channel_index",
+        "filter_invented_text",
     ] {
         if let Some(value) = policy.get(key)
             && !value.is_null()
@@ -114,17 +115,26 @@ fn record_for_binding(
     }
 }
 
-/// Copies audit records with invented-text removal counts and reason keys.
+/// Returns a policy copy with the effective invented-text filter flag.
+#[must_use]
+pub(crate) fn policy_with_filter_flag(policy: &Value, enabled: bool) -> Value {
+    let mut policy = policy.clone();
+    if let Some(object) = policy.as_object_mut() {
+        object.insert("filter_invented_text".into(), json!(enabled));
+    }
+    policy
+}
+
+/// Copies ASR audit records with effective filter flag and invented-text removal counts.
 ///
-/// Only reasons and counts are added; no transcript text is recorded.
+/// Only ASR records receive removal counts; reasons and counts are added without
+/// transcript text.
 #[must_use]
 pub(crate) fn with_invented_text_removals(
     records: &[NewModelAuditRecord],
     removals: InventedTextRemovals,
+    filter_enabled: bool,
 ) -> Vec<NewModelAuditRecord> {
-    if removals.is_empty() {
-        return records.to_vec();
-    }
     let mut reasons = Vec::new();
     if removals.prompt_echo > 0 {
         reasons.push("prompt_echo");
@@ -136,19 +146,25 @@ pub(crate) fn with_invented_text_removals(
         .iter()
         .cloned()
         .map(|mut record| {
+            if record.purpose != "asr" {
+                return record;
+            }
             let mut parameters =
                 match std::mem::replace(&mut record.parameters, Value::Object(Map::new())) {
                     Value::Object(map) => map,
                     _ => Map::new(),
                 };
-            parameters.insert(
-                "invented_text_removed".into(),
-                json!({
-                    "prompt_echo": removals.prompt_echo,
-                    "subtitle_credit": removals.subtitle_credit,
-                    "reasons": reasons,
-                }),
-            );
+            parameters.insert("filter_invented_text".into(), json!(filter_enabled));
+            if !removals.is_empty() {
+                parameters.insert(
+                    "invented_text_removed".into(),
+                    json!({
+                        "prompt_echo": removals.prompt_echo,
+                        "subtitle_credit": removals.subtitle_credit,
+                        "reasons": reasons,
+                    }),
+                );
+            }
             record.parameters = Value::Object(parameters);
             record
         })
@@ -368,12 +384,13 @@ pub(crate) async fn plan_session_audit(
     session_id: Option<SessionId>,
     job_id: Option<JobId>,
 ) -> Result<Vec<NewModelAuditRecord>, ApiError> {
+    let policy = policy_with_filter_flag(policy, state.filter_invented_text);
     plan_model_audit(
         state.pipeline.as_deref(),
         state.compliance.legacy_asr.as_ref(),
         state.compliance.embedder.as_ref(),
         requirements,
-        policy,
+        &policy,
         &subject_ref,
         session_id,
         job_id,
@@ -1048,14 +1065,14 @@ model = "aligner-es"
         assert!(authorization.1.contains("SignedHeaders="));
     }
     #[test]
-    fn invented_text_removals_add_counts_and_reasons_without_text() {
-        let records = vec![NewModelAuditRecord {
+    fn invented_text_removals_scope_to_asr_and_record_filter_flag() {
+        let record = |purpose: &str| NewModelAuditRecord {
             session_id: None,
             job_id: None,
-            model_id: "asr".into(),
+            model_id: purpose.into(),
             model_version: "1.0.0".into(),
             model_checksum: "a".repeat(64),
-            purpose: "asr".into(),
+            purpose: purpose.into(),
             compliance_level: "open".into(),
             zero_retention: false,
             allow_foreign_residency: false,
@@ -1063,13 +1080,15 @@ model = "aligner-es"
             override_reason: None,
             subject_ref: None,
             parameters: json!({"language": "en"}),
-        }];
+        };
+        let records = vec![record("asr"), record("alignment")];
         let updated = with_invented_text_removals(
             &records,
             InventedTextRemovals {
                 prompt_echo: 2,
                 subtitle_credit: 1,
             },
+            true,
         );
         let removed = &updated[0].parameters["invented_text_removed"];
         assert_eq!(removed["prompt_echo"], 2);
@@ -1078,7 +1097,28 @@ model = "aligner-es"
             removed["reasons"],
             json!(["prompt_echo", "subtitle_credit"])
         );
+        assert_eq!(updated[0].parameters["filter_invented_text"], true);
         assert_eq!(updated[0].parameters["language"], "en");
         assert!(!updated[0].parameters.to_string().contains("alpha"));
+        assert!(updated[1].parameters.get("invented_text_removed").is_none());
+        assert!(updated[1].parameters.get("filter_invented_text").is_none());
+
+        let disabled =
+            with_invented_text_removals(&[record("asr")], InventedTextRemovals::default(), false);
+        assert_eq!(disabled[0].parameters["filter_invented_text"], false);
+        assert!(
+            disabled[0]
+                .parameters
+                .get("invented_text_removed")
+                .is_none()
+        );
+
+        let flagged_policy = policy_with_filter_flag(&json!({"language": "en"}), false);
+        let parameters = base_inference_parameters(&flagged_policy);
+        assert_eq!(parameters["filter_invented_text"], false);
+        assert_eq!(
+            base_inference_parameters(&json!({"language": "en"})).get("filter_invented_text"),
+            None
+        );
     }
 }

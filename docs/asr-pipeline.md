@@ -100,6 +100,29 @@ speakers with different labels stay unchanged, and `false` disables replacement.
 `channel_speakers` overrides speaker settings per channel index (falling back to top-level
 settings when a field or channel entry is absent).
 
+
+## Speech segments and utterance language
+
+`ChunkedTranscriber` streams decoded 16 kHz mono PCM through `StreamingVadDetector`
+(earshot) into detection chunks without retaining a second copy of the recording. Speech
+regions are split at diarized speaker changes when a diarizer is configured, grouped into
+detection chunks of about 3–10 seconds, and bounded at `SAP_ASR_WINDOW_MS` when that is
+smaller. Each detection chunk is transcribed and saved as an `asr_segment` result before
+joining neighbouring chunks in the same language up to `window_ms` (30 seconds by
+default). Detected chunks shorter than 3 seconds inherit the nearest reliable neighbour's
+language instead of trusting a short-clip guess; a caller-supplied `language` marks every
+utterance with source `caller`.
+
+Every utterance carries `language`, `language_confidence`, and `language_source`
+(`detected`, `inherited`, or `caller`). Transcript `language` is the language spoken for
+the most utterance time, and `languages` lists every language found. Older stored
+transcripts without these fields still deserialize with empty/null values. Post-processing
+uses each utterance's language (falling back to transcript language for legacy records)
+for filler removal and language-aware passes. Since issue #133 audio-language detection is
+not yet implemented, detected language confidence is `1.0` when an ASR model reports a
+language; caller and inherited languages carry the same certainty until calibrated scores
+are available.
+
 ## Voting
 
 The transcriber runs configured models concurrently. Consensus language is chosen by
@@ -163,15 +186,19 @@ copy (~2x decoded size, ~700 MB for 3 hours at 16 kHz mono PCM16).
 
 ## Resumable stages
 
-Workers persist intermediate stage results in Postgres keyed by job, stage, and window
+Workers persist intermediate stage results in Postgres keyed by job, stage, and segment
 index, together with the audio metadata, effective policy, and model identities that
-produced them. Each completed bounded ASR window is saved before the next window starts,
-so a retry skips windows that already have a matching saved result and resumes from the
-first missing one. Completed diarization turns are saved too, so retries of diarization or
-speaker matching do not call ASR again. Saved results whose audio, policy, or model
-identity differs are ignored and replaced. Saves are fenced by the work item lease token,
-so a worker that lost its lease cannot overwrite newer results. Intermediate stage rows are
-deleted with their job under the normal retention policy.
+produced them. Each completed `asr_segment` detection chunk is saved before the next chunk
+starts, so a retry skips chunks that already have a matching saved result and resumes from
+the first missing one. Stage keys include the segmentation version and a hash of the
+diarized speaker boundaries, and the stage name changed from `asr_window` to
+`asr_segment`, so results saved under the old fixed windows are not reused. Diarization
+runs before transcription so speaker changes can split speech chunks; completed
+diarization turns are saved too, so retries after an ASR failure do not call diarization
+again. Saved results whose audio, policy, or model identity differs are ignored and
+replaced. Saves are fenced by the work item lease token, so a worker that lost its lease
+cannot overwrite newer results. Intermediate stage rows are deleted with their job under
+the normal retention policy.
 
 ## Evaluation
 

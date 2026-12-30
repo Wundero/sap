@@ -207,7 +207,7 @@ audio_snippet_column = "audio"
   models whose declared supported languages exclude it (Qwen3-ASR: 30 languages,
   Parakeet-TDT: 25 European languages, Whisper large-v3: 99 languages).
 - `SAP_WAKE_BACKEND=text|acoustic` and `SAP_WAKE_MODEL_PATH` configure wake detection.
-- `SAP_ASR_WINDOW_MS` bounds worker model request windows; model weights tune ROVER.
+- `SAP_ASR_WINDOW_MS` bounds the maximum joined transcription segment (default 30000 ms); speech detection chunks are 3–10 seconds and model weights tune ROVER.
 - `SAP_QA_FLAG_THRESHOLD` or `worker.qa_flag_threshold` sets the global consensus review
   threshold (default `0.7`, range `0..=1`). A job, session, or recording `policy` may set
   `qa_flag_threshold` to override it for that request. See

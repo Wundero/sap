@@ -15,12 +15,16 @@
 
 Workers wrap model transcription in `ChunkedTranscriber` (config
 `worker.asr_window_ms` / `SAP_ASR_WINDOW_MS`, default 30000 ms). It incrementally decodes
-PCM as the input is fed, uses the earshot VAD to move a window boundary into a nearby
-silence gap when possible, encodes each bounded window as WAV, calls the existing inline
-model endpoints with only that window, offsets timestamps, and merges utterances. This caps
-each model request body, avoids cutting speech at fixed 30-second boundaries where silence
-exists, and avoids buffering the full decoded PCM. Workers save each window result with the
-audio, policy, and model identity so retries resume from the first missing window.
+PCM as the input is fed and uses the earshot VAD to find speech, splitting at diarized
+speaker changes when available. Speech is grouped into 3–10 second detection chunks,
+encoded as WAV, and sent to the existing inline model endpoints with bounded requests;
+completion results are saved per `asr_segment` chunk. Neighbouring chunks in the same
+language are then joined into transcription segments of at most `window_ms` (30 seconds by
+default), timestamps are offset to the original recording, and each utterance carries its
+language, confidence, and source. This caps each model request body and avoids buffering
+the full decoded PCM. Workers save each segment result with the audio, policy, and model
+identity (including speaker-boundary hash) so retries resume from the first missing chunk
+and old `asr_window` results are not reused.
 
 ## Storage-source protocol
 

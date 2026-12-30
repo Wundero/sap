@@ -6,6 +6,8 @@ use std::path::{Component, Path};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::normalize::normalize;
+
 /// Current manifest schema version.
 pub const SCHEMA_VERSION: u32 = 2;
 
@@ -993,7 +995,7 @@ impl Item {
         }
         validate_tags(&self.id, &self.tags)?;
         if let Some(keyterms) = &self.keyterms {
-            validate_keyterms_metadata(&self.id, keyterms)?;
+            validate_keyterms_metadata(&self.id, keyterms, &self.reference)?;
         }
         if matches!(self.domain.as_str(), "therapy" | "clinical" | "medical")
             && !therapy_source_permitted(&self.tags)
@@ -1151,55 +1153,99 @@ fn validate_segment_timing(id: &str, segment: &Segment) -> Result<(), ManifestEr
     Ok(())
 }
 
-fn validate_keyterms_metadata(id: &str, keyterms: &KeytermMetadata) -> Result<(), ManifestError> {
+fn validate_keyterms_metadata(
+    id: &str,
+    keyterms: &KeytermMetadata,
+    reference: &Reference,
+) -> Result<(), ManifestError> {
     if keyterms.terms.is_empty() {
         return Err(invalid(format!(
             "item {id:?} keyterms.terms must not be empty"
         )));
     }
+    if keyterms.terms.len() > sap_domain::MAX_KEYTERMS {
+        return Err(invalid(format!(
+            "item {id:?} has more than {} keyterms",
+            sap_domain::MAX_KEYTERMS
+        )));
+    }
     let mut seen = BTreeSet::new();
+    let mut total_chars = 0_usize;
     for entry in &keyterms.terms {
-        if entry.term.trim().is_empty() {
+        let term = entry.term.trim();
+        if term.is_empty() {
             return Err(invalid(format!("item {id:?} has an empty keyterm")));
         }
-        if entry.term.chars().count() > sap_domain::MAX_KEYTERM_CHARS {
+        let length = entry.term.chars().count();
+        if length > sap_domain::MAX_KEYTERM_CHARS {
             return Err(invalid(format!(
                 "item {id:?} keyterm exceeds character limit"
             )));
         }
-        let normalized = entry.term.trim().to_ascii_lowercase();
-        if !seen.insert(normalized) {
+        total_chars += length;
+        let normalized = term.to_lowercase();
+        if !seen.insert(normalized.clone()) {
             return Err(invalid(format!("item {id:?} repeats a keyterm")));
         }
-        let mut alternates = BTreeSet::new();
+        let mut alternates_seen = BTreeSet::new();
         for alternate in &entry.alternates {
-            if alternate.trim().is_empty() {
+            let alternate_trimmed = alternate.trim();
+            if alternate_trimmed.is_empty() {
                 return Err(invalid(format!(
                     "item {id:?} has an empty alternate keyterm spelling"
                 )));
             }
-            if alternate.chars().count() > sap_domain::MAX_KEYTERM_CHARS {
+            let length = alternate.chars().count();
+            if length > sap_domain::MAX_KEYTERM_CHARS {
                 return Err(invalid(format!(
                     "item {id:?} alternate keyterm spelling exceeds character limit"
                 )));
             }
-            let normalized = alternate.trim().to_ascii_lowercase();
-            if normalized == entry.term.trim().to_ascii_lowercase() {
+            total_chars += length;
+            let normalized_alternate = alternate_trimmed.to_lowercase();
+            if normalized_alternate == normalized {
                 return Err(invalid(format!(
                     "item {id:?} repeats a keyterm as its alternate spelling"
                 )));
             }
-            if !alternates.insert(normalized) {
+            if !alternates_seen.insert(normalized_alternate) {
                 return Err(invalid(format!(
                     "item {id:?} repeats an alternate keyterm spelling"
                 )));
             }
         }
-    }
-    if keyterms.terms.len() > sap_domain::MAX_KEYTERMS {
-        return Err(invalid(format!("item {id:?} has too many keyterms")));
+        if total_chars > sap_domain::MAX_KEYTERMS_TOTAL_CHARS {
+            return Err(invalid(format!(
+                "item {id:?} keyterms total length exceeds {} characters",
+                sap_domain::MAX_KEYTERMS_TOTAL_CHARS
+            )));
+        }
+        if keyterms.kind == KeytermKind::Distractor
+            && (reference_contains_term(reference, &entry.term)
+                || entry
+                    .alternates
+                    .iter()
+                    .any(|alternate| reference_contains_term(reference, alternate)))
+        {
+            return Err(invalid(format!(
+                "item {id:?} is a distractor but its reference speaks keyterm {:?}",
+                entry.term
+            )));
+        }
     }
     Ok(())
+}
+
+fn reference_contains_term(reference: &Reference, term: &str) -> bool {
+    reference.segments.iter().any(|segment| {
+        let haystack = normalize(&segment.text, &segment.language);
+        let needle = normalize(term, &segment.language);
+        !needle.is_empty()
+            && haystack.len() >= needle.len()
+            && haystack
+                .windows(needle.len())
+                .any(|window| window == needle.as_slice())
+    })
 }
 
 fn validate_tags(id: &str, tags: &Tags) -> Result<(), ManifestError> {
@@ -1902,6 +1948,8 @@ mod tests {
             for segment in &item.reference.segments {
                 languages.insert(segment.language.clone());
             }
+            assert_eq!(item.reference.kind, ReferenceKind::ModelGenerated);
+            assert!(item.tags.extra.contains_key("placeholder_audio"));
             let metadata = item.keyterms.as_ref().unwrap();
             kinds.insert(metadata.kind);
             if let Some(noise) = &item.tags.noise {
@@ -1973,9 +2021,39 @@ mod tests {
             .push(" ".into());
         assert!(corpus(vec![empty_alternate]).validate().is_err());
 
-        let mut too_long = term;
+        let mut too_long = term.clone();
         too_long.keyterms.as_mut().unwrap().terms[0].term = "a".repeat(129);
         assert!(corpus(vec![too_long]).validate().is_err());
+
+        let mut duplicate_alternate = term.clone();
+        duplicate_alternate.keyterms.as_mut().unwrap().terms[0]
+            .alternates
+            .push("METFORMINE".into());
+        assert!(corpus(vec![duplicate_alternate]).validate().is_err());
+
+        let mut over_total = term.clone();
+        over_total.keyterms = Some(KeytermMetadata {
+            kind: KeytermKind::Term,
+            terms: (0..20)
+                .map(|index| KeytermTerm {
+                    term: format!("{index:02}{}", "x".repeat(118)),
+                    alternates: Vec::new(),
+                })
+                .collect(),
+        });
+        assert!(corpus(vec![over_total]).validate().is_err());
+
+        let mut spoken_distractor = item();
+        spoken_distractor.reference.segments[0].text = "take metformin now".into();
+        spoken_distractor.keyterms = Some(KeytermMetadata {
+            kind: KeytermKind::Distractor,
+            terms: vec![KeytermTerm {
+                term: "metformin".into(),
+                alternates: Vec::new(),
+            }],
+        });
+        let error = corpus(vec![spoken_distractor]).validate().unwrap_err();
+        assert!(error.to_string().contains("distractor"));
     }
 
     #[test]

@@ -225,6 +225,8 @@ impl KeytermCondition {
 pub struct KeytermMetrics {
     /// Clips with a usable result in this condition.
     pub items: usize,
+    /// Expected key-term clips missing or failed in this condition.
+    pub missing_items: usize,
     /// Spoken terms expected across term clips.
     pub spoken_terms: usize,
     /// Spoken terms written correctly.
@@ -289,8 +291,12 @@ pub struct KeytermLanguageReport {
 /// Aggregate added-term counts used by the evaluation gate.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KeytermAddedSummary {
-    /// Clips scored in the condition.
+    /// Expected key-term clips in the selected split.
+    pub expected_items: usize,
+    /// Clips scored with a usable result in the condition.
     pub items: usize,
+    /// Expected clips missing or failed in this condition.
+    pub missing_items: usize,
     /// Terms added wrongly across clips.
     pub added_terms: usize,
     /// Clips with at least one wrongly added term.
@@ -337,6 +343,7 @@ pub fn keyterm_entries(
             let size = policy.long_list_size.clamp(1, sap_domain::MAX_KEYTERMS);
             let mut entries = Vec::with_capacity(size);
             let mut seen = std::collections::BTreeSet::new();
+            let mut total_chars = 0_usize;
             let mut terms: Vec<crate::manifest::KeytermTerm> = metadata.terms.to_vec();
             for other in &corpus.items {
                 if let Some(other_metadata) = &other.keyterms {
@@ -357,6 +364,14 @@ pub fn keyterm_entries(
                 if key.is_empty() || !seen.insert(key) {
                     continue;
                 }
+                let chars = accepted_spellings(term, policy)
+                    .iter()
+                    .map(|spelling| spelling.chars().count())
+                    .sum::<usize>();
+                if total_chars + chars > sap_domain::MAX_KEYTERMS_TOTAL_CHARS {
+                    break;
+                }
+                total_chars += chars;
                 entries.push(entry(term, policy));
             }
             Some(entries)
@@ -412,25 +427,43 @@ pub fn keyterm_item_metrics(
             }
         }
     }
-    let expected: std::collections::BTreeSet<String> = if metadata.kind == KeytermKind::Term {
+    let expected_keys: std::collections::BTreeSet<String> = if metadata.kind == KeytermKind::Term {
         metadata
             .terms
             .iter()
-            .map(|term| term.term.trim().to_ascii_lowercase())
+            .map(|term| term.term.trim().to_lowercase())
             .collect()
     } else {
         std::collections::BTreeSet::new()
     };
+    let expected_patterns: std::collections::BTreeSet<Vec<String>> =
+        if metadata.kind == KeytermKind::Term {
+            metadata
+                .terms
+                .iter()
+                .flat_map(|term| accepted_spellings(term, policy))
+                .map(|spelling| normalize(&spelling, language))
+                .filter(|tokens| !tokens.is_empty())
+                .collect()
+        } else {
+            std::collections::BTreeSet::new()
+        };
     let candidates = candidate_terms(corpus);
     let mut added_terms = 0_usize;
     for (key, term) in &candidates {
-        if expected.contains(key) {
+        if expected_keys.contains(&key.to_lowercase()) {
             continue;
         }
-        added_terms += accepted_spellings(term, policy)
-            .iter()
-            .map(|spelling| count_sequence(&hypothesis, &normalize(spelling, language)))
-            .sum::<usize>();
+        for spelling in accepted_spellings(term, policy) {
+            let pattern = normalize(&spelling, language);
+            if pattern.is_empty()
+                || expected_patterns.contains(&pattern)
+                || contains_sequence(&reference, &pattern)
+            {
+                continue;
+            }
+            added_terms += count_sequence(&hypothesis, &pattern);
+        }
     }
     let ref_patterns: Vec<Vec<String>> = if metadata.kind == KeytermKind::Term {
         metadata
@@ -638,6 +671,7 @@ pub fn keyterm_reports(
                 KeytermCondition::Long,
             ] {
                 let Some(result) = run.keyterm_result(system, &item.id, condition) else {
+                    accumulator.add_missing(condition);
                     continue;
                 };
                 let Some(metrics) = keyterm_item_metrics(
@@ -648,11 +682,12 @@ pub fn keyterm_reports(
                     condition,
                     &language,
                 ) else {
+                    accumulator.add_missing(condition);
                     continue;
                 };
                 accumulator.add_condition(condition, &metrics);
                 if let Some(latency) = result.latency_ms {
-                    accumulator.add_latency(condition, latency);
+                    accumulator.add_latency(condition, &item.id, latency);
                 }
             }
         }
@@ -672,7 +707,9 @@ pub fn keyterm_added_summary(
     split: Option<Split>,
     condition: KeytermCondition,
 ) -> Option<KeytermAddedSummary> {
+    let mut expected_items = 0_usize;
     let mut items = 0_usize;
+    let mut missing_items = 0_usize;
     let mut added_terms = 0_usize;
     let mut clips_with_added_terms = 0_usize;
     for item in &corpus.items {
@@ -682,7 +719,9 @@ pub fn keyterm_added_summary(
         {
             continue;
         }
+        expected_items += 1;
         let Some(result) = run.keyterm_result(system, &item.id, condition) else {
+            missing_items += 1;
             continue;
         };
         let Some(metrics) = keyterm_item_metrics(
@@ -693,6 +732,7 @@ pub fn keyterm_added_summary(
             condition,
             &keyterm_language(item),
         ) else {
+            missing_items += 1;
             continue;
         };
         items += 1;
@@ -701,11 +741,13 @@ pub fn keyterm_added_summary(
             clips_with_added_terms += 1;
         }
     }
-    (items > 0).then_some(KeytermAddedSummary {
+    (expected_items > 0).then_some(KeytermAddedSummary {
+        expected_items,
         items,
+        missing_items,
         added_terms,
         clips_with_added_terms,
-        added_clip_share: Some(clips_with_added_terms as f64 / items as f64),
+        added_clip_share: (items > 0).then_some(clips_with_added_terms as f64 / items as f64),
     })
 }
 
@@ -714,7 +756,7 @@ struct LanguageAccumulator {
     term_items: usize,
     distractor_items: usize,
     metrics: BTreeMap<KeytermCondition, Accumulator>,
-    latencies: BTreeMap<KeytermCondition, Vec<u64>>,
+    latencies: BTreeMap<KeytermCondition, BTreeMap<String, u64>>,
 }
 
 impl LanguageAccumulator {
@@ -731,11 +773,15 @@ impl LanguageAccumulator {
         target.other_ref_words += item.other_ref_words;
     }
 
-    fn add_latency(&mut self, condition: KeytermCondition, latency_ms: u64) {
+    fn add_missing(&mut self, condition: KeytermCondition) {
+        self.metrics.entry(condition).or_default().missing_items += 1;
+    }
+
+    fn add_latency(&mut self, condition: KeytermCondition, item_id: &str, latency_ms: u64) {
         self.latencies
             .entry(condition)
             .or_default()
-            .push(latency_ms);
+            .insert(item_id.to_owned(), latency_ms);
     }
 
     fn into_report(self, system: String, language: String) -> KeytermLanguageReport {
@@ -743,6 +789,7 @@ impl LanguageAccumulator {
             let value = self.metrics.get(&condition).cloned().unwrap_or_default();
             let mut result = KeytermMetrics {
                 items: value.items,
+                missing_items: value.missing_items,
                 spoken_terms: value.spoken_terms,
                 terms_found: value.terms_found,
                 terms_found_share: (value.spoken_terms > 0)
@@ -787,6 +834,7 @@ impl LanguageAccumulator {
 #[derive(Clone, Default)]
 struct Accumulator {
     items: usize,
+    missing_items: usize,
     spoken_terms: usize,
     terms_found: usize,
     added_terms: usize,
@@ -795,15 +843,22 @@ struct Accumulator {
     other_ref_words: u64,
 }
 
-fn speed_summary(none: Option<&Vec<u64>>, long: Option<&Vec<u64>>) -> Option<KeytermSpeed> {
+fn speed_summary(
+    none: Option<&BTreeMap<String, u64>>,
+    long: Option<&BTreeMap<String, u64>>,
+) -> Option<KeytermSpeed> {
     let none = none?;
     let long = long?;
-    let count = none.len().min(long.len());
-    if count == 0 {
+    let paired: Vec<(u64, u64)> = none
+        .iter()
+        .filter_map(|(item_id, none_ms)| long.get(item_id).map(|long_ms| (*none_ms, *long_ms)))
+        .collect();
+    if paired.is_empty() {
         return None;
     }
-    let none_mean = none.iter().take(count).sum::<u64>() as f64 / count as f64;
-    let long_mean = long.iter().take(count).sum::<u64>() as f64 / count as f64;
+    let count = paired.len();
+    let none_mean = paired.iter().map(|(value, _)| *value).sum::<u64>() as f64 / count as f64;
+    let long_mean = paired.iter().map(|(_, value)| *value).sum::<u64>() as f64 / count as f64;
     Some(KeytermSpeed {
         items: count,
         none_mean_latency_ms: none_mean,
@@ -1000,7 +1055,158 @@ mod tests {
                     ),
                 ]),
             )]),
+
+            e2e_failed_conditions: BTreeMap::new(),
         }
+    }
+
+    #[test]
+    fn added_terms_ignore_reference_spoken_and_expected_alternate_spellings() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../eval/corpus/keyterms-v1.json");
+        let mut real_corpus = Corpus::load(&path).unwrap();
+        for item in &mut real_corpus.items {
+            item.reference.kind = ReferenceKind::HumanVerified;
+        }
+        let policy = KeytermEvaluationPolicy {
+            accept_alternate_spellings: true,
+            ..KeytermEvaluationPolicy::default()
+        };
+        for (id, language) in [("kt-en-term-01", "en"), ("kt-fr-term-01", "fr")] {
+            let item = real_corpus.items.iter().find(|item| item.id == id).unwrap();
+            let text = item.reference.segments[0].text.clone();
+            let metrics = keyterm_item_metrics(
+                item,
+                &result(&text, None),
+                &real_corpus,
+                &policy,
+                KeytermCondition::Own,
+                language,
+            )
+            .unwrap();
+            assert_eq!(metrics.terms_found, 1, "{id}");
+            assert_eq!(metrics.added_terms, 0, "{id}");
+        }
+
+        let mut corpus = corpus();
+        corpus.items[0].reference.segments[0].text = "take metformin and insulin with food".into();
+        let metrics = keyterm_item_metrics(
+            &corpus.items[0],
+            &result("take metformin and insulin with food", None),
+            &corpus,
+            &policy,
+            KeytermCondition::Own,
+            "en",
+        )
+        .unwrap();
+        assert_eq!(metrics.added_terms, 0);
+    }
+
+    #[test]
+    fn partial_missing_long_results_are_counted_and_latency_is_paired_by_item() {
+        let corpus = corpus();
+        let mut run = run_for(&corpus, KeytermEvaluationPolicy::default());
+        run.keyterm_results
+            .get_mut("qwen3")
+            .unwrap()
+            .get_mut("distractor-en")
+            .unwrap()
+            .remove(&KeytermCondition::Long);
+        let reports = keyterm_reports(&corpus, &run, &["qwen3".to_owned()], Some(Split::Test));
+        let report = &reports[0];
+        assert_eq!(report.long.items, 1);
+        assert_eq!(report.long.missing_items, 1);
+        assert_eq!(report.none.items, 2);
+        assert_eq!(report.none.missing_items, 0);
+        let speed = report.speed.as_ref().unwrap();
+        assert_eq!(speed.items, 1);
+        assert_eq!(speed.none_mean_latency_ms, 100.0);
+        assert_eq!(speed.long_mean_latency_ms, 300.0);
+        assert_eq!(speed.extra_mean_latency_ms, 200.0);
+
+        let summary = keyterm_added_summary(
+            &corpus,
+            &run,
+            "qwen3",
+            Some(Split::Test),
+            KeytermCondition::Long,
+        )
+        .unwrap();
+        assert_eq!(summary.expected_items, 2);
+        assert_eq!(summary.items, 1);
+        assert_eq!(summary.missing_items, 1);
+        assert_eq!(summary.added_terms, 0);
+
+        run.keyterm_results.clear();
+        let summary = keyterm_added_summary(
+            &corpus,
+            &run,
+            "qwen3",
+            Some(Split::Test),
+            KeytermCondition::Long,
+        )
+        .unwrap();
+        assert_eq!(summary.expected_items, 2);
+        assert_eq!(summary.items, 0);
+        assert_eq!(summary.missing_items, 2);
+        assert_eq!(summary.added_clip_share, None);
+    }
+
+    #[test]
+    fn long_list_truncates_to_the_shared_total_character_limit() {
+        let mut corpus = corpus();
+        corpus.items.clear();
+        for index in 0..30 {
+            let term = format!("verylongterm{:02}{}", index, "x".repeat(80));
+            corpus.items.push(item(
+                &format!("item-{index}"),
+                "en",
+                "hello",
+                Some(KeytermMetadata {
+                    kind: KeytermKind::Term,
+                    terms: vec![KeytermTerm {
+                        term: term.clone(),
+                        alternates: vec![format!("{term}alt")],
+                    }],
+                }),
+            ));
+        }
+        let policy = KeytermEvaluationPolicy {
+            accept_alternate_spellings: true,
+            ..KeytermEvaluationPolicy::default()
+        };
+        let long =
+            keyterm_entries(&corpus.items[0], KeytermCondition::Long, &corpus, &policy).unwrap();
+        assert!(sap_domain::validate_keyterms(&long).is_ok());
+        let total: usize = long
+            .iter()
+            .flat_map(KeytermEntry::variants)
+            .map(|spelling| spelling.chars().count())
+            .sum();
+        assert!(total <= sap_domain::MAX_KEYTERMS_TOTAL_CHARS, "{total}");
+        assert!(long.len() < 30);
+    }
+
+    #[test]
+    fn placeholder_model_generated_items_are_unmeasured_for_keyterms() {
+        let mut corpus = corpus();
+        for item in &mut corpus.items {
+            item.reference.kind = ReferenceKind::ModelGenerated;
+        }
+        let run = run_for(&corpus, KeytermEvaluationPolicy::default());
+        assert!(
+            keyterm_reports(&corpus, &run, &["qwen3".to_owned()], Some(Split::Test)).is_empty()
+        );
+        assert!(
+            keyterm_added_summary(
+                &corpus,
+                &run,
+                "qwen3",
+                Some(Split::Test),
+                KeytermCondition::Long
+            )
+            .is_none()
+        );
     }
 
     #[test]

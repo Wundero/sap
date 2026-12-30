@@ -299,7 +299,7 @@ pub fn evaluate_gate(
         current_diarization_name.as_deref(),
         split,
     )?;
-    let missing_items = candidate_system_report.map_or(0, |system| system.missing_items)
+    let mut missing_items = candidate_system_report.map_or(0, |system| system.missing_items)
         + current_system_report.map_or(0, |system| system.missing_items)
         + candidate_diarization
             .map_or(0, |system| system.missing_items)
@@ -337,6 +337,12 @@ pub fn evaluate_gate(
         split,
         KeytermCondition::Long,
     );
+    missing_items += candidate_added
+        .as_ref()
+        .map_or(0, |summary| summary.missing_items)
+        + current_added
+            .as_ref()
+            .map_or(0, |summary| summary.missing_items);
 
     let mut metrics = Vec::new();
     let mut failures = Vec::new();
@@ -378,9 +384,11 @@ pub fn evaluate_gate(
             "keyterm_added_terms",
             candidate_added
                 .as_ref()
+                .filter(|summary| summary.missing_items == 0)
                 .map(|summary| summary.added_terms as f64),
             current_added
                 .as_ref()
+                .filter(|summary| summary.missing_items == 0)
                 .map(|summary| summary.added_terms as f64),
             thresholds.keyterm_added_terms.as_ref(),
             false,
@@ -389,9 +397,11 @@ pub fn evaluate_gate(
             "keyterm_added_clip_share",
             candidate_added
                 .as_ref()
+                .filter(|summary| summary.missing_items == 0)
                 .and_then(|summary| summary.added_clip_share),
             current_added
                 .as_ref()
+                .filter(|summary| summary.missing_items == 0)
                 .and_then(|summary| summary.added_clip_share),
             thresholds.keyterm_added_clip_share.as_ref(),
             false,
@@ -880,6 +890,8 @@ mod tests {
 
             keyterm_policy: crate::keyterms::KeytermEvaluationPolicy::default(),
             keyterm_results: BTreeMap::new(),
+
+            e2e_failed_conditions: BTreeMap::new(),
         }
     }
 
@@ -1238,6 +1250,103 @@ mod tests {
             .unwrap();
         assert!(!metric.passed);
         assert!(metric.detail.contains("not measured"));
+    }
+
+    #[test]
+    fn fails_when_partial_keyterm_long_results_are_missing() {
+        let mut corpus = fine_corpus();
+        corpus.items[0].keyterms = Some(crate::manifest::KeytermMetadata {
+            kind: crate::manifest::KeytermKind::Term,
+            terms: vec![crate::manifest::KeytermTerm {
+                term: "chest pain".into(),
+                alternates: vec![],
+            }],
+        });
+        corpus.items[1].keyterms = Some(crate::manifest::KeytermMetadata {
+            kind: crate::manifest::KeytermKind::Distractor,
+            terms: vec![crate::manifest::KeytermTerm {
+                term: "metformin".into(),
+                alternates: vec![],
+            }],
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let manifest_path = directory.path().join("golden-keyterms-partial.json");
+        std::fs::write(&manifest_path, serde_json::to_vec_pretty(&corpus).unwrap()).unwrap();
+        let golden = GoldenSet::load(&manifest_path).unwrap();
+        let long = |text: &str| SystemResult {
+            transcript: Some(text.into()),
+            error: None,
+            chunks: Vec::new(),
+            latency_ms: Some(900),
+            audio_ms: Some(1_000),
+        };
+        let current = run(
+            &golden,
+            "current",
+            "chest pain and fever",
+            "hello world",
+            800,
+            perfect_turns(),
+        );
+        let mut current = current;
+        current.keyterm_results.insert(
+            "current".into(),
+            BTreeMap::from([
+                (
+                    "clinical-1".into(),
+                    BTreeMap::from([(KeytermCondition::Long, long("chest pain and fever"))]),
+                ),
+                (
+                    "misc-1".into(),
+                    BTreeMap::from([(KeytermCondition::Long, long("hello world"))]),
+                ),
+            ]),
+        );
+        let mut candidate = run(
+            &golden,
+            "candidate",
+            "chest pain and fever",
+            "hello world",
+            850,
+            perfect_turns(),
+        );
+        candidate.keyterm_results.insert(
+            "candidate".into(),
+            BTreeMap::from([(
+                "clinical-1".into(),
+                BTreeMap::from([(KeytermCondition::Long, long("chest pain and fever"))]),
+            )]),
+        );
+        let mut limits = thresholds();
+        limits.keyterm_added_terms = Some(MetricThreshold {
+            max: Some(0.0),
+            ..MetricThreshold::default()
+        });
+        let report = evaluate_gate(
+            &golden,
+            &candidate,
+            &current,
+            &limits,
+            Some(Split::Test),
+            None,
+            None,
+        )
+        .unwrap();
+        assert!(!report.passed);
+        assert_eq!(report.missing_items, 1);
+        assert!(
+            report
+                .failures
+                .iter()
+                .any(|failure| failure.contains("missing or failed"))
+        );
+        let metric = report
+            .metrics
+            .iter()
+            .find(|metric| metric.slot == "keyterm_added_terms")
+            .unwrap();
+        assert!(!metric.passed);
+        assert!(metric.candidate.is_none());
     }
 
     #[test]

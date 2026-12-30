@@ -1932,8 +1932,13 @@ impl Report {
                     let other = metrics
                         .other_wer
                         .map_or_else(|| "-".to_owned(), |wer| format!("{:.2}%", wer * 100.0));
+                    let missing = if metrics.missing_items > 0 {
+                        format!(", {} missing", metrics.missing_items)
+                    } else {
+                        String::new()
+                    };
                     output.push_str(&format!(
-                        "    [{label}] terms found {found} ({}/{}); added wrongly {} term(s) in {}/{} clip(s) ({added_share}); other word errors {} / {} ({other})\n",
+                        "    [{label}] terms found {found} ({}/{}); added wrongly {} term(s) in {}/{} clip(s) ({added_share}{missing}); other word errors {} / {} ({other})\n",
                         metrics.terms_found,
                         metrics.spoken_terms,
                         metrics.added_terms,
@@ -2182,6 +2187,8 @@ mod tests {
 
             keyterm_policy: crate::keyterms::KeytermEvaluationPolicy::default(),
             keyterm_results: BTreeMap::new(),
+
+            e2e_failed_conditions: BTreeMap::new(),
         }
     }
 

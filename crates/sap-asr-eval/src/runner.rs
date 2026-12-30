@@ -354,6 +354,9 @@ pub struct RunRecord {
     /// Item ids whose end-to-end checks failed and must be rerun on resume.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub e2e_failed_items: BTreeSet<String>,
+    /// Failed end-to-end conditions by item id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub e2e_failed_conditions: BTreeMap<String, BTreeSet<KeytermCondition>>,
     /// Diarization results by model label and item id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub diarization: BTreeMap<String, BTreeMap<String, DiarizationResult>>,
@@ -882,6 +885,8 @@ pub async fn run_with_transcribers_options(
             diarization: BTreeMap::new(),
             keyterm_policy: keyterms.clone(),
             keyterm_results: BTreeMap::new(),
+
+            e2e_failed_conditions: BTreeMap::new(),
         },
     };
     for name in &system_names {
@@ -1104,6 +1109,8 @@ pub async fn run_diarization_with_diarizers(
                 .collect(),
             keyterm_policy: keyterms.clone(),
             keyterm_results: BTreeMap::new(),
+
+            e2e_failed_conditions: BTreeMap::new(),
         },
     };
     for spec in &specs {
@@ -1424,69 +1431,129 @@ pub fn rescore_with_config_strict(
             }
         }
 
-        let consensus = if chunks_by_index.is_empty() {
-            SystemResult {
-                transcript: None,
-                error: Some("no usable model hypotheses".into()),
-                chunks: Vec::new(),
-                latency_ms: None,
-                audio_ms: None,
-            }
-        } else {
-            let mut texts = Vec::new();
-            let mut words = Vec::new();
-            let mut qa_utterances = Vec::new();
-            let mut language = None;
-            let mut failure = None;
-            for hypotheses in chunks_by_index.into_values() {
-                let mut voted = match rover_vote_hypotheses(hypotheses) {
-                    Ok(transcript) => transcript,
-                    Err(error) => {
-                        failure = Some(error.to_string());
-                        break;
-                    }
-                };
-                if language.is_none() {
-                    language = voted.language.take();
-                }
-                let chunk = CapturedTranscript::from_transcript(0, &voted);
-                if !chunk.text.is_empty() {
-                    texts.push(chunk.text);
-                }
-                words.extend(chunk.words);
-                qa_utterances.extend(chunk.qa_utterances);
-            }
-            if let Some(error) = failure {
-                SystemResult {
-                    transcript: None,
-                    error: Some(error),
-                    chunks: Vec::new(),
-                    latency_ms: None,
-                    audio_ms: None,
-                }
-            } else {
-                let text = texts.join(" ");
-                SystemResult {
-                    transcript: Some(text.clone()),
-                    error: None,
-                    chunks: vec![CapturedTranscript {
-                        index: 0,
-                        language,
-                        text,
-                        words,
-                        qa_utterances,
-                    }],
-                    latency_ms: None,
-                    audio_ms: None,
-                }
-            }
-        };
+        let consensus = build_consensus_result(chunks_by_index);
         consensus_results.insert(item_id, consensus);
     }
     rescored
         .systems
         .insert("consensus".into(), consensus_results);
+
+    rescored.keyterm_results.remove("consensus");
+    for condition in [KeytermCondition::Own, KeytermCondition::Long] {
+        let item_ids: BTreeSet<String> = rescored
+            .keyterm_results
+            .values()
+            .flat_map(|items| {
+                items
+                    .iter()
+                    .filter(|(_, conditions)| conditions.contains_key(&condition))
+                    .map(|(item_id, _)| item_id.clone())
+            })
+            .collect();
+        for item_id in item_ids {
+            let mut chunks_by_index: BTreeMap<usize, Vec<WeightedHypothesis>> = BTreeMap::new();
+            for spec in &rescored.models {
+                let Some(result) = rescored
+                    .keyterm_results
+                    .get(&spec.name)
+                    .and_then(|items| items.get(&item_id))
+                    .and_then(|conditions| conditions.get(&condition))
+                else {
+                    continue;
+                };
+                if result.chunks.is_empty() {
+                    if result.transcript.is_some() {
+                        return Err(RescoreError::MissingHypotheses {
+                            item: item_id,
+                            system: spec.name.clone(),
+                        });
+                    }
+                    continue;
+                }
+                for chunk in &result.chunks {
+                    chunks_by_index
+                        .entry(chunk.index)
+                        .or_default()
+                        .push(WeightedHypothesis {
+                            transcript: transcript_from_chunk(chunk),
+                            weight: spec.weight,
+                            supported_languages: model_languages(&spec.kind),
+                        });
+                }
+            }
+            let consensus = build_consensus_result(chunks_by_index);
+            rescored
+                .keyterm_results
+                .entry("consensus".into())
+                .or_default()
+                .entry(item_id)
+                .or_default()
+                .insert(condition, consensus);
+        }
+    }
     Ok((rescored, excluded))
+}
+
+fn build_consensus_result(
+    chunks_by_index: BTreeMap<usize, Vec<WeightedHypothesis>>,
+) -> SystemResult {
+    if chunks_by_index.is_empty() {
+        SystemResult {
+            transcript: None,
+            error: Some("no usable model hypotheses".into()),
+            chunks: Vec::new(),
+            latency_ms: None,
+            audio_ms: None,
+        }
+    } else {
+        let mut texts = Vec::new();
+        let mut words = Vec::new();
+        let mut qa_utterances = Vec::new();
+        let mut language = None;
+        let mut failure = None;
+        for hypotheses in chunks_by_index.into_values() {
+            let mut voted = match rover_vote_hypotheses(hypotheses) {
+                Ok(transcript) => transcript,
+                Err(error) => {
+                    failure = Some(error.to_string());
+                    break;
+                }
+            };
+            if language.is_none() {
+                language = voted.language.take();
+            }
+            let chunk = CapturedTranscript::from_transcript(0, &voted);
+            if !chunk.text.is_empty() {
+                texts.push(chunk.text);
+            }
+            words.extend(chunk.words);
+            qa_utterances.extend(chunk.qa_utterances);
+        }
+        if let Some(error) = failure {
+            SystemResult {
+                transcript: None,
+                error: Some(error),
+                chunks: Vec::new(),
+                latency_ms: None,
+                audio_ms: None,
+            }
+        } else {
+            let text = texts.join(" ");
+            SystemResult {
+                transcript: Some(text.clone()),
+                error: None,
+                chunks: vec![CapturedTranscript {
+                    index: 0,
+                    language,
+                    text,
+                    words,
+                    qa_utterances,
+                }],
+                latency_ms: None,
+                audio_ms: None,
+            }
+        }
+    }
 }
 
 fn model_languages(kind: &ModelKind) -> Option<&'static [&'static str]> {
@@ -2914,6 +2981,8 @@ mod tests {
 
             keyterm_policy: crate::keyterms::KeytermEvaluationPolicy::default(),
             keyterm_results: BTreeMap::new(),
+
+            e2e_failed_conditions: BTreeMap::new(),
         };
         for (name, language, text) in [("qwen", "zh", "你好"), ("parakeet", "en", "hello")] {
             run.systems.insert(
@@ -3009,6 +3078,8 @@ mod tests {
 
             keyterm_policy: crate::keyterms::KeytermEvaluationPolicy::default(),
             keyterm_results: BTreeMap::new(),
+
+            e2e_failed_conditions: BTreeMap::new(),
         };
         let config = RunnerConfig {
             window_ms: 1_000,
@@ -3399,5 +3470,119 @@ mod tests {
             assert!(record.item_allows("one", purpose), "{}", purpose.as_str());
         }
         assert!(!record.item_allows("missing", AllowedUse::Evaluation));
+    }
+    #[test]
+    fn rescore_recomputes_consensus_keyterm_results_from_model_chunks() {
+        use crate::capture::{CapturedTranscript, SystemResult};
+        let make = |text: &str| SystemResult {
+            transcript: Some(text.into()),
+            error: None,
+            chunks: vec![CapturedTranscript {
+                index: 0,
+                language: Some("en".into()),
+                text: text.into(),
+                words: Vec::new(),
+                qa_utterances: Vec::new(),
+            }],
+            latency_ms: None,
+            audio_ms: None,
+        };
+        let run = RunRecord {
+            corpus_version: "v1".into(),
+            corpus_commit: None,
+            item_ids: vec!["one".into()],
+            window_ms: 1_000,
+            settings: serde_json::Value::Null,
+            stage: ModelStage::Asr,
+            mode: EvaluationMode::Consensus,
+            language_mode: LanguageMode::Given,
+            hardware: None,
+            peak_gpu_memory_mb: None,
+            models: vec![spec("one", 1.0), spec("two", 1.0)],
+            allowed_uses: BTreeMap::from([(
+                "one".into(),
+                RecordedUses {
+                    source_id: None,
+                    allowed_uses: vec![AllowedUse::Evaluation, AllowedUse::Tuning],
+                },
+            )]),
+            excluded_by_allowed_uses: Vec::new(),
+            systems: BTreeMap::from([
+                (
+                    "one".into(),
+                    BTreeMap::from([("one".into(), make("hello"))]),
+                ),
+                (
+                    "two".into(),
+                    BTreeMap::from([("one".into(), make("hello"))]),
+                ),
+            ]),
+            e2e_failed_items: BTreeSet::new(),
+            diarization: BTreeMap::new(),
+            keyterm_policy: KeytermEvaluationPolicy::default(),
+            keyterm_results: BTreeMap::from([
+                (
+                    "one".into(),
+                    BTreeMap::from([(
+                        "one".into(),
+                        BTreeMap::from([
+                            (KeytermCondition::Own, make("metformin")),
+                            (KeytermCondition::Long, make("metformin")),
+                        ]),
+                    )]),
+                ),
+                (
+                    "two".into(),
+                    BTreeMap::from([(
+                        "one".into(),
+                        BTreeMap::from([
+                            (KeytermCondition::Own, make("metformin")),
+                            (KeytermCondition::Long, make("metformin")),
+                        ]),
+                    )]),
+                ),
+                (
+                    "consensus".into(),
+                    BTreeMap::from([(
+                        "one".into(),
+                        BTreeMap::from([
+                            (KeytermCondition::Own, make("stale")),
+                            (KeytermCondition::Long, make("stale")),
+                        ]),
+                    )]),
+                ),
+            ]),
+            e2e_failed_conditions: BTreeMap::new(),
+        };
+        let config = RunnerConfig {
+            window_ms: 1_000,
+            settings: serde_json::Value::Null,
+            stage: ModelStage::Asr,
+            mode: EvaluationMode::Consensus,
+            language_mode: LanguageMode::Given,
+            keyterms: KeytermEvaluationPolicy::default(),
+            models: vec![model_config("one", 2.0), model_config("two", 1.0)],
+        };
+        let rescored = rescore_with_config(&run, &config).unwrap();
+        for condition in [KeytermCondition::Own, KeytermCondition::Long] {
+            assert_eq!(
+                rescored
+                    .keyterm_result("consensus", "one", condition)
+                    .unwrap()
+                    .transcript
+                    .as_deref(),
+                Some("metformin"),
+                "{}",
+                condition.as_str()
+            );
+        }
+        assert_eq!(
+            rescored
+                .keyterm_result("one", "one", KeytermCondition::Long)
+                .unwrap()
+                .transcript
+                .as_deref(),
+            Some("metformin")
+        );
     }
 }

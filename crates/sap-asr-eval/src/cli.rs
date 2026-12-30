@@ -944,6 +944,8 @@ mod tests {
 
             keyterm_policy: crate::keyterms::KeytermEvaluationPolicy::default(),
             keyterm_results: BTreeMap::new(),
+
+            e2e_failed_conditions: BTreeMap::new(),
         }
     }
 
@@ -1053,6 +1055,8 @@ mod tests {
 
             keyterm_policy: crate::keyterms::KeytermEvaluationPolicy::default(),
             keyterm_results: BTreeMap::new(),
+
+            e2e_failed_conditions: BTreeMap::new(),
         }
     }
 

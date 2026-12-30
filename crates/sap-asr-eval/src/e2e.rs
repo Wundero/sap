@@ -600,6 +600,12 @@ impl E2eSession {
                     items.retain(|item_id, _| item_id_set.contains(item_id.as_str()));
                 }
                 record
+                    .e2e_failed_items
+                    .retain(|item_id| item_id_set.contains(item_id.as_str()));
+                record
+                    .e2e_failed_conditions
+                    .retain(|item_id, _| item_id_set.contains(item_id.as_str()));
+                record
                     .allowed_uses
                     .retain(|item_id, _| item_id_set.contains(item_id.as_str()));
                 record.allowed_uses.extend(recorded_uses);
@@ -640,6 +646,8 @@ impl E2eSession {
                 },
                 keyterm_policy: runner.keyterms.clone(),
                 keyterm_results: BTreeMap::new(),
+
+                e2e_failed_conditions: BTreeMap::new(),
             },
         };
         let run_id = uuid::Uuid::new_v4().simple().to_string();
@@ -731,7 +739,14 @@ impl E2eSession {
     }
 
     fn condition_finished(&self, item_id: &str, condition: KeytermCondition) -> bool {
-        if self.record.e2e_failed_items.contains(item_id) {
+        let failed_condition = self
+            .record
+            .e2e_failed_conditions
+            .get(item_id)
+            .is_some_and(|conditions| conditions.contains(&condition));
+        let legacy_unattributed_failure = self.record.e2e_failed_items.contains(item_id)
+            && !self.record.e2e_failed_conditions.contains_key(item_id);
+        if failed_condition || legacy_unattributed_failure {
             return false;
         }
         match self.record.stage {
@@ -765,9 +780,22 @@ impl E2eSession {
             .find(|failure| is_structural_stage(failure.stage));
         let error = failure.map(|failure| format!("{}: {}", failure.stage, failure.message));
         if report.failures.is_empty() {
-            self.record.e2e_failed_items.remove(&item.id);
+            if let Some(conditions) = self.record.e2e_failed_conditions.get_mut(&item.id) {
+                conditions.remove(&condition);
+                if conditions.is_empty() {
+                    self.record.e2e_failed_conditions.remove(&item.id);
+                }
+            }
+            if !self.record.e2e_failed_conditions.contains_key(&item.id) {
+                self.record.e2e_failed_items.remove(&item.id);
+            }
         } else {
             self.record.e2e_failed_items.insert(item.id.clone());
+            self.record
+                .e2e_failed_conditions
+                .entry(item.id.clone())
+                .or_default()
+                .insert(condition);
         }
         match stage {
             ModelStage::Asr => {

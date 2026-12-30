@@ -1063,6 +1063,12 @@ export interface components {
              */
             source: "live" | "upload";
             title?: string | null;
+            track_relationships?: {
+                /** @description Track that may pick up the other person's speaker echo. */
+                local: components["schemas"]["TrackRef"];
+                /** @description Track providing the clean remote voice. */
+                remote: components["schemas"]["TrackRef"];
+            }[];
         };
         CreateSession: {
             destination?: string;
@@ -1074,6 +1080,12 @@ export interface components {
             media_type?: string;
             policy?: components["schemas"]["TranscribePolicy"];
             rolling_correction?: null | components["schemas"]["RollingCorrectionConfig"];
+            track_relationships?: {
+                /** @description Track that may pick up the other person's speaker echo. */
+                local: components["schemas"]["TrackRef"];
+                /** @description Track providing the clean remote voice. */
+                remote: components["schemas"]["TrackRef"];
+            }[];
         };
         CreateSpeaker: {
             candidate_names?: null | components["schemas"]["CandidateNames"];
@@ -1154,6 +1166,12 @@ export interface components {
             status: "recording" | "uploading" | "processing" | "ready" | "partial" | "failed";
             stream_url: string;
             title: string | null;
+            track_relationships: {
+                /** @description Track that may pick up the other person's speaker echo. */
+                local: components["schemas"]["TrackRef"];
+                /** @description Track providing the clean remote voice. */
+                remote: components["schemas"]["TrackRef"];
+            }[];
             /** Format: int64 */
             uploaded_bytes: number;
         };
@@ -1395,6 +1413,7 @@ export interface components {
             /** @description Premade mode name: pharmaceutical or legal. */
             mode?: string | null;
             prompt?: string | null;
+            qa_flag_threshold?: number | null;
             /** @default true */
             replace_labels_in_transcript?: boolean;
             speaker_ids?: string[];
@@ -1424,6 +1443,7 @@ export interface components {
             /** @description Premade mode name: pharmaceutical or legal. */
             mode?: string | null;
             prompt?: string | null;
+            qa_flag_threshold?: number | null;
             /** @default true */
             replace_labels_in_transcript?: boolean;
             speaker_ids?: string[];
@@ -1474,6 +1494,12 @@ export interface components {
             status: "recording" | "uploading" | "processing" | "ready" | "partial" | "failed";
             stream_url: string;
             title: string | null;
+            track_relationships: {
+                /** @description Track that may pick up the other person's speaker echo. */
+                local: components["schemas"]["TrackRef"];
+                /** @description Track providing the clean remote voice. */
+                remote: components["schemas"]["TrackRef"];
+            }[];
             /** Format: int64 */
             uploaded_bytes: number;
         };
@@ -1618,6 +1644,12 @@ export interface components {
              * @enum {string}
              */
             status: "open" | "closed";
+            track_relationships: {
+                /** @description Track that may pick up the other person's speaker echo. */
+                local: components["schemas"]["TrackRef"];
+                /** @description Track providing the clean remote voice. */
+                remote: components["schemas"]["TrackRef"];
+            }[];
         };
         SessionClosedEventData: {
             session_id: string;
@@ -1664,6 +1696,26 @@ export interface components {
             name: string;
             user_ids?: string[];
         };
+        /** @description Identifies one stream/channel track in a recording. */
+        TrackRef: {
+            /**
+             * Format: int32
+             * @description Channel identifier.
+             */
+            channel_index: number;
+            /**
+             * Format: int32
+             * @description Stream identifier.
+             */
+            stream_id: number;
+        };
+        /** @description Caller-declared relationship between a local microphone track and a remote track. */
+        TrackRelationship: {
+            /** @description Track that may pick up the other person's speaker echo. */
+            local: components["schemas"]["TrackRef"];
+            /** @description Track providing the clean remote voice. */
+            remote: components["schemas"]["TrackRef"];
+        };
         /** @description Processing policy. Keyterms are limited to 128 entries, 128 characters per spelling, and 2048 characters total (the total limit is enforced by the server); prompt is limited to 512 characters. Find/replace rules run on final transcript text and support alternate spellings; find_replace is limited to 128 entries, 128 characters per key or alternate spelling, 512 characters per value, and 2048 characters total (the total limit is enforced by the server). Modes bundle a prompt, keyterms, and find/replace rules; a request prompt replaces the mode prompt, keyterms are merged, and same-key find/replace rules override the mode entry. Speaker labels override matched speakers' display names, and per-channel speaker settings fall back to top-level speaker settings. Speaker settings are limited to 64 channels, 128 label entries per map, 100 speaker ids per list, 512 bytes per speaker id or label key, and 128 characters per label value. Filler-word filtering removes standalone disfluencies from final text after find/replace and is off by default; unlisted languages are unchanged. */
         TranscribePolicy: {
             channel_index?: number | null;
@@ -1681,6 +1733,7 @@ export interface components {
             /** @description Premade mode name: pharmaceutical or legal. */
             mode?: string | null;
             prompt?: string | null;
+            qa_flag_threshold?: number | null;
             /** @default true */
             replace_labels_in_transcript?: boolean;
             speaker_ids?: string[];
@@ -1717,7 +1770,10 @@ export interface components {
             end_ms: number;
             /** @description Last word index in the utterance, inclusive. */
             end_word: number;
-            /** @description Mean vote margin across the span, below `0.6`. */
+            /**
+             * Format: double
+             * @description Mean vote margin across the span, below `0.6`.
+             */
             margin: number;
             /**
              * Format: int64
@@ -1728,6 +1784,31 @@ export interface components {
             start_word: number;
             /** @description Text of the contested words. */
             text: string;
+        };
+        /** @description Evidence explaining why an utterance is considered microphone echo. */
+        TranscriptEchoInfo: {
+            /**
+             * Format: int64
+             * @description Delay from the remote track to the local microphone, in milliseconds.
+             */
+            delay_ms: number;
+            /**
+             * Format: float
+             * @description Local minus remote loudness over the aligned utterance, in dB.
+             */
+            level_db: number;
+            /** @description Human-readable reason shown during review. */
+            reason: string;
+            /**
+             * Format: float
+             * @description Fraction of local envelope energy unexplained by delayed remote audio.
+             */
+            residual_ratio: number;
+            /**
+             * Format: float
+             * @description Transcript token similarity to the overlapping remote utterance.
+             */
+            text_similarity: number;
         };
         TranscriptReadyEventData: {
             job_id: string;
@@ -1767,6 +1848,7 @@ export interface components {
             agreement_score: number | null;
             /** @description Contested word runs detected by multi-model consensus. */
             contested_spans: components["schemas"]["TranscriptContestedSpan"][];
+            echo?: null | components["schemas"]["TranscriptEchoInfo"];
             /**
              * Format: int64
              * @description End offset in milliseconds.
@@ -2779,7 +2861,9 @@ export interface operations {
     };
     getRecording: {
         parameters: {
-            query?: never;
+            query?: {
+                include_echo?: boolean;
+            };
             header?: never;
             path: {
                 recording_id: string;
@@ -3186,7 +3270,9 @@ export interface operations {
     };
     getRecordingTranscript: {
         parameters: {
-            query?: never;
+            query?: {
+                include_echo?: boolean;
+            };
             header?: never;
             path: {
                 recording_id: string;
@@ -3232,6 +3318,7 @@ export interface operations {
             query?: {
                 stream_id?: number;
                 channel_index?: number;
+                include_echo?: boolean;
             };
             header?: never;
             path: {
@@ -3458,7 +3545,9 @@ export interface operations {
     };
     getSessionTranscript: {
         parameters: {
-            query?: never;
+            query?: {
+                include_echo?: boolean;
+            };
             header?: never;
             path: {
                 session_id: string;

@@ -86,6 +86,7 @@ export type {
   CorrectionKind,
   CorrectionSpan,
   Transcript,
+  TranscriptEchoInfo,
   TranscriptUtterance,
   TranscriptWord,
 } from "./transcript";
@@ -116,6 +117,8 @@ export type {
   RecordingUploadState,
   RecordingUploaderOptions,
   RecordingsClientOptions,
+  TrackRef,
+  TrackRelationship,
   TranscriptSpeaker,
 } from "./recordings";
 export {

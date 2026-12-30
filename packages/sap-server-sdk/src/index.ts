@@ -234,21 +234,27 @@ export function createSapClient(options: SapClientOptions) {
         options: request,
       });
     },
-    transcript(id: string, request: RequestOptions = {}): Promise<RecordingTranscript> {
+    transcript(
+      id: string,
+      transcriptOptions: { includeEcho?: boolean } = {},
+      request: RequestOptions = {},
+    ): Promise<RecordingTranscript> {
+      const query = queryString({ include_echo: transcriptOptions.includeEcho });
       return transport.request({
         method: "GET",
-        path: `/v1/recordings/${encodeURIComponent(id)}/transcript`,
+        path: `/v1/recordings/${encodeURIComponent(id)}/transcript${query}`,
         options: request,
       });
     },
     revisions(
       id: string,
-      revisionOptions: { streamId?: number; channelIndex?: number } = {},
+      revisionOptions: { streamId?: number; channelIndex?: number; includeEcho?: boolean } = {},
       request: RequestOptions = {},
     ): Promise<TranscriptRevisions> {
       const query = queryString({
         stream_id: revisionOptions.streamId,
         channel_index: revisionOptions.channelIndex,
+        include_echo: revisionOptions.includeEcho,
       });
       return transport.request({
         method: "GET",
@@ -447,10 +453,15 @@ export function createSapClient(options: SapClientOptions) {
         options: request,
       });
     },
-    transcript(id: string, request: RequestOptions = {}): Promise<SessionTranscript> {
+    transcript(
+      id: string,
+      transcriptOptions: { includeEcho?: boolean } = {},
+      request: RequestOptions = {},
+    ): Promise<SessionTranscript> {
+      const query = queryString({ include_echo: transcriptOptions.includeEcho });
       return transport.request({
         method: "GET",
-        path: `/v1/sessions/${encodeURIComponent(id)}/transcript`,
+        path: `/v1/sessions/${encodeURIComponent(id)}/transcript${query}`,
         options: request,
       });
     },

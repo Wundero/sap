@@ -163,6 +163,11 @@ export const CreateLiveTicketSchema = z.union([z.object({
   resource_kind: z.enum(["conversation"])
 }).strict()]);
 
+export const TrackRefSchema = z.object({
+  channel_index: z.number().int().min(0),
+  stream_id: z.number().int().min(0)
+}).loose();
+
 export const CreateRecordingSchema = z.object({
   checksum_sha256: z.string().regex(new RegExp("^[0-9a-fA-F]{64}$")).nullable().optional(),
   destination: z.string().optional(),
@@ -173,7 +178,11 @@ export const CreateRecordingSchema = z.object({
   policy: TranscribePolicySchema.optional(),
   rolling_correction: RollingCorrectionConfigSchema.nullable().optional(),
   source: z.enum(["live","upload"]),
-  title: z.string().nullable().optional()
+  title: z.string().nullable().optional(),
+  track_relationships: z.array(z.object({
+    local: TrackRefSchema,
+    remote: TrackRefSchema
+  }).strict()).optional()
 }).strict();
 
 export const CreateSessionSchema = z.object({
@@ -181,7 +190,11 @@ export const CreateSessionSchema = z.object({
   draft_mode: z.enum(["server","client"]).optional(),
   media_type: z.string().optional(),
   policy: TranscribePolicySchema.optional(),
-  rolling_correction: RollingCorrectionConfigSchema.nullable().optional()
+  rolling_correction: RollingCorrectionConfigSchema.nullable().optional(),
+  track_relationships: z.array(z.object({
+    local: TrackRefSchema,
+    remote: TrackRefSchema
+  }).strict()).optional()
 }).strict();
 
 export const CreateSpeakerSchema = z.object({
@@ -290,6 +303,14 @@ export const TranscriptContestedSpanSchema = z.object({
   text: z.string()
 }).loose();
 
+export const TranscriptEchoInfoSchema = z.object({
+  delay_ms: z.number().int(),
+  level_db: z.number(),
+  reason: z.string(),
+  residual_ratio: z.number(),
+  text_similarity: z.number()
+}).loose();
+
 export const TranscriptSpeakerSchema = z.object({
   external_id: z.string().nullable(),
   id: z.string(),
@@ -308,6 +329,7 @@ export const TranscriptWordSchema = z.object({
 export const TranscriptUtteranceSchema = z.object({
   agreement_score: z.number().nullable(),
   contested_spans: z.array(TranscriptContestedSpanSchema),
+  echo: TranscriptEchoInfoSchema.nullable().optional(),
   end_ms: z.number().int().min(0),
   flagged_for_review: z.boolean(),
   id: z.uuid(),
@@ -363,6 +385,10 @@ export const CreatedRecordingSchema = z.object({
   status: z.enum(["recording","uploading","processing","ready","partial","failed"]),
   stream_url: z.string(),
   title: z.string().nullable(),
+  track_relationships: z.array(z.object({
+    local: TrackRefSchema,
+    remote: TrackRefSchema
+  }).strict()),
   uploaded_bytes: z.number().int()
 }).loose();
 
@@ -527,6 +553,10 @@ export const RecordingSchema = z.object({
   status: z.enum(["recording","uploading","processing","ready","partial","failed"]),
   stream_url: z.string(),
   title: z.string().nullable(),
+  track_relationships: z.array(z.object({
+    local: TrackRefSchema,
+    remote: TrackRefSchema
+  }).strict()),
   uploaded_bytes: z.number().int()
 }).loose();
 
@@ -600,7 +630,11 @@ export const SessionSchema = z.object({
   id: z.uuid(),
   policy: PolicySchema,
   rolling_correction: RollingCorrectionConfigSchema.nullable(),
-  status: z.enum(["open","closed"])
+  status: z.enum(["open","closed"]),
+  track_relationships: z.array(z.object({
+    local: TrackRefSchema,
+    remote: TrackRefSchema
+  }).strict())
 }).loose();
 
 export const SessionClosedEventDataSchema = z.object({
@@ -635,6 +669,11 @@ export const SpeakerSchema = z.object({
     size_bytes: z.number().int()
   }).loose())
 }).loose();
+
+export const TrackRelationshipSchema = z.object({
+  local: TrackRefSchema,
+  remote: TrackRefSchema
+}).strict();
 
 export const TranscriptReadyEventDataSchema = z.object({
   job_id: z.string().min(1),

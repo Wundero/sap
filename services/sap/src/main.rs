@@ -7,8 +7,8 @@ use sap_processing::diarization::{
 };
 use sap_processing::{
     ChunkedTranscriber, Embedder, HttpDiarizer, HttpEmbedder, ModelCompliance,
-    MultiModelTranscriber, PrimaryHttpTranscriber, ProcessingPipeline, SecondaryHttpTranscriber,
-    TertiaryHttpTranscriber, Transcriber,
+    MultiModelTranscriber, PrimaryHttpTranscriber, ProcessingPipeline, ReviewFlagTranscriber,
+    SecondaryHttpTranscriber, TertiaryHttpTranscriber, Transcriber,
 };
 use sap_server::agent::AgentService;
 use sap_server::api;
@@ -781,7 +781,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             return Err("SAP_WORKER_KEY is not an active worker credential".into());
         }
         let transcriber: Arc<dyn Transcriber> = if let Some(runtime) = model_runtime.clone() {
-            Arc::new(sap_server::model_pipeline::DynamicTranscriber::new(runtime))
+            let inner: Box<dyn Transcriber> =
+                Box::new(sap_server::model_pipeline::DynamicTranscriber::new(runtime));
+            Arc::new(ReviewFlagTranscriber::new(inner, config.confidence.clone()))
         } else {
             let mut models: Vec<(Box<dyn Transcriber>, f32)> = Vec::new();
             if let Some(url) = config.asr_primary_url.clone() {
@@ -813,18 +815,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 Box::new(
                     MultiModelTranscriber::new(models)
-                        .with_qa_flag_threshold(config.qa_flag_threshold),
+                        .with_confidence_config(config.confidence.clone()),
                 )
             };
             let chunked: Box<dyn Transcriber> =
                 Box::new(ChunkedTranscriber::new(base, config.asr_window_ms));
-            match &diarization_backend {
-                Some(backend) => Arc::new(ProcessingPipeline::new(
+            let pipeline: Box<dyn Transcriber> = match &diarization_backend {
+                Some(backend) => Box::new(ProcessingPipeline::new(
                     chunked,
                     Some(Box::new(BackendDiarizer::new(backend.clone()))),
                 )),
-                None => Arc::from(chunked),
-            }
+                None => chunked,
+            };
+            Arc::new(ReviewFlagTranscriber::new(
+                pipeline,
+                config.confidence.clone(),
+            ))
         };
         let transcriber: Arc<dyn Transcriber> = Arc::new(
             sap_server::cluster::LoadTrackingTranscriber::new(transcriber, model_load.clone()),

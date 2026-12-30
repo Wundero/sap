@@ -151,6 +151,7 @@ use crate::auth::{Action, AuthCaller};
         sap_domain::Speaker,
         sap_domain::EchoInfo,
         sap_domain::ContestedSpan,
+        sap_domain::FlagReason,
         sap_domain::LanguageSource,
         sap_domain::Utterance,
         sap_domain::Word,
@@ -699,6 +700,24 @@ mod tests {
         assert_eq!(
             schemas["LanguageSource"]["enum"],
             json!(["detected", "inherited", "caller"])
+        );
+        assert_eq!(
+            utterance["properties"]["confidence_score"]["format"],
+            "double"
+        );
+        assert_eq!(
+            utterance["properties"]["flag_reasons"]["items"]["$ref"],
+            "#/components/schemas/FlagReason"
+        );
+        assert_eq!(
+            schemas["FlagReason"]["enum"],
+            json!([
+                "low_agreement",
+                "low_word_confidence",
+                "uncertain_language",
+                "repetition",
+                "implausible_text_length"
+            ])
         );
         assert_eq!(
             utterance["properties"]["words"]["items"]["$ref"],

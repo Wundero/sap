@@ -28,13 +28,16 @@ pub use postprocess::{
     postprocess_transcript, postprocess_with, postprocess_with_filler, process_utterance,
 };
 pub use provenance::{ModelInfo, ensure_model_provenance, merge_model_provenance};
+pub use qa::{
+    ConfidenceCalibration, ConfidenceCalibrationOverride, ConfidenceConfig, SingleModelReview,
+    score_single_model_utterance,
+};
 pub use rewrite::{TextEdit, apply_text_edits, apply_utterance_edits, remap_offset};
 pub use rover::{
     PARAKEET_LANGUAGES, QWEN3_LANGUAGES, WHISPER_LANGUAGES, WeightedHypothesis, rover_vote,
-    rover_vote_hypotheses, rover_vote_hypotheses_with_threshold,
+    rover_vote_hypotheses, rover_vote_hypotheses_with_review, rover_vote_hypotheses_with_threshold,
 };
 
-use crate::qa::DEFAULT_QA_FLAG_THRESHOLD;
 use rover::{language_supported, normalize_language};
 
 mod benchmark;
@@ -1539,6 +1542,16 @@ fn merge_segment_utterances(utterances: Vec<Utterance>) -> Option<Utterance> {
             (Some(value), None) | (None, Some(value)) => Some(value),
             (None, None) => None,
         };
+        merged.confidence_score = match (merged.confidence_score, next.confidence_score) {
+            (Some(left), Some(right)) => Some(left.min(right)),
+            (Some(value), None) | (None, Some(value)) => Some(value),
+            (None, None) => None,
+        };
+        for reason in next.flag_reasons {
+            if !merged.flag_reasons.contains(&reason) {
+                merged.flag_reasons.push(reason);
+            }
+        }
         merged.flagged_for_review |= next.flagged_for_review;
         if merged.speaker.is_none() {
             merged.speaker = next.speaker;
@@ -1623,7 +1636,7 @@ fn offset_transcript(transcript: &mut Transcript, offset_ms: u64) {
 /// Runs several transcribers concurrently and merges successes with ROVER voting.
 pub struct MultiModelTranscriber {
     models: Vec<(Box<dyn Transcriber>, f32)>,
-    qa_flag_threshold: f64,
+    confidence_config: ConfidenceConfig,
 }
 
 impl MultiModelTranscriber {
@@ -1632,25 +1645,36 @@ impl MultiModelTranscriber {
     pub fn new(models: Vec<(Box<dyn Transcriber>, f32)>) -> Self {
         Self {
             models,
-            qa_flag_threshold: DEFAULT_QA_FLAG_THRESHOLD,
+            confidence_config: ConfidenceConfig::default(),
         }
     }
 
     /// Sets the default review threshold used when a request does not override it.
     #[must_use]
     pub fn with_qa_flag_threshold(mut self, threshold: f64) -> Self {
-        self.qa_flag_threshold = threshold;
+        self.confidence_config.default.threshold = threshold;
         self
     }
 
-    fn qa_flag_threshold(&self, policy: &TranscribePolicy) -> Result<f64, TranscribeError> {
-        let threshold = policy.qa_flag_threshold.unwrap_or(self.qa_flag_threshold);
-        if !threshold.is_finite() || !(0.0..=1.0).contains(&threshold) {
+    /// Sets the per-model confidence calibration and default review threshold.
+    #[must_use]
+    pub fn with_confidence_config(mut self, config: ConfidenceConfig) -> Self {
+        self.confidence_config = config;
+        self
+    }
+
+    fn review_threshold_override(
+        &self,
+        policy: &TranscribePolicy,
+    ) -> Result<Option<f64>, TranscribeError> {
+        if let Some(threshold) = policy.qa_flag_threshold
+            && (!threshold.is_finite() || !(0.0..=1.0).contains(&threshold))
+        {
             return Err(TranscribeError::new(
                 "qa_flag_threshold must be between 0 and 1",
             ));
         }
-        Ok(threshold)
+        Ok(policy.qa_flag_threshold)
     }
 
     fn eligible_models<'a>(
@@ -1728,7 +1752,7 @@ impl Transcriber for MultiModelTranscriber {
         if self.models.is_empty() {
             return Err(TranscribeError::new("no ASR models are configured"));
         }
-        let qa_flag_threshold = self.qa_flag_threshold(policy)?;
+        let qa_flag_threshold = self.review_threshold_override(policy)?;
         let mut errors = Vec::new();
         let mut failures = Vec::new();
         let active = self.eligible_models(policy, &mut errors, &mut failures);
@@ -1753,7 +1777,11 @@ impl Transcriber for MultiModelTranscriber {
         for hypothesis in &hypotheses {
             push_unique(&mut warnings, hypothesis.transcript.warnings.clone());
         }
-        let mut transcript = rover_vote_hypotheses_with_threshold(hypotheses, qa_flag_threshold)?;
+        let mut transcript = rover_vote_hypotheses_with_review(
+            hypotheses,
+            &self.confidence_config,
+            qa_flag_threshold,
+        )?;
         push_unique(&mut transcript.warnings, warnings);
         merge_model_provenance(&mut transcript.model_provenance, failures);
         Ok(transcript)
@@ -1788,7 +1816,7 @@ impl Transcriber for MultiModelTranscriber {
         if self.models.is_empty() {
             return Err(TranscribeError::new("no ASR models are configured"));
         }
-        let qa_flag_threshold = self.qa_flag_threshold(policy)?;
+        let qa_flag_threshold = self.review_threshold_override(policy)?;
         let mut errors = Vec::new();
         let mut failures = Vec::new();
         let active = self.eligible_models(policy, &mut errors, &mut failures);
@@ -1813,10 +1841,166 @@ impl Transcriber for MultiModelTranscriber {
         for hypothesis in &hypotheses {
             push_unique(&mut warnings, hypothesis.transcript.warnings.clone());
         }
-        let mut transcript = rover_vote_hypotheses_with_threshold(hypotheses, qa_flag_threshold)?;
+        let mut transcript = rover_vote_hypotheses_with_review(
+            hypotheses,
+            &self.confidence_config,
+            qa_flag_threshold,
+        )?;
         push_unique(&mut transcript.warnings, warnings);
         merge_model_provenance(&mut transcript.model_provenance, failures);
         Ok(transcript)
+    }
+}
+
+/// Applies single-model review scoring to transcripts that were not scored by ROVER.
+pub struct ReviewFlagTranscriber {
+    inner: Box<dyn Transcriber>,
+    confidence_config: ConfidenceConfig,
+}
+
+impl ReviewFlagTranscriber {
+    /// Wraps a transcriber with per-model confidence review scoring.
+    #[must_use]
+    pub fn new(inner: Box<dyn Transcriber>, confidence_config: ConfidenceConfig) -> Self {
+        Self {
+            inner,
+            confidence_config,
+        }
+    }
+
+    fn apply(
+        &self,
+        mut transcript: Transcript,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        if let Some(threshold) = policy.qa_flag_threshold
+            && (!threshold.is_finite() || !(0.0..=1.0).contains(&threshold))
+        {
+            return Err(TranscribeError::new(
+                "qa_flag_threshold must be between 0 and 1",
+            ));
+        }
+        let models = self.inner.models();
+        let model = transcript_model_name(&transcript, &models);
+        for utterance in &mut transcript.utterances {
+            if utterance.agreement_score.is_some() || utterance.confidence_score.is_some() {
+                continue;
+            }
+            let review = score_single_model_utterance(
+                utterance,
+                &model,
+                &self.confidence_config,
+                policy.qa_flag_threshold,
+            );
+            utterance.confidence_score = review.confidence_score;
+            utterance.flagged_for_review = review.flagged;
+            utterance.flag_reasons = review.reasons;
+            utterance.contested_spans = review
+                .spans
+                .iter()
+                .filter_map(|span| rover::contested_span(span, &utterance.words))
+                .collect();
+        }
+        Ok(transcript)
+    }
+}
+
+fn transcript_model_name(transcript: &Transcript, models: &[ModelInfo]) -> String {
+    transcript
+        .model_provenance
+        .iter()
+        .find(|entry| entry.purpose == ModelPurpose::Asr && entry.status == ModelStatus::Succeeded)
+        .or_else(|| {
+            transcript
+                .model_provenance
+                .iter()
+                .find(|entry| entry.purpose == ModelPurpose::Asr)
+        })
+        .map(|entry| entry.model.clone())
+        .or_else(|| models.first().map(|info| info.model.clone()))
+        .unwrap_or_else(|| "unknown".to_owned())
+}
+
+#[async_trait]
+impl Transcriber for ReviewFlagTranscriber {
+    async fn transcribe(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        let transcript = self.inner.transcribe(audio, policy).await?;
+        self.apply(transcript, policy)
+    }
+
+    async fn transcribe_tracked(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
+    ) -> Result<Transcript, TranscribeError> {
+        let transcript = self.inner.transcribe_tracked(audio, policy, stages).await?;
+        self.apply(transcript, policy)
+    }
+
+    async fn transcribe_with_boundaries(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
+        speaker_boundaries_ms: &[u64],
+    ) -> Result<Transcript, TranscribeError> {
+        let transcript = self
+            .inner
+            .transcribe_with_boundaries(audio, policy, stages, speaker_boundaries_ms)
+            .await?;
+        self.apply(transcript, policy)
+    }
+
+    async fn transcribe_output(
+        &self,
+        audio: AudioInput<'_>,
+        policy: &TranscribePolicy,
+        stages: Option<&dyn StageStore>,
+    ) -> Result<TranscriptionOutput, TranscribeError> {
+        let mut output = self.inner.transcribe_output(audio, policy, stages).await?;
+        output.transcript = self.apply(output.transcript, policy)?;
+        Ok(output)
+    }
+
+    fn model_identity(&self) -> Value {
+        self.inner.model_identity()
+    }
+
+    fn supports_source(&self) -> bool {
+        self.inner.supports_source()
+    }
+
+    fn models(&self) -> Vec<ModelInfo> {
+        self.inner.models()
+    }
+
+    fn supported_languages(&self) -> Option<&'static [&'static str]> {
+        self.inner.supported_languages()
+    }
+
+    async fn transcribe_source(
+        &self,
+        url: &str,
+        policy: &TranscribePolicy,
+    ) -> Result<Transcript, TranscribeError> {
+        let transcript = self.inner.transcribe_source(url, policy).await?;
+        self.apply(transcript, policy)
+    }
+
+    fn supports_streaming(&self) -> bool {
+        self.inner.supports_streaming()
+    }
+
+    async fn open_stream(
+        &self,
+        language: Option<&str>,
+    ) -> Result<Box<dyn streaming::StreamingSession>, TranscribeError> {
+        self.inner.open_stream(language).await
     }
 }
 
@@ -2269,7 +2453,9 @@ fn assign_speakers(utterances: &mut Vec<Utterance>, turns: &[DiarizationTurn]) {
                 }),
                 words,
                 agreement_score,
+                confidence_score: utterance.confidence_score,
                 flagged_for_review,
+                flag_reasons: utterance.flag_reasons.clone(),
                 contested_spans: split_spans,
                 keyterms: Vec::new(),
                 echo: None,
@@ -3206,6 +3392,8 @@ impl Transcriber for PrimaryHttpTranscriber {
                 speaker: None,
                 words,
                 agreement_score: None,
+                confidence_score: None,
+                flag_reasons: Vec::new(),
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
@@ -3493,6 +3681,8 @@ impl Transcriber for SecondaryHttpTranscriber {
                 speaker: None,
                 words,
                 agreement_score: None,
+                confidence_score: None,
+                flag_reasons: Vec::new(),
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
@@ -3565,6 +3755,8 @@ impl Transcriber for SecondaryHttpTranscriber {
                 speaker: None,
                 words,
                 agreement_score: None,
+                confidence_score: None,
+                flag_reasons: Vec::new(),
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
@@ -3951,6 +4143,8 @@ mod tests {
                         estimated: false,
                     }],
                     agreement_score: None,
+                    confidence_score: None,
+                    flag_reasons: Vec::new(),
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
@@ -4156,6 +4350,8 @@ mod tests {
             text: "hello world".into(),
             speaker: None,
             agreement_score: None,
+            confidence_score: None,
+            flag_reasons: Vec::new(),
             flagged_for_review: false,
             contested_spans: Vec::new(),
             words: vec![
@@ -4221,6 +4417,8 @@ mod tests {
                 },
             ],
             agreement_score: None,
+            confidence_score: None,
+            flag_reasons: Vec::new(),
             flagged_for_review: false,
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
@@ -4275,6 +4473,8 @@ mod tests {
                 },
             ],
             agreement_score: None,
+            confidence_score: None,
+            flag_reasons: Vec::new(),
             flagged_for_review: false,
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
@@ -4323,6 +4523,8 @@ mod tests {
             speaker: None,
             words,
             agreement_score: Some(0.5),
+            confidence_score: None,
+            flag_reasons: Vec::new(),
             flagged_for_review: true,
             contested_spans: vec![
                 ContestedSpan {
@@ -4433,6 +4635,8 @@ mod tests {
                 },
             ],
             agreement_score: None,
+            confidence_score: None,
+            flag_reasons: Vec::new(),
             flagged_for_review: false,
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
@@ -4469,6 +4673,8 @@ mod tests {
             speaker: None,
             words: Vec::new(),
             agreement_score: None,
+            confidence_score: None,
+            flag_reasons: Vec::new(),
             flagged_for_review: false,
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
@@ -5191,6 +5397,8 @@ mod tests {
                         estimated: false,
                     }],
                     agreement_score: None,
+                    confidence_score: None,
+                    flag_reasons: Vec::new(),
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
@@ -5399,6 +5607,8 @@ mod tests {
                     speaker: None,
                     words: Vec::new(),
                     agreement_score: None,
+                    confidence_score: None,
+                    flag_reasons: Vec::new(),
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
@@ -5556,6 +5766,8 @@ mod tests {
                         estimated: false,
                     }],
                     agreement_score: None,
+                    confidence_score: None,
+                    flag_reasons: Vec::new(),
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
@@ -5753,6 +5965,8 @@ mod tests {
                     speaker: None,
                     words,
                     agreement_score: None,
+                    confidence_score: None,
+                    flag_reasons: Vec::new(),
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
@@ -5934,6 +6148,116 @@ mod tests {
             TertiaryHttpTranscriber::new("http://example.test").supported_languages(),
             Some(PARAKEET_LANGUAGES)
         );
+    }
+
+    struct LowConfidenceTranscriber;
+
+    #[async_trait::async_trait]
+    impl Transcriber for LowConfidenceTranscriber {
+        async fn transcribe(
+            &self,
+            _audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<Transcript, TranscribeError> {
+            Ok(Transcript {
+                status: TranscriptStatus::Final,
+                language: Some("en".into()),
+                utterances: vec![Utterance {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: 1_000,
+                    text: "hello brave world".into(),
+                    speaker: None,
+                    words: vec![
+                        Word {
+                            id: uuid::Uuid::new_v4(),
+                            start_ms: 0,
+                            end_ms: 300,
+                            text: "hello".into(),
+                            confidence: Some(0.95),
+                            estimated: false,
+                        },
+                        Word {
+                            id: uuid::Uuid::new_v4(),
+                            start_ms: 300,
+                            end_ms: 600,
+                            text: "brave".into(),
+                            confidence: Some(0.2),
+                            estimated: false,
+                        },
+                        Word {
+                            id: uuid::Uuid::new_v4(),
+                            start_ms: 600,
+                            end_ms: 900,
+                            text: "world".into(),
+                            confidence: Some(0.2),
+                            estimated: false,
+                        },
+                    ],
+                    agreement_score: None,
+                    confidence_score: None,
+                    flagged_for_review: false,
+                    flag_reasons: Vec::new(),
+                    contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
+                    language: Some("en".into()),
+                    language_confidence: Some(1.0),
+                    language_source: Some(LanguageSource::Detected),
+                }],
+                model_provenance: vec![ModelProvenance {
+                    model: "qwen3-asr".into(),
+                    version: "1.7b".into(),
+                    purpose: ModelPurpose::Asr,
+                    status: ModelStatus::Succeeded,
+                    error: None,
+                    manifest_id: None,
+                }],
+                skipped_speaker_ids: Vec::new(),
+                warnings: Vec::new(),
+                languages: Vec::new(),
+            })
+        }
+
+        fn models(&self) -> Vec<ModelInfo> {
+            vec![ModelInfo::new("qwen3-asr", "1.7b")]
+        }
+    }
+
+    #[tokio::test]
+    async fn review_flag_wrapper_flags_direct_single_model_output() {
+        let transcriber = ReviewFlagTranscriber::new(
+            Box::new(LowConfidenceTranscriber),
+            ConfidenceConfig::default(),
+        );
+        let audio = AudioInput {
+            bytes: &[],
+            media_type: "audio/wav",
+        };
+        let result = transcriber
+            .transcribe(audio, &TranscribePolicy::default())
+            .await
+            .unwrap();
+        let utterance = &result.utterances[0];
+        assert_eq!(utterance.agreement_score, None);
+        assert!(utterance.confidence_score.unwrap() < 0.6);
+        assert!(utterance.flagged_for_review);
+        assert_eq!(
+            utterance.flag_reasons,
+            vec![sap_domain::FlagReason::LowWordConfidence]
+        );
+        assert_eq!(utterance.contested_spans.len(), 1);
+
+        let lenient = transcriber
+            .transcribe(
+                audio,
+                &TranscribePolicy {
+                    qa_flag_threshold: Some(0.1),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!lenient.utterances[0].flagged_for_review);
     }
 
     #[test]
@@ -6141,6 +6465,8 @@ mod tests {
                         estimated: false,
                     }],
                     agreement_score: None,
+                    confidence_score: None,
+                    flag_reasons: Vec::new(),
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
@@ -6369,6 +6695,8 @@ mod tests {
                 speaker: None,
                 words: Vec::new(),
                 agreement_score: None,
+                confidence_score: None,
+                flag_reasons: Vec::new(),
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
@@ -6485,6 +6813,8 @@ mod tests {
                     speaker: None,
                     words: Vec::new(),
                     agreement_score: None,
+                    confidence_score: None,
+                    flag_reasons: Vec::new(),
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
@@ -6610,6 +6940,8 @@ mod tests {
                 },
             ],
             agreement_score: None,
+            confidence_score: None,
+            flag_reasons: Vec::new(),
             flagged_for_review: false,
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
@@ -7053,6 +7385,8 @@ mod tests {
             speaker: None,
             words: Vec::new(),
             agreement_score: None,
+            confidence_score: None,
+            flag_reasons: Vec::new(),
             flagged_for_review: false,
             contested_spans: Vec::new(),
             keyterms: vec![sap_domain::KeytermMatch {
@@ -7076,6 +7410,8 @@ mod tests {
             speaker: None,
             words: Vec::new(),
             agreement_score: None,
+            confidence_score: None,
+            flag_reasons: Vec::new(),
             flagged_for_review: false,
             contested_spans: Vec::new(),
             keyterms: vec![sap_domain::KeytermMatch {

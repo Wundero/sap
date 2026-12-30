@@ -42,6 +42,8 @@ Usage:
   sap-asr-eval merge-ceiling --corpus <manifest.json> --run <run.json> \
 [--data-dir <directory>] [--split test|dev|all] [--json] [--strict] [filters]
   sap-asr-eval rescore  --run <run.json> --models <models.json> --output <run.json> [--strict]
+  sap-asr-eval review-report --corpus <manifest.json> --run <run.json> \
+[--data-dir <directory>] [--split dev|test|all] [--thresholds <values>] [--json] [--strict]
   sap-asr-eval live-bench --audio <file.wav> --url <ws://model/stream> \
 [--language <code>] [--chunk-ms <ms>] [--token <token>] [--realtime] \
 [--output <report.json>] [--json]
@@ -69,6 +71,7 @@ pub async fn execute(args: &[String]) -> Result<String, String> {
         "compare" => compare_command(rest),
         "merge-ceiling" => merge_ceiling_command(rest),
         "rescore" => rescore_command(rest),
+        "review-report" => review_report_command(rest),
         "live-bench" => live_bench_command(rest).await,
         "help" | "--help" | "-h" => Ok(USAGE.into()),
         other => Err(format!("unknown command {other:?}\n{USAGE}")),
@@ -607,6 +610,61 @@ fn rescore_command(args: &[String]) -> Result<String, String> {
             .map_or(0, |items| items.len()),
         rescored.models.len()
     ))
+}
+
+fn review_report_command(args: &[String]) -> Result<String, String> {
+    let parsed = parse(
+        args,
+        &["--corpus", "--run", "--data-dir", "--split", "--thresholds"],
+        &["--json", "--strict"],
+    )?;
+    let mut corpus =
+        Corpus::load(parsed.required("--corpus")?).map_err(|error| error.to_string())?;
+    if let Some(data_dir) = parsed.optional("--data-dir") {
+        corpus = corpus
+            .resolve_references(data_dir)
+            .map_err(|error| error.to_string())?;
+    }
+    let run: RunRecord = read_json(parsed.required("--run")?)?;
+    let split = parse_split(parsed.optional("--split").unwrap_or("dev"))?;
+    let thresholds = parsed
+        .optional("--thresholds")
+        .map(|value| {
+            value
+                .split(',')
+                .filter(|entry| !entry.trim().is_empty())
+                .map(|entry| {
+                    entry
+                        .trim()
+                        .parse::<f64>()
+                        .map_err(|error| format!("invalid threshold {entry:?}: {error}"))
+                })
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
+    if let Some(values) = &thresholds
+        && (values.is_empty() || values.iter().any(|value| !(0.0..=1.0).contains(value)))
+    {
+        return Err("thresholds must be numbers in [0, 1]".into());
+    }
+    let report = crate::review::build_review_report(
+        &corpus,
+        &run,
+        split,
+        thresholds.as_deref(),
+        parsed.has_flag("--strict"),
+    )
+    .map_err(|error| error.to_string())?;
+    if parsed.flags.contains("--json") {
+        serde_json::to_string_pretty(&report)
+            .map(|mut text| {
+                text.push('\n');
+                text
+            })
+            .map_err(|error| error.to_string())
+    } else {
+        Ok(report.render_text())
+    }
 }
 
 async fn live_bench_command(args: &[String]) -> Result<String, String> {

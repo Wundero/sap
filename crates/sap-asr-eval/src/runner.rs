@@ -9,10 +9,11 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use sap_domain::{Transcript, TranscriptStatus, Utterance, Word};
 use sap_processing::{
-    AudioInput, ChunkedTranscriber, DiarizationTurn, Diarizer, HttpDiarizer, MultiModelTranscriber,
-    PARAKEET_LANGUAGES, PrimaryHttpTranscriber, QWEN3_LANGUAGES, SecondaryHttpTranscriber,
-    TertiaryHttpTranscriber, TranscribeError, TranscribePolicy, Transcriber, WHISPER_LANGUAGES,
-    WeightedHypothesis, audio_duration_ms, rover_vote_hypotheses,
+    AudioInput, ChunkedTranscriber, ConfidenceConfig, DiarizationTurn, Diarizer, HttpDiarizer,
+    MultiModelTranscriber, PARAKEET_LANGUAGES, PrimaryHttpTranscriber, QWEN3_LANGUAGES,
+    ReviewFlagTranscriber, SecondaryHttpTranscriber, TertiaryHttpTranscriber, TranscribeError,
+    TranscribePolicy, Transcriber, WHISPER_LANGUAGES, WeightedHypothesis, audio_duration_ms,
+    rover_vote_hypotheses,
 };
 use serde::{Deserialize, Serialize};
 
@@ -957,8 +958,12 @@ pub async fn run_with_transcribers_options(
                     languages: spec.languages.clone(),
                     item_languages: item_languages.clone(),
                 });
+                let reviewed = Box::new(ReviewFlagTranscriber::new(
+                    guarded,
+                    ConfidenceConfig::default(),
+                ));
                 weighted.push((
-                    Box::new(RecordingTranscriber::new(guarded, capture.clone()))
+                    Box::new(RecordingTranscriber::new(reviewed, capture.clone()))
                         as Box<dyn Transcriber>,
                     spec.weight,
                 ));
@@ -1594,6 +1599,8 @@ fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
             speaker: None,
             words,
             agreement_score: None,
+            confidence_score: None,
+            flag_reasons: Vec::new(),
             flagged_for_review: false,
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
@@ -1819,6 +1826,8 @@ mod tests {
                     speaker: None,
                     words,
                     agreement_score: None,
+                    confidence_score: None,
+                    flag_reasons: Vec::new(),
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
@@ -1871,6 +1880,8 @@ mod tests {
                         estimated: false,
                     }],
                     agreement_score: None,
+                    confidence_score: None,
+                    flag_reasons: Vec::new(),
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),

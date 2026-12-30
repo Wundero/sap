@@ -14,6 +14,7 @@ pub mod merge_ceiling;
 pub mod metrics;
 pub mod normalize;
 pub mod report;
+pub mod review;
 pub mod runner;
 pub mod score;
 pub mod stats;

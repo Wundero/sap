@@ -6,8 +6,8 @@ use std::sync::Arc;
 use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
 use sap_cluster::{ModelPolicy, ReplicaCount};
 use sap_processing::{
-    ComplianceLevel, CompliancePolicy, DeploymentCompliance, ModelRegistry, PipelineSpec,
-    S3WeightConfig, ValidatedPipeline,
+    ComplianceLevel, CompliancePolicy, ConfidenceConfig, DeploymentCompliance, ModelRegistry,
+    PipelineSpec, S3WeightConfig, ValidatedPipeline,
 };
 use serde::Deserialize;
 
@@ -30,6 +30,7 @@ pub struct Config {
     pub asr_window_ms: u64,
     pub qa_flag_threshold: f64,
     pub echo: sap_processing::EchoConfig,
+    pub confidence: ConfidenceConfig,
     pub diarization: Option<DiarizationBackendConfig>,
     pub embedding_url: Option<String>,
     pub embedding_model: Option<String>,
@@ -410,11 +411,22 @@ struct WorkerConfig {
     echo_min_envelope_correlation: Option<f32>,
     echo_min_text_similarity: Option<f32>,
     echo_text_window_ms: Option<u64>,
+    confidence: Option<ConfidenceConfig>,
     diarization_url: Option<String>,
     id: Option<String>,
     concurrency: Option<usize>,
     rolling_correction_concurrency: Option<usize>,
     queues: Option<Vec<String>>,
+}
+
+fn build_confidence(
+    configured: Option<ConfidenceConfig>,
+    qa_flag_threshold: f64,
+) -> Result<ConfidenceConfig, String> {
+    let mut confidence = configured.unwrap_or_default();
+    confidence.default.threshold = qa_flag_threshold;
+    confidence.validate()?;
+    Ok(confidence)
 }
 
 impl Config {
@@ -584,6 +596,7 @@ impl Config {
                 .unwrap_or(echo_defaults.text_window_ms),
         };
         echo.validate()?;
+        let confidence = build_confidence(file.worker.confidence, qa_flag_threshold)?;
         let diarization_backend = env_nonempty("SAP_DIARIZATION_BACKEND")
             .or(file.diarization.backend)
             .unwrap_or_else(|| "http".into());
@@ -684,6 +697,7 @@ impl Config {
             asr_window_ms,
             qa_flag_threshold,
             echo,
+            confidence,
             diarization,
             embedding_url,
             embedding_model,
@@ -1882,6 +1896,45 @@ sha256 = "{}"
         assert_eq!(config.worker.echo_min_envelope_correlation, Some(0.75));
         assert_eq!(config.worker.echo_min_text_similarity, Some(0.85));
         assert_eq!(config.worker.echo_text_window_ms, Some(800));
+    }
+
+    #[test]
+    fn parses_per_model_confidence_calibration_and_rejects_invalid_ranges() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [worker]
+            qa_flag_threshold = 0.65
+
+            [worker.confidence.models."qwen3-asr"]
+            threshold = 0.6
+            low_word_confidence = 0.5
+            max_repetition_ratio = 0.25
+
+            [worker.confidence.models."whisper-large-v3"]
+            word_confidence_available = false
+            "#,
+        )
+        .unwrap();
+        let confidence = build_confidence(config.worker.confidence, 0.65).unwrap();
+        let qwen = confidence.calibration_for("qwen3-asr");
+        assert!((qwen.threshold - 0.6).abs() < 1e-9);
+        assert!((qwen.low_word_confidence - 0.5).abs() < 1e-9);
+        assert!((qwen.max_repetition_ratio - 0.25).abs() < 1e-9);
+        assert!(
+            !confidence
+                .calibration_for("whisper-large-v3")
+                .word_confidence_available
+        );
+        assert!((confidence.calibration_for("other").threshold - 0.65).abs() < 1e-9);
+
+        let invalid: FileConfig = toml::from_str(
+            r#"
+            [worker.confidence.models."qwen3-asr"]
+            threshold = 1.5
+            "#,
+        )
+        .unwrap();
+        assert!(build_confidence(invalid.worker.confidence, 0.7).is_err());
     }
 
     #[test]

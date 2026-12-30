@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""Checks for ARM image selection, CI coverage, chart placement, and docs."""
+
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+INSTALLER = ROOT / "scripts" / "install-sherpa-onnx.sh"
+
+X64_URL = (
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/"
+    "sherpa-onnx-v2.0.4-linux-x64-shared-lib.tar.bz2"
+)
+X64_SHA256 = "aa6c181dc00285bb56ad0c9d7dcce77e536d44e265f96cb87da29cc8761ab242"
+ARM64_URL = (
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/"
+    "sherpa-onnx-v2.0.4-linux-aarch64-shared-cpu-lib.tar.bz2"
+)
+ARM64_SHA256 = "1d2aa0aa974438cca101bb7cbf54995bf305ac0f6992d058f2b3fe29b5c2008c"
+
+
+def run_installer(args, env=None):
+    merged = os.environ.copy()
+    merged.update(env or {})
+    return subprocess.run(
+        [str(INSTALLER), *args],
+        capture_output=True,
+        text=True,
+        env=merged,
+        check=False,
+    )
+
+
+class InstallerTests(unittest.TestCase):
+    def test_print_maps_arch_aliases_to_release_assets(self):
+        self.assertTrue(INSTALLER.exists(), "installer script is missing")
+        cases = {
+            "amd64": (X64_URL, X64_SHA256),
+            "x86_64": (X64_URL, X64_SHA256),
+            "arm64": (ARM64_URL, ARM64_SHA256),
+            "aarch64": (ARM64_URL, ARM64_SHA256),
+        }
+        for arch, expected in cases.items():
+            with self.subTest(arch=arch):
+                result = run_installer(["--print"], {"SHERPA_ONNX_ARCH": arch})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip().splitlines(), list(expected))
+
+    def test_rejects_unsupported_architecture(self):
+        self.assertTrue(INSTALLER.exists(), "installer script is missing")
+        result = run_installer(["--print"], {"SHERPA_ONNX_ARCH": "riscv64"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unsupported architecture", result.stderr)
+
+    def test_checksum_mismatch_fails_before_extracting(self):
+        self.assertTrue(INSTALLER.exists(), "installer script is missing")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            fake_curl = bin_dir / "curl"
+            fake_curl.write_text(
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                "out=''\n"
+                "while [ $# -gt 0 ]; do\n"
+                "  if [ \"$1\" = '-o' ]; then shift; out=\"$1\"; fi\n"
+                "  shift\n"
+                "done\n"
+                "printf 'wrong bytes' > \"$out\"\n"
+            )
+            fake_curl.chmod(0o755)
+            dest = root / "sherpa"
+            result = run_installer(
+                [str(dest)],
+                {
+                    "PATH": f"{bin_dir}:{os.environ['PATH']}",
+                    "SHERPA_ONNX_ARCH": "amd64",
+                },
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("FAILED", result.stdout + result.stderr)
+            self.assertFalse(dest.exists())
+
+
+class DockerfileTests(unittest.TestCase):
+    def test_cpu_model_dockerfiles_use_shared_installer(self):
+        for service in ("onnx-whisper", "onnx-parakeet", "onnx-diarization"):
+            with self.subTest(service=service):
+                text = (ROOT / "services" / service / "Dockerfile").read_text()
+                self.assertIn("ARG TARGETARCH", text)
+                self.assertIn("install-sherpa-onnx.sh", text)
+                self.assertNotIn("linux-x64-shared-lib.tar.bz2", text)
+                self.assertNotIn("target-cpu=native", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

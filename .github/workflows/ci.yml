@@ -95,16 +95,7 @@ jobs:
         run: cargo fmt -p sap-domain -p sap-store -p sap-worker -p sap-processing -p sap-audio-store -p sap-cluster -p sap-server -p sap-candle -p sap-tinyasr -- --check
       - name: Install sherpa-onnx shared libraries
         run: |
-          case "$(uname -m)" in
-            x86_64) asset="sherpa-onnx-v2.0.4-linux-x64-shared-lib.tar.bz2" ;;
-            aarch64) asset="sherpa-onnx-v2.0.4-linux-aarch64-shared-cpu-lib.tar.bz2" ;;
-            *) echo "unsupported architecture: $(uname -m)" >&2; exit 1 ;;
-          esac
-          curl -fsSL -o /tmp/sherpa-onnx.tar.bz2 \
-            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/$asset"
-          sudo mkdir -p /opt/sherpa-onnx
-          sudo tar -xjf /tmp/sherpa-onnx.tar.bz2 -C /opt/sherpa-onnx --strip-components=1
-          rm /tmp/sherpa-onnx.tar.bz2
+          sudo env SHERPA_ONNX_ARCH="$(uname -m)" "$PWD/scripts/install-sherpa-onnx.sh" /opt/sherpa-onnx
           echo "SHERPA_ONNX_LIB_DIR=/opt/sherpa-onnx/lib" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=/opt/sherpa-onnx/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
       # Compile all platform tests once with clippy-driver so later test steps reuse the binaries.

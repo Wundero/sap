@@ -7,11 +7,10 @@ COPY . .
 RUN cargo chef prepare --recipe-path recipe.json
 
 FROM chef AS builder
-RUN curl -fsSL -o /tmp/sherpa-onnx.tar.bz2 \
-        "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-linux-x64-shared-lib.tar.bz2" \
-    && mkdir -p /opt/sherpa-onnx \
-    && tar -xjf /tmp/sherpa-onnx.tar.bz2 -C /opt/sherpa-onnx --strip-components=1 \
-    && rm /tmp/sherpa-onnx.tar.bz2
+ARG TARGETARCH
+COPY scripts/install-sherpa-onnx.sh /usr/local/bin/install-sherpa-onnx.sh
+RUN chmod +x /usr/local/bin/install-sherpa-onnx.sh \
+    && SHERPA_ONNX_ARCH="$TARGETARCH" /usr/local/bin/install-sherpa-onnx.sh /opt/sherpa-onnx
 ENV SHERPA_ONNX_LIB_DIR=/opt/sherpa-onnx/lib
 
 COPY --from=planner /app/recipe.json recipe.json

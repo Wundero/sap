@@ -57,6 +57,8 @@ pub struct Config {
     pub compliance: DeploymentCompliance,
     pub audit: AuditConfig,
     pub cluster: Option<ClusterConfig>,
+    pub gpu_worker: GpuWorkerConfig,
+    pub health_bind: Option<SocketAddr>,
 }
 
 /// Cluster membership and placement settings for this node.
@@ -171,6 +173,45 @@ impl AuditSinkConfig {
     }
 }
 
+/// Crash-isolated shared GPU worker settings.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GpuWorkerConfig {
+    /// Default compute backend requested from `transcribe-cpp` (`auto`, `cpu`, `cuda`, ...).
+    pub backend: String,
+    /// Optional exact device selector.
+    pub device: Option<String>,
+    /// Shared child for all models or one child per model.
+    pub isolation: sap_gpu_worker::IsolationMode,
+    /// Child startup and model load timeout in seconds.
+    pub load_timeout_seconds: u64,
+    /// Per-request transcribe timeout in seconds.
+    pub transcribe_timeout_seconds: u64,
+    /// Consecutive child crashes before the circuit breaker opens.
+    pub max_consecutive_crashes: u32,
+    /// Maximum crashes attributed to one clip before it fails without retry.
+    pub max_clip_crashes: u32,
+    /// Delay before restarting a crashed child.
+    pub restart_backoff_ms: u64,
+    /// Optional GPU memory override in MiB for startup fit validation.
+    pub gpu_memory_mb: Option<u64>,
+}
+
+impl Default for GpuWorkerConfig {
+    fn default() -> Self {
+        Self {
+            backend: "auto".into(),
+            device: None,
+            isolation: sap_gpu_worker::IsolationMode::Shared,
+            load_timeout_seconds: 300,
+            transcribe_timeout_seconds: 120,
+            max_consecutive_crashes: 3,
+            max_clip_crashes: 2,
+            restart_backoff_ms: 100,
+            gpu_memory_mb: None,
+        }
+    }
+}
+
 /// Validated model registry and pipeline configuration for this node.
 #[derive(Clone)]
 pub struct ModelPipelineConfig {
@@ -193,7 +234,10 @@ pub struct ModelPipelineConfig {
     /// Loudness second-check thresholds used when earshot finds no speech.
     pub speech_second_check: LoudnessConfig,
     /// Whether invented model output filters run on raw segments.
-    pub filter_invented_text: bool,
+    pub filter_invented_text: bool,    /// Shared GPU worker child settings.
+    pub gpu_worker: GpuWorkerConfig,
+    /// Whether this process runs the worker role (GPU memory preflight applies).
+    pub worker_role: bool,
 }
 
 /// Diarization backend selected in configuration.
@@ -258,6 +302,8 @@ struct FileConfig {
     pipeline: Option<PipelineSpec>,
     #[serde(default)]
     cluster: ClusterFileConfig,
+    #[serde(default)]
+    gpu_worker: GpuWorkerFileConfig,
 }
 
 #[derive(Default, Deserialize)]
@@ -299,8 +345,22 @@ struct ModelsConfig {
 #[derive(Default, Deserialize)]
 struct ServerConfig {
     bind: Option<String>,
+    health_bind: Option<String>,
     roles: Option<Vec<String>>,
     shutdown_timeout_seconds: Option<u64>,
+}
+
+#[derive(Default, Deserialize)]
+struct GpuWorkerFileConfig {
+    backend: Option<String>,
+    device: Option<String>,
+    isolation: Option<String>,
+    load_timeout_seconds: Option<u64>,
+    transcribe_timeout_seconds: Option<u64>,
+    max_consecutive_crashes: Option<u32>,
+    max_clip_crashes: Option<u32>,
+    restart_backoff_ms: Option<u64>,
+    gpu_memory_mb: Option<u64>,
 }
 
 #[derive(Default, Deserialize)]
@@ -538,6 +598,18 @@ impl Config {
         if !api && !worker {
             return Err("roles must include api and/or worker".into());
         }
+        let health_bind = match env_nonempty("SAP_HEALTH_BIND").or(file.server.health_bind) {
+            Some(value) => Some(
+                value
+                    .parse::<SocketAddr>()
+                    .map_err(|error| format!("invalid health_bind/SAP_HEALTH_BIND: {error}"))?,
+            ),
+            None => None,
+        };
+        if api && health_bind == Some(bind) {
+            return Err("health_bind/SAP_HEALTH_BIND must differ from the API bind address".into());
+        }
+        let gpu_worker = build_gpu_worker(file.gpu_worker)?;
         let embedding_url = env_nonempty("SAP_EMBEDDING_URL").or(file.embedding.url);
         let embedding_model = env_nonempty("SAP_EMBEDDING_MODEL").or(file.embedding.model);
         let tts_primary_url = env_nonempty("SAP_TTS_PRIMARY_URL").or(file.tts.primary_url);
@@ -705,6 +777,8 @@ impl Config {
         )?;
         if let Some(model_pipeline) = &mut model_pipeline {
             model_pipeline.filter_invented_text = filter_invented_text;
+            model_pipeline.gpu_worker = gpu_worker.clone();
+            model_pipeline.worker_role = worker;
         }
         let cluster = build_cluster_config(file.cluster)?;
         if worker
@@ -782,6 +856,8 @@ impl Config {
             compliance,
             audit,
             cluster,
+            gpu_worker,
+            health_bind,
         })
     }
 }
@@ -1099,6 +1175,71 @@ fn nonempty(value: Option<String>) -> Option<String> {
     value.filter(|value| !value.is_empty())
 }
 
+fn build_gpu_worker(config: GpuWorkerFileConfig) -> Result<GpuWorkerConfig, String> {
+    let defaults = GpuWorkerConfig::default();
+    let backend = env_nonempty("SAP_GPU_BACKEND")
+        .or(config.backend)
+        .unwrap_or(defaults.backend);
+    let backend = backend.trim().to_ascii_lowercase();
+    match backend.as_str() {
+        "auto" | "cpu" | "cuda" | "vulkan" | "metal" | "rocm" | "cpu_accel" | "cpu-accel" => {}
+        other => {
+            return Err(format!(
+                "unknown SAP_GPU_BACKEND/gpu_worker.backend '{other}'; expected auto, cpu, cuda, vulkan, metal, or rocm"
+            ));
+        }
+    }
+    let device = env_nonempty("SAP_GPU_DEVICE").or(config.device);
+    let isolation_value = env_nonempty("SAP_GPU_ISOLATION")
+        .or(config.isolation)
+        .unwrap_or_else(|| "shared".into());
+    let isolation = isolation_value
+        .parse::<sap_gpu_worker::IsolationMode>()
+        .map_err(|error| format!("invalid SAP_GPU_ISOLATION/gpu_worker.isolation: {error}"))?;
+    let load_timeout_seconds = env_parse("SAP_GPU_LOAD_TIMEOUT_SECONDS")?
+        .or(config.load_timeout_seconds)
+        .unwrap_or(defaults.load_timeout_seconds);
+    if load_timeout_seconds == 0 {
+        return Err("gpu_worker.load_timeout_seconds must be at least 1".into());
+    }
+    let transcribe_timeout_seconds = env_parse("SAP_GPU_TRANSCRIBE_TIMEOUT_SECONDS")?
+        .or(config.transcribe_timeout_seconds)
+        .unwrap_or(defaults.transcribe_timeout_seconds);
+    if transcribe_timeout_seconds == 0 {
+        return Err("gpu_worker.transcribe_timeout_seconds must be at least 1".into());
+    }
+    let max_consecutive_crashes = env_parse("SAP_GPU_MAX_CONSECUTIVE_CRASHES")?
+        .or(config.max_consecutive_crashes)
+        .unwrap_or(defaults.max_consecutive_crashes);
+    if max_consecutive_crashes == 0 {
+        return Err("gpu_worker.max_consecutive_crashes must be at least 1".into());
+    }
+    let max_clip_crashes = env_parse("SAP_GPU_MAX_CLIP_CRASHES")?
+        .or(config.max_clip_crashes)
+        .unwrap_or(defaults.max_clip_crashes);
+    if max_clip_crashes < 2 {
+        return Err("gpu_worker.max_clip_crashes must be at least 2".into());
+    }
+    let restart_backoff_ms = env_parse("SAP_GPU_RESTART_BACKOFF_MS")?
+        .or(config.restart_backoff_ms)
+        .unwrap_or(defaults.restart_backoff_ms);
+    let gpu_memory_mb = env_parse("SAP_GPU_MEMORY_MB")?.or(config.gpu_memory_mb);
+    if gpu_memory_mb == Some(0) {
+        return Err("gpu_worker.gpu_memory_mb must be greater than zero".into());
+    }
+    Ok(GpuWorkerConfig {
+        backend,
+        device,
+        isolation,
+        load_timeout_seconds,
+        transcribe_timeout_seconds,
+        max_consecutive_crashes,
+        max_clip_crashes,
+        restart_backoff_ms,
+        gpu_memory_mb,
+    })
+}
+
 fn build_model_pipeline(
     models: ModelsConfig,
     pipeline: Option<PipelineSpec>,
@@ -1181,7 +1322,8 @@ fn build_model_pipeline(
         window_ms,
         confidence,
         speech_second_check,
-        filter_invented_text: true,
+        filter_invented_text: true,        gpu_worker: GpuWorkerConfig::default(),
+        worker_role: false,
     }))
 }
 
@@ -2154,5 +2296,61 @@ asr = [{ model = "asr", url = "http://sidecar:9000" }]
             assert_eq!(pipeline.cache_dir, directory.join("weights"));
         }
         let _ = std::fs::remove_dir_all(directory);
+    }
+    #[test]
+    fn parses_gpu_worker_configuration_and_rejects_bad_values() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [gpu_worker]
+            backend = "cuda"
+            device = "cuda:0"
+            isolation = "per_model"
+            load_timeout_seconds = 400
+            transcribe_timeout_seconds = 90
+            max_consecutive_crashes = 5
+            max_clip_crashes = 2
+            restart_backoff_ms = 250
+            gpu_memory_mb = 24576
+            "#,
+        )
+        .unwrap();
+        let parsed = build_gpu_worker(config.gpu_worker).unwrap();
+        assert_eq!(parsed.backend, "cuda");
+        assert_eq!(parsed.device.as_deref(), Some("cuda:0"));
+        assert_eq!(parsed.isolation, sap_gpu_worker::IsolationMode::PerModel);
+        assert_eq!(parsed.load_timeout_seconds, 400);
+        assert_eq!(parsed.transcribe_timeout_seconds, 90);
+        assert_eq!(parsed.max_consecutive_crashes, 5);
+        assert_eq!(parsed.restart_backoff_ms, 250);
+        assert_eq!(parsed.gpu_memory_mb, Some(24_576));
+
+        let defaults = build_gpu_worker(GpuWorkerFileConfig::default()).unwrap();
+        assert_eq!(defaults, GpuWorkerConfig::default());
+        for (bad, needle) in [
+            (
+                GpuWorkerFileConfig {
+                    backend: Some("tpu".into()),
+                    ..Default::default()
+                },
+                "unknown SAP_GPU_BACKEND",
+            ),
+            (
+                GpuWorkerFileConfig {
+                    isolation: Some("nonsense".into()),
+                    ..Default::default()
+                },
+                "isolation",
+            ),
+            (
+                GpuWorkerFileConfig {
+                    max_clip_crashes: Some(1),
+                    ..Default::default()
+                },
+                "max_clip_crashes",
+            ),
+        ] {
+            let error = build_gpu_worker(bad).unwrap_err();
+            assert!(error.contains(needle), "{error}");
+        }
     }
 }

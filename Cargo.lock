@@ -4976,6 +4976,7 @@ dependencies = [
  "sap-cluster",
  "sap-cpu",
  "sap-domain",
+ "sap-gpu-worker",
  "sap-processing",
  "sap-store",
  "sap-tinyasr",

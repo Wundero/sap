@@ -98,6 +98,9 @@ fn record_for_binding(
     if let Some(window_ms) = window_ms {
         parameters.insert("window_ms".into(), json!(window_ms));
     }
+    if let Some(precision) = &binding.precision {
+        parameters.insert("precision".into(), json!(precision));
+    }
     NewModelAuditRecord {
         session_id,
         job_id,
@@ -798,8 +801,8 @@ pub async fn run_audit_retention(store: Store, retention_seconds: u64) {
 mod tests {
     use super::*;
     use sap_processing::{
-        BackendRegistry, ComplianceLevel, CompliancePolicy, ModelRegistry, PipelineSpec,
-        ValidatedPipeline,
+        BackendRegistry, ComplianceLevel, CompliancePolicy, ModelManifest, ModelRegistry,
+        PipelineSpec, ValidatedPipeline,
     };
 
     fn manifest_toml(id: &str, stages: &str, level: &str) -> String {
@@ -1121,4 +1124,48 @@ model = "aligner-es"
             None
         );
     }
+
+    #[test]
+    fn audit_records_include_exact_precision_for_transcribe_cpp_models() {
+        let manifest = ModelManifest::parse(
+            r#"
+schema = 1
+id = "qwen3-asr"
+version = "1.7.0"
+precision = "q4_k_m"
+gpu_memory_mb = 8192
+backend = "transcribe_cpp"
+
+[capabilities]
+stages = ["asr"]
+
+[license]
+spdx = "Apache-2.0"
+commercial_use = "allowed"
+
+[weights]
+uri = "s3://models/qwen3-asr.gguf"
+sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+"#,
+        )
+        .unwrap();
+        let registry =
+            ModelRegistry::from_manifests(vec![manifest], CompliancePolicy::default()).unwrap();
+        let spec: PipelineSpec = toml::from_str("asr = [{ model = \"qwen3-asr\" }]").unwrap();
+        let backends = crate::backends::registry();
+        let pipeline = ValidatedPipeline::from_spec(&spec, &registry, &backends).unwrap();
+        let requirements = ComplianceRequirements::for_level(ComplianceLevel::Private);
+        let records = records_for_bindings(
+            &pipeline,
+            Some(30_000),
+            &requirements,
+            &json!({"language": "en"}),
+            &None,
+            None,
+            None,
+        );
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].model_id, "qwen3-asr");
+        assert_eq!(records[0].model_version, "1.7.0");
+        assert_eq!(records[0].parameters["precision"], "q4_k_m");    }
 }

@@ -85,9 +85,19 @@ fallback_url = "ws://onnx-parakeet:8084/stream" # multilingual streaming fallbac
 en = "ws://asr-live-fast-en:8080/stream"
 # es = "ws://asr-live-fast-es:8080/stream"
 
+[gpu_worker]
+backend = "auto" # auto | cpu | cuda | vulkan | metal | rocm
+# device = "cuda:0"
+isolation = "shared" # shared one child for all models, or per_model
+load_timeout_seconds = 300
+transcribe_timeout_seconds = 120
+max_consecutive_crashes = 3
+max_clip_crashes = 2
+restart_backoff_ms = 100
+# gpu_memory_mb = 24576 # override detected GPU memory for startup fit checks
+
 [worker]
 asr_url = "http://onnx-whisper:8081" # Whisper, weight 0.8
-asr_primary_url = "http://vllm-qwen3-asr:8000" # Qwen3-ASR, weight 1.0
 asr_tertiary_url = "http://onnx-parakeet:8084" # Parakeet, weight 1.0
 asr_window_ms = 30000
 qa_flag_threshold = 0.7 # default review threshold for agreement/confidence, 0..=1
@@ -154,7 +164,18 @@ audio_snippet_column = "audio"
 ```
 
 - `roles` is `api`, `worker`, or both. A local process can run both; production can deploy
-  the same binary twice.
+  the same binary twice. GPU speech models (`backend = "transcribe_cpp"` in manifests) run
+  in a child process started from the same `sap` binary as `sap gpu-child`; the worker
+  parent never calls the C++ library. Child crashes are retried clip-by-clip (a clip that
+  crashes twice fails without another retry), repeated crashes open a circuit breaker and
+  mark the node unhealthy, and a timeout kills a hung child. `[gpu_worker]` configures the
+  backend/device, `shared` or `per_model` isolation, timeouts, crash limits, and optional
+  GPU-memory override; `SAP_GPU_BACKEND`, `SAP_GPU_DEVICE`, `SAP_GPU_ISOLATION`,
+  `SAP_GPU_LOAD_TIMEOUT_SECONDS`, `SAP_GPU_TRANSCRIBE_TIMEOUT_SECONDS`,
+  `SAP_GPU_MAX_CONSECUTIVE_CRASHES`, `SAP_GPU_MAX_CLIP_CRASHES`,
+  `SAP_GPU_RESTART_BACKOFF_MS`, and `SAP_GPU_MEMORY_MB` override the matching file values.
+- Builds containing `gpu-transcribe` include the `transcribe-cpp` engine and `sap
+  gpu-child` mode. GPU release images are x86-only; CPU builds keep working without CUDA.
 - `[models]` and `[pipeline]` replace the fixed three-slot ASR wiring with TOML model
   manifests (immutable version, checksum, capabilities, licence, backend). `backend =
   "native"` runs supported models in-process through Candle (`architecture = "whisper"`)
@@ -344,7 +365,13 @@ audio_snippet_column = "audio"
 ## Authentication and application ownership
 
 - `GET /health` is the liveness probe and stays `200 ok`. `GET /ready` is the readiness
-  probe; it returns `200 ready` normally and `503 draining` as soon as shutdown starts.
+  probe; it returns `200 ready` normally, `503 draining` as soon as shutdown starts, and
+  `503 gpu worker unhealthy` when the GPU child circuit breaker is open. `GET /metrics`
+  exposes Prometheus metrics including `sap_gpu_healthy`,
+  `sap_gpu_model_ready{model,version,precision,backend}`, crash/restart counters, request
+  counters, and the last measured child restart duration. Set `SAP_HEALTH_BIND` (or
+  `server.health_bind`) on worker-only processes to expose the same `/health`, `/ready`,
+  and `/metrics` endpoints without the API role.
 - `SAP_AUTH_MODE` defaults to `api_key`; every `/v1/*` route except `/health` and `/ready` requires an
   `Authorization: Bearer` credential. `disabled` is accepted only with
   `SAP_ALLOW_INSECURE_LOCAL=1` and a loopback `SAP_BIND`.

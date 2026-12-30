@@ -234,6 +234,64 @@ impl GpuHealthSnapshot {
             .filter_map(|model| model.gpu_memory_mb)
             .fold(0, u64::saturating_add)
     }
+
+    /// Renders Prometheus text metrics covering each model, restarts, and crashes.
+    #[must_use]
+    pub fn prometheus_text(&self) -> String {
+        use std::fmt::Write as _;
+        let mut output = String::new();
+        output.push_str("# HELP sap_gpu_healthy Whether the GPU worker can serve work (1 healthy, 0 unhealthy).\n");
+        output.push_str("# TYPE sap_gpu_healthy gauge\n");
+        let _ = writeln!(output, "sap_gpu_healthy {}", u8::from(self.healthy));
+        output.push_str("# HELP sap_gpu_child_crashes_total Total GPU child process crashes.\n");
+        output.push_str("# TYPE sap_gpu_child_crashes_total counter\n");
+        let _ = writeln!(output, "sap_gpu_child_crashes_total {}", self.crashes_total);
+        output
+            .push_str("# HELP sap_gpu_child_restarts_total Total successful GPU child restarts.\n");
+        output.push_str("# TYPE sap_gpu_child_restarts_total counter\n");
+        let _ = writeln!(
+            output,
+            "sap_gpu_child_restarts_total {}",
+            self.restarts_total
+        );
+        output.push_str("# HELP sap_gpu_child_last_restart_seconds Duration of the last child restart including model reload.\n");
+        output.push_str("# TYPE sap_gpu_child_last_restart_seconds gauge\n");
+        let restart = self
+            .last_restart_seconds
+            .map_or_else(|| "NaN".to_owned(), |seconds| format!("{seconds:.6}"));
+        let _ = writeln!(output, "sap_gpu_child_last_restart_seconds {restart}");
+        output.push_str(
+            "# HELP sap_gpu_requests_total Total GPU transcription requests including retries.\n",
+        );
+        output.push_str("# TYPE sap_gpu_requests_total counter\n");
+        let _ = writeln!(output, "sap_gpu_requests_total {}", self.requests_total);
+        output.push_str("# HELP sap_gpu_failures_total Total failed GPU transcription requests.\n");
+        output.push_str("# TYPE sap_gpu_failures_total counter\n");
+        let _ = writeln!(output, "sap_gpu_failures_total {}", self.failures_total);
+        output.push_str(
+            "# HELP sap_gpu_model_ready Whether each configured GPU model is loaded and ready.\n",
+        );
+        output.push_str("# TYPE sap_gpu_model_ready gauge\n");
+        for model in self.models.values() {
+            let _ = writeln!(
+                output,
+                "sap_gpu_model_ready{{model=\"{}\",version=\"{}\",precision=\"{}\",backend=\"{}\"}} {}",
+                escape_label(&model.id),
+                escape_label(&model.version),
+                escape_label(&model.precision),
+                escape_label(&model.backend),
+                u8::from(model.loaded)
+            );
+        }
+        output
+    }
+}
+
+fn escape_label(value: &str) -> String {
+    value
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
 }
 
 /// Health/counter state guarded by a short synchronous lock.

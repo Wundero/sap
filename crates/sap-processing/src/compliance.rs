@@ -211,7 +211,9 @@ impl ComplianceDeclaration {
     pub fn resolve(self, backend: crate::registry::BackendKind) -> ModelCompliance {
         let in_process = matches!(
             backend,
-            crate::registry::BackendKind::Native | crate::registry::BackendKind::Onnx
+            crate::registry::BackendKind::Native
+                | crate::registry::BackendKind::Onnx
+                | crate::registry::BackendKind::TranscribeCpp
         );
         let level = self.level.unwrap_or(if in_process {
             ComplianceLevel::Local

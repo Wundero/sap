@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 use sap_cluster::ModelKey;
-use sap_domain::ModelPurpose;
+use sap_domain::ModelPurpose;use sap_gpu_worker::{GpuBackendFactory, GpuHealthSnapshot};
 use sap_processing::{
     AudioInput, BackendRegistry, BuiltPipeline, ComplianceRequirements, DeploymentCompliance,
     ModelBinding, ModelCache, ModelError, ModelInfo, ModelRegistry, StageStore, TranscribeError,
@@ -16,7 +16,7 @@ use sap_processing::{
 };
 use tokio::sync::{Mutex, RwLock};
 
-use crate::config::ModelPipelineConfig;
+use crate::config::{GpuWorkerConfig, ModelPipelineConfig};
 use crate::upload::sha256_hex;
 
 /// Holds the active immutable pipeline snapshot and observes manifest changes.
@@ -28,6 +28,7 @@ pub struct ModelPipelineRuntime {
     config: ModelPipelineConfig,
     cache: Arc<ModelCache>,
     backends: Arc<BackendRegistry>,
+    gpu_factory: Arc<GpuBackendFactory>,
     internal_token: Option<String>,
     current: RwLock<Option<Arc<BuiltPipeline>>>,
     permitted: RwLock<HashMap<ComplianceRequirements, (String, Arc<BuiltPipeline>)>>,
@@ -71,9 +72,13 @@ impl ModelPipelineRuntime {
         managed: bool,
     ) -> Result<Self, ModelError> {
         let cache = Arc::new(ModelCache::from_s3(&config.cache_dir, &config.s3)?);
-        let backends = Arc::new(crate::backends::registry());
+        let (backends, gpu_factory) = crate::backends::registry_with_gpu(&config.gpu_worker);
+        let backends = Arc::new(backends);
         let registry = ModelRegistry::load_paths(&config.manifests, config.compliance)?;
         let pipeline = ValidatedPipeline::from_spec(&config.spec, &registry, &backends)?;
+        if config.worker_role {
+            validate_gpu_memory(&pipeline, available_gpu_memory_mb(&config.gpu_worker))?;
+        }
         let stamp = manifest_stamp(&config.manifests)?;
         let (current, weights, loaded, supports_source) = if managed {
             (None, BTreeMap::new(), BTreeSet::new(), false)
@@ -102,6 +107,7 @@ impl ModelPipelineRuntime {
             config,
             cache,
             backends,
+            gpu_factory,
             internal_token,
             current: RwLock::new(current),
             permitted: RwLock::new(HashMap::new()),
@@ -345,6 +351,9 @@ impl ModelPipelineRuntime {
             };
             let pipeline =
                 ValidatedPipeline::from_spec(&self.config.spec, &registry, &self.backends)?;
+            if self.config.worker_role {
+                validate_gpu_memory(&pipeline, available_gpu_memory_mb(&self.config.gpu_worker))?;
+            }
             if self.managed {
                 let keep: BTreeSet<ModelKey> = self
                     .loaded
@@ -425,6 +434,23 @@ impl ModelPipelineRuntime {
                 ),
             }
         }
+    }
+
+    /// Returns GPU worker health for readiness checks, metrics, and cluster status.
+    #[must_use]
+    pub fn gpu_health(&self) -> GpuHealthSnapshot {
+        self.gpu_factory.supervisor().health_snapshot()
+    }
+
+    /// Returns Prometheus metrics for the configured GPU worker.
+    #[must_use]
+    pub fn gpu_metrics_text(&self) -> String {
+        self.gpu_health().prometheus_text()
+    }
+
+    /// Stops GPU child processes during graceful shutdown.
+    pub async fn shutdown_gpu(&self) {
+        self.gpu_factory.supervisor().shutdown().await;
     }
 
     /// Prunes cached weights retired longer ago than `retention`.
@@ -518,6 +544,61 @@ fn manifest_stamp(paths: &[std::path::PathBuf]) -> Result<String, ModelError> {
         combined.push('\n');
     }
     Ok(sha256_hex(combined.as_bytes()))
+}
+
+/// Returns the GPU memory available for the worker, honoring the config override.
+#[must_use]
+pub fn available_gpu_memory_mb(config: &GpuWorkerConfig) -> u64 {
+    config
+        .gpu_memory_mb
+        .unwrap_or_else(|| sap_cluster::Hardware::detect().max_gpu_memory_mb())
+}
+
+/// Fails startup when configured `transcribe_cpp` models exceed available GPU memory.
+///
+/// # Errors
+///
+/// Returns [`ModelError::InvalidPipeline`] with model ids and required/available MiB.
+pub fn validate_gpu_memory(
+    pipeline: &ValidatedPipeline,
+    available_mb: u64,
+) -> Result<(), ModelError> {
+    let gpu_models: Vec<&ModelBinding> = pipeline
+        .model_bindings()
+        .into_iter()
+        .filter(|binding| binding.backend == sap_processing::BackendKind::TranscribeCpp)
+        .collect();
+    if gpu_models.is_empty() {
+        return Ok(());
+    }
+    let mut required_mb = 0_u64;
+    let mut details = Vec::with_capacity(gpu_models.len());
+    for binding in gpu_models {
+        let Some(mb) = binding.gpu_memory_mb.filter(|mb| *mb > 0) else {
+            return Err(ModelError::InvalidPipeline(format!(
+                "GPU model '{}' version '{}' must declare gpu_memory_mb greater than zero",
+                binding.id, binding.version
+            )));
+        };
+        required_mb = required_mb.saturating_add(mb);
+        details.push(format!("{} {} ({} MiB)", binding.id, binding.version, mb));
+    }
+    if available_mb == 0 {
+        return Err(ModelError::InvalidPipeline(format!(
+            "GPU models [{}] need {} MiB but no GPU memory was detected; install the GPU driver or set gpu_worker.gpu_memory_mb / SAP_GPU_MEMORY_MB",
+            details.join(", "),
+            required_mb
+        )));
+    }
+    if required_mb > available_mb {
+        return Err(ModelError::InvalidPipeline(format!(
+            "GPU models do not fit in GPU memory: [{}] need {} MiB but only {} MiB is available",
+            details.join(", "),
+            required_mb,
+            available_mb
+        )));
+    }
+    Ok(())
 }
 
 /// Loads the configured pipeline, swallowing failures only in API-only processes.
@@ -795,8 +876,8 @@ pub fn spawn_shadow_evaluation(
 mod tests {
     use super::*;
     use sap_processing::{
-        ComplianceLevel, CompliancePolicy, ComplianceRequirements, ModelError, PipelineSpec,
-        S3WeightConfig, TranscribePolicy, WeightSource, pcm16k_to_wav,
+        ComplianceLevel, CompliancePolicy, ComplianceRequirements, ModelError, ModelManifest,
+        PipelineSpec, S3WeightConfig, TranscribePolicy, WeightSource, pcm16k_to_wav,
     };
     use std::collections::BTreeMap;
     use wiremock::matchers::{method, path};
@@ -978,7 +1059,8 @@ sha256 = "{checksum}"
             },
             window_ms: 30_000,
             confidence: Default::default(),
-            speech_second_check: Default::default(),
+            speech_second_check: Default::default(),            gpu_worker: GpuWorkerConfig::default(),
+            worker_role: false,
         };
         let cache = Arc::new(ModelCache::new(&config.cache_dir, source.clone()));
         let built = build_snapshot_with_pipeline(&config, &pipeline, &cache, &backends, None)
@@ -990,6 +1072,7 @@ sha256 = "{checksum}"
             config,
             cache,
             backends,
+            gpu_factory: crate::backends::gpu_factory(&crate::config::GpuWorkerConfig::default()),
             internal_token: None,
             current: RwLock::new(Some(Arc::new(built))),
             permitted: RwLock::new(HashMap::new()),
@@ -1147,7 +1230,8 @@ sha256 = "{checksum}"
             },
             window_ms: 30_000,
             confidence: Default::default(),
-            speech_second_check: Default::default(),
+            speech_second_check: Default::default(),            gpu_worker: GpuWorkerConfig::default(),
+            worker_role: false,
         };
         let cache = Arc::new(ModelCache::new(&config.cache_dir, source));
         let built = build_snapshot_with_pipeline(&config, &pipeline, &cache, &backends, None)
@@ -1158,6 +1242,7 @@ sha256 = "{checksum}"
             config,
             cache,
             backends,
+            gpu_factory: crate::backends::gpu_factory(&crate::config::GpuWorkerConfig::default()),
             internal_token: None,
             current: RwLock::new(Some(Arc::new(built))),
             permitted: RwLock::new(HashMap::new()),
@@ -1566,7 +1651,8 @@ sha256 = "{checksum}"
             },
             window_ms: 30_000,
             confidence: Default::default(),
-            speech_second_check: Default::default(),
+            speech_second_check: Default::default(),            gpu_worker: GpuWorkerConfig::default(),
+            worker_role: false,
         };
         let cache = Arc::new(ModelCache::new(&config.cache_dir, source.clone()));
         let built = build_snapshot_with_pipeline(&config, &pipeline, &cache, &backends, None)
@@ -1577,6 +1663,7 @@ sha256 = "{checksum}"
             config,
             cache,
             backends,
+            gpu_factory: crate::backends::gpu_factory(&crate::config::GpuWorkerConfig::default()),
             internal_token: None,
             current: RwLock::new(Some(Arc::new(built))),
             permitted: RwLock::new(HashMap::new()),
@@ -1663,7 +1750,8 @@ sha256 = "{checksum}"
             },
             window_ms: 30_000,
             confidence: Default::default(),
-            speech_second_check: Default::default(),
+            speech_second_check: Default::default(),            gpu_worker: GpuWorkerConfig::default(),
+            worker_role: false,
         };
         std::fs::remove_file(&manifest_path).unwrap();
 
@@ -1740,13 +1828,15 @@ sha256 = "{checksum}"
             },
             window_ms: 30_000,
             confidence: Default::default(),
-            speech_second_check: Default::default(),
+            speech_second_check: Default::default(),            gpu_worker: GpuWorkerConfig::default(),
+            worker_role: false,
         };
         let stamp = manifest_stamp(&config.manifests).unwrap();
         let runtime = ModelPipelineRuntime {
             config,
             cache: Arc::new(ModelCache::new(directory.join("cache"), source)),
             backends,
+            gpu_factory: crate::backends::gpu_factory(&GpuWorkerConfig::default()),
             internal_token: None,
             current: RwLock::new(None),
             permitted: RwLock::new(HashMap::new()),
@@ -1773,5 +1863,63 @@ sha256 = "{checksum}"
         assert!(!runtime.is_ready().await);
         assert!(runtime.current_snapshot().await.is_err());
         let _ = std::fs::remove_dir_all(directory);
+    }
+    #[test]
+    fn gpu_memory_preflight_checks_all_transcribe_cpp_models() {
+        let manifest = |id: &str, mb: u64| {
+            format!(
+                r#"
+schema = 1
+id = "{id}"
+version = "1.0.0"
+precision = "q4_k_m"
+gpu_memory_mb = {mb}
+backend = "transcribe_cpp"
+
+[capabilities]
+stages = ["asr"]
+
+[license]
+spdx = "Apache-2.0"
+commercial_use = "allowed"
+
+[weights]
+uri = "s3://models/{id}.gguf"
+sha256 = "{}"
+"#,
+                "a".repeat(64)
+            )
+        };
+        let registry = ModelRegistry::from_manifests(
+            vec![
+                ModelManifest::parse(&manifest("qwen3-asr", 8192)).unwrap(),
+                ModelManifest::parse(&manifest("cohere-asr", 12288)).unwrap(),
+            ],
+            CompliancePolicy::default(),
+        )
+        .unwrap();
+        let spec: PipelineSpec = toml::from_str(
+            r#"
+asr = [
+  { model = "qwen3-asr", weight = 1.0 },
+  { model = "cohere-asr", weight = 1.0 },
+]
+"#,
+        )
+        .unwrap();
+        let backends = crate::backends::registry();
+        let pipeline = ValidatedPipeline::from_spec(&spec, &registry, &backends).unwrap();
+        validate_gpu_memory(&pipeline, 24_576).unwrap();
+        let error = validate_gpu_memory(&pipeline, 16_384)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("qwen3-asr"), "{error}");
+        assert!(error.contains("cohere-asr"), "{error}");
+        assert!(error.contains("20480"), "{error}");
+        assert!(error.contains("16384"), "{error}");
+        let error = validate_gpu_memory(&pipeline, 0).unwrap_err().to_string();
+        assert!(error.contains("no GPU memory was detected"), "{error}");
+        assert!(error.contains("SAP_GPU_MEMORY_MB"), "{error}");
+        assert!(validate_gpu_memory(&pipeline, 20_480).is_ok());
     }
 }

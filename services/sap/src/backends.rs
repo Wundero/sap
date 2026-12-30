@@ -4,19 +4,29 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use sap_gpu_worker::{ChildCommand, GpuBackendFactory, GpuFactoryConfig, SupervisorConfig};
 use sap_processing::{
     AsrStage, BackendFactory, BackendKind, BackendOptions, BackendRegistry, ModelBinding,
     ModelError, StageKind,
 };
 
+use crate::config::GpuWorkerConfig;
+
 const DEFAULT_QUEUE_TIMEOUT_MS: u64 = 30_000;
 
-/// Creates the backend registry with HTTP sidecars and the in-process native backends.
+/// Creates the backend registry with HTTP sidecars, in-process native backends, and the shared GPU worker.
 ///
 /// Candle: `SAP_CANDLE_CONCURRENCY`, `SAP_CANDLE_QUEUE_TIMEOUT_MS`.
 /// tinyasr: `SAP_TINYASR_CONCURRENCY`, `SAP_TINYASR_QUEUE_TIMEOUT_MS`,
 /// `SAP_TINYASR_THREADS`, `SAP_TINYASR_MAX_PACKS`.
 pub(crate) fn registry() -> BackendRegistry {
+    registry_with_gpu(&GpuWorkerConfig::default()).0
+}
+
+/// Builds the registry plus the GPU factory handle used for health/metrics/shutdown.
+pub(crate) fn registry_with_gpu(
+    gpu: &GpuWorkerConfig,
+) -> (BackendRegistry, Arc<GpuBackendFactory>) {
     let mut backends = BackendRegistry::with_sidecar();
     let candle_concurrency = positive_env("SAP_CANDLE_CONCURRENCY", 1);
     let candle_queue_timeout = env_u64("SAP_CANDLE_QUEUE_TIMEOUT_MS")
@@ -38,7 +48,27 @@ pub(crate) fn registry() -> BackendRegistry {
         .with_worker_threads(positive_env("SAP_TINYASR_THREADS", 1))
         .with_max_loaded_packs(positive_env("SAP_TINYASR_MAX_PACKS", 1));
     backends.register(Arc::new(NativeBackendFactory { candle, tinyasr }));
-    backends
+    let gpu_factory = gpu_factory(gpu);
+    backends.register(gpu_factory.clone());
+    (backends, gpu_factory)
+}
+
+/// Builds the GPU factory for a configuration without registering it.
+pub(crate) fn gpu_factory(gpu: &GpuWorkerConfig) -> Arc<GpuBackendFactory> {
+    let command = ChildCommand::current_exe_gpu_child()
+        .unwrap_or_else(|_| ChildCommand::new("sap", vec!["gpu-child".into()]));
+    let mut supervisor = SupervisorConfig::new(command);
+    supervisor.isolation = gpu.isolation;
+    supervisor.load_timeout = Duration::from_secs(gpu.load_timeout_seconds);
+    supervisor.transcribe_timeout = Duration::from_secs(gpu.transcribe_timeout_seconds);
+    supervisor.max_consecutive_crashes = gpu.max_consecutive_crashes;
+    supervisor.max_clip_crashes = gpu.max_clip_crashes;
+    supervisor.restart_backoff = Duration::from_millis(gpu.restart_backoff_ms);
+    Arc::new(GpuBackendFactory::new(GpuFactoryConfig {
+        supervisor,
+        backend: gpu.backend.clone(),
+        device: gpu.device.clone(),
+    }))
 }
 
 struct NativeBackendFactory {
@@ -163,10 +193,12 @@ sha256 = "{}"
     }
 
     #[test]
-    fn registry_contains_sidecar_and_native_backends() {
-        let backends = registry();
+    fn registry_contains_sidecar_native_and_gpu_backends() {
+        let (backends, factory) = registry_with_gpu(&GpuWorkerConfig::default());
         assert!(backends.factory(BackendKind::Sidecar).is_some());
         assert!(backends.factory(BackendKind::Native).is_some());
+        assert!(backends.factory(BackendKind::TranscribeCpp).is_some());
+        assert!(!factory.supervisor().has_models());
     }
 
     #[test]

@@ -286,6 +286,41 @@ pub fn spawn_load_reporter(handle: ClusterHandle, active: Arc<AtomicU32>) {
     });
 }
 
+/// Periodically marks the local node draining while the GPU worker circuit is open.
+pub fn spawn_gpu_health_reporter(handle: ClusterHandle, runtime: Arc<ModelPipelineRuntime>) {
+    tokio::spawn(async move {
+        let mut last_unhealthy: Option<bool> = None;
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        loop {
+            tick.tick().await;
+            let health = runtime.gpu_health();
+            let unhealthy = health.has_models() && !health.healthy;
+            if last_unhealthy == Some(unhealthy) {
+                continue;
+            }
+            last_unhealthy = Some(unhealthy);
+            if let Err(error) = handle
+                .update_local(LocalUpdate {
+                    draining: Some(unhealthy),
+                    ..LocalUpdate::default()
+                })
+                .await
+            {
+                tracing::warn!(%error, "failed to advertise GPU worker health");
+                break;
+            }
+            if unhealthy {
+                tracing::error!(
+                    crashes = health.crashes_total,
+                    "GPU worker unhealthy; node marked draining for cluster placement"
+                );
+            } else if health.has_models() {
+                tracing::info!("GPU worker healthy; node available for cluster placement");
+            }
+        }
+    });
+}
+
 /// Wraps a transcriber to count in-flight model requests for cluster load advertisements.
 pub struct LoadTrackingTranscriber {
     inner: Arc<dyn Transcriber>,

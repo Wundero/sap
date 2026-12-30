@@ -184,6 +184,7 @@ pub fn router_with_inventory(state: AppState) -> (Router, Vec<(&'static str, &'s
         inventory,
         "/health" => [get: health],
         "/ready" => [get: ready],
+        "/metrics" => [get: metrics],
         "/openapi/public.json" => [get: crate::openapi::public_openapi],
     );
     let router = Router::new()
@@ -372,10 +373,9 @@ async fn health() -> &'static str {
     responses((status = 200, description = "Successful response"))
 )]
 async fn ready(State(state): State<AppState>) -> (StatusCode, &'static str) {
-    if state.shutdown.is_draining() {
-        (StatusCode::SERVICE_UNAVAILABLE, "draining")
-    } else {
-        (StatusCode::OK, "ready")
+    match crate::health::readiness(state.pipeline.as_ref(), &state.shutdown) {
+        Ok(()) => (StatusCode::OK, "ready"),
+        Err(reason) => (StatusCode::SERVICE_UNAVAILABLE, reason),
     }
 }
 
@@ -400,6 +400,19 @@ async fn cluster_metrics(
     let value =
         serde_json::to_value(metrics).map_err(|error| ApiError::Internal(error.to_string()))?;
     Ok(Json(value))
+}
+
+#[utoipa::path(
+    get,
+    path = "/metrics",
+    operation_id = "metrics",
+    tag = "system",
+    summary = "Prometheus metrics including GPU worker model health",
+    responses((status = 200, description = "Prometheus text exposition format", body = String))
+)]
+async fn metrics(State(state): State<AppState>) -> impl IntoResponse {
+    let body = crate::health::metrics_text(state.pipeline.as_ref());
+    ([(header::CONTENT_TYPE, "text/plain; version=0.0.4")], body)
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]

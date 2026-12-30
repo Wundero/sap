@@ -6,6 +6,7 @@ edition = "2024"
 
 [features]
 acoustic-wake = ["sap-wake/sherpa"]
+gpu-transcribe = ["sap-gpu-worker/engine"]
 
 [[bin]]
 name = "sap"
@@ -29,6 +30,7 @@ sap-cluster = { path = "../../crates/sap-cluster" }
 sap-tinyasr = { path = "../../crates/sap-tinyasr" }
 sap-cpu = { path = "../../crates/sap-cpu" }
 sap-domain = { path = "../../crates/sap-domain" }
+sap-gpu-worker = { path = "../../crates/sap-gpu-worker" }
 sap-processing = { path = "../../crates/sap-processing" }
 sap-store = { path = "../../crates/sap-store" }
 sap-wake = { path = "../../crates/sap-wake" }

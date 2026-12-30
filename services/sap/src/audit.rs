@@ -139,6 +139,19 @@ pub(crate) fn records_for_bindings(
             job_id,
         ));
     }
+    if let Some(alignment) = &bindings.alignment {
+        records.push(record_for_binding(
+            &alignment.model,
+            "alignment",
+            None,
+            None,
+            requirements,
+            policy,
+            subject_ref,
+            session_id,
+            job_id,
+        ));
+    }
     if let Some(diarization) = &bindings.diarization {
         if let Some(model) = &diarization.model {
             records.push(record_for_binding(
@@ -877,6 +890,60 @@ shadow = [{ model = "shadow-asr", weight = 0.5, url = "http://127.0.0.1:10" }]
         assert_eq!(records[0].compliance_level, "local");
         assert_eq!(records[0].parameters["language"], "uz-Cyrl");
         assert_eq!(records[0].parameters["window_ms"], 30_000);
+    }
+
+    #[test]
+    fn alignment_model_is_included_in_audit_records_with_checksum() {
+        let directory =
+            std::env::temp_dir().join(format!("sap-audit-align-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let asr_path = directory.join("asr.toml");
+        let aligner_path = directory.join("aligner.toml");
+        std::fs::write(&asr_path, manifest_toml("asr", "\"asr\"", "private")).unwrap();
+        std::fs::write(
+            &aligner_path,
+            manifest_toml("aligner", "\"alignment\"", "private")
+                .replace("protocol = \"onnx_asr\"", "protocol = \"qwen_forced_aligner\""),
+        )
+        .unwrap();
+        let registry =
+            ModelRegistry::load_paths(&[asr_path, aligner_path], CompliancePolicy::default())
+                .unwrap();
+        let backends = BackendRegistry::with_sidecar();
+        let spec: PipelineSpec = toml::from_str(
+            r#"
+asr = [{ model = "asr", weight = 1.0, url = "http://127.0.0.1:9" }]
+
+[alignment]
+model = "aligner"
+url = "http://127.0.0.1:11"
+"#,
+        )
+        .unwrap();
+        let pipeline = ValidatedPipeline::from_spec(&spec, &registry, &backends).unwrap();
+        let requirements = ComplianceRequirements::for_level(ComplianceLevel::Private);
+        let records = records_for_bindings(
+            &pipeline,
+            Some(30_000),
+            &requirements,
+            &json!({"align_words": true}),
+            &None,
+            None,
+            None,
+        );
+        let purposes: Vec<_> = records
+            .iter()
+            .map(|record| record.purpose.as_str())
+            .collect();
+        assert_eq!(purposes, vec!["asr", "alignment"]);
+        let alignment = &records[1];
+        assert_eq!(alignment.model_id, "aligner");
+        assert_eq!(alignment.model_version, "1.0.0");
+        assert_eq!(
+            alignment.model_checksum,
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        );
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]

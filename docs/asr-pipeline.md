@@ -160,6 +160,29 @@ vote. Words with only estimated timings are placed between their neighbouring ti
 (or the audio bounds at the edges), and final word times are clamped to stay monotonic and
 non-overlapping.
 
+## Forced word alignment
+
+When `[pipeline.alignment]` configures an aligner (or legacy
+`SAP_ASR_ALIGNER_URL` / `worker.asr_aligner_url` points at the Qwen service), each ASR slot
+is wrapped with `AlignedTranscriber` before voting and chunking. The wrapper only calls the
+aligner for utterances that contain `estimated: true` words in a language the aligner
+supports, so models with real token times make no alignment requests. The default Qwen3-
+ForcedAligner-0.6B supports `zh`, `en`, `yue`, `fr`, `de`, `it`, `ja`, `ko`, `pt`, `ru`, and
+`es`; Qwen segments in other ASR languages keep `estimated: true` unchanged (no aligner is
+properly implemented for them yet; future adapters plug into the same `Aligner` trait).
+Cohere Nano (#141) is not implemented on this branch and its comparison/per-language choice
+is manual work for that follow-up.
+
+Aligned timings are matched to existing word IDs by normalized text (character-level
+timings combine into one word span), clamped inside the utterance, and made monotonic.
+`align_words: false` in a job, session, or recording policy disables alignment for that
+caller and leaves estimates marked. If the aligner fails, times do not match the transcript,
+or the service is unavailable, transcription still succeeds with the original estimated
+times, a failed `alignment` provenance entry, and a transcript warning. Configured aligners
+are audited like other model stages and excluded for sessions whose compliance requirements
+they do not meet. Storage-source transcription is disabled while alignment is configured
+because alignment needs local audio bytes.
+
 Qwen3 returns generated token log-probabilities, which are converted to per-word confidence.
 Parakeet returns token log-probabilities through sherpa-onnx and converts them per token.
 The sherpa-onnx Whisper decoder does not expose log-probabilities, so Whisper tokens carry
@@ -253,6 +276,8 @@ domain and language. See [eval/README.md](../eval/README.md) for the manifest an
 
 - ROVER aligns space-delimited text by word and no-space scripts by character; it does not
   do phoneme or lattice voting or use a language model tokenizer.
-- Primary-only words and transcripts still carry estimated timings; there is no forced
-  aligner to refine them against the audio.
+- Qwen segments in aligner languages keep estimated timings when the aligner is disabled or
+  fails, and Qwen ASR languages outside the aligner's 11 languages always keep estimates.
+  Timing accuracy against reference times, comparison with ROVER times, and aligner
+  latency/GPU memory are unmeasured here (manual/deferred).
 - Model failures are best-effort; there is no per-model circuit breaker yet.

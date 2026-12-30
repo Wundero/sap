@@ -25,6 +25,8 @@ pub enum StageKind {
     SpeakerEmbedding,
     /// Diarization clustering.
     Clustering,
+    /// Forced word alignment.
+    Alignment,
 }
 
 impl StageKind {
@@ -37,6 +39,7 @@ impl StageKind {
             Self::Segmentation => "segmentation",
             Self::SpeakerEmbedding => "speaker_embedding",
             Self::Clustering => "clustering",
+            Self::Alignment => "alignment",
         }
     }
 }
@@ -90,6 +93,8 @@ pub enum SidecarProtocol {
     OnnxAsr,
     /// `POST /diarize` and `POST /embed`.
     OnnxDiarization,
+    /// `POST /v1/align` Qwen3-ForcedAligner endpoint.
+    QwenForcedAligner,
 }
 
 impl SidecarProtocol {
@@ -100,6 +105,7 @@ impl SidecarProtocol {
             Self::QwenChat => "qwen_chat",
             Self::OnnxAsr => "onnx_asr",
             Self::OnnxDiarization => "onnx_diarization",
+            Self::QwenForcedAligner => "qwen_forced_aligner",
         }
     }
 }
@@ -825,6 +831,24 @@ size_bytes = 12
                 "expected invalid weight URI for {bad_key:?}"
             );
         }
+    }
+
+    #[test]
+    fn shipped_qwen_forced_aligner_manifest_is_pinned_and_valid() {
+        let manifest = ModelManifest::parse(include_str!(
+            "../../../config/models/qwen3-forced-aligner-0.6b.toml"
+        ))
+        .unwrap();
+        assert_eq!(manifest.id, "qwen3-forced-aligner-0.6b");
+        assert_eq!(manifest.version, "c07281df297b9905d24a508279258cccf987a064");
+        assert_eq!(manifest.license.spdx, "Apache-2.0");
+        assert_eq!(manifest.license.commercial_use, CommercialUse::Allowed);
+        assert!(manifest.capabilities.stages.contains(&StageKind::Alignment));
+        assert_eq!(manifest.protocol, Some(SidecarProtocol::QwenForcedAligner));
+        assert_eq!(
+            manifest.weights.sha256,
+            "00568245ceca5af1991d28562a75fe1ddc9bfeb041c27fda66947ea05c47fb86"
+        );
     }
 
     #[test]

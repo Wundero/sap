@@ -70,9 +70,10 @@ pub use registry::{
     WeightArtifact,
 };
 pub use stages::{
-    AsrStage, BackendFactory, BackendOptions, BackendRegistry, BoundAsr, BoundDiarizer,
-    ClusteringStage, DiarizationPipeline, DiarizationStage, FaultIsolatedTranscriber,
-    SegmentationStage, SidecarBackendFactory, SpeakerEmbeddingStage, SpeechSegment, StageIdentity,
+    AlignerStage, AsrStage, BackendFactory, BackendOptions, BackendRegistry, BoundAligner,
+    BoundAsr, BoundDiarizer, ClusteringStage, DiarizationPipeline, DiarizationStage,
+    FaultIsolatedTranscriber, SegmentationStage, SidecarBackendFactory, SpeakerEmbeddingStage,
+    SpeechSegment, StageIdentity,
 };
 pub use weights::{ModelCache, S3WeightConfig, S3WeightSource, WeightSource};
 

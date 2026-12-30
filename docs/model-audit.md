@@ -9,7 +9,7 @@ processed. If the audit write fails, the session or job does not start.
 Each record stores:
 
 - model id, immutable version, and weight SHA-256 checksum;
-- purpose/stage (`asr`, `diarization`, `segmentation`, `speaker_embedding`,
+- purpose/stage (`asr`, `alignment`, `diarization`, `segmentation`, `speaker_embedding`,
   `clustering`, `shadow`, or legacy `embeddings`);
 - effective compliance level, zero-retention and foreign-residency settings, whether
   compliance was overridden, and a keyed hash of the override reason;

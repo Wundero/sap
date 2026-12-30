@@ -15,12 +15,12 @@ version = "1.0.0"
 name = "Qwen3-ASR 1.7B"
 architecture = "qwen3_asr"
 backend = "sidecar" # native | onnx | sidecar | vendor
-protocol = "qwen_chat" # sidecar only: qwen_chat | onnx_asr | onnx_diarization
+protocol = "qwen_chat" # sidecar only: qwen_chat | onnx_asr | onnx_diarization | qwen_forced_aligner
 # memory_mb = 4096 # optional cluster placement runtime RAM requirement
 # gpu_memory_mb = 8192 # optional accelerator requirement; absent/0 means CPU-capable
 
 [capabilities]
-stages = ["asr"] # asr, diarization, segmentation, speaker_embedding, clustering
+stages = ["asr"] # asr, diarization, segmentation, speaker_embedding, clustering, alignment
 languages = ["en", "fr", "es"]
 streaming = false
 word_timestamps = true
@@ -65,6 +65,14 @@ size_bytes = 123456789
 - `commercial_use = "not_allowed"` models can be catalogued, but a pipeline that selects
   them is rejected while the deployment has commercial use enabled (the default). The
   error names the model, version, and licence and says what to do.
+- The ready-to-use forced aligner manifest is
+  `config/models/qwen3-forced-aligner-0.6b.toml`: it pins
+  `Qwen/Qwen3-ForcedAligner-0.6B-hf` revision
+  `c07281df297b9905d24a508279258cccf987a064`, the Apache-2.0 weight licence,
+  and `model.safetensors` SHA-256
+  `00568245ceca5af1991d28562a75fe1ddc9bfeb041c27fda66947ea05c47fb86`
+  (1,835,545,960 bytes). Alignment manifests declare `stages = ["alignment"]`
+  and `protocol = "qwen_forced_aligner"`.
 - `[compliance]` declares how a backend may handle audio, hints, transcripts,
   embeddings, rescorers and shadow models. Omitted fields default conservatively:
   in-process `native`/`onnx` backends are `local` with zero retention and no foreign
@@ -126,6 +134,11 @@ url = "http://onnx-diarization:8082"
 
 # Optional shadow evaluation models (audited, compliance-checked, never affect output):
 # shadow = [{ model = "parakeet-tdt-v3", weight = 1.0, url = "http://onnx-parakeet:8084", share = 0.25 }]
+
+# Optional forced word alignment for models with estimated times (default Qwen aligner):
+# [pipeline.alignment]
+# model = "qwen3-forced-aligner-0.6b"
+# url = "http://vllm-qwen3-asr:8000"
 ```
 
 At load, SAP checks that:
@@ -136,7 +149,12 @@ At load, SAP checks that:
 - diarization sets either one combined model or all three sub-stages, never both;
 - the selected backend is registered in this build and can serve that stage (for sidecar
   models this includes a valid HTTP(S) URL and a compatible wire protocol);
-- selected licences permit this deployment's commercial-use setting.
+- selected licences permit this deployment's commercial-use setting;
+- an optional `[pipeline.alignment]` model declares the `alignment` stage, uses a
+  compatible backend/protocol, and is fetched/checksum-verified like other model weights.
+  Sessions that forbid its compliance profile drop alignment (keeping estimated times)
+  instead of failing transcription; permitted aligners are recorded in the model audit log
+  with purpose `alignment`.
 
 The first ASR slot is also used alone for live previews; the remaining ASR models
 participate in worker chunk transcription and ROVER voting. The legacy `[worker]` ASR URL
@@ -145,7 +163,9 @@ fields remain supported when `[pipeline]` is omitted.
 ## Stage and backend contracts
 
 - `AsrStage` sits on the shared `Transcriber` contract plus a `StageIdentity` model
-  binding.
+  binding. `AlignerStage` / `Aligner` is the cross-model forced alignment contract
+  (`align(audio, language, text) -> timed units`); the Qwen sidecar implements it now, and a
+  Cohere Nano adapter from #141 can implement the same trait later.
 - `DiarizationStage` sits on `Diarizer`; a diarization pipeline may also be composed from
   `SegmentationStage`, `SpeakerEmbeddingStage`, and `ClusteringStage`.
 - `native`, `onnx`, `sidecar`, and `vendor` are `BackendKind` values created through the

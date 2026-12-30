@@ -37,6 +37,32 @@ grep -q 'requires gpuWorker.config' "$TMP/gpu-misconfigured.err" \
 grep -q 'app.kubernetes.io/component: gpu-worker' "$TMP/eks.yaml" \
   || fail "EKS example gpuWorker deployment missing"
 
+cat >"$TMP/shared-sap-config.yaml" <<'YAML'
+gpuWorker:
+  enabled: true
+sapConfig:
+  create: true
+  mountPath: /etc/sap-shared
+  toml: |
+    [models]
+    manifest_dir = "/models/manifests"
+    cache_dir = "/var/lib/sap/models"
+
+    [pipeline]
+    asr = [{ model = "qwen3-asr", weight = 1.0 }]
+YAML
+"$HELM" template sap "$CHART" -f "$TMP/shared-sap-config.yaml" >"$TMP/shared-sap-config.out.yaml"
+awk 'BEGIN { RS = "---" } /kind: Deployment/ && /app.kubernetes.io\/component: gpu-worker/ { print }' \
+  "$TMP/shared-sap-config.out.yaml" >"$TMP/shared-gpu-worker.yaml"
+grep -q 'app.kubernetes.io/component: gpu-worker' "$TMP/shared-gpu-worker.yaml" \
+  || fail "gpuWorker should deploy when sharing sapConfig"
+grep -q 'value: "/etc/sap-shared/sap.toml"' "$TMP/shared-gpu-worker.yaml" \
+  || fail "gpuWorker shared sapConfig SAP_CONFIG path missing"
+grep -q 'mountPath: "/etc/sap-shared"' "$TMP/shared-gpu-worker.yaml" \
+  || fail "gpuWorker shared sapConfig mount path missing"
+grep -q 'name: sap-config$' "$TMP/shared-gpu-worker.yaml" \
+  || fail "gpuWorker shared sapConfig volume/configmap missing"
+
 for model in onnx-whisper onnx-parakeet onnx-diarization vllm-qwen3-tts torch-chatterbox; do
   grep -q "sap/model: $model" "$TMP/default.yaml" || fail "missing model $model"
   grep -q "name: sap-$model" "$TMP/default.yaml" || fail "missing resources for model $model"

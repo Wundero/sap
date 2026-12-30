@@ -13,6 +13,7 @@ pub mod config;
 pub mod conversations;
 pub mod correction;
 pub mod docs;
+pub mod forward;
 pub mod grants;
 pub mod idempotency;
 pub mod lid;

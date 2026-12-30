@@ -987,6 +987,8 @@ impl ClusterState {
                 true
             }
         });
+        let live: BTreeSet<NodeId> = self.peers.keys().cloned().collect();
+        self.seen_incarnations.retain(|node, _| live.contains(node));
         expired
     }
 
@@ -1224,6 +1226,28 @@ mod tests {
         );
         assert!(!state.is_healthy(&node_id(2), 3_100));
         assert_eq!(state.healthy_nodes(3_100).len(), 1);
+    }
+
+    #[test]
+    fn expired_leave_prunes_incarnation_history() {
+        let mut state = state_for(1);
+        let joined = ClusterEnvelope::seal(
+            &key(2),
+            10,
+            1,
+            ClusterMessage::Advertisement(advertisement(node_id(2), 1024)),
+            None,
+        )
+        .unwrap();
+        state.receive(joined, 100).unwrap();
+        let leave =
+            ClusterEnvelope::seal(&key(2), 10, 2, ClusterMessage::Leave { reason: None }, None)
+                .unwrap();
+        state.receive(leave, 150).unwrap();
+        assert!(state.seen_incarnations.contains_key(&node_id(2)));
+        assert!(state.prune_expired(1_200).is_empty());
+        assert!(!state.peers.contains_key(&node_id(2)));
+        assert!(!state.seen_incarnations.contains_key(&node_id(2)));
     }
 
     #[test]

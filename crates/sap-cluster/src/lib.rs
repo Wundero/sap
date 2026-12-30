@@ -6,8 +6,12 @@
 //! from S3 by every node.
 
 mod capacity;
+mod discovery;
 mod error;
+mod forward;
+mod forward_wire;
 mod id;
+mod metrics;
 mod placement;
 mod remote;
 mod remote_wire;
@@ -17,8 +21,16 @@ mod session;
 mod state;
 
 pub use capacity::{CapacityLease, CapacityRefused, CapacityTracker, FreeCapacity, WorkKind};
+pub use discovery::{DiscoveryResolver, DnsDiscovery, ServiceTarget};
 pub use error::ClusterError;
+pub use forward::{
+    ForwardFrame, ForwardHandler, ForwardIo, ForwardKind, ForwardLimits, ForwardReceiver,
+    ForwardRefusal, ForwardRequestHeader, ForwardRuntime, ForwardSender, ForwardService,
+    forward_proof,
+};
+pub use forward_wire::{FORWARD_ALPN, ForwardConnection, open_forward};
 pub use id::{ModelKey, NodeId, PeerSeed, node_identity};
+pub use metrics::{ClusterMetrics, ModelMetrics};
 pub use placement::{
     Placement, PlacementPlan, RebalancePlan, compute_placement, rebalance_for_local,
 };

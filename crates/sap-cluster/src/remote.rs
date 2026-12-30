@@ -1558,6 +1558,8 @@ pub trait RemoteCluster: Send + Sync {
     fn state(&self) -> ClusterState;
     /// Current placement plan snapshot.
     fn placement(&self) -> PlacementPlan;
+    /// Records a capacity refusal for metrics; default is a no-op for test clusters.
+    fn record_refusal(&self, _models: &[ModelKey]) {}
 }
 
 /// Settings for one remote client.
@@ -1823,7 +1825,15 @@ impl RemoteClient {
             .await;
             match attempt {
                 Ok(Ok(completed)) => return Ok(completed),
-                Ok(Err(ClusterError::RemoteRefused { refusal, .. })) if refusal.is_retryable() => {}
+                Ok(Err(ClusterError::RemoteRefused { refusal, .. })) if refusal.is_retryable() => {
+                    if let RemoteRefusal::NodeFull { model, .. } = &refusal {
+                        if let Some(model) = model {
+                            self.cluster.record_refusal(std::slice::from_ref(model));
+                        } else {
+                            self.cluster.record_refusal(&header.required_models);
+                        }
+                    }
+                }
                 Ok(Err(error)) => return Err(error),
                 Err(_) => {
                     return Err(ClusterError::RemoteTimeout {
@@ -1884,7 +1894,13 @@ impl RemoteClient {
                     if !refusal.is_retryable() {
                         return Err(refusal_error(&candidate, refusal));
                     }
-                    if !matches!(refusal, RemoteRefusal::NodeFull { .. }) {
+                    if let RemoteRefusal::NodeFull { model, .. } = &refusal {
+                        if let Some(model) = model {
+                            self.cluster.record_refusal(std::slice::from_ref(model));
+                        } else {
+                            self.cluster.record_refusal(&header.required_models);
+                        }
+                    } else {
                         all_full = false;
                     }
                     last_error = Some(refusal_error(&candidate, refusal));
@@ -1975,6 +1991,13 @@ impl RemoteClient {
                     if !refusal.is_retryable() {
                         return Err(refusal_error(&self.node_id(), refusal));
                     }
+                    if let RemoteRefusal::NodeFull { model, .. } = &refusal {
+                        if let Some(model) = model {
+                            self.cluster.record_refusal(std::slice::from_ref(model));
+                        } else {
+                            self.cluster.record_refusal(&header.required_models);
+                        }
+                    }
                 }
                 Ok(RemoteCallStart::Failed { failure, .. }) => {
                     return Err(ClusterError::RemoteFailed {
@@ -2030,7 +2053,13 @@ impl RemoteClient {
                     if !refusal.is_retryable() {
                         return Err(refusal_error(&candidate, refusal));
                     }
-                    if !matches!(refusal, RemoteRefusal::NodeFull { .. }) {
+                    if let RemoteRefusal::NodeFull { model, .. } = &refusal {
+                        if let Some(model) = model {
+                            self.cluster.record_refusal(std::slice::from_ref(model));
+                        } else {
+                            self.cluster.record_refusal(&header.required_models);
+                        }
+                    } else {
                         all_full = false;
                     }
                     last_error = Some(refusal_error(&candidate, refusal));

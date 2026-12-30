@@ -20,7 +20,13 @@ use tracing::{debug, warn};
 
 use crate::capacity::{CapacityTracker, FreeCapacity, WorkKind};
 use crate::error::ClusterError;
+use crate::forward::{
+    ForwardLimits, ForwardRequestHeader, ForwardRuntime, ForwardService, forward_proof,
+};
+use crate::forward_wire::ForwardConnection;
+use crate::forward_wire::{FORWARD_ALPN, ForwardProtocolHandler, open_forward};
 use crate::id::{ModelKey, NodeId, PeerSeed, node_identity};
+use crate::metrics::{ClusterMetrics, MetricsTracker};
 use crate::placement::{PlacementPlan, RebalancePlan, compute_placement, rebalance_for_local};
 use crate::remote::{
     ComplianceGate, RemoteAuditSink, RemoteClient, RemoteClientConfig, RemoteCluster, RemoteLimits,
@@ -169,6 +175,8 @@ pub struct ClusterOptions {
     pub model_operation_timeout: Duration,
     /// Optional remote step execution service hosted by this node.
     pub remote: Option<RemoteRuntime>,
+    /// Optional forwarded client stream service hosted by this node.
+    pub forward: Option<ForwardRuntime>,
 }
 
 impl ClusterOptions {
@@ -199,6 +207,7 @@ impl ClusterOptions {
             model_host: None,
             model_operation_timeout: Duration::from_secs(300),
             remote: None,
+            forward: None,
         }
     }
 }
@@ -236,6 +245,9 @@ pub struct ClusterHandle {
     placement: Arc<RwLock<PlacementPlan>>,
     sessions: Arc<Mutex<SessionRouter>>,
     remote_service: Option<Arc<RemoteService>>,
+    forward_service: Option<Arc<ForwardService>>,
+    forward_limits: ForwardLimits,
+    metrics: Arc<MetricsTracker>,
     commands: mpsc::Sender<RuntimeCommand>,
 }
 
@@ -256,6 +268,32 @@ impl ClusterHandle {
     #[must_use]
     pub fn remote_service(&self) -> Option<Arc<RemoteService>> {
         self.remote_service.clone()
+    }
+
+    /// Returns the forwarded stream service hosted by this node, when configured.
+    #[must_use]
+    pub fn forward_service(&self) -> Option<Arc<ForwardService>> {
+        self.forward_service.clone()
+    }
+
+    /// Opens an encrypted bounded forwarding connection to `owner`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a structured refusal or transport error when the owner cannot accept it.
+    pub async fn forward_to(
+        &self,
+        owner: &NodeId,
+        header: ForwardRequestHeader,
+    ) -> Result<ForwardConnection, ClusterError> {
+        if owner == &self.node_id {
+            return Err(ClusterError::ForwardUnavailable {
+                node: owner.clone(),
+                reason: "cannot forward a stream to the local node".into(),
+            });
+        }
+        let proof = forward_proof(&self.admission, &self.node_id, &header);
+        open_forward(&self.endpoint, owner, header, proof, &self.forward_limits).await
     }
 
     /// Returns the iroh transport used for remote step requests.
@@ -290,6 +328,19 @@ impl ClusterHandle {
     #[must_use]
     pub fn state(&self) -> ClusterState {
         read_lock(&self.state).clone()
+    }
+
+    /// Records capacity refusals for the given models.
+    pub fn record_refusal(&self, models: &[ModelKey]) {
+        self.metrics.record_refusal(models);
+    }
+
+    /// Returns per-model copies, free slots, refused work, and placement moves.
+    #[must_use]
+    pub fn metrics(&self) -> ClusterMetrics {
+        let state = self.state();
+        let plan = self.placement();
+        self.metrics.snapshot(&state, &plan, unix_ms())
     }
 
     /// Returns the latest computed model placement plan.
@@ -408,6 +459,19 @@ pub async fn start_cluster(options: ClusterOptions) -> Result<ClusterHandle, Clu
             remote.limits.clone(),
         ))
     });
+    let forward_limits = options
+        .forward
+        .as_ref()
+        .map(|forward| forward.limits.clone())
+        .unwrap_or_default();
+    let forward_service = options.forward.as_ref().map(|forward| {
+        Arc::new(ForwardService::new(
+            node_id.clone(),
+            options.admission.clone(),
+            forward.handler.clone(),
+            forward.limits.clone(),
+        ))
+    });
     let gossip = Gossip::builder()
         .max_message_size(GOSSIP_MESSAGE_LIMIT)
         .spawn(endpoint.clone());
@@ -415,8 +479,12 @@ pub async fn start_cluster(options: ClusterOptions) -> Result<ClusterHandle, Clu
     if let Some(service) = remote_service.clone() {
         router_builder = router_builder.accept(REMOTE_ALPN, RemoteProtocolHandler::new(service));
     }
+    if let Some(service) = forward_service.clone() {
+        router_builder = router_builder.accept(FORWARD_ALPN, ForwardProtocolHandler::new(service));
+    }
     let router = router_builder.spawn();
 
+    let metrics = Arc::new(MetricsTracker::default());
     let hub = ClusterHub {
         node_id: node_id.clone(),
         secret_key,
@@ -438,6 +506,7 @@ pub async fn start_cluster(options: ClusterOptions) -> Result<ClusterHandle, Clu
             duration_ms(options.peer_timeout),
         )?)),
         placement: Arc::new(RwLock::new(PlacementPlan::default())),
+        metrics: metrics.clone(),
     };
 
     let mut bootstrap = BTreeSet::new();
@@ -471,8 +540,11 @@ pub async fn start_cluster(options: ClusterOptions) -> Result<ClusterHandle, Clu
         admission: options.admission.clone(),
         state: hub.state.clone(),
         placement: hub.placement.clone(),
-        sessions: Arc::new(Mutex::new(SessionRouter::new())),
+        sessions: Arc::new(Mutex::new(SessionRouter::with_metrics(metrics.clone()))),
         remote_service,
+        forward_service,
+        forward_limits,
+        metrics,
         commands: commands_tx,
     };
     tokio::spawn(run_cluster(
@@ -504,6 +576,7 @@ struct ClusterHub {
     memory_lookup: MemoryLookup,
     state: Arc<RwLock<ClusterState>>,
     placement: Arc<RwLock<PlacementPlan>>,
+    metrics: Arc<MetricsTracker>,
 }
 
 fn parse_static_seeds(values: &[String]) -> Result<Vec<PeerSeed>, ClusterError> {
@@ -533,6 +606,17 @@ fn apply_peers(
     Ok(())
 }
 
+fn remove_peer(
+    peer: &NodeId,
+    memory_lookup: &MemoryLookup,
+    joined: &mut BTreeSet<iroh::EndpointId>,
+) {
+    if let Ok(endpoint_id) = peer.to_endpoint_id() {
+        memory_lookup.remove_endpoint_info(endpoint_id);
+        joined.remove(&endpoint_id);
+    }
+}
+
 async fn run_cluster(
     hub: ClusterHub,
     mut transport: HubTransport,
@@ -546,6 +630,7 @@ async fn run_cluster(
         tokio::time::interval(options.discovery_interval.max(Duration::from_millis(50)));
     discovery.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut joined_peers: BTreeSet<iroh::EndpointId> = BTreeSet::new();
+    let mut discovered_peers: BTreeSet<iroh::EndpointId> = BTreeSet::new();
     let (desired_tx, desired_rx) = watch::channel(BTreeSet::new());
     let (done_tx, mut done_rx) = mpsc::channel(4);
     let reconciler = options.model_host.clone().map(|host| {
@@ -575,6 +660,12 @@ async fn run_cluster(
                         match ClusterEnvelope::from_bytes(&message.content) {
                             Ok(envelope) => match apply_envelope(&hub, envelope) {
                                 Ok(outcome) => {
+                                    if let ReceiveOutcome::Left(ref peer) = outcome {
+                                        remove_peer(peer, &hub.memory_lookup, &mut joined_peers);
+                                        discovered_peers.retain(|id| {
+                                            NodeId::from_endpoint_id(*id) != *peer
+                                        });
+                                    }
                                     let changed = refresh_placement(&hub);
                                     submit_desired(&hub, &desired_tx);
                                     if (changed
@@ -627,6 +718,10 @@ async fn run_cluster(
                 let now = unix_ms();
                 let expired = write_lock(&hub.state).prune_expired(now);
                 if !expired.is_empty() {
+                    for peer in &expired {
+                        remove_peer(peer, &hub.memory_lookup, &mut joined_peers);
+                        discovered_peers.retain(|id| NodeId::from_endpoint_id(*id) != *peer);
+                    }
                     debug!(peers = ?expired, "cluster peers expired");
                 }
                 refresh_placement(&hub);
@@ -638,6 +733,29 @@ async fn run_cluster(
             _ = discovery.tick() => {
                 match options.discovery.discover().await {
                     Ok(peers) => {
+                        let mut current = BTreeSet::new();
+                        for peer in &peers {
+                            if peer.node_id != hub.node_id
+                                && let Ok(id) = peer.node_id.to_endpoint_id()
+                            {
+                                current.insert(id);
+                            }
+                        }
+                        let stale: Vec<_> = discovered_peers
+                            .difference(&current)
+                            .copied()
+                            .collect();
+                        let now = unix_ms();
+                        for id in stale {
+                            let node = NodeId::from_endpoint_id(id);
+                            let healthy = read_lock(&hub.state).is_healthy(&node, now);
+                            if !healthy {
+                                hub.memory_lookup.remove_endpoint_info(id);
+                                joined_peers.remove(&id);
+                                discovered_peers.remove(&id);
+                            }
+                        }
+                        discovered_peers.extend(current);
                         let mut bootstrap = BTreeSet::new();
                         let mut newly_discovered = BTreeSet::new();
                         if let Err(error) = apply_peers(&hub, &peers, &mut bootstrap, &mut newly_discovered) {
@@ -868,6 +986,7 @@ fn refresh_placement(hub: &ClusterHub) -> bool {
         let state = read_lock(&hub.state);
         (state.clone(), state.desired_models(now))
     };
+    let old = read_lock(&hub.placement).clone();
     let plan = compute_placement(&view, now, &requests);
     let changed = {
         let mut placement = write_lock(&hub.placement);
@@ -876,6 +995,7 @@ fn refresh_placement(hub: &ClusterHub) -> bool {
         changed
     };
     if changed {
+        hub.metrics.record_placement_change(&old, &plan);
         debug!(?plan, "cluster model placement updated");
     }
     changed
@@ -896,6 +1016,10 @@ impl RemoteCluster for ClusterHandle {
 
     fn placement(&self) -> PlacementPlan {
         self.placement()
+    }
+
+    fn record_refusal(&self, models: &[ModelKey]) {
+        ClusterHandle::record_refusal(self, models);
     }
 }
 

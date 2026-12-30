@@ -556,6 +556,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .await?
     };
+    let forward_state = sap_server::cluster::ForwardState::new();
     let cluster_handle = match config.cluster.as_ref() {
         Some(cluster_config) => {
             let pipeline = config
@@ -570,11 +571,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 Arc::new(sap_server::cluster::RuntimeModelHost::new(runtime.clone()))
                     as Arc<dyn sap_cluster::ModelHost>
             });
-            match sap_server::cluster::start_with_host(
+            match sap_server::cluster::start_with_host_and_forward(
                 cluster_config,
                 pipeline.as_ref(),
                 model_host,
                 loaded_models,
+                forward_state.clone(),
             )
             .await
             {
@@ -729,6 +731,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             audit: config.audit.clone(),
             shutdown: shutdown.clone(),
         };
+        forward_state.install(state.clone());
         let bind = config.bind;
         let app = api::router(state);
         let mut api_drain = shutdown.subscribe();

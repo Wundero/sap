@@ -1,6 +1,7 @@
 //! Session affinity: pin a live session to one healthy node with defined failover.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -8,6 +9,7 @@ use sha2::{Digest, Sha256};
 use crate::capacity::WorkKind;
 use crate::error::ClusterError;
 use crate::id::{ModelKey, NodeId};
+use crate::metrics::MetricsTracker;
 use crate::placement::{Placement, PlacementPlan};
 use crate::routing::route_work;
 use crate::state::ClusterState;
@@ -38,6 +40,7 @@ impl SessionRoute {
 #[derive(Debug, Default)]
 pub struct SessionRouter {
     routes: BTreeMap<String, Placement>,
+    metrics: Option<Arc<MetricsTracker>>,
 }
 
 impl SessionRouter {
@@ -45,6 +48,21 @@ impl SessionRouter {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates a router that records capacity refusals for cluster metrics.
+    #[must_use]
+    pub(crate) fn with_metrics(metrics: Arc<MetricsTracker>) -> Self {
+        Self {
+            routes: BTreeMap::new(),
+            metrics: Some(metrics),
+        }
+    }
+
+    fn record_refusal(&self, models: &[ModelKey]) {
+        if let Some(metrics) = &self.metrics {
+            metrics.record_refusal(models);
+        }
     }
 
     /// Returns the last recorded route for a session without evaluating health.
@@ -121,6 +139,7 @@ impl SessionRouter {
                     });
                 }
                 Err(ClusterError::NodeFull(_)) => {
+                    self.record_refusal(required_models);
                     for candidate in ordered.iter().filter(|node| **node != primary) {
                         match try_accept(candidate) {
                             Ok(()) => {
@@ -133,7 +152,9 @@ impl SessionRouter {
                                     previous: Some(primary),
                                 });
                             }
-                            Err(ClusterError::NodeFull(_)) => {}
+                            Err(ClusterError::NodeFull(_)) => {
+                                self.record_refusal(required_models);
+                            }
                             Err(error) => return Err(error),
                         }
                     }
@@ -158,7 +179,9 @@ impl SessionRouter {
                         previous: recovered.then_some(previous_primary.clone()).flatten(),
                     });
                 }
-                Err(ClusterError::NodeFull(_)) => {}
+                Err(ClusterError::NodeFull(_)) => {
+                    self.record_refusal(required_models);
+                }
                 Err(error) => return Err(error),
             }
         }
@@ -606,6 +629,30 @@ mod tests {
             .unwrap();
         assert_eq!(route_a.primary(), route_b.primary());
         assert!(route_a.primary() == Some(&node_id(1)) || route_a.primary() == Some(&node_id(2)));
+    }
+
+    #[test]
+    fn route_trying_records_refused_work_metrics() {
+        let (mut state, second) = two_node_state();
+        let model = ModelKey::new("asr", "1");
+        let mut plan = PlacementPlan::default();
+        plan.placements
+            .insert(model.clone(), Placement::new(vec![node_id(1), node_id(2)]));
+        set_live_slots(&mut state, &second, 2, 5, 1, &model);
+        let tracker = Arc::new(crate::metrics::MetricsTracker::default());
+        let mut router = SessionRouter::with_metrics(tracker.clone());
+        router
+            .route_trying(
+                &state,
+                Some(&plan),
+                100,
+                "refusal-metrics",
+                std::slice::from_ref(&model),
+                |candidate| Err::<(), _>(ClusterError::NodeFull(candidate.clone())),
+            )
+            .unwrap_err();
+        let metrics = tracker.snapshot(&state, &plan, 100);
+        assert_eq!(metrics.models[&model].refused_work, 2);
     }
 
     #[test]

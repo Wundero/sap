@@ -17,6 +17,7 @@ use crate::auth::{Action, AuthCaller};
     paths(
         crate::api::health,
         crate::api::ready,
+        crate::api::cluster_metrics,
         crate::openapi::public_openapi,
         crate::models::manifest,
         crate::models::serve_file,

@@ -42,6 +42,33 @@ fn env_parse_seconds(name: &str, default: u64) -> anyhow::Result<u64> {
     }
 }
 
+fn resolve_num_threads(configured: Option<&str>, available: usize) -> anyhow::Result<i32> {
+    let threads = match configured {
+        Some(value) if !value.trim().is_empty() => value
+            .trim()
+            .parse::<usize>()
+            .map_err(|_| anyhow::anyhow!("invalid DIARIZATION_NUM_THREADS value: {value}"))?,
+        _ => available,
+    };
+    if threads == 0 {
+        return Err(anyhow::anyhow!(
+            "DIARIZATION_NUM_THREADS must be at least 1"
+        ));
+    }
+    i32::try_from(threads)
+        .map_err(|_| anyhow::anyhow!("DIARIZATION_NUM_THREADS exceeds supported range"))
+}
+
+fn diarization_num_threads() -> anyhow::Result<i32> {
+    let available = std::thread::available_parallelism()
+        .map(std::num::NonZeroUsize::get)
+        .unwrap_or(1);
+    resolve_num_threads(
+        env::var("DIARIZATION_NUM_THREADS").ok().as_deref(),
+        available,
+    )
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     init_tracing();
@@ -59,16 +86,19 @@ async fn main() -> anyhow::Result<()> {
                     .unwrap_or_else(|_| "/models/pyannote-segmentation".to_string());
                 let emb_path = env::var("EMBEDDING_MODEL_PATH")
                     .unwrap_or_else(|_| "/models/3dspeaker-embedding".to_string());
+                let num_threads = diarization_num_threads()?;
                 let config = OfflineSpeakerDiarizationConfig {
                     segmentation: OfflineSpeakerSegmentationModelConfig {
                         pyannote: OfflineSpeakerSegmentationPyannoteModelConfig {
                             model: Some(format!("{seg_path}/model.onnx")),
                             ..Default::default()
                         },
+                        num_threads,
                         ..Default::default()
                     },
                     embedding: SpeakerEmbeddingExtractorConfig {
                         model: Some(format!("{emb_path}/model.onnx")),
+                        num_threads,
                         ..Default::default()
                     },
                     clustering: FastClusteringConfig {
@@ -81,7 +111,10 @@ async fn main() -> anyhow::Result<()> {
                 };
                 (
                     Arc::new(SherpaDiarizer::new(config)),
-                    Arc::new(SherpaEmbedder::new(format!("{emb_path}/model.onnx"))),
+                    Arc::new(SherpaEmbedder::new(
+                        format!("{emb_path}/model.onnx"),
+                        num_threads,
+                    )),
                 )
             }
             "speakrs" => {
@@ -125,4 +158,24 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!("diarization service listening on 0.0.0.0:{port}");
     axum::serve(listener, app).await.context("server error")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_num_threads;
+
+    #[test]
+    fn num_threads_uses_available_when_unset_or_empty() {
+        assert_eq!(resolve_num_threads(None, 12).unwrap(), 12);
+        assert_eq!(resolve_num_threads(Some(""), 12).unwrap(), 12);
+        assert_eq!(resolve_num_threads(Some("  "), 12).unwrap(), 12);
+    }
+
+    #[test]
+    fn num_threads_parses_positive_override_and_rejects_invalid() {
+        assert_eq!(resolve_num_threads(Some(" 8 "), 12).unwrap(), 8);
+        assert!(resolve_num_threads(Some("0"), 12).is_err());
+        assert!(resolve_num_threads(Some("-1"), 12).is_err());
+        assert!(resolve_num_threads(Some("many"), 12).is_err());
+    }
 }

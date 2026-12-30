@@ -30,8 +30,9 @@ pub use webhooks::{
 };
 
 pub use recordings::{
-    PrunedObjects, RecordingDeletion, RecordingEventRecord, RecordingRecord, UploadPartProgress,
-    create_recording_tx, create_session_transcription_jobs_tx, progress_from_chunks,
+    PrunedObjects, RecordingDeletion, RecordingEventRecord, RecordingRecord, SessionDeletion,
+    UploadPartProgress, create_recording_tx, create_session_transcription_jobs_tx,
+    progress_from_chunks,
 };
 
 use std::collections::HashMap;
@@ -226,6 +227,23 @@ pub struct SessionChunk {
     pub size_bytes: i64,
     /// Hex-encoded SHA-256 of the payload, when supplied by a checked upload.
     pub checksum_sha256: Option<String>,
+}
+
+/// One decoded 16 kHz PCM cache segment belonging to a session track.
+#[derive(Debug, Clone)]
+pub struct SessionAudioCacheSegment {
+    /// Stream identifier.
+    pub stream_id: u16,
+    /// Channel identifier.
+    pub channel_index: u16,
+    /// Inclusive start sample offset in mono 16 kHz PCM.
+    pub start_sample: u64,
+    /// Exclusive end sample offset in mono 16 kHz PCM.
+    pub end_sample: u64,
+    /// Object key in the session's destination.
+    pub object_key: String,
+    /// Payload size in bytes.
+    pub size_bytes: i64,
 }
 
 /// A work item claimed by one worker for a limited time.
@@ -638,6 +656,16 @@ impl Store {
             .bind(owner.app_id.0)
             .execute(&mut *tx)
             .await?;
+            sqlx::query(
+                "UPDATE session_audio_cache SET user_ref = $3 \
+                 WHERE session_id = $1 AND tenant_id = $2 AND app_id = $4",
+            )
+            .bind(session_id.0)
+            .bind(owner.tenant_id.0)
+            .bind(user_ref)
+            .bind(owner.app_id.0)
+            .execute(&mut *tx)
+            .await?;
             let chunk_bytes: i64 = sqlx::query_scalar(
                 "SELECT COALESCE(SUM(size_bytes), 0)::bigint FROM session_chunks \
                  WHERE session_id = $1 AND tenant_id = $2 AND app_id = $3",
@@ -656,7 +684,18 @@ impl Store {
             .bind(owner.app_id.0)
             .fetch_one(&mut *tx)
             .await?;
-            let total = chunk_bytes.saturating_add(audio_bytes);
+            let cache_bytes: i64 = sqlx::query_scalar(
+                "SELECT COALESCE(SUM(size_bytes), 0)::bigint FROM session_audio_cache \
+                 WHERE session_id = $1 AND tenant_id = $2 AND app_id = $3",
+            )
+            .bind(session_id.0)
+            .bind(owner.tenant_id.0)
+            .bind(owner.app_id.0)
+            .fetch_one(&mut *tx)
+            .await?;
+            let total = chunk_bytes
+                .saturating_add(audio_bytes)
+                .saturating_add(cache_bytes);
             if total > 0 {
                 sqlx::query("SELECT account_user_stored_bytes($1, $2, $3, $4)")
                     .bind(owner.tenant_id.0)
@@ -1982,6 +2021,102 @@ impl Store {
             .collect()
     }
 
+    /// Records or updates a decoded 16 kHz PCM cache segment for a session track.
+    #[allow(clippy::too_many_arguments)]
+    #[tracing::instrument(level = "debug", skip_all, fields(session_id = %session_id))]
+    pub async fn add_session_audio_cache_segment(
+        &self,
+        owner: ResourceOwner,
+        session_id: SessionId,
+        stream_id: u16,
+        channel_index: u16,
+        start_sample: u64,
+        end_sample: u64,
+        object_key: &str,
+        size_bytes: i64,
+    ) -> Result<bool, StoreError> {
+        if end_sample <= start_sample || size_bytes < 0 {
+            return Err(StoreError::Validation(
+                "invalid session audio cache segment".into(),
+            ));
+        }
+        let start_sample = i64::try_from(start_sample)
+            .map_err(|_| StoreError::Validation("cache start sample too large".into()))?;
+        let end_sample = i64::try_from(end_sample)
+            .map_err(|_| StoreError::Validation("cache end sample too large".into()))?;
+        let mut tx = self.pool.begin().await?;
+        let status = sqlx::query_scalar::<_, String>(
+            "SELECT status FROM sessions \
+             WHERE id = $1 AND tenant_id = $2 AND app_id = $3 FOR SHARE",
+        )
+        .bind(session_id.0)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or_else(|| StoreError::NotFound("session not found".into()))?;
+        if status != "open" {
+            return Err(StoreError::Validation("session is closed".into()));
+        }
+        let result = sqlx::query(
+            "INSERT INTO session_audio_cache \
+             (session_id, stream_id, channel_index, start_sample, end_sample, object_key, \
+              size_bytes, tenant_id, app_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+             ON CONFLICT (session_id, stream_id, channel_index, start_sample) DO UPDATE \
+             SET end_sample = EXCLUDED.end_sample, object_key = EXCLUDED.object_key, \
+                 size_bytes = EXCLUDED.size_bytes",
+        )
+        .bind(session_id.0)
+        .bind(i32::from(stream_id))
+        .bind(i32::from(channel_index))
+        .bind(start_sample)
+        .bind(end_sample)
+        .bind(object_key)
+        .bind(size_bytes)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(result.rows_affected() == 1)
+    }
+
+    /// Lists decoded audio cache segments for a session in track/sample order.
+    pub async fn list_session_audio_cache(
+        &self,
+        owner: ResourceOwner,
+        session_id: SessionId,
+    ) -> Result<Vec<SessionAudioCacheSegment>, StoreError> {
+        let rows = sqlx::query(
+            "SELECT stream_id, channel_index, start_sample, end_sample, object_key, size_bytes \
+             FROM session_audio_cache WHERE session_id = $1 \
+               AND tenant_id = $2 AND app_id = $3 \
+             ORDER BY stream_id, channel_index, start_sample",
+        )
+        .bind(session_id.0)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(SessionAudioCacheSegment {
+                    stream_id: u16::try_from(row.try_get::<i32, _>("stream_id")?)
+                        .map_err(|_| StoreError::InvalidData("invalid stream id".into()))?,
+                    channel_index: u16::try_from(row.try_get::<i32, _>("channel_index")?)
+                        .map_err(|_| StoreError::InvalidData("invalid channel".into()))?,
+                    start_sample: u64::try_from(row.try_get::<i64, _>("start_sample")?)
+                        .map_err(|_| StoreError::InvalidData("invalid cache start".into()))?,
+                    end_sample: u64::try_from(row.try_get::<i64, _>("end_sample")?)
+                        .map_err(|_| StoreError::InvalidData("invalid cache end".into()))?,
+                    object_key: row.try_get("object_key")?,
+                    size_bytes: row.try_get("size_bytes")?,
+                })
+            })
+            .collect()
+    }
+
     /// Closes a session and schedules one assembly job per stream/channel with audio.
     pub async fn close_session(
         &self,
@@ -2560,13 +2695,45 @@ impl Store {
         Ok(true)
     }
 
-    /// Deletes a session and releases its live reservation.
+    /// Deletes a session, releases its live reservation, and returns objects to remove.
     pub async fn delete_session(
         &self,
         owner: ResourceOwner,
         session_id: SessionId,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<Option<SessionDeletion>, StoreError> {
         let mut tx = self.pool.begin().await?;
+        let destination: Option<String> = sqlx::query_scalar(
+            "SELECT destination FROM sessions \
+             WHERE id = $1 AND tenant_id = $2 AND app_id = $3 FOR UPDATE",
+        )
+        .bind(session_id.0)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(destination) = destination else {
+            tx.commit().await?;
+            return Ok(None);
+        };
+        let mut object_keys: Vec<String> = sqlx::query_scalar(
+            "SELECT object_key FROM session_chunks \
+             WHERE session_id = $1 AND tenant_id = $2 AND app_id = $3",
+        )
+        .bind(session_id.0)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .fetch_all(&mut *tx)
+        .await?;
+        let cache_keys: Vec<String> = sqlx::query_scalar(
+            "SELECT object_key FROM session_audio_cache \
+             WHERE session_id = $1 AND tenant_id = $2 AND app_id = $3",
+        )
+        .bind(session_id.0)
+        .bind(owner.tenant_id.0)
+        .bind(owner.app_id.0)
+        .fetch_all(&mut *tx)
+        .await?;
+        object_keys.extend(cache_keys);
         let quota: Option<Uuid> = sqlx::query_scalar(
             "DELETE FROM sessions \
              WHERE id = $1 AND tenant_id = $2 AND app_id = $3 \
@@ -2582,7 +2749,10 @@ impl Store {
         if let Some(quota) = quota {
             self.release_quota(quota).await?;
         }
-        Ok(true)
+        Ok(Some(SessionDeletion {
+            destination,
+            object_keys,
+        }))
     }
 
     /// Deletes a TTS request owned by an app.
@@ -5309,6 +5479,138 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn session_audio_cache_roundtrips_owner_scoped_and_returns_deletion_keys() {
+        let (_guard, store, _db_lock) = store().await;
+        let owner = owner();
+        let session = store
+            .create_session(
+                owner,
+                "local",
+                DraftMode::Server,
+                "audio/webm",
+                serde_json::json!({}),
+            )
+            .await
+            .unwrap();
+        store
+            .set_session_user_ref(owner, session, "patient-ref")
+            .await
+            .unwrap();
+        let recording = store
+            .create_recording(owner, session, RecordingSource::Live, None, None, None)
+            .await
+            .unwrap();
+        assert!(
+            store
+                .add_session_audio_cache_segment(
+                    owner,
+                    session,
+                    0,
+                    0,
+                    0,
+                    16_000,
+                    "sessions/cache/0.pcm",
+                    32_000,
+                )
+                .await
+                .unwrap()
+        );
+        // Upserting the same start sample updates the segment instead of duplicating it.
+        assert!(
+            store
+                .add_session_audio_cache_segment(
+                    owner,
+                    session,
+                    0,
+                    0,
+                    0,
+                    8_000,
+                    "sessions/cache/0.pcm",
+                    16_000,
+                )
+                .await
+                .unwrap()
+        );
+        let segments = store
+            .list_session_audio_cache(owner, session)
+            .await
+            .unwrap();
+        assert_eq!(segments.len(), 1);
+        assert_eq!(segments[0].start_sample, 0);
+        assert_eq!(segments[0].end_sample, 8_000);
+        assert_eq!(segments[0].object_key, "sessions/cache/0.pcm");
+        let user_ref: Option<String> =
+            sqlx::query_scalar("SELECT user_ref FROM session_audio_cache WHERE session_id = $1")
+                .bind(session.0)
+                .fetch_one(store.pool())
+                .await
+                .unwrap();
+        assert_eq!(user_ref.as_deref(), Some("patient-ref"));
+        let other_owner = ResourceOwner {
+            tenant_id: owner.tenant_id,
+            app_id: sap_domain::AppId(Uuid::from_u128(99)),
+        };
+        assert!(
+            store
+                .list_session_audio_cache(other_owner, session)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        let deletion = store
+            .delete_recording(owner, recording)
+            .await
+            .unwrap()
+            .expect("recording deleted");
+        assert_eq!(
+            deletion.chunk_keys,
+            vec![("local".to_owned(), "sessions/cache/0.pcm".to_owned())]
+        );
+        assert!(
+            store
+                .list_session_audio_cache(owner, session)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        let second = store
+            .create_session(
+                owner,
+                "local",
+                DraftMode::Server,
+                "audio/wav",
+                serde_json::json!({}),
+            )
+            .await
+            .unwrap();
+        store
+            .add_session_audio_cache_segment(
+                owner,
+                second,
+                0,
+                0,
+                0,
+                1_000,
+                "sessions/second.pcm",
+                2_000,
+            )
+            .await
+            .unwrap();
+        let deleted_session = store
+            .delete_session(owner, second)
+            .await
+            .unwrap()
+            .expect("session deleted");
+        assert_eq!(deleted_session.destination, "local");
+        assert_eq!(
+            deleted_session.object_keys,
+            vec!["sessions/second.pcm".to_owned()]
+        );
+    }
+
+    #[tokio::test]
     async fn retention_deletes_recording_session_atomically() {
         let (_guard, store, _db_lock) = store().await;
         let session = store
@@ -5334,6 +5636,19 @@ mod tests {
             .unwrap();
         store
             .add_session_chunk(owner(), session, 0, 0, 0, "chunk-0", 5)
+            .await
+            .unwrap();
+        store
+            .add_session_audio_cache_segment(
+                owner(),
+                session,
+                0,
+                0,
+                0,
+                8_000,
+                "sessions/cache-retained.pcm",
+                16_000,
+            )
             .await
             .unwrap();
         let job = store.close_session(owner(), session).await.unwrap()[0];
@@ -5402,7 +5717,10 @@ mod tests {
         assert!(store.get_session(owner(), session).await.unwrap().is_none());
         assert!(store.get_job(owner(), job).await.unwrap().is_none());
         assert_eq!(pruned.audio.len(), 1);
-        assert!(pruned.chunk_keys.is_empty());
+        assert_eq!(
+            pruned.chunk_keys,
+            vec![("local".to_owned(), "sessions/cache-retained.pcm".to_owned())]
+        );
     }
 
     async fn assemble_and_transcribe_track(

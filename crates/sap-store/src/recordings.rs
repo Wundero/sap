@@ -92,6 +92,15 @@ pub struct RecordingDeletion {
     pub chunk_keys: Vec<(String, String)>,
 }
 
+/// Objects that must be removed from audio stores after deleting a session.
+#[derive(Debug, Clone, Default)]
+pub struct SessionDeletion {
+    /// Audio destination owning the objects.
+    pub destination: String,
+    /// Staged input chunks and cached derived audio keys.
+    pub object_keys: Vec<String>,
+}
+
 /// Objects that must be removed from audio stores after retention pruning.
 #[derive(Debug, Clone, Default)]
 pub struct PrunedObjects {
@@ -1436,7 +1445,7 @@ pub(crate) async fn delete_recording_in_tx(
     .bind(app_id)
     .fetch_one(&mut **tx)
     .await?;
-    let chunk_keys: Vec<String> = sqlx::query_scalar(
+    let mut chunk_keys: Vec<String> = sqlx::query_scalar(
         "SELECT object_key FROM session_chunks \
          WHERE session_id = $1 AND tenant_id = $2 AND app_id = $3",
     )
@@ -1445,6 +1454,16 @@ pub(crate) async fn delete_recording_in_tx(
     .bind(app_id)
     .fetch_all(&mut **tx)
     .await?;
+    let cache_keys: Vec<String> = sqlx::query_scalar(
+        "SELECT object_key FROM session_audio_cache \
+         WHERE session_id = $1 AND tenant_id = $2 AND app_id = $3",
+    )
+    .bind(session_id)
+    .bind(tenant_id)
+    .bind(app_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    chunk_keys.extend(cache_keys);
     let audio_rows = sqlx::query(
         "SELECT DISTINCT a.id, a.destination, a.object_key, a.media_type, a.size_bytes \
          FROM audio_objects a \

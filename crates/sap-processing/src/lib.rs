@@ -86,11 +86,11 @@ use std::collections::HashMap;
 use std::io::Cursor;
 
 use async_trait::async_trait;
-use sap_audio::{io::AudioData, vad::VadDetector};
+use sap_audio::vad::StreamingVadDetector;
 use sap_domain::{
-    ContestedSpan, FindReplaceEntry, KeytermEntry, MAX_CHANNEL_SPEAKERS, ModelProvenance,
-    ModelPurpose, ModelStatus, Speaker, Transcript, TranscriptStatus, Utterance, Word,
-    validate_find_replace, validate_keyterms, validate_prompt, validate_speaker_ids,
+    ContestedSpan, FindReplaceEntry, KeytermEntry, LanguageSource, MAX_CHANNEL_SPEAKERS,
+    ModelProvenance, ModelPurpose, ModelStatus, Speaker, Transcript, TranscriptStatus, Utterance,
+    Word, validate_find_replace, validate_keyterms, validate_prompt, validate_speaker_ids,
     validate_speaker_labels,
 };
 use serde::{Deserialize, Serialize};
@@ -537,16 +537,294 @@ pub trait Transcriber: Send + Sync {
     }
 }
 
-/// Splits audio into bounded windows and invokes a transcriber per window.
+/// Minimum audio duration grouped into one language detection chunk.
+pub(crate) const MIN_DETECTION_CHUNK_MS: u64 = 3_000;
+/// Maximum audio duration in one detection chunk before splitting.
+pub(crate) const MAX_DETECTION_CHUNK_MS: u64 = 10_000;
+/// Maximum silence gap allowed when joining or grouping speech chunks.
+pub(crate) const MAX_SEGMENT_GAP_MS: u64 = 1_000;
+const SEGMENTATION_VERSION: u64 = 2;
+const ASR_SEGMENT_STAGE: &str = "asr_segment";
+
+const fn samples_to_ms(samples: u64) -> u64 {
+    samples.saturating_mul(1000) / 16_000
+}
+
+const fn ms_to_samples(ms: u64) -> u64 {
+    ms.saturating_mul(16)
+}
+
+fn seconds_to_sample(seconds: f64) -> u64 {
+    (seconds * 16_000.0).round().max(0.0) as u64
+}
+
+struct DetectionChunk {
+    start_ms: u64,
+    end_ms: u64,
+    pcm: Vec<i16>,
+}
+
+struct ChunkRange {
+    start_sample: u64,
+    end_sample: u64,
+}
+
+/// Streaming speech detector and chunk builder with bounded audio buffering.
+struct SpeechSegmenter {
+    vad: StreamingVadDetector,
+    max_chunk_samples: u64,
+    max_gap_samples: u64,
+    boundaries: Vec<u64>,
+    buffer: Vec<i16>,
+    buffer_start_sample: u64,
+    stream_samples: u64,
+    active_emitted_until: u64,
+    current: Option<ChunkRange>,
+}
+
+impl SpeechSegmenter {
+    fn new(max_chunk_ms: u64, speaker_boundaries_ms: &[u64]) -> Self {
+        let max_chunk_ms = max_chunk_ms.max(1);
+        let mut boundaries: Vec<u64> = speaker_boundaries_ms
+            .iter()
+            .map(|boundary| ms_to_samples(*boundary))
+            .filter(|boundary| *boundary > 0)
+            .collect();
+        boundaries.sort_unstable();
+        boundaries.dedup();
+        Self {
+            vad: StreamingVadDetector::new(),
+            max_chunk_samples: ms_to_samples(max_chunk_ms),
+            max_gap_samples: ms_to_samples(MAX_SEGMENT_GAP_MS),
+            boundaries,
+            buffer: Vec::new(),
+            buffer_start_sample: 0,
+            stream_samples: 0,
+            active_emitted_until: 0,
+            current: None,
+        }
+    }
+
+    fn push(&mut self, samples: &[i16]) -> Vec<DetectionChunk> {
+        if samples.is_empty() {
+            return Vec::new();
+        }
+        self.buffer.extend_from_slice(samples);
+        self.stream_samples = self.stream_samples.saturating_add(samples.len() as u64);
+        let floats: Vec<f32> = samples
+            .iter()
+            .map(|sample| f32::from(*sample) / 32768.0)
+            .collect();
+        let mut out = Vec::new();
+        for segment in self.vad.push(&floats) {
+            self.add_vad_segment(segment, &mut out);
+        }
+        self.flush_active(&mut out);
+        if let Some(current) = &self.current
+            && self.stream_samples.saturating_sub(current.end_sample) >= self.max_gap_samples
+        {
+            self.emit_current(&mut out);
+        }
+        self.trim_buffer();
+        out
+    }
+
+    fn finish(mut self) -> Vec<DetectionChunk> {
+        let mut out = Vec::new();
+        let vad = std::mem::replace(&mut self.vad, StreamingVadDetector::new());
+        for segment in vad.finish() {
+            self.add_vad_segment(segment, &mut out);
+        }
+        self.emit_current(&mut out);
+        out
+    }
+
+    #[cfg(test)]
+    fn buffered_samples(&self) -> usize {
+        self.buffer.len()
+    }
+
+    fn add_vad_segment(
+        &mut self,
+        segment: sap_audio::vad::SpeechSegment,
+        out: &mut Vec<DetectionChunk>,
+    ) {
+        let start = seconds_to_sample(segment.start).max(self.active_emitted_until);
+        let end = seconds_to_sample(segment.end).min(self.stream_samples);
+        self.active_emitted_until = 0;
+        if end > start {
+            self.add_span(start, end, out);
+        }
+    }
+
+    fn add_span(&mut self, start: u64, end: u64, out: &mut Vec<DetectionChunk>) {
+        let mut cursor = start;
+        let mut break_before = self.is_boundary(cursor);
+        let mut index = self
+            .boundaries
+            .partition_point(|boundary| *boundary <= cursor);
+        while index < self.boundaries.len() {
+            let boundary = self.boundaries[index];
+            if boundary >= end {
+                break;
+            }
+            self.add_piece(cursor, boundary, break_before, out);
+            cursor = boundary;
+            break_before = true;
+            index += 1;
+        }
+        self.add_piece(cursor, end, break_before, out);
+    }
+
+    fn flush_active(&mut self, out: &mut Vec<DetectionChunk>) {
+        if !self.vad.in_speech() {
+            return;
+        }
+        let Some(active_start) = self.vad.speech_start_seconds() else {
+            return;
+        };
+        let active_start = seconds_to_sample(active_start).min(self.stream_samples);
+        let mut start = active_start.max(self.active_emitted_until);
+        loop {
+            if start >= self.stream_samples {
+                break;
+            }
+            let cap = start.saturating_add(self.max_chunk_samples);
+            let next_boundary = self
+                .boundaries
+                .get(
+                    self.boundaries
+                        .partition_point(|boundary| *boundary <= start),
+                )
+                .copied();
+            let end = next_boundary.map_or(cap, |boundary| boundary.min(cap));
+            if end <= start || self.stream_samples < end {
+                break;
+            }
+            let break_before = self.is_boundary(start);
+            self.add_piece(start, end, break_before, out);
+            self.active_emitted_until = end;
+            start = end;
+        }
+    }
+
+    fn add_piece(
+        &mut self,
+        start: u64,
+        end: u64,
+        break_before: bool,
+        out: &mut Vec<DetectionChunk>,
+    ) {
+        if end <= start {
+            return;
+        }
+        if let Some(current) = &self.current {
+            let gap = start.saturating_sub(current.end_sample);
+            let span = end.saturating_sub(current.start_sample);
+            if !break_before && gap <= self.max_gap_samples && span <= self.max_chunk_samples {
+                self.current = Some(ChunkRange {
+                    start_sample: current.start_sample,
+                    end_sample: current.end_sample.max(end),
+                });
+                if let Some(current) = &self.current
+                    && current.end_sample.saturating_sub(current.start_sample)
+                        >= self.max_chunk_samples
+                {
+                    self.emit_current(out);
+                }
+                return;
+            }
+            self.emit_current(out);
+        }
+        self.current = Some(ChunkRange {
+            start_sample: start,
+            end_sample: end,
+        });
+        if end.saturating_sub(start) >= self.max_chunk_samples {
+            self.emit_current(out);
+        }
+    }
+
+    fn emit_current(&mut self, out: &mut Vec<DetectionChunk>) {
+        let Some(range) = self.current.take() else {
+            return;
+        };
+        if range.end_sample <= range.start_sample {
+            return;
+        }
+        let start = range.start_sample.saturating_sub(self.buffer_start_sample);
+        let end = range.end_sample.saturating_sub(self.buffer_start_sample);
+        let start = usize::try_from(start)
+            .unwrap_or(usize::MAX)
+            .min(self.buffer.len());
+        let end = usize::try_from(end)
+            .unwrap_or(usize::MAX)
+            .min(self.buffer.len());
+        if end <= start {
+            return;
+        }
+        out.push(DetectionChunk {
+            start_ms: samples_to_ms(range.start_sample),
+            end_ms: samples_to_ms(range.end_sample),
+            pcm: self.buffer[start..end].to_vec(),
+        });
+    }
+
+    fn trim_buffer(&mut self) {
+        let keep = if let Some(current) = &self.current {
+            current.start_sample
+        } else if self.vad.in_speech() {
+            let active_start = self
+                .vad
+                .speech_start_seconds()
+                .map_or(self.stream_samples, seconds_to_sample);
+            active_start.max(self.active_emitted_until)
+        } else {
+            self.stream_samples
+        };
+        let keep = keep.min(self.stream_samples);
+        let drop = keep.saturating_sub(self.buffer_start_sample);
+        if drop == 0 {
+            return;
+        }
+        let drop = usize::try_from(drop)
+            .unwrap_or(usize::MAX)
+            .min(self.buffer.len());
+        self.buffer.drain(..drop);
+        self.buffer_start_sample = self.buffer_start_sample.saturating_add(drop as u64);
+    }
+
+    fn is_boundary(&self, sample: u64) -> bool {
+        self.boundaries.binary_search(&sample).is_ok()
+    }
+}
+
+fn boundary_identity(boundaries_ms: &[u64]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    for boundary in boundaries_ms {
+        hasher.update(boundary.to_le_bytes());
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// Splits audio into speech detection chunks and invokes a transcriber per chunk.
 ///
-/// This keeps model request bodies bounded and reuses the existing model APIs.
+/// Speech is found with the earshot VAD and split at speaker boundaries when
+/// supplied. Each 3-10 second detection chunk is saved as an `asr_segment`
+/// result, then neighbours in the same language are joined into utterances up
+/// to `window_ms` (30 seconds by default).
 pub struct ChunkedTranscriber {
     inner: Box<dyn Transcriber>,
     window_ms: u64,
 }
 
 impl ChunkedTranscriber {
-    /// Wraps `inner` and enforces windows of at most `window_ms` milliseconds.
+    /// Wraps `inner` and enforces transcription segments of at most `window_ms` milliseconds.
     #[must_use]
     pub fn new(inner: Box<dyn Transcriber>, window_ms: u64) -> Self {
         Self {
@@ -560,83 +838,133 @@ impl ChunkedTranscriber {
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
         stages: Option<&dyn StageStore>,
+        speaker_boundaries_ms: &[u64],
     ) -> Result<Transcript, TranscribeError> {
-        let window_samples = usize::try_from(self.window_ms * 16)
-            .unwrap_or(usize::MAX)
-            .max(1);
-        let models = json!({"asr": self.model_identity()});
+        let max_segment_ms = self.window_ms.max(1000);
+        let detection_max_ms = MAX_DETECTION_CHUNK_MS.min(max_segment_ms);
+        let detection_min_ms = MIN_DETECTION_CHUNK_MS.min(detection_max_ms);
+        let models = json!({
+            "asr": self.model_identity(),
+            "speaker_boundaries": boundary_identity(speaker_boundaries_ms),
+        });
         let mut decoder = StreamingAudioDecoder::new()?;
-        let mut pending = Vec::<i16>::new();
-        let mut utterances = Vec::new();
-        let mut language = None;
+        let mut segmenter = SpeechSegmenter::new(detection_max_ms, speaker_boundaries_ms);
+        let mut chunks = Vec::new();
         let mut provenance = Vec::new();
         let mut warnings = Vec::new();
-        let mut offset_ms = 0_u64;
-        let mut window_index = 0_i64;
-        for chunk in audio.bytes.chunks(64 * 1024) {
-            decoder.push(chunk).await?;
-            pending.extend(decoder.drain(std::time::Duration::from_millis(2)).await?);
-            while pending.len() >= window_samples {
-                let take = silence_aware_window_end(&pending, window_samples);
-                let window: Vec<i16> = pending.drain(..take).collect();
-                transcribe_window(
+        let mut index = 0_i64;
+        for encoded in audio.bytes.chunks(64 * 1024) {
+            decoder.push(encoded).await?;
+            let pcm = decoder.drain(std::time::Duration::from_millis(2)).await?;
+            for chunk in segmenter.push(&pcm) {
+                let transcript = transcribe_detection_chunk(
                     self.inner.as_ref(),
-                    &window,
+                    &chunk,
                     policy,
-                    offset_ms,
-                    window_index,
+                    index,
                     stages,
                     &models,
-                    &mut utterances,
-                    &mut language,
                     &mut provenance,
                     &mut warnings,
                 )
                 .await?;
-                window_index += 1;
-                offset_ms += u64::try_from(window.len() * 1000 / 16_000).unwrap_or(0);
+                chunks.push(ChunkResult {
+                    start_ms: chunk.start_ms,
+                    end_ms: chunk.end_ms,
+                    transcript,
+                });
+                index += 1;
             }
         }
-        pending.extend(decoder.finish().await?);
-        while !pending.is_empty() {
-            let take = if pending.len() > window_samples {
-                silence_aware_window_end(&pending, window_samples)
-            } else {
-                pending.len()
-            };
-            let window: Vec<i16> = pending.drain(..take).collect();
-            transcribe_window(
+        let tail = decoder.finish().await?;
+        for chunk in segmenter.push(&tail) {
+            let transcript = transcribe_detection_chunk(
                 self.inner.as_ref(),
-                &window,
+                &chunk,
                 policy,
-                offset_ms,
-                window_index,
+                index,
                 stages,
                 &models,
-                &mut utterances,
-                &mut language,
                 &mut provenance,
                 &mut warnings,
             )
             .await?;
-            window_index += 1;
-            offset_ms += u64::try_from(window.len() * 1000 / 16_000).unwrap_or(0);
+            chunks.push(ChunkResult {
+                start_ms: chunk.start_ms,
+                end_ms: chunk.end_ms,
+                transcript,
+            });
+            index += 1;
+        }
+        for chunk in segmenter.finish() {
+            let transcript = transcribe_detection_chunk(
+                self.inner.as_ref(),
+                &chunk,
+                policy,
+                index,
+                stages,
+                &models,
+                &mut provenance,
+                &mut warnings,
+            )
+            .await?;
+            chunks.push(ChunkResult {
+                start_ms: chunk.start_ms,
+                end_ms: chunk.end_ms,
+                transcript,
+            });
+            index += 1;
+        }
+        let assignments = resolve_chunk_languages(&chunks, policy, detection_min_ms);
+        let max_segment_ms = self.window_ms.max(1000);
+        let mut utterances = Vec::new();
+        let mut segment: Vec<usize> = Vec::new();
+        for chunk_index in 0..chunks.len() {
+            if let Some(previous_index) = segment.last().copied() {
+                let previous = &chunks[previous_index];
+                let next = &chunks[chunk_index];
+                let same_language = assignments[previous_index]
+                    .as_ref()
+                    .map(|assignment| assignment.language.as_deref())
+                    .unwrap_or(None)
+                    == assignments[chunk_index]
+                        .as_ref()
+                        .map(|assignment| assignment.language.as_deref())
+                        .unwrap_or(None);
+                let speaker_break = speaker_boundaries_ms
+                    .iter()
+                    .any(|boundary| *boundary >= previous.end_ms && *boundary <= next.start_ms);
+                let gap_ok = next.start_ms <= previous.end_ms.saturating_add(MAX_SEGMENT_GAP_MS);
+                let span_ok =
+                    next.end_ms.saturating_sub(chunks[segment[0]].start_ms) <= max_segment_ms;
+                if same_language && !speaker_break && gap_ok && span_ok {
+                    segment.push(chunk_index);
+                    continue;
+                }
+                finalize_segment(&mut chunks, &assignments, &segment, &mut utterances);
+                segment.clear();
+            }
+            segment.push(chunk_index);
+        }
+        if !segment.is_empty() {
+            finalize_segment(&mut chunks, &assignments, &segment, &mut utterances);
         }
         let mut transcript = Transcript {
             status: TranscriptStatus::Final,
-            language,
+            language: None,
+            languages: Vec::new(),
             utterances,
             model_provenance: provenance,
             skipped_speaker_ids: Vec::new(),
             warnings,
-            languages: Vec::new(),
         };
+        transcript.update_language_summary();
         if transcript.model_provenance.is_empty() {
             let skipped = self.inner.models().into_iter().map(|model| {
                 model.provenance(
                     ModelPurpose::Asr,
                     ModelStatus::Skipped,
-                    Some("no audio windows".into()),
+                    Some("no speech segments".into()),
                 )
             });
             merge_model_provenance(&mut transcript.model_provenance, skipped);
@@ -655,7 +983,7 @@ impl Transcriber for ChunkedTranscriber {
         audio: AudioInput<'_>,
         policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
-        self.process(audio, policy, None).await
+        self.process(audio, policy, None, &[]).await
     }
 
     async fn transcribe_tracked(
@@ -664,12 +992,13 @@ impl Transcriber for ChunkedTranscriber {
         policy: &TranscribePolicy,
         stages: Option<&dyn StageStore>,
     ) -> Result<Transcript, TranscribeError> {
-        self.process(audio, policy, stages).await
+        self.process(audio, policy, stages, &[]).await
     }
 
     fn model_identity(&self) -> Value {
         json!({
-            "kind": "chunked",
+            "kind": "chunked_segments",
+            "version": SEGMENTATION_VERSION,
             "inner": self.inner.model_identity(),
             "window_ms": self.window_ms,
         })
@@ -698,31 +1027,187 @@ impl Transcriber for ChunkedTranscriber {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn transcribe_window(
-    inner: &dyn Transcriber,
-    pcm: &[i16],
+struct ChunkResult {
+    start_ms: u64,
+    end_ms: u64,
+    transcript: Transcript,
+}
+
+#[derive(Clone)]
+struct LanguageAssignment {
+    language: Option<String>,
+    confidence: Option<f64>,
+    source: Option<LanguageSource>,
+}
+
+fn resolve_chunk_languages(
+    chunks: &[ChunkResult],
     policy: &TranscribePolicy,
-    offset_ms: u64,
-    window_index: i64,
+    detection_min_ms: u64,
+) -> Vec<Option<LanguageAssignment>> {
+    let caller_language = policy.language.as_deref().and_then(normalize_language);
+    if let Some(language) = caller_language {
+        return chunks
+            .iter()
+            .map(|_| {
+                Some(LanguageAssignment {
+                    language: Some(language.clone()),
+                    confidence: Some(1.0),
+                    source: Some(LanguageSource::Caller),
+                })
+            })
+            .collect();
+    }
+    let mut assignments: Vec<Option<LanguageAssignment>> = vec![None; chunks.len()];
+    let mut fallbacks: Vec<Option<LanguageAssignment>> = vec![None; chunks.len()];
+    for (index, chunk) in chunks.iter().enumerate() {
+        let raw = chunk
+            .transcript
+            .language
+            .as_deref()
+            .and_then(normalize_language)
+            .or_else(|| {
+                chunk.transcript.utterances.iter().find_map(|utterance| {
+                    utterance.language.as_deref().and_then(normalize_language)
+                })
+            });
+        let Some(language) = raw else {
+            continue;
+        };
+        let confidence = chunk
+            .transcript
+            .utterances
+            .iter()
+            .find(|utterance| {
+                utterance
+                    .language
+                    .as_deref()
+                    .and_then(normalize_language)
+                    .as_deref()
+                    == Some(language.as_str())
+            })
+            .and_then(|utterance| utterance.language_confidence)
+            // shortcut: ASR models report a language without a score; issue #133 adds calibrated detection.
+            .or(Some(1.0));
+        let assignment = LanguageAssignment {
+            language: Some(language),
+            confidence,
+            source: Some(LanguageSource::Detected),
+        };
+        if chunk.end_ms.saturating_sub(chunk.start_ms) >= detection_min_ms {
+            assignments[index] = Some(assignment.clone());
+        }
+        fallbacks[index] = Some(assignment);
+    }
+    for index in 0..chunks.len() {
+        if assignments[index].is_some() {
+            continue;
+        }
+        let inherited = (0..index)
+            .rev()
+            .find_map(|candidate| assignments[candidate].as_ref())
+            .or_else(|| {
+                ((index + 1)..chunks.len()).find_map(|candidate| assignments[candidate].as_ref())
+            })
+            .cloned();
+        assignments[index] = match inherited {
+            Some(mut inherited) => {
+                inherited.source = Some(LanguageSource::Inherited);
+                Some(inherited)
+            }
+            None => fallbacks[index].clone(),
+        };
+    }
+    assignments
+}
+
+fn finalize_segment(
+    chunks: &mut [ChunkResult],
+    assignments: &[Option<LanguageAssignment>],
+    segment: &[usize],
+    utterances: &mut Vec<Utterance>,
+) {
+    let mut parts = Vec::new();
+    for index in segment {
+        let assignment = assignments.get(*index).and_then(Clone::clone);
+        for mut utterance in std::mem::take(&mut chunks[*index].transcript.utterances) {
+            match &assignment {
+                Some(assignment) => {
+                    utterance.language = assignment.language.clone();
+                    utterance.language_confidence = assignment.confidence;
+                    utterance.language_source = assignment.source;
+                }
+                None => {
+                    utterance.language = None;
+                    utterance.language_confidence = None;
+                    utterance.language_source = None;
+                }
+            }
+            parts.push(utterance);
+        }
+    }
+    if let Some(merged) = merge_segment_utterances(parts) {
+        utterances.push(merged);
+    }
+}
+
+fn merge_segment_utterances(utterances: Vec<Utterance>) -> Option<Utterance> {
+    let mut parts = utterances
+        .into_iter()
+        .filter(|utterance| !utterance.text.trim().is_empty() || !utterance.words.is_empty());
+    let mut merged = parts.next()?;
+    for next in parts {
+        if merged.text.is_empty() {
+            merged.text = next.text;
+        } else if !next.text.is_empty() {
+            if !rover::joins_without_space(&merged.text, &next.text, false) {
+                merged.text.push(' ');
+            }
+            merged.text.push_str(&next.text);
+        }
+        let word_offset = merged.words.len();
+        for mut span in next.contested_spans {
+            span.start_word = span.start_word.saturating_add(word_offset);
+            span.end_word = span.end_word.saturating_add(word_offset);
+            merged.contested_spans.push(span);
+        }
+        merged.words.extend(next.words);
+        merged.start_ms = merged.start_ms.min(next.start_ms);
+        merged.end_ms = merged.end_ms.max(next.end_ms);
+        merged.agreement_score = match (merged.agreement_score, next.agreement_score) {
+            (Some(left), Some(right)) => Some(left.min(right)),
+            (Some(value), None) | (None, Some(value)) => Some(value),
+            (None, None) => None,
+        };
+        merged.flagged_for_review |= next.flagged_for_review;
+        if merged.speaker.is_none() {
+            merged.speaker = next.speaker;
+        } else if next.speaker.is_some() && merged.speaker != next.speaker {
+            merged.speaker = None;
+        }
+    }
+    Some(merged)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn transcribe_detection_chunk(
+    inner: &dyn Transcriber,
+    chunk: &DetectionChunk,
+    policy: &TranscribePolicy,
+    chunk_index: i64,
     stages: Option<&dyn StageStore>,
     models: &Value,
-    utterances: &mut Vec<Utterance>,
-    language: &mut Option<String>,
     provenance: &mut Vec<sap_domain::ModelProvenance>,
     warnings: &mut Vec<String>,
-) -> Result<(), TranscribeError> {
-    if pcm.is_empty() || !window_has_speech(pcm) {
-        return Ok(());
-    }
+) -> Result<Transcript, TranscribeError> {
     let mut part =
         if let Some(stages) = stages {
             match stages
-                .load_stage("asr_window", window_index, models)
+                .load_stage(ASR_SEGMENT_STAGE, chunk_index, models)
                 .await?
             {
                 Some(value) => Some(serde_json::from_value::<Transcript>(value).map_err(
-                    |error| TranscribeError(format!("invalid saved ASR window result: {error}")),
+                    |error| TranscribeError(format!("invalid saved ASR segment result: {error}")),
                 )?),
                 None => None,
             }
@@ -730,7 +1215,7 @@ async fn transcribe_window(
             None
         };
     if part.is_none() {
-        let wav = pcm16k_to_wav(pcm)?;
+        let wav = pcm16k_to_wav(&chunk.pcm)?;
         let mut fresh = inner
             .transcribe(
                 AudioInput {
@@ -740,89 +1225,39 @@ async fn transcribe_window(
                 policy,
             )
             .await?;
-        for utterance in &mut fresh.utterances {
-            utterance.start_ms += offset_ms;
-            utterance.end_ms += offset_ms;
-            for word in &mut utterance.words {
-                word.start_ms += offset_ms;
-                word.end_ms += offset_ms;
-            }
-            for span in &mut utterance.contested_spans {
-                span.start_ms += offset_ms;
-                span.end_ms += offset_ms;
-            }
-        }
+        offset_transcript(&mut fresh, chunk.start_ms);
         if let Some(stages) = stages {
             let value = serde_json::to_value(&fresh).map_err(|error| {
-                TranscribeError(format!("cannot encode ASR window result: {error}"))
+                TranscribeError(format!("cannot encode ASR segment result: {error}"))
             })?;
             stages
-                .save_stage("asr_window", window_index, models, &value)
+                .save_stage(ASR_SEGMENT_STAGE, chunk_index, models, &value)
                 .await?;
         }
         part = Some(fresh);
     }
     let Some(mut part) = part else {
-        return Ok(());
+        return Err(TranscribeError::new("missing ASR segment result"));
     };
     ensure_model_provenance(&mut part, &inner.models(), ModelPurpose::Asr);
-    merge_model_provenance(provenance, part.model_provenance);
-    if language.is_none() {
-        *language = part.language.take();
-    }
-    push_unique(warnings, part.warnings);
-    utterances.extend(part.utterances);
-    Ok(())
+    merge_model_provenance(provenance, std::mem::take(&mut part.model_provenance));
+    push_unique(warnings, std::mem::take(&mut part.warnings));
+    Ok(part)
 }
 
-const MIN_CHUNK_SILENCE_SECONDS: f64 = 0.10;
-
-fn detected_speech(pcm: &[i16]) -> Vec<sap_audio::vad::SpeechSegment> {
-    let floats: Vec<f32> = pcm
-        .iter()
-        .map(|sample| f32::from(*sample) / 32768.0)
-        .collect();
-    VadDetector::new().detect_speech(&AudioData {
-        sample_rate: 16_000,
-        samples: floats,
-        channels: 1,
-    })
-}
-
-fn window_has_speech(pcm: &[i16]) -> bool {
-    !detected_speech(pcm).is_empty()
-}
-
-fn silence_aware_window_end(samples: &[i16], window_samples: usize) -> usize {
-    let length = samples.len().min(window_samples);
-    if length == 0 {
-        return 0;
-    }
-    let segments = detected_speech(&samples[..length]);
-    if segments.is_empty() {
-        return length;
-    }
-    let duration = length as f64 / 16_000.0;
-    let mut gaps = Vec::new();
-    let mut cursor = 0.0_f64;
-    for segment in segments {
-        let start = segment.start.clamp(cursor, duration);
-        if start - cursor >= MIN_CHUNK_SILENCE_SECONDS {
-            gaps.push((cursor, start));
+fn offset_transcript(transcript: &mut Transcript, offset_ms: u64) {
+    for utterance in &mut transcript.utterances {
+        utterance.start_ms += offset_ms;
+        utterance.end_ms += offset_ms;
+        for word in &mut utterance.words {
+            word.start_ms += offset_ms;
+            word.end_ms += offset_ms;
         }
-        cursor = cursor.max(segment.end.min(duration));
+        for span in &mut utterance.contested_spans {
+            span.start_ms += offset_ms;
+            span.end_ms += offset_ms;
+        }
     }
-    if duration - cursor >= MIN_CHUNK_SILENCE_SECONDS {
-        gaps.push((cursor, duration));
-    }
-    let min_cut = duration * 0.25;
-    gaps.into_iter()
-        .rev()
-        .find(|(_, end)| *end > min_cut)
-        .map_or(length, |(start, end)| {
-            let midpoint = ((start + end) / 2.0).max(min_cut);
-            ((midpoint * 16_000.0).round() as usize).clamp(1, length)
-        })
 }
 
 /// Runs several transcribers concurrently and merges successes with ROVER voting.
@@ -3770,42 +4205,6 @@ mod tests {
     }
 
     #[test]
-    fn vad_moves_chunk_boundary_into_silence() {
-        let mut samples = vec![0_i16; 5 * 16_000];
-        let first = sap_audio::io::generate_speech_like(16_000, 2.5);
-        for (index, sample) in first.iter().enumerate() {
-            samples[index] = (sample * 32767.0) as i16;
-        }
-        let second = sap_audio::io::generate_speech_like(16_000, 1.9);
-        let start = (3.1 * 16_000.0) as usize;
-        for (offset, sample) in second.iter().enumerate() {
-            samples[start + offset] = (sample * 32767.0) as i16;
-        }
-        let end = silence_aware_window_end(&samples, 5 * 16_000);
-        assert!(end > (2.5 * 16_000.0) as usize, "cut was {end}");
-        assert!(end < (3.1 * 16_000.0) as usize, "cut was {end}");
-    }
-
-    #[test]
-    fn vad_uses_gap_starting_before_quarter_mark() {
-        let mut samples = vec![0_i16; 20 * 16_000];
-        let first = sap_audio::io::generate_speech_like(16_000, 2.0);
-        for (index, sample) in first.iter().enumerate() {
-            samples[index] = (sample * 32767.0) as i16;
-        }
-        let second = sap_audio::io::generate_speech_like(16_000, 0.8);
-        let start = (19.0 * 16_000.0) as usize;
-        for (offset, sample) in second.iter().enumerate() {
-            samples[start + offset] = (sample * 32767.0) as i16;
-        }
-        let end = silence_aware_window_end(&samples, 20 * 16_000);
-        let min_cut = (5.0 * 16_000.0) as usize;
-        let speech_start = (19.0 * 16_000.0) as usize;
-        assert!(end > min_cut, "cut was {end}");
-        assert!(end < speech_start, "cut was {end}");
-    }
-
-    #[test]
     fn policy_validation_rejects_oversized_prompt_and_keyterms_without_echoing_values() {
         let secret = "patient-secret";
         let prompt = serde_json::json!({"prompt": secret.repeat(100)});
@@ -5021,10 +5420,11 @@ mod tests {
     }
 
     fn speech_pcm(seconds: usize) -> Vec<i16> {
-        sap_audio::io::generate_speech_like(16_000, seconds as f32)
+        let one: Vec<i16> = sap_audio::io::generate_speech_like(16_000, 1.0)
             .into_iter()
             .map(|sample| (sample * 32767.0) as i16)
-            .collect()
+            .collect();
+        one.into_iter().cycle().take(16_000 * seconds).collect()
     }
 
     fn silence_pcm(seconds: usize) -> Vec<i16> {
@@ -5061,9 +5461,9 @@ mod tests {
 
         assert_eq!(result.utterances.len(), 2);
         assert_eq!(result.utterances[0].text, "hello");
-        assert_eq!(result.utterances[0].start_ms, 1_000);
+        assert!((result.utterances[0].start_ms as i64 - 1_000).abs() <= 100);
         assert_eq!(result.utterances[1].text, "hello");
-        assert_eq!(result.utterances[1].start_ms, 3_000);
+        assert!((result.utterances[1].start_ms as i64 - 3_000).abs() <= 100);
         for calls in [&first_calls, &second_calls, &third_calls] {
             assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
         }
@@ -5087,7 +5487,7 @@ mod tests {
             .unwrap();
         assert_eq!(result.utterances.len(), 1);
         assert_eq!(result.utterances[0].text, "hello");
-        assert_eq!(result.utterances[0].start_ms, 1_000);
+        assert!((result.utterances[0].start_ms as i64 - 1_000).abs() <= 100);
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
@@ -5238,4 +5638,332 @@ mod tests {
         assert_eq!(result.utterances[0].agreement_score, None);
         assert!(!result.utterances[0].flagged_for_review);
     }
+
+    fn speech_pcm_ms(ms: usize) -> Vec<i16> {
+        let one: Vec<i16> = sap_audio::io::generate_speech_like(16_000, 1.0)
+            .into_iter()
+            .map(|sample| (sample * 32767.0) as i16)
+            .collect();
+        one.into_iter().cycle().take(16 * ms).collect()
+    }
+
+    struct SegmentLanguageStub {
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        languages: Vec<Option<&'static str>>,
+        recorded: std::sync::Arc<std::sync::Mutex<Vec<i16>>>,
+        fail_at: Option<usize>,
+    }
+
+    impl SegmentLanguageStub {
+        fn new(
+            languages: Vec<Option<&'static str>>,
+            recorded: std::sync::Arc<std::sync::Mutex<Vec<i16>>>,
+            fail_at: Option<usize>,
+        ) -> Self {
+            Self {
+                calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                languages,
+                recorded,
+                fail_at,
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Transcriber for SegmentLanguageStub {
+        async fn transcribe(
+            &self,
+            audio: AudioInput<'_>,
+            _policy: &TranscribePolicy,
+        ) -> Result<Transcript, TranscribeError> {
+            let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.fail_at == Some(call) {
+                return Err(TranscribeError("asr segment failed".into()));
+            }
+            let samples: Vec<i16> = hound::WavReader::new(Cursor::new(audio.bytes))
+                .unwrap()
+                .samples::<i16>()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            self.recorded.lock().unwrap().extend_from_slice(&samples);
+            let duration_ms = samples.len() as u64 * 1000 / 16_000;
+            let language = self.languages.get(call).copied().flatten();
+            let language = language.map(str::to_owned);
+            Ok(Transcript {
+                status: TranscriptStatus::Final,
+                language: language.clone(),
+                languages: language.clone().into_iter().collect(),
+                utterances: vec![Utterance {
+                    id: uuid::Uuid::new_v4(),
+                    start_ms: 0,
+                    end_ms: duration_ms,
+                    text: format!("part-{call}"),
+                    speaker: None,
+                    words: vec![Word {
+                        id: uuid::Uuid::new_v4(),
+                        start_ms: 0,
+                        end_ms: duration_ms,
+                        text: format!("part-{call}"),
+                        confidence: Some(1.0),
+                        estimated: false,
+                    }],
+                    agreement_score: None,
+                    flagged_for_review: false,
+                    contested_spans: Vec::new(),
+                    keyterms: Vec::new(),
+                    language: None,
+                    language_confidence: None,
+                    language_source: None,
+                }],
+                model_provenance: Vec::new(),
+                skipped_speaker_ids: Vec::new(),
+                warnings: Vec::new(),
+            })
+        }
+
+        fn model_identity(&self) -> Value {
+            json!({"kind": "segment-language-stub"})
+        }
+    }
+
+    async fn transcribe_with_segments(
+        pcm: &[i16],
+        window_ms: u64,
+        languages: Vec<Option<&'static str>>,
+    ) -> (
+        Transcript,
+        std::sync::Arc<std::sync::Mutex<Vec<i16>>>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        let wav = pcm16k_to_wav(pcm).unwrap();
+        let recorded = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stub = SegmentLanguageStub::new(languages, recorded.clone(), None);
+        let calls = stub.calls.clone();
+        let transcript = ChunkedTranscriber::new(Box::new(stub), window_ms)
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        (transcript, recorded, calls)
+    }
+
+    #[tokio::test]
+    async fn chunked_transcriber_switches_language_and_summarizes_by_spoken_time() {
+        let mut pcm = speech_pcm(4);
+        pcm.extend(silence_pcm(2));
+        pcm.extend(speech_pcm(4));
+        pcm.extend(silence_pcm(2));
+        pcm.extend(speech_pcm(4));
+        let (transcript, _, calls) =
+            transcribe_with_segments(&pcm, 30_000, vec![Some("en"), Some("fr"), Some("en")]).await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert_eq!(transcript.utterances.len(), 3);
+        assert_eq!(transcript.utterances[0].language.as_deref(), Some("en"));
+        assert_eq!(transcript.utterances[1].language.as_deref(), Some("fr"));
+        assert_eq!(transcript.utterances[2].language.as_deref(), Some("en"));
+        for utterance in &transcript.utterances {
+            assert_eq!(
+                utterance.language_source,
+                Some(sap_domain::LanguageSource::Detected)
+            );
+            assert!(utterance.language_confidence.is_some());
+        }
+        assert_eq!(
+            transcript.utterances[0].start_ms, 0,
+            "first utterance starts at the beginning"
+        );
+        assert!((transcript.utterances[1].start_ms as i64 - 6_000).abs() <= 300);
+        assert!((transcript.utterances[2].start_ms as i64 - 12_000).abs() <= 300);
+        assert_eq!(transcript.language.as_deref(), Some("en"));
+        assert_eq!(transcript.languages, vec!["en".to_owned(), "fr".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn chunked_transcriber_single_language_joins_chunks() {
+        let pcm = speech_pcm(12);
+        let (transcript, _, calls) =
+            transcribe_with_segments(&pcm, 30_000, vec![Some("en"), Some("en")]).await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(transcript.utterances.len(), 1);
+        assert_eq!(transcript.utterances[0].text, "part-0 part-1");
+        assert_eq!(transcript.utterances[0].start_ms, 0);
+        assert_eq!(transcript.utterances[0].end_ms, 12_000);
+        assert_eq!(
+            transcript.utterances[0].language_source,
+            Some(sap_domain::LanguageSource::Detected)
+        );
+        assert_eq!(transcript.language.as_deref(), Some("en"));
+        assert_eq!(transcript.languages, vec!["en".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn chunked_transcriber_very_short_reply_inherits_neighbour_language() {
+        let mut pcm = speech_pcm(4);
+        pcm.extend(silence_pcm(2));
+        pcm.extend(speech_pcm_ms(500));
+        pcm.extend(silence_pcm(2));
+        pcm.extend(speech_pcm(4));
+        let (transcript, _, calls) =
+            transcribe_with_segments(&pcm, 30_000, vec![Some("en"), Some("fr"), Some("en")]).await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert_eq!(transcript.utterances.len(), 3);
+        assert_eq!(transcript.utterances[1].text, "part-1");
+        assert_eq!(transcript.utterances[1].language.as_deref(), Some("en"));
+        assert_eq!(
+            transcript.utterances[1].language_source,
+            Some(sap_domain::LanguageSource::Inherited)
+        );
+        assert_eq!(
+            transcript.utterances[0].language_source,
+            Some(sap_domain::LanguageSource::Detected)
+        );
+        assert_eq!(transcript.language.as_deref(), Some("en"));
+        assert_eq!(transcript.languages, vec!["en".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn chunked_transcriber_handles_long_silences_without_model_calls() {
+        let mut pcm = silence_pcm(10);
+        pcm.extend(speech_pcm(1));
+        pcm.extend(silence_pcm(10));
+        pcm.extend(speech_pcm(1));
+        pcm.extend(silence_pcm(10));
+        let (transcript, _, calls) =
+            transcribe_with_segments(&pcm, 1_000, vec![Some("en"), Some("en")]).await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(transcript.utterances.len(), 2);
+        assert!((transcript.utterances[0].start_ms as i64 - 10_000).abs() <= 100);
+        assert!((transcript.utterances[0].end_ms as i64 - 11_000).abs() <= 100);
+        assert!((transcript.utterances[1].start_ms as i64 - 21_000).abs() <= 100);
+        assert!((transcript.utterances[1].end_ms as i64 - 22_000).abs() <= 100);
+    }
+
+    #[tokio::test]
+    async fn chunked_transcriber_keeps_contiguous_audio_at_segment_edges() {
+        let pcm = speech_pcm(24);
+        let (transcript, recorded, calls) =
+            transcribe_with_segments(&pcm, 30_000, vec![Some("en"), Some("en"), Some("en")]).await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert_eq!(transcript.utterances.len(), 1);
+        assert_eq!(transcript.utterances[0].end_ms, 24_000);
+        assert_eq!(
+            transcript
+                .utterances
+                .iter()
+                .flat_map(|utterance| utterance.words.iter())
+                .map(|word| word.end_ms)
+                .max(),
+            Some(24_000)
+        );
+        let recorded = recorded.lock().unwrap();
+        assert_eq!(recorded.len(), pcm.len());
+        assert!(
+            recorded
+                .iter()
+                .zip(&pcm)
+                .all(|(got, want)| (*got as i32 - *want as i32).abs() <= 2),
+            "chunk audio must cover the recording contiguously"
+        );
+    }
+
+    #[tokio::test]
+    async fn old_asr_window_results_are_not_reused() {
+        let stages = MemoryStageStore::default();
+        let old = Transcript {
+            status: TranscriptStatus::Final,
+            language: Some("en".into()),
+            languages: vec!["en".into()],
+            utterances: vec![Utterance {
+                id: uuid::Uuid::new_v4(),
+                start_ms: 0,
+                end_ms: 500,
+                text: "old-window".into(),
+                speaker: None,
+                words: Vec::new(),
+                agreement_score: None,
+                flagged_for_review: false,
+                contested_spans: Vec::new(),
+                keyterms: Vec::new(),
+                language: None,
+                language_confidence: None,
+                language_source: None,
+            }],
+            model_provenance: Vec::new(),
+            skipped_speaker_ids: Vec::new(),
+            warnings: Vec::new(),
+        };
+        let wav = chunked_audio();
+        let audio = AudioInput {
+            bytes: &wav,
+            media_type: "audio/wav",
+        };
+        let recorded = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stub =
+            SegmentLanguageStub::new(vec![Some("en"), Some("en"), Some("en")], recorded, None);
+        let calls = stub.calls.clone();
+        let transcriber = ChunkedTranscriber::new(Box::new(stub), 1000);
+        stages
+            .save_stage(
+                "asr_window",
+                0,
+                &json!({"asr": transcriber.model_identity()}),
+                &serde_json::to_value(&old).unwrap(),
+            )
+            .await
+            .unwrap();
+        let transcript = transcriber
+            .transcribe_tracked(audio, &TranscribePolicy::default(), Some(&stages))
+            .await
+            .unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert!(
+            transcript
+                .utterances
+                .iter()
+                .all(|utterance| !utterance.text.contains("old-window"))
+        );
+        assert_eq!(stages.len(), 4);
+    }
+
+    #[test]
+    fn speech_segmenter_bounds_audio_over_two_hours() {
+        let max_chunk_ms = MAX_DETECTION_CHUNK_MS;
+        let mut segmenter = SpeechSegmenter::new(max_chunk_ms, &[]);
+        let speech = speech_pcm(4);
+        let mut chunks = Vec::new();
+        let mut max_buffered = 0;
+        for second in 0..7_500_u64 {
+            let block: &[i16] = if second % 60 < 4 {
+                let offset = usize::try_from(second % 60).unwrap() * 16_000;
+                &speech[offset..offset + 16_000]
+            } else {
+                &ZERO_BLOCK
+            };
+            chunks.extend(segmenter.push(block));
+            max_buffered = max_buffered.max(segmenter.buffered_samples());
+        }
+        chunks.extend(segmenter.finish());
+        assert!(max_buffered <= usize::try_from(max_chunk_ms * 16).unwrap() + 16_000);
+        assert_eq!(chunks.len(), 125);
+        let mut previous_end = 0_u64;
+        for chunk in &chunks {
+            assert!(chunk.start_ms >= previous_end);
+            assert!(chunk.end_ms > chunk.start_ms);
+            assert!(
+                (3_800..=4_100).contains(&(chunk.end_ms - chunk.start_ms)),
+                "each sparse speech region stays intact: {}..{}",
+                chunk.start_ms,
+                chunk.end_ms
+            );
+            previous_end = chunk.end_ms;
+        }
+        assert!(chunks.last().unwrap().end_ms <= 7_500_000);
+    }
+
+    static ZERO_BLOCK: [i16; 16_000] = [0; 16_000];
 }

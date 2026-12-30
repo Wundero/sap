@@ -15,6 +15,11 @@ changelog = "packages/sap-client-sdk-react/CHANGELOG.md"
 versioned_files = ["packages/sap-server-sdk/package.json"]
 changelog = "packages/sap-server-sdk/CHANGELOG.md"
 
+# Local demo apps
+[packages."@sam-audio/demo"]
+versioned_files = ["apps/demo/package.json"]
+changelog = "apps/demo/CHANGELOG.md"
+
 # Server binaries
 [packages.sap-server]
 versioned_files = ["services/sap/Cargo.toml", "Cargo.lock"]

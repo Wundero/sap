@@ -155,16 +155,157 @@ pub(crate) enum EngineError {
     Other(String),
 }
 
-/// Builds canonical vocabulary terms from keyterms and untrusted hints, preserving order.
+/// Runtime capability facts that decide how a clip's biasing inputs are applied.
 #[cfg(any(test, feature = "engine"))]
-pub(crate) fn vocabulary(policy: &ClipPolicy) -> Vec<String> {
-    policy
-        .keyterms
-        .iter()
-        .chain(policy.hints.iter())
-        .filter(|term| !term.trim().is_empty())
-        .cloned()
-        .collect()
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BiasingSupport {
+    pub vocabulary: bool,
+    pub context_prompt: bool,
+    pub sounds_like: bool,
+    pub limits: sap_processing::KeytermLimits,
+}
+
+/// Biasing inputs actually sent to one model run, plus count-only warnings.
+#[cfg(any(test, feature = "engine"))]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct BiasingPlan {
+    pub vocabulary: Vec<String>,
+    pub sounds_like: Vec<(usize, String)>,
+    pub prompt: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+#[cfg(any(test, feature = "engine"))]
+fn plural(count: usize, singular: &str, plural: &str) -> String {
+    if count == 1 {
+        singular.to_owned()
+    } else {
+        plural.to_owned()
+    }
+}
+
+/// Builds the model-safe vocabulary, sounds-like map, prompt, and warnings for one clip.
+#[cfg(any(test, feature = "engine"))]
+pub(crate) fn plan_biasing(
+    policy: &ClipPolicy,
+    model_id: &str,
+    support: &BiasingSupport,
+) -> BiasingPlan {
+    let mut warnings = Vec::new();
+    let keyterms_requested = !policy.keyterms.is_empty();
+    if keyterms_requested && !support.vocabulary {
+        warnings.push(format!(
+            "{model_id} does not support keyterm biasing; keyterms ignored"
+        ));
+    }
+    let prompt = match policy
+        .prompt
+        .as_deref()
+        .filter(|prompt| !prompt.trim().is_empty())
+    {
+        Some(prompt) if support.context_prompt => Some(prompt.to_owned()),
+        Some(_) => {
+            warnings.push(format!(
+                "{model_id} does not support prompts; prompt ignored"
+            ));
+            None
+        }
+        None => None,
+    };
+
+    let mut vocabulary = Vec::new();
+    if support.vocabulary {
+        let mut terms: Vec<String> = policy
+            .keyterms
+            .iter()
+            .filter(|term| !term.trim().is_empty())
+            .cloned()
+            .collect();
+        if support.limits.hints_as_vocabulary {
+            terms.extend(
+                policy
+                    .hints
+                    .iter()
+                    .filter(|term| !term.trim().is_empty())
+                    .cloned(),
+            );
+        }
+        let total = terms.len();
+        let mut dropped = 0_usize;
+        for term in terms {
+            if support
+                .limits
+                .max_term_bytes
+                .is_some_and(|max| term.len() > max)
+                || support
+                    .limits
+                    .max_terms
+                    .is_some_and(|max| vocabulary.len() >= max)
+            {
+                dropped += 1;
+                continue;
+            }
+            vocabulary.push(term);
+        }
+        if dropped > 0 {
+            warnings.push(format!(
+                "{model_id} keyterm vocabulary limit dropped {dropped} of {total} terms"
+            ));
+        }
+    }
+
+    let mut sounds_like = Vec::new();
+    if support.vocabulary && support.sounds_like {
+        let mut dropped = 0_usize;
+        for entry in &policy.sounds_like {
+            let Some(index) = vocabulary.iter().position(|term| term == &entry.term) else {
+                dropped += 1;
+                continue;
+            };
+            let too_long = support
+                .limits
+                .max_term_bytes
+                .is_some_and(|max| entry.spelling.len() > max);
+            let too_short = entry.spelling.chars().count() < 2;
+            let at_limit = support
+                .limits
+                .max_sounds_like
+                .is_some_and(|max| sounds_like.len() >= max);
+            if too_long || too_short || at_limit {
+                dropped += 1;
+                continue;
+            }
+            if !sounds_like
+                .iter()
+                .any(|(existing, spelling)| *existing == index && spelling == &entry.spelling)
+            {
+                sounds_like.push((index, entry.spelling.clone()));
+            }
+        }
+        if dropped > 0 {
+            let noun = plural(dropped, "spelling", "spellings");
+            warnings.push(format!(
+                "{model_id} sounds-like vocabulary limit dropped {dropped} {noun}"
+            ));
+        }
+    }
+
+    BiasingPlan {
+        vocabulary,
+        sounds_like,
+        prompt,
+        warnings,
+    }
+}
+
+#[cfg(any(test, feature = "engine"))]
+/// Appends count-only biasing warnings once per transcript.
+pub(crate) fn append_biasing_warnings(transcript: &mut Transcript, warnings: &[String]) {
+    for warning in warnings {
+        if !transcript.warnings.contains(warning) {
+            transcript.warnings.push(warning.clone());
+        }
+    }
 }
 
 #[cfg(any(test, feature = "engine"))]
@@ -450,21 +591,26 @@ mod native {
     use std::sync::Mutex;
 
     use super::{
-        BatchStrategy, EngineError, EngineTranscript, ExpectedLanguagesContext, SegmentRow,
-        WordRow, batch_groups, batch_strategy, expected_languages_for, map_batch_results,
-        map_transcribe_result, vocabulary, word_confidence,
+        BatchStrategy, BiasingPlan, BiasingSupport, EngineError, EngineTranscript,
+        ExpectedLanguagesContext, SegmentRow, WordRow, append_biasing_warnings, batch_groups,
+        batch_strategy, expected_languages_for, map_batch_results, map_transcribe_result,
+        plan_biasing, word_confidence,
     };
     use crate::child::{CancelHandle, Engine};
     use crate::protocol::{Clip, LoadedModel, ModelSpec};
     use sap_domain::Transcript;
     use sap_processing::ExpectedLanguagesMode;
-    use transcribe_cpp::{Backend, Device, ModelOptions, RunOptions, Session};
+    use transcribe_cpp::{
+        Backend, Device, ExtSlot, Feature, ModelOptions, ParakeetVocabularyOptions, RunExtension,
+        RunOptions, Session,
+    };
 
     struct LoadedEngineModel {
         session: Session,
         strategy: BatchStrategy,
         expected_languages_mode: ExpectedLanguagesMode,
         expected_languages_threshold: f32,
+        biasing: BiasingSupport,
     }
 
     /// `transcribe-cpp` engine. One session per loaded model; `transcribe-cpp`
@@ -482,7 +628,9 @@ mod native {
     impl TranscribeCppEngine {
         /// Creates an empty engine; backends initialize on the first load.
         #[must_use]
-        pub const fn new() -> Self {
+        pub fn new() -> Self {
+            // Native warnings can quote skipped vocabulary terms; keep them out of logs.
+            transcribe_cpp::disable_logging();
             Self {
                 models: Mutex::new(BTreeMap::new()),
             }
@@ -593,11 +741,24 @@ mod native {
             .collect())
     }
 
-    fn run_options(clip: &Clip, expected_mode: ExpectedLanguagesMode) -> RunOptions {
+    fn run_options(
+        clip: &Clip,
+        expected_mode: ExpectedLanguagesMode,
+        plan: &BiasingPlan,
+        support: &BiasingSupport,
+    ) -> RunOptions {
+        let family = (support.sounds_like && !plan.sounds_like.is_empty()).then(|| {
+            RunExtension::ParakeetVocabulary(ParakeetVocabularyOptions {
+                boost: None,
+                sounds_like: plan.sounds_like.clone(),
+                contextual_terms: Vec::new(),
+            })
+        });
         RunOptions {
             language: clip.policy.language.clone(),
-            prompt: clip.policy.prompt.clone(),
-            vocabulary: vocabulary(&clip.policy),
+            prompt: plan.prompt.clone(),
+            vocabulary: plan.vocabulary.clone(),
+            family,
             allowed_languages: expected_languages_for(&clip.policy, expected_mode),
             ..RunOptions::default()
         }
@@ -620,14 +781,19 @@ mod native {
         pcm: &[f32],
         cancel: &CancelHandle,
         expected: ExpectedLanguagesContext,
+        support: BiasingSupport,
     ) -> Result<Transcript, String> {
+        let plan = plan_biasing(&clip.policy, model_id, &support);
         session.set_cancel_token(cancel);
         let outcome = session
-            .run(pcm, &run_options(clip, expected.mode))
+            .run(pcm, &run_options(clip, expected.mode, &plan, &support))
             .map(|result| engine_transcript(&result))
             .map_err(|error| engine_error(model_id, error));
         session.clear_cancel_token();
-        map_transcribe_result(outcome, clip.policy.language.as_deref(), expected, model_id)
+        let mut transcript =
+            map_transcribe_result(outcome, clip.policy.language.as_deref(), expected, model_id)?;
+        append_biasing_warnings(&mut transcript, &plan.warnings);
+        Ok(transcript)
     }
 
     impl Engine for TranscribeCppEngine {
@@ -693,6 +859,18 @@ mod native {
             };
             let expected_languages_threshold =
                 sap_processing::expected_languages_support(Some(&arch)).review_threshold;
+            let mut limits = sap_processing::keyterm_limits(Some(&arch));
+            limits.sounds_like = limits.sounds_like
+                && model.accepts_ext(
+                    ExtSlot::Run,
+                    transcribe_cpp::sys::TRANSCRIBE_EXT_KIND_PARAKEET_VOCABULARY,
+                );
+            let biasing = BiasingSupport {
+                vocabulary: model.supports(Feature::Vocabulary),
+                context_prompt: model.supports(Feature::ContextPrompt),
+                sounds_like: limits.sounds_like,
+                limits,
+            };
             let session = model
                 .session()
                 .map_err(|error| format!("open session for '{}': {error}", spec.id))?;
@@ -708,6 +886,7 @@ mod native {
                     strategy,
                     expected_languages_mode,
                     expected_languages_threshold,
+                    biasing,
                 },
             );
             drop(models);
@@ -745,7 +924,16 @@ mod native {
                 mode: loaded.expected_languages_mode,
                 review_threshold: loaded.expected_languages_threshold,
             };
-            transcribe_one(&mut loaded.session, model_id, clip, &pcm, cancel, expected)
+            let biasing = loaded.biasing;
+            transcribe_one(
+                &mut loaded.session,
+                model_id,
+                clip,
+                &pcm,
+                cancel,
+                expected,
+                biasing,
+            )
         }
 
         #[allow(clippy::too_many_lines, clippy::significant_drop_tightening)]
@@ -788,6 +976,7 @@ mod native {
             let strategy = loaded.strategy;
             let expected_mode = loaded.expected_languages_mode;
             let expected_threshold = loaded.expected_languages_threshold;
+            let biasing = loaded.biasing;
             for group in groups {
                 let indexes: Vec<usize> = group
                     .into_iter()
@@ -819,6 +1008,7 @@ mod native {
                             pcm,
                             cancel,
                             expected,
+                            biasing,
                         ));
                     }
                     continue;
@@ -827,7 +1017,8 @@ mod native {
                     .iter()
                     .map(|index| pcms[*index].as_deref().unwrap_or(&[]))
                     .collect();
-                let options = run_options(&clips[indexes[0]], expected_mode);
+                let plan = plan_biasing(&clips[indexes[0]].policy, model_id, &biasing);
+                let options = run_options(&clips[indexes[0]], expected_mode, &plan, &biasing);
                 loaded.session.set_cancel_token(cancel);
                 let outcome = loaded.session.run_batch(&pcm_refs, &options);
                 loaded.session.clear_cancel_token();
@@ -845,8 +1036,13 @@ mod native {
                             };
                             mapped_outcomes.push(outcome);
                         }
-                        let mapped =
+                        let mut mapped =
                             map_batch_results(mapped_outcomes, &fallbacks, expected, model_id);
+                        for result in &mut mapped {
+                            if let Ok(transcript) = result {
+                                append_biasing_warnings(transcript, &plan.warnings);
+                            }
+                        }
                         for (index, result) in indexes.iter().zip(mapped) {
                             results[*index] = Some(result);
                         }
@@ -875,6 +1071,7 @@ mod native {
                                     pcm,
                                     cancel,
                                     expected,
+                                    biasing,
                                 ));
                             }
                         }
@@ -914,16 +1111,209 @@ mod tests {
         }
     }
 
+    fn support(
+        architecture: Option<&str>,
+        vocabulary: bool,
+        context_prompt: bool,
+        sounds_like: bool,
+    ) -> BiasingSupport {
+        let mut limits = sap_processing::keyterm_limits(architecture);
+        limits.sounds_like = limits.sounds_like && sounds_like;
+        BiasingSupport {
+            vocabulary,
+            context_prompt,
+            sounds_like: limits.sounds_like,
+            limits,
+        }
+    }
+
+    fn parakeet_support() -> BiasingSupport {
+        support(Some("parakeet"), true, false, true)
+    }
+
+    fn qwen_support() -> BiasingSupport {
+        support(Some("qwen3_asr"), true, true, false)
+    }
+
+    fn cohere_support() -> BiasingSupport {
+        support(Some("cohere_v2"), false, false, false)
+    }
+
     #[test]
-    fn vocabulary_combines_keyterms_and_hints_without_blank_entries() {
+    fn parakeet_plan_excludes_hints_maps_sounds_like_and_drops_prompt() {
         let policy = ClipPolicy {
             language: Some("en".into()),
             prompt: Some("context".into()),
-            keyterms: vec!["CBT".into(), " ".into()],
+            keyterms: vec!["abattoir".into(), " ".into(), "CBT".into()],
+            sounds_like: vec![
+                sap_processing::KeytermSoundsLike {
+                    term: "abattoir".into(),
+                    spelling: "a bat war".into(),
+                },
+                sap_processing::KeytermSoundsLike {
+                    term: "missing".into(),
+                    spelling: "x y".into(),
+                },
+            ],
             hints: vec!["see BT".into()],
             ..ClipPolicy::default()
         };
-        assert_eq!(vocabulary(&policy), vec!["CBT", "see BT"]);
+        let plan = plan_biasing(&policy, "parakeet", &parakeet_support());
+        assert_eq!(plan.vocabulary, vec!["abattoir", "CBT"]);
+        assert_eq!(plan.sounds_like, vec![(0, "a bat war".to_owned())]);
+        assert_eq!(plan.prompt, None);
+        assert!(
+            plan.warnings
+                .contains(&"parakeet does not support prompts; prompt ignored".to_owned())
+        );
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|warning| warning.contains("sounds-like vocabulary limit dropped 1 spelling"))
+        );
+        for secret in ["abattoir", "a bat war", "CBT", "see BT", "context"] {
+            assert!(
+                plan.warnings
+                    .iter()
+                    .all(|warning| !warning.contains(secret)),
+                "warnings leaked {secret}: {:?}",
+                plan.warnings
+            );
+        }
+    }
+
+    #[test]
+    fn unsupported_gpu_model_warns_without_echoing_terms_or_prompt() {
+        let policy = ClipPolicy {
+            prompt: Some("secret prompt".into()),
+            keyterms: vec!["secret-term".into()],
+            sounds_like: vec![sap_processing::KeytermSoundsLike {
+                term: "secret-term".into(),
+                spelling: "secret sound".into(),
+            }],
+            hints: vec!["secret hint".into()],
+            ..ClipPolicy::default()
+        };
+        let plan = plan_biasing(&policy, "cohere_v2", &cohere_support());
+        assert!(plan.vocabulary.is_empty());
+        assert!(plan.sounds_like.is_empty());
+        assert_eq!(plan.prompt, None);
+        assert_eq!(
+            plan.warnings,
+            vec![
+                "cohere_v2 does not support keyterm biasing; keyterms ignored".to_owned(),
+                "cohere_v2 does not support prompts; prompt ignored".to_owned(),
+            ]
+        );
+        for warning in &plan.warnings {
+            assert!(!warning.contains("secret"));
+        }
+    }
+
+    #[test]
+    fn qwen_plan_keeps_hints_prompt_and_skips_sounds_like() {
+        let policy = ClipPolicy {
+            prompt: Some("context".into()),
+            keyterms: vec!["CBT".into(), " ".into()],
+            sounds_like: vec![sap_processing::KeytermSoundsLike {
+                term: "CBT".into(),
+                spelling: "see BT".into(),
+            }],
+            hints: vec!["draft".into()],
+            ..ClipPolicy::default()
+        };
+        let plan = plan_biasing(&policy, "qwen3_asr", &qwen_support());
+        assert_eq!(plan.vocabulary, vec!["CBT", "draft"]);
+        assert!(plan.sounds_like.is_empty());
+        assert_eq!(plan.prompt.as_deref(), Some("context"));
+        assert!(plan.warnings.is_empty());
+    }
+
+    #[test]
+    fn parakeet_truncates_terms_and_sound_limit_with_count_only_warnings() {
+        let policy = ClipPolicy {
+            keyterms: (0..130).map(|index| format!("term{index}")).collect(),
+            ..ClipPolicy::default()
+        };
+        let plan = plan_biasing(&policy, "parakeet", &parakeet_support());
+        assert_eq!(plan.vocabulary.len(), 128);
+        assert_eq!(plan.vocabulary[0], "term0");
+        assert_eq!(plan.vocabulary[127], "term127");
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|warning| warning.contains("dropped 2 of 130 terms")),
+            "{:?}",
+            plan.warnings
+        );
+        for warning in &plan.warnings {
+            assert!(!warning.contains("term0"));
+        }
+
+        let byte_policy = ClipPolicy {
+            keyterms: vec!["é".repeat(65), "ok".into()],
+            ..ClipPolicy::default()
+        };
+        let plan = plan_biasing(&byte_policy, "parakeet", &parakeet_support());
+        assert_eq!(plan.vocabulary, vec!["ok"]);
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|warning| warning.contains("dropped 1 of 2 terms")),
+            "{:?}",
+            plan.warnings
+        );
+
+        let sound_policy = ClipPolicy {
+            keyterms: vec!["CBT".into()],
+            sounds_like: (0..257)
+                .map(|index| sap_processing::KeytermSoundsLike {
+                    term: "CBT".into(),
+                    spelling: format!("see bee tee {index}"),
+                })
+                .collect(),
+            ..ClipPolicy::default()
+        };
+        let plan = plan_biasing(&sound_policy, "parakeet", &parakeet_support());
+        assert_eq!(plan.sounds_like.len(), 256);
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|warning| warning.contains("dropped 1 spelling")),
+            "{:?}",
+            plan.warnings
+        );
+    }
+
+    #[test]
+    fn no_keyterms_plan_leaves_vocabulary_empty_without_warnings() {
+        let policy = ClipPolicy {
+            language: Some("en".into()),
+            ..ClipPolicy::default()
+        };
+        for support in [parakeet_support(), qwen_support(), cohere_support()] {
+            let plan = plan_biasing(&policy, "model", &support);
+            assert!(plan.vocabulary.is_empty());
+            assert!(plan.sounds_like.is_empty());
+            assert_eq!(plan.prompt, None);
+            assert!(plan.warnings.is_empty());
+        }
+        let prompt_only = ClipPolicy {
+            prompt: Some("scene".into()),
+            ..ClipPolicy::default()
+        };
+        let plan = plan_biasing(&prompt_only, "qwen3_asr", &qwen_support());
+        assert_eq!(plan.prompt.as_deref(), Some("scene"));
+        assert!(plan.warnings.is_empty());
+    }
+
+    #[test]
+    fn biasing_warnings_append_once_without_duplicates() {
+        let mut transcript = build_transcript("hello", None, None, &[], &[]);
+        let warnings = vec!["model does not support prompts; prompt ignored".to_owned()];
+        append_biasing_warnings(&mut transcript, &warnings);
+        append_biasing_warnings(&mut transcript, &warnings);
+        assert_eq!(transcript.warnings, warnings);
     }
 
     #[test]

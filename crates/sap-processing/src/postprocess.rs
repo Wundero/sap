@@ -162,6 +162,11 @@ fn process_utterance_with_filler(
         }
     }
     utterance.keyterms = combined;
+    crate::aligner::normalize_word_times(
+        &mut utterance.words,
+        utterance.start_ms,
+        utterance.end_ms,
+    );
 }
 
 fn remap_match(
@@ -311,6 +316,111 @@ mod tests {
         assert_eq!(span.text, "ACME Corp report");
         assert_eq!(span.start_ms, 300);
         assert_eq!(span.end_ms, 900);
+    }
+
+    #[test]
+    fn aligned_times_stay_ordered_and_inside_segment_after_find_replace_and_filler_removal() {
+        let mut transcript = transcript("um hello acme report");
+        transcript.utterances[0].start_ms = 1_000;
+        transcript.utterances[0].end_ms = 5_000;
+        transcript.utterances[0].language = Some("en".into());
+        transcript.utterances[0].words = vec![
+            Word {
+                id: uuid::Uuid::new_v4(),
+                start_ms: 1_000,
+                end_ms: 1_200,
+                text: "um".into(),
+                confidence: Some(0.9),
+                estimated: false,
+            },
+            Word {
+                id: uuid::Uuid::new_v4(),
+                start_ms: 1_200,
+                end_ms: 1_800,
+                text: "hello".into(),
+                confidence: Some(0.9),
+                estimated: false,
+            },
+            Word {
+                id: uuid::Uuid::new_v4(),
+                start_ms: 1_800,
+                end_ms: 3_000,
+                text: "acme".into(),
+                confidence: Some(0.8),
+                estimated: false,
+            },
+            Word {
+                id: uuid::Uuid::new_v4(),
+                start_ms: 3_000,
+                end_ms: 4_800,
+                text: "report".into(),
+                confidence: Some(0.8),
+                estimated: false,
+            },
+        ];
+        postprocess_with_filler(
+            &mut transcript,
+            None,
+            Some(&[find_replace("acme", "ACME Corp", true)]),
+            true,
+        );
+        let utterance = &transcript.utterances[0];
+        assert_eq!(utterance.text, "hello ACME Corp report");
+        assert_eq!(utterance.words.len(), 3);
+        let mut previous_end = utterance.start_ms;
+        for word in &utterance.words {
+            assert!(word.start_ms >= previous_end, "{word:?}");
+            assert!(word.end_ms >= word.start_ms, "{word:?}");
+            assert!(word.start_ms >= utterance.start_ms, "{word:?}");
+            assert!(word.end_ms <= utterance.end_ms, "{word:?}");
+            previous_end = word.end_ms;
+        }
+        assert_eq!(
+            (utterance.words[0].start_ms, utterance.words[0].end_ms),
+            (1_200, 1_800)
+        );
+        assert_eq!(
+            (utterance.words[1].start_ms, utterance.words[1].end_ms),
+            (1_800, 3_000)
+        );
+        assert_eq!(
+            (utterance.words[2].start_ms, utterance.words[2].end_ms),
+            (3_000, 4_800)
+        );
+    }
+
+    #[test]
+    fn postprocess_clamps_out_of_bounds_word_times() {
+        let mut transcript = transcript("um hello");
+        transcript.utterances[0].start_ms = 1_000;
+        transcript.utterances[0].end_ms = 2_000;
+        transcript.utterances[0].language = Some("en".into());
+        transcript.utterances[0].words = vec![
+            Word {
+                id: uuid::Uuid::new_v4(),
+                start_ms: 500,
+                end_ms: 700,
+                text: "um".into(),
+                confidence: Some(0.9),
+                estimated: false,
+            },
+            Word {
+                id: uuid::Uuid::new_v4(),
+                start_ms: 3_000,
+                end_ms: 4_000,
+                text: "hello".into(),
+                confidence: Some(0.9),
+                estimated: false,
+            },
+        ];
+        postprocess_with_filler(&mut transcript, None, None, true);
+        let utterance = &transcript.utterances[0];
+        assert_eq!(utterance.text, "hello");
+        assert_eq!(utterance.words.len(), 1);
+        assert_eq!(
+            (utterance.words[0].start_ms, utterance.words[0].end_ms),
+            (2_000, 2_000)
+        );
     }
 
     #[test]

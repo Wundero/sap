@@ -92,10 +92,16 @@ and aligns 20 ms loudness envelopes with a bounded delay. A local utterance is m
 when **both** evidence checks agree:
 
 - **Audio:** delayed remote audio explains most local energy (default residual ratio
-  `<= 0.25`), the local track is clearly quieter (default `<= -10 dB` versus remote), and the
-  delay is within `500 ms`.
+  `<= 0.25`), the local track is clearly quieter (default `<= -10 dB` versus remote), the
+  centered log-envelope correlation is at least `0.7`, the delay is within `500 ms`, and at
+  least 100 ms of aligned audio exists. Shorter or truncated windows are kept when unsure.
 - **Text:** normalized local and remote tokens overlap within `1000 ms` of the aligned
   timestamps with similarity `>= 0.8`.
+
+Silence gating is measured in dBFS against normalized audio (`-60 dBFS` default floor).
+Delay search only considers offsets fitting inside the utterance window, so an utterance
+timestamped at `t = 0` can only match at zero delay; delayed echo at the very start of a
+track is kept when unsure.
 
 This favours keeping words when unsure: headphones with matching words, both people talking
 at once, simultaneous short replies such as "yeah", and one person repeating the other's
@@ -112,10 +118,16 @@ GET /v1/sessions/{id}/transcript?include_echo=true
 GET /v1/recordings/{id}?include_echo=true
 ```
 
-The echo pass runs as a separate `track_echo` job after final transcription. It is not billed
-as processed audio, does not change speaker matching, and does not create extra transcript
-revisions; the final transcript row is updated in place. Retrying transcription schedules a
-fresh pass only after both current track jobs have final transcripts again. Thresholds are
-manual defaults configurable with `SAP_ECHO_*` / `[worker].echo_*` settings (see
-[platform configuration](platform-configuration.md)). Live provisional/streaming echo is
-deferred; this stage currently applies only to post-transcription recordings.
+The echo pass runs as a separate `track_echo` job after final transcription. Recording
+snapshots, list summaries, and transcript status stay `processing` while that job is queued
+or running. Local-track final transcript events and `transcript.ready` webhooks are deferred
+until the echo pass applies, so event replay and webhook consumers never see a pre-echo full
+transcript; the post-echo event uses the default filtered view. The stage is not billed as
+processed audio, does not change speaker matching, and does not create extra transcript
+revisions; the final transcript row is updated in place. Retrying transcription while echo
+post-processing runs returns a clear conflict, and a fresh pass is scheduled only after both
+current track jobs have final transcripts again. Job transcript results filter echo-marked
+utterances by default. Thresholds are manual defaults configurable with `SAP_ECHO_*` /
+`[worker].echo_*` settings (see [platform configuration](platform-configuration.md)). Live
+provisional/streaming echo is deferred; this stage currently applies only to
+post-transcription recordings.

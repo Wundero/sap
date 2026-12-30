@@ -25,7 +25,8 @@ destination, so a connection may be replaced by another API process.
 `track_relationships` once the session has been closed with audio.
 - `POST /v1/sessions` and `POST /v1/recordings` accept an optional `track_relationships`
   array of `{ "local": { "stream_id", "channel_index" }, "remote": { "stream_id",
-  "channel_index" } }` pairs. Declaring a pair enables conservative post-transcription echo
+  "channel_index" } }` pairs and echo the declared array in their create responses and
+  session/recording snapshots. Declaring a pair enables conservative post-transcription echo
   marking for that local track; see
   [transcripts](transcripts.md#two-track-echo-removal). Omitted or undeclared recordings
   (including single-track and stereo-room recordings) are unchanged.

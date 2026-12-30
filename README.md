@@ -15,8 +15,9 @@ transcription share the same processing library and canonical transcript model.
   transcripts, speakers, TTS cancellation, and conversations. There is no Redis.
 - **Audio destinations** — named local filesystem or S3-compatible stores configured by a
   sysadmin. Audio bytes are never stored in Postgres.
-- **Model services** — ASR and diarization services remain separate processes because
-  they own GPU/model runtimes.
+- **Model execution** — GPU speech models run in a crash-isolated child of the shared Rust
+  GPU worker (same `sap` binary, no Python ASR service); CPU ASR, diarization, and TTS
+  remain separately deployed model services.
 
 See [docs/specs/2026-12-23-unified-platform-design.md](docs/specs/2026-12-23-unified-platform-design.md).
 

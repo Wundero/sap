@@ -219,6 +219,8 @@ cargo test --all-features --all-targets -p sap-domain -p sap-store -p sap-worker
           docker compose -f docker/platform-compose.yml \
             --env-file docker/env/gpu.env --profile gpu config --quiet
           docker compose -f docker/platform-compose.yml \
+            --env-file docker/env/gpu.env --profile gpu --profile gpu-worker config --quiet
+          docker compose -f docker/platform-compose.yml \
             --env-file docker/env/asr.env --profile asr config --quiet
       - name: Build sap-server image
         run: docker build -f services/sap/Dockerfile -t sap-server:ci .
@@ -320,7 +322,6 @@ cargo test --all-features --all-targets -p sap-domain -p sap-store -p sap-worker
             --set modelServices.onnx-whisper.enabled=false \
             --set modelServices.onnx-parakeet.enabled=false \
             --set modelServices.onnx-diarization.enabled=false \
-            --set gpuWorker.enabled=false \
             --set modelServices.vllm-qwen3-tts.enabled=false \
             --set modelServices.torch-chatterbox.enabled=false \
             --set secrets.data.databaseUrl=postgres://sap:sap@postgres:5432/sap \

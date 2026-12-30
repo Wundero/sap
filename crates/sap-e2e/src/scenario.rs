@@ -110,7 +110,7 @@ pub async fn run_fake_long_session(duration_seconds: u64) -> Result<SessionRepor
 ///   2-3 hour two-speaker session)
 /// - `SAP_DIARIZATION_URL`: real diarization service URL
 /// - at least one of `SAP_ASR_URL` (Whisper), `SAP_ASR_TERTIARY_URL`
-///   (Parakeet), or `SAP_ASR_PRIMARY_URL` (Qwen3)
+///   (Parakeet), or an optional legacy `SAP_ASR_PRIMARY_URL` HTTP endpoint
 ///
 /// Optional environment:
 /// - `LONG_SESSION_MEDIA_TYPE` (default `audio/webm`)

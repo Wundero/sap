@@ -78,8 +78,8 @@ system, and their saved run contains only the selected model:
 ```bash
 target/debug/sap-asr-eval run \
   --corpus eval/corpus/corpus-v1.json --data-dir /srv/sap-eval \
-  --models eval/models.example.json --model qwen3 \
-  --output /srv/sap-eval/runs/qwen3.json
+  --models eval/models.example.json --model parakeet \
+  --output /srv/sap-eval/runs/parakeet.json
 ```
 
 `--language-mode auto` omits the reference language hint so model detection is exercised;
@@ -131,7 +131,7 @@ Compare two or more saved runs side by side (filters and split match `report`):
 ```bash
 target/debug/sap-asr-eval compare \
   --corpus eval/corpus/corpus-v1.json \
-  --run /srv/sap-eval/runs/qwen3.json \
+  --run /srv/sap-eval/runs/parakeet.json \
   --run /srv/sap-eval/runs/whisper.json \
   --split test
 ```
@@ -224,7 +224,7 @@ A quick run selects the named `quick` subset and uses the same filters as `run` 
 ```bash
 target/debug/sap-asr-eval e2e \
   --corpus eval/corpus/corpus-v1.json --data-dir /srv/sap-eval \
-  --models eval/models.docker.json --model qwen3 \
+  --models eval/models.docker.json --model parakeet \
   --server-url http://127.0.0.1:8080 \
   --database-url postgres://sap:sap@localhost:5432/sap \
   --diarization-url http://127.0.0.1:8082 \
@@ -389,14 +389,16 @@ results are fabricated here. See [../docs/diarization-backends.md](../docs/diari
 ## Local Docker acceptance
 
 The ASR profile builds ONNX Whisper and ONNX Parakeet and mounts weights from
-`docker/models`; Qwen3-ASR runs on the shared Rust `gpu-worker` profile with a
-`transcribe_cpp` pipeline config and needs an NVIDIA GPU visible to Docker. Fetch the
-ONNX weights with `scripts/fetch-models.sh`, stage the GPU GGUF manifest/weights, then:
+`docker/models`. Qwen3-ASR runs inside the shared Rust GPU worker with a `transcribe_cpp`
+pipeline config; that worker does not expose the removed `qwen_chat` HTTP service, so
+`models.docker.json` covers Whisper and Parakeet only. Use `sap-asr-eval e2e` against a
+server configured with the GPU pipeline for end-to-end Qwen3 evaluation, or supply your own
+compatible HTTP bridge for direct `run` comparisons. Fetch the ONNX weights with
+`scripts/fetch-models.sh`, then:
 
 ```bash
-SAP_GPU_CONFIG=./gpu-worker.toml \
-  docker compose -f docker/platform-compose.yml --profile asr --profile gpu up -d --build \
-    gpu-worker onnx-whisper onnx-parakeet
+docker compose -f docker/platform-compose.yml --profile asr up -d --build \
+  onnx-whisper onnx-parakeet
 
 mkdir -p /srv/sap-eval/runs
 cargo run -q -p sap-asr-eval -- run \
@@ -410,11 +412,13 @@ cargo run -q -p sap-asr-eval -- report \
 python3 eval/tools/check_local_acceptance.py \
   --corpus eval/corpus/pilot-v3.json \
   --run /srv/sap-eval/runs/local.json \
-  --report /srv/sap-eval/runs/local-report.json
+  --report /srv/sap-eval/runs/local-report.json \
+  --model parakeet --model whisper
 ```
 
-The check uses [acceptance.json](acceptance.json): in consensus mode Qwen3, Whisper, and
-Parakeet must all produce results, every natural pilot item must have a consensus result,
+The check uses [acceptance.json](acceptance.json): by default in consensus mode Qwen3,
+Whisper, and Parakeet must all produce results (the Docker run above passes
+`--model parakeet --model whisper` because Qwen3 is not exposed as an HTTP sidecar), every natural pilot item must have a consensus result,
 the long English recording and English/French/Spanish misc and English meeting groups must
 stay under their WER thresholds, and consensus must not trail the best individual model by
 more than two percentage points. A single-model run has no consensus system, so the check
@@ -657,8 +661,10 @@ Scoring does not depend on the language list; model support checks use the optio
 A model without `languages` is treated as unrestricted, so existing model files still
 load. For a language outside a model's list, the report prints
 `domain/language: unsupported (N item(s))` instead of a score; consensus still uses the
-supporting models. The checked-in `models.*.json` files declare Qwen3's 30 languages and
-Parakeet v3's 25 European languages; Whisper is left unrestricted.
+supporting models. The checked-in `models.*.json` files declare Parakeet v3's 25
+European languages; Whisper is left unrestricted. Qwen3's language list remains available
+for manifests and a compatible HTTP bridge, but the removed Python sidecar is no longer
+configured in the checked-in Docker models file.
 
 `NORMALIZATION_VERSION` is `3`. Normalization composes Unicode, lowercases, removes
 punctuation, joins apostrophes, and collapses dotted initialisms such as `U.N.` to `un`.

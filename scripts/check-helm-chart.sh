@@ -22,10 +22,20 @@ fail() {
   exit 1
 }
 
-for component in api worker gpu-worker; do
+for component in api worker; do
   grep -q "app.kubernetes.io/component: $component" "$TMP/default.yaml" \
     || fail "missing $component component"
 done
+if grep -q 'app.kubernetes.io/component: gpu-worker' "$TMP/default.yaml"; then
+  fail "default chart must not deploy gpuWorker without GPU pipeline config"
+fi
+if "$HELM" template sap "$CHART" --set gpuWorker.enabled=true >"$TMP/gpu-misconfigured.yaml" 2>"$TMP/gpu-misconfigured.err"; then
+  fail "enabling gpuWorker without config must fail render clearly"
+fi
+grep -q 'requires gpuWorker.config' "$TMP/gpu-misconfigured.err" \
+  || fail "gpuWorker misconfiguration error is not clear"
+grep -q 'app.kubernetes.io/component: gpu-worker' "$TMP/eks.yaml" \
+  || fail "EKS example gpuWorker deployment missing"
 
 for model in onnx-whisper onnx-parakeet onnx-diarization vllm-qwen3-tts torch-chatterbox; do
   grep -q "sap/model: $model" "$TMP/default.yaml" || fail "missing model $model"
@@ -42,21 +52,22 @@ grep -q 'args:' "$TMP/default.yaml" || fail "migration job missing args"
 grep -q -- '- migrate' "$TMP/default.yaml" || fail "migration job missing migrate command"
 grep -q 'pre-install,pre-upgrade' "$TMP/default.yaml" \
   || fail "migration job missing pre-install/pre-upgrade hook"
-[ "$(grep -c 'nvidia.com/gpu: 1' "$TMP/default.yaml")" -ge 6 ] \
+[ "$(grep -c 'nvidia.com/gpu: 1' "$TMP/default.yaml")" -ge 4 ] \
+  || fail "expected GPU resource requests/limits for default GPU TTS services"
+[ "$(grep -c 'nvidia.com/gpu: 1' "$TMP/eks.yaml")" -ge 6 ] \
   || fail "expected GPU resource requests/limits for GPU worker and GPU model services"
-grep -q 'SAP_HEALTH_BIND' "$TMP/default.yaml" || fail "GPU worker health bind missing"
-grep -q 'app.kubernetes.io/component: gpu-worker' "$TMP/default.yaml" || fail "GPU worker deployment missing"
+grep -q 'SAP_HEALTH_BIND' "$TMP/eks.yaml" || fail "GPU worker health bind missing"
 [ "$(grep -c 'kubernetes.io/arch: arm64' "$TMP/default.yaml")" -eq 6 ] \
   || fail "expected CPU workloads to default to arm64 (API, worker, migration, 3 CPU models)"
-[ "$(grep -c 'kubernetes.io/arch: amd64' "$TMP/default.yaml")" -eq 3 ] \
-  || fail "expected GPU worker and GPU model services to default to amd64"
+[ "$(grep -c 'kubernetes.io/arch: amd64' "$TMP/default.yaml")" -eq 2 ] \
+  || fail "expected GPU model services to default to amd64"
 [ "$(grep -c 'kubernetes.io/arch: arm64' "$TMP/eks.yaml")" -eq 6 ] \
   || fail "expected EKS example CPU workloads to keep arm64 placement"
 [ "$(grep -c 'kubernetes.io/arch: amd64' "$TMP/eks.yaml")" -eq 3 ] \
   || fail "expected EKS example GPU workloads to keep amd64 placement"
 [ "$(grep -c 'kubernetes.io/arch: arm64' "$TMP/onnx-gpu.yaml")" -eq 5 ] \
   || fail "expected GPU-enabled onnx-whisper to leave only 5 arm64 workloads"
-[ "$(grep -c 'kubernetes.io/arch: amd64' "$TMP/onnx-gpu.yaml")" -eq 4 ] \
+[ "$(grep -c 'kubernetes.io/arch: amd64' "$TMP/onnx-gpu.yaml")" -eq 3 ] \
   || fail "expected GPU-enabled onnx-whisper to select amd64"
 awk 'BEGIN { RS="---" } /kind: Deployment/ && /name: sap-onnx-whisper/ { print }' "$TMP/onnx-gpu.yaml" \
   | grep -q 'kubernetes.io/arch: amd64' \

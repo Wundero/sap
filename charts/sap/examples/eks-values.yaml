@@ -87,6 +87,7 @@ modelServiceDefaults:
 # amd64. Karpenter GPU nodes are tainted nvidia.com/gpu:NoSchedule and the GPU
 # values already tolerate that taint. The amd64 selector matches the GPU NodePool.
 gpuWorker:
+  enabled: true
   image:
     repository: 123456789012.dkr.ecr.us-east-1.amazonaws.com/sap-server-gpu
     tag: "0.1.0"

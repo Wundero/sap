@@ -57,7 +57,7 @@ services:
         condition: service_healthy
 
   gpu-worker:
-    profiles: ["gpu"]
+    profiles: ["gpu-worker"]
     build:
       context: ..
       dockerfile: services/sap/Dockerfile.gpu

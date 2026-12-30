@@ -2,6 +2,18 @@
 {{- $defaults := include "sap.gpuWorkerEnvDefaults" . | fromYaml }}
 {{- $env := mergeOverwrite $defaults (deepCopy (.Values.gpuWorker.env | default dict)) }}
 {{- $configMap := include "sap.gpuWorkerConfigMapName" . }}
+{{- $sapConfigMap := include "sap.configMapName" . }}
+{{- if not (or $configMap $sapConfigMap) }}
+{{- fail "gpuWorker.enabled=true requires gpuWorker.config with a [pipeline] (recommended) or sapConfig; gpuWorker is disabled by default because no GPU pipeline is configured" }}
+{{- end }}
+{{- $gpuConfigInline := and .Values.gpuWorker.config.create .Values.gpuWorker.config.toml (not .Values.gpuWorker.config.existingConfigMap) }}
+{{- $sapConfigInline := and .Values.sapConfig.create .Values.sapConfig.toml (not .Values.sapConfig.existingConfigMap) }}
+{{- if and $gpuConfigInline (not (contains "[pipeline]" .Values.gpuWorker.config.toml)) }}
+{{- fail "gpuWorker.config.toml must include a [pipeline] section when gpuWorker.enabled=true" }}
+{{- end }}
+{{- if and $sapConfigInline (not $configMap) (not (contains "[pipeline]" .Values.sapConfig.toml)) }}
+{{- fail "sapConfig.toml must include a [pipeline] section when gpuWorker.enabled=true uses sapConfig" }}
+{{- end }}
 {{- $audioClaim := include "sap.audioClaimName" . }}
 {{- $resources := deepCopy (.Values.gpuWorker.resources | default dict) }}
 {{- if .Values.gpuWorker.gpu.enabled }}

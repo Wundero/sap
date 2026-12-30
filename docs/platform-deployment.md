@@ -93,15 +93,16 @@ The Compose bootstrap flow below sets both variables automatically.
 | `onnx-whisper` | `asr` | `127.0.0.1:8081` | CPU Whisper ONNX model |
 | `onnx-parakeet` | `asr` | `127.0.0.1:8084` | CPU Parakeet ONNX model |
 | `onnx-diarization` | `diarization` | `127.0.0.1:8082` | CPU diarization and embeddings |
-| `gpu-worker` | `gpu` | `127.0.0.1:8088` | Shared Rust NVIDIA GPU ASR worker |
+| `gpu-worker` | `gpu-worker` | `127.0.0.1:8088` | Shared Rust NVIDIA GPU ASR worker (opt-in, requires config) |
 | `vllm-qwen3-tts` | `tts`, `gpu` | `127.0.0.1:8086` | NVIDIA GPU TTS model |
 | `torch-chatterbox` | `tts`, `gpu` | `127.0.0.1:8087` | NVIDIA GPU fallback TTS model |
 
 GPU services are never started by a plain `docker compose up`; select them with the
 `tts` profile or the `gpu` profile. Model weights are mounted read-only from
 `docker/models` into the containers. The GPU worker reads `[pipeline]` and
-`[gpu_worker]` from `SAP_GPU_CONFIG` (default `docker/gpu-worker.example.toml`); copy it
-to `docker/gpu-worker.toml` and add `transcribe_cpp` GGUF manifests/weights. Fetch ONNX
+`[gpu_worker]` from `SAP_GPU_CONFIG` (default `docker/gpu-worker.example.toml`, a minimal
+fallback; copy/edit it or point at your config and add `transcribe_cpp` GGUF
+manifests/weights before selecting `--profile gpu-worker`). Fetch ONNX
 weights before using model profiles:
 
 ```bash
@@ -144,13 +145,13 @@ docker compose -f docker/platform-compose.yml \
   --profile asr --profile diarization --profile tts up -d --build
 ```
 
-Start the GPU worker and GPU TTS services alongside the API (requires
-`SAP_GPU_CONFIG=./docker/gpu-worker.toml` and a worker key for `gpu-worker`):
+Start the GPU TTS services alongside the API with `--profile gpu`. The GPU worker is an
+opt-in `gpu-worker` profile because it needs a pipeline config and worker key:
 
 ```bash
 SAP_WORKER_KEY="$WORKER_KEY" SAP_GPU_CONFIG=./docker/gpu-worker.toml \
   docker compose -f docker/platform-compose.yml \
-  --env-file docker/env/gpu.env --profile gpu up -d --build
+  --env-file docker/env/gpu.env --profile gpu --profile gpu-worker up -d --build
 ```
 
 Jobs using the GPU pipeline are submitted to the `gpu` queue

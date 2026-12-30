@@ -242,9 +242,10 @@ worker:
 
 gpuWorker:
   # One shared Rust GPU speech worker per machine, running GPU ASR models in a
-  # crash-isolated child process. Configure models in sapConfig [pipeline] and
-  # mount their manifests/GGUF weights. Jobs use the "gpu" queue by default.
-  enabled: true
+  # crash-isolated child process. Disabled by default: enable only after
+  # configuring gpuWorker.config (or sapConfig) with a [pipeline] and mounting
+  # manifests/GGUF weights. Jobs use the "gpu" queue by default.
+  enabled: false
   replicaCount: 1
   image:
     repository: sap/sap-server-gpu

@@ -6,9 +6,12 @@ workloads on any Kubernetes cluster, with EKS/Karpenter examples included. It de
 - `api` — the public HTTP/WebSocket `sap-server` process (`SAP_ROLES=api`).
 - `worker` — the asynchronous `sap-server` process (`SAP_ROLES=worker`).
 - `gpu-worker` — one shared Rust GPU speech worker per machine
-  (`sap-server-gpu`, x86-only, GPU request 1) running every configured
-  `transcribe_cpp` model in a crash-isolated child process, with `/ready` and
-  `/metrics` probes on its health port. Jobs for it use the `gpu` queue by default.
+  (`sap-server-gpu`, x86-only, GPU request 1), disabled by default and enabled only
+  after configuring `gpuWorker.config`/`sapConfig` `[pipeline]` and mounting model
+  manifests/GGUF weights. When enabled it runs every configured `transcribe_cpp` model
+  in a crash-isolated child process with `/ready` and `/metrics` probes on its health
+  port; jobs for it use the `gpu` queue by default. Enabling it without a config fails
+  chart rendering with a clear error.
 - Five independent model services (`onnx-whisper`, `onnx-parakeet`,
   `onnx-diarization`, `vllm-qwen3-tts`, `torch-chatterbox`).
 

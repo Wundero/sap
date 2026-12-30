@@ -302,12 +302,12 @@ impl ReviewSample {
     }
 
     fn confidence_flagged(&self) -> bool {
-        self.flag_reasons
-            .iter()
-            .any(|reason| *reason != FlagReason::LowAgreement)
-            || (self.confidence_score.is_some()
-                && self.flagged_for_review
-                && self.flag_reasons.is_empty())
+        self.flagged_for_review
+            && (self.agreement_score.is_none()
+                || self
+                    .flag_reasons
+                    .iter()
+                    .any(|reason| *reason != FlagReason::LowAgreement))
     }
 
     fn threshold_flagged(&self, threshold: f64) -> bool {
@@ -831,14 +831,24 @@ mod tests {
             .unwrap()
             .get_mut("item-1")
             .unwrap();
-        result.chunks[0].qa_utterances = vec![CapturedUtterance {
-            text: "wrong world".into(),
-            agreement_score: None,
-            confidence_score: None,
-            flagged_for_review: true,
-            flag_reasons: vec![FlagReason::UnknownWordConfidence],
-            language: Some("en".into()),
-        }];
+        result.chunks[0].qa_utterances = vec![
+            CapturedUtterance {
+                text: "wrong".into(),
+                agreement_score: None,
+                confidence_score: None,
+                flagged_for_review: true,
+                flag_reasons: vec![FlagReason::UnknownWordConfidence, FlagReason::Repetition],
+                language: Some("en".into()),
+            },
+            CapturedUtterance {
+                text: "world".into(),
+                agreement_score: None,
+                confidence_score: None,
+                flagged_for_review: false,
+                flag_reasons: vec![FlagReason::UnknownWordConfidence],
+                language: Some("en".into()),
+            },
+        ];
         let report = build_review_report(
             &test_corpus,
             &test_run,
@@ -847,17 +857,18 @@ mod tests {
             false,
         )
         .unwrap();
-        assert_eq!(report.scored_utterances, 1);
+        assert_eq!(report.scored_utterances, 2);
         assert_eq!(report.overall.confidence.flagged_utterances, 1);
         assert_eq!(report.overall.confidence.flagged_errorful, 1);
         assert_eq!(report.languages[0].confidence.flagged_errorful, 1);
         for candidate in &report.overall.candidates {
             assert_eq!(
                 candidate.metrics.flagged_utterances, 1,
-                "unknown confidence must stay flagged at threshold {}",
+                "runtime-flagged unknown confidence must stay flagged at threshold {}",
                 candidate.threshold
             );
             assert_eq!(candidate.metrics.flagged_errorful, 1);
+            assert_eq!(candidate.metrics.flagged_correct, 0);
         }
     }
 

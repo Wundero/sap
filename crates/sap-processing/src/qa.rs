@@ -381,15 +381,13 @@ impl ConfidenceConfig {
 
     /// Returns the effective calibration for a model name.
     ///
-    /// Known Whisper models treat word confidence as unknown unless explicitly
-    /// overridden because the current service reports a placeholder `1.0`.
+    /// Word-confidence availability comes from model/backend capability metadata,
+    /// not from the model name; this config only supplies thresholds and can
+    /// conservatively disable confidence usage.
     #[must_use]
     pub fn calibration_for(&self, model: &str) -> ConfidenceCalibration {
         let mut calibration = self.default.clone();
         let key = model.trim().to_ascii_lowercase();
-        if key.contains("whisper") {
-            calibration.word_confidence_available = false;
-        }
         let exact = self
             .models
             .iter()
@@ -427,15 +425,19 @@ pub struct SingleModelReview {
 
 /// Scores a single-model utterance and returns review flags, reasons, and uncertain spans.
 ///
-/// Missing word confidence is represented explicitly as unknown: when a model's
-/// word confidence is unavailable (such as Whisper's placeholder value) or every
-/// word lacks confidence, the result has `confidence_score: None`, is flagged
-/// with [`FlagReason::UnknownWordConfidence`], and never synthesizes a numeric
-/// certain score from the other signals.
+/// Missing word confidence is represented explicitly as unknown: when the backend
+/// reports word confidence unavailable or every word lacks confidence, the result
+/// has `confidence_score: None`, includes [`FlagReason::UnknownWordConfidence`],
+/// and never synthesizes a numeric certain score. Unknown word confidence alone
+/// does not flag the utterance; flags come from known signals (language
+/// certainty, repetition, implausible text length, truncation warnings, or a
+/// known confidence score below the threshold).
 #[must_use]
 pub fn score_single_model_utterance(
     utterance: &Utterance,
     model: &str,
+    model_word_confidence: bool,
+    warnings: &[String],
     config: &ConfidenceConfig,
     threshold_override: Option<f64>,
 ) -> SingleModelReview {
@@ -446,7 +448,8 @@ pub fn score_single_model_utterance(
         .iter()
         .map(|word| word.text.as_str())
         .collect();
-    let known_confidences: Vec<Option<f32>> = if calibration.word_confidence_available {
+    let word_confidence_available = model_word_confidence && calibration.word_confidence_available;
+    let known_confidences: Vec<Option<f32>> = if word_confidence_available {
         utterance.words.iter().map(|word| word.confidence).collect()
     } else {
         vec![None; utterance.words.len()]
@@ -503,6 +506,7 @@ pub fn score_single_model_utterance(
         || language_signal
             .is_none_or(|confidence| confidence < calibration.low_language_confidence);
     let repetition_flagged = repeated_ratio > calibration.max_repetition_ratio;
+    let truncated = has_truncation_warning(warnings);
 
     let mut signal_scores = Vec::new();
     if let Some(score) = word_signal {
@@ -522,13 +526,21 @@ pub fn score_single_model_utterance(
     } else {
         combined.is_finite().then_some(combined.clamp(0.0, 1.0))
     };
-    let flagged = word_confidence_unknown || confidence_score.is_none_or(|score| score < threshold);
+    let known_signal_flag =
+        language_uncertain || repetition_flagged || length_implausible || truncated;
+    let flagged = if word_confidence_unknown {
+        known_signal_flag
+    } else {
+        confidence_score.is_none_or(|score| score < threshold) || truncated
+    };
 
     let mut reasons = Vec::new();
+    if word_confidence_unknown {
+        reasons.push(FlagReason::UnknownWordConfidence);
+    }
     if flagged {
-        if word_confidence_unknown {
-            reasons.push(FlagReason::UnknownWordConfidence);
-        } else if word_signal.is_none_or(|score| score < calibration.low_word_confidence)
+        if !word_confidence_unknown
+            && word_signal.is_none_or(|score| score < calibration.low_word_confidence)
             && !word_values.is_empty()
         {
             reasons.push(FlagReason::LowWordConfidence);
@@ -541,6 +553,9 @@ pub fn score_single_model_utterance(
         }
         if length_implausible {
             reasons.push(FlagReason::ImplausibleTextLength);
+        }
+        if truncated {
+            reasons.push(FlagReason::TruncatedOutput);
         }
         if reasons.is_empty()
             && let Some((reason, _)) = signal_scores
@@ -569,6 +584,13 @@ pub fn score_single_model_utterance(
         flagged,
         spans,
     }
+}
+
+fn has_truncation_warning(warnings: &[String]) -> bool {
+    warnings.iter().any(|warning| {
+        let lowered = warning.to_ascii_lowercase();
+        lowered.contains("truncat")
+    })
 }
 
 fn repeated_word_flags(words: &[&str]) -> (Vec<bool>, f64) {
@@ -903,6 +925,8 @@ mod tests {
         let review = score_single_model_utterance(
             &utterance,
             "qwen3-asr",
+            true,
+            &[],
             &ConfidenceConfig::default(),
             None,
         );
@@ -915,17 +939,19 @@ mod tests {
     }
 
     #[test]
-    fn missing_word_confidence_is_unknown_and_never_counted_as_certain() {
+    fn missing_word_confidence_is_unknown_without_flagging_clean_utterance() {
         let utterance = review_utterance("hello world", 0, 1_000, Some("en"), Some(1.0), None, &[]);
         let review = score_single_model_utterance(
             &utterance,
             "qwen3-asr",
+            true,
+            &[],
             &ConfidenceConfig::default(),
             None,
         );
-        assert!(review.flagged);
+        assert!(!review.flagged);
         assert_eq!(review.confidence_score, None);
-        assert!(review.reasons.contains(&FlagReason::UnknownWordConfidence));
+        assert_eq!(review.reasons, vec![FlagReason::UnknownWordConfidence]);
         assert!(!review.reasons.contains(&FlagReason::LowWordConfidence));
 
         let low_language =
@@ -933,38 +959,114 @@ mod tests {
         let review = score_single_model_utterance(
             &low_language,
             "qwen3-asr",
+            true,
+            &[],
             &ConfidenceConfig::default(),
             None,
         );
         assert_eq!(review.confidence_score, None);
         assert!(review.flagged);
-        assert!(review.reasons.contains(&FlagReason::UnknownWordConfidence));
-        assert!(review.reasons.contains(&FlagReason::UncertainLanguage));
+        assert_eq!(
+            review.reasons,
+            vec![
+                FlagReason::UnknownWordConfidence,
+                FlagReason::UncertainLanguage
+            ]
+        );
     }
 
     #[test]
-    fn whisper_reported_one_confidence_is_treated_as_unknown() {
-        let mut utterance = review_utterance(
+    fn missing_word_confidence_flags_from_heavy_repetition() {
+        let clean = review_utterance("hello world", 0, 1_000, Some("en"), Some(1.0), None, &[]);
+        let clean = score_single_model_utterance(
+            &clean,
+            "whisper-large-v3",
+            false,
+            &[],
+            &ConfidenceConfig::default(),
+            None,
+        );
+        assert!(!clean.flagged);
+        assert_eq!(clean.confidence_score, None);
+        assert!(clean.reasons.contains(&FlagReason::UnknownWordConfidence));
+
+        let repeated = review_utterance(
+            "thank you thank you thank you",
+            0,
+            3_000,
+            Some("en"),
+            Some(1.0),
+            Some(1.0),
+            &[1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        );
+        let repeated = score_single_model_utterance(
+            &repeated,
+            "whisper-large-v3",
+            false,
+            &[],
+            &ConfidenceConfig::default(),
+            None,
+        );
+        assert!(repeated.flagged);
+        assert_eq!(repeated.confidence_score, None);
+        assert!(
+            repeated
+                .reasons
+                .contains(&FlagReason::UnknownWordConfidence)
+        );
+        assert!(repeated.reasons.contains(&FlagReason::Repetition));
+    }
+
+    #[test]
+    fn word_confidence_capability_not_model_name_controls_confidence() {
+        let utterance = review_utterance(
             "hello world",
             0,
             1_000,
             Some("en"),
             Some(1.0),
             Some(0.9),
-            &[1.0, 1.0],
+            &[0.1, 0.1],
         );
         let config = ConfidenceConfig::default();
-        let whisper = score_single_model_utterance(&utterance, "whisper-large-v3", &config, None);
-        assert_eq!(whisper.confidence_score, None);
-        assert!(whisper.flagged);
-        assert_eq!(whisper.reasons, vec![FlagReason::UnknownWordConfidence]);
-        assert!(!whisper.reasons.contains(&FlagReason::LowWordConfidence));
-        assert!(whisper.spans.is_empty());
-        utterance.words[0].confidence = Some(0.1);
-        let qwen = score_single_model_utterance(&utterance, "qwen3-asr", &config, None);
-        assert!(qwen.flagged);
-        assert_eq!(qwen.reasons, vec![FlagReason::LowWordConfidence]);
-        assert!(!qwen.spans.is_empty());
+        let unavailable =
+            score_single_model_utterance(&utterance, "whisper-large-v3", false, &[], &config, None);
+        assert_eq!(unavailable.confidence_score, None);
+        assert!(!unavailable.flagged);
+        assert_eq!(unavailable.reasons, vec![FlagReason::UnknownWordConfidence]);
+        assert!(unavailable.spans.is_empty());
+
+        let available =
+            score_single_model_utterance(&utterance, "qwen3-asr", true, &[], &config, None);
+        assert!(available.flagged);
+        assert_eq!(available.reasons, vec![FlagReason::LowWordConfidence]);
+        assert!(!available.spans.is_empty());
+
+        let same_name =
+            score_single_model_utterance(&utterance, "whisper-large-v3", true, &[], &config, None);
+        assert_eq!(same_name, available);
+    }
+
+    #[test]
+    fn truncation_warning_flags_without_numeric_confidence() {
+        let utterance = review_utterance("hello world", 0, 1_000, Some("en"), Some(1.0), None, &[]);
+        let review = score_single_model_utterance(
+            &utterance,
+            "qwen3-asr",
+            true,
+            &["primary ASR output truncated at max_tokens".into()],
+            &ConfidenceConfig::default(),
+            None,
+        );
+        assert!(review.flagged);
+        assert_eq!(review.confidence_score, None);
+        assert_eq!(
+            review.reasons,
+            vec![
+                FlagReason::UnknownWordConfidence,
+                FlagReason::TruncatedOutput
+            ]
+        );
     }
 
     #[test]
@@ -981,6 +1083,8 @@ mod tests {
         let review = score_single_model_utterance(
             &utterance,
             "qwen3-asr",
+            true,
+            &[],
             &ConfidenceConfig::default(),
             None,
         );
@@ -1003,6 +1107,8 @@ mod tests {
         let review = score_single_model_utterance(
             &utterance,
             "qwen3-asr",
+            true,
+            &[],
             &ConfidenceConfig::default(),
             None,
         );
@@ -1029,13 +1135,16 @@ mod tests {
                 ..Default::default()
             },
         );
-        let lenient_model = score_single_model_utterance(&utterance, "qwen3-asr", &config, None);
+        let lenient_model =
+            score_single_model_utterance(&utterance, "qwen3-asr", true, &[], &config, None);
         assert!(!lenient_model.flagged);
         assert!(lenient_model.reasons.is_empty());
 
         let default_model = score_single_model_utterance(
             &utterance,
             "qwen3-asr",
+            true,
+            &[],
             &ConfidenceConfig::default(),
             None,
         );
@@ -1044,9 +1153,11 @@ mod tests {
             default_model.reasons,
             vec![FlagReason::LowWordConfidence, FlagReason::UncertainLanguage]
         );
-        let overridden = score_single_model_utterance(&utterance, "qwen3-asr", &config, Some(0.8));
+        let overridden =
+            score_single_model_utterance(&utterance, "qwen3-asr", true, &[], &config, Some(0.8));
         assert!(overridden.flagged);
-        let permissive = score_single_model_utterance(&utterance, "qwen3-asr", &config, Some(0.5));
+        let permissive =
+            score_single_model_utterance(&utterance, "qwen3-asr", true, &[], &config, Some(0.5));
         assert!(!permissive.flagged);
         assert!(permissive.reasons.is_empty());
     }

@@ -1263,7 +1263,7 @@ export interface components {
             value: string;
         };
         /** @description Why an utterance was flagged for review. */
-        FlagReason: "low_agreement" | "low_word_confidence" | "uncertain_language" | "repetition" | "implausible_text_length" | "unknown_word_confidence";
+        FlagReason: "low_agreement" | "low_word_confidence" | "uncertain_language" | "repetition" | "implausible_text_length" | "unknown_word_confidence" | "truncated_output";
         Job: {
             /** Format: uuid */
             audio_id: string;

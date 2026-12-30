@@ -92,6 +92,7 @@ impl BoundAsr {
 
     fn model_info(&self) -> ModelInfo {
         ModelInfo::new(self.binding.id.clone(), self.binding.version.clone())
+            .with_word_confidence(self.binding.capabilities.word_confidence)
     }
 
     fn stamp_provenance(&self, transcript: &mut sap_domain::Transcript) {

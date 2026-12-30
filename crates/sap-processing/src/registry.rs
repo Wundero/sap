@@ -131,6 +131,9 @@ pub struct Capabilities {
     /// Whether the model service accepts storage source URLs.
     #[serde(default)]
     pub source_url: bool,
+    /// Whether the backend/runtime returns calibrated per-word confidence values.
+    #[serde(default)]
+    pub word_confidence: bool,
 }
 
 /// Whether a model licence permits commercial use.
@@ -783,6 +786,19 @@ size_bytes = 12
         assert_eq!(manifest.id, "whisper");
         assert_eq!(manifest.binding().checksum, "a".repeat(64));
         assert_eq!(manifest.weights.filename(), "model.tar");
+    }
+
+    #[test]
+    fn parses_word_confidence_capability() {
+        let default_manifest =
+            ModelManifest::parse(&manifest_toml("whisper", "1.0.0", &"a".repeat(64))).unwrap();
+        assert!(!default_manifest.binding().capabilities.word_confidence);
+        let with_confidence = manifest_toml("qwen", "1.0.0", &"b".repeat(64)).replace(
+            "[capabilities]\nstages = [\"asr\"]",
+            "[capabilities]\nstages = [\"asr\"]\nword_confidence = true",
+        );
+        let manifest = ModelManifest::parse(&with_confidence).unwrap();
+        assert!(manifest.binding().capabilities.word_confidence);
     }
 
     #[test]

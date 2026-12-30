@@ -37,12 +37,16 @@ Each utterance serializes review fields in API responses:
 - `confidence_score`: number in `[0, 1]` for single-model utterances with known word
   confidence, combining word confidence, language confidence, repetition, and text-length
   plausibility. It is `null` for multi-model utterances and when word confidence is
-  unknown (missing values or Whisper's placeholder value), never a synthesized high score.
-- `flagged_for_review`: `true` when agreement or single-model confidence is below the
-  configured review threshold, or when single-model word confidence is unknown.
-- `flag_reasons`: array of reasons explaining a flag: `low_agreement`,
-  `low_word_confidence`, `uncertain_language`, `repetition`,
-  `implausible_text_length`, or `unknown_word_confidence`.
+  unknown because the backend/runtime capability is unavailable or confidence is missing,
+  never a synthesized high score.
+- `flagged_for_review`: `true` when agreement or known single-model confidence is below
+  the configured review threshold, or from known single-model signals (uncertain
+  language, repetition, implausible text length, truncation warning). Unknown word
+  confidence alone does not flag an utterance.
+- `flag_reasons`: array of reasons: `low_agreement`, `low_word_confidence`,
+  `uncertain_language`, `repetition`, `implausible_text_length`, `truncated_output`, or
+  `unknown_word_confidence`. `unknown_word_confidence` is informational and can appear
+  when word confidence is unavailable even if `flagged_for_review` is `false`.
 - `contested_spans`: array of `{start_word, end_word, start_ms, end_ms, text, margin}`
   runs from three-model-plus consensus where word margins fell below `0.6`, or uncertain
   word runs from a single model where word confidence was low or text repeated; `margin`

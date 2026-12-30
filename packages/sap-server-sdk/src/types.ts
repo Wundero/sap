@@ -258,7 +258,8 @@ export type FlagReason =
   | "uncertain_language"
   | "repetition"
   | "implausible_text_length"
-  | "unknown_word_confidence";
+  | "unknown_word_confidence"
+  | "truncated_output";
 
 export interface TranscriptUtterance {
   id: string;

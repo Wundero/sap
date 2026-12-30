@@ -819,6 +819,7 @@ backend = "{backend}"
 {protocol}
 [capabilities]
 stages = [{stages}]
+word_confidence = true
 
 [license]
 spdx = "Apache-2.0"
@@ -1484,13 +1485,9 @@ asr = [
                 .iter()
                 .any(|entry| entry.model == "first" && entry.version == "1.0.0")
         );
-        assert!(
-            built
-                .transcriber
-                .models()
-                .iter()
-                .any(|model| model.model == "first" && model.version == "1.0.0")
-        );
+        assert!(built.transcriber.models().iter().any(|model| {
+            model.model == "first" && model.version == "1.0.0" && model.word_confidence
+        }));
 
         let mut custom = default_config.clone();
         custom.models.insert(

@@ -22,11 +22,18 @@ Current defaults:
 - Repetition: flagged above `0.35` of words belonging to repeated adjacent n-grams.
 - Text length: plausible between `0.5` and `25.0` non-whitespace characters per second
   (ignored for utterances shorter than 500 ms).
-- Word confidence availability: enabled for Qwen3-ASR and Parakeet-TDT; Whisper's
-  placeholder `1.0` and all-missing word confidence are treated as unknown, producing
-  `confidence_score: null`, `flagged_for_review: true`, and reason
-  `unknown_word_confidence` rather than a certain numeric score. Override
-  `word_confidence_available` only if a model exposes real confidence values.
+- Word confidence availability: determined by backend/model manifest capability
+  (`capabilities.word_confidence` in model-registry manifests and transcriber model
+  metadata), not by model name. Unavailable or missing word confidence produces
+  `confidence_score: null` and reason `unknown_word_confidence`, but does **not** set
+  `flagged_for_review` on its own. Flags come from known signals: language certainty,
+  repetition, implausible text length, truncation warnings (`truncated_output`), or a
+  known confidence score below the threshold. `[worker.confidence.models."<model>"]`
+  `word_confidence_available = false` can conservatively disable confidence usage; the
+  manifest capability must declare confidence before it can be used.
+- Truncation warnings: when a service reports an output token-limit stop (for example
+  chat `finish_reason = "length"`), the transcript carries a truncation warning and
+  single-model review flags the utterance with `truncated_output`.
 
 ## Collect a run
 
@@ -116,8 +123,13 @@ differ. Run single-model evaluations per model, then choose settings only from `
    config for model-specific thresholds and signal limits:
    `threshold`, `low_word_confidence`, `low_language_confidence`,
    `max_repetition_ratio`, `min_chars_per_second`, `max_chars_per_second`, and
-   `word_confidence_available`. Do not enable word confidence for Whisper unless the
-   serving library starts exposing real log-probabilities.
+   `word_confidence_available`. Declare `capabilities.word_confidence = true` in the
+   model manifest only for backends/runtimes that emit calibrated token confidence:
+   Qwen3 on vLLM returns log-probabilities (true), Whisper's sherpa-onnx decoder reports
+   a placeholder `1.0` (false), and shared GPU worker `transcribe-cpp` integration (#146)
+   must set the flag per runtime manifest based on whether that runtime actually returns
+   real token confidence rather than assuming from the model name. Manifest capability is
+   authoritative; `word_confidence_available = false` can only disable it.
 3. Update the defaults in `crates/sap-processing/src/qa.rs`, server config, OpenAPI, and
    docs when a calibrated value replaces a starting point.
 4. Requests can still override the threshold per job/session/recording with

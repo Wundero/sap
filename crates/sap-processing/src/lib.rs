@@ -1717,11 +1717,15 @@ impl MultiModelTranscriber {
         for (result, (model, weight)) in results.into_iter().zip(active) {
             match result {
                 Ok(mut transcript) => {
-                    ensure_model_provenance(&mut transcript, &model.models(), ModelPurpose::Asr);
+                    let model_infos = model.models();
+                    ensure_model_provenance(&mut transcript, &model_infos, ModelPurpose::Asr);
                     hypotheses.push(WeightedHypothesis {
                         transcript,
                         weight: *weight,
                         supported_languages: model.supported_languages(),
+                        word_confidence_available: model_infos
+                            .iter()
+                            .any(|info| info.word_confidence),
                     });
                 }
                 Err(error) => {
@@ -1882,13 +1886,26 @@ impl ReviewFlagTranscriber {
         }
         let models = self.inner.models();
         let model = transcript_model_name(&transcript, &models);
+        let model_word_confidence = models
+            .iter()
+            .find(|info| info.model == model)
+            .or_else(|| models.first())
+            .is_some_and(|info| info.word_confidence);
+        let warnings = transcript.warnings.clone();
         for utterance in &mut transcript.utterances {
             if utterance.agreement_score.is_some() || utterance.confidence_score.is_some() {
                 continue;
             }
+            if !model_word_confidence {
+                for word in &mut utterance.words {
+                    word.confidence = None;
+                }
+            }
             let review = score_single_model_utterance(
                 utterance,
                 &model,
+                model_word_confidence,
+                &warnings,
                 &self.confidence_config,
                 policy.qa_flag_threshold,
             );
@@ -3211,7 +3228,7 @@ impl PrimaryHttpTranscriber {
             client: reqwest::Client::new(),
             base_url: base_url.into().trim_end_matches('/').to_owned(),
             token: None,
-            model: ModelInfo::new("qwen3-asr", "1.7b"),
+            model: ModelInfo::new("qwen3-asr", "1.7b").with_word_confidence(true),
         }
     }
 
@@ -3225,7 +3242,8 @@ impl PrimaryHttpTranscriber {
     /// Overrides the model name and version recorded in transcript provenance.
     #[must_use]
     pub fn with_model(mut self, model: impl Into<String>, version: impl Into<String>) -> Self {
-        self.model = ModelInfo::new(model, version);
+        let word_confidence = self.model.word_confidence;
+        self.model = ModelInfo::new(model, version).with_word_confidence(word_confidence);
         self
     }
 
@@ -3249,6 +3267,8 @@ struct ChatChoice {
     message: ChatMessage,
     #[serde(default)]
     logprobs: Vec<LogprobEntry>,
+    #[serde(default)]
+    finish_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -3345,6 +3365,10 @@ impl Transcriber for PrimaryHttpTranscriber {
             .into_iter()
             .next()
             .ok_or_else(|| TranscribeError::new("primary ASR returned no choices"))?;
+        let truncated = choice
+            .finish_reason
+            .as_deref()
+            .is_some_and(|reason| reason.eq_ignore_ascii_case("length"));
         let text = match &choice.message.content {
             serde_json::Value::String(text) => text.clone(),
             serde_json::Value::Array(items) => items
@@ -3408,7 +3432,11 @@ impl Transcriber for PrimaryHttpTranscriber {
                 None,
             )],
             skipped_speaker_ids: Vec::new(),
-            warnings: Vec::new(),
+            warnings: if truncated {
+                vec!["primary ASR output truncated at max_tokens".into()]
+            } else {
+                Vec::new()
+            },
             languages: Vec::new(),
         };
         if let Some(utterance) = transcript.utterances.first_mut()
@@ -3480,6 +3508,7 @@ impl TertiaryHttpTranscriber {
     pub fn new(base_url: impl Into<String>) -> Self {
         let inner = SecondaryHttpTranscriber::new(base_url)
             .with_model("parakeet-tdt", "0.6b-v3-int8")
+            .with_word_confidence(true)
             .with_label("tertiary ASR");
         Self { inner }
     }
@@ -3580,7 +3609,15 @@ impl SecondaryHttpTranscriber {
     /// Overrides the model name and version recorded in transcript provenance.
     #[must_use]
     pub fn with_model(mut self, model: impl Into<String>, version: impl Into<String>) -> Self {
-        self.model = ModelInfo::new(model, version);
+        let word_confidence = self.model.word_confidence;
+        self.model = ModelInfo::new(model, version).with_word_confidence(word_confidence);
+        self
+    }
+
+    /// Declares whether the runtime emits calibrated word confidence.
+    #[must_use]
+    pub fn with_word_confidence(mut self, word_confidence: bool) -> Self {
+        self.model = self.model.with_word_confidence(word_confidence);
         self
     }
 
@@ -4286,18 +4323,28 @@ mod tests {
     #[test]
     fn http_clients_expose_and_override_model_provenance() {
         let primary = PrimaryHttpTranscriber::new("http://example.invalid");
-        assert_eq!(primary.models(), vec![ModelInfo::new("qwen3-asr", "1.7b")]);
+        assert_eq!(
+            primary.models(),
+            vec![ModelInfo::new("qwen3-asr", "1.7b").with_word_confidence(true)]
+        );
         assert_eq!(
             primary
                 .with_model("custom-qwen", "2.0")
                 .with_manifest_id("manifest-qwen")
                 .models(),
-            vec![ModelInfo::new("custom-qwen", "2.0").with_manifest_id("manifest-qwen")]
+            vec![
+                ModelInfo::new("custom-qwen", "2.0")
+                    .with_manifest_id("manifest-qwen")
+                    .with_word_confidence(true)
+            ]
         );
         let tertiary = TertiaryHttpTranscriber::new("http://example.invalid");
         assert_eq!(
             tertiary.models(),
-            vec![ModelInfo::new("parakeet-tdt", "0.6b-v3-int8")]
+            vec![ModelInfo::new("parakeet-tdt", "0.6b-v3-int8").with_word_confidence(true)]
+        );
+        assert!(
+            !SecondaryHttpTranscriber::new("http://example.invalid").models()[0].word_confidence
         );
         let diarizer = HttpDiarizer::new("http://example.invalid")
             .with_model("diarizer", "2")
@@ -4765,6 +4812,38 @@ mod tests {
                 .all(|word| word.estimated)
         );
         assert_eq!(transcript.language, None);
+    }
+
+    #[tokio::test]
+    async fn primary_client_warns_when_finish_reason_is_length() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "choices": [{
+                    "message": {"content": "hello"},
+                    "logprobs": [{"logprob": -0.1}],
+                    "finish_reason": "length"
+                }]
+            })))
+            .mount(&server)
+            .await;
+        let transcript = PrimaryHttpTranscriber::new(server.uri())
+            .transcribe(
+                AudioInput {
+                    bytes: b"not wav",
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            transcript
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("truncated"))
+        );
     }
 
     #[tokio::test]
@@ -6220,7 +6299,7 @@ mod tests {
         }
 
         fn models(&self) -> Vec<ModelInfo> {
-            vec![ModelInfo::new("qwen3-asr", "1.7b")]
+            vec![ModelInfo::new("qwen3-asr", "1.7b").with_word_confidence(true)]
         }
     }
 
@@ -7231,6 +7310,8 @@ mod tests {
                     speaker: None,
                     words,
                     agreement_score: None,
+                    confidence_score: None,
+                    flag_reasons: Vec::new(),
                     flagged_for_review: false,
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),

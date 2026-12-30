@@ -116,7 +116,7 @@ max_chars_per_second = 25.0
 word_confidence_available = true
 
 [worker.confidence.models."whisper-large-v3"]
-word_confidence_available = false # placeholder word confidence is treated as unknown
+word_confidence_available = false # conservative disable; manifest capability also controls availability
 
 [audio]
 default_destination = "local"
@@ -229,10 +229,11 @@ audio_snippet_column = "audio"
   `low_language_confidence`, `max_repetition_ratio`, `min_chars_per_second`,
   `max_chars_per_second`, `word_confidence_available`); `threshold` defaults to the global
   review threshold. Multi-slot `[pipeline]` model builds receive the same calibration and
-  threshold. Whisper defaults to unknown word confidence unless explicitly configured,
-  producing `confidence_score: null` and an `unknown_word_confidence` flag. Defaults are
-  starting points and require corpus calibration; see
-  [qa-calibration.md](qa-calibration.md).
+  threshold. Word-confidence availability comes from model manifest
+  `capabilities.word_confidence` (or direct client model metadata), not the model name;
+  unavailable confidence produces `confidence_score: null` and reason
+  `unknown_word_confidence` without flagging on its own. Defaults are starting points and
+  require corpus calibration; see [qa-calibration.md](qa-calibration.md).
 - `SAP_ECHO_MAX_DELAY_MS` (default `500`, max `5000`), `SAP_ECHO_MAX_LEVEL_DB` (default
   `-10`, range `-60..=0`), `SAP_ECHO_MAX_RESIDUAL_RATIO` (default `0.25`, range `0..=1`),
   `SAP_ECHO_MIN_ENVELOPE_CORRELATION` (default `0.7`, range `0..=1`),

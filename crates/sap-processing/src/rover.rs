@@ -43,6 +43,8 @@ pub struct WeightedHypothesis {
     pub weight: f32,
     /// Lowercase language codes the model supports, or `None` when unrestricted.
     pub supported_languages: Option<&'static [&'static str]>,
+    /// Whether this backend/runtime emits calibrated per-word confidence.
+    pub word_confidence_available: bool,
 }
 
 const LANGUAGE_ALIASES: &[(&str, &str)] =
@@ -194,6 +196,7 @@ pub fn rover_vote(hypotheses: Vec<(Transcript, f32)>) -> Result<Transcript, Tran
                 transcript,
                 weight,
                 supported_languages: None,
+                word_confidence_available: true,
             })
             .collect(),
     )
@@ -329,12 +332,27 @@ pub fn rover_vote_hypotheses_with_review(
             "no ASR hypothesis matched the consensus language",
         ));
     }
+    for hypothesis in &mut inputs {
+        if !hypothesis.word_confidence_available {
+            for utterance in &mut hypothesis.transcript.utterances {
+                for word in &mut utterance.words {
+                    word.confidence = None;
+                }
+            }
+        }
+    }
     let input_count = inputs.len();
     let single_model = (input_count == 1).then(|| {
-        inputs
-            .first()
-            .map(|hypothesis| transcript_model_name(&hypothesis.transcript, &[]))
-            .unwrap_or_else(|| "unknown".to_owned())
+        inputs.first().map_or_else(
+            || ("unknown".to_owned(), false, Vec::new()),
+            |hypothesis| {
+                (
+                    transcript_model_name(&hypothesis.transcript, &[]),
+                    hypothesis.word_confidence_available,
+                    hypothesis.transcript.warnings.clone(),
+                )
+            },
+        )
     });
     let model_total_weight: f32 = inputs.iter().map(|hypothesis| hypothesis.weight).sum();
     let two_way_text = (input_count == 2).then(|| {
@@ -485,9 +503,16 @@ pub fn rover_vote_hypotheses_with_review(
             Vec::new()
         };
     } else {
-        let model = single_model.as_deref().unwrap_or("unknown");
-        let review =
-            score_single_model_utterance(&utterance, model, confidence_config, qa_flag_threshold);
+        let fallback = ("unknown".to_owned(), false, Vec::new());
+        let (model, capability, warnings) = single_model.as_ref().unwrap_or(&fallback);
+        let review = score_single_model_utterance(
+            &utterance,
+            model,
+            *capability,
+            warnings,
+            confidence_config,
+            qa_flag_threshold,
+        );
         utterance.confidence_score = review.confidence_score;
         utterance.flagged_for_review = review.flagged;
         utterance.flag_reasons = review.reasons;
@@ -1362,6 +1387,7 @@ mod tests {
             transcript,
             weight,
             supported_languages,
+            word_confidence_available: true,
         }
     }
 
@@ -1605,11 +1631,13 @@ mod tests {
                     transcript: hypothesis(&["hello", "world"], 1.0).0,
                     weight: 1.0,
                     supported_languages: None,
+                    word_confidence_available: true,
                 },
                 WeightedHypothesis {
                     transcript: hypothesis(&["hello"], 1.0).0,
                     weight: 1.0,
                     supported_languages: None,
+                    word_confidence_available: true,
                 },
             ],
             0.4,
@@ -1643,16 +1671,19 @@ mod tests {
                     transcript: hypothesis(&["hello", "alpha", "beta"], 1.0).0,
                     weight: 1.0,
                     supported_languages: None,
+                    word_confidence_available: true,
                 },
                 WeightedHypothesis {
                     transcript: hypothesis(&["hello"], 1.0).0,
                     weight: 1.0,
                     supported_languages: None,
+                    word_confidence_available: true,
                 },
                 WeightedHypothesis {
                     transcript: hypothesis(&["hello"], 1.0).0,
                     weight: 1.0,
                     supported_languages: None,
+                    word_confidence_available: true,
                 },
             ],
             0.7,
@@ -1681,16 +1712,19 @@ mod tests {
                     transcript: hypothesis(&["hello", "alpha", "beta"], 1.0).0,
                     weight: 1.0,
                     supported_languages: None,
+                    word_confidence_available: true,
                 },
                 WeightedHypothesis {
                     transcript: hypothesis(&["hello"], 1.0).0,
                     weight: 1.0,
                     supported_languages: None,
+                    word_confidence_available: true,
                 },
                 WeightedHypothesis {
                     transcript: hypothesis(&["hello"], 1.0).0,
                     weight: 1.0,
                     supported_languages: None,
+                    word_confidence_available: true,
                 },
             ]
         };
@@ -1730,8 +1764,9 @@ mod tests {
     }
 
     #[test]
-    fn single_model_whisper_confidence_is_unknown_not_certain() {
+    fn single_model_without_word_confidence_capability_is_unknown_not_certain() {
         let (mut transcript, weight) = hypothesis(&["hello", "world"], 1.0);
+        transcript.utterances[0].end_ms = 1_000;
         transcript
             .model_provenance
             .push(sap_domain::ModelProvenance {
@@ -1744,10 +1779,20 @@ mod tests {
             });
         transcript.utterances[0].words[0].confidence = Some(0.1);
         transcript.utterances[0].words[1].confidence = Some(0.1);
-        let merged = rover_vote(vec![(transcript, weight)]).unwrap();
+        let merged = rover_vote_hypotheses_with_review(
+            vec![WeightedHypothesis {
+                transcript,
+                weight,
+                supported_languages: None,
+                word_confidence_available: false,
+            }],
+            &ConfidenceConfig::default(),
+            None,
+        )
+        .unwrap();
         let utterance = &merged.utterances[0];
         assert_eq!(utterance.confidence_score, None);
-        assert!(utterance.flagged_for_review);
+        assert!(!utterance.flagged_for_review);
         assert_eq!(
             utterance.flag_reasons,
             vec![sap_domain::FlagReason::UnknownWordConfidence]
@@ -1758,6 +1803,42 @@ mod tests {
                 .contains(&sap_domain::FlagReason::LowWordConfidence)
         );
         assert!(utterance.contested_spans.is_empty());
+        assert!(utterance.words.iter().all(|word| word.confidence.is_none()));
+    }
+
+    #[test]
+    fn single_model_unknown_confidence_flags_heavy_repetition() {
+        let (transcript, weight) =
+            hypothesis(&["thank", "you", "thank", "you", "thank", "you"], 1.0);
+        let mut transcript = transcript;
+        transcript.utterances[0].end_ms = 3_000;
+        for word in &mut transcript.utterances[0].words {
+            word.confidence = Some(1.0);
+        }
+        let merged = rover_vote_hypotheses_with_review(
+            vec![WeightedHypothesis {
+                transcript,
+                weight,
+                supported_languages: None,
+                word_confidence_available: false,
+            }],
+            &ConfidenceConfig::default(),
+            None,
+        )
+        .unwrap();
+        let utterance = &merged.utterances[0];
+        assert_eq!(utterance.confidence_score, None);
+        assert!(utterance.flagged_for_review);
+        assert!(
+            utterance
+                .flag_reasons
+                .contains(&sap_domain::FlagReason::UnknownWordConfidence)
+        );
+        assert!(
+            utterance
+                .flag_reasons
+                .contains(&sap_domain::FlagReason::Repetition)
+        );
     }
 
     #[test]
@@ -1780,7 +1861,7 @@ mod tests {
         let merged = rover_vote(vec![(transcript, weight)]).unwrap();
         let utterance = &merged.utterances[0];
         assert_eq!(utterance.confidence_score, None);
-        assert!(utterance.flagged_for_review);
+        assert!(!utterance.flagged_for_review);
         assert_eq!(
             utterance.flag_reasons,
             vec![sap_domain::FlagReason::UnknownWordConfidence]
@@ -1811,6 +1892,7 @@ mod tests {
                 transcript,
                 weight,
                 supported_languages: None,
+                word_confidence_available: true,
             }]
         };
         let strict = rover_vote_hypotheses_with_threshold(make(), 0.7).unwrap();

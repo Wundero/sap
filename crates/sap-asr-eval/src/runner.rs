@@ -1304,6 +1304,14 @@ impl Transcriber for SharedTranscriber {
         self.0.model_identity()
     }
 
+    fn models(&self) -> Vec<sap_processing::ModelInfo> {
+        self.0.models()
+    }
+
+    fn supported_languages(&self) -> Option<&'static [&'static str]> {
+        self.0.supported_languages()
+    }
+
     fn supports_source(&self) -> bool {
         self.0.supports_source()
     }
@@ -1341,6 +1349,14 @@ impl Transcriber for LanguageGuard {
             }
         }
         self.inner.transcribe(audio, policy).await
+    }
+
+    fn models(&self) -> Vec<sap_processing::ModelInfo> {
+        self.inner.models()
+    }
+
+    fn supported_languages(&self) -> Option<&'static [&'static str]> {
+        self.inner.supported_languages()
     }
 }
 
@@ -1432,6 +1448,10 @@ pub fn rescore_with_config_strict(
                         transcript: transcript_from_chunk(chunk),
                         weight: spec.weight,
                         supported_languages: model_languages(&spec.kind),
+                        word_confidence_available: matches!(
+                            spec.kind,
+                            ModelKind::Primary | ModelKind::Tertiary
+                        ),
                     });
             }
         }
@@ -2205,6 +2225,10 @@ mod tests {
                 warnings: Vec::new(),
                 languages: vec!["en".into()],
             })
+        }
+
+        fn models(&self) -> Vec<sap_processing::ModelInfo> {
+            vec![sap_processing::ModelInfo::new("qwen3-asr", "1.7b").with_word_confidence(true)]
         }
     }
 

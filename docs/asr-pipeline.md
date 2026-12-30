@@ -163,11 +163,15 @@ non-overlapping.
 Qwen3 returns generated token log-probabilities, which are converted to per-word confidence.
 Parakeet returns token log-probabilities through sherpa-onnx and converts them per token.
 The sherpa-onnx Whisper decoder does not expose log-probabilities, so Whisper tokens carry
-a placeholder confidence value. ROVER preserves unknown (missing) word confidence instead
-of defaulting it to `1.0`, and single-model review treats Whisper word confidence as
-unknown rather than certain. Confidence breaks equal-weight voting ties when known; model
-weights remain the primary ranking signal because confidence calibration differs between
-model families.
+a placeholder confidence value. Word-confidence availability comes from backend/model
+manifest capability metadata (`[capabilities].word_confidence` in model manifests and the
+model metadata exposed by direct clients), not from the model name: the same model can
+differ by runtime (for example Qwen on vLLM versus the #146 shared GPU `transcribe-cpp`
+backend). Backends without that capability must declare `word_confidence = false` and
+their placeholder confidences are treated as unknown. ROVER preserves unknown confidence
+instead of defaulting it to `1.0`. Confidence breaks equal-weight voting ties when known;
+model weights remain the primary ranking signal because confidence calibration differs
+between model families.
 
 ## Agreement scores and review flags
 
@@ -186,25 +190,31 @@ language confidence, repetition (adjacent repeated words and repeated 2–3 word
 and character-rate plausibility for the utterance duration (ignored for clips shorter than
 500 ms), taking the minimum of the known signals.
 
-Word confidence is represented explicitly as unknown when the model's calibration marks
-`word_confidence_available = false` (including Whisper's placeholder value) or when the
-words have no confidence values. In that case `confidence_score` is `null`, the utterance
-is flagged for review with `unknown_word_confidence`, and no numeric certain score is
-synthesized from the remaining signals; other signals may add their own reasons. Models
-without confidence values and missing values are never treated as `1.0`.
+Word confidence is represented explicitly as unknown when the backend/model capability is
+unavailable, when calibration conservatively disables `word_confidence_available`, or
+when the words have no confidence values. In that case `confidence_score` is `null` and
+`flag_reasons` includes `unknown_word_confidence`, but unknown word confidence alone does
+not set `flagged_for_review`; no numeric certain score is synthesized from the remaining
+signals. Models without confidence values and missing values are never treated as `1.0`.
 
 Language confidence and model-specific calibration are configured per model with
 `[worker.confidence.models."<model>"]` (see
-[platform-configuration.md](platform-configuration.md)). The calibration applies to
-single-model paths and to multi-slot declarative model pipelines built with the server
+[platform-configuration.md](platform-configuration.md)); manifest
+`capabilities.word_confidence` controls whether word confidence is available per
+backend/runtime. For #146 `transcribe-cpp`, set that capability on each runtime manifest
+only when the runtime actually emits calibrated token confidence. The calibration applies
+to single-model paths and to multi-slot declarative model pipelines built with the server
 configuration; `SAP_QA_FLAG_THRESHOLD` / `worker.qa_flag_threshold` sets the default
 threshold, and `policy.qa_flag_threshold` overrides the review threshold for a request.
 
-An utterance is flagged for review when its agreement score (ROVER) or confidence score
-(single model) is below the effective threshold, or when word confidence is unknown.
-`flag_reasons` explains the flag with `low_agreement`, `low_word_confidence`,
-`uncertain_language`, `repetition`, `implausible_text_length`, or
-`unknown_word_confidence`. Low-confidence and repeated words are marked as uncertain runs
+An utterance is flagged for review when its agreement score (ROVER) or known confidence
+score (single model) is below the effective threshold, or from known single-model signals:
+uncertain language, repetition, implausible text length, or a truncation warning (such as
+a chat completion stopping at `finish_reason = "length"`). `flag_reasons` explains the flag
+with `low_agreement`, `low_word_confidence`, `uncertain_language`, `repetition`,
+`implausible_text_length`, `truncated_output`, or `unknown_word_confidence` (the last is
+informational when word confidence is unavailable even if the utterance is not flagged).
+Low-confidence and repeated words are marked as uncertain runs
 in `contested_spans` with the same word indices, start/end milliseconds, text, and mean
 word confidence in `margin`; post-processing rewrites and filler removals remap or drop
 those spans together with the edited words. Multi-model words with margin below `0.6` form

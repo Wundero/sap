@@ -717,7 +717,8 @@ mod tests {
                 "uncertain_language",
                 "repetition",
                 "implausible_text_length",
-                "unknown_word_confidence"
+                "unknown_word_confidence",
+                "truncated_output"
             ])
         );
         assert_eq!(

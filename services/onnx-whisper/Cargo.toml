@@ -26,8 +26,8 @@ sap-cpu = { path = "../../crates/sap-cpu" }
 hound = { workspace = true }
 async-trait = { workspace = true }
 reqwest = { workspace = true }
+sap-audio = { path = "../../crates/sap-audio" }
 
 [dev-dependencies]
 tempfile = "3"
-sap-audio = { path = "../../crates/sap-audio" }
 

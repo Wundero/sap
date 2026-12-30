@@ -92,6 +92,11 @@ pub async fn transcribe(
         .unwrap_or("");
 
     let (samples, sample_rate) = decode_wav(&body).map_err(|err| (StatusCode::BAD_REQUEST, err))?;
+    let samples = sap_audio::io::trim_near_silent_edges(
+        &samples,
+        u32::try_from(sample_rate).unwrap_or(16_000),
+        sap_audio::io::EDGE_KEEP_MS,
+    );
 
     let result = state
         .engine

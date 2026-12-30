@@ -265,6 +265,13 @@ impl WhisperRuntime {
         samples: &[f32],
         language: Option<&str>,
     ) -> Result<WhisperOutput, String> {
+        let sample_rate = u32::try_from(SAMPLE_RATE).unwrap_or(16_000);
+        let trimmed = sap_audio::io::trim_near_silent_edges(
+            samples,
+            sample_rate,
+            sap_audio::io::EDGE_KEEP_MS,
+        );
+        let samples = trimmed.as_slice();
         if samples.is_empty() {
             return Ok(WhisperOutput {
                 language: language.map(str::to_owned),

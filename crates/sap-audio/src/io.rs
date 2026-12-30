@@ -217,6 +217,46 @@ pub fn generate_silence(sample_rate: u32, duration_secs: f32) -> Vec<f32> {
     vec![0.0_f32; n]
 }
 
+/// Near-silence threshold for Whisper edge trimming, in dBFS.
+pub const NEAR_SILENCE_DB: f32 = -60.0;
+/// Default margin kept around detected speech by [`trim_near_silent_edges`].
+pub const EDGE_KEEP_MS: u64 = 500;
+
+/// Trims near-silent leading and trailing edges, keeping `keep_ms` around speech.
+///
+/// Frames are 20 ms RMS windows; frames below `-60 dBFS` are near-silent. An
+/// all-silent input returns an empty slice so Whisper does not decode silence.
+#[must_use]
+pub fn trim_near_silent_edges(samples: &[f32], sample_rate: u32, keep_ms: u64) -> Vec<f32> {
+    if samples.is_empty() || sample_rate == 0 {
+        return Vec::new();
+    }
+    let frame_len = (sample_rate as usize / 50).max(1);
+    let threshold = 10_f32.powf(NEAR_SILENCE_DB / 20.0);
+    let frames: Vec<&[f32]> = samples.chunks(frame_len).collect();
+    let is_voiced = |frame: &[f32]| -> bool {
+        if frame.is_empty() {
+            return false;
+        }
+        let mean_square = frame.iter().map(|sample| sample * sample).sum::<f32>() / frame.len() as f32;
+        mean_square.sqrt() >= threshold
+    };
+    let Some(first) = frames.iter().position(|frame| is_voiced(frame)) else {
+        return Vec::new();
+    };
+    let last = frames
+        .iter()
+        .rposition(|frame| is_voiced(frame))
+        .unwrap_or(first);
+    let keep_samples =
+        usize::try_from(u64::from(sample_rate).saturating_mul(keep_ms) / 1000).unwrap_or(usize::MAX);
+    let start = first.saturating_mul(frame_len).saturating_sub(keep_samples);
+    let end = ((last + 1).saturating_mul(frame_len))
+        .saturating_add(keep_samples)
+        .min(samples.len());
+    samples[start..end].to_vec()
+}
+
 /// Resample mono audio via linear interpolation.
 ///
 /// Returns `samples.to_vec()` when `from_rate == to_rate`, and an empty vector
@@ -396,6 +436,56 @@ mod tests {
         assert_eq!(planar.len(), 1, "mono wav yields one channel");
         assert_eq!(planar[0].len(), original.len());
         let _ = std::fs::remove_file(TEST_PATH);
+    }
+
+    #[test]
+    fn trim_near_silent_edges_keeps_half_second_around_speech() {
+        let rate = SAMPLE_RATE;
+        let mut samples = vec![0.0_f32; rate as usize * 2];
+        samples.extend(generate_sine_wave(440.0, rate, 1.0));
+        samples.extend(vec![0.0_f32; rate as usize * 2]);
+        let trimmed = trim_near_silent_edges(&samples, rate, 500);
+        let expected = rate as usize * 2;
+        assert!(
+            trimmed.len().abs_diff(expected) <= rate as usize / 25,
+            "trimmed len {} expected about {expected}",
+            trimmed.len()
+        );
+        assert!(trimmed.iter().any(|sample| sample.abs() > 0.1));
+        assert!(trimmed[0].abs() < 0.01);
+        assert!(trimmed[trimmed.len() - 1].abs() < 0.01);
+    }
+
+    #[test]
+    fn trim_near_silent_edges_trims_very_quiet_edges_and_keeps_speech() {
+        let rate = SAMPLE_RATE;
+        let mut samples = vec![0.0005_f32; rate as usize];
+        let speech = generate_sine_wave(300.0, rate, 0.4);
+        let start = samples.len();
+        samples.extend(&speech);
+        let speech_end = samples.len();
+        samples.extend(vec![0.0005_f32; rate as usize]);
+        let trimmed = trim_near_silent_edges(&samples, rate, 500);
+        assert!(trimmed.iter().any(|sample| sample.abs() > 0.1));
+        assert!(
+            trimmed.len() < samples.len(),
+            "quiet edges should be trimmed"
+        );
+        let _ = (start, speech_end);
+    }
+
+    #[test]
+    fn trim_near_silent_edges_all_silence_is_empty() {
+        assert!(trim_near_silent_edges(&[], SAMPLE_RATE, 500).is_empty());
+        assert!(trim_near_silent_edges(&vec![0.0; SAMPLE_RATE as usize], SAMPLE_RATE, 500).is_empty());
+        assert!(
+            trim_near_silent_edges(
+                &vec![0.0001_f32; SAMPLE_RATE as usize],
+                SAMPLE_RATE,
+                500
+            )
+            .is_empty()
+        );
     }
 
     #[test]

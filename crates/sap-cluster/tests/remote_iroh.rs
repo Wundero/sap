@@ -15,6 +15,7 @@ use sap_cluster::{
     RemoteLimits, RemoteOpen, RemoteOutput, RemoteRefusal, RemoteRequestHeader, RemoteRuntime,
     RemoteServerEvent, StepHandler, StepKind, WorkKind, remote_proof, start_cluster,
 };
+use tokio::io::AsyncWriteExt;
 
 fn slots(model: &ModelKey, free: u32) -> FreeCapacity {
     BTreeMap::from([(
@@ -1116,6 +1117,192 @@ async fn iroh_dropping_remote_event_stream_cancels_execution_and_releases_capaci
         .await,
         "dropping the iroh event stream did not cancel the handler and release capacity"
     );
+    caller.shutdown().await.unwrap();
+    node.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn iroh_remote_truncated_input_end_is_not_audited_as_success() {
+    let model = ModelKey::new("asr", "1");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let audit = Arc::new(AuditLog::default());
+    let tracker = Arc::new(CapacityTracker::new(slots(&model, 1)));
+    let mut runtime = RemoteRuntime::new(
+        Arc::new(EchoHandler {
+            calls: calls.clone(),
+        }),
+        Arc::new(RecordingGate {
+            seen: Mutex::new(Vec::new()),
+            profile: ComplianceProfile::local(),
+        }),
+        audit.clone(),
+    );
+    runtime.capacity = Some(tracker);
+    let mut node_options = options(
+        "cluster-secret",
+        Vec::new(),
+        BTreeMap::new(),
+        Arc::new(RecordingHost {
+            loaded: Arc::new(Mutex::new(BTreeSet::new())),
+        }),
+        4_096,
+        Some(runtime),
+    );
+    node_options.free_slots = slots(&model, 1);
+    let node = start_cluster(node_options).await.unwrap();
+
+    let raw_key = SecretKey::from_bytes(&[44; 32]);
+    let raw_id = NodeId::from_endpoint_id(raw_key.public());
+    let ep = Endpoint::builder(iroh::endpoint::presets::Minimal)
+        .secret_key(raw_key)
+        .bind()
+        .await
+        .unwrap();
+    let connection = ep
+        .connect(node.endpoint_addr(), sap_cluster::REMOTE_ALPN)
+        .await
+        .unwrap();
+    let (mut send, mut recv) = connection.open_bi().await.unwrap();
+    let request = batch_header("truncated-fin", &model);
+    let admission = AdmissionPolicy::new(Vec::new(), Some("cluster-secret".into())).unwrap();
+    let proof = remote_proof(&admission, &raw_id, &request);
+    let payload =
+        serde_json::to_vec(&serde_json::json!({"header": request, "proof": proof})).unwrap();
+    send.write_all(&[1_u8]).await.unwrap();
+    send.write_all(&(u32::try_from(payload.len()).unwrap()).to_be_bytes())
+        .await
+        .unwrap();
+    send.write_all(&payload).await.unwrap();
+    send.flush().await.unwrap();
+    let mut header = [0_u8; 5];
+    recv.read_exact(&mut header).await.unwrap();
+    assert_eq!(header[0], 0x81, "expected accepted frame");
+    let len = usize::try_from(u32::from_be_bytes(header[1..].try_into().unwrap())).unwrap();
+    let mut accepted_payload = vec![0_u8; len];
+    recv.read_exact(&mut accepted_payload).await.unwrap();
+    send.finish().unwrap();
+    assert!(
+        wait_for(Duration::from_secs(2), || !audit.records().is_empty()).await,
+        "truncated input was not audited"
+    );
+    let records = audit.records();
+    assert_eq!(records.len(), 1);
+    assert!(!records[0].succeeded, "truncated input audited as success");
+    assert!(
+        records[0].error.as_deref().unwrap_or("").contains("cancel"),
+        "unexpected truncated-input audit error: {:?}",
+        records[0].error
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    connection.close(0_u32.into(), b"done");
+    ep.close().await;
+    node.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn iroh_remote_duplicate_waiter_cancels_when_client_disconnects() {
+    let model = ModelKey::new("asr", "1");
+    let started = Arc::new(tokio::sync::Notify::new());
+    let mut runtime = RemoteRuntime::new(
+        Arc::new(PendingHandler {
+            started: started.clone(),
+        }),
+        Arc::new(RecordingGate {
+            seen: Mutex::new(Vec::new()),
+            profile: ComplianceProfile::local(),
+        }),
+        Arc::new(AuditLog::default()),
+    );
+    runtime.capacity = Some(Arc::new(CapacityTracker::new(slots(&model, 2))));
+    runtime.limits = RemoteLimits {
+        max_in_flight: 2,
+        max_connections: 2,
+        ..RemoteLimits::default()
+    };
+    let mut node_options = options(
+        "cluster-secret",
+        Vec::new(),
+        BTreeMap::new(),
+        Arc::new(RecordingHost {
+            loaded: Arc::new(Mutex::new(BTreeSet::new())),
+        }),
+        4_096,
+        Some(runtime),
+    );
+    node_options.free_slots = slots(&model, 2);
+    let node = start_cluster(node_options).await.unwrap();
+    let caller = start_cluster(options(
+        "cluster-secret",
+        vec![node.direct_seed().unwrap()],
+        BTreeMap::new(),
+        Arc::new(RecordingHost {
+            loaded: Arc::new(Mutex::new(BTreeSet::new())),
+        }),
+        4_096,
+        None,
+    ))
+    .await
+    .unwrap();
+    let admission = AdmissionPolicy::new(Vec::new(), Some("cluster-secret".into())).unwrap();
+    let transport = caller.remote_transport();
+    let request = batch_header("dup-wait", &model);
+    let proof = remote_proof(&admission, &caller.node_id(), &request);
+    let first = transport
+        .open(
+            &caller.node_id(),
+            &node.node_id(),
+            request.clone(),
+            proof.clone(),
+        )
+        .await
+        .unwrap();
+    let RemoteOpen::Accepted { connection, .. } = first else {
+        panic!("expected accepted");
+    };
+    let events = connection
+        .run(Box::pin(stream::pending::<Result<Bytes, ClusterError>>()))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), started.notified())
+        .await
+        .expect("first handler did not start");
+
+    let second_transport = transport.clone();
+    let second_caller = caller.node_id();
+    let second_node = node.node_id();
+    let second_request = request.clone();
+    let second_proof = proof.clone();
+    let second = tokio::spawn(async move {
+        second_transport
+            .open(&second_caller, &second_node, second_request, second_proof)
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    second.abort();
+    let _ = second.await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    let third_request = batch_header("after-dup-cancel", &model);
+    let third_proof = remote_proof(&admission, &caller.node_id(), &third_request);
+    let third = tokio::time::timeout(
+        Duration::from_secs(2),
+        transport.open(
+            &caller.node_id(),
+            &node.node_id(),
+            third_request,
+            third_proof,
+        ),
+    )
+    .await
+    .expect("third connection timed out")
+    .unwrap();
+    assert!(
+        matches!(third, RemoteOpen::Accepted { .. }),
+        "duplicate waiter kept its connection permit after disconnect"
+    );
+    drop(third);
+    drop(events);
     caller.shutdown().await.unwrap();
     node.shutdown().await.unwrap();
 }

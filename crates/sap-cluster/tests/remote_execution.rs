@@ -1751,3 +1751,248 @@ async fn blocked_final_send_releases_capacity_before_delivery_finishes() {
     drop(second);
     drop(events);
 }
+
+struct BurstHandler {
+    chunks: usize,
+}
+
+#[async_trait]
+impl StepHandler for BurstHandler {
+    async fn execute(
+        &self,
+        _header: RemoteRequestHeader,
+        _input: RemoteInputStream,
+        mut output: RemoteOutput,
+    ) -> Result<(), ClusterError> {
+        for index in 0..self.chunks {
+            output.send(Bytes::from(format!("chunk-{index}"))).await?;
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn slow_live_consumer_times_out_pending_output_and_releases_capacity() {
+    let tracker = capacity(1);
+    let service = make_service(
+        2,
+        AdmissionPolicy::new([node_id(1)], None).unwrap(),
+        tracker.clone(),
+        Arc::new(EchoHandler::new(Arc::new(AtomicUsize::new(0)))),
+        local_compliance(),
+        Arc::new(AuditLog::default()),
+        RemoteLimits {
+            live_timeout: Duration::from_millis(80),
+            request_timeout: Duration::from_secs(1),
+            channel_capacity: 1,
+            max_in_flight: 1,
+            finalize_timeout: Duration::from_millis(100),
+            ..RemoteLimits::default()
+        },
+    );
+    let (tx, rx) = mpsc::channel::<Result<Bytes, ClusterError>>(4);
+    let input: RemoteInputStream = Box::pin(stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|item| (item, rx))
+    }));
+    let start = service
+        .start(node_id(1), header("slow-live"), None, input)
+        .await;
+    let sap_cluster::RemoteCallStart::Accepted { events, .. } = start else {
+        panic!("expected accepted");
+    };
+    tx.send(Ok(Bytes::from_static(b"ab"))).await.unwrap();
+    tx.send(Ok(Bytes::from_static(b"cd"))).await.unwrap();
+    assert!(
+        wait_until(Duration::from_secs(1), || {
+            tracker.free_slots()[&model()][&WorkKind::Live] == 1
+        })
+        .await,
+        "slow live consumer pinned capacity past the idle timeout"
+    );
+    assert!(
+        matches!(
+            service
+                .accept(node_id(1), batch_header("after-slow-live"), None)
+                .await,
+            RemoteAccept::Accepted(_)
+        ),
+        "slow live consumer left the in-flight permit held"
+    );
+    drop(events);
+    drop(tx);
+}
+
+#[tokio::test]
+async fn live_delivery_resets_idle_timeout_during_slow_drain() {
+    let service = make_service(
+        2,
+        AdmissionPolicy::new([node_id(1)], None).unwrap(),
+        capacity(1),
+        Arc::new(BurstHandler { chunks: 5 }),
+        local_compliance(),
+        Arc::new(AuditLog::default()),
+        RemoteLimits {
+            live_timeout: Duration::from_millis(120),
+            channel_capacity: 1,
+            ..RemoteLimits::default()
+        },
+    );
+    let start = service
+        .start(
+            node_id(1),
+            header("live-slow-drain"),
+            None,
+            Box::pin(stream::pending()),
+        )
+        .await;
+    let sap_cluster::RemoteCallStart::Accepted { mut events, .. } = start else {
+        panic!("expected accepted");
+    };
+    let started = tokio::time::Instant::now();
+    let mut received = 0;
+    while received < 5 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let event = tokio::time::timeout(Duration::from_secs(1), events.recv())
+            .await
+            .expect("slow drain stalled")
+            .expect("event stream ended")
+            .expect("slow drain failed");
+        match event {
+            RemoteServerEvent::Output(_) => received += 1,
+            RemoteServerEvent::Completed(_) => panic!("completed before all chunks"),
+        }
+    }
+    let completed = tokio::time::timeout(Duration::from_secs(1), events.recv())
+        .await
+        .expect("completion stalled")
+        .expect("event stream ended")
+        .expect("completion failed");
+    assert!(matches!(completed, RemoteServerEvent::Completed(_)));
+    assert!(started.elapsed() > Duration::from_millis(120));
+}
+
+#[tokio::test]
+async fn client_cancellation_is_not_cached_for_retry() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let audit = Arc::new(AuditLog::default());
+    let tracker = capacity(1);
+    let service = make_service(
+        2,
+        AdmissionPolicy::new([node_id(1)], None).unwrap(),
+        tracker.clone(),
+        Arc::new(EchoHandler::new(calls.clone())),
+        local_compliance(),
+        audit.clone(),
+        RemoteLimits {
+            max_in_flight: 1,
+            ..RemoteLimits::default()
+        },
+    );
+    let first = service
+        .start(
+            node_id(1),
+            batch_header("cancel-retry"),
+            None,
+            Box::pin(stream::pending()),
+        )
+        .await;
+    let sap_cluster::RemoteCallStart::Accepted { events, .. } = first else {
+        panic!("expected accepted");
+    };
+    assert!(
+        wait_until(Duration::from_secs(1), || {
+            calls.load(Ordering::SeqCst) == 1
+        })
+        .await,
+        "handler did not start"
+    );
+    drop(events);
+    assert!(
+        wait_until(Duration::from_secs(1), || {
+            tracker.free_slots()[&model()][&WorkKind::Recording] == 1
+        })
+        .await,
+        "cancelled request did not release capacity"
+    );
+    let retried = tokio::time::timeout(
+        Duration::from_secs(1),
+        service.start(
+            node_id(1),
+            batch_header("cancel-retry"),
+            None,
+            bytes_stream(b"ok"),
+        ),
+    )
+    .await
+    .expect("retry after cancellation waited on cached failure");
+    let (output, _) = collect_start(retried).await;
+    assert_eq!(output, b"OK");
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let records = audit.records();
+    assert_eq!(records.len(), 2);
+    assert!(!records[0].succeeded);
+    assert!(records[0].error.as_deref().unwrap_or("").contains("cancel"));
+    assert!(records[1].succeeded);
+}
+
+#[tokio::test]
+async fn cached_replay_uses_in_flight_permit_and_finalize_timeout() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let service = make_service(
+        2,
+        AdmissionPolicy::new([node_id(1)], None).unwrap(),
+        capacity(1),
+        Arc::new(EchoHandler::new(calls.clone())),
+        local_compliance(),
+        Arc::new(AuditLog::default()),
+        RemoteLimits {
+            max_in_flight: 1,
+            channel_capacity: 1,
+            finalize_timeout: Duration::from_millis(50),
+            ..RemoteLimits::default()
+        },
+    );
+    let (output, _) = collect_start(
+        service
+            .start(
+                node_id(1),
+                batch_header("cached-slow"),
+                None,
+                bytes_stream(b"hi"),
+            )
+            .await,
+    )
+    .await;
+    assert_eq!(output, b"HI");
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    let second = service
+        .start(
+            node_id(1),
+            batch_header("cached-slow"),
+            None,
+            bytes_stream(b"ignored"),
+        )
+        .await;
+    let sap_cluster::RemoteCallStart::Accepted { events, .. } = second else {
+        panic!("expected cached accept");
+    };
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert!(matches!(
+        service
+            .accept(node_id(1), batch_header("while-cached"), None)
+            .await,
+        RemoteAccept::Refused(RemoteRefusal::Overloaded)
+    ));
+    tokio::time::sleep(Duration::from_millis(120)).await;
+    let after = service
+        .accept(node_id(1), batch_header("after-cached-timeout"), None)
+        .await;
+    assert!(
+        matches!(after, RemoteAccept::Accepted(_)),
+        "cached replay did not honor finalize_timeout and release its in-flight permit"
+    );
+    drop(after);
+    drop(events);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}

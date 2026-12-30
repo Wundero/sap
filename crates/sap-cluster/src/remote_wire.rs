@@ -279,7 +279,14 @@ async fn serve_connection(
             return Ok(());
         }
     };
-    let accepted = match service.accept(requester, wire.header, wire.proof).await {
+    let accept_result = tokio::select! {
+        result = service.accept(requester, wire.header, wire.proof) => result,
+        closed = connection.closed() => {
+            tracing::debug!(%closed, "remote client disconnected while waiting for acceptance");
+            return Ok(());
+        }
+    };
+    let accepted = match accept_result {
         crate::remote::RemoteAccept::Refused(refusal) => {
             send_control_and_finish(
                 &mut send,
@@ -308,7 +315,14 @@ async fn serve_connection(
         let mut total = 0_u64;
         let outcome = loop {
             match read_frame(&mut recv, REMOTE_MAX_FRAME_BYTES).await {
-                Ok(None) => break PumpOutcome::Cancelled,
+                Ok(None) => {
+                    let _ = tokio::time::timeout(
+                        Duration::from_millis(100),
+                        input_tx.send(Err(ClusterError::RemoteCancelled)),
+                    )
+                    .await;
+                    break PumpOutcome::Cancelled;
+                }
                 Ok(Some((FRAME_INPUT, payload))) => {
                     if payload.len() > pump_limits.max_chunk_bytes {
                         let _ = input_tx
@@ -343,7 +357,8 @@ async fn serve_connection(
                     break PumpOutcome::Complete;
                 }
                 Err(error) => {
-                    let _ = input_tx.send(Err(error)).await;
+                    tracing::debug!(%error, "remote input read failed");
+                    let _ = input_tx.try_send(Err(ClusterError::RemoteCancelled));
                     break PumpOutcome::Cancelled;
                 }
             }

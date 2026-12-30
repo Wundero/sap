@@ -82,4 +82,7 @@ pub enum ClusterError {
         /// Limit that was exceeded.
         limit: u64,
     },
+    /// A remote request was cancelled or its input stream was truncated.
+    #[error("remote request was cancelled")]
+    RemoteCancelled,
 }

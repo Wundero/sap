@@ -261,6 +261,8 @@ pub enum RemoteFailure {
         /// Explanation.
         message: String,
     },
+    /// The client disconnected or cancelled before completion.
+    Cancelled,
 }
 
 impl fmt::Display for RemoteFailure {
@@ -271,6 +273,7 @@ impl fmt::Display for RemoteFailure {
             Self::Audit { message } => write!(formatter, "audit failed: {message}"),
             Self::Execution { message } => write!(formatter, "execution failed: {message}"),
             Self::Protocol { message } => write!(formatter, "protocol error: {message}"),
+            Self::Cancelled => formatter.write_str("execution cancelled"),
         }
     }
 }
@@ -358,7 +361,6 @@ pub struct RemoteOutput {
     remaining: Option<u64>,
     max_output_bytes: u64,
     max_chunk_bytes: usize,
-    activity: Option<Activity>,
 }
 
 impl RemoteOutput {
@@ -386,11 +388,7 @@ impl RemoteOutput {
         self.tx
             .send(chunk)
             .await
-            .map_err(|_| ClusterError::Runtime("remote output closed".into()))?;
-        if let Some(activity) = &self.activity {
-            activity.touch();
-        }
-        Ok(())
+            .map_err(|_| ClusterError::Runtime("remote output closed".into()))
     }
 }
 
@@ -974,19 +972,26 @@ impl RemoteService {
         } = accepted;
         match state {
             AcceptedState::Cached { output, completion } => {
+                let limits = self.limits.clone();
                 tokio::spawn(async move {
+                    let _permit = permit;
                     for chunk in output {
-                        if events_tx
-                            .send(Ok(RemoteServerEvent::Output(chunk)))
-                            .await
-                            .is_err()
+                        if !send_bounded_event(
+                            &events_tx,
+                            Ok(RemoteServerEvent::Output(chunk)),
+                            limits.finalize_timeout,
+                        )
+                        .await
                         {
                             return;
                         }
                     }
-                    let _ = events_tx
-                        .send(Ok(RemoteServerEvent::Completed(completion)))
-                        .await;
+                    let _ = send_bounded_event(
+                        &events_tx,
+                        Ok(RemoteServerEvent::Completed(completion)),
+                        limits.finalize_timeout,
+                    )
+                    .await;
                 });
             }
             AcceptedState::Run => {
@@ -1018,7 +1023,6 @@ impl RemoteService {
                         },
                         max_output_bytes: limits.max_output_bytes,
                         max_chunk_bytes: limits.max_chunk_bytes,
-                        activity: Some(activity.clone()),
                     };
                     let node_id = executor.clone();
                     let request_id = header.request_id.clone();
@@ -1032,7 +1036,48 @@ impl RemoteService {
                             handler.execute(request, input, output).await
                         }));
                         let mut collected = Vec::new();
+                        let mut pending: Option<Bytes> = None;
                         loop {
+                            if let Some(chunk) = pending.take() {
+                                let sleep = async {
+                                    match live_idle {
+                                        Some(idle) => {
+                                            let elapsed = activity.elapsed();
+                                            let remaining = idle.saturating_sub(elapsed);
+                                            tokio::time::sleep(remaining).await;
+                                        }
+                                        None => std::future::pending::<()>().await,
+                                    }
+                                };
+                                tokio::pin!(sleep);
+                                let send_chunk = chunk.clone();
+                                let send = send_output(&events_tx, &send_chunk);
+                                tokio::pin!(send);
+                                tokio::select! {
+                                    result = &mut send => {
+                                        if result.is_err() {
+                                            return Err(ClusterError::RemoteCancelled);
+                                        }
+                                        activity.touch();
+                                        if !live {
+                                            collected.push(chunk);
+                                        }
+                                    }
+                                    () = events_tx.closed() => {
+                                        return Err(ClusterError::RemoteCancelled);
+                                    }
+                                    () = &mut sleep, if live_idle.is_some() => {
+                                        if activity.elapsed() >= limits.live_timeout {
+                                            return Err(ClusterError::RemoteTimeout {
+                                                node: node_id.clone(),
+                                                request_id: request_id.clone(),
+                                            });
+                                        }
+                                        pending = Some(chunk);
+                                    }
+                                }
+                                continue;
+                            }
                             let sleep = async {
                                 match live_idle {
                                     Some(idle) => {
@@ -1054,20 +1099,11 @@ impl RemoteService {
                                     }
                                     chunk = out_rx.recv() => {
                                         if let Some(chunk) = chunk {
-                                            send_output(&events_tx, &chunk).await.map_err(|()| {
-                                                ClusterError::Runtime(
-                                                    "remote client disconnected".into(),
-                                                )
-                                            })?;
-                                            if !live {
-                                                collected.push(chunk);
-                                            }
+                                            pending = Some(chunk);
                                         }
                                     }
                                     () = events_tx.closed() => {
-                                        return Err(ClusterError::Runtime(
-                                            "remote client disconnected".into(),
-                                        ));
+                                        return Err(ClusterError::RemoteCancelled);
                                     }
                                     () = &mut sleep, if live_idle.is_some() => {
                                         if activity.elapsed() >= limits.live_timeout {
@@ -1082,23 +1118,12 @@ impl RemoteService {
                                 tokio::select! {
                                     chunk = out_rx.recv() => {
                                         match chunk {
-                                            Some(chunk) => {
-                                                send_output(&events_tx, &chunk).await.map_err(|()| {
-                                                    ClusterError::Runtime(
-                                                        "remote client disconnected".into(),
-                                                    )
-                                                })?;
-                                                if !live {
-                                                    collected.push(chunk);
-                                                }
-                                            }
+                                            Some(chunk) => pending = Some(chunk),
                                             None => break,
                                         }
                                     }
                                     () = events_tx.closed() => {
-                                        return Err(ClusterError::Runtime(
-                                            "remote client disconnected".into(),
-                                        ));
+                                        return Err(ClusterError::RemoteCancelled);
                                     }
                                     () = &mut sleep, if live_idle.is_some() => {
                                         if activity.elapsed() >= limits.live_timeout {
@@ -1160,7 +1185,9 @@ impl RemoteService {
                         (None, None) => None,
                     };
                     if let Some(failure) = failure {
-                        if let Some(guard) = guard.as_mut() {
+                        if matches!(failure, RemoteFailure::Cancelled) {
+                            drop(guard.take());
+                        } else if let Some(guard) = guard.as_mut() {
                             guard.finish(CachedResult::Failed(failure.clone()), &limits);
                         }
                         let _ = tokio::time::timeout(
@@ -1198,6 +1225,9 @@ impl RemoteService {
         match cached {
             CachedResult::Failed(failure) => RemoteAccept::Failed(failure),
             CachedResult::Completed { output, completion } => {
+                let Ok(permit) = self.in_flight.clone().try_acquire_owned() else {
+                    return RemoteAccept::Refused(RemoteRefusal::Overloaded);
+                };
                 RemoteAccept::Accepted(Box::new(RemoteAccepted {
                     executor: self.node_id.clone(),
                     requester,
@@ -1210,7 +1240,7 @@ impl RemoteService {
                     },
                     state: AcceptedState::Cached { output, completion },
                     lease: None,
-                    permit: None,
+                    permit: Some(permit),
                     guard: None,
                 }))
             }
@@ -1284,10 +1314,22 @@ async fn send_output(
         .map_err(|_| ())
 }
 
+async fn send_bounded_event(
+    tx: &mpsc::Sender<Result<RemoteServerEvent, RemoteFailure>>,
+    event: Result<RemoteServerEvent, RemoteFailure>,
+    timeout: Duration,
+) -> bool {
+    tokio::select! {
+        result = tokio::time::timeout(timeout, tx.send(event)) => matches!(result, Ok(Ok(()))),
+        () = tx.closed() => false,
+    }
+}
+
 fn map_handler_error(error: ClusterError) -> RemoteFailure {
     match error {
         ClusterError::RemoteLimit { limit } => RemoteFailure::PayloadTooLarge { limit },
         ClusterError::RemoteTimeout { .. } => RemoteFailure::Timeout,
+        ClusterError::RemoteCancelled => RemoteFailure::Cancelled,
         other => RemoteFailure::Execution {
             message: other.to_string(),
         },

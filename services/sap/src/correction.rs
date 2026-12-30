@@ -137,6 +137,7 @@ impl CorrectionHandler {
             model_provenance: Vec::new(),
             skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
+            languages: Vec::new(),
         };
         let spans = diff_fast_vs_accurate(&fast, &accurate);
         if spans.is_empty() {

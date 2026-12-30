@@ -497,6 +497,9 @@ impl LiveTrack {
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
             echo: None,
+            language: None,
+            language_confidence: None,
+            language_source: None,
         });
         self.utterance = Some(self.transcript.utterances.len() - 1);
     }
@@ -637,6 +640,7 @@ impl LiveSession {
                     model_provenance: Vec::new(),
                     skipped_speaker_ids: Vec::new(),
                     warnings: Vec::new(),
+                    languages: Vec::new(),
                 },
                 None,
             ));
@@ -750,6 +754,7 @@ impl LiveSession {
                         model_provenance: Vec::new(),
                         skipped_speaker_ids: Vec::new(),
                         warnings: Vec::new(),
+                        languages: Vec::new(),
                     },
                     session: None,
                     utterance: None,

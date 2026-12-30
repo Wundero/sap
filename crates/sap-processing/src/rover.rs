@@ -255,6 +255,7 @@ pub fn rover_vote_hypotheses_with_threshold(
             model_provenance: provenance,
             skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
+            languages: Vec::new(),
         });
     }
     let language = weighted_language(&inputs);
@@ -434,10 +435,14 @@ pub fn rover_vote_hypotheses_with_threshold(
             contested_spans,
             keyterms: Vec::new(),
             echo: None,
+            language: None,
+            language_confidence: None,
+            language_source: None,
         }],
         model_provenance: provenance,
         skipped_speaker_ids: Vec::new(),
         warnings: Vec::new(),
+        languages: Vec::new(),
     })
 }
 
@@ -908,10 +913,14 @@ mod tests {
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                     echo: None,
+                    language: None,
+                    language_confidence: None,
+                    language_source: None,
                 }],
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
+                languages: Vec::new(),
             },
             weight,
         )
@@ -928,6 +937,7 @@ mod tests {
                     model_provenance: Vec::new(),
                     skipped_speaker_ids: Vec::new(),
                     warnings: Vec::new(),
+                    languages: Vec::new(),
                 },
                 1.0,
             )
@@ -1116,10 +1126,14 @@ mod tests {
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                     echo: None,
+                    language: None,
+                    language_confidence: None,
+                    language_source: None,
                 }],
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
+                languages: Vec::new(),
             },
             weight,
         )

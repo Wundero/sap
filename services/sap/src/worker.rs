@@ -828,10 +828,14 @@ mod tests {
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                     echo: None,
+                    language: None,
+                    language_confidence: None,
+                    language_source: None,
                 }],
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
+                languages: Vec::new(),
             })
         }
     }
@@ -860,10 +864,14 @@ mod tests {
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                     echo: None,
+                    language: None,
+                    language_confidence: None,
+                    language_source: None,
                 }],
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
+                languages: Vec::new(),
             })
         }
     }
@@ -1367,10 +1375,14 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                     echo: None,
+                    language: None,
+                    language_confidence: None,
+                    language_source: None,
                 }],
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
+                languages: Vec::new(),
             })
         }
     }
@@ -2248,10 +2260,14 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                     echo: None,
+                    language: None,
+                    language_confidence: None,
+                    language_source: None,
                 }],
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
+                languages: Vec::new(),
             })
         }
 

@@ -1598,6 +1598,9 @@ fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
             echo: None,
+            language: None,
+            language_confidence: None,
+            language_source: None,
         }]
     };
     Transcript {
@@ -1607,6 +1610,7 @@ fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
         model_provenance: Vec::new(),
         skipped_speaker_ids: Vec::new(),
         warnings: Vec::new(),
+        languages: Vec::new(),
     }
 }
 
@@ -1814,10 +1818,14 @@ mod tests {
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                     echo: None,
+                    language: None,
+                    language_confidence: None,
+                    language_source: None,
                 }],
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
+                languages: Vec::new(),
             })
         }
     }
@@ -1862,10 +1870,14 @@ mod tests {
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                     echo: None,
+                    language: None,
+                    language_confidence: None,
+                    language_source: None,
                 }],
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
+                languages: Vec::new(),
             })
         }
     }

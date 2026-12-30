@@ -208,10 +208,14 @@ mod tests {
                 flagged_for_review: false,
                 contested_spans: Vec::new(),
                 echo: None,
+                language: None,
+                language_confidence: None,
+                language_source: None,
             }],
             model_provenance: Vec::new(),
             skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
+            languages: Vec::new(),
         }
     }
 

@@ -4467,6 +4467,7 @@ mod tests {
                     model_provenance: Vec::new(),
                     skipped_speaker_ids: Vec::new(),
                     warnings: Vec::new(),
+                    languages: Vec::new(),
                 },
             )
             .await
@@ -4523,6 +4524,7 @@ mod tests {
                     model_provenance: Vec::new(),
                     skipped_speaker_ids: Vec::new(),
                     warnings: Vec::new(),
+                    languages: Vec::new(),
                 },
             )
             .await
@@ -4665,6 +4667,7 @@ mod tests {
                     model_provenance: Vec::new(),
                     skipped_speaker_ids: Vec::new(),
                     warnings: Vec::new(),
+                    languages: Vec::new(),
                 },
             )
             .await

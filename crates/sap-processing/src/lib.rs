@@ -629,6 +629,7 @@ impl ChunkedTranscriber {
             model_provenance: provenance,
             skipped_speaker_ids: Vec::new(),
             warnings,
+            languages: Vec::new(),
         };
         if transcript.model_provenance.is_empty() {
             let skipped = self.inner.models().into_iter().map(|model| {
@@ -1449,6 +1450,9 @@ fn assign_speakers(utterances: &mut Vec<Utterance>, turns: &[DiarizationTurn]) {
                 contested_spans: split_spans,
                 keyterms: Vec::new(),
                 echo: None,
+                language: None,
+                language_confidence: None,
+                language_source: None,
             });
         }
     }
@@ -2377,6 +2381,9 @@ impl Transcriber for PrimaryHttpTranscriber {
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
                 echo: None,
+                language: None,
+                language_confidence: None,
+                language_source: None,
             }],
             model_provenance: vec![self.model.provenance(
                 ModelPurpose::Asr,
@@ -2385,6 +2392,7 @@ impl Transcriber for PrimaryHttpTranscriber {
             )],
             skipped_speaker_ids: Vec::new(),
             warnings: Vec::new(),
+            languages: Vec::new(),
         })
     }
 
@@ -2652,6 +2660,9 @@ impl Transcriber for SecondaryHttpTranscriber {
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
                 echo: None,
+                language: None,
+                language_confidence: None,
+                language_source: None,
             }],
             model_provenance: vec![self.model.provenance(
                 ModelPurpose::Asr,
@@ -2660,6 +2671,7 @@ impl Transcriber for SecondaryHttpTranscriber {
             )],
             skipped_speaker_ids: Vec::new(),
             warnings: unsupported_biasing_warnings(self.label, policy),
+            languages: Vec::new(),
         })
     }
 
@@ -2717,6 +2729,9 @@ impl Transcriber for SecondaryHttpTranscriber {
                 contested_spans: Vec::new(),
                 keyterms: Vec::new(),
                 echo: None,
+                language: None,
+                language_confidence: None,
+                language_source: None,
             }],
             model_provenance: vec![self.model.provenance(
                 ModelPurpose::Asr,
@@ -2725,6 +2740,7 @@ impl Transcriber for SecondaryHttpTranscriber {
             )],
             skipped_speaker_ids: Vec::new(),
             warnings: unsupported_biasing_warnings(self.label, policy),
+            languages: Vec::new(),
         })
     }
 
@@ -3097,10 +3113,14 @@ mod tests {
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                     echo: None,
+                    language: None,
+                    language_confidence: None,
+                    language_source: None,
                 }],
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
+                languages: Vec::new(),
             })
         }
 
@@ -3316,6 +3336,9 @@ mod tests {
             ],
             keyterms: Vec::new(),
             echo: None,
+            language: None,
+            language_confidence: None,
+            language_source: None,
         }];
         assign_speakers(&mut utterances, &turns);
         assert_eq!(utterances.len(), 2);
@@ -3360,6 +3383,9 @@ mod tests {
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
             echo: None,
+            language: None,
+            language_confidence: None,
+            language_source: None,
         }];
         assign_speakers(&mut utterances, &turns);
         assert_eq!(utterances.len(), 1);
@@ -3411,6 +3437,9 @@ mod tests {
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
             echo: None,
+            language: None,
+            language_confidence: None,
+            language_source: None,
         }];
         assign_speakers(&mut utterances, &turns);
         assert_eq!(utterances.len(), 2);
@@ -3473,6 +3502,9 @@ mod tests {
             ],
             keyterms: Vec::new(),
             echo: None,
+            language: None,
+            language_confidence: None,
+            language_source: None,
         }];
         assign_speakers(&mut utterances, &turns);
         assert_eq!(utterances.len(), 2);
@@ -3563,6 +3595,9 @@ mod tests {
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
             echo: None,
+            language: None,
+            language_confidence: None,
+            language_source: None,
         }];
         assign_speakers(&mut utterances, &turns);
         assert_eq!(utterances.len(), 2);
@@ -3596,6 +3631,9 @@ mod tests {
             contested_spans: Vec::new(),
             keyterms: Vec::new(),
             echo: None,
+            language: None,
+            language_confidence: None,
+            language_source: None,
         }];
         assign_speakers(&mut utterances, &turns);
         assert_eq!(utterances[0].speaker.as_ref().unwrap().id, "b");
@@ -4321,10 +4359,14 @@ mod tests {
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                     echo: None,
+                    language: None,
+                    language_confidence: None,
+                    language_source: None,
                 }],
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
+                languages: Vec::new(),
             })
         }
     }
@@ -4525,10 +4567,14 @@ mod tests {
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                     echo: None,
+                    language: None,
+                    language_confidence: None,
+                    language_source: None,
                 }],
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: vec![format!("{} warning", self.label)],
+                languages: Vec::new(),
             })
         }
 
@@ -4678,10 +4724,14 @@ mod tests {
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                     echo: None,
+                    language: None,
+                    language_confidence: None,
+                    language_source: None,
                 }],
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: vec![self.warning.to_owned()],
+                languages: Vec::new(),
             })
         }
     }
@@ -4879,10 +4929,14 @@ mod tests {
                     contested_spans: Vec::new(),
                     keyterms: Vec::new(),
                     echo: None,
+                    language: None,
+                    language_confidence: None,
+                    language_source: None,
                 }],
                 model_provenance: Vec::new(),
                 skipped_speaker_ids: Vec::new(),
                 warnings: Vec::new(),
+                languages: Vec::new(),
             })
         }
 

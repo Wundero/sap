@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 use crate::catalog::PackCatalog;
 use crate::language::{LanguageMatch, resolve_language};
@@ -71,6 +71,107 @@ impl<T> LruCache<T> {
     }
 }
 
+struct LoadSlot<T> {
+    result: Mutex<Option<Result<Arc<T>, String>>>,
+    ready: Condvar,
+}
+
+impl<T> LoadSlot<T> {
+    fn new() -> Self {
+        Self {
+            result: Mutex::new(None),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn wait(&self) -> Result<Arc<T>, String> {
+        let mut result = self.result.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if let Some(result) = result.clone() {
+                return result;
+            }
+            result = self
+                .ready
+                .wait(result)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    fn finish(&self, result: Result<Arc<T>, String>) {
+        let mut slot = self.result.lock().unwrap_or_else(PoisonError::into_inner);
+        *slot = Some(result);
+        self.ready.notify_all();
+    }
+}
+
+struct PackCacheInner<T> {
+    lru: LruCache<T>,
+    loading: HashMap<String, Arc<LoadSlot<T>>>,
+}
+
+struct PackCache<T> {
+    inner: Mutex<PackCacheInner<T>>,
+}
+
+impl<T> PackCache<T> {
+    fn new(max_entries: usize) -> Self {
+        Self {
+            inner: Mutex::new(PackCacheInner {
+                lru: LruCache::new(max_entries),
+                loading: HashMap::new(),
+            }),
+        }
+    }
+
+    #[cfg(test)]
+    fn get(&self, key: &str) -> Option<Arc<T>> {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        inner.lru.get(key)
+    }
+
+    fn remove(&self, key: &str) -> bool {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        inner.lru.remove(key)
+    }
+
+    fn load_or_insert<F>(&self, key: &str, loader: F) -> Result<Arc<T>, String>
+    where
+        F: FnOnce() -> Result<T, String>,
+    {
+        enum Pending<T> {
+            Waiter(Arc<LoadSlot<T>>),
+            Leader(Arc<LoadSlot<T>>),
+        }
+        let pending = {
+            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(value) = inner.lru.get(key) {
+                return Ok(value);
+            }
+            if let Some(slot) = inner.loading.get(key) {
+                Pending::Waiter(slot.clone())
+            } else {
+                let slot = Arc::new(LoadSlot::new());
+                inner.loading.insert(key.to_owned(), slot.clone());
+                Pending::Leader(slot)
+            }
+        };
+        let slot = match pending {
+            Pending::Waiter(slot) => return slot.wait(),
+            Pending::Leader(slot) => slot,
+        };
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(loader))
+            .unwrap_or_else(|_| Err("tinyasr pack load panicked".into()))
+            .map(Arc::new);
+        slot.finish(result.clone());
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        inner.loading.remove(key);
+        if let Ok(value) = &result {
+            inner.lru.insert(key.to_owned(), value.clone());
+        }
+        result
+    }
+}
+
 /// Pack files available in one verified tinyasr artifact directory.
 pub(crate) struct PackStore {
     catalog: PackCatalog,
@@ -81,7 +182,7 @@ pub(crate) struct PackStore {
     vad_path: PathBuf,
     tinypar_path: Option<PathBuf>,
     worker_threads: usize,
-    cache: Mutex<LruCache<LoadedPack>>,
+    cache: PackCache<LoadedPack>,
 }
 
 impl PackStore {
@@ -148,7 +249,7 @@ impl PackStore {
             vad_path,
             tinypar_path,
             worker_threads: options.worker_threads.max(1),
-            cache: Mutex::new(LruCache::new(options.max_loaded_packs)),
+            cache: PackCache::new(options.max_loaded_packs),
         })
     }
 
@@ -169,18 +270,14 @@ impl PackStore {
         requested: Option<&str>,
     ) -> Result<(LanguageMatch, Arc<LoadedPack>), String> {
         let match_ = self.resolve_language(requested)?;
-        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(pack) = cache.get(&match_.pack_id) {
-            return Ok((match_, pack));
-        }
-        let pack = Arc::new(self.load_pack(&match_.pack_id)?);
-        cache.insert(match_.pack_id.clone(), pack.clone());
+        let pack = self
+            .cache
+            .load_or_insert(&match_.pack_id, || self.load_pack(&match_.pack_id))?;
         Ok((match_, pack))
     }
 
     pub(crate) fn evict_pack(&self, pack_id: &str) {
-        let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
-        cache.remove(pack_id);
+        self.cache.remove(pack_id);
     }
 
     fn load_pack(&self, pack_id: &str) -> Result<LoadedPack, String> {
@@ -236,56 +333,63 @@ fn verify_runtime_file(
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::BTreeSet;
-    use std::sync::Arc;
-
-    use super::{LruCache, PackStore, PackStoreOptions};
+pub(crate) fn fixture_catalog(vad: &[u8], packs: &[(&str, &str, &[u8])]) -> PackCatalog {
     use crate::catalog::{ModelSource, PackArtifact, PackCatalog, SharedArtifact};
     use sha2::{Digest, Sha256};
 
-    fn sha(bytes: &[u8]) -> String {
+    let sha = |bytes: &[u8]| {
         Sha256::digest(bytes)
             .iter()
             .map(|byte| format!("{byte:02x}"))
-            .collect()
-    }
-
-    fn catalog(vad: &[u8], packs: &[(&str, &str, &[u8])]) -> PackCatalog {
-        PackCatalog {
-            schema: 1,
-            source: ModelSource {
-                repository: "https://example.test/tinyasr".into(),
-                commit: "a".repeat(40),
-                license: "Apache-2.0".into(),
-                license_url: "https://example.test/LICENSE".into(),
-                attribution: "Apache-2.0 test".into(),
-            },
-            aliases: Default::default(),
-            shared: vec![SharedArtifact {
-                name: "silero_vad.onnx".into(),
-                archive: "silero_vad.onnx.gz".into(),
-                url: "https://example.test/vad.gz".into(),
-                sha256: "b".repeat(64),
+            .collect::<String>()
+    };
+    PackCatalog {
+        schema: 1,
+        source: ModelSource {
+            repository: "https://example.test/tinyasr".into(),
+            commit: "a".repeat(40),
+            license: "Apache-2.0".into(),
+            license_url: "https://example.test/LICENSE".into(),
+            attribution: "Apache-2.0 test".into(),
+        },
+        aliases: Default::default(),
+        shared: vec![SharedArtifact {
+            name: "silero_vad.onnx".into(),
+            archive: "silero_vad.onnx.gz".into(),
+            url: "https://example.test/vad.gz".into(),
+            sha256: "b".repeat(64),
+            size_bytes: 1,
+            runtime_sha256: sha(vad),
+            runtime_size_bytes: vad.len() as u64,
+        }],
+        packs: packs
+            .iter()
+            .map(|(id, language, bytes)| PackArtifact {
+                id: (*id).into(),
+                file: format!("{id}.tzf"),
+                archive: format!("{id}.tzf.gz"),
+                url: "https://example.test/pack.gz".into(),
+                languages: vec![(*language).into()],
+                sha256: "c".repeat(64),
                 size_bytes: 1,
-                runtime_sha256: sha(vad),
-                runtime_size_bytes: vad.len() as u64,
-            }],
-            packs: packs
-                .iter()
-                .map(|(id, language, bytes)| PackArtifact {
-                    id: (*id).into(),
-                    file: format!("{id}.tzf"),
-                    archive: format!("{id}.tzf.gz"),
-                    url: "https://example.test/pack.gz".into(),
-                    languages: vec![(*language).into()],
-                    sha256: "c".repeat(64),
-                    size_bytes: 1,
-                    runtime_sha256: sha(bytes),
-                    runtime_size_bytes: bytes.len() as u64,
-                })
-                .collect(),
-        }
+                runtime_sha256: sha(bytes),
+                runtime_size_bytes: bytes.len() as u64,
+            })
+            .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, mpsc};
+    use std::time::Duration;
+
+    use super::{LruCache, PackCache, PackStore, PackStoreOptions, fixture_catalog};
+
+    fn catalog(vad: &[u8], packs: &[(&str, &str, &[u8])]) -> crate::catalog::PackCatalog {
+        fixture_catalog(vad, packs)
     }
 
     fn options() -> PackStoreOptions {
@@ -310,6 +414,67 @@ mod tests {
         assert_eq!(cache.get("second"), None);
         assert_eq!(cache.get("first"), Some(first));
         assert_eq!(cache.get("third"), Some(third));
+    }
+
+    #[test]
+    fn cache_does_not_block_cached_packs_and_single_flights_same_pack() {
+        let cache = Arc::new(PackCache::new(2));
+        cache
+            .load_or_insert("cached", || Ok("cached".to_owned()))
+            .unwrap();
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let slow_cache = cache.clone();
+        let slow = std::thread::spawn(move || {
+            slow_cache.load_or_insert("slow", || {
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Ok("slow".to_owned())
+            })
+        });
+        started_rx.recv().unwrap();
+        assert_eq!(cache.get("cached").as_deref(), Some(&"cached".to_owned()));
+        assert_eq!(
+            cache
+                .load_or_insert("cached", || panic!("loader must not run for cached pack"))
+                .unwrap()
+                .as_str(),
+            "cached"
+        );
+        release_tx.send(()).unwrap();
+        assert_eq!(slow.join().unwrap().unwrap().as_str(), "slow");
+
+        let single = Arc::new(PackCache::new(1));
+        let loads = Arc::new(AtomicUsize::new(0));
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let first_cache = single.clone();
+        let first_loads = loads.clone();
+        let first = std::thread::spawn(move || {
+            first_cache.load_or_insert("same", || {
+                first_loads.fetch_add(1, Ordering::SeqCst);
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Ok("loaded".to_owned())
+            })
+        });
+        started_rx.recv().unwrap();
+        let second_cache = single.clone();
+        let second_loads = loads.clone();
+        let second = std::thread::spawn(move || {
+            second_cache.load_or_insert("same", || {
+                second_loads.fetch_add(1, Ordering::SeqCst);
+                Ok("duplicate".to_owned())
+            })
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        release_tx.send(()).unwrap();
+        let first_value = first.join().unwrap().unwrap();
+        let second_value = second.join().unwrap().unwrap();
+        assert_eq!(first_value.as_str(), "loaded");
+        assert_eq!(second_value.as_str(), "loaded");
+        assert!(Arc::ptr_eq(&first_value, &second_value));
+        assert_eq!(loads.load(Ordering::SeqCst), 1);
     }
 
     #[test]

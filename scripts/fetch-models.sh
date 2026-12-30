@@ -235,9 +235,13 @@ echo "  NEVER download at runtime — models must be baked into Docker images."
 # --- tinyasr packs (opt-in: only packs listed in TINYASR_PACKS) ---
 # Example: TINYASR_PACKS=kk-ky,tr-az scripts/fetch-models.sh
 TINYASR_DIR="$MODELS_DIR/tinyasr"
-python3 "$SCRIPT_DIR/fetch_tinyasr_packs.py" \
-    --packs "${TINYASR_PACKS:-}" \
-    --dest "$TINYASR_DIR"
+if [ -n "${TINYASR_PACKS:-}" ]; then
+    python3 "$SCRIPT_DIR/fetch_tinyasr_packs.py" \
+        --packs "$TINYASR_PACKS" \
+        --dest "$TINYASR_DIR"
+else
+    echo "tinyasr: no packs configured (set TINYASR_PACKS); skipping packs"
+fi
 
 # --- Verification ---
 echo ""

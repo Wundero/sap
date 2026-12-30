@@ -31,8 +31,10 @@ python3 scripts/fetch_tinyasr_packs.py --packs kk-ky,tr-az --dest docker/models/
 ```
 
 The fetch script downloads only the selected packs plus the shared VAD/optional tinypar,
-verifies both gzip and uncompressed SHA-256 and sizes, and publishes files atomically.
-With no `TINYASR_PACKS` (or an empty value) it is a no-op. To build a verified artifact
+validates manifest entries as single safe path components, caps downloads to declared
+compressed/uncompressed sizes while streaming, verifies both gzip and uncompressed
+SHA-256 and sizes, and publishes files atomically. With no `TINYASR_PACKS` (or an empty
+value) `scripts/fetch-models.sh` does not invoke Python and downloads nothing. To build a verified artifact
 for the existing model weight cache, add `--archive path/to/tinyasr-packs.tar`; this
 creates a deterministic tar of only the fetched files and prints its SHA-256 for the
 manifest's `[weights]` checksum. Package for S3/the model cache as that tar (or point a
@@ -51,7 +53,9 @@ request language.
 Importing a pack never loads all packs. A request's language picks a pack from the
 packaged/configured set, packs load lazily after their runtime SHA-256 is checked, and
 `SAP_TINYASR_MAX_PACKS` (default 1) bounds how many loaded packs stay in memory. Evicted
-packs stay valid for in-flight calls through `Arc` references.
+packs stay valid for in-flight calls through `Arc` references. Checksum/model loading
+happens outside the global cache lock; concurrent requests for the same new pack share
+one single-flight load while requests for already cached packs proceed concurrently.
 
 - A missing or blank language returns an error asking for an explicit language and
   listing the languages of the packs actually present.
@@ -77,17 +81,21 @@ validation, and streaming capability without backend changes.
 
 | Environment variable | Default | Purpose |
 | --- | ---: | --- |
-| `SAP_TINYASR_CONCURRENCY` | 1 | Max in-flight blocking transcription jobs |
-| `SAP_TINYASR_QUEUE_TIMEOUT_MS` | 30000 | Max queue wait before a retryable error |
+| `SAP_TINYASR_CONCURRENCY` | 1 | Max in-flight blocking transcription jobs plus active live streams |
+| `SAP_TINYASR_QUEUE_TIMEOUT_MS` | 30000 | Max queue wait and stream-open timeout before a retryable error |
 | `SAP_TINYASR_THREADS` | 1 | tinyasr worker threads per loaded pack |
 | `SAP_TINYASR_MAX_PACKS` | 1 | Loaded pack LRU bound (~120 MiB RAM per pack) |
 
 Inference runs in `tokio::task::spawn_blocking` (blocked by the concurrency semaphore
 and queue timeout in `FaultIsolatedTranscriber`) with `catch_unwind` inside the
 blocking task. A panic evicts that pack and becomes a `TranscribeError`; the next
-request can reload it. Streaming sessions use a dedicated blocking worker that owns the
+request can reload it. Streaming sessions acquire the same concurrency permit with the
+queue timeout, fail if opening the stream exceeds that timeout, and keep the permit for
+the session lifetime (released on `finish` or drop), so unbounded live sessions cannot
+exhaust the blocking pool. A session uses a dedicated blocking worker that owns the
 shared `Arc<LoadedPack>` and its borrowed tinyasr session, so no unsafe self-reference
-is needed. The workspace release profile now uses `panic = "unwind"` so panic isolation
+is needed. `last_first_text_ms` is reset on each `push_pcm` and on `finish` to match the
+streaming trait contract. The workspace release profile now uses `panic = "unwind"` so panic isolation
 works in release builds too; process aborts, segfaults, or runtime bugs that corrupt
 global state still require process/sidecar isolation.
 

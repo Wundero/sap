@@ -381,7 +381,53 @@ impl Transcriber for FaultIsolatedTranscriber {
         &self,
         language: Option<&str>,
     ) -> Result<Box<dyn StreamingSession>, TranscribeError> {
-        self.inner.open_stream(language).await
+        let permit = self.permit().await?;
+        let inner = self.inner.clone();
+        let language = language.map(str::to_owned);
+        let mut handle = tokio::spawn(async move {
+            let stream = inner.open_stream(language.as_deref()).await?;
+            Ok::<Box<dyn StreamingSession>, TranscribeError>(Box::new(PermittedStreamingSession {
+                inner: stream,
+                permit: Some(permit),
+            }))
+        });
+        match tokio::time::timeout(self.queue_timeout, &mut handle).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(error)) => Err(TranscribeError::new(if error.is_panic() {
+                "in-process model panicked while opening a stream".to_owned()
+            } else {
+                format!("in-process model stream task failed: {error}")
+            })),
+            Err(_) => {
+                handle.abort();
+                Err(TranscribeError::new(format!(
+                    "in-process model stream open timed out after {} ms",
+                    self.queue_timeout.as_millis()
+                )))
+            }
+        }
+    }
+}
+
+struct PermittedStreamingSession {
+    inner: Box<dyn StreamingSession>,
+    permit: Option<tokio::sync::OwnedSemaphorePermit>,
+}
+
+#[async_trait]
+impl StreamingSession for PermittedStreamingSession {
+    async fn push_pcm(&mut self, pcm: &[i16]) -> Result<Vec<crate::StreamEvent>, TranscribeError> {
+        self.inner.push_pcm(pcm).await
+    }
+
+    async fn finish(&mut self) -> Result<Vec<crate::StreamEvent>, TranscribeError> {
+        let result = self.inner.finish().await;
+        self.permit.take();
+        result
+    }
+
+    fn last_first_text_ms(&self) -> Option<u64> {
+        self.inner.last_first_text_ms()
     }
 }
 

@@ -7,6 +7,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import fetch_tinyasr_packs as fetch
@@ -96,6 +97,71 @@ class FetchTinyAsrPacksTests(unittest.TestCase):
             manifest = write_fixture(root, {"vad": b"vad", "kk": b"kk"})
             data = json.loads(manifest.read_text(encoding="utf-8"))
             data["packs"][0]["runtime_sha256"] = "0" * 64
+            manifest.write_text(json.dumps(data), encoding="utf-8")
+            dest = root / "dest"
+            with self.assertRaises(SystemExit):
+                fetch.main(["--manifest", str(manifest), "--packs", "kk", "--dest", str(dest)])
+            self.assertFalse((dest / "kk.tzf").exists())
+
+    def test_rejects_unsafe_catalog_file_names_and_missing_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = write_fixture(root, {"vad": b"vad", "kk": b"kk"})
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            data["packs"][0]["file"] = "../escape.tzf"
+            manifest.write_text(json.dumps(data), encoding="utf-8")
+            dest = root / "dest"
+            with self.assertRaises(SystemExit) as caught:
+                fetch.main(["--manifest", str(manifest), "--packs", "kk", "--dest", str(dest)])
+            self.assertIn("safe", str(caught.exception))
+            self.assertFalse((root / "escape.tzf").exists())
+
+            with self.assertRaises(SystemExit):
+                fetch.main(
+                    [
+                        "--manifest",
+                        str(root / "missing.json"),
+                        "--packs",
+                        "kk",
+                        "--dest",
+                        str(dest),
+                    ]
+                )
+
+    def test_download_cap_stops_streaming_after_declared_size(self):
+        class Response:
+            def __init__(self):
+                self.remaining = b"0123456789"
+                self.read_calls = 0
+
+            def read(self, amount=-1):
+                self.read_calls += 1
+                if not self.remaining:
+                    return b""
+                take = len(self.remaining) if amount < 0 else min(amount, len(self.remaining))
+                chunk = self.remaining[:take]
+                self.remaining = self.remaining[take:]
+                return chunk
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        response = Response()
+        with mock.patch("urllib.request.urlopen", return_value=response):
+            with self.assertRaises(ValueError) as caught:
+                fetch.read_download("https://example.test/too-big", 4)
+        self.assertIn("exceeded", str(caught.exception))
+        self.assertLessEqual(response.read_calls, 2)
+
+    def test_decompressed_size_cap_removes_partial_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = write_fixture(root, {"vad": b"vad", "kk": b"decoded-is-long"})
+            data = json.loads(manifest.read_text(encoding="utf-8"))
+            data["packs"][0]["runtime_size_bytes"] = 4
             manifest.write_text(json.dumps(data), encoding="utf-8")
             dest = root / "dest"
             with self.assertRaises(SystemExit):

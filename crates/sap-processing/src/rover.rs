@@ -288,6 +288,9 @@ pub fn rover_vote_hypotheses_with_review(
             ));
         }
         return Ok(Transcript {
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
             status: TranscriptStatus::Final,
             language: fallback_language.clone(),
             utterances: Vec::new(),
@@ -523,6 +526,9 @@ pub fn rover_vote_hypotheses_with_review(
             .collect();
     }
     let mut transcript = Transcript {
+        skipped_audio_ms: 0,
+        speech_disagreements: Vec::new(),
+        second_check_model_ms: None,
         status: TranscriptStatus::Final,
         language: language.clone(),
         utterances: vec![utterance],
@@ -1023,6 +1029,9 @@ mod tests {
             .collect();
         (
             Transcript {
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
                 status: TranscriptStatus::Final,
                 language: language.map(str::to_owned),
                 utterances: vec![Utterance {
@@ -1061,6 +1070,9 @@ mod tests {
         let empty = |language: Option<&str>| {
             (
                 Transcript {
+                    skipped_audio_ms: 0,
+                    speech_disagreements: Vec::new(),
+                    second_check_model_ms: None,
                     status: TranscriptStatus::Final,
                     language: language.map(str::to_owned),
                     utterances: Vec::new(),
@@ -1256,6 +1268,9 @@ mod tests {
         let end_ms = words.iter().map(|word| word.end_ms).max().unwrap_or(0);
         (
             Transcript {
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
                 status: TranscriptStatus::Final,
                 language: Some("en".into()),
                 utterances: vec![Utterance {

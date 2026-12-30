@@ -22,6 +22,9 @@ impl Transcriber for FakeLiveTranscriber {
         _policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
         Ok(Transcript {
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
             status: TranscriptStatus::Final,
             language: Some("en".into()),
             utterances: vec![Utterance {
@@ -67,6 +70,9 @@ impl Transcriber for CapturingLiveTranscriber {
     ) -> Result<Transcript, TranscribeError> {
         *self.seen.lock().unwrap() = Some(policy.clone());
         Ok(Transcript {
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
             status: TranscriptStatus::Final,
             language: Some("en".into()),
             utterances: vec![Utterance {
@@ -123,6 +129,7 @@ async fn server_mode_publishes_provisional_transcript_over_websocket() {
         .await
         .unwrap();
     let app = api::router(api::AppState {
+        speech_second_check: Default::default(),
         cluster: None,
         shutdown: Default::default(),
         store: store.clone(),
@@ -236,6 +243,7 @@ async fn live_window_resolves_mode_and_applies_find_replace() {
         .unwrap();
     let seen = Arc::new(std::sync::Mutex::new(None));
     let app = api::router(api::AppState {
+        speech_second_check: Default::default(),
         cluster: None,
         shutdown: Default::default(),
         store: store.clone(),

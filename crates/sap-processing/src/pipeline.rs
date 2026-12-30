@@ -13,8 +13,8 @@ use crate::stages::{BackendOptions, BackendRegistry, DiarizationPipeline};
 use crate::weights::ModelCache;
 use crate::{
     AlignedTranscriber, Aligner, AlignerRouter, AudioInput, ChunkedTranscriber, ConfidenceConfig,
-    Diarizer, MultiModelTranscriber, ProcessingPipeline, TranscribeError, TranscribePolicy,
-    Transcriber,
+    Diarizer, LoudnessConfig, MultiModelTranscriber, ProcessingPipeline, TranscribeError,
+    TranscribePolicy, Transcriber,
 };
 
 /// Raw pipeline configuration parsed from TOML.
@@ -371,7 +371,31 @@ impl ValidatedPipeline {
         weights: &BTreeMap<String, PathBuf>,
         confidence: &ConfidenceConfig,
     ) -> Result<BuiltPipeline, ModelError> {
+        self.build_with_weights_and_settings(
+            backends,
+            internal_token,
+            window_ms,
+            weights,
+            confidence,
+            &LoudnessConfig::default(),
+        )
+        .await
+    }
+
+    /// Builds runtime stages with review calibration, second-check thresholds, and weight paths.
+    pub async fn build_with_weights_and_settings(
+        &self,
+        backends: &BackendRegistry,
+        internal_token: Option<&str>,
+        window_ms: u64,
+        weights: &BTreeMap<String, PathBuf>,
+        confidence: &ConfidenceConfig,
+        second_check: &LoudnessConfig,
+    ) -> Result<BuiltPipeline, ModelError> {
         confidence.validate().map_err(ModelError::InvalidPipeline)?;
+        second_check
+            .validate()
+            .map_err(ModelError::InvalidPipeline)?;
         let mut aligners: Vec<Arc<dyn Aligner>> = Vec::with_capacity(self.alignment.len());
         for slot in &self.alignment {
             let factory = bindings_factory(backends, &slot.model, StageKind::Alignment)?;
@@ -432,7 +456,8 @@ impl ValidatedPipeline {
                     .with_confidence_config(confidence.clone()),
             )
         };
-        let chunked: Box<dyn Transcriber> = Box::new(ChunkedTranscriber::new(base, window_ms));
+        let chunked: Box<dyn Transcriber> =
+            Box::new(ChunkedTranscriber::new(base, window_ms).with_second_check(*second_check));
         let diarizer = if let Some(diarization) = &self.diarization {
             Some(build_diarizer(diarization, backends, internal_token, weights).await?)
         } else {
@@ -452,8 +477,9 @@ impl ValidatedPipeline {
             };
             let stage = factory.build_asr(slot.model.clone(), &options).await?;
             let inner: Box<dyn Transcriber> = stage;
-            let transcriber: Box<dyn Transcriber> =
-                Box::new(ChunkedTranscriber::new(inner, window_ms));
+            let transcriber: Box<dyn Transcriber> = Box::new(
+                ChunkedTranscriber::new(inner, window_ms).with_second_check(*second_check),
+            );
             shadow.push(BuiltShadowSlot {
                 model: slot.model.clone(),
                 share: slot.share,
@@ -1114,6 +1140,9 @@ sha256 = "{checksum}"
             _policy: &TranscribePolicy,
         ) -> Result<sap_domain::Transcript, TranscribeError> {
             Ok(sap_domain::Transcript {
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
                 status: sap_domain::TranscriptStatus::Final,
                 language: None,
                 utterances: Vec::new(),
@@ -1374,6 +1403,9 @@ clustering = { model = "native-cluster" }
         ) -> Result<sap_domain::Transcript, TranscribeError> {
             self.calls.lock().unwrap().push(self.binding.id.clone());
             Ok(sap_domain::Transcript {
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
                 status: sap_domain::TranscriptStatus::Final,
                 language: None,
                 utterances: Vec::new(),
@@ -1450,6 +1482,9 @@ clustering = { model = "native-cluster" }
         ) -> Result<sap_domain::Transcript, TranscribeError> {
             if !self.emit {
                 return Ok(sap_domain::Transcript {
+                    skipped_audio_ms: 0,
+                    speech_disagreements: Vec::new(),
+                    second_check_model_ms: None,
                     status: sap_domain::TranscriptStatus::Final,
                     language: Some("en".into()),
                     utterances: Vec::new(),
@@ -1460,6 +1495,9 @@ clustering = { model = "native-cluster" }
                 });
             }
             Ok(sap_domain::Transcript {
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
                 status: sap_domain::TranscriptStatus::Final,
                 language: Some("en".into()),
                 utterances: vec![sap_domain::Utterance {
@@ -1670,6 +1708,9 @@ asr = [
             _policy: &TranscribePolicy,
         ) -> Result<sap_domain::Transcript, TranscribeError> {
             Ok(sap_domain::Transcript {
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
                 status: sap_domain::TranscriptStatus::Final,
                 language: Some("en".into()),
                 utterances: vec![sap_domain::Utterance {

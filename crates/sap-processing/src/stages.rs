@@ -848,6 +848,9 @@ mod tests {
                 panic!("simulated model panic");
             }
             Ok(Transcript {
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
                 status: TranscriptStatus::Final,
                 language: None,
                 utterances: Vec::new(),
@@ -890,6 +893,9 @@ mod tests {
         ) -> Result<Transcript, TranscribeError> {
             tokio::time::sleep(Duration::from_millis(100)).await;
             Ok(Transcript {
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
                 status: TranscriptStatus::Final,
                 language: None,
                 utterances: Vec::new(),

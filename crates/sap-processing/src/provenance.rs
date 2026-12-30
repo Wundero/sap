@@ -225,6 +225,9 @@ mod tests {
     #[test]
     fn ensure_distinguishes_manifest_ids() {
         let mut transcript = Transcript {
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
             status: sap_domain::TranscriptStatus::Final,
             language: None,
             utterances: Vec::new(),

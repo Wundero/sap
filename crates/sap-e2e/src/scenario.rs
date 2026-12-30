@@ -343,6 +343,7 @@ async fn execute_scenario(input: ScenarioInput) -> Result<SessionReport, String>
         acoustic_wake: None,
         models: None,
         compliance: sap_server::compliance::RuntimeCompliance::default(),
+        speech_second_check: Default::default(),
         audit: Default::default(),
         shutdown: shutdown.clone(),
     });

@@ -13,9 +13,9 @@ use sap_domain::{
     TrackRelationship, Transcript, TranscriptStatus, validate_track_relationships,
 };
 use sap_processing::{
-    AudioInput, BuiltPipeline, StreamingAudioDecoder, TranscribePolicy, Transcriber,
-    annotate_keyterms, audio_duration_ms, decode_pcm16k, ensure_model_provenance,
-    merge_model_provenance, pcm16k_to_wav, postprocess_transcript,
+    AudioInput, BuiltPipeline, PcmSpeech, StreamingAudioDecoder, TranscribePolicy, Transcriber,
+    annotate_keyterms, audio_duration_ms, check_pcm_speech, decode_pcm16k, ensure_model_provenance,
+    is_stock_phrase, mark_uncertain, merge_model_provenance, pcm16k_to_wav, postprocess_transcript,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -645,6 +645,9 @@ impl LiveSession {
         for key in keys {
             let (mut transcript, stored_processed) = progress.remove(&key).unwrap_or((
                 Transcript {
+                    skipped_audio_ms: 0,
+                    speech_disagreements: Vec::new(),
+                    second_check_model_ms: None,
                     status: TranscriptStatus::Provisional,
                     language: None,
                     utterances: Vec::new(),
@@ -759,6 +762,9 @@ impl LiveSession {
                     pending_pcm: Vec::new(),
                     processed_samples: 0,
                     transcript: Transcript {
+                        skipped_audio_ms: 0,
+                        speech_disagreements: Vec::new(),
+                        second_check_model_ms: None,
                         status: TranscriptStatus::Provisional,
                         language: None,
                         utterances: Vec::new(),
@@ -877,52 +883,110 @@ impl LiveSession {
             }
             track.transcript.update_language_summary();
         } else {
-            let wav = pcm16k_to_wav(&new_pcm).map_err(|error| error.to_string())?;
-            let mut policy = self.policy.clone();
-            if policy.language.is_none() {
-                policy.language = language.clone();
-            }
-            let mut window = match transcriber
-                .transcribe(
-                    AudioInput {
-                        bytes: &wav,
-                        media_type: "audio/wav",
-                    },
-                    &policy,
-                )
-                .await
-            {
-                Ok(window) => window,
-                Err(error) => {
-                    track.pending_pcm = new_pcm;
-                    return Err(error.to_string());
+            let speech = check_pcm_speech(&new_pcm, &state.speech_second_check);
+            let duration_ms = samples_to_ms(new_pcm.len() as u64);
+            let mut skipped_ms = 0_u64;
+            let second_check_only = matches!(speech, PcmSpeech::SecondCheck(_));
+            if let PcmSpeech::SecondCheck(segments) = &speech {
+                let mut covered = Vec::new();
+                for segment in segments {
+                    let start_ms =
+                        samples_to_ms((segment.start * 16_000.0).round().max(0.0) as u64)
+                            .min(duration_ms);
+                    let end_ms = samples_to_ms((segment.end * 16_000.0).round().max(0.0) as u64)
+                        .min(duration_ms);
+                    if end_ms > start_ms {
+                        covered.push((start_ms, end_ms));
+                        track.transcript.speech_disagreements.push(
+                            sap_domain::SpeechDisagreementRange {
+                                start_ms: base_ms.saturating_add(start_ms),
+                                end_ms: base_ms.saturating_add(end_ms),
+                            },
+                        );
+                    }
                 }
-            };
-            ensure_model_provenance(&mut window, &transcriber.models(), ModelPurpose::Asr);
-            postprocess_transcript(&mut window, &policy);
-            for warning in window.warnings {
-                if !track.transcript.warnings.contains(&warning) {
-                    track.transcript.warnings.push(warning);
+                let covered_ms = covered_duration_ms(&mut covered);
+                skipped_ms = duration_ms.saturating_sub(covered_ms);
+            }
+            if matches!(speech, PcmSpeech::Silence) {
+                track.transcript.skipped_audio_ms = track
+                    .transcript
+                    .skipped_audio_ms
+                    .saturating_add(duration_ms);
+            } else {
+                let started = second_check_only.then(std::time::Instant::now);
+                let wav = pcm16k_to_wav(&new_pcm).map_err(|error| error.to_string())?;
+                let mut policy = self.policy.clone();
+                if policy.language.is_none() {
+                    policy.language = language.clone();
                 }
-            }
-            merge_model_provenance(
-                &mut track.transcript.model_provenance,
-                window.model_provenance,
-            );
-            for mut utterance in window.utterances {
-                utterance.start_ms += base_ms;
-                utterance.end_ms += base_ms;
-                for word in &mut utterance.words {
-                    word.start_ms += base_ms;
-                    word.end_ms += base_ms;
+                let mut window = match transcriber
+                    .transcribe(
+                        AudioInput {
+                            bytes: &wav,
+                            media_type: "audio/wav",
+                        },
+                        &policy,
+                    )
+                    .await
+                {
+                    Ok(window) => window,
+                    Err(error) => {
+                        track.pending_pcm = new_pcm;
+                        return Err(error.to_string());
+                    }
+                };
+                if let Some(started) = started {
+                    let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    track.transcript.second_check_model_ms = Some(
+                        track
+                            .transcript
+                            .second_check_model_ms
+                            .unwrap_or(0)
+                            .saturating_add(elapsed),
+                    );
                 }
-                new_utterances.push(utterance.clone());
-                track.transcript.utterances.push(utterance);
+                ensure_model_provenance(&mut window, &transcriber.models(), ModelPurpose::Asr);
+                postprocess_transcript(&mut window, &policy);
+                for warning in std::mem::take(&mut window.warnings) {
+                    if !track.transcript.warnings.contains(&warning) {
+                        track.transcript.warnings.push(warning);
+                    }
+                }
+                let whole = window
+                    .utterances
+                    .iter()
+                    .map(|utterance| utterance.text.trim())
+                    .filter(|text| !text.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if second_check_only && is_stock_phrase(&whole) {
+                    window.utterances.clear();
+                    skipped_ms = duration_ms;
+                } else if second_check_only {
+                    mark_uncertain(&mut window);
+                }
+                merge_model_provenance(
+                    &mut track.transcript.model_provenance,
+                    window.model_provenance,
+                );
+                for mut utterance in window.utterances {
+                    utterance.start_ms += base_ms;
+                    utterance.end_ms += base_ms;
+                    for word in &mut utterance.words {
+                        word.start_ms += base_ms;
+                        word.end_ms += base_ms;
+                    }
+                    new_utterances.push(utterance.clone());
+                    track.transcript.utterances.push(utterance);
+                }
+                track.transcript.skipped_audio_ms =
+                    track.transcript.skipped_audio_ms.saturating_add(skipped_ms);
+                if track.transcript.language.is_none() {
+                    track.transcript.language = window.language;
+                }
+                track.transcript.update_language_summary();
             }
-            if track.transcript.language.is_none() {
-                track.transcript.language = window.language;
-            }
-            track.transcript.update_language_summary();
         }
         ensure_model_provenance(
             &mut track.transcript,
@@ -978,6 +1042,28 @@ impl LiveSession {
 
 fn samples_to_ms(samples: u64) -> u64 {
     samples.saturating_mul(1000) / 16_000
+}
+
+fn covered_duration_ms(ranges: &mut Vec<(u64, u64)>) -> u64 {
+    ranges.sort_unstable();
+    let mut covered = 0_u64;
+    let mut current: Option<(u64, u64)> = None;
+    for (start, end) in ranges.drain(..) {
+        match current {
+            Some((current_start, current_end)) if start <= current_end => {
+                current = Some((current_start, current_end.max(end)));
+            }
+            Some((current_start, current_end)) => {
+                covered = covered.saturating_add(current_end.saturating_sub(current_start));
+                current = Some((start, end));
+            }
+            None => current = Some((start, end)),
+        }
+    }
+    if let Some((start, end)) = current {
+        covered = covered.saturating_add(end.saturating_sub(start));
+    }
+    covered
 }
 
 fn remaining_samples(samples: &[i16], processed_samples: u64) -> &[i16] {
@@ -1052,6 +1138,13 @@ mod tests {
         assert_eq!(samples_to_ms(32_000_000), 2_000_000);
     }
     #[test]
+    fn covered_duration_ms_merges_overlapping_ranges() {
+        let mut ranges = vec![(0, 400), (200, 600), (1_000, 1_300)];
+        assert_eq!(covered_duration_ms(&mut ranges), 900);
+        assert!(ranges.is_empty());
+    }
+
+    #[test]
     fn live_stream_final_event_sets_utterance_language_metadata() {
         let mut track = LiveTrack {
             spool_path: std::path::PathBuf::new(),
@@ -1060,6 +1153,9 @@ mod tests {
             pending_pcm: Vec::new(),
             processed_samples: 0,
             transcript: Transcript {
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
                 status: TranscriptStatus::Provisional,
                 language: None,
                 utterances: Vec::new(),

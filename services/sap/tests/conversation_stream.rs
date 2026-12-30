@@ -25,6 +25,9 @@ impl Transcriber for FakeLive {
         _policy: &TranscribePolicy,
     ) -> Result<Transcript, TranscribeError> {
         Ok(Transcript {
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
             status: TranscriptStatus::Final,
             language: Some("en".into()),
             utterances: vec![Utterance {
@@ -89,6 +92,7 @@ async fn conversation_ws_wakes_answers_and_streams_audio() {
         .mount(&tts)
         .await;
     let app = api::router(api::AppState {
+        speech_second_check: Default::default(),
         cluster: None,
         shutdown: Default::default(),
         store: store.clone(),

@@ -1638,6 +1638,9 @@ fn transcript_from_chunk(chunk: &CapturedTranscript) -> Transcript {
         }]
     };
     let mut transcript = Transcript {
+        skipped_audio_ms: 0,
+        speech_disagreements: Vec::new(),
+        second_check_model_ms: None,
         status: TranscriptStatus::Final,
         language: chunk.language.clone(),
         utterances,
@@ -1840,6 +1843,9 @@ mod tests {
                 })
                 .collect();
             Ok(Transcript {
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
                 status: TranscriptStatus::Final,
                 language: policy.language.clone().or_else(|| self.language.clone()),
                 utterances: vec![Utterance {
@@ -1887,6 +1893,9 @@ mod tests {
                 .unwrap()
                 .push(policy.language.clone());
             Ok(Transcript {
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
                 status: TranscriptStatus::Final,
                 language: policy.language.clone().or_else(|| self.language.clone()),
                 utterances: vec![Utterance {
@@ -2191,6 +2200,9 @@ mod tests {
             _policy: &TranscribePolicy,
         ) -> Result<Transcript, TranscribeError> {
             Ok(Transcript {
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
                 status: TranscriptStatus::Final,
                 language: Some("en".into()),
                 utterances: vec![Utterance {

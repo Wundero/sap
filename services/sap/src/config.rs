@@ -6,8 +6,8 @@ use std::sync::Arc;
 use sap_audio_store::{AudioStore, AudioStoreRegistry, LocalAudioStore};
 use sap_cluster::{ModelPolicy, ReplicaCount};
 use sap_processing::{
-    ComplianceLevel, CompliancePolicy, ConfidenceConfig, DeploymentCompliance, ModelRegistry,
-    PipelineSpec, S3WeightConfig, ValidatedPipeline,
+    ComplianceLevel, CompliancePolicy, ConfidenceConfig, DeploymentCompliance, LoudnessConfig,
+    ModelRegistry, PipelineSpec, S3WeightConfig, ValidatedPipeline,
 };
 use serde::Deserialize;
 
@@ -31,6 +31,7 @@ pub struct Config {
     pub qa_flag_threshold: f64,
     pub echo: sap_processing::EchoConfig,
     pub confidence: ConfidenceConfig,
+    pub speech_second_check: LoudnessConfig,
     pub diarization: Option<DiarizationBackendConfig>,
     pub embedding_url: Option<String>,
     pub embedding_model: Option<String>,
@@ -188,6 +189,8 @@ pub struct ModelPipelineConfig {
     pub window_ms: u64,
     /// Per-model single-model review calibration.
     pub confidence: ConfidenceConfig,
+    /// Loudness second-check thresholds used when earshot finds no speech.
+    pub speech_second_check: LoudnessConfig,
 }
 
 /// Diarization backend selected in configuration.
@@ -414,11 +417,20 @@ struct WorkerConfig {
     echo_min_text_similarity: Option<f32>,
     echo_text_window_ms: Option<u64>,
     confidence: Option<ConfidenceConfig>,
+    second_check: Option<SecondCheckFileConfig>,
     diarization_url: Option<String>,
     id: Option<String>,
     concurrency: Option<usize>,
     rolling_correction_concurrency: Option<usize>,
     queues: Option<Vec<String>>,
+}
+
+#[derive(Default, Deserialize)]
+struct SecondCheckFileConfig {
+    margin_db: Option<f32>,
+    raised_floor_db: Option<f32>,
+    min_run_ms: Option<u64>,
+    loud_frame_share: Option<f32>,
 }
 
 fn build_confidence(
@@ -429,6 +441,30 @@ fn build_confidence(
     confidence.default.threshold = qa_flag_threshold;
     confidence.validate()?;
     Ok(confidence)
+}
+
+fn build_second_check(configured: Option<SecondCheckFileConfig>) -> Result<LoudnessConfig, String> {
+    let configured = configured.unwrap_or_default();
+    let mut second_check = LoudnessConfig::default();
+    if let Some(value) =
+        env_parse("SAP_SPEECH_SECOND_CHECK_RAISED_FLOOR_DB")?.or(configured.raised_floor_db)
+    {
+        second_check.raised_floor_db = value;
+    }
+    if let Some(value) = env_parse("SAP_SPEECH_SECOND_CHECK_MARGIN_DB")?.or(configured.margin_db) {
+        second_check.margin_db = value;
+    }
+    if let Some(value) = env_parse("SAP_SPEECH_SECOND_CHECK_MIN_RUN_MS")?.or(configured.min_run_ms)
+    {
+        second_check.min_run_ms = value;
+    }
+    if let Some(value) =
+        env_parse("SAP_SPEECH_SECOND_CHECK_LOUD_FRAME_SHARE")?.or(configured.loud_frame_share)
+    {
+        second_check.loud_frame_share = value;
+    }
+    second_check.validate()?;
+    Ok(second_check)
 }
 
 impl Config {
@@ -599,6 +635,7 @@ impl Config {
         };
         echo.validate()?;
         let confidence = build_confidence(file.worker.confidence, qa_flag_threshold)?;
+        let speech_second_check = build_second_check(file.worker.second_check)?;
         let diarization_backend = env_nonempty("SAP_DIARIZATION_BACKEND")
             .or(file.diarization.backend)
             .unwrap_or_else(|| "http".into());
@@ -653,6 +690,7 @@ impl Config {
             config_dir.as_deref(),
             asr_window_ms,
             confidence.clone(),
+            speech_second_check,
         )?;
         let cluster = build_cluster_config(file.cluster)?;
         if worker
@@ -701,6 +739,7 @@ impl Config {
             qa_flag_threshold,
             echo,
             confidence,
+            speech_second_check,
             diarization,
             embedding_url,
             embedding_model,
@@ -1051,6 +1090,7 @@ fn build_model_pipeline(
     config_dir: Option<&Path>,
     window_ms: u64,
     confidence: ConfidenceConfig,
+    speech_second_check: LoudnessConfig,
 ) -> Result<Option<ModelPipelineConfig>, String> {
     let Some(spec) = pipeline else {
         if models.manifest_dir.is_some() || models.manifests.is_some() {
@@ -1125,6 +1165,7 @@ fn build_model_pipeline(
         s3,
         window_ms,
         confidence,
+        speech_second_check,
     }))
 }
 
@@ -1661,6 +1702,7 @@ sha256 = "{}"
             None,
             30_000,
             ConfidenceConfig::default(),
+            LoudnessConfig::default(),
         )
         .unwrap()
         .unwrap();
@@ -1677,6 +1719,7 @@ sha256 = "{}"
             None,
             30_000,
             ConfidenceConfig::default(),
+            LoudnessConfig::default(),
         )
         .err()
         .unwrap();
@@ -1688,6 +1731,7 @@ sha256 = "{}"
             None,
             30_000,
             ConfidenceConfig::default(),
+            LoudnessConfig::default(),
         )
         .err()
         .unwrap();
@@ -1801,6 +1845,7 @@ sha256 = "{}"
             None,
             30_000,
             ConfidenceConfig::default(),
+            LoudnessConfig::default(),
         )
         .unwrap()
         .unwrap();
@@ -1860,6 +1905,7 @@ sha256 = "{}"
             None,
             30_000,
             ConfidenceConfig::default(),
+            LoudnessConfig::default(),
         )
         .err()
         .unwrap();
@@ -1870,6 +1916,7 @@ sha256 = "{}"
             None,
             30_000,
             ConfidenceConfig::default(),
+            LoudnessConfig::default(),
         )
         .unwrap();
         assert!(allowed.is_some());
@@ -1947,6 +1994,34 @@ sha256 = "{}"
         )
         .unwrap();
         assert!(build_confidence(invalid.worker.confidence, 0.7).is_err());
+    }
+
+    #[test]
+    fn parses_second_check_thresholds_and_rejects_invalid_ranges() {
+        let config: FileConfig = toml::from_str(
+            r#"
+            [worker.second_check]
+            raised_floor_db = -50.0
+            margin_db = 5.5
+            min_run_ms = 400
+            loud_frame_share = 0.8
+            "#,
+        )
+        .unwrap();
+        let second_check = build_second_check(config.worker.second_check).unwrap();
+        assert_eq!(second_check.raised_floor_db, -50.0);
+        assert_eq!(second_check.margin_db, 5.5);
+        assert_eq!(second_check.min_run_ms, 400);
+        assert_eq!(second_check.loud_frame_share, 0.8);
+
+        let invalid: FileConfig = toml::from_str(
+            r#"
+            [worker.second_check]
+            margin_db = -1.0
+            "#,
+        )
+        .unwrap();
+        assert!(build_second_check(invalid.worker.second_check).is_err());
     }
 
     #[test]
@@ -2039,6 +2114,7 @@ asr = [{ model = "asr", url = "http://sidecar:9000" }]
             config_dir.as_deref(),
             30_000,
             ConfidenceConfig::default(),
+            LoudnessConfig::default(),
         )
         .unwrap()
         .unwrap();

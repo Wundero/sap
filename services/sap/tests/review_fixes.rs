@@ -40,6 +40,9 @@ impl Transcriber for FakeLive {
         _policy: &TranscribePolicy,
     ) -> Result<sap_domain::Transcript, TranscribeError> {
         Ok(sap_domain::Transcript {
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
             status: sap_domain::TranscriptStatus::Final,
             language: Some("en".into()),
             utterances: vec![sap_domain::Utterance {
@@ -126,6 +129,7 @@ fn state_with(
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let mut state = api::AppState {
+        speech_second_check: Default::default(),
         cluster: None,
         shutdown: Default::default(),
         store: store.clone(),

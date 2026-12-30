@@ -103,6 +103,7 @@ async fn setup() -> (
     let stores: HashMap<String, Arc<dyn AudioStore>> =
         HashMap::from([("local".to_owned(), local as Arc<dyn AudioStore>)]);
     let state = api::AppState {
+        speech_second_check: Default::default(),
         shutdown: Default::default(),
         store: store.clone(),
         auth,
@@ -327,6 +328,9 @@ async fn reconnect_past_old_cap_keeps_absolute_offset() {
             0,
             20_000_000,
             &Transcript {
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
                 status: TranscriptStatus::Provisional,
                 language: None,
                 utterances: vec![Utterance {
@@ -375,6 +379,9 @@ async fn track_publish_supersedes_legacy_null_track_row() {
     let (store, _base, server, root, _lock) = setup().await;
     let session = create_session(&store).await;
     let legacy = Transcript {
+        skipped_audio_ms: 0,
+        speech_disagreements: Vec::new(),
+        second_check_model_ms: None,
         status: TranscriptStatus::Provisional,
         language: None,
         utterances: vec![Utterance {
@@ -405,6 +412,9 @@ async fn track_publish_supersedes_legacy_null_track_row() {
         .await
         .unwrap();
     let current = Transcript {
+        skipped_audio_ms: 0,
+        speech_disagreements: Vec::new(),
+        second_check_model_ms: None,
         status: TranscriptStatus::Provisional,
         language: Some("en".into()),
         utterances: vec![Utterance {

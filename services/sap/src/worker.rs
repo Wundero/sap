@@ -824,6 +824,9 @@ mod tests {
                 ));
             }
             Ok(sap_domain::Transcript {
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
                 status: sap_domain::TranscriptStatus::Final,
                 language: Some("en".into()),
                 utterances: vec![sap_domain::Utterance {
@@ -862,6 +865,9 @@ mod tests {
             _policy: &TranscribePolicy,
         ) -> Result<sap_domain::Transcript, sap_processing::TranscribeError> {
             Ok(sap_domain::Transcript {
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
                 status: sap_domain::TranscriptStatus::Final,
                 language: Some("en".into()),
                 utterances: vec![sap_domain::Utterance {
@@ -1339,6 +1345,9 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
             _policy: &TranscribePolicy,
         ) -> Result<sap_domain::Transcript, sap_processing::TranscribeError> {
             Ok(sap_domain::Transcript {
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
                 status: sap_domain::TranscriptStatus::Final,
                 language: Some("en".into()),
                 utterances: vec![sap_domain::Utterance {
@@ -2263,6 +2272,9 @@ sha256 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
                 return Err(sap_processing::TranscribeError("asr window failed".into()));
             }
             Ok(sap_domain::Transcript {
+                skipped_audio_ms: 0,
+                speech_disagreements: Vec::new(),
+                second_check_model_ms: None,
                 status: sap_domain::TranscriptStatus::Final,
                 language: Some("en".into()),
                 utterances: vec![sap_domain::Utterance {
@@ -3335,6 +3347,9 @@ mod hint_tests {
             ],
         };
         let mut transcript = sap_domain::Transcript {
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
             status: sap_domain::TranscriptStatus::Final,
             language: None,
             languages: Vec::new(),
@@ -3355,6 +3370,9 @@ mod hint_tests {
         assert_eq!(transcript.model_provenance[0].model, "private-asr");
 
         let mut empty = sap_domain::Transcript {
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
             model_provenance: Vec::new(),
             ..transcript
         };

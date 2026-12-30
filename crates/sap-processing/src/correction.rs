@@ -288,6 +288,9 @@ mod tests {
 
     fn transcript(utterances: &[(&str, &[&str])]) -> Transcript {
         Transcript {
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
             status: TranscriptStatus::Provisional,
             language: Some("en".into()),
             utterances: utterances
@@ -360,6 +363,9 @@ mod tests {
             language_source: None,
         };
         Transcript {
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
             status: TranscriptStatus::Final,
             language: Some("en".into()),
             utterances: vec![utterance],
@@ -446,6 +452,9 @@ mod tests {
     #[test]
     fn utterances_without_words_use_text_tokens() {
         let fast = Transcript {
+            skipped_audio_ms: 0,
+            speech_disagreements: Vec::new(),
+            second_check_model_ms: None,
             status: TranscriptStatus::Provisional,
             language: None,
             utterances: vec![Utterance {

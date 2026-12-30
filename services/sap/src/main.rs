@@ -385,6 +385,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if std::env::args().nth(1).as_deref() == Some("migrate") {
         init_tracing(None, None);
+        sap_cpu::log_startup();
         let database_url = std::env::var("DATABASE_URL").map_err(|_| "DATABASE_URL is required")?;
         Store::connect(&database_url).await?;
         return Ok(());

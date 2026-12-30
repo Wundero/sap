@@ -172,7 +172,7 @@ components' `nodeSelector` to `kubernetes.io/arch: amd64` (or `nodeSelector: nul
 remove the chart default). CPU images are multi-arch, so CPU workloads can move to arm64
 nodes without rebuilding; GPU images remain amd64-only. CPU services log a `CPU detected`
 line with the architecture, CPU model, and detected features at startup, which is useful
-when Fargate tasks receive different Graviton generations.
+when autoscaling places pods on nodes with different Graviton generations.
 
 Install the NVIDIA device plugin (or NVIDIA GPU Operator) on EKS and use the
 Karpenter AL2023 NVIDIA-compatible AMIs. Example Karpenter v1 resources for the x86 GPU

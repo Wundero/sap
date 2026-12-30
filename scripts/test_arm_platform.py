@@ -137,6 +137,18 @@ class WorkflowTests(unittest.TestCase):
         for service in CPU_MODEL_IMAGES:
             self.assertIn(service, job)
 
+    def test_sap_cpu_changes_trigger_and_run_checks(self):
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+        platform = job_block(ci, "platform")
+        self.assertIn("-p sap-cpu", platform)
+        workflows = (ROOT / ".github" / "workflows" / "model-services.yml").read_text()
+        for path in ("crates/sap-cpu/**", "scripts/install-sherpa-onnx.sh"):
+            self.assertGreaterEqual(
+                workflows.count(f'"{path}"'), 2, f"{path} missing from push/PR path filters"
+            )
+        onnx = job_block(workflows, "onnx-services")
+        self.assertIn("-p sap-cpu", onnx)
+
     def test_image_workflow_publishes_multiarch_cpu_and_amd64_gpu(self):
         path = ROOT / ".github" / "workflows" / "images.yml"
         self.assertTrue(path.exists(), "images workflow is missing")
@@ -177,6 +189,10 @@ class ChartAndDocsTests(unittest.TestCase):
             ROOT / "charts" / "sap" / "templates" / "job-migrate.yaml"
         ).read_text()
         self.assertIn("nodeSelector", migration)
+        models = (
+            ROOT / "charts" / "sap" / "templates" / "deployment-models.yaml"
+        ).read_text()
+        self.assertIn('set $nodeSelector "kubernetes.io/arch" "amd64"', models)
 
     def test_architecture_table_lists_every_image(self):
         deployment = (ROOT / "docs" / "platform-deployment.md").read_text()
@@ -210,6 +226,7 @@ class ChartAndDocsTests(unittest.TestCase):
         kubernetes = (ROOT / "docs" / "platform-kubernetes.md").read_text()
         self.assertIn("kubernetes.io/arch: arm64", kubernetes)
         self.assertIn("kubernetes.io/arch: amd64", kubernetes)
+        self.assertNotIn("Fargate", kubernetes)
 
     def test_releasing_docs_describe_image_publishing(self):
         releasing = (ROOT / "docs" / "releasing.md").read_text()

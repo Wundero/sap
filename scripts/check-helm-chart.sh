@@ -15,6 +15,7 @@ trap 'rm -rf "$TMP"' EXIT
 "$HELM" template sap "$CHART" -f "$CHART/examples/eks-values.yaml" > "$TMP/eks.yaml"
 "$HELM" template sap "$CHART" --is-upgrade > "$TMP/upgrade.yaml"
 "$HELM" template sap "$CHART" --set audio.persistence.enabled=true > "$TMP/audio-pvc.yaml"
+"$HELM" template sap "$CHART" --set modelServices.onnx-whisper.gpu.enabled=true > "$TMP/onnx-gpu.yaml"
 
 fail() {
   echo "check-helm-chart: $*" >&2
@@ -51,6 +52,13 @@ grep -q 'pre-install,pre-upgrade' "$TMP/default.yaml" \
   || fail "expected EKS example CPU workloads to keep arm64 placement"
 [ "$(grep -c 'kubernetes.io/arch: amd64' "$TMP/eks.yaml")" -eq 3 ] \
   || fail "expected EKS example GPU model services to keep amd64 placement"
+[ "$(grep -c 'kubernetes.io/arch: arm64' "$TMP/onnx-gpu.yaml")" -eq 5 ] \
+  || fail "expected GPU-enabled onnx-whisper to leave only 5 arm64 workloads"
+[ "$(grep -c 'kubernetes.io/arch: amd64' "$TMP/onnx-gpu.yaml")" -eq 4 ] \
+  || fail "expected GPU-enabled onnx-whisper to select amd64"
+awk 'BEGIN { RS="---" } /kind: Deployment/ && /name: sap-onnx-whisper/ { print }' "$TMP/onnx-gpu.yaml" \
+  | grep -q 'kubernetes.io/arch: amd64' \
+  || fail "GPU-enabled onnx-whisper must select amd64"
 [ "$(grep -c 'type: ClusterIP' "$TMP/default.yaml")" -ge 7 ] \
   || fail "expected ClusterIP services for API and model services"
 if grep -q 'type: LoadBalancer' "$TMP/default.yaml"; then

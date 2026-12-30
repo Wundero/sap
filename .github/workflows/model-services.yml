@@ -10,6 +10,8 @@ on:
       - "crates/sap-processing/**"
       - "crates/sap-audio/**"
       - "crates/sap-domain/**"
+      - "crates/sap-cpu/**"
+      - "scripts/install-sherpa-onnx.sh"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -22,6 +24,8 @@ on:
       - "crates/sap-processing/**"
       - "crates/sap-audio/**"
       - "crates/sap-domain/**"
+      - "crates/sap-cpu/**"
+      - "scripts/install-sherpa-onnx.sh"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"
@@ -69,8 +73,12 @@ jobs:
           sudo env SHERPA_ONNX_ARCH="$(uname -m)" "$PWD/scripts/install-sherpa-onnx.sh" /opt/sherpa-onnx
           echo "SHERPA_ONNX_LIB_DIR=/opt/sherpa-onnx/lib" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=/opt/sherpa-onnx/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+      - name: Format
+        run: cargo fmt -p sap-cpu -p onnx-whisper -p onnx-parakeet -p onnx-diarization -- --check
+      - name: Clippy sap-cpu
+        run: cargo clippy -p sap-cpu --all-targets -- -D warnings
       - name: Model service tests
-        run: cargo test -p onnx-whisper -p onnx-parakeet -p onnx-diarization
+        run: cargo test -p sap-cpu -p onnx-whisper -p onnx-parakeet -p onnx-diarization
       - name: Save Cargo cache
         if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

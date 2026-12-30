@@ -18,9 +18,8 @@ impl CpuInfo {
     #[must_use]
     pub fn detect() -> Self {
         let cpuinfo = std::fs::read_to_string("/proc/cpuinfo").unwrap_or_default();
-        let logical_cpus = std::thread::available_parallelism()
-            .map(std::num::NonZeroUsize::get)
-            .unwrap_or(1);
+        let logical_cpus =
+            std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
         Self::detect_from(
             &cpuinfo,
             std::env::consts::ARCH,
@@ -77,10 +76,10 @@ fn cpu_model(cpuinfo: &str) -> String {
     let implementer = cpuinfo_field(cpuinfo, "CPU implementer");
     let part = cpuinfo_field(cpuinfo, "CPU part");
     match (implementer, part) {
-        (Some(implementer), Some(part)) => match arm_part_name(part) {
-            Some(name) => format!("{name} (implementer {implementer}, part {part})"),
-            None => format!("ARM implementer {implementer} part {part}"),
-        },
+        (Some(implementer), Some(part)) => arm_part_name(part).map_or_else(
+            || format!("ARM implementer {implementer} part {part}"),
+            |name| format!("{name} (implementer {implementer}, part {part})"),
+        ),
         _ => "unknown".to_owned(),
     }
 }

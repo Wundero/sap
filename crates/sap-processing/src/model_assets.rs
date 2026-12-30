@@ -8,7 +8,11 @@ use std::path::{Component, Path, PathBuf};
 /// next to the archive under a deterministic suffix, and reused once a `.ready` marker
 /// exists. Archive entries with absolute or parent paths, links, or non-regular files
 /// are rejected.
-pub(crate) fn prepare_assets(weights_path: &Path) -> Result<PathBuf, String> {
+///
+/// # Errors
+///
+/// Returns a message when the path is missing, the archive is malformed, or an entry is unsafe.
+pub fn prepare_model_assets(weights_path: &Path) -> Result<PathBuf, String> {
     if weights_path.is_dir() {
         return Ok(weights_path.to_path_buf());
     }
@@ -116,93 +120,4 @@ fn extract_tar(archive: &Path, destination: &Path) -> Result<(), String> {
             .map_err(|error| format!("cannot extract model asset {}: {error}", output.display()))?;
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn write_tar(path: &Path, entries: &[(&str, &[u8])]) {
-        let file = std::fs::File::create(path).unwrap();
-        let mut builder = tar::Builder::new(file);
-        for (name, data) in entries {
-            let mut header = tar::Header::new_gnu();
-            header.set_size(data.len() as u64);
-            header.set_mode(0o644);
-            header.set_cksum();
-            builder.append_data(&mut header, name, *data).unwrap();
-        }
-        builder.finish().unwrap();
-    }
-
-    #[test]
-    fn extracts_archive_once_and_reuses_ready_directory() {
-        let dir = tempfile::tempdir().unwrap();
-        let archive = dir.path().join("model.tar");
-        write_tar(
-            &archive,
-            &[
-                ("config.json", b"{}"),
-                ("tokenizer.json", b"{}"),
-                ("model.safetensors", b"weights"),
-            ],
-        );
-        let extracted = prepare_assets(&archive).unwrap();
-        assert!(extracted.join("model.safetensors").is_file());
-        std::fs::write(extracted.join(".ready"), b"stale").unwrap();
-        // Marker reuse returns the same directory without re-extracting.
-        assert_eq!(prepare_assets(&archive).unwrap(), extracted);
-    }
-
-    fn write_unsafe_tar(path: &Path, name: &str) {
-        let file = std::fs::File::create(path).unwrap();
-        let mut builder = tar::Builder::new(file);
-        let mut header = tar::Header::new_gnu();
-        header.set_size(1);
-        header.set_mode(0o644);
-        header.set_entry_type(tar::EntryType::Regular);
-        let bytes = header.as_mut_bytes();
-        bytes[..name.len()].copy_from_slice(name.as_bytes());
-        bytes[148..156].fill(b' ');
-        header.set_cksum();
-        builder.append(&header, &b"x"[..]).unwrap();
-        builder.finish().unwrap();
-    }
-
-    #[test]
-    fn rejects_path_traversal_and_symlink_entries() {
-        let dir = tempfile::tempdir().unwrap();
-        let archive = dir.path().join("evil.tar");
-        write_unsafe_tar(&archive, "../escape");
-        let error = prepare_assets(&archive).unwrap_err();
-        assert!(
-            error.contains("unsafe path") || error.contains("invalid model archive path"),
-            "{error}"
-        );
-        assert!(!dir.path().join("escape").exists());
-
-        let link_archive = dir.path().join("link.tar");
-        {
-            let file = std::fs::File::create(&link_archive).unwrap();
-            let mut builder = tar::Builder::new(file);
-            let mut header = tar::Header::new_gnu();
-            header.set_entry_type(tar::EntryType::Symlink);
-            header.set_size(0);
-            header.set_mode(0o777);
-            header.set_link_name("/etc/passwd").unwrap();
-            header.set_cksum();
-            builder
-                .append_data(&mut header, "link", std::io::empty())
-                .unwrap();
-            builder.finish().unwrap();
-        }
-        let error = prepare_assets(&link_archive).unwrap_err();
-        assert!(error.contains("non-regular"), "{error}");
-    }
-
-    #[test]
-    fn accepts_existing_directory_as_assets() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(prepare_assets(dir.path()).unwrap(), dir.path());
-    }
 }

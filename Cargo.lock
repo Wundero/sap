@@ -4839,7 +4839,6 @@ dependencies = [
  "sap-domain",
  "sap-processing",
  "serde_json",
- "tar",
  "tempfile",
  "tokenizers 0.21.4",
  "tokio",
@@ -4916,6 +4915,8 @@ dependencies = [
  "speakrs",
  "symphonia",
  "symphonia-opus",
+ "tar",
+ "tempfile",
  "thiserror 2.0.24",
  "tokio",
  "tokio-tungstenite 0.30.0",
@@ -4981,6 +4982,23 @@ dependencies = [
  "sha2 0.11.3",
  "sqlx",
  "thiserror 2.0.24",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "sap-tinyasr"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "sap-domain",
+ "sap-processing",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "tinyasr",
  "tokio",
  "tracing",
  "uuid",
@@ -6125,6 +6143,11 @@ dependencies = [
  "num-conv",
  "time-core",
 ]
+
+[[package]]
+name = "tinyasr"
+version = "0.1.0"
+source = "git+https://github.com/dkaraush/tinyasr?rev=ded454fb883c967cbb970a866170ada4b7f85fc9#ded454fb883c967cbb970a866170ada4b7f85fc9"
 
 [[package]]
 name = "tinystr"

@@ -5,7 +5,8 @@ pub mod diarization;
 pub mod filler;
 pub mod find_replace;
 pub mod keyterms;
-pub mod modes;
+pub mod model_assets;
+mod modes;
 pub mod name_replace;
 pub mod postprocess;
 mod provenance;
@@ -18,6 +19,7 @@ pub use correction::diff_fast_vs_accurate;
 pub use filler::{CROSS_LINGUAL_DEFAULT, FillerDeletion, filler_words, remove_fillers};
 pub use find_replace::{apply_find_replace, process_text};
 pub use keyterms::{annotate_keyterms, detect_keyterm_matches, expand_keyterms};
+pub use model_assets::prepare_model_assets;
 pub use modes::{MergedRequest, ModeBundle, merge, resolve_policy};
 pub use name_replace::{ResolvedSpeaker, replace_names_in_transcript, replace_names_in_utterances};
 pub use postprocess::{

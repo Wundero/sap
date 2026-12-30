@@ -77,7 +77,7 @@ pub(crate) async fn attach_recording_stream(
         .get_session(owner, record.session_id)
         .await?
         .ok_or_else(|| ApiError::NotFound("session not found".into()))?;
-    if record.source == RecordingSource::Live && session.draft_mode == DraftMode::Server {
+    if record.source == RecordingSource::Live {
         crate::session::route_cluster_session(&state, session.id).await?;
     }
     let requirements = state.compliance.requirements_for_policy(&session.policy);

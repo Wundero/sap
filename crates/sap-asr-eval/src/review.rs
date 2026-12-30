@@ -309,6 +309,13 @@ impl ReviewSample {
                 && self.flagged_for_review
                 && self.flag_reasons.is_empty())
     }
+
+    fn threshold_flagged(&self, threshold: f64) -> bool {
+        match self.confidence_score {
+            Some(score) => score < threshold,
+            None => self.confidence_flagged(),
+        }
+    }
 }
 
 fn collect_item_samples(
@@ -352,7 +359,11 @@ fn collect_item_samples(
     }
     let errors = align_errors(&reference, &hypothesis, &utterance_ids);
     for (index, utterance) in utterances.iter().enumerate() {
-        if utterance.agreement_score.is_none() && utterance.confidence_score.is_none() {
+        if utterance.agreement_score.is_none()
+            && utterance.confidence_score.is_none()
+            && !utterance.flagged_for_review
+            && utterance.flag_reasons.is_empty()
+        {
             continue;
         }
         samples.push(ReviewSample {
@@ -495,11 +506,7 @@ fn build_language_review(
                 .iter()
                 .map(|threshold| CandidateMetrics {
                     threshold: *threshold,
-                    metrics: flag_metrics(samples, |sample| {
-                        sample
-                            .confidence_score
-                            .is_some_and(|score| score < *threshold)
-                    }),
+                    metrics: flag_metrics(samples, |sample| sample.threshold_flagged(*threshold)),
                 })
                 .collect()
         })
@@ -517,11 +524,7 @@ fn recommend_threshold(thresholds: &[f64], samples: &[&ReviewSample]) -> Option<
         .iter()
         .map(|threshold| CandidateMetrics {
             threshold: *threshold,
-            metrics: flag_metrics(samples, |sample| {
-                sample
-                    .confidence_score
-                    .is_some_and(|score| score < *threshold)
-            }),
+            metrics: flag_metrics(samples, |sample| sample.threshold_flagged(*threshold)),
         })
         .max_by(|left, right| {
             left.metrics
@@ -816,6 +819,46 @@ mod tests {
             .map(|entry| entry.items)
             .sum();
         assert_eq!(excluded_items, 1);
+    }
+
+    #[test]
+    fn unknown_confidence_samples_are_included_and_flagged_across_thresholds() {
+        let test_corpus = corpus(Split::Dev, vec![AllowedUse::Evaluation, AllowedUse::Tuning]);
+        let mut test_run = run(vec![AllowedUse::Evaluation, AllowedUse::Tuning]);
+        let result = test_run
+            .systems
+            .get_mut("qwen3")
+            .unwrap()
+            .get_mut("item-1")
+            .unwrap();
+        result.chunks[0].qa_utterances = vec![CapturedUtterance {
+            text: "wrong world".into(),
+            agreement_score: None,
+            confidence_score: None,
+            flagged_for_review: true,
+            flag_reasons: vec![FlagReason::UnknownWordConfidence],
+            language: Some("en".into()),
+        }];
+        let report = build_review_report(
+            &test_corpus,
+            &test_run,
+            Some(Split::Dev),
+            Some(&[0.1, 0.5, 0.9]),
+            false,
+        )
+        .unwrap();
+        assert_eq!(report.scored_utterances, 1);
+        assert_eq!(report.overall.confidence.flagged_utterances, 1);
+        assert_eq!(report.overall.confidence.flagged_errorful, 1);
+        assert_eq!(report.languages[0].confidence.flagged_errorful, 1);
+        for candidate in &report.overall.candidates {
+            assert_eq!(
+                candidate.metrics.flagged_utterances, 1,
+                "unknown confidence must stay flagged at threshold {}",
+                candidate.threshold
+            );
+            assert_eq!(candidate.metrics.flagged_errorful, 1);
+        }
     }
 
     #[test]

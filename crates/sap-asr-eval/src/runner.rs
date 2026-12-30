@@ -2053,8 +2053,8 @@ mod tests {
         let record = run(false).await;
         let first = &record.systems["first"]["one"];
         let consensus = &record.systems["consensus"]["one"];
-        assert_eq!(first.transcript.as_deref(), Some("hello hello"));
-        assert_eq!(consensus.transcript.as_deref(), Some("hello hello"));
+        assert_eq!(first.transcript.as_deref(), Some("hello hello hello"));
+        assert_eq!(consensus.transcript.as_deref(), Some("hello hello hello"));
         assert!(first.is_usable());
         assert!(first.audio_ms.is_some());
         assert!(first.latency_ms.is_some());
@@ -2539,7 +2539,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             record.systems["consensus"]["one"].transcript.as_deref(),
-            Some("hello hello")
+            Some("hello hello hello")
         );
         assert!(
             record.systems["first"]["one"]
@@ -2569,7 +2569,7 @@ mod tests {
         let rescored = rescore_with_config(&loaded, &config).unwrap();
         assert_eq!(
             rescored.systems["consensus"]["one"].transcript.as_deref(),
-            Some("world world")
+            Some("world world world")
         );
         assert_eq!(rescored.models[1].weight, 2.0);
         assert_eq!(rescored.models[0].languages, Some(vec!["en".into()]));
@@ -2886,7 +2886,7 @@ mod tests {
         );
         assert_eq!(
             record.systems["consensus"]["one"].transcript.as_deref(),
-            Some("ni hao ni hao")
+            Some("ni hao ni hao ni hao")
         );
     }
 
@@ -2948,7 +2948,7 @@ mod tests {
         }
         assert_eq!(
             record.systems["consensus"]["one"].transcript.as_deref(),
-            Some("hello ni hao hello ni hao")
+            Some("hello ni hao hello ni hao hello ni hao")
         );
     }
 

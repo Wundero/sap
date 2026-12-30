@@ -1,0 +1,25 @@
+# Example Compose configuration for the shared Rust GPU speech worker.
+# Copy to docker/gpu-worker.toml, add GGUF manifests under docker/models/manifests,
+# and pass SAP_GPU_CONFIG=./gpu-worker.toml with --profile gpu.
+#
+# [server]
+# health_bind = "0.0.0.0:8081"
+#
+# [models]
+# manifest_dir = "/models/manifests"
+# cache_dir = "/var/lib/sap/models"
+#
+# [models.s3]
+# endpoint = "http://s3:8333"
+# bucket = "sap-models"
+# region = "us-east-1"
+# access_key_id = "admin"
+# secret_access_key = "secret"
+#
+# [pipeline]
+# asr = [{ model = "qwen3-asr", weight = 1.0 }]
+#
+# [gpu_worker]
+# backend = "cuda"
+# isolation = "shared"
+# gpu_memory_mb = 24576

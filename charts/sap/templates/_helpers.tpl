@@ -87,7 +87,6 @@ SAP_LOG_FORMAT: {{ .Values.logging.format | quote }}
 SAP_SHUTDOWN_TIMEOUT_SECONDS: {{ .Values.shutdown.timeoutSeconds | toString | quote }}
 SAP_MIGRATE_ON_START: {{ if .Values.migrations.runOnStart }}"true"{{ else if .Values.migrations.enabled }}"false"{{ else }}"true"{{ end }}
 SAP_ASR_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "onnx-whisper") | quote }}
-SAP_ASR_PRIMARY_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "vllm-qwen3-asr") | quote }}
 SAP_ASR_TERTIARY_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "onnx-parakeet") | quote }}
 SAP_DIARIZATION_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "onnx-diarization") | quote }}
 SAP_EMBEDDING_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "onnx-diarization") | quote }}
@@ -107,12 +106,37 @@ SAP_SHUTDOWN_TIMEOUT_SECONDS: {{ .Values.shutdown.timeoutSeconds | toString | qu
 SAP_MIGRATE_ON_START: {{ if .Values.migrations.runOnStart }}"true"{{ else if .Values.migrations.enabled }}"false"{{ else }}"true"{{ end }}
 SAP_WORKER_CONCURRENCY: {{ .Values.worker.concurrency | toString | quote }}
 SAP_ASR_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "onnx-whisper") | quote }}
-SAP_ASR_PRIMARY_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "vllm-qwen3-asr") | quote }}
 SAP_ASR_TERTIARY_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "onnx-parakeet") | quote }}
 SAP_DIARIZATION_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "onnx-diarization") | quote }}
 SAP_EMBEDDING_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "onnx-diarization") | quote }}
 SAP_TTS_PRIMARY_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "vllm-qwen3-tts") | quote }}
 SAP_TTS_FALLBACK_URL: {{ include "sap.modelServiceUrl" (dict "root" . "name" "torch-chatterbox") | quote }}
+{{- end -}}
+
+{{- define "sap.gpuWorkerConfigMapName" -}}
+{{- if .Values.gpuWorker.config.existingConfigMap -}}
+{{- .Values.gpuWorker.config.existingConfigMap -}}
+{{- else if and .Values.gpuWorker.config.create .Values.gpuWorker.config.toml -}}
+{{- default (printf "%s-gpu-worker-config" (include "sap.fullname" .)) .Values.gpuWorker.config.name -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "sap.gpuWorkerEnvDefaults" -}}
+SAP_ROLES: "worker"
+SAP_BIND: {{ printf "0.0.0.0:%v" (.Values.gpuWorker.healthPort | default 8081) | quote }}
+SAP_HEALTH_BIND: {{ printf "0.0.0.0:%v" (.Values.gpuWorker.healthPort | default 8081) | quote }}
+{{- if include "sap.gpuWorkerConfigMapName" . }}
+SAP_CONFIG: {{ printf "%s/gpu-worker.toml" (.Values.gpuWorker.config.mountPath | default "/etc/sap") | quote }}
+{{- else if include "sap.configMapName" . }}
+SAP_CONFIG: {{ printf "%s/sap.toml" .Values.sapConfig.mountPath | quote }}
+{{- end }}
+SAP_AUDIO_DIR: {{ .Values.audio.dir | quote }}
+SAP_LOG_FILTER: {{ .Values.logging.filter | quote }}
+SAP_LOG_FORMAT: {{ .Values.logging.format | quote }}
+SAP_SHUTDOWN_TIMEOUT_SECONDS: {{ .Values.shutdown.timeoutSeconds | toString | quote }}
+SAP_MIGRATE_ON_START: {{ if .Values.migrations.runOnStart }}"true"{{ else if .Values.migrations.enabled }}"false"{{ else }}"true"{{ end }}
+SAP_WORKER_CONCURRENCY: {{ .Values.gpuWorker.concurrency | toString | quote }}
+SAP_WORKER_QUEUES: {{ join "," (.Values.gpuWorker.queues | default (list "gpu")) | quote }}
 {{- end -}}
 
 {{- define "sap.modelEnvDefaults" -}}

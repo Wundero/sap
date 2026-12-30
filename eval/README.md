@@ -388,13 +388,15 @@ results are fabricated here. See [../docs/diarization-backends.md](../docs/diari
 
 ## Local Docker acceptance
 
-The ASR profile builds Qwen3, ONNX Whisper, and ONNX Parakeet and mounts weights from
-`docker/models`. Qwen3 needs an NVIDIA GPU visible to Docker. Fetch weights first with
-`scripts/fetch-models.sh`, then:
+The ASR profile builds ONNX Whisper and ONNX Parakeet and mounts weights from
+`docker/models`; Qwen3-ASR runs on the shared Rust `gpu-worker` profile with a
+`transcribe_cpp` pipeline config and needs an NVIDIA GPU visible to Docker. Fetch the
+ONNX weights with `scripts/fetch-models.sh`, stage the GPU GGUF manifest/weights, then:
 
 ```bash
-docker compose -f docker/platform-compose.yml --profile asr up -d --build \
-  vllm-qwen3-asr onnx-whisper onnx-parakeet
+SAP_GPU_CONFIG=./gpu-worker.toml \
+  docker compose -f docker/platform-compose.yml --profile asr --profile gpu up -d --build \
+    gpu-worker onnx-whisper onnx-parakeet
 
 mkdir -p /srv/sap-eval/runs
 cargo run -q -p sap-asr-eval -- run \

@@ -56,6 +56,36 @@ services:
       postgres:
         condition: service_healthy
 
+  gpu-worker:
+    profiles: ["gpu"]
+    build:
+      context: ..
+      dockerfile: services/sap/Dockerfile.gpu
+    environment:
+      DATABASE_URL: postgres://sap:sap@postgres:5432/sap
+      SAP_ROLES: worker
+      SAP_WORKER_KEY: ${SAP_WORKER_KEY:-}
+      SAP_WORKER_QUEUES: ${SAP_WORKER_QUEUES:-gpu}
+      SAP_HEALTH_BIND: 0.0.0.0:8081
+      SAP_AUDIO_DIR: /var/lib/sap/audio
+      SAP_INTERNAL_TOKEN: ${SAP_INTERNAL_TOKEN:-}
+      SAP_CONFIG: /etc/sap/sap.toml
+    ports:
+      - "127.0.0.1:8088:8081"
+    volumes:
+      - ./models:/models:ro
+      - ${SAP_GPU_CONFIG:-./gpu-worker.example.toml}:/etc/sap/sap.toml:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
   onnx-whisper:
     profiles: ["asr"]
     build:
@@ -93,25 +123,6 @@ services:
     volumes:
       - ./models/pyannote-segmentation:/models/pyannote-segmentation:ro
       - ./models/3dspeaker-embedding:/models/3dspeaker-embedding:ro
-
-  vllm-qwen3-asr:
-    profiles: ["asr", "gpu"]
-    build:
-      context: ../services/vllm-qwen3-asr
-      dockerfile: Dockerfile
-    environment:
-      SAP_INTERNAL_TOKEN: ${SAP_INTERNAL_TOKEN:-}
-    ports:
-      - "127.0.0.1:8085:8000"
-    volumes:
-      - ./models/qwen3-asr-1.7b:/models/qwen3-asr-1.7b:ro
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
 
   vllm-qwen3-tts:
     profiles: ["tts", "gpu"]

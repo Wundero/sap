@@ -91,8 +91,9 @@ API path differs from production by using the in-process test API/worker harness
      postgres onnx-whisper onnx-parakeet onnx-diarization
    ```
 
-   Qwen3-ASR is optional; add `SAP_ASR_PRIMARY_URL=http://127.0.0.1:8085` if
-   `vllm-qwen3-asr` is also started.
+   Qwen3-ASR is optional; start the shared Rust GPU worker with
+   `--profile gpu` and a `SAP_GPU_CONFIG` file containing the Qwen3-ASR
+   `transcribe_cpp` manifest/pipeline (see [platform-deployment.md](platform-deployment.md)).
 
 3. Prepare a two-speaker WebM/Opus recording of the target duration (2-3 hours) and two
    enrollment WAV clips, one per speaker, at 16 kHz mono. For example, extract ten seconds

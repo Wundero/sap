@@ -1263,7 +1263,7 @@ export interface components {
             value: string;
         };
         /** @description Why an utterance was flagged for review. */
-        FlagReason: "low_agreement" | "low_word_confidence" | "uncertain_language" | "repetition" | "implausible_text_length" | "unknown_word_confidence" | "truncated_output";
+        FlagReason: "low_agreement" | "low_word_confidence" | "uncertain_language" | "repetition" | "implausible_text_length" | "unknown_word_confidence" | "truncated_output" | "uncertain_speech_detection";
         Job: {
             /** Format: uuid */
             audio_id: string;
@@ -1769,8 +1769,14 @@ export interface components {
             languages?: string[];
             /** @description Models that produced, failed, or were skipped for this result. */
             model_provenance: components["schemas"]["ModelProvenance"][];
+            /** @description Extra model time spent transcribing audio kept only by the second check. */
+            second_check_model_ms?: number | null;
+            /** @description Audio time in milliseconds not covered by speech sent to ASR. */
+            skipped_audio_ms?: number;
             /** @description Speaker or user identifiers whose reference snippets were missing or undecodable. */
             skipped_speaker_ids?: string[];
+            /** @description Ranges where earshot heard nothing but the loudness second check found speech. */
+            speech_disagreements?: components["schemas"]["TranscriptSpeechDisagreement"][];
             /** @description Lifecycle of this result. */
             status: "provisional" | "final" | "superseded";
             /** @description Ordered spoken units. */
@@ -1846,6 +1852,19 @@ export interface components {
         };
         TranscriptRevisions: {
             revisions: components["schemas"]["TranscriptRevision"][];
+        };
+        /** @description A range where earshot and the loudness second check disagreed. */
+        TranscriptSpeechDisagreement: {
+            /**
+             * Format: int64
+             * @description End offset in milliseconds from the start of the audio object.
+             */
+            end_ms: number;
+            /**
+             * Format: int64
+             * @description Start offset in milliseconds from the start of the audio object.
+             */
+            start_ms: number;
         };
         /** @description How a speaker is identified in a transcript. */
         TranscriptSpeaker: {

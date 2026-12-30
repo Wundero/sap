@@ -151,6 +151,7 @@ use crate::auth::{Action, AuthCaller};
         sap_domain::Speaker,
         sap_domain::EchoInfo,
         sap_domain::ContestedSpan,
+        sap_domain::SpeechDisagreementRange,
         sap_domain::FlagReason,
         sap_domain::LanguageSource,
         sap_domain::Utterance,
@@ -679,6 +680,18 @@ mod tests {
             transcript["properties"]["skipped_speaker_ids"]["items"]["type"],
             "string"
         );
+        assert_eq!(
+            transcript["properties"]["skipped_audio_ms"]["format"],
+            "int64"
+        );
+        assert_eq!(
+            transcript["properties"]["speech_disagreements"]["items"]["$ref"],
+            "#/components/schemas/TranscriptSpeechDisagreement"
+        );
+        assert_eq!(
+            transcript["properties"]["second_check_model_ms"]["format"],
+            "int64"
+        );
         let policy = &schemas["PolicyInput"];
         assert_eq!(
             policy["properties"]["speaker_source"]["$ref"],
@@ -722,7 +735,8 @@ mod tests {
                 "repetition",
                 "implausible_text_length",
                 "unknown_word_confidence",
-                "truncated_output"
+                "truncated_output",
+                "uncertain_speech_detection"
             ])
         );
         assert_eq!(

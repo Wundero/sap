@@ -1424,21 +1424,28 @@ sha256 = "{checksum}"
             .map(|entry| entry.model.as_str())
             .collect();
         assert!(
-            open_models.contains(&"qwen3-asr"),
+            open_models.contains(&"private-asr"),
             "open models: {open_models:?}"
         );
         assert!(
-            open_models.contains(&"whisper-large-v3"),
+            open_models.contains(&"third-party-asr"),
             "open models: {open_models:?}"
         );
         assert!(
-            private_models.contains(&"qwen3-asr"),
+            private_models.contains(&"private-asr"),
             "private models: {private_models:?}"
         );
         assert!(
-            !private_models.contains(&"whisper-large-v3"),
+            !private_models.contains(&"third-party-asr"),
             "private job provenance must not receive a model that did not run: {private_models:?}"
         );
+        for output in [&open_output, &private_output] {
+            for entry in &output.transcript.model_provenance {
+                if entry.purpose == ModelPurpose::Asr {
+                    assert_eq!(entry.version, "1.0.0");
+                }
+            }
+        }
         assert_eq!(
             dynamic.models().len(),
             full_model_count,

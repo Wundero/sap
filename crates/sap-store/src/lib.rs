@@ -3218,6 +3218,7 @@ async fn fail_job_if_inactive(
     .await?
     .is_some();
     if changed {
+        recordings::flush_deferred_for_failed_job_tx(tx, job_id).await?;
         emit_recording_status_event(tx, job_id).await?;
     }
     Ok(changed)
@@ -5237,5 +5238,339 @@ mod tests {
                 .echo
                 .is_some()
         );
+    }
+
+    async fn relationship_session(
+        store: &Store,
+    ) -> (
+        SessionId,
+        RecordingId,
+        sap_domain::TrackRef,
+        sap_domain::TrackRef,
+    ) {
+        let local = sap_domain::TrackRef {
+            stream_id: 0,
+            channel_index: 0,
+        };
+        let remote = sap_domain::TrackRef {
+            stream_id: 0,
+            channel_index: 1,
+        };
+        let session = store
+            .create_session_with_relationships(
+                owner(),
+                "local",
+                DraftMode::Server,
+                "audio/wav",
+                serde_json::json!({}),
+                &[sap_domain::TrackRelationship { local, remote }],
+            )
+            .await
+            .unwrap();
+        let recording = store
+            .create_recording(
+                owner(),
+                session,
+                RecordingSource::Upload,
+                None,
+                Some(8),
+                None,
+            )
+            .await
+            .unwrap();
+        for (stream, channel) in [(0, 0), (0, 1)] {
+            store
+                .add_session_chunk(owner(), session, stream, channel, 0, "chunk", 4)
+                .await
+                .unwrap();
+        }
+        store.close_session(owner(), session).await.unwrap();
+        (session, recording, local, remote)
+    }
+
+    async fn local_events_and_ready(
+        store: &Store,
+        recording: RecordingId,
+        session: SessionId,
+        local_job: Uuid,
+    ) -> (usize, usize) {
+        let events = store
+            .list_recording_events(owner(), recording, 0, 100)
+            .await
+            .unwrap();
+        let local_events = events
+            .iter()
+            .filter(|event| {
+                event.event_type == "transcript"
+                    && event.payload["stream_id"] == 0
+                    && event.payload["channel_index"] == 0
+            })
+            .count();
+        let ready: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM webhook_events WHERE event_type = 'transcript.ready' \
+             AND data->>'job_id' = $1",
+        )
+        .bind(local_job.to_string())
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        let _ = session;
+        (local_events, usize::try_from(ready).unwrap())
+    }
+
+    #[tokio::test]
+    async fn remote_transcription_terminal_failure_flushes_deferred_local_transcript() {
+        let (_guard, store, _db_lock) = store().await;
+        let (session, recording, _local, remote) = relationship_session(&store).await;
+        let local_transcript = voiced_transcript(vec![
+            utterance("own words", 0, 300),
+            utterance("more words", 350, 800),
+        ]);
+        assemble_and_transcribe_track(&store, (0, 0), &local_transcript).await;
+        let local_job: Uuid = sqlx::query_scalar(
+            "SELECT job_id FROM session_jobs WHERE session_id = $1 AND stream_id = 0 \
+             AND channel_index = 0",
+        )
+        .bind(session.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        let (events, ready) = local_events_and_ready(&store, recording, session, local_job).await;
+        assert_eq!((events, ready), (0, 0));
+        let assembly = store
+            .claim(
+                "worker",
+                &[WorkKind::AssembleSession],
+                Duration::from_secs(30),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (
+                u16::try_from(assembly.input["stream_id"].as_u64().unwrap()).unwrap(),
+                u16::try_from(assembly.input["channel_index"].as_u64().unwrap()).unwrap(),
+            ),
+            (remote.stream_id, remote.channel_index)
+        );
+        store
+            .complete_assembly(
+                &assembly,
+                &AudioObject {
+                    id: AudioObjectId::new(),
+                    destination: "local".into(),
+                    object_key: format!("{}.wav", Uuid::new_v4()),
+                    media_type: "audio/wav".into(),
+                    size_bytes: 5,
+                },
+            )
+            .await
+            .unwrap();
+        for attempt in 1..=3 {
+            let claim = store
+                .claim("worker", &[WorkKind::Transcribe], Duration::from_secs(30))
+                .await
+                .unwrap()
+                .unwrap();
+            let outcome = store
+                .fail(&claim, "remote ASR failed", Duration::ZERO)
+                .await
+                .unwrap();
+            if attempt < 3 {
+                assert_eq!(outcome, FailureOutcome::RetryScheduled);
+                let (events, ready) =
+                    local_events_and_ready(&store, recording, session, local_job).await;
+                assert_eq!((events, ready), (0, 0));
+            } else {
+                assert_eq!(outcome, FailureOutcome::Failed);
+            }
+        }
+        let (events, ready) = local_events_and_ready(&store, recording, session, local_job).await;
+        assert_eq!(
+            events, 1,
+            "deferred local event flushed on remote terminal failure"
+        );
+        assert_eq!(ready, 1, "deferred transcript.ready flushed exactly once");
+        let events = store
+            .list_recording_events(owner(), recording, 0, 100)
+            .await
+            .unwrap();
+        let local_event = events
+            .iter()
+            .find(|event| {
+                event.event_type == "transcript"
+                    && event.payload["stream_id"] == 0
+                    && event.payload["channel_index"] == 0
+            })
+            .unwrap();
+        assert_eq!(
+            local_event.payload["transcript"]["utterances"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| event.event_type == "status" && event.payload["status"] == "partial")
+        );
+        let echo_jobs: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM work_items w JOIN jobs j ON j.id = w.job_id \
+             WHERE j.session_id = $1 AND w.kind = 'track_echo'",
+        )
+        .bind(session.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(echo_jobs, 0);
+    }
+
+    #[tokio::test]
+    async fn track_echo_terminal_failure_flushes_deferred_local_transcript_once() {
+        let (_guard, store, _db_lock) = store().await;
+        let (session, recording, local, _remote) = relationship_session(&store).await;
+        let local_transcript = voiced_transcript(vec![
+            utterance("own words", 0, 300),
+            utterance("echo words", 600, 1600),
+        ]);
+        assemble_and_transcribe_track(&store, (0, 0), &local_transcript).await;
+        assemble_and_transcribe_track(&store, (0, 1), &final_transcript("remote")).await;
+        let local_job: Uuid = sqlx::query_scalar(
+            "SELECT job_id FROM session_jobs WHERE session_id = $1 AND stream_id = 0 \
+             AND channel_index = 0",
+        )
+        .bind(session.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        let (events, ready) = local_events_and_ready(&store, recording, session, local_job).await;
+        assert_eq!((events, ready), (0, 0));
+        let (transcript_id, mut transcript) = store
+            .get_session_track_final_transcript(owner(), session, local)
+            .await
+            .unwrap()
+            .unwrap();
+        transcript.utterances[1].echo = Some(sap_domain::EchoInfo {
+            reason: "matches delayed remote track audio and text".into(),
+            delay_ms: 100,
+            level_db: -12.0,
+            residual_ratio: 0.05,
+            text_similarity: 0.95,
+        });
+        sqlx::query("UPDATE transcripts SET content = $2 WHERE id = $1")
+            .bind(transcript_id.0)
+            .bind(serde_json::to_value(&transcript).unwrap())
+            .execute(store.pool())
+            .await
+            .unwrap();
+        let claim = store
+            .claim("worker", &[WorkKind::TrackEcho], Duration::from_secs(30))
+            .await
+            .unwrap()
+            .unwrap();
+        let first = store
+            .fail(&claim, "echo attempt 1", Duration::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(first, FailureOutcome::RetryScheduled);
+        let claim = store
+            .claim("worker", &[WorkKind::TrackEcho], Duration::from_secs(30))
+            .await
+            .unwrap()
+            .unwrap();
+        let second = store
+            .fail(&claim, "echo attempt 2", Duration::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(second, FailureOutcome::RetryScheduled);
+        let (events, ready) = local_events_and_ready(&store, recording, session, local_job).await;
+        assert_eq!((events, ready), (0, 0));
+        let claim = store
+            .claim("worker", &[WorkKind::TrackEcho], Duration::from_secs(30))
+            .await
+            .unwrap()
+            .unwrap();
+        let third = store
+            .fail(&claim, "echo attempt 3", Duration::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(third, FailureOutcome::Failed);
+        let (events, ready) = local_events_and_ready(&store, recording, session, local_job).await;
+        assert_eq!(events, 1);
+        assert_eq!(ready, 1);
+        let events = store
+            .list_recording_events(owner(), recording, 0, 100)
+            .await
+            .unwrap();
+        let local_event = events
+            .iter()
+            .find(|event| {
+                event.event_type == "transcript"
+                    && event.payload["stream_id"] == 0
+                    && event.payload["channel_index"] == 0
+            })
+            .unwrap();
+        let utterances = local_event.payload["transcript"]["utterances"]
+            .as_array()
+            .unwrap();
+        assert_eq!(utterances.len(), 1);
+        assert_eq!(utterances[0]["text"], "own words");
+        let echo_status: String = sqlx::query_scalar(
+            "SELECT j.status FROM jobs j JOIN work_items w ON w.job_id = j.id \
+             WHERE j.session_id = $1 AND w.kind = 'track_echo'",
+        )
+        .bind(session.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        assert_eq!(echo_status, "failed");
+        assert!(
+            events
+                .iter()
+                .any(|event| event.event_type == "status" && event.payload["status"] == "ready")
+        );
+    }
+
+    #[tokio::test]
+    async fn local_transcript_is_not_deferred_when_remote_already_failed() {
+        let (_guard, store, _db_lock) = store().await;
+        let (session, recording, _local, remote) = relationship_session(&store).await;
+        let remote_job: Uuid = sqlx::query_scalar(
+            "SELECT job_id FROM session_jobs WHERE session_id = $1 AND stream_id = $2 \
+             AND channel_index = $3",
+        )
+        .bind(session.0)
+        .bind(i32::from(remote.stream_id))
+        .bind(i32::from(remote.channel_index))
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        sqlx::query("UPDATE jobs SET status = 'failed' WHERE id = $1")
+            .bind(remote_job)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        sqlx::query("UPDATE work_items SET status = 'failed' WHERE job_id = $1")
+            .bind(remote_job)
+            .execute(store.pool())
+            .await
+            .unwrap();
+        assemble_and_transcribe_track(
+            &store,
+            (0, 0),
+            &voiced_transcript(vec![utterance("own words", 0, 300)]),
+        )
+        .await;
+        let local_job: Uuid = sqlx::query_scalar(
+            "SELECT job_id FROM session_jobs WHERE session_id = $1 AND stream_id = 0 \
+             AND channel_index = 0",
+        )
+        .bind(session.0)
+        .fetch_one(store.pool())
+        .await
+        .unwrap();
+        let (events, ready) = local_events_and_ready(&store, recording, session, local_job).await;
+        assert_eq!((events, ready), (1, 1));
     }
 }

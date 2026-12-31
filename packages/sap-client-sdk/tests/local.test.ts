@@ -2,8 +2,10 @@ import { expect, test } from "bun:test";
 import {
   LocalModelRegistry,
   LocalTranscriptionSession,
+  ModelAssetError,
   PINNED_MODEL_FILES,
   builtInModels,
+  createDirectAssetResolver,
   createProxyAssetResolver,
   detectWebGpuCapability,
   fromPcmStream,
@@ -11,12 +13,20 @@ import {
   loadCactusWhistle,
   loadMoonshineModel,
   loadParakeetModel,
+  requestPersistentModelStorage,
   type LocalModelAssetResolver,
+  type LocalModelDescriptor,
   type LocalPcmFrame,
   type LocalTranscriptUpdate,
   type LocalTranscriberInstance,
   type ModelDownloadProgress,
 } from "../src/local";
+import {
+  MODEL_CATALOG,
+  catalogAssetLicense,
+  catalogModel,
+  type ModelCatalogEntry,
+} from "../src/model-catalog";
 
 test("registry selects default models and stays on Whistle for unknown language", () => {
   const registry = new LocalModelRegistry();
@@ -795,4 +805,702 @@ test("proxy resolver streams progress, cancels, verifies checksums, and caches",
     if (originalCaches === undefined) Reflect.deleteProperty(globalThis, "caches");
     else Object.defineProperty(globalThis, "caches", originalCaches);
   }
+});
+
+function sha256Of(bytes: Uint8Array): Promise<string> {
+  return crypto.subtle.digest("SHA-256", bytes).then((digest) =>
+    [...new Uint8Array(digest)].map((value) => value.toString(16).padStart(2, "0")).join(""),
+  );
+}
+
+function modelEntry(
+  id: string,
+  files: ModelCatalogEntry["files"],
+): ModelCatalogEntry {
+  return {
+    id,
+    name: "Test Model",
+    version: "test@v1",
+    license: "Apache-2.0",
+    attribution: "Test attribution",
+    files,
+  };
+}
+
+async function captureError(promise: Promise<unknown>): Promise<unknown> {
+  return promise.then(
+    () => undefined,
+    (error) => error,
+  );
+}
+
+function installFakeCaches(options: { failPut?: boolean } = {}): {
+  store: Map<string, Response>;
+  restore: () => void;
+} {
+  const store = new Map<string, Response>();
+  const fakeCaches = {
+    async open() {
+      return {
+        async match(key: string) {
+          return store.get(key)?.clone();
+        },
+        async put(key: string, response: Response) {
+          if (options.failPut === true) {
+            throw new DOMException("quota exceeded", "QuotaExceededError");
+          }
+          store.set(key, response);
+        },
+        async delete(key: string) {
+          return store.delete(key);
+        },
+      };
+    },
+  };
+  const original = Object.getOwnPropertyDescriptor(globalThis, "caches");
+  Object.defineProperty(globalThis, "caches", { configurable: true, value: fakeCaches });
+  return {
+    store,
+    restore() {
+      if (original === undefined) Reflect.deleteProperty(globalThis, "caches");
+      else Object.defineProperty(globalThis, "caches", original);
+    },
+  };
+}
+
+test("SDK catalog is generated from JSON configs with pinned URLs and licence metadata", async () => {
+  const sdkRoot = new URL("..", import.meta.url).pathname;
+  const result = Bun.spawnSync(
+    ["bun", "scripts/generate-model-catalog.mjs", "--check"],
+    { cwd: sdkRoot, stdout: "pipe", stderr: "pipe" },
+  );
+  expect(result.exitCode).toBe(0);
+
+  const manifest = JSON.parse(
+    await Bun.file(new URL("../../../config/on-device-models.json", import.meta.url)).text(),
+  ) as {
+    models: Array<{
+      id: string;
+      name: string;
+      version: string;
+      languages: string[];
+      detects_language: boolean;
+      license: string;
+      attribution: string;
+      files: Array<{
+        name: string;
+        url: string;
+        sha256: string;
+        size_bytes: number;
+        media_type: string;
+      }>;
+    }>;
+  };
+  const allowedHosts = new Set(["huggingface.co", "download.moonshine.ai"]);
+  for (const model of manifest.models) {
+    const entry = catalogModel(model.id);
+    expect(entry).toBeDefined();
+    expect(entry).toMatchObject({
+      id: model.id,
+      name: model.name,
+      version: model.version,
+      languages: model.languages,
+      detectsLanguage: model.detects_language,
+      license: model.license,
+      attribution: model.attribution,
+    });
+    expect(
+      entry!.files.map((file) => ({
+        name: file.name,
+        url: file.url,
+        sha256: file.sha256,
+        sizeBytes: file.sizeBytes,
+        mediaType: file.mediaType,
+      })),
+    ).toEqual(
+      model.files.map((file) => ({
+        name: file.name,
+        url: file.url,
+        sha256: file.sha256,
+        sizeBytes: file.size_bytes,
+        mediaType: file.media_type,
+      })),
+    );
+  }
+
+  const tinyConfig = JSON.parse(
+    await Bun.file(new URL("../../../config/tinyasr-models.json", import.meta.url)).text(),
+  ) as {
+    source: { model_repository: string; model_commit: string; license: string };
+    shared: Array<{
+      name: string;
+      archive: string;
+      url: string;
+      sha256: string;
+      size_bytes: number;
+      runtime_sha256: string;
+      runtime_size_bytes: number;
+    }>;
+    packs: Array<{
+      id: string;
+      file: string;
+      archive: string;
+      url: string;
+      sha256: string;
+      size_bytes: number;
+      runtime_sha256: string;
+      runtime_size_bytes: number;
+      languages: string[];
+    }>;
+  };
+  expect(tinyConfig.source.model_commit.startsWith("0b8ad96")).toBe(true);
+  const tiny = catalogModel("tinyasr");
+  expect(tiny).toBeDefined();
+  expect(tiny!.version).toContain(tinyConfig.source.model_commit);
+  expect(tiny!.files).toHaveLength(tinyConfig.shared.length + tinyConfig.packs.length);
+  for (const artifact of [...tinyConfig.shared, ...tinyConfig.packs]) {
+    const name = "name" in artifact ? artifact.name : artifact.file;
+    const file = tiny!.files.find((entry) => entry.name === name);
+    expect(file).toBeDefined();
+    expect(file).toMatchObject({
+      name,
+      downloadName: artifact.archive,
+      url: artifact.url,
+      sha256: artifact.sha256,
+      sizeBytes: artifact.size_bytes,
+      compression: "gzip",
+      runtimeSha256: artifact.runtime_sha256,
+      runtimeSizeBytes: artifact.runtime_size_bytes,
+    });
+    expect(file!.url.startsWith(tinyConfig.source.model_repository)).toBe(true);
+  }
+  const silero = tiny!.files.find((file) => file.name === "silero_vad.onnx")!;
+  expect(catalogAssetLicense(tiny!, silero)).toEqual({
+    license: "MIT",
+    attribution: "Silero VAD (MIT).",
+  });
+  const english = tiny!.files.find((file) => file.name === "en-ru-uk.tzf")!;
+  expect(catalogAssetLicense(tiny!, english).license).toBe("Apache-2.0");
+  expect(catalogAssetLicense(tiny!, english).attribution).toContain("YODAS v3");
+  const pinnedEnglish = PINNED_MODEL_FILES["tinyasr"]!.find(
+    (file) => file.name === "en-ru-uk.tzf",
+  )!;
+  expect(pinnedEnglish).toMatchObject({
+    compression: "gzip",
+    sha256: english.runtimeSha256,
+    sizeBytes: english.runtimeSizeBytes,
+    downloadName: "en-ru-uk.tzf.gz",
+    downloadSha256: english.sha256,
+    downloadSizeBytes: english.sizeBytes,
+  });
+
+  for (const entry of MODEL_CATALOG) {
+    expect(entry.license.length).toBeGreaterThan(0);
+    expect(entry.attribution.length).toBeGreaterThan(0);
+    for (const file of entry.files) {
+      const url = new URL(file.url);
+      expect(url.protocol).toBe("https:");
+      expect(allowedHosts.has(url.hostname)).toBe(true);
+      expect(file.url).not.toMatch(/raw\.githubusercontent\.com|jsdelivr|(^|\/)(main|master)(\/|$)/i);
+      expect(file.sha256).toMatch(/^[0-9a-f]{64}$/);
+      expect(file.sizeBytes).toBeGreaterThan(0);
+      if (url.hostname === "huggingface.co") {
+        expect(url.pathname).toMatch(/^\/[^/]+\/[^/]+\/resolve\/[0-9a-f]{40}\//);
+      }
+    }
+  }
+});
+
+test("direct resolver verifies compressed and unpacked tinyasr assets and caches", async () => {
+  const raw = new TextEncoder().encode("unpacked tinyasr pack bytes");
+  const gz = new Uint8Array(Bun.gzipSync(raw));
+  const entry = modelEntry("test-gzip", [
+    {
+      name: "pack.tzf",
+      downloadName: "pack.tzf.gz",
+      url: "https://models.example/pack.tzf.gz",
+      sha256: await sha256Of(gz),
+      sizeBytes: gz.length,
+      mediaType: "application/octet-stream",
+      compression: "gzip",
+      runtimeSha256: await sha256Of(raw),
+      runtimeSizeBytes: raw.length,
+    },
+  ]);
+  const fakeCaches = installFakeCaches();
+  try {
+    let requests = 0;
+    const resolver = createDirectAssetResolver("test-gzip", {
+      cacheName: "test-gzip-cache",
+      catalog: [entry],
+      fetch: (async () => {
+        requests += 1;
+        return new Response(gz, {
+          status: 200,
+          headers: { "content-length": String(gz.length) },
+        });
+      }) as unknown as typeof fetch,
+    });
+    expect(await resolver.url("pack.tzf")).toBe("https://models.example/pack.tzf.gz");
+    expect(await resolver.url("pack.tzf.gz")).toBe("https://models.example/pack.tzf.gz");
+    const progress: Array<[number, number | undefined]> = [];
+    const bytes = new Uint8Array(
+      await resolver.bytes!("pack.tzf", {
+        onProgress: (loaded, total) => progress.push([loaded, total]),
+      }),
+    );
+    expect(bytes).toEqual(raw);
+    expect(progress.length).toBeGreaterThan(0);
+    expect(progress.every(([, total]) => total === raw.length)).toBe(true);
+    expect(progress.at(-1)).toEqual([raw.length, raw.length]);
+    const cached = new Uint8Array(await resolver.bytes!("pack.tzf"));
+    expect(cached).toEqual(raw);
+    expect(requests).toBe(1);
+
+    const badCompressed = modelEntry("bad-compressed", [
+      { ...entry.files[0]!, sha256: "0".repeat(64) },
+    ]);
+    const compressedError = await captureError(
+      createDirectAssetResolver("bad-compressed", {
+        cache: false,
+        catalog: [badCompressed],
+        fetch: (async () => new Response(gz, { status: 200 })) as unknown as typeof fetch,
+      }).bytes!("pack.tzf"),
+    );
+    expect(compressedError).toBeInstanceOf(ModelAssetError);
+    expect((compressedError as ModelAssetError).code).toBe("checksum_mismatch");
+    expect((compressedError as Error).message).toContain("model asset checksum mismatch");
+
+    const badRuntime = modelEntry("bad-runtime", [
+      { ...entry.files[0]!, runtimeSha256: "f".repeat(64) },
+    ]);
+    const unpackedError = await captureError(
+      createDirectAssetResolver("bad-runtime", {
+        cache: false,
+        catalog: [badRuntime],
+        fetch: (async () => new Response(gz, { status: 200 })) as unknown as typeof fetch,
+      }).bytes!("pack.tzf"),
+    );
+    expect(unpackedError).toBeInstanceOf(ModelAssetError);
+    expect((unpackedError as ModelAssetError).code).toBe("checksum_mismatch");
+    expect((unpackedError as Error).message).toContain("unpacked checksum mismatch");
+  } finally {
+    fakeCaches.restore();
+  }
+});
+
+test("direct resolver gives clear 404, hash, offline, and cancellation errors", async () => {
+  const raw = new TextEncoder().encode("model bytes");
+  const url = "https://models.example/model.bin";
+  const entry = modelEntry("direct-test", [
+    {
+      name: "model.bin",
+      url,
+      sha256: await sha256Of(raw),
+      sizeBytes: raw.length,
+      mediaType: "application/octet-stream",
+    },
+  ]);
+
+  const notFound = await captureError(
+    createDirectAssetResolver("direct-test", {
+      cache: false,
+      catalog: [entry],
+      fetch: (async () => new Response("missing", { status: 404 })) as unknown as typeof fetch,
+    }).bytes!("model.bin"),
+  );
+  expect(notFound).toBeInstanceOf(ModelAssetError);
+  expect(notFound).toMatchObject({ code: "not_found", status: 404 });
+  expect((notFound as Error).message).toContain("not found (HTTP 404)");
+
+  const tampered = raw.slice();
+  tampered[0] = tampered[0]! ^ 0xff;
+  const wrongHash = await captureError(
+    createDirectAssetResolver("direct-test", {
+      cache: false,
+      catalog: [entry],
+      fetch: (async () => new Response(tampered, { status: 200 })) as unknown as typeof fetch,
+    }).bytes!("model.bin"),
+  );
+  expect(wrongHash).toBeInstanceOf(ModelAssetError);
+  expect((wrongHash as ModelAssetError).code).toBe("checksum_mismatch");
+  expect((wrongHash as Error).message).toContain("checksum mismatch");
+
+  let oversizedCancelled = false;
+  const oversizedStream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array(raw.length + 16));
+    },
+    cancel() {
+      oversizedCancelled = true;
+    },
+  });
+  const oversized = await captureError(
+    createDirectAssetResolver("direct-test", {
+      cache: false,
+      catalog: [entry],
+      fetch: (async () => new Response(oversizedStream, { status: 200 })) as unknown as typeof fetch,
+    }).bytes!("model.bin"),
+  );
+  expect(oversized).toBeInstanceOf(ModelAssetError);
+  expect((oversized as ModelAssetError).code).toBe("size_mismatch");
+  expect(oversizedCancelled).toBe(true);
+
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  try {
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: { onLine: false },
+    });
+    let offlineRequests = 0;
+    const offline = await captureError(
+      createDirectAssetResolver("direct-test", {
+        cache: false,
+        catalog: [entry],
+        fetch: (async () => {
+          offlineRequests += 1;
+          return new Response(raw, { status: 200 });
+        }) as unknown as typeof fetch,
+      }).bytes!("model.bin"),
+    );
+    expect(offline).toBeInstanceOf(ModelAssetError);
+    expect((offline as ModelAssetError).code).toBe("offline");
+    expect((offline as Error).message).toContain("offline");
+    expect(offlineRequests).toBe(0);
+
+    const offlineCache = installFakeCaches();
+    try {
+      offlineCache.store.set(url, new Response(raw, { status: 200 }));
+      let cachedFetchCount = 0;
+      const cached = await createDirectAssetResolver("direct-test", {
+        cacheName: "offline-cache",
+        catalog: [entry],
+        fetch: (async () => {
+          cachedFetchCount += 1;
+          return new Response(raw, { status: 200 });
+        }) as unknown as typeof fetch,
+      }).bytes!("model.bin");
+      expect(new Uint8Array(cached)).toEqual(raw);
+      expect(cachedFetchCount).toBe(0);
+    } finally {
+      offlineCache.restore();
+    }
+  } finally {
+    if (originalNavigator === undefined) Reflect.deleteProperty(globalThis, "navigator");
+    else Object.defineProperty(globalThis, "navigator", originalNavigator);
+  }
+
+  const controller = new AbortController();
+  const pending = createDirectAssetResolver("direct-test", {
+    cache: false,
+    catalog: [entry],
+    fetch: ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () =>
+          reject(new DOMException("aborted", "AbortError")),
+        );
+      })) as unknown as typeof fetch,
+  }).bytes!("model.bin", { signal: controller.signal });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  controller.abort();
+  const cancelled = await captureError(pending);
+  expect((cancelled as { name?: string }).name).toBe("AbortError");
+});
+
+test("direct resolver retries 429 politely, recommends a mirror, and falls back to mirrors", async () => {
+  const raw = new TextEncoder().encode("model bytes");
+  const url = "https://models.example/model.bin";
+  const entry = modelEntry("rate-test", [
+    {
+      name: "model.bin",
+      url,
+      sha256: await sha256Of(raw),
+      sizeBytes: raw.length,
+      mediaType: "application/octet-stream",
+    },
+  ]);
+  const sleeps: number[] = [];
+  let attempts = 0;
+  const retryResolver = createDirectAssetResolver("rate-test", {
+    cache: false,
+    catalog: [entry],
+    sleep: async (ms) => {
+      sleeps.push(ms);
+    },
+    fetch: (async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        return new Response("slow down", {
+          status: 429,
+          headers: { "retry-after": "0" },
+        });
+      }
+      return new Response(raw, { status: 200 });
+    }) as unknown as typeof fetch,
+  });
+  expect(new Uint8Array(await retryResolver.bytes!("model.bin"))).toEqual(raw);
+  expect(attempts).toBe(2);
+  expect(sleeps).toEqual([0]);
+
+  let exhaustedAttempts = 0;
+  const exhaustedSleeps: number[] = [];
+  const exhausted = await captureError(
+    createDirectAssetResolver("rate-test", {
+      cache: false,
+      catalog: [entry],
+      maxRetries: 2,
+      retryDelayMs: 1000,
+      sleep: async (ms) => {
+        exhaustedSleeps.push(ms);
+      },
+      fetch: (async () => {
+        exhaustedAttempts += 1;
+        return new Response("slow down", {
+          status: 429,
+          headers: { "retry-after": "1" },
+        });
+      }) as unknown as typeof fetch,
+    }).bytes!("model.bin"),
+  );
+  expect(exhausted).toBeInstanceOf(ModelAssetError);
+  expect(exhausted).toMatchObject({ code: "rate_limited", status: 429 });
+  expect((exhausted as Error).message).toContain("rate limited (HTTP 429)");
+  expect((exhausted as Error).message).toContain("mirror");
+  expect(exhaustedAttempts).toBe(3);
+  expect(exhaustedSleeps).toEqual([1000, 1000]);
+
+  const mirrorCalls: string[] = [];
+  const mirrorResolver = createDirectAssetResolver("rate-test", {
+    cache: false,
+    catalog: [entry],
+    baseUrl: ["https://bad-mirror.example/files", "https://good-mirror.example/files/{file}"],
+    fetch: (async (input: RequestInfo | URL) => {
+      mirrorCalls.push(String(input));
+      if (String(input).startsWith("https://bad-mirror.example/")) {
+        throw new TypeError("blocked host");
+      }
+      return new Response(raw, { status: 200 });
+    }) as unknown as typeof fetch,
+  });
+  expect(new Uint8Array(await mirrorResolver.bytes!("model.bin"))).toEqual(raw);
+  expect(mirrorCalls).toEqual([
+    "https://bad-mirror.example/files/model.bin",
+    "https://good-mirror.example/files/model.bin",
+  ]);
+
+  const fallbackCalls: string[] = [];
+  const fallbackResolver = createDirectAssetResolver("rate-test", {
+    cache: false,
+    catalog: [entry],
+    mirrors: ["https://mirror.example/files"],
+    fetch: (async (input: RequestInfo | URL) => {
+      fallbackCalls.push(String(input));
+      if (String(input) === url) return new Response("missing", { status: 404 });
+      return new Response(raw, { status: 200 });
+    }) as unknown as typeof fetch,
+  });
+  expect(new Uint8Array(await fallbackResolver.bytes!("model.bin"))).toEqual(raw);
+  expect(fallbackCalls).toEqual([url, "https://mirror.example/files/model.bin"]);
+});
+
+test("direct resolver applies custom mirrors to every catalog model and file", async () => {
+  for (const model of MODEL_CATALOG) {
+    const resolver = createDirectAssetResolver(model.id, {
+      baseUrl: "https://mirror.example/sap-models",
+      cache: false,
+      fetch: (async () => new Response("unused", { status: 500 })) as unknown as typeof fetch,
+    });
+    for (const file of model.files) {
+      const downloadName = file.downloadName ?? file.name;
+      const expected = `https://mirror.example/sap-models/${encodeURIComponent(downloadName)}`;
+      expect(await resolver.url(file.name)).toBe(expected);
+      if (file.downloadName !== undefined) {
+        expect(await resolver.url(file.downloadName)).toBe(expected);
+      }
+    }
+  }
+});
+
+test("direct resolver handles cache quota, no-network cache hits, and opt-in persistence", async () => {
+  const raw = new TextEncoder().encode("model bytes");
+  const url = "https://models.example/quota.bin";
+  const entry = modelEntry("quota-test", [
+    {
+      name: "quota.bin",
+      url,
+      sha256: await sha256Of(raw),
+      sizeBytes: raw.length,
+      mediaType: "application/octet-stream",
+    },
+  ]);
+  const quotaCache = installFakeCaches({ failPut: true });
+  try {
+    const bytes = await createDirectAssetResolver("quota-test", {
+      cacheName: "quota-cache",
+      catalog: [entry],
+      fetch: (async () => new Response(raw, { status: 200 })) as unknown as typeof fetch,
+    }).bytes!("quota.bin");
+    expect(new Uint8Array(bytes)).toEqual(raw);
+  } finally {
+    quotaCache.restore();
+  }
+
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  let persistCalls = 0;
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      onLine: true,
+      storage: {
+        persist: async () => {
+          persistCalls += 1;
+          return true;
+        },
+      },
+    },
+  });
+  try {
+    const baseOptions = {
+      cache: false,
+      catalog: [entry],
+      fetch: (async () => new Response(raw, { status: 200 })) as unknown as typeof fetch,
+    };
+    await createDirectAssetResolver("quota-test", baseOptions).bytes!("quota.bin");
+    expect(persistCalls).toBe(0);
+    const persistent = createDirectAssetResolver("quota-test", {
+      ...baseOptions,
+      persist: true,
+    });
+    await persistent.bytes!("quota.bin");
+    await persistent.bytes!("quota.bin");
+    expect(persistCalls).toBe(1);
+    expect(await requestPersistentModelStorage()).toBe(true);
+    expect(persistCalls).toBe(2);
+  } finally {
+    if (originalNavigator === undefined) Reflect.deleteProperty(globalThis, "navigator");
+    else Object.defineProperty(globalThis, "navigator", originalNavigator);
+  }
+});
+
+test("direct downloads send no credentials or custom headers; proxy keeps authentication", async () => {
+  const raw = new TextEncoder().encode("model bytes");
+  const entry = modelEntry("credential-test", [
+    {
+      name: "model.bin",
+      url: "https://models.example/model.bin",
+      sha256: await sha256Of(raw),
+      sizeBytes: raw.length,
+      mediaType: "application/octet-stream",
+    },
+  ]);
+  const directCalls: RequestInit[] = [];
+  const direct = createDirectAssetResolver("credential-test", {
+    cache: false,
+    catalog: [entry],
+    fetch: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      directCalls.push(init ?? {});
+      return new Response(raw, { status: 200 });
+    }) as unknown as typeof fetch,
+    credentials: { getAccessToken: async () => "secret-token" },
+    headers: { Authorization: "Bearer secret-token", "X-Custom": "secret" },
+  } as never);
+  await direct.bytes!("model.bin");
+  expect(directCalls).toHaveLength(1);
+  expect(directCalls[0]).toMatchObject({ credentials: "omit", mode: "cors" });
+  expect(directCalls[0]?.headers).toBeUndefined();
+  expect(JSON.stringify(directCalls[0])).not.toContain("secret");
+
+  const proxyCalls: Array<{ input: RequestInfo | URL; init?: RequestInit }> = [];
+  const proxy = createProxyAssetResolver("https://sap.test/", "model-id", {
+    cache: false,
+    credentials: { getAccessToken: async () => "secret-token" },
+    headers: { "X-Custom": "secret" },
+    fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      proxyCalls.push({ input, init });
+      return new Response(raw, { status: 200 });
+    }) as unknown as typeof fetch,
+  });
+  await proxy.bytes!("model.bin", {
+    expectedSha256: await sha256Of(raw),
+    expectedSize: raw.length,
+  });
+  expect(proxyCalls).toHaveLength(1);
+  expect(String(proxyCalls[0]!.input)).toBe(
+    "https://sap.test/v1/models/model-id/files/model.bin",
+  );
+  const headers = new Headers(proxyCalls[0]!.init?.headers);
+  expect(headers.get("authorization")).toBe("Bearer secret-token");
+  expect(headers.get("x-custom")).toBe("secret");
+
+  const proxyNotFound = await captureError(
+    createProxyAssetResolver("https://sap.test/", "model-id", {
+      cache: false,
+      fetch: (async () => new Response("missing", { status: 404 })) as unknown as typeof fetch,
+    }).bytes!("model.bin"),
+  );
+  expect(proxyNotFound).toBeInstanceOf(Error);
+  expect(proxyNotFound).not.toBeInstanceOf(ModelAssetError);
+  expect((proxyNotFound as Error).name).toBe("Error");
+  expect((proxyNotFound as Error).message).toBe(
+    "model asset model-id/model.bin request failed with HTTP 404",
+  );
+});
+
+test("custom local models load lazily without direct catalog entries", async () => {
+  let loaded = 0;
+  const custom: LocalModelDescriptor = {
+    id: "custom-model",
+    name: "Custom Model",
+    languages: ["en"],
+    detectsLanguage: false,
+    license: "MIT",
+    capabilities: { streaming: false },
+    load: async () => {
+      loaded += 1;
+      return {
+        async *transcribe() {
+          yield { text: "custom", startMs: 0, endMs: 100, final: true };
+        },
+      };
+    },
+  };
+  const session = new LocalTranscriptionSession({
+    registry: new LocalModelRegistry([custom]),
+    modelId: custom.id,
+  });
+  await session.transcribeFrames(
+    (async function* () {
+      yield {
+        samples: Float32Array.of(0.1),
+        sampleRate: 16_000 as const,
+        startMs: 0,
+        endMs: 100,
+        streamId: 0,
+        channelIndex: 0,
+      };
+    })(),
+  );
+  expect(loaded).toBe(1);
+
+  const usingAssets: LocalModelDescriptor = {
+    ...custom,
+    id: "custom-assets",
+    load: async (context) => {
+      await context.assets.url("asset.bin");
+      throw new Error("unreachable");
+    },
+  };
+  const fallback: LocalModelDescriptor = {
+    ...custom,
+    id: "cactus-whistle",
+    load: async () => {
+      throw new Error("fallback failed");
+    },
+  };
+  await expect(
+    new LocalTranscriptionSession({
+      registry: new LocalModelRegistry([fallback, usingAssets]),
+      modelId: usingAssets.id,
+    }).load(),
+  ).rejects.toThrow("unknown direct-download model 'custom-assets'");
 });

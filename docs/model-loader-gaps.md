@@ -1,8 +1,8 @@
 # On-device model loaders
 
-Status: **built-in loaders pinned and implemented; real inference is tested in Chromium and measured across Chromium, Firefox, and WebKit, including a CPU-throttled older-phone proxy. Physical mobile hardware is still unmeasured.**
+Status: **built-in loaders pinned and implemented; direct public-host downloads are catalog-driven; real inference is tested in Chromium and measured across Chromium, Firefox, and WebKit, including a CPU-throttled older-phone proxy. Physical mobile hardware is still unmeasured.**
 
-The SDK has capture-to-draft wiring, committed-range gating, automatic server fallback, a high-level live recording controller, server-proxied model assets, and three built-in runtime adapters pinned to published browser packages. The shipped manifest is `config/on-device-models.json`.
+The SDK has capture-to-draft wiring, committed-range gating, automatic server fallback, a high-level live recording controller, direct public-host and server-proxied model assets, and three built-in runtime adapters pinned to published browser packages. The shipped manifests are `config/on-device-models.json` and `config/tinyasr-models.json`.
 
 ## Pinned packages and runtime APIs
 
@@ -56,15 +56,35 @@ Manifest schema:
 }
 ```
 
-Start the server with `SAP_MODEL_MANIFEST=config/on-device-models.json SAP_MODEL_CACHE_DIR=/var/cache/sap-models`. The manifest is data-only, so updating a model revision does not require an SDK change; update the matching `PINNED_MODEL_FILES` entries in `packages/sap-client-sdk/src/local.ts` when the client should verify new hashes/byte counts. The server downloads each upstream file once, verifies SHA-256 and size, caches it, and serves range requests with ETags.
+Start the server with `SAP_MODEL_MANIFEST=config/on-device-models.json SAP_MODEL_CACHE_DIR=/var/cache/sap-models`. The manifest is data-only, so updating a model revision does not require a server code change. The server downloads each upstream file once, verifies SHA-256 and size, caches it, and serves range requests with ETags.
+
+The SDK model catalog is generated from both JSON configs into `packages/sap-client-sdk/src/model-catalog.generated.ts`; do not edit it by hand. After changing either config, run `bun run generate:models` in `packages/sap-client-sdk`. `PINNED_MODEL_FILES` and built-in model metadata in `local.ts` are derived from that generated catalog, and the unit tests fail if the generated file or metadata drifts from the JSON configs. The tinyasr catalog pins Hugging Face commit `0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239`, includes `tinylid.bin`, and records both compressed archive and unpacked runtime SHA-256/sizes. Hugging Face's gzip bytes differ from GitHub's for 16 of the older tinyasr archives; both sides' runtime hashes were verified equal and the catalog stores the verified HF download values.
 
 ## Download, cache, and load UX
 
-- `createProxyAssetResolver` streams response bodies and reports per-file progress; `downloadModelAssets` aggregates progress across all files as `ModelDownloadProgress` (`fraction`, `bytesLoaded`, `bytesTotal`, `filesLoaded`, `filesTotal`).
-- `AbortSignal` passed via `LocalProviderOptions.signal` or loader options cancels in-flight downloads and checks aborts between chunks/files.
-- Verified model files are stored in Cache Storage (`sap-models-v1` by default, override with `cacheName` or disable with `cache: false`). Cached entries are re-verified against expected SHA-256/size before reuse; corrupt entries are evicted and refetched.
+- `createProxyAssetResolver` streams response bodies from a sap server, authenticates with the configured credentials/headers, and reports per-file progress; `downloadModelAssets` aggregates progress across all files as `ModelDownloadProgress` (`fraction`, `bytesLoaded`, `bytesTotal`, `filesLoaded`, `filesTotal`).
+- `createDirectAssetResolver(modelId, options)` downloads the same pinned catalog files straight from public hosts without a sap server. It sends no sap credentials or custom headers (`credentials: "omit"`), supports `baseUrl` (a string or ordered base URLs) and fallback `mirrors` (with an optional `{file}` placeholder), and defaults to the generated catalog. Custom mirror base URLs receive `<base>/<url-encoded file>` where the file is the gzip archive name for compressed assets.
+- Gzip tinyasr assets verify the downloaded archive's SHA-256 and size, unpack it with `DecompressionStream("gzip")`, then verify the unpacked runtime SHA-256 and size before returning the unpacked bytes. `.bytes()` accepts either the runtime or archive filename; `.url()` returns the pinned archive URL or mirror URL.
+- HTTP 429 responses retry politely (respecting `Retry-After` or capped exponential backoff, three retries by default) and the final error suggests configuring a mirror. Clear `ModelAssetError` codes cover 404, checksum/size mismatch, offline start, rate limiting, network failures, decompression failures, and unknown assets; cancellation rejects with `AbortError`.
+- `AbortSignal` passed via `LocalProviderOptions.signal` or loader options cancels in-flight downloads, retry sleeps, and checks aborts between chunks/files.
+- Verified model files are stored in Cache Storage (`sap-models-v1` by default, override with `cacheName` or disable with `cache: false`). Direct downloads key the cache by the canonical pinned URL so switching mirrors still reuses verified bytes; cached entries are re-verified against expected SHA-256/size before reuse, and corrupt entries are evicted and refetched. A cached file works offline with no network requests.
+- Cache Storage failures, quota rejection, and unavailable Cache Storage are non-fatal: loading continues over the network (or uses the downloaded bytes for the current call). Calling `requestPersistentModelStorage()` or passing `persist: true` to a resolver opts in to `navigator.storage.persist()`; it is not called by default. Explicit cache eviction/usage UI is not implemented; browsers manage quota.
 - Client-side checksum/size verification runs before bytes are passed to any built-in runtime in addition to the server proxy's verification.
-- Cache Storage failures, quota rejection, and unavailable Cache Storage are non-fatal: loading continues over the network. Explicit cache eviction/usage UI is not implemented; browsers manage quota.
+- Licence and attribution text is readable from the catalog via `MODEL_CATALOG`, `catalogModel(id)`, `catalogAsset(modelId, path)`, and `catalogAssetLicense(model, asset)`. tinyasr packs, `tinylid`, and `tinypar` are Apache-2.0; per-file overrides record Silero VAD as MIT. The catalog is intentionally generic (`files`, compression/runtime metadata, licence/attribution) so later audio/TTS models can reuse it.
+
+### Host visibility, CORS, and Content Security Policy
+
+Direct downloads fetch from `huggingface.co` (which redirects large files to `*.hf.co` CDN/Xet hosts) and `download.moonshine.ai`, or from custom mirrors. **Those model hosts can see the user's IP address and request metadata** (file name, timing, user agent). Use `createProxyAssetResolver` or a self-hosted mirror if that is not acceptable.
+
+For pages using a Content Security Policy, allow the download hosts in `connect-src`, for example:
+
+```text
+connect-src 'self' https://huggingface.co https://*.hf.co https://download.moonshine.ai https://mirror.example
+```
+
+Include any custom mirror origin and both the HF origin and redirect CDN origin (`*.hf.co`). The model runtime packages (for example Moonshine/Parakeet) may also need their own script/WASM/worker allowances; CSP does not need to allow the hosts that `createProxyAssetResolver` serves from if only the proxy is used.
+
+Public hosts and mirrors must serve CORS headers (`Access-Control-Allow-Origin: *` or the page origin) and expose `Content-Length`; exposing `Retry-After` lets browsers honor rate-limit hints. Direct fetch uses CORS mode, so it works on pages both with and without `Cross-Origin-Opener-Policy` / `Cross-Origin-Embedder-Policy` isolation headers; the browser test suite covers both modes in Chromium, Firefox, and WebKit.
 
 ## Language and model selection
 
@@ -84,6 +104,8 @@ Unit tests cover loader API wiring and model file lists with injected runtimes, 
 - real Moonshine Tiny and Small inference with pinned weights and expected transcript text;
 - real Parakeet v3 inference with pinned weights and expected transcript text;
 - a real built-in loader failure falling back to server live transcription.
+
+`packages/sap-client-sdk/tests/browser/direct-assets.spec.ts` runs in Chromium, Firefox, and WebKit and covers direct cross-origin downloads with and without COOP/COEP, gzip unpacking, cache/offline reuse with no network, custom mirrors for every catalog model, wrong-hash/404/429/cancellation errors, and licence metadata. Set `SAP_TEST_PUBLIC_MODELS=1` to also download real pinned files from Hugging Face and `download.moonshine.ai` directly (small Moonshine config, Parakeet vocab, and gzipped tinyasr Silero VAD).
 
 The real-inference tests are gated on downloaded pinned model files to keep CI light.
 Download the pinned files from `config/on-device-models.json` into directories, then
@@ -136,5 +158,6 @@ mobile memory bandwidth or GPU availability.
 ## Remaining unverified work
 
 - **Physical older phones**: load time, real-time factor, and peak memory have not been measured on a Galaxy S10-class device or mobile Chromium/Firefox/WebKit. Desktop browsers and a 4x CPU-throttled Chromium proxy are measured above; real-device memory bandwidth, thermals, and WebGPU availability are not modelled.
+- **Full-size public-host downloads**: the gated public-host browser test downloads small pinned files from both hosts in all three browsers, but full Cactus Whistle/Moonshine/Parakeet/tinyasr-pack downloads from the public CDN and real inference through the direct resolver remain manual/device validation items; automated real-inference tests still use local pinned files through the mock server.
 - **WebGPU Parakeet**: real Parakeet inference was exercised with the WASM backend only; WebGPU execution has not been validated against real weights.
 - **Per-browser capture/runtime tuning**: lag-based fallback thresholds may need adjustment once real mobile load/inference timings are available.

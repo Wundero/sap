@@ -61,6 +61,16 @@ def write_fixture(root: Path, files: dict[str, bytes]):
 
 
 class FetchTinyAsrPacksTests(unittest.TestCase):
+    def test_bundled_catalog_accepts_tinylid_shared_asset(self):
+        catalog = fetch.load_catalog(fetch.ROOT / "config" / "tinyasr-models.json")
+        self.assertTrue(
+            any(
+                entry["name"] == "tinylid.bin"
+                and entry["archive"] == "tinylid.bin.gz"
+                for entry in catalog["shared"]
+            )
+        )
+
     def test_empty_selection_downloads_nothing(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

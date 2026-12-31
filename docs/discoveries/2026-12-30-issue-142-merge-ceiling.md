@@ -9,7 +9,11 @@
   punctuation/number format differences are not errors), counts substitutions,
   deletions and insertions separately, aggregates by domain/language and language
   (for per-language decisions), and reports model disagreement plus how often
-  each model is right/solely right when models disagree.
+  each model is right/solely right when models disagree. Declared per-model
+  language support excludes unsupported groups from scoring/oracles without
+  counting them as missing; tuning eligibility is computed per language from its
+  contributing items, and blocked items/languages are reported. Text output
+  renders session-bootstrap system intervals and paired WER-difference intervals.
 - The study was pre-registered in `docs/merge-ceiling-preregistration.md` at
   commit `1ff428e` before running the tool: build #143 only if the oracle merge
   has at least 20% fewer errors than the best single model, per language; only
@@ -58,14 +62,14 @@ interval in percentage points.
 
 | Language | qwen3 | parakeet | whisper | consensus (ROVER) | best single | oracle qwen+parakeet | oracle qwen+whisper | oracle parakeet+whisper | oracle all 3 |
 |---|---|---|---|---|---|---|---|---|---|
-| en (7 sessions) | 27/197 (11/16/0), 13.71% [0.00, 41.01] | 15/197 (14/0/1), 7.61% [0.29, 19.02] | 76/197 (9/66/1), 38.58% [12.35, 57.01] | 27/197 (11/15/1), 13.71% [1.68, 39.68] | parakeet 7.61% | 9/197 (9/0/0), 4.57%, -40.00% | 24/197 (8/16/0), 12.18%, -60.00% | 10/197 (9/0/1), 5.08%, -33.33% | 8/197 (8/0/0), 4.06% [0.00, 9.94], 46.67% fewer errors, -3.55 pp [-8.70, -0.44] |
-| es (4 sessions) | 4/98 (4/0/0), 4.08% [1.56, 6.25] | 19/98 (3/16/0), 19.39% [2.00, 62.50] | 18/98 (6/12/0), 18.37% [2.00, 58.75] | 13/98 (13/0/0), 13.27% [2.00, 40.00] | qwen3 4.08% | 3/98 (3/0/0), 3.06%, 25.00% | 3/98 (3/0/0), 3.06%, 25.00% | 18/98 (6/12/0), 18.37%, -350.00% | 3/98 (3/0/0), 3.06% [1.25, 4.88], 25.00% fewer errors, -1.02 pp [-2.68, 0.00] |
-| fr (4 sessions) | 5/140 (4/1/0), 3.57% [0.73, 6.25] | 48/140 (8/40/0), 34.29% [3.28, 78.71] | 42/140 (15/27/0), 30.00% [2.19, 70.32] | 3/140 (3/0/0), 2.14% [0.00, 5.59] | qwen3 3.57% | 3/140 (3/0/0), 2.14%, 40.00% | 3/140 (3/0/0), 2.14%, 40.00% | 39/140 (12/27/0), 27.86%, -680.00% | 3/140 (3/0/0), 2.14% [0.00, 5.59], 40.00% fewer errors, -1.43 pp [-3.28, 0.00] |
+| en (7 sessions) | 27/197 (11/16/0), 13.71% [0.00, 41.01] | 15/197 (14/0/1), 7.61% [0.29, 19.02] | 76/197 (9/66/1), 38.58% [12.35, 57.01] | 27/197 (11/15/1), 13.71% [1.68, 39.68] | parakeet 7.61% | 9/197 (9/0/0), 4.57%, +40.00% | 24/197 (8/16/0), 12.18%, -60.00% | 10/197 (9/0/1), 5.08%, +33.33% | 8/197 (8/0/0), 4.06% [0.00, 9.94], +46.67% fewer errors, -3.55 pp [-8.70, -0.44] |
+| es (4 sessions) | 4/98 (4/0/0), 4.08% [1.56, 6.25] | 19/98 (3/16/0), 19.39% [2.00, 62.50] | 18/98 (6/12/0), 18.37% [2.00, 58.75] | 13/98 (13/0/0), 13.27% [2.00, 40.00] | qwen3 4.08% | 3/98 (3/0/0), 3.06%, +25.00% | 3/98 (3/0/0), 3.06%, +25.00% | 18/98 (6/12/0), 18.37%, -350.00% | 3/98 (3/0/0), 3.06% [1.25, 4.88], +25.00% fewer errors, -1.02 pp [-2.68, 0.00] |
+| fr (4 sessions) | 5/140 (4/1/0), 3.57% [0.73, 6.25] | 48/140 (8/40/0), 34.29% [3.28, 78.71] | 42/140 (15/27/0), 30.00% [2.19, 70.32] | 3/140 (3/0/0), 2.14% [0.00, 5.59] | qwen3 3.57% | 3/140 (3/0/0), 2.14%, +40.00% | 3/140 (3/0/0), 2.14%, +40.00% | 39/140 (12/27/0), 27.86%, -680.00% | 3/140 (3/0/0), 2.14% [0.00, 5.59], +40.00% fewer errors, -1.43 pp [-3.28, 0.00] |
 
 Negative oracle reductions vs best single happen only for a pair that excludes
 the best single model (for example `qwen3+whisper` on en vs parakeet); each
 oracle is always at least as good as its own constituent models. The all-3 oracle
-meets the 20% rule on the pilot for en (46.67%), es (25.00%) and fr (40.00%).
+meets the 20% rule on the pilot for en (+46.67%), es (+25.00%) and fr (+40.00%).
 
 Disagreement on reference tokens (all three individual models):
 
@@ -87,11 +91,11 @@ estimates; clear read speech and short meetings dominate the pilot.
 
 - **The pilot ceiling does not rule out further work**: on this optimistic oracle
   pilot, all three languages clear the pre-registered 20% error-reduction bar
-  (46.67% en, 25.00% es, 40.00% fr for all three models; qwen3+parakeet alone is
-  40.00%, 25.00%, 40.00%). That supports preparing the definitive #142 study, but
+  (+46.67% en, +25.00% es, +40.00% fr for all three models; qwen3+parakeet alone is
+  +40.00%, +25.00%, +40.00%). That supports preparing the definitive #142 study, but
   does **not** justify implementing #143 yet.
 - **The definitive decision is still open** because every pilot number is
-  `diagnostic_only`: pilot-v3 is acceptance-only, all `test`, tiny (3 language
+  `diagnostic_only`: pilot-v3 is acceptance-only, all `test`, tiny (7
   sessions/197 en tokens, 4/98 es, 4/140 fr), has no real distant/noisy/long
   sessions, and `local-10.json` is a legacy run without recorded allowed uses.
   It also cannot provide per-model speed/GPU memory (no recorded latency and no
@@ -115,11 +119,13 @@ estimates; clear read speech and short meetings dominate the pilot.
 ## Validation
 
 - `cargo fmt -p sap-asr-eval -- --check`
-- `cargo test -p sap-asr-eval --lib` — 143 passed (includes 10 new
+- `cargo test -p sap-asr-eval --lib` — 150 passed (includes 17 new
   merge-ceiling/CLI tests covering oracle disagreement fixes, insertion
-  shortest-count, normalization, mixed-language attribution, shared
-  allowed-use/tuning labels, threshold decisions, sign of the paired interval,
-  and missing-model handling).
+  shortest-count, normalization, mixed-language attribution, unsupported
+  language groups, per-language tuning eligibility/blocked items, single-model
+  diagnostic labeling, three-model pairs/all/disagreement, error breakdowns
+  against `score_item`, rendered intervals/deltas, shared allowed-use/tuning
+  labels, threshold decisions, paired-interval sign, and missing-model handling).
 - `cargo clippy -p sap-asr-eval --all-targets -- -D warnings` — passed (only
   unrelated Cargo manifest lint-inheritance warnings from existing crates).
 - `cargo test -p sap-asr-eval --test e2e_api` could not link locally because the

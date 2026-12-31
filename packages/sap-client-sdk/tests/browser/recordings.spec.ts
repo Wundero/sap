@@ -358,6 +358,25 @@ test.describe("recordings end-to-end (browser)", () => {
     expect(after.sessionCount).toBe(1);
   });
 
+
+  test("React useLocalTranscriber loads, transcribes, and closes on unmount", async ({
+    page,
+  }) => {
+    await page.goto("/react.html");
+    await page.waitForFunction(
+      () => document.querySelector("#hook-status")?.textContent === "ready",
+    );
+    const result = await page.evaluate(async () => {
+      const hook = (window as any).__localTranscriberHook;
+      const output = await hook.transcribe(new Float32Array(1600));
+      return { text: output.text, words: output.words.length, model: hook.transcriber?.modelId };
+    });
+    expect(result).toEqual({ text: "hook text", words: 1, model: "hook-local-model" });
+    await page.evaluate(() => (window as any).__unmountHook());
+    await page.waitForFunction(() => (window as any).__hookCloses === 1);
+    expect(await page.evaluate(() => (window as any).__hookCloses as number)).toBe(1);
+  });
+
   test("local transcription provider gates drafts on committed audio and uses proxy assets", async ({
     page,
   }) => {

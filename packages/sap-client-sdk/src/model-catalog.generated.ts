@@ -310,6 +310,342 @@ export const MODEL_CATALOG: readonly ModelCatalogEntry[] = [
       "zh-Hans",
       "zh-Hant"
     ],
+    "aliases": {
+      "nb": "no-Bokmål",
+      "nn": "no-Nynorsk",
+      "sr-Cyrl": "sr",
+      "az-Latn": "az"
+    },
+    "packs": [
+      {
+        "id": "am",
+        "file": "am.tzf",
+        "languages": [
+          "am"
+        ]
+      },
+      {
+        "id": "ar",
+        "file": "ar.tzf",
+        "languages": [
+          "ar",
+          "ar-EG",
+          "ar-Levantine",
+          "ar-Gulf",
+          "ar-IQ",
+          "ar-MA",
+          "ar-DZ",
+          "ar-TN",
+          "ar-LY",
+          "ar-SD",
+          "ar-YE",
+          "ar-MR"
+        ]
+      },
+      {
+        "id": "be",
+        "file": "be.tzf",
+        "languages": [
+          "be"
+        ]
+      },
+      {
+        "id": "bg-sr-hr-bs-sl-mk",
+        "file": "bg-sr-hr-bs-sl-mk.tzf",
+        "languages": [
+          "bg",
+          "sr",
+          "sr-Latn",
+          "hr",
+          "bs",
+          "sl",
+          "mk"
+        ]
+      },
+      {
+        "id": "bn",
+        "file": "bn.tzf",
+        "languages": [
+          "bn"
+        ]
+      },
+      {
+        "id": "el",
+        "file": "el.tzf",
+        "languages": [
+          "el"
+        ]
+      },
+      {
+        "id": "en-es-it-pt",
+        "file": "en-es-it-pt.tzf",
+        "languages": [
+          "en",
+          "es",
+          "it",
+          "pt"
+        ]
+      },
+      {
+        "id": "en-fa",
+        "file": "en-fa.tzf",
+        "languages": [
+          "en",
+          "fa"
+        ]
+      },
+      {
+        "id": "en-km",
+        "file": "en-km.tzf",
+        "languages": [
+          "en",
+          "km"
+        ]
+      },
+      {
+        "id": "en-ru-uk",
+        "file": "en-ru-uk.tzf",
+        "languages": [
+          "en",
+          "ru",
+          "uk"
+        ]
+      },
+      {
+        "id": "fa",
+        "file": "fa.tzf",
+        "languages": [
+          "fa"
+        ]
+      },
+      {
+        "id": "fr-de",
+        "file": "fr-de.tzf",
+        "languages": [
+          "fr",
+          "de"
+        ]
+      },
+      {
+        "id": "gu-bn-pa-si-or-as",
+        "file": "gu-bn-pa-si-or-as.tzf",
+        "languages": [
+          "gu",
+          "bn",
+          "pa",
+          "si",
+          "or",
+          "as"
+        ]
+      },
+      {
+        "id": "he",
+        "file": "he.tzf",
+        "languages": [
+          "he"
+        ]
+      },
+      {
+        "id": "hi-mr-ur",
+        "file": "hi-mr-ur.tzf",
+        "languages": [
+          "hi",
+          "hi-Deva",
+          "mr",
+          "mr-Deva",
+          "ur"
+        ]
+      },
+      {
+        "id": "hu-fi-et",
+        "file": "hu-fi-et.tzf",
+        "languages": [
+          "hu",
+          "fi",
+          "et"
+        ]
+      },
+      {
+        "id": "id-ms",
+        "file": "id-ms.tzf",
+        "languages": [
+          "id",
+          "ms"
+        ]
+      },
+      {
+        "id": "ja",
+        "file": "ja.tzf",
+        "languages": [
+          "ja",
+          "ja-Hira",
+          "ja-Kana"
+        ]
+      },
+      {
+        "id": "ka-hy",
+        "file": "ka-hy.tzf",
+        "languages": [
+          "ka",
+          "hy"
+        ]
+      },
+      {
+        "id": "kk-ky",
+        "file": "kk-ky.tzf",
+        "languages": [
+          "kk",
+          "ky"
+        ]
+      },
+      {
+        "id": "ko",
+        "file": "ko.tzf",
+        "languages": [
+          "ko"
+        ]
+      },
+      {
+        "id": "ku",
+        "file": "ku.tzf",
+        "languages": [
+          "ku-Kurmanji",
+          "ku-Sorani"
+        ]
+      },
+      {
+        "id": "lt-lv",
+        "file": "lt-lv.tzf",
+        "languages": [
+          "lt",
+          "lv"
+        ]
+      },
+      {
+        "id": "mn",
+        "file": "mn.tzf",
+        "languages": [
+          "mn"
+        ]
+      },
+      {
+        "id": "my",
+        "file": "my.tzf",
+        "languages": [
+          "my"
+        ]
+      },
+      {
+        "id": "nl-sv-no-da-is-af",
+        "file": "nl-sv-no-da-is-af.tzf",
+        "languages": [
+          "nl",
+          "sv",
+          "no-Bokmål",
+          "no-Nynorsk",
+          "da",
+          "is",
+          "af"
+        ]
+      },
+      {
+        "id": "pl-cs-sk",
+        "file": "pl-cs-sk.tzf",
+        "languages": [
+          "pl",
+          "cs",
+          "sk"
+        ]
+      },
+      {
+        "id": "ro-sq",
+        "file": "ro-sq.tzf",
+        "languages": [
+          "ro",
+          "sq"
+        ]
+      },
+      {
+        "id": "ta-te-kn-ml",
+        "file": "ta-te-kn-ml.tzf",
+        "languages": [
+          "ta",
+          "te",
+          "kn",
+          "ml"
+        ]
+      },
+      {
+        "id": "tg",
+        "file": "tg.tzf",
+        "languages": [
+          "tg"
+        ]
+      },
+      {
+        "id": "th-lo",
+        "file": "th-lo.tzf",
+        "languages": [
+          "th",
+          "lo"
+        ]
+      },
+      {
+        "id": "tk",
+        "file": "tk.tzf",
+        "languages": [
+          "tk"
+        ]
+      },
+      {
+        "id": "tr-az",
+        "file": "tr-az.tzf",
+        "languages": [
+          "tr",
+          "az"
+        ]
+      },
+      {
+        "id": "tt-ba",
+        "file": "tt-ba.tzf",
+        "languages": [
+          "tt",
+          "ba"
+        ]
+      },
+      {
+        "id": "uz",
+        "file": "uz.tzf",
+        "languages": [
+          "en",
+          "uz-Latn",
+          "uz-Latin-Russian",
+          "uz-Cyrl"
+        ]
+      },
+      {
+        "id": "vi",
+        "file": "vi.tzf",
+        "languages": [
+          "vi"
+        ]
+      },
+      {
+        "id": "yue",
+        "file": "yue.tzf",
+        "languages": [
+          "yue"
+        ]
+      },
+      {
+        "id": "zh",
+        "file": "zh.tzf",
+        "languages": [
+          "zh-Hans",
+          "zh-Hant"
+        ]
+      }
+    ],
     "license": "Apache-2.0",
     "attribution": "tinyasr by dkaraush and contributors (Apache-2.0). Models were trained primarily on YODAS v3 (ESPnet, CC BY 3.0). Voice activity detection uses Silero VAD (MIT). The Uzbek model was trained in collaboration with kotib.ai. Model packs are not included in SAP; download only the packs configured for a deployment.",
     "licenseUrl": "https://github.com/dkaraush/tinyasr/blob/ded454fb883c967cbb970a866170ada4b7f85fc9/LICENSE",

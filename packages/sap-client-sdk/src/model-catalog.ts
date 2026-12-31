@@ -28,6 +28,13 @@ export interface ModelCatalogAsset {
   attribution?: string;
 }
 
+/** One tinyasr language pack within the shared model catalog entry. */
+export interface ModelCatalogPack {
+  id: string;
+  file: string;
+  languages: readonly string[];
+}
+
 /** One model group in the generated catalog. */
 export interface ModelCatalogEntry {
   id: string;
@@ -35,6 +42,10 @@ export interface ModelCatalogEntry {
   version: string;
   languages?: readonly string[];
   detectsLanguage?: boolean;
+  /** Alternate tinyasr language tags mapped to a catalog language code. */
+  aliases?: Readonly<Record<string, string>>;
+  /** tinyasr language packs and the languages each file supports. */
+  packs?: readonly ModelCatalogPack[];
   /** SPDX licence identifier for the model or model group. */
   license: string;
   /** Required attribution text for the model or model group. */

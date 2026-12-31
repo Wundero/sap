@@ -66,6 +66,14 @@ CI installs Chromium, Firefox, and WebKit and runs the recordings suite on all
 three. The legacy capture/delivery matrix remains Chromium-only through the
 project `testMatch` configuration.
 
+## Client-only `/local` suite
+
+`tests/browser/local.spec.ts` runs on Chromium, Firefox, and WebKit and covers
+the client-only `/local` bundle: prefetch then offline Cache Storage reuse with
+no sap server requests, responsive loading/transcription, cleanup, and loading
+the shipped tinyasr WebAssembly in a real Web Worker (invalid model bytes are
+reported without a server request).
+
 ## Codec caveats
 
 - The SDK requests `audio/webm;codecs=opus` (default `codec: "opus"`) or

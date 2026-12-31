@@ -137,6 +137,28 @@ test("server adapter omits voice when none is configured so the server default i
     "Repeated.",
   ]);
   expect(chunks.map((chunk) => chunk.textId)).toEqual(["0", "1", "2"]);
+
+  // With explicit voice metadata, an unmatched language must not fail when no voice was requested.
+  const bodiesWithVoices: Array<Record<string, unknown>> = [];
+  const multilingual = createServerSynthesizer({
+    baseUrl: "https://sap.test",
+    languages: ["en", "fr"],
+    voices: [
+      { id: "en", name: "English", language: "en", license: "server-configured" },
+      { id: "fr", name: "French", language: "fr", license: "server-configured" },
+    ],
+    fetch: (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      bodiesWithVoices.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return new Response(SERVER_WAV, {
+        status: 202,
+        headers: { "content-type": "audio/wav" },
+      });
+    }) as unknown as typeof fetch,
+  });
+  for await (const _chunk of multilingual.stream("Bonjour.", { language: "fr" })) {
+    // drain
+  }
+  expect(bodiesWithVoices).toEqual([{ text: "Bonjour.", language: "fr" }]);
 });
 
 test("server adapter refreshes auth on 401, surfaces API errors, and validates language/voice", async () => {

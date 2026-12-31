@@ -54,9 +54,14 @@
   resume, unmatched Markdown emphasis across streamed sentence boundaries, non-commercial
   voice licences not gating an MIT engine, explicit voice without language defaulting to
   the wrong language, browser close not interrupting active/between-sentence streams, and
-  string-input sentence streaming ignoring abort signals. The server adapter still yields
-  per completed sentence (it awaits each sentence's WAV response rather than incremental
-  PCM parsing), which is documented as its latency limitation.
+  string-input sentence streaming ignoring abort signals. A second review pass also caught
+  the Phonon loader resetting an explicit non-default voice back to the catalog default in
+  `stream()`, server adapter explicit-voice/language selection defaulting to a mismatched
+  voice, spurious autoplay-blocked snapshots for contexts that resume normally, and
+  downloading unused weight files when a catalog has multiple quants; all were fixed with
+  regression tests. The server adapter still yields per completed sentence (it awaits each
+  sentence's WAV response rather than incremental PCM parsing), which is documented as its
+  latency limitation.
 - **Automated validation completed locally**: Bun unit tests cover registry selection,
   explicit-model priority, custom engines, lazy loading/caching, non-commercial gating,
   pinned catalog/voice metadata, Phonon loader options/cleanup/streaming/checksum

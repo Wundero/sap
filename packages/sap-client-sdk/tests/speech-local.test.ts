@@ -504,6 +504,47 @@ test("Phonon loader pins assets, defaults to CPU, cleans text, streams, and disp
   ).rejects.toMatchObject({ code: "closed" });
 });
 
+test("Phonon loader honors an explicit non-default voice for loading and streaming", async () => {
+  const base = await fixtureEntry();
+  const altBytes = encoder.encode("alt-voice");
+  const altFile = {
+    name: "alt-voice.safetensors",
+    url: "https://models.example/phonon/alt-voice.safetensors",
+    sha256: await sha256Of(altBytes),
+    sizeBytes: altBytes.length,
+    mediaType: "application/octet-stream",
+  };
+  const entry: ModelCatalogEntry = {
+    ...base,
+    voices: [
+      ...(base.voices ?? []),
+      {
+        id: "alt",
+        name: "Alt",
+        language: "en",
+        file: "alt-voice.safetensors",
+        license: "Apache-2.0",
+        attribution: "Alt attribution",
+      },
+    ],
+    files: [...base.files, altFile],
+  };
+  const capture = captureRuntime();
+  const synth = await loadPhononSynthesizer({
+    catalog: [entry],
+    assets: memoryAssets({ ...fixtureBytes, "alt-voice.safetensors": altBytes }),
+    runtime: fakePhononRuntime(capture),
+    voice: "alt",
+  });
+  expect((capture.loadOptions[0]!.model as { defaultVoice: string }).defaultVoice).toBe("alt");
+  expect(capture.loadOptions[0]!.voices).toEqual(["default", "alt"]);
+  for await (const _chunk of synth.stream("Hello.")) {
+    // drain
+  }
+  expect(capture.streamed[0]?.voice).toBe("alt");
+  await synth.close();
+});
+
 test("Phonon loader makes WebGPU explicit, validates language/voice, and verifies checksums", async () => {
   const entry = await fixtureEntry();
   const capture = captureRuntime();

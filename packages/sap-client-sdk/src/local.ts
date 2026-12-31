@@ -91,13 +91,17 @@ export class LocalTranscriptionSession {
     registry: LocalModelRegistry,
     hasWebGpu: boolean,
   ): RegistrySelection | null {
-    const selection = registry.select({
-      language: this.options.language,
-      profile: "fast",
-      hasWebGpu,
-      exclude: [...this.attemptedModels],
-    });
-    return this.attemptedModels.has(selection.model.id) ? null : selection;
+    try {
+      const selection = registry.select({
+        language: this.options.language,
+        profile: "fast",
+        hasWebGpu,
+        exclude: [...this.attemptedModels],
+      });
+      return this.attemptedModels.has(selection.model.id) ? null : selection;
+    } catch {
+      return null;
+    }
   }
 
   private async loadFastFallback(

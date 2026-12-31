@@ -50,6 +50,10 @@ test("registry defaults to tinyasr, falls back by capability, and validates expl
   expect(() => registry.select({ modelId: "moonshine-tiny", language: "auto" })).toThrow(
     "cannot detect language",
   );
+  expect(() => registry.select({ modelId: "moonshine-tiny" })).toThrow(
+    "cannot detect language",
+  );
+  expect(registry.select({ modelId: "tinyasr", language: "AUTO" }).model.id).toBe("tinyasr");
   expect(() => registry.select({ modelId: "missing" })).toThrow(
     "unknown local transcription model",
   );
@@ -1492,6 +1496,24 @@ test("direct downloads send no credentials or custom headers; proxy keeps authen
   );
 });
 
+test("automatic selection failure with no fallback surfaces the original load error", async () => {
+  const only = {
+    ...builtInModels()[0]!,
+    id: "only-model",
+    languages: ["en"],
+    detectsLanguage: false,
+    load: async (): Promise<LocalTranscriberInstance> => {
+      throw new Error("boom");
+    },
+  };
+  await expect(
+    new LocalTranscriptionSession({
+      registry: new LocalModelRegistry([only]),
+      language: "en",
+    }).load(),
+  ).rejects.toThrow("boom");
+});
+
 test("custom local models load lazily without direct catalog entries", async () => {
   let loaded = 0;
   const custom: LocalModelDescriptor = {
@@ -1513,6 +1535,7 @@ test("custom local models load lazily without direct catalog entries", async () 
   const session = new LocalTranscriptionSession({
     registry: new LocalModelRegistry([custom]),
     modelId: custom.id,
+    language: "en",
   });
   await session.transcribeFrames(
     (async function* () {
@@ -1547,6 +1570,7 @@ test("custom local models load lazily without direct catalog entries", async () 
     new LocalTranscriptionSession({
       registry: new LocalModelRegistry([fallback, usingAssets]),
       modelId: usingAssets.id,
+      language: "en",
     }).load(),
   ).rejects.toThrow("unknown direct-download model 'custom-assets'");
 });

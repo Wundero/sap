@@ -39,7 +39,7 @@ updates are delivered immediately without waiting for any server confirmation.
 
 | Model | Languages | Download | Notes |
 |---|---|---:|---|
-| **tinyasr** (default) | 75 languages and script variants in 38 packs | 30–40 MB per pack + ~2 MB Silero VAD (+4 MB tinylid for `auto`) | Word timings, end-of-turn events, `terms` context, live/full modes; English uses `en-ru-uk` |
+| **tinyasr** (default) | 75 languages / 94 catalog codes (98 with aliases), in 38 packs | 30–40 MB per pack + ~2 MB Silero VAD (+4 MB tinylid for `auto`) | Word timings, end-of-turn events, `terms` context, live/full modes; English uses `en-ru-uk` |
 | Cactus Whistle | 7; detects language | 17 MB | Smallest; language detection across its 7 languages |
 | Moonshine Tiny / Small | English | 51 / 165 MB | English-only streaming |
 | Parakeet v3 | 25 European languages | 409 MB | Best with WebGPU; large download |
@@ -67,9 +67,14 @@ will do worse; see [Unverified](#unverified).
   skipped entirely, so English-only apps never download it.
 - `prefetchModels` accepts a language, a model, or both, and one or several
   selections. Progress (`onProgress`) is aggregated per model and `signal`
-  cancels in-flight downloads. `prefetchModels` and `createLocalTranscriber`
-  take the same model/language/expected-language options and choose the same
-  files, so a prefetch is reused by Cache Storage (including offline).
+  cancels in-flight downloads. Explicit language selections (and a single
+  expected language) choose exactly the same files for prefetch and creation,
+  so a prefetch is reused by Cache Storage (including offline).
+- `prefetchModels({ language: "auto", expectedLanguages: [...] })` downloads the
+  detector plus the listed languages' packs, so auto transcription works
+  offline for those languages. `prefetchModels({ language: "auto" })` without
+  `expectedLanguages` downloads only the detector; runtime auto then downloads
+  only the detected pack when speech arrives.
 
 ### Modes, terms, words, and retention
 

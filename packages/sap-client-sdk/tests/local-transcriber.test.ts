@@ -399,6 +399,35 @@ test("createLocalTranscriber live and live-then-full modes expose immediate text
   await both.close();
 });
 
+test("live-then-full clears stale live text when the full pass has no words", async () => {
+  const { backend } = fakeBackend({
+    sessionPush: () => [
+      {
+        type: "commit",
+        words: [{ text: "live only", start: 0, end: 0.2 }],
+      },
+    ],
+    sessionFinish: () => [],
+    fileFinish: () => [],
+  });
+  const transcriber = await createLocalTranscriber({
+    language: "en",
+    mode: "live-then-full",
+    assets: namedAssets(),
+    validateChecksums: false,
+    tinyAsrBackend: backend,
+  });
+  const updates: LocalTranscriptUpdate[] = [];
+  const result = await transcriber.transcribe(audio(200), {
+    onUpdate: (update) => updates.push(update),
+  });
+  expect(result.text).toBe("");
+  expect(result.words).toEqual([]);
+  expect(updates.some((update) => update.text === "live only")).toBe(true);
+  expect(updates.at(-1)).toMatchObject({ replace: true, text: "", words: [] });
+  await transcriber.close();
+});
+
 test("language auto uses tinylid and downloads only the chosen pack; English-only never downloads tinylid", async () => {
   const requested: string[] = [];
   const { backend, calls } = fakeBackend({
@@ -482,15 +511,20 @@ test("createLocalTranscriber transcribeStream yields updates as frames arrive", 
   const updates: LocalTranscriptUpdate[] = [];
   for await (const update of transcriber.transcribeStream(
     (async function* () {
-      yield frameSamples(100);
-      yield { ...frameSamples(100), startMs: 100, endMs: 200 };
+      yield { ...frameSamples(100), startMs: 500, endMs: 600 };
+      yield { ...frameSamples(100), startMs: 600, endMs: 700 };
     })(),
   )) {
     updates.push(update);
   }
   expect(updates.map((update) => update.text)).toEqual(["streamed", ""]);
-  expect(updates[0]?.words?.[0]).toMatchObject({ text: "streamed", startMs: 0, endMs: 200 });
-  expect(updates[1]).toMatchObject({ endOfTurn: true, endOfTurnProbability: 0.8 });
+  expect(updates[0]?.words?.[0]).toMatchObject({ text: "streamed", startMs: 500, endMs: 700 });
+  expect(updates[1]).toMatchObject({
+    endOfTurn: true,
+    endOfTurnProbability: 0.8,
+    startMs: 700,
+    endMs: 700,
+  });
   expect(calls.sessionPush).toBe(2);
   await transcriber.close();
 });
@@ -636,6 +670,19 @@ test("wrong chosen language fails rather than switching models", async () => {
   await expect(
     createLocalTranscriber({
       model: "moonshine-tiny",
+      assets: namedAssets(),
+      validateChecksums: false,
+    }),
+  ).rejects.toThrow("cannot detect language");
+  await expect(
+    prefetchModels(
+      { model: "moonshine-tiny" },
+      { assets: namedAssets(), validateChecksums: false },
+    ),
+  ).rejects.toThrow("cannot detect language");
+  await expect(
+    createLocalTranscriber({
+      model: "moonshine-tiny",
       language: "fr",
       assets: namedAssets(),
       validateChecksums: false,
@@ -752,6 +799,83 @@ test("prefetched tinyasr files are reused offline and no server requests are mad
     expect(requests).toHaveLength(2);
     expect(requests.every((url) => url.startsWith("https://models.example/"))).toBe(true);
     expect(calls.loadModels).toHaveLength(1);
+    await transcriber.close();
+  } finally {
+    caches.restore();
+    if (originalNavigator === undefined) Reflect.deleteProperty(globalThis, "navigator");
+    else Object.defineProperty(globalThis, "navigator", originalNavigator);
+  }
+});
+
+test("auto prefetch with expectedLanguages works offline for the detected language", async () => {
+  const files: Record<string, Uint8Array> = {
+    "silero_vad.onnx": new TextEncoder().encode("vad"),
+    "tinylid.bin": new TextEncoder().encode("lid"),
+    "en-ru-uk.tzf": new TextEncoder().encode("en pack"),
+    "fr-de.tzf": new TextEncoder().encode("fr pack"),
+  };
+  const catalog: ModelCatalogEntry[] = [
+    {
+      id: "tinyasr",
+      name: "tinyasr",
+      version: "test@v1",
+      languages: ["en", "fr"],
+      license: "Apache-2.0",
+      attribution: "test",
+      files: Object.entries(files).map(([name, bytes]) => ({
+        name,
+        url: `https://models.example/auto/${name}`,
+        sha256: sha256(bytes),
+        sizeBytes: bytes.length,
+        mediaType: "application/octet-stream",
+      })),
+    },
+  ];
+  let requests = 0;
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    requests += 1;
+    const name = String(input).split("/").pop() ?? "";
+    const bytes = files[name];
+    if (bytes === undefined) return new Response("missing", { status: 404 });
+    return new Response(bytes, { status: 200, headers: { "content-length": String(bytes.length) } });
+  }) as unknown as typeof fetch;
+  const caches = installFakeCaches();
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  try {
+    const direct = { catalog, fetch: fetchImpl, cacheName: "local-auto-offline" };
+    const results = await prefetchModels(
+      { language: "auto", expectedLanguages: ["en", "fr"] },
+      { direct, cacheName: "local-auto-offline", validateChecksums: false },
+    );
+    expect(results[0]!.files).toEqual([
+      "silero_vad.onnx",
+      "tinylid.bin",
+      "en-ru-uk.tzf",
+      "fr-de.tzf",
+    ]);
+    expect(requests).toBe(4);
+
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: { onLine: false },
+    });
+    const { backend, calls } = fakeBackend({
+      detect: () => ({ language: "fr", probability: 0.9 }),
+      fileFinish: () => [[{ text: "bonjour", start: 0, end: 0.2 }]],
+    });
+    const transcriber = await createLocalTranscriber({
+      language: "auto",
+      expectedLanguages: ["en", "fr"],
+      direct,
+      cacheName: "local-auto-offline",
+      validateChecksums: false,
+      tinyAsrBackend: backend,
+    });
+    const result = await transcriber.transcribe(audio(1_100));
+    expect(result).toMatchObject({ text: "bonjour", language: "fr" });
+    expect(requests).toBe(4);
+    expect(calls.loadModels).toHaveLength(1);
+    expect(calls.loadModels[0]).toContain("fr pack");
     await transcriber.close();
   } finally {
     caches.restore();

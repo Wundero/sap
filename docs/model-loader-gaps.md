@@ -88,11 +88,11 @@ Public hosts and mirrors must serve CORS headers (`Access-Control-Allow-Origin: 
 
 ## Language and model selection
 
-- Unknown languages stay on Cactus Whistle, which detects language across its seven languages.
-- English fast selects Moonshine Tiny Streaming; high profile on non-WebGPU devices selects Moonshine Small Streaming.
-- High profile with WebGPU selects Parakeet v3 for its 25 European languages. Arabic was removed from the registry because NVIDIA Parakeet v3 does not support it.
-- Moonshine Tiny/Small only declare English because its published streaming assets are English-only; Spanish stays on Whistle until multilingual streaming assets are published.
-- Detected language is carried on `LocalTranscriptUpdate.language` when a runtime reports it; surfacing it into recording/session UI is still caller work.
+- tinyasr is the default local model wherever its pinned packs cover the requested language (or for `language: "auto"`); see [local-transcription.md](local-transcription.md). Explicit `model` choices are validated against the language and fail rather than silently switching or falling back.
+- When tinyasr is unavailable or does not cover a language, the registry falls back to another supporting model by declared capability/profile (no hard-coded Whistle/Moonshine preferences). Cactus Whistle still detects language across its seven languages; Moonshine Tiny/Small only declare English; Parakeet v3 covers 25 European languages and prefers WebGPU for `high`.
+- Moonshine Tiny/Small only declare English because its published streaming assets are English-only.
+- Detected language is carried on `LocalTranscriptUpdate.language` when a runtime reports it; tinyasr also reports word times and end-of-turn events. Surfacing them into recording/session UI is still caller work.
+- The client-only `/local` export provides `createLocalTranscriber` and `prefetchModels` behind the same registry/loader API, with prefetch/cache reuse, auto/tinylid, modes, and React hook documented in [local-transcription.md](local-transcription.md).
 
 ## Real-inference tests and verification
 
@@ -161,3 +161,4 @@ mobile memory bandwidth or GPU availability.
 - **Full-size public-host downloads**: the gated public-host browser test downloads small pinned files from both hosts in all three browsers, but full Cactus Whistle/Moonshine/Parakeet/tinyasr-pack downloads from the public CDN and real inference through the direct resolver remain manual/device validation items; automated real-inference tests still use local pinned files through the mock server.
 - **WebGPU Parakeet**: real Parakeet inference was exercised with the WASM backend only; WebGPU execution has not been validated against real weights.
 - **Per-browser capture/runtime tuning**: lag-based fallback thresholds may need adjustment once real mobile load/inference timings are available.
+- **Client-only `/local` on real devices**: real desktop/laptop/phone load time, speed, memory, and cross-device accuracy for real tinyasr packs across Chromium, Firefox, and WebKit, plus manual browser validation, remain tracked on issue #188; automated checks use deterministic injected backends plus a real Worker/WebAssembly instantiation test.

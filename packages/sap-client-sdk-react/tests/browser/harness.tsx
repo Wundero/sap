@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { RecordingsClient, SdkTransport } from "@sam-audio/client-sdk";
-import { SapClientProvider, useLocalTranscription, useRecording } from "../../src/index";
+import { LocalModelRegistry } from "@sam-audio/client-sdk/local";
+import {
+  SapClientProvider,
+  useLocalTranscriber,
+  useLocalTranscription,
+  useRecording,
+} from "../../src/index";
 
 function RecordingView({ id }: { id: string }) {
   const { snapshot } = useRecording(id);
@@ -74,6 +80,53 @@ function LocalHost() {
   return show ? <LocalProbe /> : <span id="local">gone</span>;
 }
 
+const hookRegistry = new LocalModelRegistry([
+  {
+    id: "hook-local-model",
+    name: "Hook Local Model",
+    languages: ["en"],
+    detectsLanguage: false,
+    license: "MIT",
+    capabilities: { fast: true, streaming: true },
+    load: async () => {
+      const target = window as unknown as Record<string, unknown>;
+      return {
+        async *transcribe() {
+          yield {
+            text: "hook text",
+            startMs: 0,
+            endMs: 100,
+            final: true,
+            words: [{ text: "hook text", startMs: 0, endMs: 100 }],
+            language: "en",
+          };
+        },
+        close() {
+          target.__hookCloses = Number(target.__hookCloses ?? 0) + 1;
+        },
+      };
+    },
+  },
+]);
+
+function HookProbe() {
+  const hook = useLocalTranscriber({
+    registry: hookRegistry,
+    language: "en",
+  });
+  const target = window as unknown as Record<string, unknown>;
+  target.__localTranscriberHook = hook;
+  return <span id="hook-status">{hook.loading ? "loading" : hook.error ?? "ready"}</span>;
+}
+
+function HookHost() {
+  const [show, setShow] = useState(true);
+  useEffect(() => {
+    (window as unknown as Record<string, unknown>).__unmountHook = () => setShow(false);
+  }, []);
+  return show ? <HookProbe /> : <span id="hook-status">gone</span>;
+}
+
 const client = new RecordingsClient(
   new SdkTransport({ baseUrl: window.location.origin }),
 );
@@ -82,5 +135,6 @@ root.render(
   <SapClientProvider client={client}>
     <App client={client} />
     <LocalHost />
+    <HookHost />
   </SapClientProvider>,
 );

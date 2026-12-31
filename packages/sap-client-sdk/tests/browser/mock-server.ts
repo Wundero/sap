@@ -46,6 +46,25 @@ function onDeviceModelDir(modelId: string): string | null {
   }
 }
 
+function serveTinyAsrMirror(path: string): Response {
+  const name = decodeURIComponent(path.slice("/tinyasr-mirror/".length));
+  if (name.includes("/") || name.includes("..") || name.length === 0) {
+    return new Response("not found", { status: 404 });
+  }
+  const file = resolve(here, "fixtures", "tinyasr", name);
+  if (!existsSync(file)) return new Response("not found", { status: 404 });
+  const body = readFileSync(file);
+  return new Response(body, {
+    status: 200,
+    headers: {
+      "Access-Control-Allow-Origin": "*",
+      "Content-Type": "application/octet-stream",
+      "Content-Length": String(body.length),
+      "Cache-Control": "no-store",
+    },
+  });
+}
+
 function serveDirectMirror(path: string): Response {
   const name = decodeURIComponent(path.slice("/direct-mirror/".length));
   const headers: Record<string, string> = {
@@ -159,8 +178,17 @@ function runBun(args: string[], cwd = packageRoot): void {
   }
 }
 
-runBun(["build", "./src/index.ts", "--outdir", "./dist", "--target", "browser"]);
-runBun(["build", "./src/sw.ts", "--outdir", "./dist", "--target", "browser"]);
+runBun([
+  "build",
+  "./src/index.ts",
+  "./src/sw.ts",
+  "./src/local-entry.ts",
+  "./src/tinyasr-worker.ts",
+  "--outdir",
+  "./dist",
+  "--target",
+  "browser",
+]);
 runBun(["build", "./src/opfs-worker.ts", "--outfile", "./dist/opfs-worker.ts", "--target", "browser"]);
 const reactRoot = resolve(packageRoot, "..", "sap-client-sdk-react");
 runBun(
@@ -873,6 +901,17 @@ function serveNodeModule(urlPath: string): Response | null {
 }
 
 function serveStatic(urlPath: string): Response {
+  if (urlPath.startsWith("/assets/tinyasr/")) {
+    const name = decodeURIComponent(urlPath.slice("/assets/tinyasr/".length));
+    if (name.includes("/") || name.includes("..") || !name.endsWith(".wasm")) {
+      return new Response("not found", { status: 404 });
+    }
+    const file = resolve(packageRoot, "assets", "tinyasr", name);
+    if (!existsSync(file)) return new Response("not found", { status: 404 });
+    return new Response(Bun.file(file), {
+      headers: { "Content-Type": "application/wasm" },
+    });
+  }
   if (urlPath.startsWith("/node_modules/")) {
     const moduleResponse = serveNodeModule(urlPath);
     if (moduleResponse !== null) return moduleResponse;
@@ -882,6 +921,11 @@ function serveStatic(urlPath: string): Response {
     "/index.html": { path: "tests/browser/fixtures/index.html", type: "text/html; charset=utf-8" },
     "/harness.js": { path: "tests/browser/fixtures/harness.js", type: "text/javascript; charset=utf-8" },
     "/dist/index.js": { path: "dist/index.js", type: "text/javascript; charset=utf-8" },
+    "/dist/local-entry.js": { path: "dist/local-entry.js", type: "text/javascript; charset=utf-8" },
+    "/dist/tinyasr-worker.js": {
+      path: "dist/tinyasr-worker.js",
+      type: "text/javascript; charset=utf-8",
+    },
     "/dist/opfs-worker.ts": { path: "dist/opfs-worker.ts", type: "text/javascript; charset=utf-8" },
     "/react.html": { path: "tests/browser/fixtures/react.html", type: "text/html; charset=utf-8" },
     "/dist/react-harness.js": { path: "dist/react-harness.js", type: "text/javascript; charset=utf-8" },
@@ -916,6 +960,7 @@ async function routeRequest(request: Request, server: any): Promise<Response | u
   const path = url.pathname;
   if (path === "/__health") return new Response("ok");
   if (path.startsWith("/direct-mirror/")) return serveDirectMirror(path);
+  if (path.startsWith("/tinyasr-mirror/")) return serveTinyAsrMirror(path);
   if (path === "/__model-available") {
     const modelPath = whistleModelPath();
     return Response.json({

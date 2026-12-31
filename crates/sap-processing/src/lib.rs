@@ -580,7 +580,7 @@ const QUIET_SEARCH_MS: u64 = 4_000;
 const OVERLAP_MAX_MS: u64 = 2_000;
 const QUIET_RELATIVE_RATIO: f64 = 0.15;
 const QUIET_ABSOLUTE_RMS: f64 = 0.01;
-const SEGMENTATION_VERSION: u64 = 4;
+const SEGMENTATION_VERSION: u64 = 5;
 const ASR_SEGMENT_STAGE: &str = "asr_segment";
 
 const fn samples_to_ms(samples: u64) -> u64 {
@@ -1099,8 +1099,9 @@ fn boundary_identity(boundaries_ms: &[u64]) -> String {
 
 /// Splits audio into speech detection chunks and invokes a transcriber per chunk.
 ///
-/// Speech is found with the earshot VAD and split at speaker boundaries when
-/// supplied. Each 3-10 second detection chunk is saved as an `asr_segment`
+/// Speech is found with the earshot VAD and supplemented by the loudness second
+/// check over regions earshot did not cover, then split at speaker boundaries
+/// when supplied. Each 3-10 second detection chunk is saved as an `asr_segment`
 /// result, then neighbours in the same language are joined into utterances up
 /// to `window_ms` (30 seconds by default).
 pub struct ChunkedTranscriber {
@@ -1222,48 +1223,31 @@ impl ChunkedTranscriber {
             )
             .await?;
         }
-        let mut disagreements = Vec::new();
         let mut second_check_model_ms = None;
-        if chunks.is_empty() {
-            let segments = loudness.finish();
-            let total_ms = samples_to_ms(total_samples);
-            let (planned, found_disagreements) = plan_second_check_segments(
-                &segments,
-                total_samples,
-                speaker_boundaries_ms,
-                detection_max_ms,
-            );
-            disagreements = found_disagreements;
-            if !planned.is_empty() {
-                let mut extra_model_ms = 0_u64;
-                let mut extractor = SecondCheckChunkExtractor::new(planned);
-                let mut decoder = StreamingAudioDecoder::new()?;
-                for encoded in audio.bytes.chunks(64 * 1024) {
-                    decoder.push(encoded).await?;
-                    let pcm = decoder.drain(std::time::Duration::from_millis(2)).await?;
-                    let mut extracted = Vec::new();
-                    extractor.push(&pcm, &mut extracted);
-                    for chunk in extracted {
-                        transcribe_and_collect(
-                            self.inner.as_ref(),
-                            &chunk,
-                            policy,
-                            &mut index,
-                            stages,
-                            &models,
-                            &mut provenance,
-                            &mut warnings,
-                            &mut chunks,
-                            &mut kept_ranges,
-                            true,
-                            &mut extra_model_ms,
-                        )
-                        .await?;
-                    }
-                }
-                let tail = decoder.finish().await?;
+        let segments = loudness.finish();
+        let uncovered = uncovered_second_check_segments(
+            &segments,
+            &kept_ranges,
+            total_samples,
+            ms_to_samples(self.second_check.min_run_ms),
+        );
+        let total_ms = samples_to_ms(total_samples);
+        let (planned, disagreements) = plan_second_check_segments(
+            &uncovered,
+            total_samples,
+            speaker_boundaries_ms,
+            detection_max_ms,
+        );
+        if !planned.is_empty() {
+            let earshot_chunks = chunks.len();
+            let mut extra_model_ms = 0_u64;
+            let mut extractor = SecondCheckChunkExtractor::new(planned);
+            let mut decoder = StreamingAudioDecoder::new()?;
+            for encoded in audio.bytes.chunks(64 * 1024) {
+                decoder.push(encoded).await?;
+                let pcm = decoder.drain(std::time::Duration::from_millis(2)).await?;
                 let mut extracted = Vec::new();
-                extractor.push(&tail, &mut extracted);
+                extractor.push(&pcm, &mut extracted);
                 for chunk in extracted {
                     transcribe_and_collect(
                         self.inner.as_ref(),
@@ -1281,33 +1265,54 @@ impl ChunkedTranscriber {
                     )
                     .await?;
                 }
-                let mut extracted = Vec::new();
-                extractor.finish(&mut extracted);
-                for chunk in extracted {
-                    transcribe_and_collect(
-                        self.inner.as_ref(),
-                        &chunk,
-                        policy,
-                        &mut index,
-                        stages,
-                        &models,
-                        &mut provenance,
-                        &mut warnings,
-                        &mut chunks,
-                        &mut kept_ranges,
-                        true,
-                        &mut extra_model_ms,
-                    )
-                    .await?;
-                }
-                second_check_model_ms = Some(extra_model_ms);
-                tracing::info!(
-                    audio_ms = total_ms,
-                    second_check_model_ms = extra_model_ms,
-                    disagreement_ranges = disagreements.len(),
-                    "loudness second check kept speech earshot found none in"
-                );
             }
+            let tail = decoder.finish().await?;
+            let mut extracted = Vec::new();
+            extractor.push(&tail, &mut extracted);
+            for chunk in extracted {
+                transcribe_and_collect(
+                    self.inner.as_ref(),
+                    &chunk,
+                    policy,
+                    &mut index,
+                    stages,
+                    &models,
+                    &mut provenance,
+                    &mut warnings,
+                    &mut chunks,
+                    &mut kept_ranges,
+                    true,
+                    &mut extra_model_ms,
+                )
+                .await?;
+            }
+            let mut extracted = Vec::new();
+            extractor.finish(&mut extracted);
+            for chunk in extracted {
+                transcribe_and_collect(
+                    self.inner.as_ref(),
+                    &chunk,
+                    policy,
+                    &mut index,
+                    stages,
+                    &models,
+                    &mut provenance,
+                    &mut warnings,
+                    &mut chunks,
+                    &mut kept_ranges,
+                    true,
+                    &mut extra_model_ms,
+                )
+                .await?;
+            }
+            second_check_model_ms = Some(extra_model_ms);
+            tracing::info!(
+                audio_ms = total_ms,
+                earshot_chunks,
+                second_check_model_ms = extra_model_ms,
+                disagreement_ranges = disagreements.len(),
+                "loudness second check supplemented speech earshot missed"
+            );
         }
         let assignments = resolve_chunk_languages(&chunks, policy, detection_min_ms);
         let max_segment_ms = self.window_ms.max(1000);
@@ -1733,6 +1738,72 @@ struct PlannedSecondCheckChunk {
     end_ms: u64,
     start_sample: u64,
     end_sample: u64,
+}
+
+fn uncovered_second_check_segments(
+    segments: &[sap_audio::vad::SpeechSegment],
+    covered_ms: &[(u64, u64)],
+    total_samples: u64,
+    min_samples: u64,
+) -> Vec<sap_audio::vad::SpeechSegment> {
+    if segments.is_empty() {
+        return Vec::new();
+    }
+    let mut covered: Vec<(u64, u64)> = covered_ms
+        .iter()
+        .filter_map(|(start, end)| {
+            let start = ms_to_samples(*start).min(total_samples);
+            let end = ms_to_samples(*end).min(total_samples);
+            (end > start).then_some((start, end))
+        })
+        .collect();
+    covered.sort_unstable();
+    let mut merged: Vec<(u64, u64)> = Vec::new();
+    for (start, end) in covered {
+        if let Some(previous) = merged.last_mut()
+            && start <= previous.1
+        {
+            previous.1 = previous.1.max(end);
+            continue;
+        }
+        merged.push((start, end));
+    }
+    let mut out = Vec::new();
+    for segment in segments {
+        let mut start = seconds_to_sample(segment.start).min(total_samples);
+        let end = seconds_to_sample(segment.end).min(total_samples);
+        if end <= start {
+            continue;
+        }
+        for (covered_start, covered_end) in &merged {
+            if *covered_end <= start {
+                continue;
+            }
+            if *covered_start >= end {
+                break;
+            }
+            if *covered_start > start {
+                let piece_end = (*covered_start).min(end);
+                if piece_end.saturating_sub(start) >= min_samples {
+                    out.push(sap_audio::vad::SpeechSegment {
+                        start: start as f64 / 16_000.0,
+                        end: piece_end as f64 / 16_000.0,
+                    });
+                }
+            }
+            start = start.max(*covered_end);
+            if start >= end {
+                break;
+            }
+        }
+        if end.saturating_sub(start) >= min_samples {
+            out.push(sap_audio::vad::SpeechSegment {
+                start: start as f64 / 16_000.0,
+                end: end as f64 / 16_000.0,
+            });
+        }
+    }
+    out
 }
 
 fn plan_second_check_segments(
@@ -6675,6 +6746,85 @@ mod tests {
         assert!(range.start_ms >= 500 && range.start_ms <= 800, "{range:?}");
         assert!(range.end_ms - range.start_ms >= 300, "{range:?}");
         assert!(result.second_check_model_ms.is_some());
+    }
+
+    #[tokio::test]
+    async fn second_check_recovers_quiet_gap_after_earshot_speech() {
+        let mut pcm = speech_pcm(1);
+        pcm.extend(noise_pcm(500, -35.0, &mut 43));
+        pcm.extend(noise_pcm(400, -30.0, &mut 43));
+        pcm.extend(noise_pcm(500, -35.0, &mut 43));
+        let wav = pcm16k_to_wav(&pcm).unwrap();
+        let (inner, calls) = stub(vec!["hello"], Some("en"), Some(QWEN3_LANGUAGES));
+        let result = ChunkedTranscriber::new(Box::new(inner), 30_000)
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(!result.utterances.is_empty());
+        assert!(result.utterances.iter().any(|utterance| {
+            utterance.flagged_for_review
+                && utterance
+                    .flag_reasons
+                    .contains(&sap_domain::FlagReason::UncertainSpeechDetection)
+        }));
+        assert_eq!(result.speech_disagreements.len(), 1);
+        assert!(result.speech_disagreements[0].start_ms >= 1_000);
+        assert!(result.second_check_model_ms.is_some());
+    }
+
+    #[tokio::test]
+    async fn second_check_recovers_short_reply_in_gap_after_earshot_speech() {
+        let mut pcm = speech_pcm(1);
+        pcm.extend(noise_pcm(500, -35.0, &mut 45));
+        pcm.extend(noise_pcm(400, -30.0, &mut 45));
+        pcm.extend(noise_pcm(500, -35.0, &mut 45));
+        let wav = pcm16k_to_wav(&pcm).unwrap();
+        let (inner, calls) = stub(vec!["yes"], Some("en"), Some(QWEN3_LANGUAGES));
+        let result = ChunkedTranscriber::new(Box::new(inner), 30_000)
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(
+            result
+                .utterances
+                .iter()
+                .any(|utterance| utterance.text.contains("yes"))
+        );
+    }
+
+    #[tokio::test]
+    async fn second_check_does_not_duplicate_fully_earshot_covered_speech() {
+        let wav = pcm16k_to_wav(&speech_pcm(1)).unwrap();
+        let (inner, calls) = stub(vec!["hello"], Some("en"), Some(QWEN3_LANGUAGES));
+        let result = ChunkedTranscriber::new(Box::new(inner), 30_000)
+            .transcribe(
+                AudioInput {
+                    bytes: &wav,
+                    media_type: "audio/wav",
+                },
+                &TranscribePolicy::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(result.utterances.len(), 1);
+        assert!(!result.utterances[0].flagged_for_review);
+        assert!(result.speech_disagreements.is_empty());
+        assert_eq!(result.second_check_model_ms, None);
     }
 
     #[tokio::test]

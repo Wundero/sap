@@ -2,11 +2,24 @@
 
 ## Findings
 
-- **Loudness second check only runs when earshot is empty.** `sap-audio::loudness`
+- **Loudness second check supplements partial earshot coverage.** `sap-audio::loudness`
   ports Hex's floor/window criteria: 20 ms frames, 100 ms windows, quietest 10% floor,
   raised-floor gate at `-45 dBFS`, `4 dB` margin, 300 ms runs, and 75% loud frames. It
-  returns segments rather than a boolean so processing can transcribe and report the
-  disagreement ranges. Defaults are starting points only, not tuned on a corpus.
+  returns segments rather than a boolean. `ChunkedTranscriber` always finishes the
+  loudness pass and subtracts earshot chunk ranges; only uncovered loudness pieces at least
+  as long as `min_run_ms` are transcribed, marked uncertain, and reported as disagreement
+  ranges. Earshot-heard audio is not re-transcribed or filtered.
+- **Local degraded-pilot measurement (manual):** 15 `eval-data/audio` clips × 13
+  degradations (quiet -10/-20/-30/-40 dB, distant low-pass -12/-20 dB, fan -30..-45 dBFS,
+  combined fan+quiet; 195 clip-variants). Raw earshot detector overlap with the clean
+  earshot reference ranged 6.9%–99.8% (e.g. quiet-30 dB 86.7%, quiet-40 dB 62.8%,
+  fan-35 dBFS 54.4%, fan-35 dBFS + quiet-20 dB 6.9%). After supplementing uncovered
+  regions, zero additional loudness chunks were admitted on this grid: every loudness run
+  fell inside already-covered earshot chunks, and the remaining losses are low-floor quiet
+  variants below the raised-floor gate or fan SNR too low for 4 dB runs. Synthetic
+  no-speech checks were 0/16 false triggers. A synthetic partial-earsspeech + 400 ms
+  raised-floor quiet gap test recovers the gap (2 model chunks vs 1, one disagreement).
+  This is a tuning/data blocker, not a measured tuning result.
 - **Bounded recording memory is preserved.** `ChunkedTranscriber` feeds
   `StreamingLoudnessDetector` during the existing earshot pass, which keeps only one float
   per 20 ms frame. If earshot emitted no chunks and loudness found runs, it re-decodes the

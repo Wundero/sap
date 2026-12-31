@@ -132,9 +132,11 @@ are available.
 
 ## Loudness second check
 
-When earshot finds no speech in a recording or live window, the loudness second check
-estimates the steady background from the quietest tenth of 100 ms windows (five 20 ms
-frames). A background floor below `-45 dBFS` is treated as a quiet room and keeps the
+Earshot chunks are supplemented by the loudness second check on regions they do not cover:
+recordings subtract earshot chunk ranges from loudness runs (keeping only uncovered pieces
+at least the configured minimum run length), and live windows use the same check when
+earshot hears nothing. Loudness estimates the steady background from the quietest tenth of
+100 ms windows (five 20 ms frames). A background floor below `-45 dBFS` is treated as a quiet room and keeps the
 existing earshot-only behavior, so knocks in a quiet room are ignored. Over a raised floor,
 a run of at least 300 ms of windows at least `4 dB` above the floor and with at least 75%
 of 20 ms frames themselves above the floor is kept. This rejects steady noise, typing, and
@@ -147,7 +149,8 @@ hallucinations ("Thank you." and similar thanks-for-watching phrases) are droppe
 for second-check-only audio; plausible short replies such as "Okay.", "Bye", "Thanks", and
 "You" are kept and flagged for review, and audio earshot heard speech in is never filtered.
 
-Recordings report skipped time and loudness disagreement ranges in the transcript; live
+Recordings always finish the loudness pass, add second-check chunks only for uncovered
+runs, and report skipped time and loudness disagreement ranges in the transcript; live
 non-streaming sessions apply the same shared check per published window and report them in
 the provisional transcript. Live windows are only skipped when truly below the `-80 dBFS`
 absolute silence floor; quiet-room windows that earshot misses are still forwarded to the
@@ -158,10 +161,14 @@ and kept does not). Thresholds are configurable under `[worker.second_check]` or
 `SAP_SPEECH_SECOND_CHECK_*` (see [platform-configuration.md](platform-configuration.md)).
 
 **Tuning blocker:** the default thresholds are Hex's starting points, not calibrated on
-real recordings. Before relying on them, measure quiet, distant, and noisy speech recall
-before/after, false transcriptions on steady noise/typing/knocks, and extra model time on
-`dev` data that allows `tuning`; keep thresholds conservative until then. See the checklist
-in [qa-calibration.md](qa-calibration.md#manual-calibration-checklist).
+real recordings. A local pilot run (15 clips, 13 degradations) found raw earshot recall of
+6.9–99.8%, zero synthetic false triggers, and no uncovered loudness runs to add because the
+raised-floor/SNR criteria did not fire outside earshot coverage on that grid; quiet/distant
+low-floor variants remain below the raised-floor gate. Before relying on the defaults,
+measure quiet, distant, and noisy speech recall before/after, false transcriptions on
+steady noise/typing/knocks, and extra model time on `dev` data that allows `tuning`; keep
+thresholds conservative until then. See the checklist in
+[qa-calibration.md](qa-calibration.md#manual-calibration-checklist).
 
 ## Voting
 

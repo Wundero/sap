@@ -169,8 +169,10 @@ and were not run here:
 
 The loudness second-check defaults (`raised_floor_db = -45.0`, `margin_db = 4.0`,
 `min_run_ms = 300`, `loud_frame_share = 0.75`) are safe starting points from Hex, not tuned
-values. Real measurements were not possible without corpus audio and model services, so
-treat them as a blocker before changing defaults or claiming recall:
+values. A local 15-clip × 13-degradation pilot found synthetic false triggers 0/16 and no
+uncovered loudness runs on that grid (all loudness runs lay inside earshot chunks; low-floor
+quiet and low-SNR fan+quiet variants remain outside the raised-floor/SNR criteria). Treat
+this as a tuning blocker before changing defaults or claiming recall:
 
 - On `dev` items that allow `tuning`, measure quiet, distant, and noisy speech retained
   before vs after the second check (utterances caught, missed speech time, and false
